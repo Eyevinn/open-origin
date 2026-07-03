@@ -1,0 +1,440 @@
+# fluxpackr — REQUIREMENTS.md
+
+## Vision & Scope
+
+fluxpackr is a greenfield, pure-Go live origin packager (Eyevinn) that ingests contribution feeds (MPEG-2 TS over RTP, plain UDP including multicast, SRT, and enhanced RTMP; MoQT later), demuxes elementary streams, and packages them once as chunked CMAF/fMP4 to serve **both** live DASH and HLS from a single shared segment set, with CENC/CBCS encryption and multi-DRM signaling, SCTE-35→SGAI ad insertion for DASH and HLS, teletext extraction and DVB-subtitle OCR (pluggable), hi264/hi265-generated slate/filler for input-loss resilience, FAST/VAST channel assembly from clips, and an operational web UI (thumbnails, SDT channel info, Prometheus, slog, chi). It packages **multiple pre-encoded renditions** of a program into a coherent ABR ladder with no transcode (transcode is an optional extension, not the path to ABR). The output side is built natively on the existing Eyevinn library stack (mp4ff, dash-mpd, hls-m3u8, hi264/hi265); ingest leans on in-house/community Go libs (Eyevinn/gosrt, gortmplib, pion/rtp, go-astits); external C engines (ffmpeg, GPAC, Shaka) are used only as references/conformance oracles and optional pluggable transcode/fallback backends. The product is a single supervised multi-channel Go service, not one-process-per-input.
+
+fluxpackr treats all contribution input as hostile and is operated as an always-on origin: hostile-input hardening, per-channel resilience, and packager-level observability (segment freshness, channel state, drift) are foundational requirements, not later features.
+
+**Explicit non-goal (for now):** fluxpackr is a single-node multi-channel service. Multi-node high availability is NOT in scope as a built feature, but the wall-clock grid + immutable `availabilityStartTime` + deterministic encryption IVs (TIME-1, OUT-8, DRM-9) are designed so that two independently-running nodes produce **byte-identical** segments, enabling active/active origins behind a CDN as a deployment pattern without shared state. This is stated as a documented architectural affordance, not a delivered orchestration feature.
+
+**Explicit affordance (documented seams, not delivered features):** fluxpackr is designed to be the conditioning core of a larger archive-and-retrieval system (durable 24 h+ window, EPG-driven catch-up/start-over, live-to-VOD harvest, common-copy nPVR, FAST virtual channels, MoQ FETCH), analyzed in `docs/system-architecture.md`. The seams that make that possible without rework ARE requirements (ARC-1..4, DRM-12/13): a tiered `SegmentStore` with idempotent grid-keyed writes and coarse time-based eviction, externalized timeline events sufficient to regenerate any manifest over any stored interval, stateless view generation, and transcryption-ready encryption with recorded key periods. The retrieval model is **common-copy**: media bytes are stored once and shared; per-recording/per-user key separation is done by on-the-fly transcryption at delivery; per-user private copies are explicitly out of scope. The retrieval services themselves (archive backends, view services, harvester, transcryptor, scheduler) are separate components, not fluxpackr features.
+
+## Glossary (project-specific only)
+
+- **Channel**: a logical live stream identity. One channel = one or more ingest bindings (a primary feed plus optional redundant feeds and/or multiple pre-encoded renditions) → N renditions → DASH+HLS+future-MoQ outputs, all on one shared wall-clock grid.
+- **Rendition**: one encoded quality/variant of a program (e.g. 1080p60 @ 6 Mbps). A channel's renditions form one ABR ladder; they MUST be GOP/IDR/timestamp aligned (PKG-6).
+- **Slate/Filler**: synthetic CMAF content (hi264/hi265 video + silent AAC) emitted on the same segment grid when live input is absent or degraded.
+- **Seamless switchover**: live and filler share the same init segment, timescale, and segment numbering, so a player splices without re-initialization (dash24_7 model).
+- **Wall-clock grid**: segment N covers media time `[d·N, d·(N+1))` from the Unix epoch; enables a constant `$Number$` SegmentTemplate with immutable `availabilityStartTime`. It is also the enabler for stateless restart and active/active multi-node (segment numbering is recomputable from epoch+config).
+- **Timing anchor**: the fixed offset mapping inbound media PTS to the wall-clock grid, established once at channel start and held across re-anchors without changing `availabilityStartTime` (TIME-8).
+- **SGAI**: Server-Guided Ad Insertion — origin signals a break + a resolution URL; the player fetches/stitches. DASH: Alternative-MPD Replace (`urn:mpeg:dash:event:alternativeMPD:replace:2025`). HLS: `EXT-X-DATERANGE CLASS="com.apple.hls.interstitial"` + `X-ASSET-LIST`.
+- **Fail-closed (DRM)**: an encrypted channel never serves cleartext; if key material is unavailable it stops/serves marked-unavailable slate and alarms (DRM-10).
+- **Segment freshness**: `now − end-time of last published segment` for a channel; the primary liveness SLI (MON-11).
+- **MSF/CMSF**: MoQ media mapping (Catalog + object format). MSF = JSON catalog + MoQ publish/subscribe; CMSF = CMAF chunks carried in MoQ objects. They are a Catalog+ObjectFormat pair, not two separate shipping formats.
+- **LOCMAF**: Low-Overhead CMAF (v0.2, IETF draft-einarsson-moq-locmaf) — delta-encoded moof for MoQ; carried as an alternate track alongside CMAF.
+- **Format adoption**: accepting a *clean, announced* mid-stream codec/parameter-set change by minting a new version-stamped URL space (`v{n}/`) while the prior version keeps serving for one time-shift window. Distinct from an *un-announced discontinuity* (DEMUX-10).
+- **Timeline event**: a typed, timestamped per-channel record (discontinuity/re-anchor, format-adoption version switch, DRM key period, SCTE-35 break/program/blackout, channel state) sufficient — together with grid config and init segments — to regenerate any manifest over any stored interval (ARC-3).
+- **Transcryption**: decrypting a segment with its archived key and re-encrypting with a target key (new KID, or cbcs→cenc) reusing the existing subsample/protect-range layout — crypto payload swap only, no re-packaging or bitstream parsing (DRM-12).
+- **Harvest-by-copy**: retention beyond the sliding window is a copy-out to an asset store; the window itself is evicted purely by time — never refcounted or pinned (ARC-2).
+
+---
+
+## Functional Requirements
+
+### Ingest (ING)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| ING-1 | P0 | Ingest MPEG-2 TS over **plain UDP** (unicast). Read datagrams (7×188 B), expose a byte stream to the demuxer. All length fields bounds-checked; no panic on malformed input (see ING-12). | go-astits; pion ecosystem |
+| ING-2 | P0 | Ingest MPEG-2 TS over **RTP** (PT=33 MP2T, 90 kHz clock per **RFC 3551**; RFC 2250 historical). Strip 12-byte fixed RTP header (pion/rtp), use RTP sequence numbers for loss/reorder detection before TS demux. | pion/rtp + go-astits |
+| ING-3 | P0 | **Multicast** UDP/RTP: IGMP join on a configurable interface (`golang.org/x/net/ipv4`), SO_REUSEPORT (go-reuseport). Optional source allowlist (SSM / ACL) — anyone on the segment can inject (see ING-12). | x/net/ipv4 |
+| ING-4 | P1 | **SRT** listener (and caller) ingest: configurable latency, AES passphrase, `streamid` routing, TSBPD/TLPKTDROP; live-CC profile. `streamid` validated; connection rate-limit + optional allowlist. | **Eyevinn/gosrt** (default, pure-Go); haivision/srtgo behind build tag |
+| ING-5 | P1 | **Enhanced RTMP (E-RTMP v2)** ingest: multitrack, FourCC signaling. Video HEVC/AV1/VP9/AVC. Audio: AAC always; the **extended audio codec set (Opus/FLAC/AC-3/E-AC-3) is gated on what the chosen library actually demuxes AND what PKG can package** — do not advertise an ingest codec fluxpackr cannot carry into a CMAF audio track (see Open Questions). | **bluenviron/gortmplib + mediacommon** (legacy yutopp/go-rtmp only as reference) |
+| ING-6 | P1 | Per-source **jitter buffer / reorder window** with bounded latency; surface arrival timestamps separately from media decode times (carried in `MediaUnit`, MEDIA-1). | new (dash24_7 RTMP unwrap pattern) |
+| ING-7 | P2 | RTP loss handling beyond reorder: gap reporting metrics; optional **SMPTE 2022-1/-7 FEC** module (no Go lib exists — build in-house above pion/rtp). SMPTE 2022-7 hitless merge is also the recommended **input-redundancy** mechanism (see ING-13). | new |
+| ING-8 | P1 | Pluggable **IngestSource interface** so all transports normalize into one internal media model (publisher → bounded per-consumer queues, MediaMTX fan-out pattern). Must expose an **Events/error channel** (connection loss/reconnect/republish/discontinuity), not only a startup error (MEDIA-2). | new (MediaMTX architecture) |
+| ING-9 | P3 | **MoQT input** (subscribe from a MoQ relay; reverse of moqlivemock publisher). | moqlivemock/moqtransport |
+| ING-10 | P2 | RTSP ingest (optional) via gortsplib if a deployment requires it. | bluenviron/gortsplib |
+| ING-11 | P0 | **Backpressure & loss policy, ingest→demux edge**: bounded reorder/jitter window; on overflow, **drop-with-gap-accounting is permitted** (this edge is loss-tolerant) and increments a dropped-unit counter. Never blocks ingest read indefinitely. | new (keystone of NFR-3) |
+| ING-12 | P0 | **Hostile-input hardening**: all ingest/demux paths treat input as adversarial — bounded allocations on every length field (PMT `section_length`, PES lengths, descriptor loops), guard against CC-counter bombs / PID floods / PES-length lies; per-source packet/connection rate limits; SRT `streamid` and RTP/multicast source validation. A malformed packet MUST NOT panic the process (per-channel recover boundary, NFR-4) and MUST NOT amplify memory. CI fuzzes PMT/PES/RTP/SRT/eRTMP depacketizers (continuous, native Go fuzzing). | new |
+| ING-13 | P1 | **Input redundancy**: a channel MAY bind ≥2 sources (hot/standby or hot/hot) for one program with automatic failover on loss/degradation, no segment-grid disruption. SMPTE 2022-7 seamless hitless merge (ING-7) is the preferred hot/hot mode; hot/standby uses the input-loss detector (GEN-7). | new |
+
+### Demux & Elementary Streams (DEMUX)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| DEMUX-1 | P0 | Parse **PAT/PMT/PES**; reconstruct elementary streams; validate continuity counters; capture RAI/random-access flags; honor **PCR `discontinuity_indicator`** in the adaptation field (feeds DEMUX-10). | mp2ts-tools `ElStream`/`PESData`; go-astits |
+| DEMUX-2 | P0 | **Codec detection** by stream_type refined by descriptors: AVC 0x1b, HEVC 0x24, AAC 0x0f, MP2 0x03 (MPEG-1)/0x04 (MPEG-2), AC-3 (DVB desc 0x6a), **E-AC-3 (stream_type 0x87 / DVB desc 0x7a)**, SCTE-35 0x86, teletext (desc 0x56), DVB-sub (desc 0x59), SMPTE-2038 (desc 0xc4). **AC-4** detection added (in scope, PKG-1). | mp2ts-tools `codec.go` |
+| DEMUX-3 | P0 | **Parameter-set extraction & tracking** (SPS/PPS for AVC; VPS/SPS/PPS/SEI for HEVC) via hex-digest state machines; feed CMAF init descriptors; flag a paramset change in `MediaUnit` (MEDIA-1) so PKG/TIME can choose inband (avc3/hev1) carriage or trigger format adoption (TIME-6). | mp2ts-tools `AvcPS`/`HevcPS` + mp4ff `avc`/`hevc` |
+| DEMUX-4 | P0 | **PCR/PTS/DTS** handling in 90 kHz (33-bit wrap) and 27 MHz (PCR) domains; wrap-aware diff math; PCR-derived bitrate. Wrap handling MUST be consistent with the long-running 64-bit `tfdt.baseMediaDecodeTime` on the 240000 grid (TIME-3) and with wrap-aware SCTE-35 splice PTS (AD-2). | mp2ts-tools `SignedPTSDiff`/`PCRBitrate` |
+| DEMUX-5 | P0 | **Audio frame parsing** (ADTS/AAC, MP2, AC-3/E-AC-3 sync detection) for frame-exact A/V alignment and drift-free segmentation. | mp2ts-tools `AudioFramer` |
+| DEMUX-6 | P1 | **SDT** service-information extraction (service ID, service name, provider) for the monitoring UI. | go-astits `SDTData` |
+| DEMUX-7 | P0 | **SCTE-35 section extraction** from the cue PID (registration `CUEI`); deliver raw `splice_info_section` to the ad subsystem. | mp2ts-tools / Comcast scte35-go |
+| DEMUX-8 | P1 | Detect & route **teletext PES** (EN 300 472) and **DVB-sub PES** (EN 300 743) to the subtitle subsystem. | mp2ts-tools descriptors |
+| DEMUX-9 | P1 | **CEA-608/708 caption SEI extraction from the video ES** (`user_data_registered_itu_t_t35` in AVC/HEVC SEI) — the common live-caption path; carry into the cue model (SUB-2) and CMAF, and signal (SUB-9). Distinct from VANC passthrough (DEMUX-11). | new (mp2ts-tools SEI hooks) |
+| DEMUX-10 | P0 | **Discontinuity detection & response**: detect PCR `discontinuity_indicator`, PMT version change / PID remap, mid-stream resolution/framerate/codec change, and **PTS discontinuity (distinct from 33-bit wrap)**. Response policy: detect → re-anchor grid keeping `availabilityStartTime` fixed (TIME-8) → regenerate init if needed → **signal** (HLS `EXT-X-DISCONTINUITY` + bump `EXT-X-DISCONTINUITY-SEQUENCE`; DASH new Period or `presentationTimeOffset` reset). Clean announced changes route to format adoption (TIME-6); un-announced ones route here. | new |
+| DEMUX-11 | P2 | **SMPTE-2038 / VANC passthrough** (OP-47 teletext DID/SDID 0x43/0x02; CEA-608/708 in VANC) for SDI-over-IP cases. | mp2ts-tools `smpte2038.go` |
+| DEMUX-12 | P2 | **EIT (now/next) ingest** and content descriptors for program-level EPG (titles, start/duration); surfaced in UI/API (MON-5) and mapped to FAST program metadata (AD-9). | go-astits EIT |
+| DEMUX-13 | P2 | **HDR / colour signaling carriage**: parse VUI colour primaries/transfer/matrix and HDR static-metadata SEI (mastering-display `mdcv`, content-light `clli`); produce CMAF `colr`/`mdcv`/`clli` boxes and feed manifest signaling (PKG-13). Mandatory correctness path for HEVC/AV1 channels. | mp4ff colr/mdcv/clli; new SEI parse |
+| DEMUX-14 | P2 | **Loudness & AFD passthrough** (EBU R128 / ITU-R BS.1770 metadata passthrough or measurement; Active-Format-Description / aspect-ratio) for broadcast correctness. | new |
+
+### Internal Media Model (MEDIA)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| MEDIA-1 | P1 | Define **`MediaUnit`** (in `pkg/api`) as the single normalized type shared by IngestSource, demux, packager, gen, and Transcoder: `{TrackID, Payload (PES/frame), PTS, DTS, ArrivalTS, RAI/random-access flag, Discontinuity flag, ParamSetChange flag}`. Five interfaces depend on it; freeze its shape in M0/M1. | new |
+| MEDIA-2 | P1 | **Runtime event channel** on IngestSource (`Events()` or an error channel alongside the `MediaUnit` stream) reporting connection loss / reconnect / republish / source-switch / discontinuity, so GEN-7 filler switchover, ING-13 redundancy failover, and metrics (MON-11) are driven by real signals, not just `Start()` returning an error. | new |
+| MEDIA-3 | P1 | **Multi-rendition / multi-track binding model**: a channel groups N video renditions + M audio tracks + K subtitle tracks under one wall-clock grid, with per-track language/role/codec/bandwidth metadata feeding both DASH AdaptationSets and HLS rendition groups. | new |
+
+### Timing Model (TIME)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| TIME-1 | P0 | **Wall-clock segment grid**: segment N at media time `d·N` since epoch; constant `$Number$` SegmentTemplate; **immutable `availabilityStartTime`** (never changes across re-anchors, restarts, or format adoption — the enabler for stateless restart and active/active origins). | **dash24_7 `internal/segmenter/timing.go`** (lift verbatim) |
+| TIME-2 | P0 | **Video timescale = 240000** giving integer frame durations for 24/25/30/50/60 and the ×1001 fractional rates. **Clarification:** 240000 is the *video* timescale only. **Audio keeps its own 48000 timescale** in the init segment; one AAC frame (1024 samples @48k) = 5120 video ticks (240000/48000=5), which is integer, but audio segment boundaries still do not divide evenly onto the video grid — hence the documented per-segment audio-duration variance in TIME-4. 240000 buys integer *video* frame durations, not exact audio-grid alignment. | dash24_7 Timing |
+| TIME-3 | P0 | **Exact rational framerate** math (e.g. 60000/1001) — no float accumulation; `tfdt.baseMediaDecodeTime` is **64-bit, monotonically increasing, never wraps**, computed as Σ prior sample durations independent of the wrapping 90 kHz input. | dash24_7; mp4ff tfdt |
+| TIME-4 | P0 | **Audio/video alignment policy**: audio segment N starts at the first AAC frame ≥ video segment start; document per-segment audio-duration variance (AAC 1024 samples = 21.333 ms @48k). Alignment formula is expressed in the **audio (48000) timescale**, not on the video grid. **HE-AAC/SBR is out of MVP scope** (SBR doubles output to 2048 samples/frame and changes granularity); if added later, the formula must account for the doubled frame (see Open Questions). | dash24_7 `AudioSegmentStartSample` |
+| TIME-5 | P1 | **Drift / VFR handling**: detect fast/slow input clock; drop content (fast) / pad (slow) per DASH-IF Restricted Timing Model; warn on GOP-length change and re-anchor. | dash24_7 GoPTracker |
+| TIME-6 | P1 | **Format adoption** for clean announced changes: version-stamped URL spaces (`v{n}/`) + `minimumUpdatePeriod`; old version served one time-shift window. Pairs with inband paramset carriage (PKG-1) so SPS/PPS changes do not force a hard re-init mid-segment. | dash24_7 `-adopt` |
+| TIME-7 | P2 | Support a separate **MoQ media-time model** (UTC-modulo group IDs, integer ms) reusing the same grid formula. | moqlivemock `moqgroup.go` |
+| TIME-8 | P0 | **Timing anchor & re-anchor**: at channel start establish the inbound-PTS → wall-clock-grid offset (the PTS→epoch mapping). On PCR discontinuity / PTS wrap / encoder restart, re-anchor using DEMUX-10 **without changing `availabilityStartTime`**. This is the crux of mapping a real drifting/wrapping encoder feed onto the fixed grid; P0 for M1 correctness. | new (pairs with TIME-5) |
+| TIME-9 | P0 | **Segment/chunk duration policy** (separate from GOP): define target **segment duration**, target **chunk/LL-part duration** (≤333 ms part target, PKG-9), and their relation to GOP length; define behavior when **GOP does not evenly divide** the wall-clock segment (split / pad / re-anchor). GPAC's strict segment-vs-chunk separation is the design reference. | new (GPAC lesson) |
+| TIME-10 | P0 | **Production clock model**: grid anchoring and `prft`/ProducerReferenceTime use the **wall clock** (host assumed **NTP-synced**; document the assumption and the failure mode if not); durations/timeouts use **monotonic** time. Tests inject the clock via `?nowMS` (formalize the wall-vs-monotonic split). | new (formalizes NFR-5) |
+
+### Packaging — CMAF/fMP4, DASH, HLS (PKG)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| PKG-1 | P0 | **CMAF init segment** per track (ftyp+moov, mvex/trex), codec descriptors `avc1/avc3`, `hvc1/hev1`, AAC/AC-3/E-AC-3/**AC-4**, `stpp`/`wvtt`. **Codec-choice policy (reconciled with TIME-6/DEMUX-3):** use `avc1`/`hvc1` (out-of-band paramsets) for the **encrypted/FairPlay/Safari path** where players require it; use `avc3`/`hev1` (inband paramsets) for **resilient live** where mid-stream paramset changes occur. Not a blanket "prefer avc1/hvc1" rule. | **mp4ff** `CreateEmptyInit`/`AddEmptyTrack`/`SetHEVCDescriptor` |
+| PKG-2 | P0 | **Chunked CMAF media segments**: styp + **one moof+mdat per chunk** (never one big moof/segment); per-sample dur/size/flags/cto. | mp4ff `MediaSegment`/`CreateFragment`/`AddFullSample` |
+| PKG-3 | P0 | **Unified output**: emit DASH MPD and HLS multivariant over the **same** CMAF files; identical fixed GOP and timescale across both; the three views (DASH/HLS/MoQ) share one byte buffer in the segment store (OUT-2), never copies. | mp4ff + dash-mpd + hls-m3u8 |
+| PKG-4 | P0 | **DASH dynamic MPD**: `SegmentTemplate $Number$` (P0); `SegmentTimeline $Time$`/`$Number$` (P1); periodic publish, `MinimumUpdatePeriod`, `Profiles` incl. cmaf. | **dash-mpd** `NewMPD(DYNAMIC_TYPE)`/`SegmentTemplate` |
+| PKG-5 | P0 | **HLS**: MediaPlaylist (sliding window) + MasterPlaylist; `EXT-X-MAP` (CMAF init), `EXT-X-PROGRAM-DATE-TIME`, version auto-calc; audio/subtitle `EXT-X-MEDIA` renditions. | **hls-m3u8** `NewMediaPlaylist`/`SetMap` |
+| PKG-6 | P0 | **GOP/IDR alignment across all renditions and across A/V**: same media-sequence ↔ same wall-clock instant in every variant. At ingest, **verify cross-rendition GOP/IDR/timestamp alignment** for pre-encoded ladders (PKG-7) and alarm/reject on mismatch. | new (encoder/ingest contract) |
+| PKG-7 | P0 | **Multi-rendition ABR channel (no transcode)**: package N pre-encoded renditions of one program into **one DASH AdaptationSet** and **one HLS `EXT-X-STREAM-INF` ladder** with `BANDWIDTH`/`AVERAGE-BANDWIDTH`/`CODECS`/`RESOLUTION`/`FRAME-RATE`/`VIDEO-RANGE`. ABR is core MVP, not a transcoding extension (TRANS-4 only adds *transcode-generated* ladders). | mp4ff `CreateMultiTrackFragment`; dash-mpd/hls-m3u8 |
+| PKG-8 | P1 | **Multi-audio / multi-language**: multiple audio tracks per channel with DASH AdaptationSet `@lang` + `Role` (main/alternate/commentary/dub/description) and HLS `EXT-X-MEDIA TYPE=AUDIO` with `GROUP-ID`/`DEFAULT`/`AUTOSELECT`/`CHANNELS`/`CHARACTERISTICS`; audio-description and dialogue-enhancement signaling. | dash-mpd; hls-m3u8 EXT-X-MEDIA |
+| PKG-9 | P1 | **LL-DASH**: `availabilityTimeOffset`, `ServiceDescription` latency target/min/max, `Resync`, `prft` per chunk, HTTP chunked delivery of in-progress segments. | mp4ff `prft`/sidx; dash-mpd ATO/ServiceDescription |
+| PKG-10 | P1 | **LL-HLS**: `EXT-X-PART` (≤333 ms, sum to EXTINF to µs), `EXT-X-PRELOAD-HINT`, blocking reload (`_HLS_msn`/`_HLS_part`), `EXT-X-RENDITION-REPORT`, delta updates (`CAN-SKIP-UNTIL`/`EXT-X-SKIP`), ≥1 INDEPENDENT part/sec. Blocking-reload concurrency is bounded by OUT-9. | hls-m3u8 partial-segment + ServerControl |
+| PKG-11 | P1 | **sidx** for on-demand/range; **emsg** carriage for inband SCTE-35/events. | mp4ff `CreateSidx`/`EmsgBox` |
+| PKG-12 | P2 | **Trick-play**: DASH tiled-JPEG thumbnail AdaptationSet (`EssentialProperty thumbnail`); HLS `EXT-X-I-FRAME-STREAM-INF` I-frame playlist. | hi264/hi265 intra-decode |
+| PKG-13 | P1 | **HDR/colour manifest signaling**: emit DASH SupplementalProperty for colour and HLS `VIDEO-RANGE=SDR|HLG|PQ` from DEMUX-13; carry `colr`/`mdcv`/`clli` in init/segments. | dash-mpd / hls-m3u8 |
+| PKG-14 | P0 | **Single-period vs multi-period policy** (reconciles TIME-1 with AD-3/AD-10): **default = continuous single-period `$Number$` grid + EventStream/`emsg` + SGAI** for ad breaks (no period split on the main timeline). **Multi-period DASH is used only as the SSAI-stitch fallback** (AD-10) for players lacking Alternative-MPD/Interstitials, and for genuine program boundaries (AD-12). When SGAI replacement is active you do NOT also split the main timeline into periods for the same break. | new (resolves AD-3/AD-10 contradiction) |
+| PKG-15 | P0 | **Conformance for a live origin**: diff **init+media fMP4 boxes** (not whole live manifests) against Shaka/GPAC oracles with **frozen `?nowMS`**; validate manifests with DASH-IF conformance + Apple `mediastreamvalidator`. Manifest equivalence is **semantic, not byte-exact** (time-dependent fields differ); media-box equivalence is byte-exact with time frozen. | external oracle |
+
+### Subtitles & Captions (SUB)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| SUB-1 | P1 | **Teletext extraction** (EBU ETS 300 706): Hamming/parity deparity, magazine/page assembly, G0/G2 + national subsets, page filter → internal cue model. | **go-astisub** `ReadFromTeletext` (adapt to live shared demux) |
+| SUB-2 | P0 | **Canonical internal cue model** `{StartPTS, EndPTS, []Line(text+style), Region, Lang, Forced bool, Accessibility role}` feeding all outputs and fed by teletext, DVB-sub+OCR, and CEA-608/708 SEI (DEMUX-9). | new |
+| SUB-3 | P1 | **stpp/IMSC1 CMAF sparse track** (one TTML doc per sample/segment) — single text codec usable for both DASH and HLS. | mp4ff `SetStppDescriptor`; livesim2 `timesubs.go` templates |
+| SUB-4 | P1 | **wvtt/WebVTT CMAF sparse track** with `vttc`/`payl`/`sttg` cue samples and **`vtte` empty samples** for gaps. | mp4ff `VttcBox`/`vtte`; livesim2 `timesubs_wvtt.go` |
+| SUB-5 | P1 | **DVB-sub bitmap decode** (EN 300 743: page/region/CLUT/object segments → RGBA). No complete Go decoder exists locally — finish one or bridge ffmpeg `avcodec_decode_subtitle2`. | new / ffmpeg bridge |
+| SUB-6 | P1 | **Pluggable external OCR**: `OCREngine` interface (Tesseract via subprocess/gosseract, cloud, future ML) behind a process boundary; preprocessing (crop-to-text, invert to black-on-white, color reduction); cache by bitmap hash. Subprocess is **supervised** (OPS-2): on OCR-down, emit an empty/last cue and alarm rather than dropping the subtitle track or crashing. | new (Zattoo pattern) |
+| SUB-7 | P1 | **Manifest wiring**: DASH text AdaptationSet (`contentType=text`, `mimeType=application/mp4`, `codecs=stpp|wvtt`, `Role=subtitle`, per-language, timeline derived from video); HLS `EXT-X-MEDIA TYPE=SUBTITLES`. | dash-mpd / hls-m3u8; livesim2 `addTimeSubs` |
+| SUB-8 | P2 | Sidecar WebVTT/SRT export for debug. | go-astisub writers |
+| SUB-9 | P1 | **CEA-608/708 accessibility signaling**: from DEMUX-9, carry caption data in CMAF (in-band `cdat`/SEI passthrough as appropriate) and signal **DASH `Accessibility` descriptor (cea-608/cea-708)** and **HLS `EXT-X-MEDIA TYPE=CLOSED-CAPTIONS`** (and `CLOSED-CAPTIONS=NONE` where absent). Include accessibility roles (`Role=caption/description`, hard-of-hearing) and **forced-subtitle / `FORCED=YES`** handling (from SUB-2). | mp4ff; dash-mpd/hls-m3u8 |
+
+### Ad Signaling & Insertion (AD)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| AD-1 | P0 | **SCTE-35 decode** (binary, base64/hex), distinguish `splice_insert` vs `time_signal`+`segmentation_descriptor`. **Correct segmentation_type_id taxonomy (SCTE-35 2023r1):** `0x10/0x11` Program Start/End; `0x22/0x23` Break Start/End; `0x30/0x31` Provider Advertisement Start/End; `0x32/0x33` Distributor Advertisement Start/End; `0x34/0x35` **Provider Placement Opportunity Start/End**; `0x36/0x37` **Distributor Placement Opportunity Start/End**. Placement Opportunity (0x34–0x37) is the dominant ad-insertion signal and is semantically distinct from Advertisement (0x30–0x33). Read UPID, restrictions, `web_delivery_allowed`. | **Comcast/scte35-go** |
+| AD-2 | P0 | **Cue-point snapping**: map SCTE-35 splice PTS (`pts_time`, 33-bit, **wrap-aware** relative to the running media clock per DEMUX-4) to GOP/segment-aligned splice points (fixed-GOP assumption simplifies). | new |
+| AD-3 | P1 | **DASH SCTE-35 signaling**: MPD `EventStream` (`urn:scte:scte35:2014:xml+bin`) and/or inband `emsg`. Per PKG-14, **events on the single-period grid are the default**; period boundaries are NOT created for SGAI-replaced breaks. | dash-mpd `scte35.go`; mp4ff emsg |
+| AD-4 | P1 | **HLS SCTE-35 signaling**: `EXT-X-DATERANGE` `SCTE35-OUT/IN/CMD` (+ optional legacy CUE-OUT/IN, OATCLS). | hls-m3u8 `DateRange` |
+| AD-5 | P1 | **DASH SGAI**: Alternative-MPD Replace events with `InsertPresentation` URI, `earliestResolutionTimeOffset`, `returnOffset`, `maxDuration`; per-session interest-steered pod selection; impression beacons + session API. Session data subject to NFR-12 (retention/PII). | **livesim2 `sgai.go`/`sgai_ads.go`** (copy near-verbatim) |
+| AD-6 | P1 | **HLS Interstitials**: `EXT-X-DATERANGE CLASS=com.apple.hls.interstitial` + `X-ASSET-LIST` JSON, `X-RESUME-OFFSET`, `X-PLAYOUT-LIMIT`, `X-SNAP`, `X-RESTRICT`, `CUE`. | hls-m3u8 DateRange XAttrs; sgai-ad-proxy shapes |
+| AD-7 | P1 | **VAST/VMAP ad-server connection**: VAST 2.0–4.2 parse (haxqer/vast structs) + thin in-house VMAP/4.3 layer; ad request proxy with normalization, caching, metrics; trace-context/request-ID propagated across the call boundary (OPS-3). | nc-vastdeco patterns (use slog, not zerolog) |
+| AD-8 | P2 | **Ad-creative normalization**: transcode/condition creatives to channel's fixed GOP/framerate/codec/timescale before splicing; cache normalized HLS/CMAF assets. | ad-normalizer (Go) design template |
+| AD-9 | P2 | **FAST channel assembly**: VOD2Live timeline assembler placing CMAF clips/ad-pods on the fixed grid; discontinuities (HLS) / period boundaries (DASH); `Scheduler`/`AdResolver` adapter seams; V2L↔LIVE↔VOD state machine; program-level EPG metadata from DEMUX-12. | channel-engine model (emulate in Go) |
+| AD-10 | P2 | **Multi-period SSAI fallback** for players lacking Alternative-MPD/Interstitials (the only place the main timeline is split into periods for ads, per PKG-14). | dash-mpd multi-period |
+| AD-11 | P1 | **Wall-clock periodic break scheduling** (`p60:20` style) so all sessions share the schedule. | livesim2 |
+| AD-12 | P1 | **Blackout / restriction enforcement & program boundaries**: act on SCTE-35 `delivery_not_restricted` / `web_delivery_allowed` / `no_regional_blackout_flag` / `archive_allowed` / `device_restrictions` (regional/content-replacement blackout), and handle Program Start/End (0x10/0x11) to bound DASH periods / HLS discontinuities **independently of ad breaks** (distinct from AD-1 ad signals; uses PKG-14 multi-period only for true boundaries). | scte35-go; dash-mpd/hls-m3u8 |
+
+### Encryption / DRM (DRM)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| DRM-1 | P1 | **cbcs** (AES-128-CBC, 1:9 pattern) as converged default (FairPlay+Widevine+PlayReady from one key); **cenc** (AES-CTR) as secondary/legacy per-channel. **Hard constraint:** cbcs is **mandatory for FairPlay-on-HLS** (cenc/CTR will not play on Apple) — DRM-3's FairPlay HLS path requires cbcs. | **mp4ff** `EncryptSampleCbcs`/`CryptSampleCenc` |
+| DRM-2 | P1 | **Per-fragment encryption**: senc (per-sample IV + subsample ranges), saiz/saio, sinf/schm/schi/tenc in encrypted init; AVC/HEVC protect-range computation (slice header in clear). | mp4ff `InitProtect`/`EncryptFragment`/`GetAVC/HEVCProtectRanges` |
+| DRM-3 | P1 | **PSSH** build (Widevine, PlayReady; **FairPlay uses no PSSH box**) in moov, and **MPD/HLS signaling**: DASH `ContentProtection` cenc:pssh / DefaultKID; HLS `EXT-X-KEY`/`SESSION-KEY` per KEYFORMAT — **FairPlay HLS requires `EXT-X-KEY KEYFORMAT="com.apple.streamingkeydelivery"` + SAMPLE-AES (cbcs)** (ties to DRM-1). | mp4ff `NewPsshBox`; dash-mpd ContentProtection; hls-m3u8 Key |
+| DRM-4 | P1 | **CPIX key exchange** (DASH-IF 2.3 / SPEKE v2): `KeyProvider` interface with a `CPIXProvider` (EZDRM) impl; build a Go CPIX `encoding/xml` model (none exists locally). **CPIX/SPEKE transport over mutually-authenticated TLS.** | new + ezdrm-tmp glue (port; drop IV=KID single-key) |
+| DRM-5 | P0 | **Clear Key** provider (W3C systemID `e2719d58-…`) for local/CI testing of the full encrypt path; in-process verify via mp4ff decrypt. | mp4ff `DecryptFragmentWithKeys` |
+| DRM-6 | P2 | **Key rotation** aligned to GOP/segment boundaries: per-period KID/key, per-period PSSH, MPD periods / HLS session-key emission; KID-keyed decrypt for tests. | mp4ff (orchestration on top) |
+| DRM-7 | P1 | Subtitle/text tracks left in clear; CENC path must skip text AdaptationSets. | new |
+| DRM-8 | P1 | Secrets (laURL tokens, EZDRM u/p, FairPlay cert) referenced **indirectly** (env/file-ref/secret-manager, never literal in channel JSON — see OPS-5), slog-redacted; Prometheus counters for key-fetch failures / rotation events. | new |
+| DRM-9 | P1 | **Deterministic encryption IVs** derived from `{KID, segment number/grid position}` so two independent origins produce **byte-identical encrypted segments** (enables active/active per the non-goal note and OUT-8, and **idempotent writes to a shared encrypted archive**, ARC-1). | mp4ff (IV derivation on top) |
+| DRM-10 | P0 | **Fail-closed**: an encrypted channel MUST NEVER serve cleartext. If key material is unavailable (CPIX/SPEKE fetch fail, rotation key missing), the channel stops serving or serves slate **marked unavailable**, and alarms. Key material is **memory-only**, never persisted to ring/disk/segment store/thumbnails, and **zeroized on channel teardown**. (Gating requirement for the DRM milestone.) | new |
+| DRM-11 | P2 | **Clear-lead**: configurable initial unencrypted-segment window for fast startup (Shaka `--clear_lead` semantics), interacting with LL latency targets; must not violate DRM-10 beyond the configured lead. | mp4ff (orchestration) |
+| DRM-12 | P1 | **Transcryption-ready encryption**: encrypted segments MUST carry complete, self-contained sample-encryption metadata (senc per-sample IVs + subsample ranges, saiz/saio, slice-headers-in-clear protect ranges) so a downstream **transcryptor** can decrypt→re-encrypt to a new key — or cbcs→cenc reusing the same clear/protected ranges — **without re-packaging or bitstream parsing**. mp4ff output already has this shape; the requirement is to never regress it, verified by an encrypt→transcrypt→decrypt round-trip in CI. Serves asset re-keying, retroactive rotation, cross-scheme delivery, and per-recording nPVR keys on common-copy storage (`docs/system-architecture.md` §8). | mp4ff; new CI round-trip |
+| DRM-13 | P1 | **Key-period history**: every key period `{KID, scheme, wall-clock/segment range}` is recorded as a timeline event (ARC-3). When an encrypted archive tier is enabled this history is **as durability-critical as the media** (losing it bricks the archive): retention = lifetime of the longest-lived derived asset, snapshotted alongside the timeline. Content keys themselves remain in the KMS/CPIX domain (DRM-8/DRM-10) — the timeline stores KIDs and ranges, never keys. | new |
+
+### Content Generation & Resilience (GEN)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| GEN-1 | P0 | **hi264 slate/filler**: generate IDR + P_Skip frames matching live SPS/PPS; SMPTE bars or solid color; "No input HH:MM:SS" text/clock overlay. | **hi264** `GenerateIDR`/`AppendPSkipFrames`/`OverlayText` |
+| GEN-2 | P1 | **hi265 slate/filler** for HEVC channels. **Library confirmed present** (`github.com/Eyevinn/hi265`, depends on mp4ff v0.52.0). | **hi265** |
+| GEN-3 | P0 | **Silent AAC filler**: repeat a pre-generated 48k stereo silence frame on the audio grid. | dash24_7 `assets.AACSilence48kStereo` |
+| GEN-4 | P0 | **Seamless live↔filler switchover**: shared init segment + segment numbering; live ring preferred over filler cache; bounded ring (time-shift window) with FIFO eviction. | dash24_7 `live/ring.go` + server preference |
+| GEN-5 | P1 | **Default-format synthesis** when no input yet (hi264-generated SPS/PPS) so a channel serves slate before first ingest. | dash24_7 `DefaultStreamFormat` |
+| GEN-6 | P2 | Picture Timing SEI on generated frames for frame-accurate monitoring; custom branding/logo assets in slate. | hi264 `GeneratePicTimingSEI` |
+| GEN-7 | P0 | **Input-loss detection & switchover logic** (trigger for GEN-4): a configurable **loss timeout** to declare input down, **debounce/hysteresis** to prevent live↔filler flapping, defined behavior for **partial loss** (e.g. video present / audio gone → fill only the missing track), a **max-filler duration** after which the channel is declared dead and alarms (MON-11). Driven by MEDIA-2 events. | new |
+| GEN-8 | P1 | **Partial/corrupt-GOP policy** (demux→packager, distinct from full loss): on irrecoverable loss within an otherwise-live segment (missing reference frame, partial GOP, PTS gap), the packager MUST take a defined action — short segment / pad-with-last-frame / splice to filler mid-segment — never emit a corrupt segment and never block the grid. | new |
+
+### Output / Delivery (OUT)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| OUT-1 | P0 | **HTTP delivery origin** (chi): serve MPD (`application/dash+xml`), master/media playlists, init & media segments by extension; correct Content-Type/Content-Length. Binds to a **public listener separate from the control/UI/metrics listener** (SEC-1). | dash24_7/livesim2 server |
+| OUT-2 | P0 | **In-memory segment store** (bounded ring per channel) as default; optional disk spill (`-segdir`, quota-enforced per OPS-7). Holds full + in-progress segments; the DASH/HLS/MoQ views share one byte buffer (PKG-3). Ring and spill are the first two tiers of the `SegmentStore` seam (ARC-1); spill eviction is coarse per ARC-2. | dash24_7 segCache |
+| OUT-3 | P1 | **Chunked transfer** of in-progress segments for LL-DASH/LL-HLS; blocking-request/long-poll support (concurrency bounded by OUT-9). | new (livesim2 writeChunkedSegment) |
+| OUT-4 | P0 | **OutputWriter interface** abstracting DASH/HLS (and later MoQ). Designed up front against the **full** downstream set so M0 does not freeze a happy-path interface: `WriteInit`; **chunk-append + segment-complete signal + partial-readable** (LL, OUT-3/PKG-9/10); **period/discontinuity boundary** (AD-3/AD-10/AD-12/DEMUX-10); **key-rotation period change** (DRM-6); **segment removal on ring eviction**; **multi-track grouping within one segment** (PKG-7); `Manifest()`. | new |
+| OUT-5 | P2 | Optional HTTP PUT push to a downstream origin/CDN; CMAF-Ingest receiver consideration. Defined behavior on push-target failure (retry/backoff/drop+alarm), per OPS-7. | new |
+| OUT-6 | P1 | **Stateless URL config** (path/query) where practical; `?nowMS` determinism for reproducible tests. | livesim2 pattern |
+| OUT-7 | P0 | **Segment-store concurrency model**: single-writer/many-reader per segment; **partial-segment visibility** for LL (readers see consistent, monotonically-growing byte ranges, never torn writes); **long-poll wake** via cond/broadcast for `_HLS_msn`/`_HLS_part` and DASH blocking. State the synchronization primitives explicitly (per-segment cond + RWMutex/atomic length). Underpins OUT-2/OUT-3/PKG-9/PKG-10; **design in M1 even though LL manifest features land later** so the store is not rebuilt. | new |
+| OUT-8 | P1 | **Crash/restart contract**: segment numbering and `availabilityStartTime` are **recomputable from epoch+config** so the grid survives restart; in-memory DVR is **lost on restart unless `-segdir` spill is enabled**; document expected player behavior on origin restart and the active/active affordance (DRM-9). | new |
+| OUT-9 | P1 | **Public-origin abuse protection**: connection limits, **per-client blocking-reload caps** (LL-HLS/LL-DASH long-poll is a known goroutine/connection-exhaustion DoS surface), and request timeouts. | new |
+
+### Archive & Retrieval Seams (ARC) — system affordance
+
+Context: `docs/system-architecture.md` analyzes the full 24/7 + retrieval system (durable window, EPG catch-up, live-to-VOD harvest, common-copy nPVR, FAST virtual channels, MoQ FETCH). fluxpackr does **not** deliver those services; these requirements cut the seams so the packager slots in as its conditioning core without rework. They are design constraints on M0/M1 code, not new features.
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| ARC-1 | P1 | **Tiered `SegmentStore` seam**: the segment store (OUT-2) is specified behind one interface with tiers — RAM ring (always) → local spill (`-segdir`) → **write-through archive adapter** (interface only; object-store/packed-object backends are external components). Reads resolve across tiers through one API. Writes are **idempotent under grid-derived keys** (`channel/track/v{n}/$Number$`, TIME-1), so dual writers and restarts are conflict-free by construction. | new (sys-arch §3, §4.B; optional archive backend: TAMS adapter/facade at pack granularity, sys-arch §5.1) |
+| ARC-2 | P1 | **Coarse eviction contract**: every durable tier evicts by whole time-partitioned units (ring-file wrap, dir-per-hour, packed objects) — **never per-segment deletes, never refcounting/pinning**. Retention beyond the window is **harvest-by-copy** by an external consumer via the read API. Applies to `-segdir` spill from day one (OPS-7 quota enforcement = whole-unit drops). | new (sys-arch §5) |
+| ARC-3 | P1 | **Externalized timeline events**: every occurrence manifest regeneration depends on — discontinuity/re-anchor (DEMUX-10/TIME-8), format-adoption version switch (TIME-6), key-period change (DRM-6/DRM-13), SCTE-35 break/program/blackout (AD-1/AD-12), channel state change (GEN-7/MON-11) — is emitted as a typed, timestamped **`TimelineEvent`** to a `Timeline` sink (in-process default; external DB adapter later). **Regenerability invariant:** any manifest over any stored interval MUST be a pure function of (grid config, init segments, timeline events, interval). | new (sys-arch §3, §6) |
+| ARC-4 | P1 | **Stateless view generation**: DASH/HLS manifest code is callable as a pure function `(mediaRef, window, protocol, now) → manifest` with no hidden mutable state beyond ARC-3 inputs (formalizes OUT-6/`?nowMS`), so the same code serves in-process (OUT-1) or lifts into external view services (catch-up/start-over/virtual channels). | new (sys-arch §3, §4.B) |
+
+### MoQ I/O — MSF/CMSF (MOQ) — future
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| MOQ-1 | P3 | **MoQT output**: publish CMSF (CMAF chunks in MoQ objects) + MSF JSON catalog (draft-ietf-moq-msf/cmsf), one object = one chunk, UTC-modulo group IDs. | moqlivemock `pub`/`catalog`/`moqgroup` |
+| MOQ-2 | P3 | **LOCMAF v0.2 alternate tracks** (delta moof) with init dedup (CMAF+LOCMAF share initDataList). | moqlivemock `locmafv02` |
+| MOQ-3 | P3 | DRM (cenc/cbcs) survives CMAF→LOCMAF round-trip; MoQ subtitle tracks reuse the same CMAF sparse samples. | moqlivemock |
+| MOQ-4 | P3 | **quic-go v0.59.0 + webtransport-go v0.10.0** config (verified against the in-house pin): `EnableStreamResetPartialDelivery: true` on **all** QUIC configs (listeners/dialers/`http3.Server.QUICConfig`), call `webtransport.ConfigureHTTP3Server` (sets `ENABLE_WEBTRANSPORT`), `webtransport.Server.H3` is `*http3.Server`; uses the Eyevinn `webtransport-go` replace. ALPN **`moqt-16`** (confirmed in moqlivemock — tracks the targeted MoQ transport draft revision; re-verify when the draft bumps). **Corrects the draft's "v0.60".** | moqlivemock (matches MEMORY note) |
+| MOQ-5 | P3 | **MoQT input** subscribe path (reverse of publisher). | new (see ING-9) |
+
+### Monitoring & Ops (MON)
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| MON-1 | P0 | **slog** structured logging (TextHandler, UTC, injectable); **chi** routing; **Prometheus** metrics. | dash24_7/livesim2 conventions |
+| MON-2 | P0 | **Request-centric Prometheus set**: requests by `{kind, code}` (mpd/init/segment/preview/control), duration histograms; live-vs-filler labels; source-type (rtp/udp/srt/ertmp) and output-type (dash/hls/moq) labels; ingest jitter / frame-drop / format-change counters. (Necessary but **not sufficient** — see MON-11.) | livesim2/dash24_7 |
+| MON-3 | P1 | **Web UI**: stream list, input rates, format changes, error history, per-channel health. Behind auth + on the control listener (SEC-1). | dash24_7 landing page (extend) |
+| MON-4 | P1 | **Thumbnails** via hi264/hi265 **intra-decode** of latest IDR, throttled refresh; `/preview.jpg`. **Hardened:** decode runs over attacker-controlled bitstreams under a **hard CPU/time/memory budget**, a **panic-recovery boundary**, **at most one channel-thumbnail decode concurrently**, and **skip-on-error** (no retry-loop) so a malformed IDR cannot OOM/spin the monitor or the service. | hi264/hi265 decoder; dash24_7 preview |
+| MON-5 | P1 | **Channel info from SDT/EIT** (service/provider name; now/next program) surfaced in UI and `/api/streams`. | go-astits SDT/EIT |
+| MON-6 | P0 | `/healthz` (**liveness**, process up), `/metrics`, `/api/streams`; graceful shutdown (SIGINT/SIGTERM, see NFR-13). | dash24_7 |
+| MON-7 | P0 | **Config**: built-in < JSON file < CLI flag precedence; hierarchical (global, per-channel-input, per-output, DRM, ad). Secrets referenced indirectly (OPS-5). | dash24_7 `applyConfigFile` |
+| MON-8 | P1 | **TLS modes** (pick per deployment, not "TLS everywhere"): (a) **terminated-TLS / plaintext-behind-LB** for CDN-fronted origins (common, often correct), (b) **static `-cert/-key`**, (c) **ACME/Let's Encrypt** via certmagic for directly-internet-facing origins. ACME mode must define HTTP-01 vs DNS-01, cert persistence across restarts/replicas, and LE rate-limit handling. Minimum TLS version / cipher policy defined. | livesim2 certmagic |
+| MON-9 | P1 | **Multi-channel hub**: concurrent channels with per-channel isolation/failure domains; **atomic, validated hot config reload** (OPS-5); Control API. | dash24_7 hub; MediaMTX control API |
+| MON-10 | P1 | **Auth on UI/control/ingest** (raised from P2): UI and Control API require auth; ingest endpoints authenticated; DRM key-delivery hardening. | new |
+| MON-11 | P0 | **Packager-health SLI metrics** (independent of HTTP request metrics): `segment_freshness_seconds` (now − last-published-segment-end) **[primary liveness SLI]**; `channel_state` enum gauge `{LIVE, FILLER, DEGRADED, STOPPED}` + time-in-state; `segments_missed_deadline_total`; `segment_production_rate` vs expected; `ring_fill` / `eviction` / `time_shift_depth` gauges (OUT-2); `ingest_clock_skew_seconds` (PTS/PCR-vs-walltime, ties to TIME-5/TIME-8); per-edge `queue_depth` + `dropped_units_total` (NFR-3/ING-11); A/V drift / re-anchor counters; goroutine-count-per-channel / leak indicator. Request histograms alone show "green" while a channel is silently dead on filler — these prevent that. | new |
+| MON-12 | P1 | **Metric cardinality control**: cap label cardinality; **no high-cardinality labels** (session ID / UPID / client IP) on counters; documented metric/label naming contract. Channel IDs (operator free-text) bounded/validated. | new |
+| MON-13 | P1 | **Tracing / request-ID propagation** across the control plane and external-call boundaries (ad server AD-7, OCR subprocess SUB-6, CPIX/EZDRM DRM-4) — a correlation ID / OpenTelemetry span so per-session ad/DRM failures are debuggable in prod. | new |
+| MON-14 | P1 | **Readiness vs liveness**: `/readyz` reflects **actual on-grid segment production** (node has ≥1 channel producing), separate from `/healthz`. Per-channel health in `/api/streams` suitable for LB steering. A node all-on-filler with dead inputs must not report ready. | new |
+| MON-15 | P1 | **Alerting & runbook**: define the alarmable condition set (input loss > N s; stuck-on-filler > N s; segment-deadline misses; key-fetch / DRM-rotation / cert-renewal failure; ring saturation; OCR/transcode subprocess crash-loop) **as first-class metrics designed for alerting**, with documented thresholds and an operator runbook. Define **SLOs**: availability, segment-availability latency, time-to-recover-to-slate. | new |
+
+### Operability, Security & Deployment (OPS / SEC) — cross-cutting
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| SEC-1 | P1 | **Control-plane isolation**: monitoring UI, Control API, and `/metrics` bind to a **separate listener/interface** from the public delivery origin (OUT-1); `/metrics` is NOT exposed on the public origin port. | new |
+| OPS-1 | P1 | **Admission control & per-channel resource accounting**: documented cost model (passthrough vs encrypt vs transcode vs LL), enforced max-channel / CPU / memory budgets, and **rejection (not silent degradation)** of channel creation when the node is saturated. A "channel" is not uniform — a transcode+LL+encrypt channel costs far more than passthrough. | new |
+| OPS-2 | P1 | **Subprocess supervision** for OCR (SUB-6), ffmpeg/gst transcode (TRANS-2/3): supervised restart with backoff, crash-loop detection, zombie/orphan reaping, child resource limits (rlimit/cgroup), and **graceful degradation** when the subprocess is unavailable (defined fallback, not crash). | new |
+| OPS-3 | P1 | **Soak / longevity test**: multi-day soak at target channel count exercising live↔filler churn, format adoption, key rotation, and LL blocking reloads; **gate releases on zero fd/memory/goroutine growth**. Plus a load test at the "tens of channels" target. | new |
+| OPS-4 | P1 | **Supply-chain integrity**: `govulncheck` + container image scan in CI; SBOM per release; pinned/vendored deps (ties to NFR-10); signed release artifacts. The **OCR (gosseract→Tesseract/Leptonica, cgo)** and **go-gst (cgo)** paths are flagged for their license + cgo footprint like any build-tagged C dependency. | new |
+| OPS-5 | P1 | **Config safety**: hot reload (MON-9) is **atomic and validated per channel** — invalid config is rejected and the running config retained (a typo cannot take down running channels); **secrets referenced indirectly** (env / file-ref / secret-manager), never literal in channel JSON (consistent with DRM-10 "keys never on disk"); define **source-of-truth reconciliation** between the config file and Control-API mutations (declarative vs imperative). | new |
+| OPS-6 | P2 | **Deployment image**: minimal/distroless multi-arch (amd64+arm64) image, **non-root**, read-only rootfs; documented Dockerfile + Helm/compose example; image-scan gate. | new |
+| OPS-7 | P2 | **Disk-quota & spill behavior**: `-segdir` spill (OUT-2) and any local caches enforce a quota with eviction; defined behavior on **ENOSPC** (stop spilling / drop to memory-only / alarm) — never crash. Defined behavior for OUT-5 push-target failure. | new |
+
+### Transcoding Plugin Interface (TRANS) — extension
+
+| ID | Pri | Requirement | Maps to |
+|----|-----|-------------|---------|
+| TRANS-1 | P2 | Define a Go **`Transcoder`/`Engine` interface**; native passthrough is the default (no transcode). **Note the impedance mismatch:** passthrough operates on the demuxed `MediaUnit` model (MEDIA-1) while subprocess backends consume/produce encoded byte streams or raw frames — the interface must explicitly own the serialization / format-negotiation surface (pixel format, GOP-alignment contract with PKG-6, paramset re-extraction) at the process boundary rather than pretend a subprocess fits a `chan MediaUnit` signature unchanged. | new |
+| TRANS-2 | P2 | **ffmpeg subprocess** backend (no cgo, isolated failure domain, supervised per OPS-2) for transcode/ABR-ladder/slate fallback; require LGPL/user-supplied binary (avoid GPL/nonfree/fdk-aac in any redistributed build). | ext:ffmpeg |
+| TRANS-3 | P3 | Optional **go-gst** backend behind a build tag, isolated in a worker process (cgo build weight, crash blast-radius). | ext:gstreamer |
+| TRANS-4 | P3 | **Transcode-generated** multi-bitrate ABR ladder; GOP/IDR aligned across the ladder (PKG-6). (Packager-side ABR from pre-encoded renditions is PKG-7, already MVP.) | TRANS-1 + PKG-6/PKG-7 |
+
+---
+
+## Non-Functional Requirements (NFR)
+
+- **NFR-1 (Performance)** P0: mp4ff `SliceReader`/`SliceWriter` hot paths, lazy-mdat where seekable, zero-copy where possible; single-core packaging of 1080p60 well under real-time.
+- **NFR-2 (Throughput/Scale)** P1: One supervised service hosts many channels (target ≥ tens of HD channels per node); bounded per-channel memory (rings); no unbounded disk writes. **Quantify**: ring depth = f(time-shift window, segment duration); the DASH/HLS/MoQ views share one byte buffer (PKG-3); include a worked per-HD-channel memory estimate (renditions × window × (full+partial segments)). "Bounded" must be a number, not an aspiration. Enforced by OPS-1.
+- **NFR-3 (Backpressure & loss, per edge)** P0: Specify per pipeline edge the queue bound + overflow action + whether loss is allowed: **ingest→demux** = bounded reorder window, **drop-with-gap-accounting allowed** (ING-11); **demux→packager** = **MUST NOT drop** (block or switch to filler GEN-8); **packager→HTTP reader** = drop/disconnect slow clients freely. Measured by MON-11. This is the missing keystone of "slow consumer never stalls ingest".
+- **NFR-4 (Reliability & isolation)** P0: Per-channel failure isolation via an explicit concurrency/ownership model — **context propagation** through the per-channel stage chain, defined **goroutine ownership/close discipline** (who closes each `chan MediaUnit`), a **`recover()` panic boundary per channel**, and **supervised restart** on stage failure. Seamless filler on input loss; re-anchor on GOP/format change without crashing; deterministic recovery. "Tens of HD channels" ⇒ hundreds–thousands of goroutines — cleanup discipline is written down, not implicit.
+- **NFR-5 (Determinism/Testability)** P0: Injectable clock & logger throughout; `?nowMS`; golden-file tests for TS-in→CMAF-out; conformance + diff-vs-oracle in CI with the **live-origin diff strategy of PKG-15** (frozen time, media-box byte-diff, semantic manifest equivalence).
+- **NFR-6 (Security)** P1: Hostile-input hardening (ING-12) as a first-class P0 requirement in M1; secrets redacted (DRM-8) and indirectly referenced (OPS-5); fail-closed DRM (DRM-10); control-plane isolation + auth (SEC-1/MON-10); no IV=KID; CPIX-driven keys; TLS per deployment mode (MON-8).
+- **NFR-7 (Deployment)** P0: Single static pure-Go binary (no cgo in core; SRT-cgo, go-gst, gosseract strictly behind build tags); version stamping via ldflags; container-friendly (OPS-6); graceful shutdown (NFR-13).
+- **NFR-8 (Go toolchain)** P0: Target a **specific pinned minor (current floor: Go 1.26, dash24_7 is 1.26.3)** with a toolchain-directive policy, not an open-ended `>=` — pre-1.0 deps (NFR-10) frequently bump their `go` directive and can silently raise the floor; pin for reproducible builds. (Per-library version/date assertions throughout are point-in-time and MUST be re-verified at coding time.)
+- **NFR-9 (Licensing)** P0: Core deps MIT/BSD/Apache-2.0 (mp4ff MIT, dash-mpd MIT, hls-m3u8 BSD-3, gosrt MIT, hi264/hi265 MIT, go-astits/gortmplib/mediacommon MIT, pion/rtp MIT, x/net BSD, scte35-go Apache-2.0). **Do not embed GPAC** (LGPL-2.1 **with a Motion Spell commercial dual-license**) or a GPL/nonfree ffmpeg. Precise risks to avoid: (a) cgo/static-linking GPAC; (b) shipping or auto-pulling a GPL+nonfree+libfdk-aac (**non-redistributable**) ffmpeg in any image. **libsrt is MPL-2.0** (file-level copyleft with source-availability obligations for modified files) — relevant because srtgo (cgo, build-tag, ING-4) links it; state it explicitly. **gosseract** is MIT but links Tesseract/Leptonica (Apache-2.0/BSD) and pulls cgo + the Tesseract C lib — flag like go-gst. go-gst + gst-plugins-rs (MPL-2.0) only behind a build tag.
+- **NFR-10 (API stability)** P1: Pin mp4ff/gortmplib (both warn pre-1.0/unstable); vendor or version-lock; wrap volatile APIs behind internal adapters.
+- **NFR-11 (Interface-freeze discipline)** P1: `OutputWriter` (OUT-4), `IngestSource`+`MediaUnit` (ING-8/MEDIA-1/2), and `SegmentStore`+`Timeline` (ARC-1/ARC-3) are designed in M0/M1 against the **full** downstream requirement set (LL, multi-period, multi-track, removal, events, archive tiers, timeline regenerability) — OR explicitly marked provisional with a budgeted refactor. M0's "freeze + golden-test harness" must not calcify a happy-path interface that M5/M6/M7 then break.
+- **NFR-12 (Privacy/retention)** P1: Ad session/beacon data (AD-5/AD-7) and access logs define retention + PII handling (GDPR; EU context). Session identifiers are NOT emitted as Prometheus labels (MON-12).
+- **NFR-13 (Graceful drain / zero-downtime deploy)** P0: On SIGTERM, **fail readiness** (MON-14), stop accepting new sessions, **continue serving in-window segments and complete in-flight LL chunks** for a configurable drain deadline before exit — so rolling deploys don't break live players. Bare exit-on-SIGTERM is insufficient.
+
+---
+
+## Architecture Sketch
+
+### Proposed module / package layout (`github.com/Eyevinn/fluxpackr`)
+
+```
+cmd/fluxpackr/            main, subcommands (serve/record), config precedence, slog, version
+internal/ingest/         IngestSource impls: udp, rtp, srt, ertmp, (moq) + jitter/reorder + redundancy + hardening
+internal/demux/          PAT/PMT/PES, codec detect, paramset SM, SCTE-35/SDT/EIT/sub/SEI routing, discontinuity detect
+internal/media/          internal media model: MediaUnit, Track, Sample, ParamSets, cue model, descriptors
+internal/timing/         wall-clock grid, 240000 video timescale, rational fps, A/V align, anchor/re-anchor, clock
+internal/packager/       CMAF init/segment/fragment (mp4ff), emsg, sidx, prft, chunking, ABR ladder grouping, HDR boxes
+internal/dash/           dash-mpd gen, SegmentTemplate/Timeline, single/multi-period policy, LL-DASH
+internal/hls/            hls-m3u8 master/media, EXT-X-MAP, LL-HLS parts, interstitials, discontinuity
+internal/crypto/         KeyProvider, CPIX model, cenc/cbcs (mp4ff), PSSH, deterministic IV, rotation, clearkey, fail-closed
+internal/subs/           teletext (go-astisub), dvbsub decode, OCREngine, CEA-608/708 SEI, stpp/wvtt carriage
+internal/ads/            SCTE-35 model (scte35-go), blackout/program-boundary, SGAI (dash+hls), VAST/VMAP, FAST, beacons
+internal/gen/            hi264/hi265 slate, AAC silence, default format, seamless ring, input-loss detector
+internal/store/          tiered SegmentStore (ARC-1): ring, single-writer/many-reader, partial visibility, long-poll wake, spill + coarse eviction, archive-adapter seam
+internal/timeline/       TimelineEvent model + Timeline sinks (ARC-3): in-process default, external DB adapter later
+internal/output/         OutputWriter, HTTP delivery origin (chi), chunked transfer, abuse protection
+internal/moq/            (P3) MSF/CMSF publish, LOCMAF, catalog (moqlivemock-derived)
+internal/hub/            multi-channel orchestration, per-channel lifecycle/supervision, admission, control API
+internal/monitor/        web UI, hardened thumbnails, SDT/EIT info, Prometheus (SLI), tracing, healthz/readyz
+internal/transcode/      Transcoder interface + ffmpeg-subprocess (build-tag go-gst), subprocess supervision
+pkg/api/                 stable types: MediaUnit, OutputWriter, OCREngine, KeyProvider, AdProvider, Transcoder, SegmentStore, TimelineEvent
+```
+
+### Concurrency, store, and timing — the load-bearing contracts (read before coding M1)
+
+- **Per-channel pipeline**: a supervised set of goroutines (ingest → demux → [transcode] → packager → store), context-cancelled together; each `chan MediaUnit` has a single owner that closes it; a `recover()` boundary per channel turns a stage panic into a supervised restart, not a process crash (NFR-4).
+- **Backpressure per edge** (NFR-3/ING-11/GEN-8): ingest→demux may drop with gap accounting; demux→packager must not drop (block/filler); packager→reader may drop/disconnect.
+- **Segment store** (OUT-7): single-writer/many-reader per segment, partial-readable with a length-broadcast cond for LL long-poll; designed in M1 even though LL manifest features ship later.
+- **Timing anchor** (TIME-8/TIME-10): inbound PTS mapped to the epoch grid once; re-anchored on discontinuity without moving `availabilityStartTime`; wall clock (NTP) for the grid/prft, monotonic for durations.
+
+### Key pluggable interfaces
+
+```go
+// Ingest: every transport normalizes into the internal media model and reports runtime events.
+type IngestSource interface {
+    Start(ctx context.Context) (<-chan MediaUnit, error) // primary media stream
+    Events() <-chan SourceEvent                          // connection loss/reconnect/republish/discontinuity (MEDIA-2)
+    Describe() SourceInfo
+    Close() error
+}
+
+// MediaUnit: shared by ingest/demux/packager/gen/transcode (MEDIA-1).
+type MediaUnit struct {
+    TrackID        TrackID
+    Payload        []byte // PES/frame
+    PTS, DTS       int64
+    ArrivalTS      time.Time
+    RandomAccess   bool
+    Discontinuity  bool
+    ParamSetChange bool
+}
+
+// OCR: out-of-process, supervised; Tesseract/cloud/ML swappable.
+type OCREngine interface {
+    Name() string
+    Recognize(ctx context.Context, b SubBitmap, hintLang string) (OCRResult, error)
+}
+
+// DRM/keys: CPIX(EZDRM/SPEKE) | Static | ClearKey. Fail-closed; deterministic IVs.
+type KeyProvider interface {
+    Keys(ctx context.Context, channelID string, period int) (KeyMaterial, error) // {KID,Key,IVSeed,[]PSSH,Scheme}
+}
+
+// Ads: VAST/VMAP/SGAI resolution per session, with trace context.
+type AdProvider interface {
+    Resolve(ctx context.Context, req AdRequest) (AdResponse, error)
+}
+
+// Transcode: default passthrough (MediaUnit in/out); subprocess backends own the byte/raw-frame boundary.
+type Transcoder interface {
+    Process(ctx context.Context, in <-chan MediaUnit) (<-chan MediaUnit, error)
+    Capabilities() TranscodeCaps
+}
+
+// Output: DASH | HLS | MoQ writers share the segment store; designed for LL + multi-period + multi-track + removal.
+type OutputWriter interface {
+    WriteInit(track TrackID, init []byte) error
+    BeginSegment(track TrackID, num int64) (SegmentWriter, error) // chunk-append + Complete()
+    StartPeriod(boundary PeriodBoundary) error                   // discontinuity / key-rotation / blackout
+    RemoveSegment(track TrackID, num int64) error                // ring eviction
+    Manifest() ([]byte, string /*contentType*/, error)
+}
+
+// Store: tiered (RAM ring → spill → archive adapter); idempotent grid-keyed writes; coarse eviction (ARC-1/2).
+type SegmentStore interface {
+    PutInit(track TrackRef, version int, data []byte) error
+    AppendChunk(track TrackRef, seg int64, chunk []byte) error // hot tier; partial-readable (OUT-7)
+    CompleteSegment(track TrackRef, seg int64) error           // triggers write-through to lower tiers
+    Read(track TrackRef, seg int64) (io.ReaderAt, int64, error)
+}
+
+// Timeline: typed events all manifest regeneration derives from (ARC-3); KIDs and ranges, never keys (DRM-13).
+type Timeline interface {
+    Append(ev TimelineEvent) error // Discontinuity | Version | KeyPeriod | Scte35 | Program | State
+    Query(from, to time.Time) ([]TimelineEvent, error)
+}
+```
+
+---
+
+## Reuse Matrix
+
+| Subsystem | Decision | How / Justification |
+|-----------|----------|---------------------|
+| fMP4/CMAF boxes, init/segment/fragment, emsg, sidx, prft, **cenc+cbcs**, PSSH, colr/mdcv/clli | **REUSE — mp4ff** | Pure-Go, MIT, covers every box + Common Encryption incl. cbcs (verified: `mp4/crypto.go` has cbcs/cenc); ffmpeg/GStreamer cannot do cbcs on the DASH path; already the engine in dash24_7/moqlivemock. |
+| DASH MPD generation | **REUSE — dash-mpd** | Full 6th-Ed schema incl. SCTE-35, ContentProtection, SGAI Alternative-MPD, LL-DASH; production-proven in livesim2/dash24_7. |
+| HLS playlists | **REUSE — hls-m3u8** | RFC 8216bis-aligned, DateRange/Interstitials/LL-HLS/SAMPLE-AES; Eyevinn-maintained replacement for grafov/m3u8. |
+| Wall-clock timing, rational fps, A/V alignment, anchor | **REUSE (lift) — dash24_7** | `internal/segmenter/timing.go` (verified present) is exact for all standard rates; extend with explicit anchor/re-anchor (TIME-8). |
+| TS demux, codec detect, paramset SM, PCR/PTS, SCTE-35/SDT/EIT, audio framing, caption SEI | **REUSE (adapt) — mp2ts-tools** | Battle-tested two-tier (go-astits + gots) demux; `ElStream`/`AvcPS`/`AudioFramer` reusable; add E-AC-3/AC-4 detect, CEA-608/708 SEI extract, discontinuity hooks; built on mp4ff. |
+| SGAI (DASH alt-MPD + HLS interstitial), SCTE-35 emsg, session/beacon | **REUSE (copy) — livesim2** | Reference impl of Ed.6 Alternative-MPD, periodic break scheduling, pod steering, beacons, Prometheus middleware. |
+| SCTE-35 binary decode | **WRAP external — Comcast/scte35-go** | Apache-2.0, maintained; clean splice_insert/time_signal/segmentation API. Verify current revision (2023r1 taxonomy) at coding time. |
+| Slate/filler video | **REUSE — hi264 + hi265** | Pure-Go IDR+P_Skip matching live SPS/PPS; **hi265 verified present** (`github.com/Eyevinn/hi265`, mp4ff v0.52.0) — corrects research that said it didn't exist. hi264 APIs verified: `GenerateIDR`/`AppendPSkipFrames`/`OverlayText`/`GeneratePicTimingSEI`. |
+| AAC silence, seamless switchover, format versioning, preview, ring | **REUSE (lift) — dash24_7** | Verified: `assets.AACSilence48kStereo`, `internal/live/ring.go`, `/preview.jpg` intra-decode, `-adopt` versioning, config precedence. |
+| Teletext decode | **REUSE — go-astisub** | Complete EBU teletext decoder + WebVTT/TTML writers; adapt batch reader to live shared demux. |
+| stpp/wvtt CMAF subtitle carriage | **REUSE (template) — mp4ff + livesim2** | mp4ff has stpp/wvtt/vttc/vtte; livesim2 `timesubs*.go` is a working sparse-track generator. |
+| DVB-sub bitmap decode | **BUILD NEW (or ffmpeg bridge)** | No complete Go EN 300 743 decoder exists locally (stubs/constants only). |
+| OCR | **WRAP external (plugin, supervised)** | Tesseract/cloud behind `OCREngine` process boundary; gosseract path is cgo+Tesseract/Leptonica — keep behind a build tag, flag license/footprint (OPS-4). |
+| SRT ingest | **REUSE — Eyevinn/gosrt** | Pure-Go MIT fork in-house; srtgo (cgo, links libsrt MPL-2.0) optional behind build tag. |
+| eRTMP ingest | **WRAP — bluenviron/gortmplib + mediacommon** | Purpose-built for E-RTMP v2 multitrack/HEVC/AV1/Opus; the user's existing rtmp2mp4 uses legacy yutopp/go-rtmp (no eRTMP), so this is a **net-new dependency** — verify the actual demuxable audio FourCC set before advertising ING-5 codecs. |
+| RTP framing | **WRAP — pion/rtp** | Mature MIT, defines PayloadTypeMP2T; header only (feed payload to demux). RFC 3551 for PT=33. |
+| Ingest architecture (fan-out, control API) | **STUDY — MediaMTX** | Blueprint for protocol-agnostic publisher/reader with bounded queues. **Caveat:** MediaMTX drops the slow *reader*, correct for a router but WRONG demux→packager — adopt its fan-out but apply per-edge loss policy (NFR-3). Import its libraries, not the server. |
+| VAST/VMAP + ad-server proxy | **WRAP + emulate — haxqer/vast, nc-vastdeco, ad-normalizer** | haxqer for VAST≤4.2 structs; nc-vastdeco for proxy/caching pattern (use slog); ad-normalizer (Go) for creative-normalization design. |
+| DRM key exchange (CPIX/SPEKE) | **BUILD NEW + port ezdrm-tmp** | No Go CPIX lib locally (verified ezdrm-tmp vendors mp4ff + has video/audio encrypt glue); port EZDRM glue but **replace IV=KID/single-key** with CPIX-driven keys + deterministic IVs (DRM-9), mTLS transport. |
+| MoQ output (MSF/CMSF/LOCMAF) | **REUSE (P3) — moqlivemock** | Catalog/track binding, LOCMAF v0.2, wall-clock groups; **quic-go v0.59.0 + Eyevinn webtransport-go replace, ALPN moqt-16** (verified in go.mod); publisher-only (build subscriber for input). |
+| Transcode/ABR | **WRAP external (optional) — ffmpeg / go-gst** | Behind `Transcoder`; subprocess ffmpeg default; never cgo in core; avoid GPL/nonfree builds. **Note:** packager-side ABR (PKG-7) does NOT use this — it is for transcode-generated ladders only. |
+| Packaging conformance | **WRAP external (oracle) — Shaka / GPAC / mediastreamvalidator** | Diff media boxes (frozen time) + validate manifests semantically (PKG-15); never embed (C/LGPL/non-Go). |
+
+---
+
+## Roadmap
+
+**Milestone 0 — Skeleton & conventions (P0 infra)**
+ING-8, MEDIA-1, MEDIA-2, OUT-4, ARC-1, ARC-3, ARC-4 (interface design), MON-1, MON-6, MON-7, NFR-1, NFR-4, NFR-5, NFR-7, NFR-8, NFR-11: module layout, chi+slog+Prometheus, config precedence, injectable clock/logger, version stamping, golden-test harness, **interfaces designed against the full downstream set (OutputWriter LL/multi-period/multi-track/removal; IngestSource events; MediaUnit shape; SegmentStore tiers + idempotent grid keys; TimelineEvent taxonomy; stateless view signature) — not happy-path frozen**, per-channel supervision/recover skeleton.
+
+**Milestone 1 — Simplest end-to-end pipe + foundations (UDP/RTP TS → CMAF → DASH+HLS, multi-rendition, hardened)**
+ING-1, ING-2, ING-3, ING-11, ING-12, DEMUX-1..5, DEMUX-10, TIME-1..4, TIME-8, TIME-9, TIME-10, PKG-1..7, PKG-14, PKG-15, OUT-1, OUT-2, OUT-7, ARC-1, ARC-2, ARC-3 (initial emission: discontinuity/re-anchor, version switch, state), MON-2, MON-11, NFR-3. Deliverable: a UDP/RTP TS channel served as conformant unified DASH+HLS on the wall-clock grid with a **pre-encoded ABR ladder**, correct PTS→grid anchoring + discontinuity re-anchor, **hostile-input fuzzing of the demux as it's built**, the segment-freshness/channel-state SLIs, the single-vs-multi-period policy fixed, and the LL-capable store concurrency model in place (LL manifests later) — built as the first two `SegmentStore` tiers with coarse eviction and timeline-event emission from day one. Diffed against Shaka/GPAC with frozen time.
+
+**Milestone 2 — Resilience, slate & operability (always-on channel)**
+GEN-1, GEN-3, GEN-4, GEN-5, GEN-7, GEN-8, DRM-5, MON-3, MON-4, MON-5, MON-14, MON-15, SEC-1, MON-10 (UI/control auth), DEMUX-6, NFR-13, OUT-8. Deliverable: seamless live↔filler with a real input-loss detector (timeout/hysteresis/partial-loss/max-filler), partial-GOP policy, hi264 slate, AAC silence, Clear Key (CI), **hardened** thumbnails, SDT info, basic web UI behind auth on an isolated control listener, readiness vs liveness, alert/runbook surface, graceful drain.
+
+**Milestone 3 — More ingest, redundancy, HDR (SRT, eRTMP)**
+ING-4, ING-5, ING-6, ING-13, GEN-2, TIME-5, TIME-6, DEMUX-13, PKG-13, MON-9, MON-8, OPS-1, OPS-2, OPS-3, OPS-5. Deliverable: SRT + eRTMP contribution with jitter buffer, input redundancy/failover, HEVC slate (hi265), HDR colour signaling (rides with HEVC), drift/format-adoption, codec-coverage expansion (E-AC-3/AC-4/AV1 detect+package paired with eRTMP so ingest/package claims stay consistent), multi-channel hub with admission control, atomic config reload, subprocess supervision, soak test, TLS modes.
+
+**Milestone 4 — Encryption/DRM (production, fail-closed)**
+DRM-1, DRM-2, DRM-3, DRM-4, DRM-7, DRM-8, DRM-9, DRM-10, DRM-12, DRM-13, NFR-6. Deliverable: cbcs (+cenc) multi-DRM via CPIX/EZDRM with PSSH + MPD/HLS signaling; FairPlay-cbcs-on-HLS constraint enforced; **DRM-10 fail-closed is a gating requirement**; deterministic IVs; mTLS CPIX; secrets handling; encrypt→transcrypt→decrypt round-trip in CI; key periods recorded as timeline events.
+
+**Milestone 5 — Ad signaling & SGAI**
+AD-1..7, AD-11, AD-12, PKG-11. Prereq: PKG-14 single-vs-multi-period policy already decided in M1. Deliverable: SCTE-35→SGAI for DASH (Alternative-MPD) and HLS (Interstitials) with VAST connection, correct PO/Ad segmentation taxonomy, blackout/program-boundary enforcement, GOP-snapped wrap-aware splices, session/beacon tracking with trace IDs (MON-13) and retention/PII (NFR-12).
+
+**Milestone 6 — Subtitles, captions & low-latency**
+SUB-1..7, SUB-9, DEMUX-9, PKG-9, PKG-10, OUT-3, OUT-9, PKG-12. Deliverable: teletext→stpp/wvtt, DVB-sub+OCR plugin, **CEA-608/708 SEI extraction (the common live-caption path, P1)** + accessibility/forced signaling, LL-DASH/LL-HLS chunked delivery on the M1 store, blocking-reload abuse protection, trick-play thumbnails.
+
+**Milestone 7 — FAST/VAST channels & advanced ads**
+AD-8, AD-9, AD-10, DEMUX-12, DRM-6, DRM-11, SUB-8. Deliverable: VOD2Live FAST channels from clips with creative normalization + EPG, multi-period SSAI fallback, key rotation, clear-lead.
+
+**Milestone 8 — Hardening & supply chain (cross-cutting closeout)**
+OPS-4, OPS-6, OPS-7, MON-12, MON-13 (where not yet landed). Deliverable: govulncheck/SBOM/signed releases, distroless multi-arch non-root image, disk quota/ENOSPC behavior, cardinality control. (Most security/observability lands earlier in M1–M3; this milestone closes the productization gaps.)
+
+**Milestone 9 — Transcoding extension**
+TRANS-1, TRANS-2, TRANS-4 (then TRANS-3). Deliverable: Transcoder interface (with explicit byte/frame boundary) + ffmpeg-subprocess backend + transcode-generated ABR ladder.
+
+**Milestone 10 — MoQ I/O**
+MOQ-1..5, ING-9, TIME-7. Deliverable: MSF/CMSF + LOCMAF MoQT output (and subscribe input) reusing moqlivemock with verified quic-go v0.59 config.
