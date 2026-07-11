@@ -20,6 +20,12 @@ key rotate, and where is the key kept.
   - **Delivery keys** — client-facing DRM keys (Widevine / PlayReady / FairPlay / Clear Key) via
     CPIX/SPEKE. These stay **DRM-10-strict**: memory-only, never persisted, fail-closed, zeroized on
     teardown. DRM-13's "the timeline stores KIDs and ranges, never keys" applies to *these*.
+- **The at-rest key is never delivered.** Content is never served encrypted under the storage key:
+  delivery is always either **clear** or **re-encrypted with a delivery key** obtained from the
+  external DRM/license server (SPEKE/CPIX). The storage key stays server-internal — which is precisely
+  why Postgres-first storage is acceptable. **Exception:** if a deployment sources the storage key
+  *from the DRM server* (the storage key is itself DRM-managed), Postgres is insufficient and a secure
+  vault (OpenBao) is required.
 - **The at-rest key normally does NOT rotate.** Its exposure surface is small — server-side, never
   client-facing (clients get transcrypted content under delivery keys). Time-based rotation belongs to
   the delivery keys (DRM-6). **Stable at rest, rotate at delivery.**

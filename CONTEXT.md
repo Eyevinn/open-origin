@@ -44,8 +44,9 @@ _Avoid_: "period" (a DASH rendering of a configuration), "session", "segment"
 The outage between two intervals of the same Configuration. In live it is materialised as slate
 (hi264/hi265 video + silent AAC, matching the configuration's parameter sets) as ordinary segments on
 the continuous grid, so the live timeline is unbroken. When harvested to a VOD asset it is elided —
-the real intervals are joined and the dead air removed. Distinct from a sub-segment glitch, which is
-concealed inside a segment.
+the real intervals are joined and the dead air removed. It is **not archived** — being a deterministic
+function of the Configuration, it is regenerated on demand (live edge, catch-up views), so the archive
+stores only real content. Distinct from a sub-segment glitch, which is concealed inside a segment.
 _Avoid_: "gap" (a filler span is filled, not a hole), "slate" (that is the *content*, not the span)
 
 **Event**:
