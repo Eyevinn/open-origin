@@ -83,3 +83,18 @@ and its timeline may mix asset-backed and live intervals (e.g. VOD pre-roll → 
 post-roll). A uniform segment duration across its assets is advantageous, especially for live
 insertion.
 _Avoid_: "playlist channel", "loop" (a FAST channel is a scheduled timeline presented live, not a static list)
+
+**Program**:
+An EPG entry — a titled time-range on the channel wall-clock, ingested from EIT or external XMLTV
+(DEMUX-12) and recorded as a timeline overlay. Programs are the unit that recording rules target and
+that recordings are trimmed to. A semantic overlay like an Event; distinct from a Configuration or
+Interval (which are about media format, not schedule).
+_Avoid_: "show", "asset" (a Program is a schedule entry, not the media)
+
+**Recording**:
+A durable, deletable copy-or-entitlement of a Program's span, kept per recording rules while the rest
+of the channel stays transient time-shift. Trimmed to the program boundaries and usually rebased to a
+zero-based presentation timeline. Realized either by **retaining the span in place** (durable tiers)
+or **exporting** it (copy-out) to a recording store; common-copy (one shared copy per program + per-user
+entitlement rows), never a per-user media copy.
+_Avoid_: "clip" (implies editing), "DVR" (that is the transient time-shift window)
