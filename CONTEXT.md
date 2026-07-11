@@ -1,0 +1,75 @@
+# fluxpackr — Domain Language
+
+The canonical ubiquitous language for fluxpackr. Glossary only — no implementation detail. Term IDs
+like `TIME-1` refer to `REQUIREMENTS.md`; architecture rationale lives in `docs/adr/`.
+
+## Language
+
+**Conditioned CMAF**:
+The single normative internal/storage format that every component produces or consumes — chunked
+CMAF/fMP4 laid on the wall-clock grid, with GOP/IDR/timestamp-aligned renditions, per-track init
+segments, and versioned URL spaces per configuration. Live ingest, VOD/asset ingest, FAST assembly,
+and retranscode are all producers of it; DASH, HLS, and (later) MoQ are *views* over it. **Optionally**
+encrypted at rest (per channel / deployment).
+_Avoid_: "the media format", "our fMP4", "mezzanine" (that is retranscode *source*, not this)
+
+**Wall-clock grid**:
+The rule that segment N covers presentation time `[d·N, d·(N+1))` since the Unix epoch, giving a
+constant `$Number$` template and immutable `availabilityStartTime`. The grid is **per-configuration**:
+its `d`/framerate come from the active Configuration, numbering is continuous within a configuration
+(including across filler), and a configuration change starts a new grid. Because the grid position is
+also the storage key and the MoQ group ID, *wall-clock time, segment number, storage key, and group
+ID are the same number*. The database stores the timeline, never the segments.
+_Avoid_: "segment index", "sequence number" (when you mean the grid position)
+
+**Configuration**:
+The packaging identity of a channel: framerate, GOP/segment duration, track set, codec, and init —
+and the grid these define. Carries a monotonically increasing `configID`, which is the versioned
+storage namespace. A new configuration begins whenever any of these changes in a way that cannot be
+absorbed inband — a framerate/duration change, a track added or removed, or an init-requiring codec
+change. Two runs of content that differ only by an outage between them share one configuration.
+_Avoid_: "profile", "format" (unqualified), "version" (that is the configID)
+
+**Interval**:
+A maximal span under one Configuration held together by a single valid timing anchor (the PTS→grid
+map) and a single at-rest encryption key. A new interval begins when the anchor breaks (a timestamp
+discontinuity such as an encoder restart, DEMUX-10, even with the Configuration unchanged), when the
+Configuration changes, or when the at-rest key is deliberately rotated (contiguously — no gap). Each
+interval has a monotonically increasing `intervalID`, a start-time, and, once ended, a stop-time; it
+carries the anchor and KID and is timeline metadata, *not* part of the storage key. An interval may
+contain filler spans if the encoder stays alive through a brief input gap.
+_Avoid_: "period" (a DASH rendering of a configuration), "session", "segment"
+
+**Filler span**:
+The outage between two intervals of the same Configuration. In live it is materialised as slate
+(hi264/hi265 video + silent AAC, matching the configuration's parameter sets) as ordinary segments on
+the continuous grid, so the live timeline is unbroken. When harvested to a VOD asset it is elided —
+the real intervals are joined and the dead air removed. Distinct from a sub-segment glitch, which is
+concealed inside a segment.
+_Avoid_: "gap" (a filler span is filled, not a hole), "slate" (that is the *content*, not the span)
+
+**Event**:
+A semantic, scheduled span of a channel (e.g. a football match) with its own start and stop. An
+overlay on the timeline — usually aligned to configuration/interval boundaries but distinct from them:
+one Event may span several intervals or configurations.
+_Avoid_: "interval", "configuration", "program" (reserve for EPG entries)
+
+**Timing anchor**:
+The map from an interval's inbound media PTS onto the wall-clock grid, established when the interval
+starts and re-established after each outage — never moving `availabilityStartTime`. It is what turns a
+drifting, relative encoder feed into an absolute grid position. Its cross-node determinism is in
+ADR-0002/0003.
+_Avoid_: "sync point", "start offset"
+
+**Timing lock**:
+The complete set of deterministic timing parameters a node must use to produce byte-identical output:
+the Configuration's grid parameters (framerate, `d`) and audio-frame→segment mapping, plus each
+Interval's timing anchor. In an HA cluster the leader establishes and publishes the lock and followers
+adopt it verbatim; for CMAF-Ingest contribution it is inherited from the encoder.
+_Avoid_: "timing config", "sync params"
+
+**Archive**:
+The durable shared store of completed Conditioned CMAF segments, written through from the packager
+under grid-derived keys (`channel/{configID}/{track}/$Number$`). Idempotent by construction (same key
++ deterministic bytes), evicted coarsely by time, never per-segment and never refcounted.
+_Avoid_: "cache", "DVR store", "recorder" (those name behaviours, not the store)
