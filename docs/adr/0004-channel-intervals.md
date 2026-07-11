@@ -85,3 +85,9 @@ but a separate concept (an event may span several intervals or configurations).
   intervals, and filler spans are `TimelineEvent`s (ARC-3); harvest elides filler (ARC-2).
 - Retrieval/VOD spanning multiple configurations → multi-period asset; a single-config event →
   single-period asset with dead air removed.
+- **Cross-protocol limit (ADR-0006):** a Configuration change that keeps the track set is expressible
+  in both HLS (`EXT-X-DISCONTINUITY`) and DASH (Period). HLS requires a **constant rendition set**;
+  track/ladder variation across configurations is absorbed by a **stable superset with slot-filling** —
+  empty subtitle track, copied audio, and **next-lower-bitrate aliasing** for a missing video
+  rendition. DASH multi-period expresses the true set per Period; dual channels declare the superset
+  up front.

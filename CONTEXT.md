@@ -74,3 +74,12 @@ The durable shared store of completed Conditioned CMAF segments, written through
 under grid-derived keys (`channel/{configID}/{track}/$Number$`). Idempotent by construction (same key
 + deterministic bytes), evicted coarsely by time, never per-segment and never refcounted.
 _Avoid_: "cache", "DVR store", "recorder" (those name behaviours, not the store)
+
+**Virtual (FAST) channel**:
+A channel whose timeline is written ahead of time by a scheduler over pre-conditioned VOD assets and
+ad pods, rather than by live ingest — yet **presented as a live stream** (dynamic manifests, a live
+edge, wall-clock-gated segment availability). It reuses the Configuration/Interval/timeline machinery,
+and its timeline may mix asset-backed and live intervals (e.g. VOD pre-roll → live event → VOD
+post-roll). A uniform segment duration across its assets is advantageous, especially for live
+insertion.
+_Avoid_: "playlist channel", "loop" (a FAST channel is a scheduled timeline presented live, not a static list)
