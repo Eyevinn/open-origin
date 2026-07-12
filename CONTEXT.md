@@ -28,7 +28,7 @@ and the grid these define. Carries a monotonically increasing `configID`, which 
 storage namespace. A new configuration begins whenever any of these changes in a way that cannot be
 absorbed inband — a framerate/duration change, a track added or removed, or an init-requiring codec
 change. Two runs of content that differ only by an outage between them share one configuration.
-_Avoid_: "profile", "format" (unqualified), "version" (that is the configID)
+_Avoid_: "profile", "format" (unqualified), "version" (that is the configID); NOT the operator-authored "Channel config" (that is the config plane, not media packaging)
 
 **Interval**:
 A maximal span under one Configuration held together by a single valid timing anchor (the PTS→grid
@@ -105,3 +105,11 @@ variant's IDRs at a configurable cadence and tiled into image segments (DASH-IF 
 image playlist). Distinct from an I-frame playlist (which scrubs video but yields no preview images).
 Leader-generated (pluggable hi264/hi265 or external avcodec) and archived like any track.
 _Avoid_: "I-frame track" (different thing), "preview" (that is the monitor's single latest image)
+
+**ChannelConfig**:
+The operator-authored, declarative setup of a channel (its inputs, outputs, DRM, ad, and other
+settings) — part of the CUE-validated **config plane**, built from templates, edited via UI, and
+applied transactionally (validate → commit-or-rollback). Distinct from a media **Configuration**
+(`configID`): a Channel config is control-plane and human-authored; a Configuration is runtime and
+derived from the stream.
+_Avoid_: "configuration" unqualified (ambiguous with `configID`), "profile", "settings"
