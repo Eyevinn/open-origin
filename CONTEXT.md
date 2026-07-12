@@ -98,3 +98,10 @@ zero-based presentation timeline. Realized either by **retaining the span in pla
 or **exporting** it (copy-out) to a recording store; common-copy (one shared copy per program + per-user
 entitlement rows), never a per-user media copy.
 _Avoid_: "clip" (implies editing), "DVR" (that is the transient time-shift window)
+
+**Thumbnail track**:
+A derived, low-resolution image track for scrub-bar preview — JPEG thumbnails decoded from one video
+variant's IDRs at a configurable cadence and tiled into image segments (DASH-IF tiled-thumbnail / HLS
+image playlist). Distinct from an I-frame playlist (which scrubs video but yields no preview images).
+Leader-generated (pluggable hi264/hi265 or external avcodec) and archived like any track.
+_Avoid_: "I-frame track" (different thing), "preview" (that is the monitor's single latest image)
