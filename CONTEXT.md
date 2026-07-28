@@ -42,7 +42,7 @@ _Avoid_: "period" (a DASH rendering of a configuration), "session", "segment"
 
 **Filler span**:
 The outage between two intervals of the same Configuration. In live it is materialised as slate
-(hi264/hi265 video + silent AAC, matching the configuration's parameter sets) as ordinary segments on
+(hi264/hi265/hiav1 video + silent AAC, matching the configuration's parameter sets) as ordinary segments on
 the continuous grid, so the live timeline is unbroken. When harvested to a VOD asset it is elided —
 the real intervals are joined and the dead air removed. It is **not archived** — being a deterministic
 function of the Configuration, it is regenerated on demand (live edge, catch-up views), so the archive
@@ -103,7 +103,8 @@ _Avoid_: "clip" (implies editing), "DVR" (that is the transient time-shift windo
 A derived, low-resolution image track for scrub-bar preview — JPEG thumbnails decoded from one video
 variant's IDRs at a configurable cadence and tiled into image segments (DASH-IF tiled-thumbnail / HLS
 image playlist). Distinct from an I-frame playlist (which scrubs video but yields no preview images).
-Leader-generated (pluggable hi264/hi265 or external avcodec) and archived like any track.
+Leader-generated (pluggable hi264/hi265 in-process, or external avcodec — the only path for AV1, which
+has no in-process decoder) and archived like any track.
 _Avoid_: "I-frame track" (different thing), "preview" (that is the monitor's single latest image)
 
 **ChannelConfig**:

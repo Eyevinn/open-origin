@@ -34,11 +34,11 @@ configuration the grid never breaks.
 interval boundaries**: it falls *within* an interval if the encoder stayed alive through the gap
 (timestamps continuous → anchor still valid), or *between* two intervals if the encoder restarted
 (timestamp discontinuity → new anchor → new interval).
-- **Live:** filled with slate (hi264/hi265 + silent AAC, matching the configuration's parameter sets —
+- **Live:** filled with slate (hi264/hi265/hiav1 + silent AAC, matching the configuration's parameter sets —
   GEN-1/3/5) as ordinary segments on the continuous grid → the live player sees an unbroken timeline.
 - **VOD / time-shift harvest — filler policy (per asset, default gapless):** **gapless** (filler
   removed, real spans back-to-back, a configuration change → a Period); **collapsed marker** (each
-  filler span → one short "data missing" slate segment via hi264/hi265 text overlay); or **as-run**
+  filler span → one short "data missing" slate segment via hi264/hi265/hiav1 text overlay); or **as-run**
   (full-length slate / air-times preserved). All three are pure harvest-time choices over the same
   archive (real content) + timeline (filler spans) + deterministic slate generator — no media rewrite.
 - **Not archived — regenerated on demand:** filler is a deterministic function of the Configuration

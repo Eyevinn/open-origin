@@ -21,7 +21,11 @@ I-frame playlist — is **not** enough: a scrub-bar needs small **JPEG tiles**.
 - **Pluggable generator (`ThumbnailGenerator`):** **hi264/hi265 in-process** (pure-Go intra-decode +
   scale; AVC/HEVC) is the default; an **external avcodec subprocess** is optional for efficiency and
   codec generality (AV1/VP9/…), **supervised** (OPS-2) under the MON-4 hardened-decode budget. Same
-  seam pattern as `Transcoder` / `OCREngine`.
+  seam pattern as `Transcoder` / `OCREngine`. **For AV1 the subprocess is not optional but required**
+  (ADR-0014): hiav1 is generator-only — decoding is explicitly out of its scope — so there is no
+  in-process AV1 path. An AV1 channel with thumbnails enabled therefore carries a subprocess
+  dependency, priced in admission control (OPS-1), and **thumbnails degrade while the channel does
+  not** when it is unavailable.
 - **Archived, not regenerated — the opposite call to filler.** Thumbnails are *expensive* to
   regenerate (decode archived, possibly encrypted, video) but *tiny* to store, so the thumbnail image
   track is **archived/packed like any track**; catch-up/VOD trickplay reads it directly.
@@ -37,7 +41,7 @@ I-frame playlist — is **not** enough: a scrub-bar needs small **JPEG tiles**.
 - PKG-12 becomes first-class **tiled-JPEG thumbnails** (DASH-IF + HLS image playlist), *distinct* from
   I-frame playlists; MON-4 shares the same generator.
 - A new **`ThumbnailGenerator`** pluggable interface (hi264/hi265 default; avcodec subprocess optional,
-  supervised).
+  supervised — and mandatory for AV1, ADR-0014).
 - The thumbnail image track is a companion derived track, archived/packed (ARC) and present as a
   constant rendition (so it's part of the HLS rendition superset).
 - Generation is a leader / single-writer activity; it is **not** on the byte-identity release gate.
