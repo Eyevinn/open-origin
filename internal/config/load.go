@@ -1,0 +1,576 @@
+package config
+
+import (
+	"cmp"
+	"embed"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"cuelang.org/go/cue"
+	"cuelang.org/go/cue/ast"
+	"cuelang.org/go/cue/build"
+	"cuelang.org/go/cue/cuecontext"
+	cueerrors "cuelang.org/go/cue/errors"
+	"cuelang.org/go/cue/parser"
+)
+
+// The schema travels inside the binary. Shipping a schema/ directory beside the
+// executable would give validation a runtime file to go missing or drift from
+// the code that runs it, which is exactly what NFR-7's single-static-binary
+// property exists to prevent.
+//
+//go:embed schema
+var schemaFS embed.FS
+
+const (
+	schemaDir = "schema"
+
+	// builtinFile is the built-in layer, not part of the definition package: a
+	// plain data document with no `package` clause, merged underneath the
+	// operator's sources. Every other file under schema/ is a definition file
+	// and is picked up automatically.
+	builtinFile = "defaults.cue"
+
+	// rootDefinition is the one entry point into the schema. MON-7's "no
+	// configuration outside the schema" is enforced by unifying against it:
+	// definitions are closed, so an unknown field is a validation error rather
+	// than a silently ignored one.
+	rootDefinition = "#Config"
+)
+
+// A Source is one layer of the configuration document. Load takes them in
+// ascending precedence order — ADR-0011's built-in < file < flag, with the
+// built-in layer supplied by Load itself.
+//
+// A Source reads lazily: constructing one cannot fail, so a caller assembles the
+// precedence chain in one expression and every failure, including a missing
+// file, arrives from Load as a configuration error.
+type Source struct {
+	name string
+	read func() ([]byte, error)
+}
+
+// FromFile reads a CUE document from disk. The path is what appears in error
+// messages, so it should be the path the operator typed.
+func FromFile(path string) Source {
+	return Source{
+		name: path,
+		read: func() ([]byte, error) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("reading configuration file: %w", err)
+			}
+			return b, nil
+		},
+	}
+}
+
+// FromBytes takes a CUE document already in memory — the body of
+// POST /api/config/validate, or a test fixture. The name appears in error
+// messages and should look like a filename.
+func FromBytes(name string, doc []byte) Source {
+	return Source{name: name, read: func() ([]byte, error) { return doc, nil }}
+}
+
+// FromFields is the flag layer: a nested map of the paths a command line
+// overrode, encoded as CUE. Only paths that were actually set belong here —
+// precedence is per leaf path, so a flag that was not given must not appear.
+func FromFields(name string, fields map[string]any) Source {
+	return Source{
+		name: name,
+		read: func() ([]byte, error) {
+			ctx := cuecontext.New()
+			v := ctx.Encode(fields)
+			if err := v.Err(); err != nil {
+				return nil, fmt.Errorf("encoding overrides: %w", err)
+			}
+			b, err := format(v)
+			if err != nil {
+				return nil, fmt.Errorf("encoding overrides: %w", err)
+			}
+			return b, nil
+		},
+	}
+}
+
+// Load unifies the built-in defaults with the given sources, validates the whole
+// resulting document against the embedded schema, and decodes it into an
+// immutable snapshot.
+//
+// The three steps happen in that order and only in that order: nothing is
+// decoded, and therefore nothing can be applied, until the entire resulting
+// configuration validates. That ordering is ADR-0011's transactional guarantee —
+// there is no partial application to roll back, because an invalid document
+// never produces a Config at all.
+//
+// A validation failure is a *Error carrying one entry per offending field, so
+// the same failure renders as a log line under SIGHUP and as a JSON body from
+// POST /api/config/validate.
+func Load(sources ...Source) (*Config, error) {
+	ctx := cuecontext.New()
+
+	schema, err := loadSchema(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	layers, err := readLayers(sources)
+	if err != nil {
+		return nil, err
+	}
+
+	merged := mergeLayers(layers)
+	// Templates are one more precedence layer, resolved on the merged document
+	// and still before validation — so a channel built from a template is one
+	// finished document by the time CUE sees it, and a constraint violation
+	// names the channel rather than the template.
+	if err := applyTemplates(merged); err != nil {
+		return nil, err
+	}
+
+	document := ctx.BuildFile(merged)
+	if err := document.Err(); err != nil {
+		return nil, validationError(err)
+	}
+
+	unified := schema.Unify(document)
+	if err := unified.Validate(cue.Concrete(true)); err != nil {
+		return nil, validationError(err)
+	}
+
+	cfg := &Config{}
+	if err := unified.Decode(cfg); err != nil {
+		// Reaching here means the CUE schema and the Go structs disagree about a
+		// field that nonetheless validated — the drift roundtrip_test.go exists
+		// to catch. It is a programming error, not an operator error.
+		return nil, fmt.Errorf("config: decoding a validated document: %w", err)
+	}
+
+	redacted, err := redact(ctx, unified)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.effective, err = format(redacted); err != nil {
+		return nil, err
+	}
+	if cfg.effectiveJSON, err = marshalJSON(redacted); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// loadSchema builds the definition files into one CUE package and returns
+// #Config. The files are a package, so cross-file references resolve natively
+// and a later milestone's file needs no registration here.
+func loadSchema(ctx *cue.Context) (cue.Value, error) {
+	instance := build.NewContext().NewInstance(schemaDir, nil)
+
+	names, err := definitionFiles()
+	if err != nil {
+		return cue.Value{}, err
+	}
+	for _, name := range names {
+		src, readErr := schemaFS.ReadFile(path.Join(schemaDir, name))
+		if readErr != nil {
+			return cue.Value{}, fmt.Errorf("config: reading embedded schema %s: %w", name, readErr)
+		}
+		file, parseErr := parser.ParseFile(name, src)
+		if parseErr != nil {
+			return cue.Value{}, fmt.Errorf("config: parsing embedded schema %s: %w", name, parseErr)
+		}
+		if addErr := instance.AddSyntax(file); addErr != nil {
+			return cue.Value{}, fmt.Errorf("config: building embedded schema %s: %w", name, addErr)
+		}
+	}
+	if err := instance.Complete(); err != nil {
+		return cue.Value{}, fmt.Errorf("config: completing the embedded schema: %w", err)
+	}
+
+	pkg := ctx.BuildInstance(instance)
+	if err := pkg.Err(); err != nil {
+		return cue.Value{}, fmt.Errorf("config: evaluating the embedded schema: %w", err)
+	}
+	root := pkg.LookupPath(cue.ParsePath(rootDefinition))
+	if err := root.Err(); err != nil {
+		return cue.Value{}, fmt.Errorf("config: the embedded schema has no %s: %w", rootDefinition, err)
+	}
+	return root, nil
+}
+
+// definitionFiles lists the schema package's files: everything under schema/
+// except the built-in data layer.
+func definitionFiles() ([]string, error) {
+	entries, err := fs.ReadDir(schemaFS, schemaDir)
+	if err != nil {
+		return nil, fmt.Errorf("config: listing the embedded schema: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == builtinFile {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// readLayers parses the built-in layer and every source into syntax trees, in
+// ascending precedence order.
+func readLayers(sources []Source) ([]*ast.File, error) {
+	builtin, err := schemaFS.ReadFile(path.Join(schemaDir, builtinFile))
+	if err != nil {
+		return nil, fmt.Errorf("config: reading the embedded defaults: %w", err)
+	}
+	layers := make([]*ast.File, 0, len(sources)+1)
+
+	parsed, err := parser.ParseFile(builtinFile, builtin)
+	if err != nil {
+		return nil, fmt.Errorf("config: parsing the embedded defaults: %w", err)
+	}
+	layers = append(layers, parsed)
+
+	for _, s := range sources {
+		doc, readErr := s.read()
+		if readErr != nil {
+			// Not a *Error: a source that cannot be read has no field to blame,
+			// and calling it an invalid configuration would send an operator
+			// looking for a typo in a file the process never opened.
+			return nil, fmt.Errorf("config: %s: %w", s.name, readErr)
+		}
+		file, parseErr := parser.ParseFile(s.name, doc)
+		if parseErr != nil {
+			return nil, validationError(parseErr)
+		}
+		layers = append(layers, file)
+	}
+	return layers, nil
+}
+
+// mergeLayers folds the layers into one document, a later layer winning at every
+// leaf path it sets.
+//
+// This is a document merge rather than a CUE unification, and the reason is
+// structural: unification is commutative, so `port: 8080` from a file and
+// `port: 9090` from a flag unify to an error rather than to the flag. Precedence
+// is therefore resolved before validation, and CUE's job starts once there is a
+// single document to check — which is also what keeps a constraint violation
+// reporting itself plainly instead of as a conflict with the value it replaced.
+func mergeLayers(layers []*ast.File) *ast.File {
+	merged := &ast.File{}
+	for _, layer := range layers {
+		merged.Decls = mergeDecls(merged.Decls, layer.Decls)
+	}
+	return merged
+}
+
+func mergeDecls(low, high []ast.Decl) []ast.Decl {
+	out := slices.Clone(low)
+
+	for _, decl := range high {
+		field, ok := decl.(*ast.Field)
+		if !ok {
+			// Comments, imports, attributes: carried through untouched. A data
+			// document has nothing else that could collide.
+			out = append(out, decl)
+			continue
+		}
+		key, ok := fieldKey(field)
+		if !ok {
+			out = append(out, decl)
+			continue
+		}
+		idx := indexOfField(out, key)
+		if idx < 0 {
+			out = append(out, field)
+			continue
+		}
+
+		existing, _ := out[idx].(*ast.Field)
+		lowStruct, lowIsStruct := existing.Value.(*ast.StructLit)
+		highStruct, highIsStruct := field.Value.(*ast.StructLit)
+		if lowIsStruct && highIsStruct {
+			// Two structs describe the same subtree; recurse so that setting one
+			// leaf does not discard its siblings.
+			replacement := *existing
+			replacement.Value = &ast.StructLit{Elts: mergeDecls(lowStruct.Elts, highStruct.Elts)}
+			out[idx] = &replacement
+			continue
+		}
+		// A scalar, a list, or a struct replacing a scalar: the higher layer wins
+		// whole. Lists are replaced rather than concatenated, because "the flag
+		// appends to the file's list" is not a precedence rule anyone can predict.
+		out[idx] = field
+	}
+	return out
+}
+
+func indexOfField(decls []ast.Decl, key string) int {
+	for i, d := range decls {
+		f, ok := d.(*ast.Field)
+		if !ok {
+			continue
+		}
+		if k, ok := fieldKey(f); ok && k == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// fieldKey reports a field's label when the label is a plain name a merge can
+// match on. Anything else — an interpolation, a pattern constraint, an optional
+// or definition label — is reported as unmergeable and simply carried through.
+func fieldKey(f *ast.Field) (string, bool) {
+	name, _, err := ast.LabelName(f.Label)
+	if err != nil {
+		return "", false
+	}
+	if _, isIdent := f.Label.(*ast.Ident); isIdent {
+		return name, true
+	}
+	if _, isBasic := f.Label.(*ast.BasicLit); isBasic {
+		return name, true
+	}
+	return "", false
+}
+
+// FieldError is one validation failure, named by the configuration path it
+// happened at. It is the unit both the log line and the
+// POST /api/config/validate body are made of, so an operator sees the same
+// message on the connection that submitted the document and in the node's log.
+type FieldError struct {
+	// Path is the dotted configuration path, e.g. "listeners.public.port". It is
+	// empty for a failure that has no path — a syntax error, or an unreadable
+	// file — in which case Msg carries the position itself.
+	Path string `json:"path"`
+	Msg  string `json:"msg"`
+}
+
+// Error is the failure Load returns when a document does not validate.
+type Error struct {
+	Fields []FieldError
+}
+
+func (e *Error) Error() string {
+	var b strings.Builder
+	b.WriteString("invalid configuration:")
+	for _, f := range e.Fields {
+		b.WriteString("\n  ")
+		if f.Path != "" {
+			b.WriteString(f.Path)
+			b.WriteString(": ")
+		}
+		b.WriteString(f.Msg)
+	}
+	return b.String()
+}
+
+// validationError turns CUE's error list into field errors: one line per
+// offending path, deduplicated and sorted so the same document always produces
+// the same message — a golden fixture is only worth having if it is stable.
+func validationError(err error) *Error {
+	paths := make([]string, 0, 4)
+	byPath := make(map[string][]string)
+	seen := make(map[FieldError]bool)
+
+	for _, ce := range cueerrors.Errors(err) {
+		msg := errorMessage(ce)
+		if isDisjunctionHeader(msg) {
+			// "3 errors in empty disjunction:" introduces the branch failures that
+			// follow it; the branches say everything it does.
+			continue
+		}
+		elements := trimRoot(ce.Path())
+		if subject, sentence, ok := positiveDuration(elements, msg); ok {
+			elements, msg = subject, sentence
+		}
+		path := strings.Join(elements, ".")
+		if path == "" {
+			// A syntax error has no configuration path, so it carries its
+			// position instead: an operator still needs somewhere to look.
+			if pos := ce.Position(); pos.IsValid() {
+				msg = pos.String() + ": " + msg
+			}
+		}
+		if seen[FieldError{Path: path, Msg: msg}] {
+			continue
+		}
+		seen[FieldError{Path: path, Msg: msg}] = true
+		if _, known := byPath[path]; !known {
+			paths = append(paths, path)
+		}
+		byPath[path] = append(byPath[path], msg)
+	}
+
+	out := &Error{}
+	for _, path := range paths {
+		msgs := byPath[path]
+		if collapsed, ok := collapseDisjunction(msgs); ok {
+			msgs = []string{collapsed}
+		}
+		for _, msg := range msgs {
+			out.Fields = append(out.Fields, FieldError{Path: path, Msg: msg})
+		}
+	}
+
+	if len(out.Fields) == 0 {
+		// CUE reported something we could not decompose. Losing it would be worse
+		// than an ugly message.
+		out.Fields = []FieldError{{Msg: err.Error()}}
+	}
+	slices.SortFunc(out.Fields, func(a, b FieldError) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Msg, b.Msg))
+	})
+	return out
+}
+
+func errorMessage(err cueerrors.Error) string {
+	format, args := err.Msg()
+	return fmt.Sprintf(format, args...)
+}
+
+func isDisjunctionHeader(msg string) bool {
+	return strings.HasSuffix(msg, "in empty disjunction:")
+}
+
+// conflictPattern matches CUE's report of one failed disjunction branch. The
+// trailing parenthetical ("mismatched types int and string") is dropped: when
+// several branches failed it repeats per branch and says nothing the collapsed
+// message does not.
+var conflictPattern = regexp.MustCompile(`^conflicting values (.+?) and (.+?)(?: \(mismatched types .*\))?$`)
+
+// collapseDisjunction turns the branch-by-branch report of a failed disjunction
+// into the sentence an operator wants. A mistyped log level otherwise produces
+// one "conflicting values" line per permitted value, which buries the point:
+// the value is not one of the allowed ones.
+//
+// It reports false, leaving the original messages alone, whenever the shape is
+// anything other than a set of conflicts sharing one offending value.
+func collapseDisjunction(msgs []string) (string, bool) {
+	if len(msgs) < 2 {
+		return "", false
+	}
+
+	pairs := make([][2]string, 0, len(msgs))
+	for _, msg := range msgs {
+		m := conflictPattern.FindStringSubmatch(msg)
+		if m == nil {
+			return "", false
+		}
+		pairs = append(pairs, [2]string{m[1], m[2]})
+	}
+
+	// The offending value is the one every branch conflicted with; the others
+	// are the alternatives the schema permits.
+	for _, offending := range pairs[0] {
+		alternatives := make([]string, 0, len(pairs))
+		for _, p := range pairs {
+			switch offending {
+			case p[0]:
+				alternatives = append(alternatives, p[1])
+			case p[1]:
+				alternatives = append(alternatives, p[0])
+			default:
+				alternatives = nil
+			}
+			if alternatives == nil {
+				break
+			}
+		}
+		if alternatives == nil {
+			continue
+		}
+		alternatives = slices.Compact(alternatives)
+		if isSecretRef(alternatives) {
+			// Never echo the offending value here. A literal in a #SecretRef
+			// position is, by construction, the operator having pasted a real
+			// credential — and this message is about to be logged and returned
+			// over HTTP (OPS-5, DRM-8).
+			return "a secret must be given by reference, not as a literal: " +
+				`use {env: "VARIABLE"} or {file: "/path/to/secret"}`, true
+		}
+		return fmt.Sprintf("invalid value %s (must be one of: %s)",
+			offending, strings.Join(alternatives, ", ")), true
+	}
+	return "", false
+}
+
+// positiveSuffix completes the name of the hidden field a schema uses to bound a
+// #Duration it cannot compare directly. The convention is
+// `_<field>Positive: time.ParseDuration(<field>) & >0`, declared beside the
+// field it guards; naming it here is what lets the message name the field
+// instead of the assertion.
+const positiveSuffix = "Positive"
+
+// outOfBoundValue matches CUE's report of a failed lower bound, capturing the
+// value it failed with — nanoseconds, since the assertion runs on the parsed
+// duration.
+var outOfBoundValue = regexp.MustCompile(`^invalid value (-?\d+) \(out of bound >0\)$`)
+
+// positiveDuration rewrites a failed positivity assertion into a sentence about
+// the field it guards.
+//
+// Left alone, CUE reports "listeners.public._readHeaderTimeoutPositive: invalid
+// value -1000000000 (out of bound >0)": a field the operator's document does not
+// contain, and a number they did not write. Both halves are artifacts of how the
+// bound has to be expressed, not of what they got wrong.
+//
+// It reports false, leaving the message untouched, whenever either shape is
+// anything else — so a schema that stops using the convention degrades to CUE's
+// own message rather than to a confident wrong one. naming_test.go fails when a
+// hidden assertion does not guard a field of the name it claims, which is what
+// keeps the two ends of the convention together.
+func positiveDuration(path []string, msg string) ([]string, string, bool) {
+	if len(path) == 0 {
+		return nil, "", false
+	}
+	assertion := path[len(path)-1]
+	if !strings.HasPrefix(assertion, "_") || !strings.HasSuffix(assertion, positiveSuffix) {
+		return nil, "", false
+	}
+	field := strings.TrimSuffix(strings.TrimPrefix(assertion, "_"), positiveSuffix)
+	if field == "" {
+		return nil, "", false
+	}
+
+	bound := outOfBoundValue.FindStringSubmatch(msg)
+	if bound == nil {
+		return nil, "", false
+	}
+	nanoseconds, err := strconv.ParseInt(bound[1], 10, 64)
+	if err != nil {
+		return nil, "", false
+	}
+
+	subject := append(slices.Clone(path[:len(path)-1]), field)
+	return subject, fmt.Sprintf("must be a positive duration, got %s", time.Duration(nanoseconds)), true
+}
+
+// secretRefBranches is how CUE renders #SecretRef's two branches when it reports
+// a failed unification against them. Recognizing the shape is what lets the
+// message drop the offending value; if the definition changes, the message
+// degrades to the generic one rather than breaking.
+var secretRefBranches = []string{"{env:string}", "{file:string}"}
+
+func isSecretRef(alternatives []string) bool {
+	sorted := slices.Clone(alternatives)
+	slices.Sort(sorted)
+	return slices.Equal(sorted, secretRefBranches)
+}
+
+// trimRoot drops the "#Config" element CUE prefixes every path with, since the
+// operator's document has no such level.
+func trimRoot(p []string) []string {
+	if len(p) > 0 && p[0] == rootDefinition {
+		return p[1:]
+	}
+	return p
+}

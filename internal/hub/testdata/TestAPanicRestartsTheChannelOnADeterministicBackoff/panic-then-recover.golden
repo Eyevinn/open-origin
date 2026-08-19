@@ -1,0 +1,8 @@
+2026-08-14T11:00:00Z ch-a lifecycle admitted
+2026-08-14T11:00:00Z ch-a lifecycle running
+2026-08-14T11:00:00Z ch-a lifecycle restarting (restart 1 in 1s after hub: pipeline stage panicked in the sink: the sink came apart)
+2026-08-14T11:00:01Z ch-a lifecycle running
+2026-08-14T11:00:01Z ch-a lifecycle restarting (restart 2 in 2s after hub: pipeline stage panicked in the sink: the sink came apart)
+2026-08-14T11:00:03Z ch-a lifecycle running
+2026-08-14T11:00:03Z ch-a lifecycle stopping
+2026-08-14T11:00:03Z ch-a lifecycle stopped

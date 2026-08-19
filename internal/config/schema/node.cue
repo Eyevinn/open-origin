@@ -1,0 +1,93 @@
+// One binary, roles by config (NFR-7, ADR-0013) — and one binary for both
+// deployment profiles (HA-1). The role is behavioral: it is the first check of
+// the admission gate, so a view node runs no channels rather than carrying a
+// field with no effect. The postgres block is accepted and inert at M0, so a
+// configuration written for the eventual HA deployment validates and runs from
+// the first commit, with the degradation visible as a startup warning and as a
+// node fact in monitoring.
+package schema
+
+import "time"
+
+#Node: {
+	// role selects which planes this node runs (ADR-0013). A view node serves
+	// manifests and runs no channels; a packager node runs channels; worker
+	// takes off-real-time jobs; all-in-one is the standalone profile.
+	role: "all-in-one" | "packager" | "view" | "worker"
+
+	// maxChannels is how many channels this node admits. Configuring more than
+	// this is not an error — the excess are admitted-refused with the reason
+	// at_capacity and stay visible in /api/streams — because an honest "this
+	// node is sized for fifty" beats two hundred channels thrashing (NFR-2).
+	maxChannels: int & >0
+
+	// restart is the supervised-restart policy every channel on this node runs
+	// under (NFR-4).
+	restart: #RestartPolicy
+
+	// postgres switches the deployment profile from standalone to HA (HA-1).
+	// M0 validates it and runs standalone anyway: leader election, write
+	// fencing, and lock adoption land in Milestone HA. Its presence is reported
+	// as ha_profile: "configured_inert" so an alert can fire on it.
+	postgres?: #Postgres
+}
+
+// #RestartPolicy is how a channel comes back after a stage failure, and when it
+// stops coming back.
+//
+// There is no jitter field and there will not be one at M0: jitter exists to
+// spread retries against a shared upstream, which a null pipeline does not have,
+// and it would make a restart trace nondeterministic. When M1 adds real
+// upstreams, jitter arrives as a seeded, injected source so the traces stay
+// reproducible.
+#RestartPolicy: {
+	// base is the first delay; attempt n waits min(base * factor^(n-1), cap).
+	base: #Duration
+
+	// factor is the exponential growth. 1 is a constant delay.
+	factor: number & >=1
+
+	// cap bounds the delay however long the failure lasts.
+	cap: #Duration
+
+	// stableFor is how long a channel must run before its attempt count resets,
+	// so an outage today does not make tomorrow's first restart wait a minute.
+	stableFor: #Duration
+
+	// maxIn and window are the storm limit: more than maxIn restarts inside
+	// window and the channel stops retrying and reports itself failed. A
+	// permanently misconfigured channel and a transiently failing one have to
+	// look different in every signal we expose, and retry-forever makes them
+	// identical. Recovery is an operator act: a SIGHUP reapply re-admits it.
+	maxIn:  int & >0
+	window: #Duration
+
+	// Every one of these has to be positive, and none of the three fails
+	// loudly on its own. A non-positive base or cap makes Delay return zero or
+	// less for every attempt, so the channel rebuilds in a tight loop with the
+	// backoff silently gone. A non-positive window prunes the whole restart
+	// history on every failure, so the attempt count never passes maxIn: the
+	// storm limit becomes unreachable and the channel retries forever, which is
+	// the behaviour named above as rejected — reinstated by one line of
+	// configuration, in the one shape an operator cannot see in any signal.
+	_basePositive:   time.ParseDuration(base) & >0
+	_capPositive:    time.ParseDuration(cap) & >0
+	_windowPositive: time.ParseDuration(window) & >0
+}
+
+#Postgres: {
+	// dsn is a reference, never a literal (OPS-5).
+	dsn: #SecretRef
+
+	// leaseTTL is the leader lease's time to live; failover takes about this
+	// long (HA-2). Accepted and unused at M0.
+	//
+	// This is the one field whose default is written in CUE rather than in
+	// defaults.cue: the block is optional, and a built-in default for a field
+	// inside it would make the block mandatory.
+	leaseTTL: *"15s" | #Duration
+
+	// A lease with no time to live is not a lease. Asserted now, while the
+	// field is inert, so Milestone HA inherits the bound rather than meeting it.
+	_leaseTTLPositive: time.ParseDuration(leaseTTL) & >0
+}

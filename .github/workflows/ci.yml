@@ -1,0 +1,41 @@
+# CI holds no build knowledge a developer does not have: it installs the Go
+# toolchain go.mod pins and runs the same `make check` that runs locally. If this
+# file ever needs a build step of its own, the Makefile is missing one.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# One run per branch. A second push supersedes the first, so review time is spent
+# on the head commit rather than on a queue of commits nobody is waiting for.
+# main is excluded from cancellation: its runs are the record of what passed on
+# the branch we release from, and cancelling one leaves that record with a hole.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # A hung test costs `go test` its own 10-minute per-package deadline and then
+    # fails, which fits inside this. The ceiling is here for the failure that does
+    # not self-terminate — a deadlock outside a test binary, a wedged runner — so
+    # it is generous against a cold cache (nothing is pre-built: the pinned
+    # golangci-lint and cue compile from source on every run) and still bounded.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `make build` stamps the version from `git describe`, which needs tags.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - run: make check

@@ -1,0 +1,295 @@
+package timeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The in-process sink is a slice and a set of watchers. What makes it worth its
+// own type rather than a slice in the hub is the discipline it enforces, which
+// the Postgres backend will enforce the same way: appends are fenced, spans are
+// closed by appending, and a query is ordered by event time rather than by
+// arrival — because a timeline legitimately carries future-dated rows.
+//
+// The watcher policy is the one genuinely contentious decision here, and it is
+// deliberate: a watcher that falls behind is disconnected rather than allowed to
+// stall the writer. Blocking on a slow consumer would put a monitor's stall on
+// the packager's write path. Silently dropping events would leave a follower
+// with a log it believes is complete. Closing the channel is the honest third
+// option — the consumer sees the end, and recovers with Query plus a fresh
+// Watch, which is the same path it takes after a reconnect.
+
+// ErrClosed reports an append to a timeline that has been closed.
+var ErrClosed = errors.New("timeline: the timeline is closed")
+
+// ErrSessionClosed reports an append through a session that has already ended.
+var ErrSessionClosed = errors.New("timeline: the append session is closed")
+
+// watcherBuffer is how many events a watcher may fall behind by before it is
+// disconnected. It is generous relative to M0's event rate — a few rows per
+// channel per day (ADR-0004) — so reaching it means a consumer has stopped
+// reading, not that it is briefly busy.
+const watcherBuffer = 64
+
+// Record is an appended event together with the scope it was written under. It
+// is what the log actually stores, and it mirrors the columns ADR-0001's
+// Postgres backend will: channel, configuration, term, type, payload, instant.
+//
+// The frozen contract hands out bare events, because a consumer replaying one
+// channel's log does not need to be told which channel it asked for. Keeping the
+// scope here is what lets this node's own surfaces — a log line, an operator
+// endpoint — say which channel an Interval belonged to when several share the
+// log.
+type Record struct {
+	// Scope is the write scope the event was appended under.
+	Scope api.WriteScope
+
+	// Event is the event itself.
+	Event api.TimelineEvent
+}
+
+// InProcess is the M0 timeline: an append-only log in memory, with query and
+// watch over it.
+type InProcess struct {
+	mu      sync.Mutex
+	records []Record
+	closed  bool
+
+	// terms is the highest term seen per channel — the same fence internal/store
+	// keeps, for the same reason (HA-3).
+	terms map[api.ChannelID]api.Term
+
+	nextWatcher int
+	watchers    map[int]chan Record
+}
+
+// New builds an empty timeline.
+func New() *InProcess {
+	return &InProcess{
+		terms:    make(map[api.ChannelID]api.Term),
+		watchers: make(map[int]chan Record),
+	}
+}
+
+var _ api.Timeline = (*InProcess)(nil)
+
+// OpenAppend begins a fenced append session.
+func (t *InProcess) OpenAppend(ctx context.Context, scope api.WriteScope) (api.TimelineAppender, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("timeline: opening an append session for %s: %w", scope.Channel, err)
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.closed {
+		return nil, ErrClosed
+	}
+	if highest := t.terms[scope.Channel]; scope.Term < highest {
+		return nil, fmt.Errorf("timeline: channel %s is held at term %d, this writer has term %d: %w",
+			scope.Channel, highest, scope.Term, api.ErrStaleTerm)
+	}
+	t.terms[scope.Channel] = scope.Term
+
+	return &appender{timeline: t, scope: scope}, nil
+}
+
+// Query returns the events in [from, to), ordered by their instant. The order is
+// the event's own time rather than the append order, because an EPG entry is
+// appended when it is learned and belongs where the program is.
+func (t *InProcess) Query(from, to time.Time) ([]api.TimelineEvent, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	matched := make([]api.TimelineEvent, 0, len(t.records))
+	for _, record := range t.records {
+		at := record.Event.At()
+		if at.Before(from) || !at.Before(to) {
+			continue
+		}
+		matched = append(matched, record.Event)
+	}
+	slices.SortStableFunc(matched, func(a, b api.TimelineEvent) int {
+		return a.At().Compare(b.At())
+	})
+	return matched, nil
+}
+
+// All returns the whole log in append order. It is not part of api.Timeline: a
+// projection wants every event regardless of instant, and expressing that
+// through Query would mean inventing sentinel bounds at each call site.
+func (t *InProcess) All() []api.TimelineEvent {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	events := make([]api.TimelineEvent, 0, len(t.records))
+	for _, record := range t.records {
+		events = append(events, record.Event)
+	}
+	return events
+}
+
+// Records returns the whole log with each event's scope, in append order.
+func (t *InProcess) Records() []Record {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.records)
+}
+
+// Watch follows the log from now on. The channel is closed when ctx is done,
+// when the timeline closes, or when the watcher falls too far behind — in every
+// case the consumer's recovery is the same: Query for what it missed, then watch
+// again.
+func (t *InProcess) Watch(ctx context.Context) (<-chan api.TimelineEvent, error) {
+	records, err := t.WatchRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	events := make(chan api.TimelineEvent, watcherBuffer)
+	go func() {
+		defer close(events)
+		for record := range records {
+			select {
+			case events <- record.Event:
+			default:
+				// The same policy one level up: a consumer that has stopped
+				// reading is disconnected rather than allowed to hold a
+				// goroutine and a buffer open behind it.
+				return
+			}
+		}
+	}()
+	return events, nil
+}
+
+// WatchRecords follows the log with each event's scope. It is what Watch is
+// built on, and what this node's own surfaces use when they need to say which
+// channel an event belonged to.
+func (t *InProcess) WatchRecords(ctx context.Context) (<-chan Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("timeline: watching: %w", err)
+	}
+
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, ErrClosed
+	}
+	id := t.nextWatcher
+	t.nextWatcher++
+	records := make(chan Record, watcherBuffer)
+	t.watchers[id] = records
+	t.mu.Unlock()
+
+	// The watcher's lifetime is the caller's context. Unregistering here rather
+	// than on the next append is what makes "no goroutine and no channel left
+	// after the context is cancelled" true the moment it is cancelled.
+	go func() {
+		<-ctx.Done()
+		t.disconnect(id)
+	}()
+
+	return records, nil
+}
+
+// Close ends the timeline and releases every watcher.
+func (t *InProcess) Close() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
+	t.closed = true
+	watchers := t.watchers
+	t.watchers = make(map[int]chan Record)
+	t.mu.Unlock()
+
+	for _, records := range watchers {
+		close(records)
+	}
+	return nil
+}
+
+// append adds an event and fans it out. Fan-out happens under the lock so that
+// two concurrent appends cannot reach one watcher in an order that contradicts
+// the log.
+func (t *InProcess) append(scope api.WriteScope, event api.TimelineEvent) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.closed {
+		return ErrClosed
+	}
+	if highest := t.terms[scope.Channel]; highest > scope.Term {
+		return fmt.Errorf("timeline: channel %s has moved to term %d, this writer holds %d: %w",
+			scope.Channel, highest, scope.Term, api.ErrStaleTerm)
+	}
+
+	record := Record{Scope: scope, Event: event}
+	t.records = append(t.records, record)
+
+	for id, records := range t.watchers {
+		select {
+		case records <- record:
+		default:
+			// The watcher is behind. Disconnecting it is what keeps a stalled
+			// consumer off the writer's path.
+			delete(t.watchers, id)
+			close(records)
+		}
+	}
+	return nil
+}
+
+func (t *InProcess) disconnect(id int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	records, watching := t.watchers[id]
+	if !watching {
+		return
+	}
+	delete(t.watchers, id)
+	close(records)
+}
+
+// appender is one writer's fenced append session.
+type appender struct {
+	timeline *InProcess
+	scope    api.WriteScope
+
+	mu     sync.Mutex
+	closed bool
+}
+
+var _ api.TimelineAppender = (*appender)(nil)
+
+// Append adds one event under the session's scope.
+func (a *appender) Append(event api.TimelineEvent) error {
+	a.mu.Lock()
+	closed := a.closed
+	a.mu.Unlock()
+	if closed {
+		return ErrSessionClosed
+	}
+	if event == nil {
+		return errors.New("timeline: appending a nil event")
+	}
+	return a.timeline.append(a.scope, event)
+}
+
+// Close ends the session. It does not close the timeline: a channel restarting
+// opens a new session over the same log.
+func (a *appender) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closed = true
+	return nil
+}

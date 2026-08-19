@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.public.port: invalid value 70000 (out of bound <=65535)

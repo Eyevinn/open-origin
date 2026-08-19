@@ -1,0 +1,9 @@
+{
+  "valid": false,
+  "errors": [
+    {
+      "path": "listeners.public.port",
+      "msg": "invalid value 70000 (out of bound <=65535)"
+    }
+  ]
+}

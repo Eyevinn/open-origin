@@ -1,0 +1,2 @@
+invalid configuration:
+  node.restart.window: must be a positive duration, got 0s

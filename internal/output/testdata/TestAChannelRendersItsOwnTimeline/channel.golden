@@ -1,0 +1,10 @@
+fluxpackr null manifest
+protocol: null
+nowMS: 1786716000000
+window: [2026-08-14T14:00:00Z, live edge)
+grid: unset
+tracks: none
+events: 3
+  configuration.opened 2026-08-14T14:00:00Z
+  interval.opened 2026-08-14T14:00:00Z
+  state.change 2026-08-14T14:00:00Z

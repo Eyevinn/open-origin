@@ -1,0 +1,20 @@
+# Small on purpose. A linter set that is argued with is a linter set that gets
+# disabled ad hoc, and `//nolint` scattered through a media pipeline is worse
+# than a narrow set that always runs. Additions should be motivated by a bug this
+# repository actually had.
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    # Every HTTP response body in the delivery and control paths gets closed.
+    - bodyclose
+    # Errors are compared with errors.Is/As — ErrStaleTerm and the config error
+    # set are matched by identity, never by message.
+    - errorlint
+    - misspell
+
+formatters:
+  enable:
+    - gofmt

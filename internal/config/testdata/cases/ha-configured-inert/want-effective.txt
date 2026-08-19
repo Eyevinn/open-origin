@@ -1,0 +1,42 @@
+listeners: {
+	public: {
+		host:              ""
+		port:              8081
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+	}
+	control: {
+		host:              ""
+		port:              8080
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "30s"
+		idleTimeout:       "120s"
+	}
+	drainTimeout: "30s"
+}
+logging: {
+	handler: "text"
+	level:   "info"
+	utc:     true
+}
+node: {
+	role:        "packager"
+	maxChannels: 50
+	restart: {
+		base:      "1s"
+		factor:    2.0
+		cap:       "60s"
+		stableFor: "5m"
+		maxIn:     5
+		window:    "10m"
+	}
+	postgres: {
+		dsn: env: "FLUXPACKR_POSTGRES_DSN"
+		leaseTTL: "12s"
+	}
+}
+templates: {}
+channels: {}

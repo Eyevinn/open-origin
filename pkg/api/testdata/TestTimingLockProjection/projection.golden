@@ -1,0 +1,36 @@
+at +0s
+  configuration 1  grid d=480000/240000 fps=25/1 ast=1970-01-01T00:00:00Z
+  tracks [v0]  classification drift=200ms debounce=2
+  init v0 v1 codec=avc records=1
+  interval 1  anchor pts=1000000 at=2026-08-14T12:00:00Z
+
+at +15s
+  configuration 1  grid d=480000/240000 fps=25/1 ast=1970-01-01T00:00:00Z
+  tracks [v0]  classification drift=200ms debounce=2
+  init v0 v1 codec=avc records=1
+  interval 1  anchor pts=1000000 at=2026-08-14T12:00:00Z
+
+at +35s
+  configuration 1  grid d=480000/240000 fps=25/1 ast=1970-01-01T00:00:00Z
+  tracks [v0]  classification drift=200ms debounce=2
+  init v0 v1 codec=avc records=1
+  no interval open (filler span)
+
+at +50s
+  configuration 1  grid d=480000/240000 fps=25/1 ast=1970-01-01T00:00:00Z
+  tracks [v0]  classification drift=200ms debounce=2
+  init v0 v1 codec=avc records=1
+  interval 2  anchor pts=4600000 at=2026-08-14T12:00:45Z
+
+at +1m30s
+  configuration 2  grid d=400000/240000 fps=50/1 ast=1970-01-01T00:00:00Z
+  tracks [v0]  classification drift=200ms debounce=2
+  init v0 v1 codec=hevc records=1
+  interval 3  anchor pts=0 at=2026-08-14T12:01:00Z
+
+at +4h0m0s
+  configuration 2  grid d=400000/240000 fps=50/1 ast=1970-01-01T00:00:00Z
+  tracks [v0]  classification drift=200ms debounce=2
+  init v0 v1 codec=hevc records=1
+  interval 3  anchor pts=0 at=2026-08-14T12:01:00Z
+

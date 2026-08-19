@@ -1,0 +1,7 @@
+2026-08-14T11:00:00Z ch-a lifecycle admitted
+2026-08-14T11:00:00Z ch-a lifecycle running
+2026-08-14T11:00:00Z ch-a lifecycle restarting (restart 1 in 1s after hub: pipeline stage panicked in the sink: the sink came apart)
+2026-08-14T11:00:01Z ch-a lifecycle running
+2026-08-14T11:00:01Z ch-a lifecycle restarting (restart 2 in 1s after hub: pipeline stage panicked in the sink: the sink came apart)
+2026-08-14T11:00:02Z ch-a lifecycle running
+2026-08-14T11:00:02Z ch-a lifecycle failed (restart storm: 3 failures within 10m0s, more than the limit of 2 restarts; giving up until the configuration is reapplied. last failure: hub: pipeline stage panicked in the sink: the sink came apart)

@@ -1,0 +1,36 @@
+// Package dash owns the DASH rendering of a timeline: MPD generation over
+// dash-mpd, the SegmentTemplate $Number$ grid and the SegmentTimeline variant,
+// the single-period-versus-multi-period policy, LL-DASH signalling
+// (availabilityTimeOffset, ServiceDescription, Resync), EventStream and emsg
+// carriage of cues, and the Alternative-MPD form of an SGAI break (PKG-4,
+// PKG-14, PKG-9, AD-3, AD-5, AD-10).
+//
+// It reaches the rest of the system through one seam. api.RenderManifest is a
+// dispatcher in a package that may not import this one, so this package
+// registers its renderer from an init and is otherwise called by nobody: a
+// manifest is a pure function of api.ManifestInput, and the same function serves
+// the live tail and a catch-up window over the same Interval (ARC-3, ARC-4).
+//
+// It does not own when a boundary happens. internal/output's writer knows a
+// period broke and appends the event; internal/timeline stores it; this package
+// decides only what DASH makes of the events it is handed. It does not own HLS
+// — the two protocols share segments, not code, and a helper that tries to
+// serve both ends up expressing neither manifest's rules. It does not own bytes
+// (internal/store) and it must not read a clock: rendering time arrives as
+// ManifestInput.NowMS, which is what makes the live and view paths
+// byte-identical by construction (OUT-6, NFR-5).
+//
+// Governed by: PKG-3, PKG-4, PKG-9, PKG-11, PKG-13, PKG-14, AD-3, AD-5, AD-10,
+// AD-12, ARC-3, ARC-4, OUT-6, SUB-7, DRM-3; ADR-0004, ADR-0006, ADR-0012.
+//
+// Vocabulary (CONTEXT.md): "period" is legitimate here and only here — it names
+// a DASH *rendering* of a media Configuration. It is never a synonym for an
+// "Interval", which is what the timeline holds, and a function that takes an
+// Interval must not call its parameter a period. A "Configuration" is the media
+// one (configID), never a "profile" or the operator's ChannelConfig — note that
+// MPD@profiles is the manifest attribute and not this word. A "filler span" is
+// never a "gap": DASH signals a missing segment by omitting it from a
+// SegmentTimeline, which is a different thing from dead air that was filled.
+// The cea- accessibility scheme tokens (urn:scte:dash:cc:cea-608:2015) are
+// normative and must not be modernized to cta- (SUB-9).
+package dash

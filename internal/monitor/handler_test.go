@@ -1,0 +1,310 @@
+package monitor
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+)
+
+func TestHealthzIsProcessLiveness(t *testing.T) {
+	handler, _ := control(t, config.Load, nil)
+
+	response := do(t, handler, http.MethodGet, "/healthz", nil)
+	if response.Code != http.StatusOK {
+		t.Errorf("/healthz = %d, want %d", response.Code, http.StatusOK)
+	}
+}
+
+// TestHealthzStaysUpWhileDraining: a liveness probe that fails during shutdown
+// gets the process killed part way through its drain, which is the opposite of
+// what NFR-13 asks for. Readiness is the signal that flips.
+func TestHealthzStaysUpWhileDraining(t *testing.T) {
+	handler, deps := control(t, config.Load, nil)
+	deps.Readiness.BeginDrain()
+
+	if got := do(t, handler, http.MethodGet, "/healthz", nil).Code; got != http.StatusOK {
+		t.Errorf("/healthz while draining = %d, want %d", got, http.StatusOK)
+	}
+}
+
+func TestReadyzIsTriviallyReadyWithNoChannels(t *testing.T) {
+	handler, _ := control(t, config.Load, nil)
+
+	if got := do(t, handler, http.MethodGet, "/readyz", nil).Code; got != http.StatusOK {
+		t.Errorf("/readyz = %d, want %d — a node with nothing to run has nothing that could fail to run",
+			got, http.StatusOK)
+	}
+}
+
+// TestReadyzFailsImmediatelyOnDrain is NFR-13's ordering: readiness goes first,
+// before any listener stops accepting.
+func TestReadyzFailsImmediatelyOnDrain(t *testing.T) {
+	handler, deps := control(t, config.Load, nil)
+	deps.Readiness.BeginDrain()
+
+	if got := do(t, handler, http.MethodGet, "/readyz", nil).Code; got != http.StatusServiceUnavailable {
+		t.Errorf("/readyz while draining = %d, want %d", got, http.StatusServiceUnavailable)
+	}
+}
+
+func TestConfigEndpointBody(t *testing.T) {
+	handler, _ := control(t, func(sources ...config.Source) (*config.Config, error) {
+		return config.Load(append(sources,
+			config.FromBytes("config.cue", []byte("listeners: control: port: 9090\n")))...)
+	}, nil)
+
+	response := do(t, handler, http.MethodGet, "/api/config", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("/api/config = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("Content-Type = %q", got)
+	}
+	testgolden.Assert(t, "config", response.Body.Bytes())
+}
+
+// TestConfigEndpointCarriesTheGeneration: an operator comparing two nodes has to
+// be able to tell "different configuration" from "different generation of the
+// same configuration".
+func TestConfigEndpointCarriesTheGeneration(t *testing.T) {
+	handler, deps := control(t, config.Load, nil)
+
+	next, err := config.Load(config.FromBytes("config.cue", []byte("logging: level: \"debug\"\n")))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	deps.Store.Swap(next)
+
+	body := do(t, handler, http.MethodGet, "/api/config", nil).Body.String()
+	if !strings.Contains(body, `"generation": 2`) {
+		t.Errorf("the body does not report generation 2:\n%s", body)
+	}
+	if !strings.Contains(body, `"level": "debug"`) {
+		t.Errorf("the body reports the superseded generation's values:\n%s", body)
+	}
+}
+
+func TestValidateEndpointAcceptsAGoodDocument(t *testing.T) {
+	handler, _ := control(t, config.Load, nil)
+
+	response := do(t, handler, http.MethodPost, "/api/config/validate",
+		[]byte("listeners: control: port: 9090\n"))
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("validate = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	testgolden.Assert(t, "valid", response.Body.Bytes())
+}
+
+func TestValidateEndpointRejectsABadDocument(t *testing.T) {
+	handler, _ := control(t, config.Load, nil)
+
+	response := do(t, handler, http.MethodPost, "/api/config/validate",
+		[]byte("listeners: public: port: 70000\n"))
+
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("validate = %d, want %d: %s", response.Code, http.StatusUnprocessableEntity, response.Body)
+	}
+	testgolden.Assert(t, "invalid", response.Body.Bytes())
+}
+
+// TestTheEndpointAndTheSignalShareOneErrorFixtureSet is why the dry run is worth
+// having: both paths run config.Load, so the message an operator gets back on
+// the connection is the message the log will carry under SIGHUP. The fixture
+// being compared against is internal/config's own — if the two ever diverge,
+// one of them is lying to somebody.
+func TestTheEndpointAndTheSignalShareOneErrorFixtureSet(t *testing.T) {
+	const caseDir = "../config/testdata/cases/invalid-port"
+
+	document, err := os.ReadFile(filepath.Join(caseDir, "config.cue"))
+	if err != nil {
+		t.Fatalf("reading the shared case: %v", err)
+	}
+	wantError, err := os.ReadFile(filepath.Join(caseDir, "want-error.txt"))
+	if err != nil {
+		t.Fatalf("reading the shared expectation: %v", err)
+	}
+
+	handler, _ := control(t, config.Load, nil)
+	response := do(t, handler, http.MethodPost, "/api/config/validate", document)
+
+	// Every line of the signal path's golden error, minus its heading, must
+	// appear in the endpoint's body.
+	for _, line := range strings.Split(strings.TrimSpace(string(wantError)), "\n")[1:] {
+		path, message, found := strings.Cut(strings.TrimSpace(line), ": ")
+		if !found {
+			t.Fatalf("the shared fixture line %q is not a path/message pair", line)
+		}
+		if !strings.Contains(response.Body.String(), `"path": "`+path+`"`) {
+			t.Errorf("the endpoint does not report the path %q:\n%s", path, response.Body)
+		}
+		if !strings.Contains(response.Body.String(), message) {
+			t.Errorf("the endpoint does not report the message %q:\n%s", message, response.Body)
+		}
+	}
+}
+
+// TestValidateEndpointAcceptsEveryShippedExample runs the documents the README
+// and the manual verification steps tell an operator to use through the dry run
+// an operator would use to check them.
+//
+// It is deliberately the endpoint and not a Load call: internal/config already
+// proves the examples load (TestExampleConfigsLoad), and what is worth proving a
+// second time is the path an operator actually has. This is also the answer to
+// "why is there no `serve -validate-only`?" — the dry run is the specified
+// mechanism, it is exercised here against real files, and a second validation
+// entry point would be a second thing to keep honest.
+func TestValidateEndpointAcceptsEveryShippedExample(t *testing.T) {
+	const dir = "../../examples"
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading %s: %v", dir, err)
+	}
+
+	handler, _ := control(t, config.Load, nil)
+	found := 0
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".cue" {
+			continue
+		}
+		found++
+		t.Run(e.Name(), func(t *testing.T) {
+			document, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				t.Fatalf("reading the example: %v", err)
+			}
+			response := do(t, handler, http.MethodPost, "/api/config/validate", document)
+			if response.Code != http.StatusOK {
+				t.Errorf("the dry run rejects %s: %d\n%s", e.Name(), response.Code, response.Body)
+			}
+		})
+	}
+	if found == 0 {
+		t.Errorf("no example configurations under %s", dir)
+	}
+}
+
+func TestValidateEndpointChangesNothing(t *testing.T) {
+	handler, deps := control(t, config.Load, nil)
+	before, generation := deps.Store.Current()
+
+	do(t, handler, http.MethodPost, "/api/config/validate", []byte("logging: level: \"debug\"\n"))
+
+	after, afterGeneration := deps.Store.Current()
+	if after != before || afterGeneration != generation {
+		t.Error("the dry run applied the document it was asked to check")
+	}
+}
+
+func TestMetricsAreServedAndCountRequests(t *testing.T) {
+	handler, _ := control(t, config.Load, nil)
+
+	do(t, handler, http.MethodGet, "/healthz", nil)
+	do(t, handler, http.MethodGet, "/nope", nil)
+
+	body := do(t, handler, http.MethodGet, "/metrics", nil).Body.String()
+	for _, series := range []string{
+		`fluxpackr_control_requests_total{code="200"} 1`,
+		`fluxpackr_control_requests_total{code="404"} 1`,
+		"fluxpackr_control_request_duration_milliseconds_bucket",
+		"go_goroutines",
+	} {
+		if !strings.Contains(body, series) {
+			t.Errorf("/metrics does not carry %q", series)
+		}
+	}
+}
+
+// TestTheRequestHistogramReadsTheInjectedClock keeps NFR-5's seam honest one
+// level below the pipeline: even the middleware measures scripted time.
+func TestTheRequestHistogramReadsTheInjectedClock(t *testing.T) {
+	clock := timing.NewScriptedClock(time.Date(2026, 8, 14, 11, 0, 0, 0, time.UTC))
+	metrics := NewMetrics()
+
+	slow := metrics.middleware(clock)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clock.Advance(250 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	recorder := httptest.NewRecorder()
+	slow.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+
+	export := httptest.NewRecorder()
+	promhttp.HandlerFor(metrics.Registry(), promhttp.HandlerOpts{}).
+		ServeHTTP(export, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	// 250ms lands above the 200ms bucket and at or below the 500ms one.
+	for _, series := range []string{
+		`fluxpackr_control_request_duration_milliseconds_bucket{code="200",le="200"} 0`,
+		`fluxpackr_control_request_duration_milliseconds_bucket{code="200",le="500"} 1`,
+	} {
+		if !strings.Contains(export.Body.String(), series) {
+			t.Errorf("the histogram did not observe scripted time; %q is missing from:\n%s",
+				series, export.Body)
+		}
+	}
+}
+
+// --- fixtures -------------------------------------------------------------
+
+type dependencies struct {
+	Store     *config.Store
+	Readiness *Readiness
+	Metrics   *Metrics
+	Clock     *timing.ScriptedClock
+}
+
+// control builds the real control handler over a scripted clock, a
+// configuration produced by load, and a fixed set of channel states, so every
+// body below is a deterministic function of its inputs.
+func control(
+	t *testing.T, load func(...config.Source) (*config.Config, error), channels scripted,
+) (http.Handler, dependencies) {
+	t.Helper()
+
+	cfg, err := load()
+	if err != nil {
+		t.Fatalf("loading the fixture configuration: %v", err)
+	}
+	deps := dependencies{
+		Store:     config.NewStore(cfg),
+		Readiness: &Readiness{},
+		Metrics:   NewMetrics(),
+		Clock:     timing.NewScriptedClock(time.Date(2026, 8, 14, 11, 0, 0, 0, time.UTC)),
+	}
+	deps.Metrics.RegisterChannels(channels)
+
+	handler := NewControlHandler(Options{
+		Store:     deps.Store,
+		Channels:  channels,
+		Readiness: deps.Readiness,
+		Metrics:   deps.Metrics,
+		Clock:     deps.Clock,
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	return handler, deps
+}
+
+func do(t *testing.T, handler http.Handler, method, target string, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		reader = strings.NewReader(string(body))
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(method, target, reader))
+	return recorder
+}

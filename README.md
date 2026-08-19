@@ -3,13 +3,60 @@
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 
-> **Status: design phase.** This repository currently holds the design, not the code: a complete
-> requirements specification ([`REQUIREMENTS.md`](REQUIREMENTS.md)), a ubiquitous-language glossary
-> ([`CONTEXT.md`](CONTEXT.md)), a full-system architecture study
-> ([`docs/system-architecture.md`](docs/system-architecture.md)) and 14 accepted ADRs
-> ([`docs/adr/`](docs/adr/)). Implementation lands milestone by milestone against that spec.
+> **Status: Milestone 0 — the skeleton runs, the pipeline does not.** The service builds, loads a
+> CUE-validated configuration, binds both listeners, and supervises one channel per configured
+> `ChannelConfig` — but every pipeline stage is a null implementation, so no media moves yet. What is
+> real at M0 is the frozen contract set in [`pkg/api`](pkg/api/), the config machinery, supervision
+> and restart, the control API and metrics, and the golden-test harness. M1 replaces the null stages
+> with transports and a packager, in slots that are already supervised.
+>
+> The design that governs it: [`REQUIREMENTS.md`](REQUIREMENTS.md) (the specification),
+> [`CONTEXT.md`](CONTEXT.md) (the ubiquitous language),
+> [`docs/system-architecture.md`](docs/system-architecture.md) (the architecture study) and 14 accepted
+> ADRs ([`docs/adr/`](docs/adr/)).
 
 ---
+
+## Quickstart
+
+A clean clone needs the Go toolchain and nothing else — linters and the CUE binary are pinned as tool
+dependencies in `go.mod`, and `make check` is the only build path (so a release build is reproducible
+locally by definition).
+
+```sh
+make check                                   # build · test · lint · the two pkg/api gates
+./fluxpackr version                          # ldflags-stamped version, commit, build date
+./fluxpackr serve -config examples/minimal.cue
+```
+
+A node binds **two** listeners, and the split is structural rather than conventional (SEC-1):
+
+| | Port | Serves |
+|---|---|---|
+| **control** | `:8080` | `/healthz`, `/readyz`, `/metrics`, `/api/config`, `POST /api/config/validate`, `/api/streams` |
+| **public delivery** | `:8081` | nothing at M0 — it binds with no routes, and that emptiness is a test |
+
+```sh
+curl localhost:8080/readyz
+curl -s localhost:8080/api/streams | jq
+curl -i localhost:8081/metrics      # 404 — /metrics is never on the public port
+```
+
+`SIGHUP` re-reads the file, validates the whole document, and reconciles the running channels per
+channel — an invalid edit changes nothing and a valid edit to one channel does not touch the others.
+`SIGTERM` fails readiness first, then drains within `listeners.drainTimeout`.
+
+Every configuration in [`examples/`](examples/) is a working document with its own commentary, and all
+of them are loaded by the test suite so a schema change that breaks one breaks the build:
+
+| File | Shows |
+|---|---|
+| [`minimal.cue`](examples/minimal.cue) | the standalone profile — every field is also a default |
+| [`two-channels.cue`](examples/two-channels.cue) | supervised channels and template unification |
+| [`three-channels.cue`](examples/three-channels.cue) | `SIGHUP` reconfiguring one channel in isolation |
+| [`capacity-limited.cue`](examples/capacity-limited.cue) | admission refusing the excess at capacity |
+| [`view-node.cue`](examples/view-node.cue) | a `view`-role node that admits no channels (ADR-0013) |
+| [`ha-profile.cue`](examples/ha-profile.cue) | the HA profile: accepted, inert, and warned about (HA-1) |
 
 ## The idea
 
@@ -212,9 +259,11 @@ a **release gate in CI**, not an aspiration.
 
 The decisive fact from the [landscape analysis](docs/landscape.md): the entire output path that
 matters here — chunked CMAF, **cenc *and* cbcs**, unified DASH+HLS, multi-rendition ABR, SGAI,
-low latency — is already pure Go in the Eyevinn stack (`mp4ff`, `dash-mpd`, `hls-m3u8`,
-`hi264`/`hi265`/`hiav1`), and cbcs on the DASH path is precisely where ffmpeg and GStreamer fall
-short. Ingest is covered by importable Go libraries that MediaMTX already proves at scale.
+low latency — is already pure Go in the Eyevinn stack (`mp4ff`, `dash-mpd`, `hls-m3u8`, `hi264`), and
+cbcs on the DASH path is precisely where ffmpeg and GStreamer fall short. Ingest is covered by
+importable Go libraries that MediaMTX already proves at scale. (The HEVC and AV1 slate generators
+`hi265` and `hiav1` are **not** published, so those two codecs fall back to a supervised ffmpeg
+subprocess for filler — see [`docs/reuse-risks.md`](docs/reuse-risks.md).)
 
 So: **one static binary, no cgo in the core**, permissive licenses throughout (cgo paths for SRT,
 GStreamer and Tesseract stay behind build tags). Shaka Packager, GPAC and ffmpeg are used in exactly
@@ -251,6 +300,8 @@ input, and per-segment database rows.
 | [`CONTEXT.md`](CONTEXT.md) | the ubiquitous language: Conditioned CMAF, wall-clock grid, Configuration, Interval, filler span, timing anchor/lock |
 | [`docs/system-architecture.md`](docs/system-architecture.md) | the four-architecture study — 24/7 + events + retrieval + VOD/FAST, storage that does not choke on deletion, DRM placement, what MoQ changes |
 | [`docs/landscape.md`](docs/landscape.md) | build-vs-reuse: Shaka, GPAC, ffmpeg, GStreamer, MediaMTX, the Eyevinn stack |
+| [`docs/reuse-risks.md`](docs/reuse-risks.md) | the three cited sources that cannot be obtained, what each costs, and what would close it |
+| [`docs/interface-freeze.md`](docs/interface-freeze.md) | generated: every `pkg/api` type, its stability, and what it was designed against |
 | [`docs/adr/`](docs/adr/) | 14 accepted decisions — target architecture, anchoring & active/active, HA, Configurations/Intervals, at-rest keys, FAST, recordings, discontinuities, storage tiers, thumbnails, config management, multi-input, topology, AV1 |
 
 Start with `CONTEXT.md` for the vocabulary, then

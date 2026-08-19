@@ -1,0 +1,36 @@
+{
+  "node": {
+    "role": "all-in-one",
+    "ha_profile": "standalone",
+    "generation": 1
+  },
+  "channels": [
+    {
+      "id": "ch-a",
+      "lifecycle": "running",
+      "health": "ok",
+      "restarts": 0,
+      "heartbeat_age_ms": 100,
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z"
+    },
+    {
+      "id": "ch-y",
+      "lifecycle": "failed",
+      "health": "ok",
+      "reason": "hub: pipeline stage panicked in the sink: nil map",
+      "restarts": 5,
+      "config_hash": "0c4419ae",
+      "since": "2026-08-14T11:02:05Z"
+    },
+    {
+      "id": "ch-z",
+      "lifecycle": "rejected",
+      "health": "ok",
+      "reason": "at_capacity",
+      "restarts": 0,
+      "config_hash": "d3391f70",
+      "since": "2026-08-14T11:02:03Z"
+    }
+  ]
+}

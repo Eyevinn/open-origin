@@ -1,0 +1,40 @@
+// Package store owns where segment bytes live: the grid-derived keys
+// (channel/{configID}/{track}/$Number$), idempotency and per-namespace
+// monotonicity, the partial-readable hot tier, coalesce-on-complete, and the
+// tier chain behind api.SegmentStore — RAM ring, local spill, write-through
+// archive adapter (ARC-1, ARC-2, OUT-2, OUT-7).
+//
+// M0 implements the hot tier and nothing below it. The spill directory and the
+// archive adapter are future owners of this package rather than future packages:
+// they attach behind WriteThrough and behind the read path's tier resolution, so
+// a caller keeps addressing a segment rather than a tier.
+//
+// It does not own protocol shape. When a segment begins, when a period breaks,
+// and which segments a playlist still lists are internal/output's decisions —
+// this package is told to write bytes under a key and has no opinion about what
+// a manifest makes of them. It does not own the timeline either: a boundary is
+// an event internal/timeline stores, and nothing here reads or writes one. And
+// it never decides eviction policy per segment: eviction is coarse and
+// time-partitioned, never refcounted (ARC-2).
+//
+// Two properties are load-bearing and easy to lose:
+//
+//   - A reader may address a segment a writer is still appending to. Readers see
+//     a consistent, monotonically growing byte range and never a torn one, and a
+//     read past the end blocks until the writer appends or completes rather than
+//     returning short (OUT-7, OUT-3).
+//   - Writes are fenced. Every session carries a term, every write re-checks it,
+//     and a superseded writer is refused with api.ErrStaleTerm — which is a
+//     demotion for the supervisor to act on, not a transient I/O error to retry
+//     (HA-3).
+//
+// Governed by: ARC-1, ARC-2, OUT-2, OUT-4, OUT-7, OUT-8, HA-3, PKG-7; ADR-0001,
+// ADR-0002, ADR-0004.
+//
+// Vocabulary (CONTEXT.md): "Archive" is the durable shared store of completed
+// segments — never a "cache", a "DVR store", or a "recorder", which name
+// behaviours rather than the store. The namespace element is the media
+// "Configuration"'s configID (ADR-0004), never a "profile", a "format", or the
+// operator's ChannelConfig. What a segment number names is a position on the
+// "wall-clock grid" — never a "segment index" or a "sequence number".
+package store

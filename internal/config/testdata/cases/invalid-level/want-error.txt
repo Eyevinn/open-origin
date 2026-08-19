@@ -1,0 +1,2 @@
+invalid configuration:
+  logging.level: invalid value "verbose" (must be one of: "debug", "error", "info", "warn")

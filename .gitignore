@@ -1,0 +1,9 @@
+# Riptide artifacts (cloud-synced)
+.humanlayer/tasks/
+
+# The binary `make build` produces at the repository root.
+/fluxpackr
+
+# Test and coverage output.
+coverage.out
+*.test
