@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.chunkDuration: must not be longer than segmentDuration, got 3s against 2s

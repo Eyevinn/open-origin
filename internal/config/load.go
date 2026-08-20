@@ -153,6 +153,10 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, fmt.Errorf("config: decoding a validated document: %w", err)
 	}
 
+	if err := checkChannels(cfg); err != nil {
+		return nil, err
+	}
+
 	redacted, err := redact(ctx, unified)
 	if err != nil {
 		return nil, err
@@ -573,4 +577,47 @@ func trimRoot(p []string) []string {
 		return p[1:]
 	}
 	return p
+}
+
+// checkChannels holds the two channel constraints CUE is the wrong place for, and
+// it renders them as FieldErrors so an operator cannot tell where a message came
+// from.
+//
+// The first is "ship the vocabulary, implement one branch". The schema carries
+// ADR-0002's whole AnchorSource hierarchy so a later source needs no schema
+// change, but a channel that asked for TEMI and got arrival-time anchoring would
+// be a channel whose determinism claim is false. That is a property of this build
+// rather than of the configuration language: when TEMI lands, one constant moves
+// and the schema is untouched.
+//
+// The second is a relation between two fields. A hidden CUE assertion can bound a
+// field against a constant and report it in the operator's words; bounding one
+// field against another reports the assertion's own name and two nanosecond
+// counts, and cascades a second error out of every document whose first field is
+// already wrong.
+func checkChannels(cfg *Config) error {
+	out := &Error{}
+	for _, id := range cfg.ChannelIDs() {
+		channel := cfg.Channels[id]
+		prefix := "channels." + string(id) + "."
+
+		if channel.AnchorSource != SupportedAnchorSource {
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "anchorSource",
+				Msg: fmt.Sprintf("%q is a declared anchor source that this build does not implement; "+
+					"use %q", channel.AnchorSource, SupportedAnchorSource),
+			})
+		}
+		if channel.ChunkDuration > channel.SegmentDuration {
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "chunkDuration",
+				Msg: fmt.Sprintf("must not be longer than segmentDuration, got %s against %s",
+					channel.ChunkDuration, channel.SegmentDuration),
+			})
+		}
+	}
+	if len(out.Fields) == 0 {
+		return nil
+	}
+	return out
 }

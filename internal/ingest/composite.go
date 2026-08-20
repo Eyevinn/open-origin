@@ -1,0 +1,475 @@
+package ingest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The composite source: one ingest-and-demux branch per input, merged into the
+// single access-unit stream internal/hub already supervises.
+//
+// The fan-in is real — an M1 channel binds N single-program transport streams, each
+// with its own program information and its own parser state — but it is not the
+// hub's business. api.MediaUnit is the only currency on a hub edge and it is an
+// access unit; raw transport packets do not fit it, so a hub-level demux transform
+// would have to smuggle transport bytes through Payload. The demux belongs on the
+// source side of the merge, and internal/hub comes out of this phase unchanged.
+//
+// Every edge has exactly one owner, which is what the receive-only channel types in
+// internal/hub exist to enforce one level up. A branch owns the access-unit channel
+// it sends on and can die and redial without touching anything shared; the merge
+// goroutine owns the source's output and is the only thing that closes it. Sharing
+// one output across N senders was rejected because close would then belong to no
+// branch.
+//
+// This is also where NFR-3's two policies get physical homes. The bounded reorder
+// window and the dropped-unit accounting are inside a branch, where loss is
+// permitted; the merge is the trunk edge, where it is not.
+//
+// The goroutine budget per channel is 3N+3: a reader and a heartbeat per branch, a
+// forwarder per branch inside the merge, and three that outlive them — the merge
+// itself, the one that closes the event channel once every branch has stopped
+// emitting, and the one that forwards events out. All of them return before Start's
+// channels close, which is what internal/hub's leak check holds them to.
+
+// InputSpec is one input: where to read it and what it contributes.
+type InputSpec struct {
+	// Name is the operator's key for this input, for the log and for SourceInfo.
+	Name string
+
+	Address Address
+
+	// Tracks is the declared track set this input carries.
+	Tracks []demux.TrackBinding
+
+	// Limits bounds the demuxer's allocations for this input.
+	Limits demux.Limits
+}
+
+// CompositeOptions are what a channel's source is built from.
+type CompositeOptions struct {
+	// Channel names the channel, for the log.
+	Channel api.ChannelID
+
+	// Inputs are the single-program transport streams to bind. An empty set is
+	// legal and produces a source that carries nothing: a node whose channels have
+	// no inputs yet is a node being set up, and a channel that reported otherwise
+	// would be one that looked alive and carried nothing.
+	Inputs []InputSpec
+
+	// Clock stamps arrival instants and paces the heartbeat and the redial. It is
+	// a Scheduler rather than a Clock because a branch waits.
+	Clock timing.Scheduler
+
+	// Heartbeat is the cadence a branch reports liveness at (ING-8, MEDIA-2).
+	Heartbeat time.Duration
+
+	// RedialDelay is how long a branch waits before rebinding after a failure. It
+	// is flat rather than exponential: a lost multicast group comes back when the
+	// network does, and backing off would add latency to a recovery this process
+	// does not control. The supervisor's exponential policy is for faults in this
+	// process; this is not one.
+	RedialDelay time.Duration
+
+	// ReorderWindow is how many out-of-order datagrams a branch holds (ING-11).
+	ReorderWindow int
+
+	// Report receives the per-edge SLIs. Nil reports nothing.
+	Report Reporter
+
+	// Edge is the label the ingest-to-demux edge is reported under. It is handed
+	// down rather than named here so this package and internal/monitor have one
+	// vocabulary instead of two.
+	Edge string
+
+	// Logger is where a branch's transport events go. Nil discards.
+	Logger *slog.Logger
+}
+
+// eventBuffer is how many transport events the source holds before it starts
+// dropping the oldest. A branch reports a handful per redial; a consumer that has
+// not read them is a reason to keep reading the socket, not to stop.
+const eventBuffer = 64
+
+// Composite returns the channel's source.
+//
+// The signature is written out rather than named hub.Source because internal/hub
+// imports this package; Go's assignability rules make the two the same function
+// type at the call site.
+func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+	return func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+		if err := o.validate(); err != nil {
+			return nil, nil, err
+		}
+
+		log := o.Logger
+		if log == nil {
+			log = slog.New(slog.DiscardHandler)
+		}
+		log = log.With("channel", string(o.Channel))
+
+		units := make(chan api.MediaUnit)
+		events := make(chan api.SourceEvent)
+		raw := make(chan api.SourceEvent, eventBuffer)
+
+		branches := make([]*branch, 0, len(o.Inputs))
+		for _, input := range o.Inputs {
+			branches = append(branches, newBranch(o, input, log, raw))
+		}
+
+		var running sync.WaitGroup
+		for _, each := range branches {
+			running.Add(2)
+			go func(b *branch) {
+				defer running.Done()
+				b.run(ctx)
+			}(each)
+			go func(b *branch) {
+				defer running.Done()
+				b.beat(ctx)
+			}(each)
+		}
+
+		// raw is the parent's, so closing it is one act after every emitter has
+		// stopped rather than a rule each branch has to remember.
+		go func() {
+			running.Wait()
+			close(raw)
+		}()
+
+		// merge owns the source's output. It is the trunk edge, where NFR-3
+		// forbids dropping, so it forwards by blocking and never by discarding.
+		go func() {
+			defer close(units)
+			merge(ctx, branches, units, report{to: o.Report}, o.Edge)
+		}()
+
+		go func() {
+			defer close(events)
+			for event := range raw {
+				select {
+				case <-ctx.Done():
+					// Drain rather than return: raw's producers are still
+					// sending, and abandoning the receive would block them.
+					continue
+				case events <- event:
+				}
+			}
+		}()
+
+		return units, events, nil
+	}
+}
+
+func (o CompositeOptions) validate() error {
+	if o.Clock == nil {
+		return errors.New("ingest: a composite source needs a clock")
+	}
+	if o.Heartbeat <= 0 {
+		return fmt.Errorf("ingest: a composite source needs a positive heartbeat, got %v", o.Heartbeat)
+	}
+	for _, input := range o.Inputs {
+		switch input.Address.Transport {
+		case TransportUDP, TransportRTP:
+		default:
+			return fmt.Errorf("ingest: input %s declares transport %q, which is neither udp nor rtp",
+				input.Name, input.Address.Transport)
+		}
+		if len(input.Tracks) == 0 {
+			return fmt.Errorf("ingest: input %s declares no tracks", input.Name)
+		}
+	}
+	return nil
+}
+
+// branch is one input's whole pipeline: a socket, a depacketizer, a reorder window
+// and a demux session, with the access-unit channel it alone owns.
+type branch struct {
+	options CompositeOptions
+	input   InputSpec
+	log     *slog.Logger
+	report  report
+
+	// out is this branch's access-unit stream. The branch creates it and is the
+	// only thing that closes it.
+	out chan api.MediaUnit
+
+	// events is the source's shared event channel. A branch only ever sends on it,
+	// and never blocks doing so.
+	events chan<- api.SourceEvent
+
+	window *window
+	said   map[string]bool
+}
+
+func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, events chan<- api.SourceEvent) *branch {
+	return &branch{
+		options: o,
+		input:   input,
+		log:     log.With("input", input.Name, "address", input.Address.String()),
+		report:  report{to: o.Report},
+		out:     make(chan api.MediaUnit),
+		events:  events,
+		window:  newWindow(o.ReorderWindow),
+		said:    map[string]bool{},
+	}
+}
+
+// run binds, reads, and rebinds until the context ends.
+//
+// A failure here never reaches internal/hub. A lost multicast group is a
+// branch-level event: the branch reconnects, the track is missing while it does,
+// and the channel continues degraded on its remaining tracks — ADR-0012's
+// mid-stream posture, which is not configurable. Had a branch been a hub-visible
+// stage, one dropped input would have restarted the whole channel, which is the
+// wrong blast radius.
+func (b *branch) run(ctx context.Context) {
+	defer close(b.out)
+
+	bound := false
+	for ctx.Err() == nil {
+		err := b.session(ctx, &bound)
+		if ctx.Err() != nil {
+			return
+		}
+
+		b.emit(api.SourceEvent{
+			Kind:   api.SourceLost,
+			At:     b.options.Clock.Now(),
+			Detail: b.input.Address.String(),
+			Err:    err,
+		})
+		b.log.Warn("the input went away; rebinding", "error", err)
+
+		if !b.wait(ctx, b.redialDelay()) {
+			return
+		}
+		// The sequence numbers on the far side of a reconnect are a different
+		// sender's. Comparing them to the old ones would report a window's worth
+		// of loss that never happened.
+		b.window.reset()
+	}
+}
+
+// beat reports liveness on the injected scheduler.
+//
+// It is a goroutine of its own rather than a case in the read loop because the read
+// loop is blocked in the kernel: an input that is bound and silent is exactly the
+// case the freshness SLI exists to catch, and a heartbeat that only fired when a
+// datagram arrived would report nothing at all about it.
+func (b *branch) beat(ctx context.Context) {
+	ticker := b.options.Clock.NewTicker(b.options.Heartbeat)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.Ticks():
+			b.emit(api.SourceEvent{
+				Kind:   api.SourceHeartbeat,
+				At:     b.options.Clock.Now(),
+				Detail: b.input.Address.String(),
+			})
+		}
+	}
+}
+
+func (b *branch) redialDelay() time.Duration {
+	if b.options.RedialDelay > 0 {
+		return b.options.RedialDelay
+	}
+	return time.Second
+}
+
+// wait sleeps on the injected scheduler, so a test scripts the redial rather than
+// waiting for it. It reports false when the context ended first.
+func (b *branch) wait(ctx context.Context, d time.Duration) bool {
+	ticker := b.options.Clock.NewTicker(d)
+	defer ticker.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-ticker.Ticks():
+		return true
+	}
+}
+
+// session binds the socket once and reads until it fails or the context ends.
+func (b *branch) session(ctx context.Context, bound *bool) error {
+	conn, err := listen(ctx, b.input.Address)
+	if err != nil {
+		return err
+	}
+	// A UDP read in flight cannot be cancelled, so the context closes the socket
+	// and the read fails. This is the whole of the shutdown path: no read deadline
+	// to tune, and no polling loop that would make a drain take up to one timeout.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	defer func() { _ = conn.Close() }()
+
+	session, err := demux.New(demux.Options{
+		Input:  b.input.Name,
+		Tracks: b.input.Tracks,
+		Limits: b.input.Limits,
+		Logger: b.log,
+	})
+	if err != nil {
+		return err
+	}
+
+	kind := api.SourceConnected
+	if *bound {
+		kind = api.SourceReconnected
+	}
+	*bound = true
+	b.emit(api.SourceEvent{Kind: kind, At: b.options.Clock.Now(), Detail: b.input.Address.String()})
+	b.log.Info("bound the input")
+
+	return b.read(ctx, conn, session)
+}
+
+// read is the branch's hot loop: one datagram in, access units out.
+//
+// Reading and demuxing in one goroutine is deliberate. Splitting them would buy a
+// queue between two steps that are both cheap, and the parallelism that matters is
+// already there: N branches are N goroutines, so one input's parser work never
+// delays another's.
+func (b *branch) read(ctx context.Context, conn *net.UDPConn, session *demux.Session) error {
+	buffer := make([]byte, readBufferSize)
+
+	var units []api.MediaUnit
+	for {
+		read, _, err := conn.ReadFromUDP(buffer)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("ingest: reading %s: %w", b.input.Address, err)
+		}
+		arrival := b.options.Clock.Now()
+
+		units = units[:0]
+		for _, datagram := range b.depacketize(buffer[:read]) {
+			b.demux(session, datagram, arrival, &units)
+		}
+		b.report.QueueDepth(b.options.Edge, b.window.depth()+session.Buffered())
+
+		for _, unit := range units {
+			select {
+			case <-ctx.Done():
+				return nil
+			case b.out <- unit:
+			}
+		}
+	}
+}
+
+// depacketize turns one datagram into the transport-stream payloads it carried,
+// which for RTP means stripping the header and passing the result through the
+// bounded reorder window.
+func (b *branch) depacketize(datagram []byte) [][]byte {
+	if b.input.Address.Transport != TransportRTP {
+		// Plain UDP carries no sequence number, so there is nothing to reorder by
+		// and nothing to count here: the demuxer's continuity counters are the
+		// only evidence of loss, and they are one layer down.
+		return [][]byte{datagram}
+	}
+
+	packet, err := Depacketize(datagram)
+	if err != nil {
+		b.report.Dropped(b.options.Edge, 1)
+		b.once("not-rtp", "a datagram on this input is not an RTP packet", "error", err)
+		return nil
+	}
+	if packet.PayloadType != RTPPayloadTypeMP2T {
+		b.once("payload-type", "this input's RTP payload type is not MPEG-2 transport stream",
+			"type", packet.PayloadType, "want", RTPPayloadTypeMP2T)
+	}
+
+	released, lost := b.window.add(packet.Sequence, packet.Payload)
+	b.report.Dropped(b.options.Edge, lost)
+	return released
+}
+
+// demux feeds one datagram's packets, counting what it could not use.
+func (b *branch) demux(session *demux.Session, datagram []byte, arrival time.Time, units *[]api.MediaUnit) {
+	transport, err := packets(datagram)
+	if err != nil {
+		b.report.Dropped(b.options.Edge, 1)
+		b.once("not-transport", "a datagram on this input is not a transport stream", "error", err)
+		return
+	}
+	for _, pkt := range transport {
+		if err := session.Feed(pkt, arrival, units); err != nil {
+			// One bad packet is one bad packet. A corrupt feed degrades a channel
+			// and never kills it (ING-12, NFR-4), so this is counted and named
+			// once rather than returned.
+			b.report.Dropped(b.options.Edge, 1)
+			b.once("demux-error", "a transport packet on this input could not be demuxed", "error", err)
+		}
+	}
+}
+
+// once names something the first time it happens on this branch. A corrupt feed
+// produces the same message thousands of times a second, and the line that matters
+// is the first one.
+func (b *branch) once(key, message string, args ...any) {
+	if b.said[key] {
+		return
+	}
+	b.said[key] = true
+	b.log.Warn(message, args...)
+}
+
+// emit offers a transport event and never waits for it to be taken.
+//
+// api.SourceEvent is a signal, and this is a signal channel: dropping one is
+// preferable to stalling the socket read that would report the recovery. A buffer
+// this deep only fills when nothing is consuming at all, which is a channel being
+// torn down rather than a channel falling behind.
+func (b *branch) emit(event api.SourceEvent) {
+	select {
+	case b.events <- event:
+	default:
+		b.once("events-full", "the source's event channel is full; dropping a transport event",
+			"kind", string(event.Kind))
+	}
+}
+
+// merge forwards every branch's access units onto the source's output.
+//
+// This is the trunk edge, so it never drops: it blocks. Queue depth is reported and
+// the drop counter is not, which is NFR-3's asymmetry made visible — a non-zero
+// drop count here would be a bug, and there is no code that could produce one.
+func merge(ctx context.Context, branches []*branch, out chan<- api.MediaUnit, to report, edge string) {
+	var forwarding sync.WaitGroup
+	for _, each := range branches {
+		forwarding.Add(1)
+		go func(b *branch) {
+			defer forwarding.Done()
+			for unit := range b.out {
+				select {
+				case <-ctx.Done():
+					// Drain rather than return: the branch owns its channel and
+					// closes it, and abandoning the receive would leave it
+					// blocked on a send nobody takes.
+					continue
+				case out <- unit:
+				}
+			}
+		}(each)
+	}
+	forwarding.Wait()
+	to.QueueDepth(edge, 0)
+}

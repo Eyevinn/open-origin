@@ -1,0 +1,331 @@
+package timing
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The grid is arithmetic, not state. Everything in this file is a pure function
+// of a Configuration's api.GridConfig, which is why two nodes that adopted the
+// same Timing lock compute the same segment numbers with nothing to synchronize
+// (HA-4).
+//
+// Every division here is integer division on int64. There is no float anywhere,
+// and that is the point: 30000/1001 is not representable in binary floating
+// point, so a grid computed from a rounded 29.97 drifts by a frame roughly every
+// half hour and two nodes rounding differently produce different bytes (TIME-3).
+// A frame rate travels as an api.Rational and a frame duration is derived from
+// it exactly or the grid refuses to be built.
+
+// VideoTimescale is TIME-2's number: 240000 units per second, chosen so that
+// every broadcast frame rate — 24, 25, 30, 50, 60 and each of them over 1001 —
+// has an exact integer frame duration.
+const VideoTimescale int64 = 240000
+
+// AudioTimescale is the timescale an AAC track keeps (TIME-2). Audio does not
+// move onto the video grid's timescale: one AAC frame is 1024 samples at 48000,
+// and rewriting that into 240000 buys nothing while making the sample durations
+// inexact.
+const AudioTimescale int64 = 48000
+
+// Epoch is the grid's origin: the Unix epoch. CONTEXT.md's identity — "wall-clock
+// time, segment number, storage key and group ID are the same number" — is only
+// true if the grid counts from a fixed instant that no Configuration, re-anchor
+// or restart can move, and the epoch is the one instant every node already
+// agrees on. It is therefore what a Configuration publishes as DASH's
+// availabilityStartTime (TIME-1).
+func Epoch() time.Time { return time.Unix(0, 0).UTC() }
+
+// Grid is one Configuration's wall-clock grid.
+//
+// It is a value: constructed from the Configuration's grid parameters and the
+// channel's chunk target, copied freely, and never mutated. A grid that could be
+// adjusted after a Configuration opened would be a grid that bends to the GOP,
+// which TIME-1 forbids outright.
+type Grid struct {
+	cfg   api.GridConfig
+	chunk time.Duration
+}
+
+// NewGrid builds the grid a Configuration defines.
+//
+// It fails rather than rounding: a frame rate whose duration is not an integer
+// number of timescale units is a rate the grid cannot express, and approximating
+// it is what accumulates into a frame of drift every half hour.
+//
+// It does not require that a segment be a whole number of frames, and that is a
+// deliberate line. At 30000/1001 fps a two-second segment is 59.94 frames, so
+// requiring it would make every 1001-rate channel unconfigurable — while the
+// property that actually matters is that the encoder's IDR cadence lands on grid
+// boundaries. That is a fact about the stream rather than about the grid (PKG-6),
+// checked against the observed GOP where the operator can be told which two
+// numbers disagree, and the grid stays what TIME-1 says it is: immutable
+// arithmetic that never bends to the GOP.
+func NewGrid(cfg api.GridConfig, chunk time.Duration) (Grid, error) {
+	switch {
+	case cfg.Timescale <= 0:
+		return Grid{}, fmt.Errorf("timing: a grid needs a positive timescale, got %d", cfg.Timescale)
+	case cfg.SegmentDuration <= 0:
+		return Grid{}, fmt.Errorf("timing: a grid needs a positive segment duration, got %d", cfg.SegmentDuration)
+	case cfg.FrameRate.Num <= 0 || cfg.FrameRate.Den <= 0:
+		return Grid{}, fmt.Errorf("timing: a grid needs a positive frame rate, got %d/%d",
+			cfg.FrameRate.Num, cfg.FrameRate.Den)
+	case chunk <= 0:
+		return Grid{}, fmt.Errorf("timing: a grid needs a positive chunk duration, got %v", chunk)
+	}
+
+	g := Grid{cfg: cfg, chunk: chunk}
+
+	frame, err := g.FrameDuration()
+	if err != nil {
+		return Grid{}, err
+	}
+	if cfg.SegmentDuration < frame {
+		return Grid{}, fmt.Errorf(
+			"timing: a segment duration of %d ticks at %d/%d fps is shorter than one frame",
+			cfg.SegmentDuration, cfg.FrameRate.Num, cfg.FrameRate.Den)
+	}
+	return g, nil
+}
+
+// Config is the grid as the timeline records it and a follower adopts it.
+func (g Grid) Config() api.GridConfig { return g.cfg }
+
+// ChunkDuration is the CMAF chunk target the channel was configured with. It is
+// delivery-only: it decides how often bytes become readable at the live edge, and
+// never which segment a sample belongs to (PKG-2, TIME-9).
+func (g Grid) ChunkDuration() time.Duration { return g.chunk }
+
+// AvailabilityStart is the grid's origin, which never moves (TIME-1).
+func (g Grid) AvailabilityStart() time.Time { return g.cfg.AvailabilityStart }
+
+// FrameDuration is one video frame in grid timescale units, exactly.
+//
+// It errors when the rate does not divide the timescale, because the alternative
+// is a rounded duration that accumulates: TIME-2 picked 240000 precisely so that
+// this division is exact for every rate a broadcast feed carries, and a rate that
+// fails here is one the grid cannot express rather than one to approximate.
+func (g Grid) FrameDuration() (int64, error) {
+	product := g.cfg.Timescale * g.cfg.FrameRate.Den
+	if product%g.cfg.FrameRate.Num != 0 {
+		return 0, fmt.Errorf(
+			"timing: %d/%d fps has no integer frame duration in timescale %d (%d/%d is not whole)",
+			g.cfg.FrameRate.Num, g.cfg.FrameRate.Den, g.cfg.Timescale, product, g.cfg.FrameRate.Num)
+	}
+	return product / g.cfg.FrameRate.Num, nil
+}
+
+// FramesPerSegment is how many whole video frames fit in a segment, and how many
+// timescale ticks are left over.
+//
+// A non-zero remainder is not an error here. It is the number the ladder-alignment
+// check reads: a segment that is not a whole number of frames cannot have an IDR
+// on every boundary, so a stable GOP against such a d will never yield a clean
+// segment — which is an encoder-contract violation reported with both numbers in
+// it, not a grid this package refuses to build (PKG-6, TIME-9).
+//
+// At the rates that matter it is zero: 25 fps against 2 s is exactly 50 frames.
+// At 30000/1001 it is not, and 2.002 s is the segment duration that makes it so.
+func (g Grid) FramesPerSegment() (frames, remainder int64, err error) {
+	frame, err := g.FrameDuration()
+	if err != nil {
+		return 0, 0, err
+	}
+	return g.cfg.SegmentDuration / frame, g.cfg.SegmentDuration % frame, nil
+}
+
+// FramesPerChunk is the chunk boundary as a frame count, derived from the exact
+// ratio chunkDuration / frameDuration and never from wall time. Two nodes
+// packaging the same stream therefore cut chunks at the same frames (HA-4).
+//
+// A chunk target that is not a whole number of frames — 500 ms at 25 fps is 12.5
+// — floors, so the frames are cut 12 at a time and the segment's last chunk is
+// short. Flooring is deterministic and rounding is not any more correct: the
+// chunk target is a latency knob, and the only property that matters beyond
+// determinism is that a chunk is never empty.
+func (g Grid) FramesPerChunk() int64 {
+	// chunk / frame == (chunkNanos · rateNum) / (rateDen · 1e9), computed as one
+	// integer division so nothing is rounded on the way.
+	frames := (g.chunk.Nanoseconds() * g.cfg.FrameRate.Num) /
+		(g.cfg.FrameRate.Den * int64(time.Second))
+	if frames < 1 {
+		return 1
+	}
+	return frames
+}
+
+// TicksIn restates a duration in a timescale, exactly for any timescale that
+// divides a second — which 240000 and 48000 both do. It is how a configured
+// duration such as the chunk target enters a track's own arithmetic.
+func TicksIn(d time.Duration, timescale int64) int64 {
+	return nanosToTicks(d.Nanoseconds(), timescale)
+}
+
+// TrackSegmentDuration is d restated in a track's own timescale.
+//
+// It is a package-level function rather than a method because two callers need the
+// same number and must not compute it twice. The packager derives a segment's tfdt
+// from it, and internal/dash declares it as SegmentTemplate@duration beside
+// @timescale — and once SegmentTimeline lands, S@t is a tfdt value read through
+// that same @timescale. Two derivations of one number would be two chances for the
+// bytes and the manifest to disagree about where a segment starts, which is the
+// same reason the writer's Manifest and the HTTP handler share one render function.
+//
+// It errors rather than rounding. 48000 divides into 240000 exactly, so a 2 s
+// segment is 96000 audio ticks; 44100 also happens to work at 2 s (88200 ticks),
+// but a d that left a remainder would give a manifest a segment duration the media
+// does not have, and the drift would be invisible until a conformance run.
+func TrackSegmentDuration(grid api.GridConfig, timescale int64) (int64, error) {
+	switch {
+	case timescale <= 0:
+		return 0, fmt.Errorf("timing: a track needs a positive timescale, got %d", timescale)
+	case grid.Timescale <= 0:
+		return 0, fmt.Errorf("timing: the grid needs a positive timescale, got %d", grid.Timescale)
+	case timescale == grid.Timescale:
+		return grid.SegmentDuration, nil
+	}
+
+	product := grid.SegmentDuration * timescale
+	if product%grid.Timescale != 0 {
+		return 0, fmt.Errorf(
+			"timing: a segment of %d ticks at timescale %d is not a whole number of ticks at %d",
+			grid.SegmentDuration, grid.Timescale, timescale)
+	}
+	return product / grid.Timescale, nil
+}
+
+// Track is the grid as one track's own timescale sees it. Video counts in the
+// Configuration's timescale; audio keeps 48000 (TIME-2), so the segment duration
+// has to be restated in the track's units before a sample can be placed.
+func (g Grid) Track(timescale int64) (TrackGrid, error) {
+	duration, err := TrackSegmentDuration(g.cfg, timescale)
+	if err != nil {
+		return TrackGrid{}, err
+	}
+	return TrackGrid{Timescale: timescale, SegmentDuration: duration}, nil
+}
+
+// Segment is the grid position of a presentation time in the Configuration's own
+// timescale: floor(tGrid / d), ADR-0002's formula.
+func (g Grid) Segment(tGrid int64) int64 {
+	return floorDiv(tGrid, g.cfg.SegmentDuration)
+}
+
+// PresentationStart is segment N's grid presentation start, d·N — the value
+// tfdt.baseMediaDecodeTime carries for a video segment (TIME-3).
+func (g Grid) PresentationStart(seg int64) int64 { return g.cfg.SegmentDuration * seg }
+
+// TicksSince converts the span between the grid's origin and an instant into
+// grid ticks. It is how a wall-clock arrival enters the grid's arithmetic
+// (ADR-0002) and is exact for any timescale that divides a second, which 240000
+// and 48000 both do.
+func (g Grid) TicksSince(t time.Time, timescale int64) int64 {
+	return nanosToTicks(t.Sub(g.cfg.AvailabilityStart).Nanoseconds(), timescale)
+}
+
+// InstantOf is TicksSince inverted: the wall-clock instant a grid tick names.
+func (g Grid) InstantOf(ticks, timescale int64) time.Time {
+	return g.cfg.AvailabilityStart.Add(time.Duration(ticksToNanos(ticks, timescale)))
+}
+
+// TrackGrid is the grid restated in one track's media timescale: the same
+// wall-clock boundaries, counted in the units that track's samples are measured
+// in.
+//
+// TIME-4's audio rule needs no separate expression here. Assigning a frame to
+// floor(tGrid / d) already puts audio segment N's first frame at the first audio
+// frame whose grid time is at or past the video segment start, which is why the
+// per-segment audio duration varies while the boundaries do not.
+type TrackGrid struct {
+	// Timescale is the track's media timescale — the mdhd timescale its samples
+	// are measured in.
+	Timescale int64
+
+	// SegmentDuration is d in Timescale units.
+	SegmentDuration int64
+}
+
+// Segment is the grid position of a presentation time in this track's timescale.
+func (t TrackGrid) Segment(tGrid int64) int64 { return floorDiv(tGrid, t.SegmentDuration) }
+
+// PresentationStart is segment N's start in this track's timescale, d·N.
+func (t TrackGrid) PresentationStart(seg int64) int64 { return t.SegmentDuration * seg }
+
+// RateFromStep reads the frame rate off the bitstream: the exact reduced ratio
+// of the source timescale to the observed inter-frame timestamp step.
+//
+// Exactness falls out of the reduction rather than out of a lookup table. A
+// 29.97 fps feed on a 90 kHz clock steps 3003 ticks per frame, and 90000/3003
+// reduces to exactly 30000/1001 — the ratio a table would have had to contain,
+// arrived at without one, and therefore correct for the rates no table lists.
+func RateFromStep(sourceTimescale, step int64) (api.Rational, error) {
+	if sourceTimescale <= 0 || step <= 0 {
+		return api.Rational{}, fmt.Errorf(
+			"timing: a frame rate needs a positive timescale and step, got %d and %d",
+			sourceTimescale, step)
+	}
+	divisor := gcd(sourceTimescale, step)
+	return api.Rational{Num: sourceTimescale / divisor, Den: step / divisor}, nil
+}
+
+// Rescale converts ticks from one timescale to another, flooring the remainder.
+//
+// The remainder is zero everywhere it matters: a frame-aligned 90 kHz PTS
+// converts exactly into 240000 and into 48000, which is the property TIME-2's
+// timescales were chosen for. Flooring rather than erroring is deliberate — a
+// single sample whose timestamp is off by a fraction of a tick must not fail a
+// channel, and the grid arithmetic that decides segment numbers is done on the
+// converted value either way.
+//
+// It takes a media timestamp or a difference between two, never a grid position
+// counted from the epoch: 33 bits of 90 kHz PTS scaled to 240000 is comfortably
+// inside an int64, and a grid tick since 1970 scaled again is not.
+func Rescale(ticks, from, to int64) int64 {
+	if from == to {
+		return ticks
+	}
+	return floorDiv(ticks*to, from)
+}
+
+// floorDiv is integer division that rounds towards negative infinity. Go's /
+// truncates towards zero, which would put a presentation time one tick before
+// the grid origin into segment 0 alongside the tick after it.
+func floorDiv(a, b int64) int64 {
+	quotient := a / b
+	if (a%b != 0) && ((a < 0) != (b < 0)) {
+		quotient--
+	}
+	return quotient
+}
+
+// nanosToTicks converts a nanosecond span into timescale ticks, flooring.
+//
+// The whole seconds are scaled separately from the sub-second remainder. The
+// obvious one-line form, nanos·timescale/1e9, overflows an int64 for any instant
+// within decades of now: 1.8e18 nanoseconds since the epoch times 240000 is
+// 4e23. Splitting the multiplication keeps every intermediate under 1e18 while
+// staying exact, since the remainder is by construction below one second.
+func nanosToTicks(nanos, timescale int64) int64 {
+	seconds := floorDiv(nanos, int64(time.Second))
+	remainder := nanos - seconds*int64(time.Second)
+	return seconds*timescale + floorDiv(remainder*timescale, int64(time.Second))
+}
+
+// ticksToNanos is nanosToTicks inverted, split for the same overflow reason.
+func ticksToNanos(ticks, timescale int64) int64 {
+	seconds := floorDiv(ticks, timescale)
+	remainder := ticks - seconds*timescale
+	return seconds*int64(time.Second) + floorDiv(remainder*int64(time.Second), timescale)
+}
+
+func gcd(a, b int64) int64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a < 0 {
+		return -a
+	}
+	return a
+}

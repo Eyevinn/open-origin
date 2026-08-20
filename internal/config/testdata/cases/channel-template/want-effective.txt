@@ -34,15 +34,43 @@ node: {
 		window:    "10m"
 	}
 }
-templates: fast: heartbeatInterval: "2s"
+templates: fast: {
+	heartbeatInterval: "2s"
+	inputs: {}
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "60s"
+	startPolicy:     "strict"
+	anchorSource:    "arrival-time"
+}
 channels: {
 	news: {
 		heartbeatInterval: "2s"
 		template:          "fast"
+		inputs: {}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "60s"
+		startPolicy:     "strict"
+		anchorSource:    "arrival-time"
 	}
 	sports: {
 		heartbeatInterval: "500ms"
 		template:          "fast"
+		inputs: {}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "60s"
+		startPolicy:     "strict"
+		anchorSource:    "arrival-time"
 	}
-	weather: heartbeatInterval: "5s"
+	weather: {
+		heartbeatInterval: "5s"
+		inputs: {}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "60s"
+		startPolicy:     "strict"
+		anchorSource:    "arrival-time"
+	}
 }

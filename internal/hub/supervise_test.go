@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -229,7 +228,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 `),
 		Clock:  clock,
 		Logger: discardLogger(),
-		Store:  fencedStore{},
+		Stages: demotedStages,
 		Trace:  recorder.record,
 	})
 
@@ -264,20 +263,18 @@ channels: "ch-a": heartbeatInterval: "1h"
 
 // --- fixtures -------------------------------------------------------------
 
-// fencedStore is the store a demoted node meets: every session it tries to open
-// is refused because a newer term holds the channel.
-type fencedStore struct{}
-
-func (fencedStore) OpenWrite(context.Context, api.WriteScope) (api.SegmentWriteSession, error) {
-	return nil, fmt.Errorf("store: channel is held at term 9: %w", api.ErrStaleTerm)
-}
-
-func (fencedStore) Read(api.TrackRef, int64) (io.ReaderAt, int64, error) {
-	return nil, 0, errors.New("store: this double does not read")
-}
-
-func (fencedStore) ReadRange(api.TrackRef, int64, int64) (api.SegmentIter, error) {
-	return nil, errors.New("store: this double does not read")
+// demotedStages is the topology a demoted node runs: the null chain with a sink
+// that reports the fence.
+//
+// The error is supplied by the stage rather than produced by a store double,
+// because what this test is about is the supervisor's response to
+// api.ErrStaleTerm — whoever raised it. The write chain that raises it in
+// production is internal/channel's, and internal/channel tests that it does.
+func demotedStages(o StageOptions) (Source, []Transform, Sink) {
+	source, transforms, _ := NullStages(o)
+	return source, transforms, func(context.Context, <-chan api.MediaUnit) error {
+		return fmt.Errorf("store: channel is held at term 9: %w", api.ErrStaleTerm)
+	}
 }
 
 // panickyStages is a Stages that panics in the sink for its first n builds and

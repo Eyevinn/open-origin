@@ -15,17 +15,28 @@
 //     the only edge in the pipeline where loss is permitted, and the next one
 //     down must not (NFR-3, ING-11).
 //
+// It also owns the composition of a channel's source. One branch per input reads
+// its socket and runs its own demux session, and a merge goroutine fans the
+// branches into the single access-unit stream internal/hub supervises. That is
+// this package's because api.MediaUnit — an access unit — is the only currency on
+// a hub edge, so a hub-level demux transform would have to smuggle transport bytes
+// through a payload field. It is also where the blast radius is set: a branch that
+// loses its group redials without touching anything shared, so a dropped input
+// leaves the channel running degraded on its remaining tracks rather than
+// restarting it (ADR-0012).
+//
 // It does not own the meaning of the bytes. Parsing PAT/PMT/PES, detecting a
-// codec, and tracking parameter sets are internal/demux's; this package
-// delivers a framed payload with its arrival time and no opinion about what is
-// inside. It does not own the grid either: arrival wall-clock time rides on
-// api.MediaUnit.ArrivalTS, and internal/timing decides what it means (TIME-8).
+// codec, and tracking parameter sets are internal/demux's; this package binds the
+// socket, recovers datagram order, and stamps arrival time. It does not own the
+// grid either: arrival wall-clock time rides on api.MediaUnit.ArrivalTS, and
+// internal/timing decides what it means (TIME-8). It does not own classification:
+// a branch reports what its transport lost and its demuxer detected, and the
+// verdict is a channel-level fact one branch cannot see (DEMUX-10).
 //
 // null.go is a slot-holder, not a transport. It emits no media and one heartbeat
-// event per configured interval from an injected clock, so the supervised slot,
-// the context chain, the close discipline, and the clock seam are all exercised
-// before there is media to blame when they are not. M1 demotes it to a test
-// double when the first real transport lands; the supervisor does not change.
+// event per configured interval from an injected clock. Now that composite.go
+// exists it is reached only from internal/hub's own supervision topology, which is
+// its whole remaining purpose; it goes away with the last of those.
 //
 // Governed by: ING-1..14, MEDIA-1, MEDIA-2, MEDIA-3, NFR-3, NFR-4, NFR-6,
 // NFR-13, MON-11; ADR-0002, ADR-0012, ADR-0013.

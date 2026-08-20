@@ -1,0 +1,659 @@
+package demux
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/Comcast/gots/v3/packet"
+	"github.com/Comcast/gots/v3/packet/adaptationfield"
+
+	"github.com/Eyevinn/fluxpackr/internal/demux/es"
+	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
+	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// PacketSize is the transport packet size, 188 bytes. Named because a datagram is
+// a multiple of it and three call sites would otherwise carry the number.
+const PacketSize = packet.PacketSize
+
+// syncByte opens every transport packet. It is checked on every packet rather
+// than only on the first: a receiver that trusted its alignment once would parse
+// the shifted bytes after a lost datagram as a packet with an arbitrary PID.
+const syncByte = 0x47
+
+// ErrNotAPacket reports a packet that is not one — wrong length, or no sync byte.
+// It is named because it is the error a datagram boundary produces, and a caller
+// counts those rather than failing on them.
+var ErrNotAPacket = errors.New("demux: not a transport packet")
+
+// elementary is the one operation an elementary-stream parser has. Keeping the
+// interface here rather than in internal/demux/es is what makes registering a
+// codec a decision of this package: es supplies parsers, this package decides
+// which stream types have one, and DEMUX-2's detect-but-don't-support posture is
+// the absence of an entry rather than a check.
+type elementary interface {
+	// Parse splits one PES payload into access units, reporting a parameter-set
+	// epoch when the sets the bitstream carries change. The epoch also rides on
+	// the unit that opened it, which is api.MediaUnit's own rule.
+	Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, error)
+}
+
+// TrackBinding is one declared track as the demux needs it: the name it will be
+// stored and served under, what it carries, and an optional PID that pins it.
+type TrackBinding struct {
+	// ID is the operator's track name — a storage-key component, so it is
+	// declared and never derived from stream contents.
+	ID api.TrackID
+
+	// Kind is how this track is matched to a demuxed PID.
+	Kind Kind
+
+	// PID pins the track to one elementary stream. It is needed only when an
+	// input carries two streams of one kind: without it, a second video stream is
+	// a mismatch that is alarmed rather than guessed at.
+	PID *int
+
+	// Codec is an optional expectation. A stream that resolves to a different
+	// codec is alarmed; nothing is chosen from this field.
+	Codec string
+}
+
+// Options are one session's inputs.
+type Options struct {
+	// Input names the input this session demuxes, for the log.
+	Input string
+
+	// Tracks is the declared track set this input contributes.
+	Tracks []TrackBinding
+
+	// Limits bounds every allocation a length field can ask for.
+	Limits Limits
+
+	// Logger is where a once-per-stream observation goes — an unmapped PID, an
+	// unsupported codec. Nil discards.
+	Logger *slog.Logger
+}
+
+// Session demuxes one single-program transport stream.
+//
+// One per input, which is why it holds no channel-level state: a resolution change
+// on one rendition of a pre-encoded ladder is an alignment violation and the same
+// change on every rendition is a reconfiguration, and from inside one session
+// those are indistinguishable. So anomalies are detected here and reported on the
+// unit that carries them; the verdict is internal/timing's (DEMUX-10).
+type Session struct {
+	options Options
+	limits  Limits
+	log     *slog.Logger
+
+	pat *psi.Accumulator
+	pmt *psi.Accumulator
+
+	// pmtPID is the PID the PAT announced for the program this session follows,
+	// or -1 before a PAT arrived.
+	pmtPID int
+
+	// pmtVersion is the version of the section in force, so a change to it is
+	// detectable rather than merely re-parsed.
+	pmtVersion    int
+	havePMT       bool
+	programNumber int
+	pcrPID        int
+
+	// streams is every elementary PID the PMT announced, mapped or not.
+	streams map[int]*stream
+
+	// continuity is the last continuity counter seen per PID, for every PID
+	// including the PSI ones.
+	continuity map[int]int
+
+	// announced remembers what has already been said once, so an unmapped PID
+	// produces one log line for a channel's lifetime rather than one per second.
+	announced map[string]bool
+
+	// unsupported names the codecs this stream carries that this build cannot
+	// package. It is a fact an operator asks for, so it is kept rather than only
+	// logged.
+	unsupported []string
+
+	// pending is a discontinuity detected on the transport that has not yet been
+	// stamped on a unit.
+	pending map[int]bool
+
+	lastPCR    int64
+	havePCR    bool
+	formatSeen map[api.TrackID]int
+}
+
+// stream is one elementary PID: what it is, and the parsing state it needs if it
+// feeds a declared track.
+type stream struct {
+	pid  int
+	what recognized
+
+	// track is the declared track this PID feeds, or empty.
+	track api.TrackID
+
+	assembler *pes.Assembler
+	parser    elementary
+
+	// started is the arrival instant of the packet that opened the frame in
+	// progress, and previous is the one for the frame before it. A PES packet is
+	// closed by the next one's first packet, so the arrival that belongs to a
+	// completed frame is the earlier of the two.
+	started  time.Time
+	previous time.Time
+}
+
+// New returns a session for one input.
+func New(o Options) (*Session, error) {
+	if len(o.Tracks) == 0 {
+		return nil, errors.New("demux: a session needs at least one declared track")
+	}
+	seen := map[api.TrackID]bool{}
+	for _, track := range o.Tracks {
+		if track.ID == "" {
+			return nil, errors.New("demux: a declared track has no name")
+		}
+		if seen[track.ID] {
+			return nil, fmt.Errorf("demux: track %s is declared twice on input %s", track.ID, o.Input)
+		}
+		seen[track.ID] = true
+		if track.Kind != KindVideo && track.Kind != KindAudio {
+			return nil, fmt.Errorf("demux: track %s has kind %q, which is neither video nor audio",
+				track.ID, track.Kind)
+		}
+	}
+
+	limits := o.Limits.WithDefaults()
+	log := o.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Session{
+		options:    o,
+		limits:     limits,
+		log:        log.With("input", o.Input),
+		pat:        psi.NewAccumulator(limits.MaxSectionLen),
+		pmt:        psi.NewAccumulator(limits.MaxSectionLen),
+		pmtPID:     -1,
+		pcrPID:     -1,
+		pmtVersion: -1,
+		streams:    map[int]*stream{},
+		continuity: map[int]int{},
+		announced:  map[string]bool{},
+		pending:    map[int]bool{},
+		formatSeen: map[api.TrackID]int{},
+	}, nil
+}
+
+// Feed demuxes one transport packet, appending whatever access units it completed.
+//
+// An error is about this packet and never about the session: the session stays
+// usable, and a caller counts errors rather than failing on them. That is ING-12's
+// posture as a signature — malformed input must not panic and must not amplify
+// memory, and the way to keep a channel running through a corrupt feed is for one
+// bad packet to be one bad packet.
+func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) error {
+	if len(pkt) != PacketSize {
+		return fmt.Errorf("%w: %d bytes", ErrNotAPacket, len(pkt))
+	}
+	if pkt[0] != syncByte {
+		return fmt.Errorf("%w: it starts with 0x%02x rather than 0x47", ErrNotAPacket, pkt[0])
+	}
+
+	var tsPacket packet.Packet
+	copy(tsPacket[:], pkt)
+
+	pid := packet.Pid(&tsPacket)
+	if packet.IsNull(&tsPacket) {
+		return nil
+	}
+
+	discontinuity := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.IsDiscontinuous(&tsPacket)
+	if broken := s.continuityBroken(pid, &tsPacket, discontinuity); broken {
+		discontinuity = true
+	}
+
+	if !packet.ContainsPayload(&tsPacket) {
+		s.observePCR(pid, &tsPacket, discontinuity)
+		return nil
+	}
+	payload, err := packet.Payload(&tsPacket)
+	if err != nil {
+		return fmt.Errorf("demux: reading the payload of PID %d: %w", pid, err)
+	}
+	s.observePCR(pid, &tsPacket, discontinuity)
+
+	start := packet.PayloadUnitStartIndicator(&tsPacket)
+
+	switch pid {
+	case psi.PATPID:
+		return s.feedPAT(payload, start)
+	case s.pmtPID:
+		return s.feedPMT(payload, start)
+	default:
+		return s.feedElementary(pid, payload, start, arrival, discontinuity, &tsPacket, out)
+	}
+}
+
+// Flush closes every frame in progress, for the end of a stream.
+func (s *Session) Flush(out *[]api.MediaUnit) error {
+	var errs []error
+	for _, pid := range s.sortedStreamPIDs() {
+		st := s.streams[pid]
+		if st.parser == nil {
+			continue
+		}
+		frame, complete, err := st.assembler.Flush()
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if complete {
+			if err := s.emit(st, frame, st.started, out); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Unsupported names the codecs this input carries that this build detects and
+// cannot package. It is what a channel's alarm is raised from.
+func (s *Session) Unsupported() []string { return s.unsupported }
+
+// Tracks reports which declared track each mapped PID feeds. It is the mapping an
+// operator reads to confirm the demux found what they declared.
+func (s *Session) Tracks() map[api.TrackID]int {
+	mapped := map[api.TrackID]int{}
+	for pid, st := range s.streams {
+		if st.track != "" {
+			mapped[st.track] = pid
+		}
+	}
+	return mapped
+}
+
+// Buffered is the total bytes held in frames in progress — the queue depth this
+// layer can report.
+func (s *Session) Buffered() int {
+	total := 0
+	for _, st := range s.streams {
+		if st.assembler != nil {
+			total += st.assembler.Buffered()
+		}
+	}
+	return total
+}
+
+// continuityBroken checks the continuity counter and reports a break.
+//
+// A duplicate — the same counter twice — is legal and is one of the two ways a
+// stream deliberately repeats a packet, so it is not a break. A jump is, and it
+// invalidates whatever is being accumulated on that PID: the bytes on either side
+// of a lost packet are not one section and not one access unit, and packaging them
+// as one puts a corrupt frame on the grid instead of a missing one.
+func (s *Session) continuityBroken(pid int, pkt *packet.Packet, signalled bool) bool {
+	counter := int(packet.ContinuityCounter(pkt))
+	last, known := s.continuity[pid]
+	s.continuity[pid] = counter
+
+	if !known || signalled {
+		return false
+	}
+	if counter == last {
+		return false
+	}
+	if !packet.ContainsPayload(pkt) {
+		// A packet with no payload does not advance the counter.
+		return counter != last
+	}
+	if counter == (last+1)&0x0F {
+		return false
+	}
+
+	s.reset(pid)
+	return true
+}
+
+// reset drops whatever was being accumulated on one PID.
+func (s *Session) reset(pid int) {
+	switch pid {
+	case psi.PATPID:
+		s.pat.Reset()
+	case s.pmtPID:
+		s.pmt.Reset()
+	default:
+		if st, known := s.streams[pid]; known && st.assembler != nil {
+			st.assembler.Reset()
+			s.pending[pid] = true
+		}
+	}
+}
+
+// observePCR records the program clock reference and the one bit that says it
+// jumped. The value is kept because DEMUX-4 asks for wrap-aware arithmetic on it;
+// the indicator is what DEMUX-10 detects.
+func (s *Session) observePCR(pid int, pkt *packet.Packet, discontinuity bool) {
+	if pid != s.pcrPID || !packet.ContainsAdaptationField(pkt) || !adaptationfield.HasPCR(pkt) {
+		return
+	}
+	raw, err := adaptationfield.PCR(pkt)
+	if err != nil || len(raw) < 6 {
+		return
+	}
+	base := int64(raw[0])<<25 | int64(raw[1])<<17 | int64(raw[2])<<9 | int64(raw[3])<<1 |
+		int64(raw[4]&0x80)>>7
+	s.lastPCR, s.havePCR = base, true
+	if discontinuity {
+		s.announceOnce("pcr-discontinuity",
+			"the program clock reference signalled a discontinuity", "pid", pid)
+	}
+}
+
+// PCR reports the last program clock reference seen, on the 90 kHz clock.
+func (s *Session) PCR() (int64, bool) { return s.lastPCR, s.havePCR }
+
+func (s *Session) feedPAT(payload []byte, start bool) error {
+	sections, err := s.pat.Add(payload, start)
+	for _, section := range sections {
+		parsed, parseErr := psi.ParsePAT(section)
+		if parseErr != nil {
+			err = errors.Join(err, parseErr)
+			continue
+		}
+		if len(parsed.Programs) == 0 {
+			continue
+		}
+		if len(parsed.Programs) > 1 {
+			// M1 ingests single-program streams. The lowest-numbered program is
+			// followed rather than refused, because refusing would turn an
+			// operator's working multi-program feed into a dead channel — but it
+			// is said once, so nobody has to guess which program is on air.
+			s.announceOnce("multi-program",
+				"the PAT announces several programs; following the lowest-numbered one",
+				"programs", len(parsed.Programs), "program", parsed.Programs[0].Number)
+		}
+		chosen := parsed.Programs[0]
+		if s.pmtPID != chosen.PMTPID {
+			s.pmt.Reset()
+			s.pmtPID, s.programNumber, s.pmtVersion, s.havePMT = chosen.PMTPID, chosen.Number, -1, false
+		}
+	}
+	return err
+}
+
+func (s *Session) feedPMT(payload []byte, start bool) error {
+	sections, err := s.pmt.Add(payload, start)
+	for _, section := range sections {
+		parsed, parseErr := psi.ParsePMT(section, s.limits.MaxPIDsPerProgram)
+		if parseErr != nil {
+			err = errors.Join(err, parseErr)
+			continue
+		}
+		if !parsed.Current {
+			// A next-in-force section describes what will be, not what is.
+			continue
+		}
+		if s.havePMT && int(parsed.Version) == s.pmtVersion {
+			continue
+		}
+		if s.havePMT {
+			s.announceOnce("pmt-version",
+				"the PMT version changed", "from", s.pmtVersion, "to", int(parsed.Version))
+		}
+		s.adopt(parsed)
+	}
+	return err
+}
+
+// adopt rebuilds the PID map from a PMT section.
+//
+// Streams that keep their PID and their kind keep their parsing state: a PMT is
+// repeated every hundred milliseconds in a well-formed feed, and rebuilding a
+// PES assembler each time would cut every access unit that happened to straddle
+// one.
+func (s *Session) adopt(pmt psi.PMT) {
+	s.pmtVersion, s.havePMT, s.pcrPID = int(pmt.Version), true, pmt.PCRPID
+	if pmt.ProgramNumber != 0 {
+		s.programNumber = pmt.ProgramNumber
+	}
+
+	next := make(map[int]*stream, len(pmt.Streams))
+	for _, announced := range pmt.Streams {
+		what, known := classify(announced.StreamType, announced.Descriptors)
+		if !known {
+			what = recognized{
+				Name: fmt.Sprintf("stream type 0x%02x", announced.StreamType),
+				Kind: KindData,
+			}
+		}
+		if existing, held := s.streams[announced.PID]; held && existing.what == what {
+			next[announced.PID] = existing
+			existing.track = ""
+			continue
+		}
+		next[announced.PID] = &stream{pid: announced.PID, what: what}
+	}
+	s.streams = next
+
+	s.bind(pmt)
+	s.describe(pmt)
+}
+
+// bind maps declared tracks onto announced PIDs.
+//
+// By kind, in the order the operator declared them against the order the PMT
+// announced them, with a pid selector overriding. Kind rather than PID because a
+// PID is encoder-assigned plumbing and a PMT remap is a stream event the demux has
+// to tolerate — making it a config error would turn a routine encoder restart into
+// an operator's problem.
+func (s *Session) bind(pmt psi.PMT) {
+	taken := map[int]bool{}
+
+	for _, track := range s.options.Tracks {
+		if track.PID == nil {
+			continue
+		}
+		st, announced := s.streams[*track.PID]
+		if !announced {
+			s.announceOnce("pinned-pid-absent-"+string(track.ID),
+				"the PID this track is pinned to is not in the PMT",
+				"track", string(track.ID), "pid", *track.PID)
+			continue
+		}
+		if st.what.Kind != track.Kind {
+			s.announceOnce("pinned-pid-kind-"+string(track.ID),
+				"the PID this track is pinned to carries the wrong kind",
+				"track", string(track.ID), "pid", *track.PID,
+				"declared", string(track.Kind), "found", st.what.Name)
+			continue
+		}
+		s.attach(st, track)
+		taken[st.pid] = true
+	}
+
+	for _, track := range s.options.Tracks {
+		if track.PID != nil {
+			continue
+		}
+		matched := false
+		for _, pid := range sortedPIDs(pmt) {
+			st, announced := s.streams[pid]
+			if !announced || taken[pid] || st.what.Kind != track.Kind {
+				continue
+			}
+			s.attach(st, track)
+			taken[pid] = true
+			matched = true
+			break
+		}
+		if !matched {
+			s.announceOnce("track-unmatched-"+string(track.ID),
+				"no elementary stream of this track's kind is left to map it to",
+				"track", string(track.ID), "kind", string(track.Kind))
+		}
+	}
+}
+
+// attach gives a stream its track and the parser its codec needs, or records that
+// there is none.
+func (s *Session) attach(st *stream, track TrackBinding) {
+	st.track = track.ID
+
+	if track.Codec != "" && track.Codec != st.what.Codec {
+		s.announceOnce("codec-mismatch-"+string(track.ID),
+			"the stream's codec is not the one this track declares",
+			"track", string(track.ID), "declared", track.Codec, "found", st.what.Name)
+	}
+
+	if st.parser != nil {
+		return
+	}
+	switch st.what.Codec {
+	case codecAVC:
+		st.parser = es.NewAVC(s.limits.MaxNALU)
+	case codecAAC:
+		if st.what.Name != "AAC (ADTS)" {
+			// LATM is a different framing behind the same codec identity, and a
+			// framer that assumed ADTS would resynchronize on coded audio.
+			break
+		}
+		st.parser = es.NewADTS(s.limits.MaxPESFrame)
+	}
+	if st.parser == nil {
+		s.unsupportedOnce(st, track)
+		return
+	}
+	st.assembler = pes.NewAssembler(s.limits.MaxPESFrame)
+}
+
+// unsupportedOnce records a codec this build detects and cannot package.
+func (s *Session) unsupportedOnce(st *stream, track TrackBinding) {
+	key := "unsupported-" + st.what.Name
+	if s.announced[key] {
+		return
+	}
+	s.announced[key] = true
+	s.unsupported = append(s.unsupported, st.what.Name)
+	s.log.Warn("this build detects this codec and cannot package it",
+		"track", string(track.ID), "pid", st.pid, "codec", st.what.Name)
+}
+
+// describe says once what the input carries that no track claimed.
+//
+// Once, and then never: an SCTE-35 PID or a spare audio language riding a feed is
+// normal, and a log line per second about it is how the line that matters gets
+// missed.
+func (s *Session) describe(pmt psi.PMT) {
+	for _, pid := range sortedPIDs(pmt) {
+		st := s.streams[pid]
+		if st.track != "" {
+			continue
+		}
+		s.announceOnce(fmt.Sprintf("unmapped-%d", pid),
+			"this input carries an elementary stream no declared track claims; ignoring it",
+			"pid", pid, "stream", st.what.Name)
+	}
+}
+
+func (s *Session) feedElementary(
+	pid int, payload []byte, start bool, arrival time.Time, discontinuity bool,
+	pkt *packet.Packet, out *[]api.MediaUnit,
+) error {
+	st, announced := s.streams[pid]
+	if !announced || st.parser == nil {
+		// Either the PMT has not arrived yet or nothing maps this PID. Both are
+		// ordinary; neither is an error.
+		return nil
+	}
+
+	if start {
+		st.previous, st.started = st.started, arrival
+	}
+
+	rai := packet.ContainsAdaptationField(pkt) && adaptationfield.IsRandomAccess(pkt)
+	frame, complete, err := st.assembler.Add(pes.Packet{
+		Payload:               payload,
+		Start:                 start,
+		RandomAccessIndicator: rai,
+		Discontinuity:         discontinuity,
+	})
+	if !complete {
+		return err
+	}
+	return errors.Join(err, s.emit(st, frame, st.previous, out))
+}
+
+// emit turns one reassembled frame into access units on the declared track.
+func (s *Session) emit(st *stream, frame pes.Frame, arrival time.Time, out *[]api.MediaUnit) error {
+	first := len(*out)
+	sets, err := st.parser.Parse(frame, out)
+	if err != nil {
+		return err
+	}
+
+	broken := s.pending[st.pid]
+	delete(s.pending, st.pid)
+	for i := first; i < len(*out); i++ {
+		(*out)[i].TrackID = st.track
+		(*out)[i].ArrivalTS = arrival
+		if i == first {
+			(*out)[i].Discontinuity = broken || frame.Discontinuity
+		}
+	}
+
+	if sets != nil {
+		s.formatSeen[st.track]++
+		if s.formatSeen[st.track] > 1 {
+			s.log.Info("the parameter sets on this track changed",
+				"track", string(st.track), "pid", st.pid, "epoch", s.formatSeen[st.track])
+		}
+	}
+	return nil
+}
+
+// FormatChanges is how many times a track's parameter sets changed after the first
+// epoch. The opening declaration is not a change, which is what makes this a
+// counter of encoder events rather than of channel starts.
+func (s *Session) FormatChanges(track api.TrackID) int {
+	if seen := s.formatSeen[track]; seen > 1 {
+		return seen - 1
+	}
+	return 0
+}
+
+func (s *Session) announceOnce(key, message string, args ...any) {
+	if s.announced[key] {
+		return
+	}
+	s.announced[key] = true
+	s.log.Info(message, args...)
+}
+
+func (s *Session) sortedStreamPIDs() []int {
+	pids := make([]int, 0, len(s.streams))
+	for pid := range s.streams {
+		pids = append(pids, pid)
+	}
+	slices.Sort(pids)
+	return pids
+}
+
+// sortedPIDs is the PMT's announcement order reduced to a deterministic one.
+//
+// By PID rather than by position in the section, because a re-announcement is free
+// to reorder the loop and a track set that depended on that order would be a track
+// set that changed for no reason an operator could see.
+func sortedPIDs(pmt psi.PMT) []int {
+	pids := make([]int, 0, len(pmt.Streams))
+	for _, stream := range pmt.Streams {
+		pids = append(pids, stream.PID)
+	}
+	slices.Sort(pids)
+	return pids
+}

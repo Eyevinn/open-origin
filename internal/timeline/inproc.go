@@ -121,6 +121,38 @@ func (t *InProcess) Query(from, to time.Time) ([]api.TimelineEvent, error) {
 	return matched, nil
 }
 
+// QueryChannel is Query narrowed to one channel. It is not part of api.Timeline
+// and does not need to be: the frozen Query carries no channel scope, and most
+// event variants have no ChannelID field to filter on — but a Record already
+// holds the api.WriteScope the event was appended under, so the scope is here to
+// be read.
+//
+// The origin is the caller that needs it. A manifest is a pure function of one
+// channel's grid, inits, events and window (ARC-3), and a node runs many
+// channels into one log, so projecting a channel means selecting its rows. Doing
+// that by filtering events on a field they mostly lack would have meant adding
+// one to the frozen surface for a question the storage layer can already answer.
+func (t *InProcess) QueryChannel(channel api.ChannelID, from, to time.Time) ([]api.TimelineEvent, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	matched := make([]api.TimelineEvent, 0, len(t.records))
+	for _, record := range t.records {
+		if record.Scope.Channel != channel {
+			continue
+		}
+		at := record.Event.At()
+		if at.Before(from) || (!to.IsZero() && !at.Before(to)) {
+			continue
+		}
+		matched = append(matched, record.Event)
+	}
+	slices.SortStableFunc(matched, func(a, b api.TimelineEvent) int {
+		return a.At().Compare(b.At())
+	})
+	return matched, nil
+}
+
 // All returns the whole log in append order. It is not part of api.Timeline: a
 // projection wants every event regardless of instant, and expressing that
 // through Query would mean inventing sentinel bounds at each call site.

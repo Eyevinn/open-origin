@@ -3,6 +3,7 @@ package output
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -11,6 +12,9 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
 // SEC-1 is the negative test that has to exist from the first commit. Added
@@ -34,16 +38,47 @@ func TestControlRoutesAreNotReachableOnThePublicListener(t *testing.T) {
 	}
 }
 
-// TestThePublicListenerHasNoRoutesAtAll is the other half of the M0 promise:
-// nothing on the delivery port claims to deliver anything. A stub route
-// answering 503 would be a claim about capability at a URL a player requests.
-func TestThePublicListenerHasNoRoutesAtAll(t *testing.T) {
-	listeners := start(t, controlRoutes(), http.NewServeMux())
+// TestThePublicListenerServesMediaRoutesOnly is the other half of the promise. The
+// delivery port now has routes, so the negative claim narrows rather than
+// disappears: what is reachable there is a manifest, an init and a segment, and a
+// path that is none of those is a 404 rather than something that answers.
+//
+// The control half above is what SEC-1 is actually about, and it is unchanged: a
+// route only reaches a port by being passed as that port's handler.
+func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
+	origin := mediaRoutes(t)
+	listeners := start(t, controlRoutes(), origin)
 
-	for _, path := range []string{"/", "/index.mpd", "/channel/1/video/42.m4s"} {
+	for _, path := range []string{
+		"/",
+		"/index.mpd",
+		"/channels/ch-a",
+		"/channels/ch-a/hls/index.m3u8",
+		"/channels/ch-a/dash/timeline.mpd",
+		"/channel/1/video/42.m4s",
+	} {
 		if got := status(t, listeners.PublicAddr(), path); got != http.StatusNotFound {
-			t.Errorf("public %s = %d, want %d", path, got, http.StatusNotFound)
+			t.Errorf("public %s = %d, want %d — the delivery port answers for media routes only",
+				path, got, http.StatusNotFound)
 		}
+	}
+
+	// A mounted route with nothing behind it also answers 404 — there is no
+	// Configuration for this channel — so the two are told apart by who wrote the
+	// body. The origin says why; an unmounted path is the router's own empty 404.
+	// Without this the negative test above would pass just as well against a
+	// handler with no routes at all.
+	code, mounted := response(t, listeners.PublicAddr(), "/channels/ch-a/dash/manifest.mpd")
+	if code != http.StatusNotFound {
+		t.Fatalf("the manifest route over an empty timeline = %d, want 404", code)
+	}
+	if !strings.Contains(mounted, "configuration") {
+		t.Errorf("the manifest route's 404 body is %q; the route is not mounted at all", mounted)
+	}
+
+	_, unmounted := response(t, listeners.PublicAddr(), "/channels/ch-a/hls/index.m3u8")
+	if strings.Contains(unmounted, "configuration") {
+		t.Errorf("an unmounted path answered %q; this build serves no HLS yet", unmounted)
 	}
 }
 
@@ -158,6 +193,25 @@ func loopback(t *testing.T) config.ListenersConfig {
 	}
 }
 
+// mediaRoutes is the real delivery origin over an empty store and timeline: enough
+// to ask which paths the public listener answers for, with no channel and no media.
+func mediaRoutes(t *testing.T) http.Handler {
+	t.Helper()
+
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	origin, err := NewOrigin(OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: events,
+		Clock:    timing.NewScriptedClock(time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	return origin
+}
+
 // controlRoutes is a stand-in for internal/monitor's router: enough paths to ask
 // whether the split holds, with no dependency on the real handler.
 func controlRoutes() http.Handler {
@@ -203,6 +257,25 @@ func status(t *testing.T, addr, path string) int {
 		t.Fatalf("GET http://%s%s: %v", addr, path, err)
 	}
 	return code
+}
+
+// response performs one request and returns the status and the body, for the tests
+// that have to tell "this route is mounted and has nothing to serve" from "this
+// route does not exist".
+func response(t *testing.T, addr, path string) (int, string) {
+	t.Helper()
+
+	resp, err := http.Get("http://" + addr + path)
+	if err != nil {
+		t.Fatalf("GET http://%s%s: %v", addr, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading the response to %s: %v", path, err)
+	}
+	return resp.StatusCode, string(body)
 }
 
 func getStatus(addr, path string) (int, error) {

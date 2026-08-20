@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -36,16 +34,9 @@ func scriptedClock() *timing.ScriptedClock {
 	return timing.NewScriptedClock(traceEpoch)
 }
 
-// testSink builds a sink over the real write chain — the M0 hot tier and an
-// in-process timeline. Tests use it rather than a drain-only double because the
-// chain is what the stage now is: a sink that skipped it would prove the
-// pipeline's ownership rules against something the process does not run.
-func testSink(id api.ChannelID) *ChannelSink {
-	return NewSink(SinkOptions{
-		Channel:  id,
-		ConfigID: channelConfigID,
-		Store:    store.NewMemory(store.Options{}),
-		Timeline: timeline.New(),
-		Clock:    scriptedClock(),
-	})
-}
+// testSink is the sink this package's tests run on: it consumes and counts, and
+// nothing else. The write chain moved to internal/channel when the media stages
+// became real, so what is left to prove here is the pipeline's ownership rules —
+// who closes which channel, and that nothing outlives Run — which is exactly what
+// a counting sink shows and a write chain would only obscure.
+func testSink(_ api.ChannelID) *CountingSink { return NewCountingSink() }

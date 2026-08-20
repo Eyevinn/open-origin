@@ -66,6 +66,29 @@ channels: {
 	"ch-a": {
 		template:          "fast"
 		heartbeatInterval: "3s"
+		inputs: {
+			hi: {
+				address: {
+					transport:    "rtp"
+					host:         "239.0.0.7"
+					port:         5001
+					interface:    "en0"
+					allowSources: ["10.0.0.1"]
+				}
+				tracks: [{
+					name:      "v1080"
+					kind:      "video"
+					bandwidth: 5000000
+					pid:       256
+					codec:     "avc"
+				}]
+			}
+		}
+		segmentDuration: "4s"
+		chunkDuration:   "1s"
+		window:          "5m"
+		startPolicy:     "degraded"
+		anchorSource:    "arrival-time"
 	}
 }
 `

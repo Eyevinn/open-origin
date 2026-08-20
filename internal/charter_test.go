@@ -195,6 +195,15 @@ func charterViolations(dir string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		if excludedFromEveryBuild(file) {
+			// A generator that sits beside what it feeds is pkg/api/gen.go's
+			// pattern, and an ignored file is in no package's build — so its own
+			// doc comment is not part of any charter and `go doc` never shows it
+			// beside one. Excluding it here is what lets a package own its
+			// fixture-generation tool without the tool's usage notes reading as a
+			// second charter.
+			continue
+		}
 		switch {
 		case name == "doc.go":
 			haveDocGo = true
@@ -236,6 +245,26 @@ func charterViolations(dir string) ([]string, error) {
 			dir+`: the charter names no requirement ID under "`+governedMarker+`" (an ADR is the decision, not the obligation)`)
 	}
 	return violations, nil
+}
+
+// excludedFromEveryBuild reports whether a file carries the `ignore` build
+// constraint, which is the conventional way to say "this file is a program that
+// lives here but is not part of this package".
+func excludedFromEveryBuild(file *ast.File) bool {
+	for _, group := range file.Comments {
+		if group.Pos() > file.Package {
+			// Build constraints precede the package clause; anything after it is
+			// ordinary prose.
+			break
+		}
+		for _, comment := range group.List {
+			if strings.TrimSpace(strings.TrimPrefix(comment.Text, "//go:build")) == "ignore" &&
+				strings.HasPrefix(comment.Text, "//go:build") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // commentText renders a doc comment without its markers, so the checker reads

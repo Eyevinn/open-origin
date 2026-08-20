@@ -203,9 +203,16 @@ type GridConfig struct {
 //
 // It carries the parameter sets rather than a codec string because the string is
 // derivable and the records are not: internal/dash builds an RFC 6381 codec
-// string, a resolution, and a bandwidth from them, and pkg/api parses nothing
-// (see the package charter). Storing the derivation instead of its input would
-// mean a renderer improvement could not be applied to an archived Configuration.
+// string and a resolution from them, and pkg/api parses nothing (see the package
+// charter). Storing the derivation instead of its input would mean a renderer
+// improvement could not be applied to an archived Configuration.
+//
+// A bandwidth is not among those derivations and never was. An AVC SPS states no
+// bitrate unless it carries VUI HRD parameters, which broadcast encoders usually
+// omit; an AudioSpecificConfig states none at all; and the esds avgBitrate is a
+// number the packager writes rather than one it reads. So the bitrate a manifest
+// states is the operator's declaration, carried in Bandwidth below — the one
+// manifest value the stream cannot state deterministically.
 //
 // Stability: frozen
 //
@@ -226,6 +233,10 @@ type InitRef struct {
 	// ParamSets are the codec identity and the raw records the init was built
 	// from.
 	ParamSets ParamSets `json:"paramSets"`
+
+	// Bandwidth is the operator's declared bitrate for this track, in bits per
+	// second — @bandwidth in DASH, BANDWIDTH in HLS. Zero means undeclared.
+	Bandwidth int `json:"bandwidth,omitempty"`
 }
 
 // ClassificationPolicy is ADR-0008's discontinuity thresholds — the numbers that

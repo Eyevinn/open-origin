@@ -31,12 +31,25 @@ var ErrNotFound = errors.New("store: no such segment")
 // Accepting it would let two runs of a Configuration share one key, so the
 // numbering error surfaces at the write rather than as bytes an operator later
 // cannot explain (ARC-1).
-var ErrOutOfOrder = errors.New("store: segment numbers are strictly monotonic per configuration and track")
+var ErrOutOfOrder error = unwritable{"store: segment numbers are strictly monotonic per configuration and track"}
 
 // ErrConflict reports a rewrite with different bytes. The archive is idempotent
 // by construction — same key plus deterministic bytes — so replaying a write is
 // fine and changing one is a bug worth naming.
-var ErrConflict = errors.New("store: this key already holds different bytes")
+var ErrConflict error = unwritable{"store: this key already holds different bytes"}
+
+// unwritable is the two refusals that are about the bytes rather than about the
+// writer, so both answer to api.ErrUnwritable and a caller can drop the unit
+// instead of failing the stage.
+//
+// It is a type rather than a fmt.Errorf wrap so that each sentinel keeps its own
+// message exactly: these strings reach an operator through the supervisor's
+// reason, and appending the seam's phrasing to the store's would say the same
+// thing twice.
+type unwritable struct{ msg string }
+
+func (e unwritable) Error() string { return e.msg }
+func (e unwritable) Unwrap() error { return api.ErrUnwritable }
 
 // ErrAbandoned reports that a segment ended without completing, because its
 // writer's session closed or it was removed. It reaches readers that were
@@ -180,8 +193,11 @@ func (m *Memory) ReadRange(track api.TrackRef, from, to int64) (api.SegmentIter,
 }
 
 // ReadInit returns a stored init segment. It is not part of api.SegmentStore:
-// the frozen read side addresses segments, and until delivery routes exist there
-// is no caller outside this package's own tests and internal/output.
+// the frozen read side addresses segments, and PutInit has no read verb beside it
+// because the only reader an init has is the delivery origin — which is in this
+// process, on this side of the seam. An external archive adapter stores what
+// PutInit hands it and is never asked to hand it back through the frozen
+// interface.
 func (m *Memory) ReadInit(track api.TrackRef, version int) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

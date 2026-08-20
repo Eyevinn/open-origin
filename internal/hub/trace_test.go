@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -63,152 +62,11 @@ func TestNullPipelineEventTrace(t *testing.T) {
 	assertNoGoroutineGrowth(t, baseline)
 }
 
-// TestTheTimelineTraceAChannelLifetimeProduces is the write half of the trace
-// above: the same scripted run, read back off the timeline instead of off the
-// lifecycle tap.
-//
-// It is a golden for two reasons. It pins the event sequence a channel lifetime
-// produces — a Configuration, an Interval, a state change, and the closes that
-// match them — so a writer that stopped closing a span would show up as a diff
-// rather than as a log nobody reads. And it pins the wire payloads, which is
-// what an external timeline adapter stores.
-func TestTheTimelineTraceAChannelLifetimeProduces(t *testing.T) {
-	clock := timing.NewScriptedClock(traceEpoch)
-	recorder := newTraceRecorder()
-	events := timeline.New()
-
-	channels := New(Options{
-		Config:   mustLoad(t, `channels: "ch-a": heartbeatInterval: "5s"`),
-		Clock:    clock,
-		Logger:   discardLogger(),
-		Timeline: events,
-		Trace:    recorder.record,
-	})
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	// The write chain opens on the sink's goroutine, so the test waits for the
-	// events themselves rather than for the lifecycle line that precedes them.
-	// Watching before Start is what makes that possible without a poll.
-	stream, err := events.Watch(ctx)
-	if err != nil {
-		t.Fatalf("Watch: %v", err)
-	}
-
-	channels.Start(ctx)
-	recorder.await(t, 2)
-	// configuration.opened, interval.opened, state.change.
-	awaitEvents(t, stream, 3)
-
-	// Heartbeats are not timeline events: a channel that is merely alive has
-	// recorded nothing a manifest would be regenerated from.
-	clock.Advance(10 * time.Second)
-	recorder.await(t, 2)
-
-	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
-	defer release()
-	if err := channels.Stop(stop); err != nil {
-		t.Fatalf("Stop: %v", err)
-	}
-	recorder.await(t, 2)
-	// interval.closed, state.change.
-	awaitEvents(t, stream, 2)
-
-	testgolden.Assert(t, "one-channel", renderTimeline(t, events.All()))
-}
-
-// TestTheTimelineIsSharedAndTheFenceIsPerChannel: two channels write into one
-// timeline, each under its own scope, and neither fences the other out.
-func TestTheTimelineIsSharedAndTheFenceIsPerChannel(t *testing.T) {
-	clock := timing.NewScriptedClock(traceEpoch)
-	recorder := newTraceRecorder()
-	events := timeline.New()
-
-	channels := New(Options{
-		Config:   mustLoad(t, `channels: {"ch-a": {}, "ch-b": {}}`),
-		Clock:    clock,
-		Logger:   discardLogger(),
-		Timeline: events,
-		Trace:    recorder.record,
-	})
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	// As above: the write chain opens on each sink's goroutine, so "running" on
-	// the lifecycle tap is not yet "the writer has appended". Waiting on the
-	// events themselves is what keeps this test free of both a sleep and a race
-	// — a stop that arrived first would find nothing written and prove nothing.
-	stream, err := events.Watch(ctx)
-	if err != nil {
-		t.Fatalf("Watch: %v", err)
-	}
-
-	channels.Start(ctx)
-	recorder.await(t, 4)
-	// Per channel: configuration.opened, interval.opened, state.change.
-	awaitEvents(t, stream, 6)
-
-	stopHub(t, channels)
-	// Per channel: interval.closed, state.change.
-	awaitEvents(t, stream, 4)
-
-	opened := map[api.ChannelID]int{}
-	for _, event := range events.All() {
-		if change, isChange := event.(api.StateChange); isChange {
-			opened[change.ChannelID]++
-		}
-	}
-	if got, want := opened["ch-a"], 2; got != want {
-		t.Errorf("ch-a recorded %d state changes, want %d (running, stopped)", got, want)
-	}
-	if got, want := opened["ch-b"], 2; got != want {
-		t.Errorf("ch-b recorded %d state changes, want %d (running, stopped)", got, want)
-	}
-}
-
-// awaitEvents waits for exactly as many timeline events as the step just taken
-// should have produced. Waiting on the count rather than on time is what keeps
-// every trace test in this file free of a sleep.
-func awaitEvents(t *testing.T, stream <-chan api.TimelineEvent, n int) {
-	t.Helper()
-
-	for range n {
-		select {
-		case _, open := <-stream:
-			if !open {
-				t.Fatal("the timeline watcher was disconnected before the events arrived")
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("waited for %d timeline events that never arrived", n)
-		}
-	}
-}
-
-// renderTimeline turns the log into the readable text the golden pins. It goes
-// through the package's own codec rather than through %+v, so a change to the
-// wire format an adapter depends on breaks this fixture too.
-func renderTimeline(t *testing.T, events []api.TimelineEvent) []byte {
-	t.Helper()
-
-	var out strings.Builder
-	for _, event := range events {
-		eventType, payload, err := api.MarshalEvent(event)
-		if err != nil {
-			t.Fatalf("MarshalEvent(%T): %v", event, err)
-		}
-		out.WriteString(event.At().UTC().Format(time.RFC3339))
-		out.WriteString(" ")
-		out.WriteString(string(api.KindOf(eventType)))
-		out.WriteString(" ")
-		out.WriteString(string(eventType))
-		out.WriteString(" ")
-		out.Write(payload)
-		out.WriteString("\n")
-	}
-	return []byte(out.String())
-}
+// The write half of this trace — the Configuration, the Interval, the state
+// change and the closes that match them — is internal/channel's golden now. It
+// moved with the write chain: this package supervises a channel and no longer
+// opens one, so a timeline fixture here would be pinning behaviour that lives
+// somewhere else.
 
 // TestTheHeartbeatCadenceIsTheConfiguredOne keeps the trace above from passing
 // for the wrong reason: the beats have to follow the ChannelConfig's interval,
@@ -279,10 +137,11 @@ func TestHeartbeatAgeIsMeasuredOnTheHubsClock(t *testing.T) {
 
 // TestTheNullPipelineCarriesNoMedia: the null stages hold the slot, they do not
 // simulate a feed. A unit arriving at the sink would mean a stage forwarding
-// something, and M1's swap would then look like a no-op when it is not.
+// something, and the swap to real media would then look like a no-op when it is
+// not.
 func TestTheNullPipelineCarriesNoMedia(t *testing.T) {
 	clock := timing.NewScriptedClock(traceEpoch)
-	sinks := map[api.ChannelID]*ChannelSink{}
+	sinks := map[api.ChannelID]*CountingSink{}
 	var mu sync.Mutex
 
 	channels := New(Options{
@@ -291,13 +150,7 @@ func TestTheNullPipelineCarriesNoMedia(t *testing.T) {
 		Logger: discardLogger(),
 		Stages: func(o StageOptions) (Source, []Transform, Sink) {
 			source, transforms, _ := NullStages(o)
-			sink := NewSink(SinkOptions{
-				Channel:  o.ID,
-				ConfigID: channelConfigID,
-				Store:    o.Store,
-				Timeline: o.Timeline,
-				Clock:    o.Clock,
-			})
+			sink := NewCountingSink()
 			mu.Lock()
 			sinks[o.ID] = sink
 			mu.Unlock()

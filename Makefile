@@ -10,7 +10,7 @@ COMMIT  ?= $(shell git rev-parse HEAD)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS  = -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: check build test golden lint api-deps api-freeze generate clean
+.PHONY: check build test golden lint api-deps api-freeze generate oracle oracle-check fixtures fixtures-check clean
 
 ## check: build, test, lint, and the two pkg/api gates — the one command CI runs
 check: build test lint api-deps api-freeze
@@ -62,6 +62,36 @@ api-freeze:
 ## generate: rewrite the committed generated files.
 generate:
 	go generate ./pkg/api
+
+## oracle: regenerate PKG-15's conformance oracles by reading this package's
+## committed boxes with an independent tool (GPAC's MP4Box today; see oracle.go for
+## why Shaka is not in the list yet).
+##
+## NEEDS DOCKER, and that is the whole reason it is not in `check`. A test that
+## silently skipped when docker was absent would silently stop covering, and
+## running containers per pull request would put knowledge in CI that a developer
+## on a laptop does not have. So the fixtures are committed, ordinary `go test`
+## diffs them, and this target is the cadence that keeps them honest.
+oracle:
+	cd internal/packager && go run oracle.go
+
+## oracle-check: the committed oracles still match what this packager produces.
+## NEEDS DOCKER. Drift fails the job; regenerate with `make oracle`.
+oracle-check:
+	cd internal/packager && go run oracle.go -check
+
+## fixtures: rederive the golden unit stream from the committed TS capture.
+##
+## NEEDS FFMPEG. The capture is committed and the command that produced it is in
+## docs/ffmpeg-references.md, so this is reproducible — but it is not hermetic,
+## which is why it is a target rather than a test.
+fixtures:
+	cd internal/channel && go run gen.go
+
+## fixtures-check: the committed unit stream is still what the capture derives.
+## NEEDS FFMPEG.
+fixtures-check:
+	cd internal/channel && go run gen.go -check
 
 clean:
 	rm -f fluxpackr coverage.out

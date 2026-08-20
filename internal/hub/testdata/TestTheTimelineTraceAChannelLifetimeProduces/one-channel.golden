@@ -1,5 +1,0 @@
-2026-08-14T11:00:00Z configuration configuration.opened {"configID":1,"grid":{"segmentDuration":0,"timescale":0,"frameRate":{"num":0,"den":0},"availabilityStart":"0001-01-01T00:00:00Z"},"tracks":null,"inits":null,"classification":{"driftTolerance":0,"debounce":0},"opened":"2026-08-14T11:00:00Z"}
-2026-08-14T11:00:00Z interval interval.opened {"configID":1,"intervalID":1,"anchor":{"pts":0,"at":"0001-01-01T00:00:00Z"},"opened":"2026-08-14T11:00:00Z"}
-2026-08-14T11:00:00Z state state.change {"channelID":"ch-a","state":"running","changed":"2026-08-14T11:00:00Z"}
-2026-08-14T11:00:10Z interval interval.closed {"configID":1,"intervalID":1,"reason":"channel-stopped","closed":"2026-08-14T11:00:10Z"}
-2026-08-14T11:00:10Z state state.change {"channelID":"ch-a","state":"stopped","changed":"2026-08-14T11:00:10Z"}

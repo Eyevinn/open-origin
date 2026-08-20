@@ -1,0 +1,299 @@
+package dash
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// A renderer's contract is that it reads api.ManifestInput and nothing else. These
+// tests hold it to that by never constructing anything but one: no store, no clock,
+// no channel — so a renderer that grew a dependency on any of them would not
+// compile against this file.
+//
+// The bytes themselves are goldened where the whole document matters, which is in
+// internal/output beside the route that serves it. What is here is the arithmetic
+// and the refusals.
+
+var renderEpoch = time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
+
+func TestTheRegistryAnswersForDASH(t *testing.T) {
+	registered := api.RegisteredProtocols()
+
+	found := false
+	for _, protocol := range registered {
+		if protocol == api.ProtocolDASH {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("RegisteredProtocols() = %v, want it to include %s", registered, api.ProtocolDASH)
+	}
+}
+
+// TestTheGridBecomesTheTemplatesArithmetic: $Number$ is the grid position itself,
+// which is what makes a URL, a store key and a wall-clock instant the same
+// identifier. startNumber is therefore 0 and the period starts at the grid origin —
+// anything else would make $Number$ an index into a period instead.
+func TestTheGridBecomesTheTemplatesArithmetic(t *testing.T) {
+	body := mustRender(t, input(renderEpoch.Add(6*time.Second)))
+
+	for _, fragment := range []string{
+		`type="dynamic"`,
+		`availabilityStartTime="1970-01-01T00:00:00Z"`,
+		`publishTime="2026-08-14T11:00:06Z"`,
+		`start="PT0S"`,
+		`startNumber="0"`,
+		`timescale="240000"`,
+		`duration="480000"`,
+		`media="../7/v720/$Number$.m4s"`,
+		`initialization="../7/v720/init-1.mp4"`,
+		`frameRate="25"`,
+	} {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("the MPD does not carry %s:\n%s", fragment, body)
+		}
+	}
+}
+
+// TestEachRepresentationDeclaresItsOwnMediaTimescale is the property that keeps the
+// manifest and the boxes speaking one language.
+//
+// @timescale is the track's media timescale — the one its mdhd declares and its tfdt
+// counts in — not the grid's. Declaring the grid's for every track is arithmetically
+// right in this mode and wrong for the next one: SegmentTimeline's S@t is a tfdt read
+// through @timescale, so a declared timescale that is not the media one turns every
+// S@t into a conversion that is exact only by luck.
+//
+// What must not change is the wall-clock length, which is what the previous rule was
+// protecting: @duration over @timescale is two seconds for every track either way.
+func TestEachRepresentationDeclaresItsOwnMediaTimescale(t *testing.T) {
+	body := mustRender(t, input(renderEpoch.Add(6*time.Second)))
+
+	// Video counts in the Configuration's timescale by definition (TIME-2).
+	if !strings.Contains(body, `media="../7/v720/$Number$.m4s" initialization="../7/v720/init-1.mp4" duration="480000" startNumber="0" timescale="240000"`) {
+		t.Errorf("the video template does not declare 480000/240000:\n%s", body)
+	}
+	// Audio keeps its sample rate, and d is restated in it: 96000/48000.
+	if !strings.Contains(body, `media="../7/a-main/$Number$.m4s" initialization="../7/a-main/init-1.mp4" duration="96000" startNumber="0" timescale="48000"`) {
+		t.Errorf("the audio template does not declare 96000/48000:\n%s", body)
+	}
+
+	// The relation both templates have to hold, stated as arithmetic rather than as
+	// two literals: every declared segment is the same two seconds.
+	for _, declared := range [][2]int64{{480000, 240000}, {96000, 48000}} {
+		if seconds := time.Duration(declared[0]) * time.Second / time.Duration(declared[1]); seconds != 2*time.Second {
+			t.Errorf("%d/%d declares a %v segment, want 2s", declared[0], declared[1], seconds)
+		}
+	}
+}
+
+// TestATrackWhoseTimescaleCannotStateTheSegmentIsRefused: the exactness error in the
+// shared arithmetic has to reach the caller. Swallowing it would give a player a
+// segment duration the media does not have — the one failure mode that is invisible
+// until conformance.
+func TestATrackWhoseTimescaleCannotStateTheSegmentIsRefused(t *testing.T) {
+	in := input(renderEpoch.Add(6 * time.Second))
+
+	// A 29.97 fps grid: d is 480480 ticks, and 44.1 kHz audio under it is 88288.2.
+	in.Grid.SegmentDuration = 480480
+	in.Grid.FrameRate = api.Rational{Num: 30000, Den: 1001}
+	in.Events = []api.TimelineEvent{
+		api.ConfigurationOpened{ConfigID: 7, Grid: in.Grid, Opened: renderEpoch},
+	}
+	in.Inits = map[api.TrackID]api.InitRef{
+		"a-main": {Track: "a-main", Version: 1, ParamSets: fortyFourOneParamSets},
+	}
+
+	_, _, err := renderNumber(in)
+	if err == nil {
+		t.Fatal("a 44.1 kHz track under a 2.002 s grid was given a rounded @duration")
+	}
+	if !strings.Contains(err.Error(), "a-main") {
+		t.Errorf("the error does not name the track it could not address: %v", err)
+	}
+}
+
+// TestTheAdvertisedDepthIsTheWindowTheCallerAsked: DASH's timeShiftBufferDepth and
+// the HLS sliding-window length are the same one operator knob.
+func TestTheAdvertisedDepthIsTheWindowTheCallerAsked(t *testing.T) {
+	at := renderEpoch.Add(10 * time.Minute)
+
+	in := input(at)
+	in.Window = api.Window{From: at.Add(-5 * time.Minute)}
+	if body := mustRender(t, in); !strings.Contains(body, `timeShiftBufferDepth="PT5M"`) {
+		t.Errorf("the MPD does not advertise a five-minute depth:\n%s", body)
+	}
+
+	// Never zero: a depth of nothing is a manifest a player cannot seek in at all,
+	// and one segment is the floor a live edge always has.
+	in.Window = api.Window{From: at}
+	if body := mustRender(t, in); !strings.Contains(body, `timeShiftBufferDepth="PT2S"`) {
+		t.Errorf("a zero-length window did not floor at one segment:\n%s", body)
+	}
+}
+
+// TestTheDeclaredBandwidthIsWhatARepresentationStates: @bandwidth is the ABR
+// switching input, and it is the one manifest value the stream cannot state — no
+// AVC SPS without VUI HRD parameters carries a bitrate and no AudioSpecificConfig
+// carries one at all. So it is the operator's declaration, and the declaration has
+// to survive the trip through the timeline to here.
+//
+// The declared numbers below are deliberately not the nominal ones this package
+// would otherwise compute for these fixtures (200000 and 128000), so a renderer
+// that ignored the field would fail rather than agree by coincidence.
+func TestTheDeclaredBandwidthIsWhatARepresentationStates(t *testing.T) {
+	in := input(renderEpoch.Add(6 * time.Second))
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v720":   {Track: "v720", Version: 1, ParamSets: videoParamSets, Bandwidth: 4_000_000},
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 96_000},
+	}
+
+	body := mustRender(t, in)
+	for _, want := range []string{`id="v720" bandwidth="4000000"`, `id="a-main" bandwidth="96000"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the MPD does not carry %s:\n%s", want, body)
+		}
+	}
+	for _, unwanted := range []string{`bandwidth="200000"`, `bandwidth="128000"`} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("the MPD still carries the nominal figure %s over a declaration:\n%s", unwanted, body)
+		}
+	}
+}
+
+// TestAnUndeclaredBandwidthFallsBackToTheNominalFigure: zero means undeclared, and
+// two things produce one — a timeline row written before InitRef carried the field,
+// and a generated track with no operator declaration behind it. Neither may render
+// @bandwidth="0", which is a Representation a player will not choose.
+func TestAnUndeclaredBandwidthFallsBackToTheNominalFigure(t *testing.T) {
+	// input() declares nothing, which is exactly the archived-row shape.
+	body := mustRender(t, input(renderEpoch.Add(6*time.Second)))
+
+	for _, want := range []string{`id="v720" bandwidth="200000"`, `id="a-main" bandwidth="128000"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("an undeclared track did not fall back to %s:\n%s", want, body)
+		}
+	}
+}
+
+// TestVideoAndAudioBecomeTheirOwnAdaptationSets: a client switches within a group,
+// so grouping by what the track carries is what makes an ABR ladder switchable and
+// an audio track not a rendition of the video.
+func TestVideoAndAudioBecomeTheirOwnAdaptationSets(t *testing.T) {
+	body := mustRender(t, input(renderEpoch.Add(6*time.Second)))
+
+	video := strings.Index(body, `contentType="video"`)
+	audio := strings.Index(body, `contentType="audio"`)
+	switch {
+	case video < 0 || audio < 0:
+		t.Fatalf("the MPD has %d video and %d audio adaptation sets:\n%s", video, audio, body)
+	case video > audio:
+		// Fixed rather than derived from a map, so adding a codec cannot reorder an
+		// existing manifest (HA-4).
+		t.Error("audio precedes video; the group order is meant to be fixed")
+	}
+}
+
+// TestAChannelWithNoConfigurationCannotBeRendered: a renderer projects the events it
+// was handed, and no Configuration at the view instant means no grid — which is a
+// sentinel rather than an empty document, because an empty MPD is one a player
+// retries forever.
+func TestAChannelWithNoConfigurationCannotBeRendered(t *testing.T) {
+	in := input(renderEpoch)
+	in.Events = nil
+
+	_, _, err := renderNumber(in)
+	if !errors.Is(err, api.ErrNoTimingLock) {
+		t.Errorf("rendering with no events gave %v, want api.ErrNoTimingLock", err)
+	}
+}
+
+// TestATrackWhoseCodecIsNotPackagedIsRefusedByName: the detection table is broader
+// than what M1 packages (DEMUX-2), so a codec that reached a manifest is reported
+// rather than emitted as an empty Representation.
+func TestATrackWhoseCodecIsNotPackagedIsRefusedByName(t *testing.T) {
+	in := input(renderEpoch.Add(6 * time.Second))
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v720": {Track: "v720", Version: 1, ParamSets: api.ParamSets{Codec: api.CodecAV1, Records: [][]byte{{0x0a}}}},
+	}
+
+	_, _, err := renderNumber(in)
+	if err == nil {
+		t.Fatal("an AV1 track was rendered as a Representation")
+	}
+	if !strings.Contains(err.Error(), "v720") {
+		t.Errorf("the error does not name the track it refused: %v", err)
+	}
+}
+
+// --- fixtures -------------------------------------------------------------
+
+// input is one Configuration's ManifestInput. The ConfigID is 7 rather than 1 so
+// that a path built from it cannot pass by coincidence.
+func input(at time.Time) api.ManifestInput {
+	grid := api.GridConfig{
+		SegmentDuration:   480000,
+		Timescale:         240000,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: time.Unix(0, 0).UTC(),
+	}
+	return api.ManifestInput{
+		Grid: grid,
+		Inits: map[api.TrackID]api.InitRef{
+			"v720":   {Track: "v720", Version: 1, ParamSets: videoParamSets},
+			"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets},
+		},
+		Events: []api.TimelineEvent{
+			api.ConfigurationOpened{
+				ConfigID: 7,
+				Grid:     grid,
+				Tracks:   []api.TrackID{"a-main", "v720"},
+				Opened:   renderEpoch,
+			},
+			api.IntervalOpened{
+				ConfigID:   7,
+				IntervalID: 1,
+				Anchor:     api.TimingAnchor{PTS: 0, At: renderEpoch},
+				Opened:     renderEpoch,
+			},
+		},
+		Window:   api.Window{From: at.Add(-time.Minute)},
+		Protocol: api.ProtocolDASH,
+		NowMS:    at.UnixMilli(),
+	}
+}
+
+var (
+	videoParamSets = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x41, 0xe0, 0x8f, 0xeb, 0x01, 0x10,
+				0x00, 0x00, 0x03, 0xe9, 0x00, 0x00, 0xbb, 0x80, 0xf1, 0x83, 0x19, 0x60,
+			},
+			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+		},
+	}
+	audioParamSets = api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{{0x11, 0x90}}}
+
+	// An AAC-LC AudioSpecificConfig at 44.1 kHz stereo — sampling frequency index 4
+	// rather than 48 kHz's 3.
+	fortyFourOneParamSets = api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{{0x12, 0x10}}}
+)
+
+func mustRender(t *testing.T, in api.ManifestInput) string {
+	t.Helper()
+
+	body, contentType, err := renderNumber(in)
+	if err != nil {
+		t.Fatalf("renderNumber: %v", err)
+	}
+	if got, want := contentType, "application/dash+xml"; got != want {
+		t.Errorf("content type = %q, want %q", got, want)
+	}
+	return string(body)
+}

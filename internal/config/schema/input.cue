@@ -1,0 +1,68 @@
+// An input is one single-program transport stream and the tracks it carries
+// (ADR-0012). A channel binds N of them, which is how a pre-encoded ABR ladder
+// arrives: one SPTS per video rendition, audio on its own or muxed with one of
+// them.
+//
+// Addresses are structured fields and never URL strings. A URL collapses
+// everything into one opaque leaf CUE cannot constrain, so a typo'd query key
+// validates fine and fails at runtime — exactly the failure mode a closed schema
+// exists to prevent.
+package schema
+
+#Input: {
+	address: #Address
+
+	// tracks are the elementary streams this input contributes to the channel's
+	// one track set. Demuxed PIDs are matched to them by kind; an input carrying
+	// two streams of one kind needs the pid selector to disambiguate.
+	tracks: [...#Track] & [_, ...]
+}
+
+#Address: {
+	// transport is declared, never sniffed. Guessing a framing from the first
+	// datagram is a decision made on adversarial input (ING-12), and the operator
+	// already knows which one they configured.
+	transport: "udp" | "rtp"
+
+	// host is the unicast listen address or the multicast group.
+	host: string
+
+	port: int & >=1 & <=65535
+
+	// interface names the interface the IGMP join happens on (ING-3). On a host
+	// with more than one route the default is usually the wrong one, so this is
+	// how an operator says which.
+	interface?: string
+
+	// allowSources is an optional SSM or ACL allowlist. Anyone on the segment can
+	// inject into a multicast group, so a source that can be named should be.
+	allowSources?: [...string]
+}
+
+#Track: {
+	// name is a storage-key component: it appears in every segment URL and every
+	// store key for this track, so it is operator-chosen and stable and is never
+	// derived from stream contents.
+	name: string & !=""
+
+	// kind is how demuxed PIDs map onto declared tracks.
+	kind: "video" | "audio"
+
+	// bandwidth is the one manifest-required value the stream does not state
+	// deterministically. A PCR-derived measurement differs run to run and node to
+	// node, which fights byte-identical manifests — and whoever built the ladder
+	// knows its bitrates.
+	bandwidth: int & >0
+
+	// pid disambiguates two streams of one kind within one input. Without it, an
+	// input carrying two video streams is a mismatch that is alarmed rather than
+	// guessed at: PIDs are encoder-assigned plumbing, and a PMT remap is a stream
+	// event the demux must tolerate rather than a config error.
+	pid?: int & >=0 & <=8191
+
+	// codec is an optional expectation, validated and never required. Codec,
+	// resolution and framerate are always discovered — a Configuration is what the
+	// stream said it was — so declaring one asks for a mismatch to be alarmed, not
+	// for a value to be used.
+	codec?: "avc" | "hevc" | "aac" | "ac3" | "eac3"
+}

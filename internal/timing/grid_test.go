@@ -1,0 +1,365 @@
+package timing
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// TIME-2 chose 240000 for one reason: every broadcast frame rate has an exact
+// integer frame duration in it. That claim is either true for the whole rate table
+// or the grid drifts, so the table is the test — and it is a golden rather than a
+// list of assertions because the interesting output is a page of numbers a reader
+// can check against the spec by eye.
+
+// rateTable is the rates TIME-2 names: 24, 25, 30, 50 and 60, and each of them
+// over 1001.
+var rateTable = []api.Rational{
+	{Num: 24, Den: 1},
+	{Num: 24000, Den: 1001},
+	{Num: 25, Den: 1},
+	{Num: 30, Den: 1},
+	{Num: 30000, Den: 1001},
+	{Num: 50, Den: 1},
+	{Num: 60, Den: 1},
+	{Num: 60000, Den: 1001},
+}
+
+func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testing.T) {
+	var out strings.Builder
+	out.WriteString("# TIME-2's claim, checked: every broadcast rate has an exact integer frame\n")
+	out.WriteString("# duration in 240000. The remainder column is a different question — whether\n")
+	out.WriteString("# the segment is a whole number of frames — and it is what PKG-6's alignment\n")
+	out.WriteString("# check reads: non-zero means no IDR cadence can land on every boundary.\n")
+	out.WriteString("#\n")
+	out.WriteString("#      rate  segmentTicks  frameDuration  framesPerSegment  remainder  framesPerChunk\n")
+
+	for _, segment := range []int64{2 * VideoTimescale, 2002 * VideoTimescale / 1000} {
+		fmt.Fprintf(&out, "\n# d = %d ticks (%s)\n", segment,
+			time.Duration(segment)*time.Second/time.Duration(VideoTimescale))
+
+		for _, rate := range rateTable {
+			grid, err := NewGrid(api.GridConfig{
+				SegmentDuration:   segment,
+				Timescale:         VideoTimescale,
+				FrameRate:         rate,
+				AvailabilityStart: Epoch(),
+			}, 500*time.Millisecond)
+			if err != nil {
+				t.Fatalf("a grid at %d/%d fps: %v", rate.Num, rate.Den, err)
+			}
+
+			frame, err := grid.FrameDuration()
+			if err != nil {
+				t.Fatalf("%d/%d fps has no integer frame duration: %v", rate.Num, rate.Den, err)
+			}
+			frames, remainder, err := grid.FramesPerSegment()
+			if err != nil {
+				t.Fatalf("%d/%d fps: %v", rate.Num, rate.Den, err)
+			}
+
+			fmt.Fprintf(&out, "%11s %13d %14d %17d %10d %15d\n",
+				fmt.Sprintf("%d/%d", rate.Num, rate.Den),
+				segment, frame, frames, remainder, grid.FramesPerChunk())
+
+			// The golden would still pass if every number were wrong together, so
+			// the one relation that must hold is asserted directly.
+			if frame*frames+remainder != segment {
+				t.Errorf("%d/%d fps: %d frames of %d ticks plus %d is %d, not the segment's %d",
+					rate.Num, rate.Den, frames, frame, remainder, frame*frames+remainder, segment)
+			}
+		}
+	}
+
+	testgolden.Assert(t, "rate-table", []byte(out.String()))
+}
+
+// TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment is the practical
+// consequence of the remainder column, stated once so a reader does not have to
+// derive it: 29.97 fps against a 2 s grid can never put an IDR on every boundary,
+// and 2.002 s is the d that can.
+func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T) {
+	rate := api.Rational{Num: 30000, Den: 1001}
+
+	twoSeconds := mustGridWith(t, 2*VideoTimescale, rate)
+	if _, remainder, _ := twoSeconds.FramesPerSegment(); remainder == 0 {
+		t.Error("29.97 fps against a 2 s segment reports no remainder; 59.94 frames is not 60")
+	}
+
+	twoPointZeroZeroTwo := mustGridWith(t, 2002*VideoTimescale/1000, rate)
+	frames, remainder, err := twoPointZeroZeroTwo.FramesPerSegment()
+	if err != nil {
+		t.Fatalf("a 2.002 s grid at 29.97 fps: %v", err)
+	}
+	if remainder != 0 || frames != 60 {
+		t.Errorf("29.97 fps against 2.002 s is %d frames with %d ticks over, want 60 and 0",
+			frames, remainder)
+	}
+}
+
+// TestARateThatDoesNotDivideTheTimescaleIsRefused: the grid does not round. A rate
+// whose frame duration is fractional in 240000 is one the grid cannot express, and
+// approximating it is what accumulates into a frame of drift every half hour.
+func TestARateThatDoesNotDivideTheTimescaleIsRefused(t *testing.T) {
+	_, err := NewGrid(api.GridConfig{
+		SegmentDuration:   2 * VideoTimescale,
+		Timescale:         VideoTimescale,
+		FrameRate:         api.Rational{Num: 7, Den: 3},
+		AvailabilityStart: Epoch(),
+	}, 500*time.Millisecond)
+	if err == nil {
+		t.Fatal("7/3 fps was accepted, so some frame duration was rounded")
+	}
+	if !strings.Contains(err.Error(), "240000") {
+		t.Errorf("the error does not name the timescale that cannot express the rate: %v", err)
+	}
+}
+
+// TestASegmentShorterThanAFrameIsRefused: a grid whose segment cannot hold one
+// frame is not a grid, and it is the one segment-versus-frame relation this package
+// does refuse — the rest is the alignment check's business.
+func TestASegmentShorterThanAFrameIsRefused(t *testing.T) {
+	// 25 fps is 9600 ticks a frame.
+	_, err := NewGrid(api.GridConfig{
+		SegmentDuration:   9599,
+		Timescale:         VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: Epoch(),
+	}, 500*time.Millisecond)
+	if err == nil {
+		t.Fatal("a segment shorter than one frame was accepted")
+	}
+}
+
+// TestTrackSegmentDurationIsExactOrItIsAnError is the function both the packager and
+// the manifest go through, so its exactness is the thing that keeps a segment's tfdt
+// and its declared @duration from disagreeing.
+//
+// The rejection case is the one that matters and it is not contrived: a 29.97 fps
+// grid has d = 480480 ticks, and 44.1 kHz audio under it is 88288.2 ticks a segment.
+// Rounding that would give a manifest a segment duration the media does not have, and
+// the drift would only surface in a conformance run.
+func TestTrackSegmentDurationIsExactOrItIsAnError(t *testing.T) {
+	twoSeconds := api.GridConfig{
+		SegmentDuration:   2 * VideoTimescale,
+		Timescale:         VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: Epoch(),
+	}
+	// The 29.97 fps grid: 2.002 s, which is 60 frames at 30000/1001.
+	twoPointZeroZeroTwo := twoSeconds
+	twoPointZeroZeroTwo.SegmentDuration = 2002 * VideoTimescale / 1000
+	twoPointZeroZeroTwo.FrameRate = api.Rational{Num: 30000, Den: 1001}
+
+	exact := []struct {
+		grid      api.GridConfig
+		timescale int64
+		want      int64
+	}{
+		// The grid's own timescale is the identity case, and it is the video track's.
+		{grid: twoSeconds, timescale: VideoTimescale, want: 2 * VideoTimescale},
+		{grid: twoSeconds, timescale: AudioTimescale, want: 96000},
+		// 44.1 kHz is exact at a two-second segment: 88200 ticks.
+		{grid: twoSeconds, timescale: 44100, want: 88200},
+		{grid: twoSeconds, timescale: 90000, want: 180000},
+		{grid: twoPointZeroZeroTwo, timescale: VideoTimescale, want: 480480},
+		{grid: twoPointZeroZeroTwo, timescale: AudioTimescale, want: 96096},
+	}
+	for _, c := range exact {
+		got, err := TrackSegmentDuration(c.grid, c.timescale)
+		if err != nil {
+			t.Errorf("a segment of %d ticks at %d, restated at %d: %v",
+				c.grid.SegmentDuration, c.grid.Timescale, c.timescale, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("a segment of %d ticks at %d is %d ticks at %d, want %d",
+				c.grid.SegmentDuration, c.grid.Timescale, got, c.timescale, c.want)
+		}
+	}
+
+	// 480480 * 44100 / 240000 is 88288.2, so there is no whole number of 44.1 kHz
+	// ticks in a 2.002 s segment.
+	if _, err := TrackSegmentDuration(twoPointZeroZeroTwo, 44100); err == nil {
+		t.Error("a 44.1 kHz track under a 2.002 s grid was accepted; 88288.2 ticks is not a segment")
+	}
+
+	for _, timescale := range []int64{0, -48000} {
+		if _, err := TrackSegmentDuration(twoSeconds, timescale); err == nil {
+			t.Errorf("a timescale of %d was accepted", timescale)
+		}
+	}
+}
+
+// TestSegmentNumbersAreFloorDivisionEvenBeforeTheGridOrigin: Go's / truncates
+// towards zero, which would put the tick before the origin into segment 0 beside
+// the tick after it. Two segments sharing a number is two sets of bytes sharing a
+// storage key.
+func TestSegmentNumbersAreFloorDivisionEvenBeforeTheGridOrigin(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	cases := map[int64]int64{
+		0:       0,
+		1:       0,
+		479999:  0,
+		480000:  1,
+		959999:  1,
+		-1:      -1,
+		-480000: -1,
+		-480001: -2,
+	}
+	for tick, want := range cases {
+		if got := grid.Segment(tick); got != want {
+			t.Errorf("Segment(%d) = %d, want %d", tick, got, want)
+		}
+	}
+}
+
+// TestPresentationStartIsTheSegmentsGridStart is TIME-3's tfdt value: d·N, not a
+// running decode-time sum.
+func TestPresentationStartIsTheSegmentsGridStart(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	for _, seg := range []int64{0, 1, 42, 883_612_800} {
+		if got, want := grid.PresentationStart(seg), 480000*seg; got != want {
+			t.Errorf("PresentationStart(%d) = %d, want %d", seg, got, want)
+		}
+	}
+}
+
+// TestAudioKeepsItsOwnTimescale is TIME-2's other half: the same wall-clock
+// boundaries, counted in the units the track's samples are measured in.
+func TestAudioKeepsItsOwnTimescale(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	audio, err := grid.Track(AudioTimescale)
+	if err != nil {
+		t.Fatalf("the audio track's grid: %v", err)
+	}
+	if got, want := audio.SegmentDuration, int64(96000); got != want {
+		t.Errorf("a 2 s segment at 48000 is %d ticks, want %d", got, want)
+	}
+
+	// TIME-4: audio segment N starts at the first audio frame at or after the video
+	// segment start. Assigning by floor is what implements that, and the
+	// consequence is the documented per-segment duration variance — 96000/1024 is
+	// 93.75 AAC frames, so segments hold 93 or 94.
+	const aacFrame = 1024
+	counts := map[int64]int{}
+	for frame := int64(0); frame < 400; frame++ {
+		counts[audio.Segment(frame*aacFrame)]++
+	}
+	for seg, count := range counts {
+		if seg == audio.Segment(399*aacFrame) {
+			// The last segment is only partly covered by the loop.
+			continue
+		}
+		if count != 93 && count != 94 {
+			t.Errorf("audio segment %d holds %d frames, want 93 or 94", seg, count)
+		}
+	}
+}
+
+// TestAGridPositionSurvivesTheRoundTripThroughAnInstant: the arrival snap converts
+// a wall-clock instant into grid ticks and back, and the naive one-line form of
+// that conversion overflows an int64 for any instant within decades of now.
+func TestAGridPositionSurvivesTheRoundTripThroughAnInstant(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	for _, instant := range []time.Time{
+		Epoch(),
+		time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC),
+		time.Date(2099, time.December, 31, 23, 59, 59, 0, time.UTC),
+	} {
+		ticks := grid.TicksSince(instant, VideoTimescale)
+		if got := grid.InstantOf(ticks, VideoTimescale); !got.Equal(instant) {
+			t.Errorf("%s converted to %d ticks and back to %s", instant, ticks, got)
+		}
+
+		// The identity CONTEXT.md fixes: the wall-clock instant and the segment
+		// number are the same number.
+		if got, want := grid.Segment(ticks), instant.Unix()/2; got != want {
+			t.Errorf("%s is segment %d, want %d (its Unix second over d)", instant, got, want)
+		}
+	}
+}
+
+// TestTheRateIsReadOffTheBitstreamExactly: 30000/1001 is not representable in
+// binary floating point, and it is also not in any table this code carries — it
+// falls out of reducing the observed step.
+func TestTheRateIsReadOffTheBitstreamExactly(t *testing.T) {
+	cases := map[int64]api.Rational{
+		3600: {Num: 25, Den: 1},
+		3750: {Num: 24, Den: 1},
+		3003: {Num: 30000, Den: 1001},
+		3754: {Num: 45000, Den: 1877}, // a rate nobody broadcasts, reduced exactly anyway
+		1800: {Num: 50, Den: 1},
+		1500: {Num: 60, Den: 1},
+		1501: {Num: 90000, Den: 1501},
+	}
+	for step, want := range cases {
+		got, err := RateFromStep(MPEG2TSTimescale, step)
+		if err != nil {
+			t.Fatalf("RateFromStep(90000, %d): %v", step, err)
+		}
+		if got != want {
+			t.Errorf("a step of %d ticks is %d/%d, want %d/%d", step, got.Num, got.Den, want.Num, want.Den)
+		}
+	}
+}
+
+// TestFramesPerChunkIsAFrameCountAndNotWallTime: a chunk target that is not a
+// whole number of frames floors, so two nodes cut the same chunks (HA-4). 500 ms at
+// 25 fps is 12.5 frames, and 12 is the answer on every node.
+func TestFramesPerChunkIsAFrameCountAndNotWallTime(t *testing.T) {
+	cases := []struct {
+		rate  api.Rational
+		chunk time.Duration
+		want  int64
+	}{
+		{rate: api.Rational{Num: 25, Den: 1}, chunk: 500 * time.Millisecond, want: 12},
+		{rate: api.Rational{Num: 25, Den: 1}, chunk: 480 * time.Millisecond, want: 12},
+		{rate: api.Rational{Num: 50, Den: 1}, chunk: 500 * time.Millisecond, want: 25},
+		{rate: api.Rational{Num: 30000, Den: 1001}, chunk: 500 * time.Millisecond, want: 14},
+		// Never zero: a chunk shorter than a frame is one frame, because an empty
+		// chunk is not a chunk.
+		{rate: api.Rational{Num: 25, Den: 1}, chunk: time.Millisecond, want: 1},
+	}
+	for _, c := range cases {
+		grid, err := NewGrid(api.GridConfig{
+			SegmentDuration:   2 * VideoTimescale,
+			Timescale:         VideoTimescale,
+			FrameRate:         c.rate,
+			AvailabilityStart: Epoch(),
+		}, c.chunk)
+		if err != nil {
+			t.Fatalf("a grid at %d/%d fps with a %v chunk: %v", c.rate.Num, c.rate.Den, c.chunk, err)
+		}
+		if got := grid.FramesPerChunk(); got != c.want {
+			t.Errorf("%v at %d/%d fps is %d frames, want %d", c.chunk, c.rate.Num, c.rate.Den, got, c.want)
+		}
+	}
+}
+
+func mustGrid(t *testing.T, num, den int64) Grid {
+	t.Helper()
+	return mustGridWith(t, 2*VideoTimescale, api.Rational{Num: num, Den: den})
+}
+
+func mustGridWith(t *testing.T, segment int64, rate api.Rational) Grid {
+	t.Helper()
+	grid, err := NewGrid(api.GridConfig{
+		SegmentDuration:   segment,
+		Timescale:         VideoTimescale,
+		FrameRate:         rate,
+		AvailabilityStart: Epoch(),
+	}, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("a grid of %d ticks at %d/%d fps: %v", segment, rate.Num, rate.Den, err)
+	}
+	return grid
+}

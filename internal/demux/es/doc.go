@@ -1,0 +1,37 @@
+// Package es owns the elementary-stream layer: turning one reassembled PES
+// payload into the access units a packager can put in an mdat, and reporting the
+// parameter-set epoch each track opens (DEMUX-3, DEMUX-5).
+//
+// One parser per codec, each behind the same one-method shape, which is what makes
+// DEMUX-2's detect-but-don't-support posture free rather than a separate check: a
+// recognized stream type with no parser registered for it alarms by construction.
+//
+// Two pieces of it are in-house because nothing published does them (reuse risk
+// R-3). The AVC parser does its own annex-B splitting and length-prefixing — the
+// framing an avcC with lengthSizeMinusOne=3 declares, which is what the packager
+// writes verbatim — and reads the SPS and PPS out of the bitstream rather than out
+// of a container that already parsed them. The ADTS framer is likewise this
+// package's own: sync word, protection bit, and a bounded frame length, with the
+// AudioSpecificConfig derived from the first header because that header is where
+// an MPEG-2 TS actually states the configuration.
+//
+// Every length in here is a claim. A NAL that runs past the access unit and an
+// ADTS frame length that overruns the payload are both refused against a bound
+// rather than allocated for (ING-12), and a parser never returns a partially
+// framed unit: a unit that made it out is one the bitstream described completely.
+//
+// It does not own timing beyond restating what the PES header said. Presentation
+// and decode timestamps stay the source's own on the 90 kHz clock, and the
+// per-frame arithmetic for a run of audio frames sharing one header timestamp is
+// exact integer arithmetic on the sample rate rather than a duration in wall time
+// (TIME-8). It does not own track identity, PID routing, or discontinuity
+// classification (internal/demux, internal/timing), and it does not own the init
+// segment the parameter sets end up in (internal/packager).
+//
+// Governed by: DEMUX-2, DEMUX-3, DEMUX-5, ING-12, MEDIA-1, TIME-8, NFR-4.
+//
+// Vocabulary (CONTEXT.md): a parameter-set change is what may open a new
+// "Configuration" (configID) — never a "profile", never a "format" unqualified,
+// and never the operator's ChannelConfig. An access unit is an access unit, never
+// a "frame" when precision matters: an audio PES payload carries several.
+package es

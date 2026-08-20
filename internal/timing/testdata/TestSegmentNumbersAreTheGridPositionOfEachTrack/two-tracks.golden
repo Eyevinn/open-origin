@@ -1,0 +1,8 @@
+# every segment the stage placed, by the unit that opened it
+# track    segment    pts  randomAccess  units
+a-main   893352600      0  true  (94 units)
+a-main   893352601 180480  true  (94 units)
+a-main   893352602 360960  true  (94 units)
+v720     893352600      0  true  (50 units)
+v720     893352601 180000  true  (50 units)
+v720     893352602 360000  true  (50 units)

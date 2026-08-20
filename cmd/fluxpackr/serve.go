@@ -8,13 +8,20 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
 	"time"
 
+	// The renderers register themselves from init(), because pkg/api cannot import
+	// them: the registry is in the frozen package and the protocols are not. That
+	// makes a blank import here the act that decides which protocols this build
+	// answers for — visible at the composition root, which is where a decision
+	// about a node's public surface belongs.
+	_ "github.com/Eyevinn/fluxpackr/internal/dash"
+
+	"github.com/Eyevinn/fluxpackr/internal/channel"
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
@@ -108,6 +115,12 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	events := timeline.New()
 	defer func() { _ = events.Close() }()
 
+	// The packager-health SLIs (MON-11) are held here and turned into series when
+	// Prometheus scrapes, so a channel's series appear and disappear with the
+	// channel rather than going stale.
+	health := monitor.NewHealth(clock)
+	metrics.RegisterHealth(health)
+
 	// The channels' lifetime, cancelled by the drain. It is separate from any
 	// request context: a channel outlives every request it feeds.
 	channelCtx, stopChannels := context.WithCancel(context.Background())
@@ -119,6 +132,12 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Logger:   logger,
 		Store:    segments,
 		Timeline: events,
+		Stages: channel.Stages(channel.Options{
+			Store:    segments,
+			Timeline: events,
+			Health:   health,
+			Logger:   logger,
+		}),
 		Trace: func(event hub.TraceEvent) {
 			logger.Info("channel trace",
 				"at", event.At.UTC().Format(time.RFC3339),
@@ -136,10 +155,23 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Logger:    logger,
 	})
 
-	// The public delivery listener binds with no routes at M0 (SEC-1's other
-	// half): nothing here claims to deliver media, and the emptiness is what the
-	// negative test in internal/output asserts against.
-	listeners, err := output.Bind(cfg.Listeners, control, http.NewServeMux())
+	// The delivery origin is a projection over the store and the timeline, not a
+	// handle on the running channels: it is handed the same two objects the hub
+	// writes through and reaches into the hub for nothing (ARC-3). That is why it
+	// is constructed here beside them and not inside the hub.
+	origin, err := output.NewOrigin(output.OriginOptions{
+		Store:    segments,
+		Inits:    segments,
+		Timeline: events,
+		Clock:    clock,
+		Window:   channelWindow(configs),
+		Metrics:  metrics,
+	})
+	if err != nil {
+		return err
+	}
+
+	listeners, err := output.Bind(cfg.Listeners, control, origin)
 	if err != nil {
 		return err
 	}
@@ -440,4 +472,18 @@ func warnIfHAConfigured(logger *slog.Logger, cfg *config.Config) {
 		"ha_profile", config.HAProfileConfiguredInert,
 		"postgres_dsn", cfg.Node.Postgres.DSN.String(),
 		"lease_ttl", cfg.Node.Postgres.LeaseTTL.String())
+}
+
+// channelWindow resolves a channel's advertised live window from the live
+// configuration snapshot, read per request.
+//
+// Reading it per request rather than capturing it is what makes window an
+// operator knob rather than a restart: a SIGHUP that changed only the window
+// swaps the snapshot, and the next manifest advertises the new depth without a
+// pipeline being torn down.
+func channelWindow(configs *config.Store) func(api.ChannelID) time.Duration {
+	return func(id api.ChannelID) time.Duration {
+		cfg, _ := configs.Current()
+		return cfg.Channels[id].Window.Duration()
+	}
 }

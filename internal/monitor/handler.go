@@ -257,16 +257,29 @@ func nowMSFromQuery(r *http.Request, clk timing.Clock) (int64, error) {
 	return nowMS, nil
 }
 
+// ViewTime is the delivery origin's door onto the reader above. The public
+// listener needs a request's view instant as much as this one does, and it gets it
+// by calling here rather than by parsing the parameter itself: the parameter's
+// name appears in exactly one non-test file in the tree, and a structural test
+// fails the build if a second one names it.
+//
+// What crosses the boundary is an int64, which is the narrowing that matters. A
+// caller can say what instant a manifest should describe and has no way to reach
+// the clock a channel's grid is anchored to, because there is no clock in the
+// return type (OUT-6, NFR-5).
+func ViewTime(r *http.Request, clk timing.Clock) (int64, error) {
+	return nowMSFromQuery(r, clk)
+}
+
 // viewInput stamps view time onto a manifest input assembled for a request. It
 // is the whole of the bridge between an *http.Request and api.ManifestInput —
 // one field, set once — and it is deliberately the only function in the tree
 // that touches both types.
 //
-// M0 mounts no manifest route: nothing on either listener claims to deliver
-// media, and a stub URL would be a claim about capability at an address a player
-// would actually request. The seam lands now anyway because it is the shape M1's
-// delivery handlers attach to, and because the property it protects — a request
-// cannot reach the pipeline's clock — is cheaper to keep than to restore.
+// The delivery origin assembles its own input from the store and the timeline and
+// calls ViewTime above for the one field a request may set, so this stays the sole
+// place the two types meet: the structural test that counts such functions is what
+// keeps a second bridge from appearing beside the first.
 func viewInput(in api.ManifestInput, r *http.Request, clk timing.Clock) (api.ManifestInput, error) {
 	nowMS, err := nowMSFromQuery(r, clk)
 	if err != nil {

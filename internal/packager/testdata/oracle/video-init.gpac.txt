@@ -1,0 +1,25 @@
+# Movie Info - 1 track - TimeScale 90000
+Duration 00:00:00.000
+Fragmented: yes - duration 00:00:00.000
+0 fragments - 0 SegmentIndexes
+Progressive (moov before mdat)
+Major Brand cmfc - version 0 - compatible brands: dash iso6
+# Track 1 Info - ID 1 - TimeScale 240000
+Media Duration 00:00:00.000
+Track flags: Enabled In Movie In Preview
+Media Samples: 0
+Fragmented track: 0 samples - Media Duration 00:00:00.000 - First TFDT 0
+Fragment sample defaults: duration 0 size 0 stsd 1 sync 1 padding 0 degradation_priority 0
+Visual Track layout: x=0 y=0 width=480 height=270
+Media Type: vide:avc1
+	Visual Sample Entry Info: width=480 height=270 (depth=24 bits)
+	AVC/H264 Video - Visual Size 480 x 270
+	AVC Info: 1 SPS - 1 PPS - Profile High @ Level 3.1
+	NAL Unit length bits: 32
+	Pixel Aspect Ratio 1:1 - Indicated track size 480 x 270
+	Chroma format YUV 4:2:0 - Luma bit depth 8 - chroma bit depth 8
+	SPS#1 hash: C0A1EAAF674AF0EF9A2708A2FED11742040BC861
+	PPS#1 hash: 6648DAA985D842149E548D6CDE2C2151B02BF03F
+	RFC6381 Codec Parameters: avc1.64001F
+	All samples are sync
+	Max sample duration: 0 / 240000

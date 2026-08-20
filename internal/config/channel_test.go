@@ -80,6 +80,13 @@ func TestTheConfigHashCoversEveryField(t *testing.T) {
 			distinct.SetString("changed")
 		case reflect.Int64:
 			distinct.SetInt(int64(7 * time.Second))
+		case reflect.Map:
+			// A composite field needs a value that differs in every leaf, not just
+			// in its length: a hash that folded in the input names and not the
+			// addresses under them would pass a length check and still let an
+			// operator move a channel to a new multicast group with nothing
+			// happening.
+			distinct.Set(reflect.ValueOf(map[string]Input{"hi": distinctInput()}))
 		default:
 			t.Fatalf("ChannelConfig.%s is a %s, which this test does not know how to vary;\n"+
 				"teach it, then confirm Hash folds the field in", field.Name, field.Type)
@@ -90,6 +97,72 @@ func TestTheConfigHashCoversEveryField(t *testing.T) {
 				"fold the field into Hash, or reconcile will treat an edit to it as no edit",
 				field.Name)
 		}
+	}
+}
+
+// distinctInput is a fully-populated input: every optional field set, so a leaf
+// the hash forgot is a leaf this test can see.
+func distinctInput() Input {
+	pid := 256
+	return Input{
+		Address: Address{
+			Transport:    "rtp",
+			Host:         "239.0.0.7",
+			Port:         5002,
+			Interface:    "en0",
+			AllowSources: []string{"10.0.0.1"},
+		},
+		Tracks: []Track{{
+			Name:      "v1080",
+			Kind:      "video",
+			Bandwidth: 5_000_000,
+			PID:       &pid,
+			Codec:     "avc",
+		}},
+	}
+}
+
+// TestTheConfigHashCoversEveryInputLeaf is the composite half of the guard above.
+// Walking ChannelConfig's fields reflectively proves the map is folded in at all;
+// this proves each leaf under it is, by varying one leaf at a time against a
+// fully-populated baseline.
+func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
+	baseline := ChannelConfig{Inputs: map[string]Input{"hi": distinctInput()}}
+	reference := baseline.Hash()
+
+	otherPID := 257
+	variations := map[string]func(*Input){
+		"address.transport":    func(i *Input) { i.Address.Transport = "udp" },
+		"address.host":         func(i *Input) { i.Address.Host = "239.0.0.8" },
+		"address.port":         func(i *Input) { i.Address.Port = 5003 },
+		"address.interface":    func(i *Input) { i.Address.Interface = "en1" },
+		"address.allowSources": func(i *Input) { i.Address.AllowSources = []string{"10.0.0.2"} },
+		"tracks[0].name":       func(i *Input) { i.Tracks[0].Name = "v720" },
+		"tracks[0].kind":       func(i *Input) { i.Tracks[0].Kind = "audio" },
+		"tracks[0].bandwidth":  func(i *Input) { i.Tracks[0].Bandwidth = 1_200_000 },
+		"tracks[0].pid":        func(i *Input) { i.Tracks[0].PID = &otherPID },
+		"tracks[0].codec":      func(i *Input) { i.Tracks[0].Codec = "hevc" },
+		"an added track":       func(i *Input) { i.Tracks = append(i.Tracks, Track{Name: "a", Kind: "audio", Bandwidth: 1}) },
+	}
+
+	for leaf, vary := range variations {
+		t.Run(leaf, func(t *testing.T) {
+			input := distinctInput()
+			input.Tracks = append([]Track{}, input.Tracks...)
+			vary(&input)
+
+			mutated := ChannelConfig{Inputs: map[string]Input{"hi": input}}
+			if mutated.Hash() == reference {
+				t.Errorf("changing %s did not change the hash;\n"+
+					"fold the leaf into Hash, or reconcile will treat an edit to it as no edit", leaf)
+			}
+		})
+	}
+
+	// The input's own name is a leaf too: renaming an input is a different channel.
+	renamed := ChannelConfig{Inputs: map[string]Input{"lo": distinctInput()}}
+	if renamed.Hash() == reference {
+		t.Error("renaming an input did not change the hash")
 	}
 }
 

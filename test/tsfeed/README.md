@@ -1,0 +1,80 @@
+# The corruption harness
+
+Two scripts for the manual verification steps that need a hostile feed rather than a clean one:
+`tsfeed.py` sends a TS file over UDP at its own mux rate while deliberately damaging it, and
+`sample.py` watches what the node makes of that once a second.
+
+They are here rather than in a shell history for the same reason `docs/ffmpeg-references.md` is:
+a verification run nobody else can repeat is a verification run that proves nothing. Test 4 of
+Phase 2's manual verification found two real defects with them, and the record of that run
+(`fix(m1): an archive refusal drops the span, not the channel`,
+`fix(m1): a section whose CRC does not match is not a PMT`) cites the exact invocation below.
+
+Python 3 only — no packages, no virtualenv.
+
+## The feed file
+
+Generated, never committed. It is the baseline capture command from `docs/ffmpeg-references.md`
+with a longer `-t`, so it carries the same 2 s closed GOP at 25 fps the grid expects:
+
+```bash
+ffmpeg -y \
+  -f lavfi -i "testsrc2=size=1280x720:rate=25:duration=90" \
+  -f lavfi -i "sine=frequency=1000:sample_rate=48000:duration=90" \
+  -c:v libx264 -preset veryfast -profile:v high -pix_fmt yuv420p \
+  -b:v 1000k -maxrate 1000k -bufsize 2000k -g 50 -keyint_min 50 -sc_threshold 0 -bf 0 \
+  -c:a aac -b:a 64k -ac 2 -ar 48000 \
+  -f mpegts -muxrate 1500k -pcr_period 20 -pat_period 0.1 \
+  -mpegts_flags +resend_headers \
+  -streamid 0:0x100 -streamid 1:0x101 \
+  -t 90 hack/tsfeed/feed90.ts
+```
+
+90 s is long enough for a burst with clean feed on both sides of it, which is what separates
+"degraded while the input is bad" from "never came back".
+
+## Feeding it
+
+```bash
+./hack/tsfeed/tsfeed.py --file hack/tsfeed/feed90.ts --port 5000 \
+    --plan clean:20,bitflip:25,clean:25 --prob 0.30
+```
+
+`--plan` is a comma-separated `mode:seconds` schedule and `--prob` is the per-packet (or, for the
+whole-datagram modes, per-datagram) probability that the mode applies. `--seed` defaults to a fixed
+value, so a run that finds something is a run someone else can reproduce exactly — which matters
+more here than variety, because whether a burst kills a channel turns out to depend on how many
+times it happens to flip one field.
+
+| Mode | What it damages |
+|---|---|
+| `clean` | nothing — the phase that proves recovery |
+| `bitflip` | payload bits only: valid TS framing, rotten elementary stream |
+| `syncloss` | the 0x47 sync byte |
+| `header` | PID, PUSI, scrambling control, adaptation field control, continuity counter |
+| `truncate` | cuts the datagram short at a random offset |
+| `garbage` | replaces the datagram with random bytes |
+| `drop` | sends nothing, so the sequence has a hole |
+| `jumbo` | pads the datagram to 8000 bytes |
+| `runt` | cuts it to under 12 bytes — shorter than an RTP header |
+
+The last four are transport-shaped rather than TS-shaped, and they are the ones that exercise the
+ingest bounds rather than the parsers.
+
+## Watching it
+
+```bash
+./fluxpackr serve -config examples/single-track.cue > server.log 2>&1 & echo $! > server.pid
+./hack/tsfeed/sample.py --pid "$(cat server.pid)" --duration 95 --tracks v720,a-main
+```
+
+One line a second: `channel_state`, `channel_restarts_total`, per-track
+`segment_freshness_seconds`, summed `dropped_units_total` and `segments_refused_total`, the
+process's RSS, and the lifecycle/health pair from `/api/streams`. `--tracks` takes the ladder's
+track names in whatever order you want them printed; `--channel` scopes every series to one
+channel.
+
+What each column is for: restarts must stay at zero (hostile input is not a stage failure),
+freshness is the only signal that distinguishes a stalled track from a healthy one, refusals name
+a track that went quiet with every lifecycle indicator still green, and RSS tracks the ring rather
+than the corruption or something is amplifying.

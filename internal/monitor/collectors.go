@@ -79,3 +79,111 @@ func (c *channelCollector) Collect(out chan<- prometheus.Metric) {
 		}
 	}
 }
+
+// healthCollector turns the packager-health snapshot into series. It is a second
+// collector rather than fields on the one above because the two read different
+// sources: that one walks the hub's supervision snapshot, this one walks what the
+// media stages reported (MON-11).
+type healthCollector struct {
+	health *Health
+
+	freshness *prometheus.Desc
+	state     *prometheus.Desc
+	segments  *prometheus.Desc
+	refused   *prometheus.Desc
+	dropped   *prometheus.Desc
+	depth     *prometheus.Desc
+}
+
+func newHealthCollector(health *Health) *healthCollector {
+	return &healthCollector{
+		health: health,
+		freshness: prometheus.NewDesc(
+			"fluxpackr_segment_freshness_seconds",
+			"Time since the track last completed a segment. This is the primary liveness SLI: it moves within one segment duration of an input going away, which a request histogram does not. Absent until the track's first segment.",
+			[]string{"channel", "track"}, nil,
+		),
+		state: prometheus.NewDesc(
+			"fluxpackr_channel_state",
+			"1 for the channel's current content state, 0 for the others. Distinct from the supervision lifecycle: a channel can be running and producing nothing.",
+			[]string{"channel", "state"}, nil,
+		),
+		segments: prometheus.NewDesc(
+			"fluxpackr_segments_produced_total",
+			"Segments the packager completed for the track, which a production-rate alert compares against the grid arithmetic.",
+			[]string{"channel", "track"}, nil,
+		),
+		refused: prometheus.NewDesc(
+			"fluxpackr_segments_refused_total",
+			"Spans the archive would not take for the track, because the unit that opened them contradicted what the key already held. Non-zero means the input is producing timestamps the grid cannot honour — corruption upstream, not a fault here. The channel drops the span and keeps running (ING-12), so this counter is the only evidence it happened.",
+			[]string{"channel", "track"}, nil,
+		),
+		dropped: prometheus.NewDesc(
+			"fluxpackr_dropped_units_total",
+			"Units lost on the edge. NFR-3 gives the two edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug.",
+			[]string{"channel", "edge"}, nil,
+		),
+		depth: prometheus.NewDesc(
+			"fluxpackr_queue_depth",
+			"What the edge is currently holding, in the unit that edge queues: datagrams in the reorder window plus bytes held by a frame in progress on ingest-demux.",
+			[]string{"channel", "edge"}, nil,
+		),
+	}
+}
+
+func (c *healthCollector) Describe(out chan<- *prometheus.Desc) {
+	out <- c.freshness
+	out <- c.state
+	out <- c.segments
+	out <- c.refused
+	out <- c.dropped
+	out <- c.depth
+}
+
+func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
+	now := c.health.clk.Now()
+
+	c.health.mu.RLock()
+	defer c.health.mu.RUnlock()
+
+	for id, channel := range c.health.channels {
+		name := string(id)
+
+		// Every state gets a series, so "is anything degraded" is a query that
+		// does not depend on whether the state has ever been reached.
+		for _, state := range AllChannelStates() {
+			value := 0.0
+			if state == channel.state {
+				value = 1.0
+			}
+			out <- prometheus.MustNewConstMetric(
+				c.state, prometheus.GaugeValue, value, name, string(state))
+		}
+
+		for track, at := range channel.produced {
+			// Computed here rather than stored, and against the injected clock:
+			// the age of the last segment is a question about now, and a stored
+			// answer would be stale by exactly the scrape interval.
+			out <- prometheus.MustNewConstMetric(
+				c.freshness, prometheus.GaugeValue, now.Sub(at).Seconds(), name, string(track))
+		}
+		for track, count := range channel.segments {
+			out <- prometheus.MustNewConstMetric(
+				c.segments, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, count := range channel.refused {
+			out <- prometheus.MustNewConstMetric(
+				c.refused, prometheus.CounterValue, float64(count), name, string(track))
+		}
+
+		// Every declared edge, always. "Nothing has been dropped below the merge"
+		// is the claim NFR-3 makes, and a series that appeared only once something
+		// had been dropped could not be alerted on.
+		for _, edge := range AllEdges() {
+			out <- prometheus.MustNewConstMetric(
+				c.dropped, prometheus.CounterValue, float64(channel.dropped[edge]), name, edge)
+			out <- prometheus.MustNewConstMetric(
+				c.depth, prometheus.GaugeValue, float64(channel.depth[edge]), name, edge)
+		}
+	}
+}

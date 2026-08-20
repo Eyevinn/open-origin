@@ -38,6 +38,23 @@ import (
 // right answer is to stop writing, not to retry with backoff.
 var ErrStaleTerm = errors.New("api: write refused, a newer term holds this scope")
 
+// ErrUnwritable reports that a write was refused because the bytes contradict
+// what the key already holds — a segment number that regressed within its
+// namespace, or a rewrite of a completed segment with different bytes.
+//
+// It is a sentinel for the same reason ErrStaleTerm is, and it is a *different*
+// sentinel because the two ask opposite things of the caller. A stale term is a
+// statement about this writer: it has been superseded and must stop. An
+// unwritable segment is a statement about one unit: the unit is wrong and the
+// writer is fine. A packager that cannot tell them apart has only one response
+// to both, and the honest response to a demotion — fail, and let the supervisor
+// act — turns a single corrupt timestamp on a hostile input into a supervised
+// channel restart (ING-12, NFR-3).
+//
+// An implementation of SegmentStore is expected to wrap this rather than return
+// it bare, so the refusal still says which key and which numbers.
+var ErrUnwritable = errors.New("api: write refused, these bytes contradict what the key already holds")
+
 // Term is a leadership's monotonic fencing token: the number a leader receives
 // with its lease and stamps on every write, so a partitioned ex-leader cannot
 // corrupt what its successor has written.

@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.segmentDuration: must be a positive duration, got 0s

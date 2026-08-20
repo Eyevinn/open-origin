@@ -7,3 +7,6 @@
 # Test and coverage output.
 coverage.out
 *.test
+
+# The corruption harness generates its feed rather than committing it.
+/hack/tsfeed/*.ts

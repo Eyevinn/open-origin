@@ -1,0 +1,87 @@
+listeners: {
+	public: {
+		host:              ""
+		port:              8081
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+	}
+	control: {
+		host:              ""
+		port:              8080
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "30s"
+		idleTimeout:       "120s"
+	}
+	drainTimeout: "30s"
+}
+logging: {
+	handler: "text"
+	level:   "info"
+	utc:     true
+}
+node: {
+	role:        "all-in-one"
+	maxChannels: 50
+	restart: {
+		base:      "1s"
+		factor:    2.0
+		cap:       "60s"
+		stableFor: "5m"
+		maxIn:     5
+		window:    "10m"
+	}
+}
+templates: {}
+channels: news: {
+	inputs: {
+		hi: {
+			address: {
+				transport: "udp"
+				host:      "239.0.0.7"
+				port:      5000
+				interface: "en0"
+			}
+			tracks: [{
+				name:      "v1080"
+				kind:      "video"
+				bandwidth: 5000000
+			}]
+		}
+		lo: {
+			address: {
+				transport: "rtp"
+				host:      "239.0.0.7"
+				port:      5001
+				allowSources: ["10.0.0.1"]
+			}
+			tracks: [{
+				name:      "v540"
+				kind:      "video"
+				bandwidth: 1200000
+				codec:     "avc"
+			}]
+		}
+		aud: {
+			address: {
+				transport: "udp"
+				host:      "239.0.0.7"
+				port:      5002
+			}
+			tracks: [{
+				name:      "a-main"
+				kind:      "audio"
+				bandwidth: 128000
+				pid:       257
+			}]
+		}
+	}
+	segmentDuration:   "4s"
+	chunkDuration:     "1s"
+	window:            "5m"
+	heartbeatInterval: "5s"
+	startPolicy:       "strict"
+	anchorSource:      "arrival-time"
+}

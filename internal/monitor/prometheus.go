@@ -10,13 +10,20 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // The shape here follows livesim2's chi middleware, which MON-2 names as the
 // model: a counter and a histogram per request class, labeled by status code,
 // with millisecond buckets. livesim2 classifies by extension into mpd/segment/
-// other; M0 has one class — control — and delivery classes arrive with the
-// routes that would justify them.
+// other; the delivery listener classifies by route into manifest, init and media,
+// because those are the three the origin actually serves and a classifier that
+// guesses from a path is one more thing to keep in step with the router.
+//
+// The two listeners keep two metric families rather than one with a listener
+// label. They answer different questions — a control request is an operator or a
+// probe, a delivery request is a player — and merging them would put a dashboard
+// in the position of having to filter one out of every panel.
 
 // requestDurationBuckets are livesim2's, in milliseconds. They are chosen for a
 // packager's latency profile rather than Prometheus's defaults: the interesting
@@ -34,7 +41,27 @@ type Metrics struct {
 
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+
+	delivery         *prometheus.CounterVec
+	deliveryDuration *prometheus.HistogramVec
 }
+
+// RequestKind classifies a delivery request by what it asked for (MON-2). It is
+// set by the route rather than sniffed from the path, so a new route cannot
+// silently land in an existing bucket.
+type RequestKind string
+
+// The three things the public listener serves.
+const (
+	// KindManifest is an MPD or a playlist.
+	KindManifest RequestKind = "manifest"
+
+	// KindInit is a track's init segment.
+	KindInit RequestKind = "init"
+
+	// KindMedia is a media segment.
+	KindMedia RequestKind = "media"
+)
 
 // NewMetrics builds the registry with the Go runtime and process collectors —
 // OPS-3's soak gate watches goroutine and memory growth, and it can only do that
@@ -55,6 +82,19 @@ func NewMetrics() *Metrics {
 			Help:      "Time to serve a control-listener request, by status code.",
 			Buckets:   requestDurationBuckets,
 		}, []string{"code"}),
+		delivery: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "fluxpackr",
+			Subsystem: "delivery",
+			Name:      "requests_total",
+			Help:      "Requests served on the public delivery listener, by what was asked for, protocol, and status code.",
+		}, []string{"kind", "protocol", "code"}),
+		deliveryDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: "fluxpackr",
+			Subsystem: "delivery",
+			Name:      "request_duration_milliseconds",
+			Help:      "Time to serve a public-listener request, by what was asked for, protocol, and status code.",
+			Buckets:   requestDurationBuckets,
+		}, []string{"kind", "protocol", "code"}),
 	}
 
 	m.registry.MustRegister(
@@ -62,6 +102,8 @@ func NewMetrics() *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requests,
 		m.duration,
+		m.delivery,
+		m.deliveryDuration,
 	)
 	return m
 }
@@ -77,6 +119,39 @@ func (m *Metrics) Registry() *prometheus.Registry { return m.registry }
 // no channels at all.
 func (m *Metrics) RegisterChannels(channels ChannelStates) {
 	m.registry.MustRegister(newChannelCollector(channels))
+}
+
+// RegisterHealth installs the packager-health collectors over the node's SLI
+// store. It is a separate call for the same reason RegisterChannels is: the store
+// is built before the channels that write into it, and a node may export request
+// metrics with no channels at all.
+func (m *Metrics) RegisterHealth(health *Health) {
+	m.registry.MustRegister(newHealthCollector(health))
+}
+
+// Delivery is the public listener's middleware, one instance per route class. The
+// kind and protocol are arguments rather than derived from the request, because
+// the router already knows both and a second classifier would be a second thing
+// that can disagree with it (MON-2).
+func (m *Metrics) Delivery(clk timing.Clock, kind RequestKind, protocol api.Protocol) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			started := clk.Now()
+			recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+
+			next.ServeHTTP(recorder, r)
+
+			status := recorder.Status()
+			if status == 0 {
+				status = http.StatusOK
+			}
+
+			labels := []string{string(kind), string(protocol), strconv.Itoa(status)}
+			m.delivery.WithLabelValues(labels...).Inc()
+			m.deliveryDuration.WithLabelValues(labels...).
+				Observe(float64(clk.Since(started)) / float64(time.Millisecond))
+		})
+	}
 }
 
 // middleware records a counter and a histogram observation per request. The

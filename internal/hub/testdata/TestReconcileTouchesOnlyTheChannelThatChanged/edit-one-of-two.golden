@@ -1,5 +1,5 @@
-2026-08-14T11:00:05Z ch-a reconcile unchanged (hash 9361f560)
-2026-08-14T11:00:05Z ch-b reconcile restart (hash 9361f560 -> cd89831f)
+2026-08-14T11:00:05Z ch-a reconcile unchanged (hash 6292349a)
+2026-08-14T11:00:05Z ch-b reconcile restart (hash 6292349a -> 000ca685)
 2026-08-14T11:00:05Z ch-b lifecycle stopping
 2026-08-14T11:00:05Z ch-b lifecycle stopped
 2026-08-14T11:00:05Z ch-b lifecycle admitted

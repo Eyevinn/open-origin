@@ -41,6 +41,7 @@ var sampleEvents = map[string]TimelineEvent{
 			Track:     "v0",
 			Version:   2,
 			ParamSets: ParamSets{Codec: CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}},
+			Bandwidth: 3_500_000,
 		}},
 		Classification: ClassificationPolicy{DriftTolerance: 150 * time.Millisecond, Debounce: 3},
 		Opened:         codecEpoch,

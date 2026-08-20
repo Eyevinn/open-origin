@@ -1,0 +1,6 @@
+# every completed segment, by the boxes it holds
+# track    segment  styp  fragments  samples  tfdt  duration
+a-main   893352600  true          5       94 85761849600000     96256
+a-main   893352601  true          5       94 85761849696256     96256
+v720     893352600  true          5       50 428809248000000    480000
+v720     893352601  true          5       50 428809248480000    480000

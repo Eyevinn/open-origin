@@ -1,0 +1,26 @@
+# TIME-2's claim, checked: every broadcast rate has an exact integer frame
+# duration in 240000. The remainder column is a different question — whether
+# the segment is a whole number of frames — and it is what PKG-6's alignment
+# check reads: non-zero means no IDR cadence can land on every boundary.
+#
+#      rate  segmentTicks  frameDuration  framesPerSegment  remainder  framesPerChunk
+
+# d = 480000 ticks (2s)
+       24/1        480000          10000                48          0              12
+ 24000/1001        480000          10010                47       9530              11
+       25/1        480000           9600                50          0              12
+       30/1        480000           8000                60          0              15
+ 30000/1001        480000           8008                59       7528              14
+       50/1        480000           4800               100          0              25
+       60/1        480000           4000               120          0              30
+ 60000/1001        480000           4004               119       3524              29
+
+# d = 480480 ticks (2.002s)
+       24/1        480480          10000                48        480              12
+ 24000/1001        480480          10010                48          0              11
+       25/1        480480           9600                50        480              12
+       30/1        480480           8000                60        480              15
+ 30000/1001        480480           8008                60          0              14
+       50/1        480480           4800               100        480              25
+       60/1        480480           4000               120        480              30
+ 60000/1001        480480           4004               120          0              29

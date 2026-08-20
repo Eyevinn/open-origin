@@ -738,3 +738,36 @@ func (r *recordingTier) last() []byte {
 	}
 	return r.written[len(r.written)-1]
 }
+
+// TestTheBytesRefusalsAnswerToTheSeamsSentinel pins the distinction the packager
+// depends on: a refusal about the bytes is api.ErrUnwritable and a refusal about
+// the writer is api.ErrStaleTerm, and neither answers to the other.
+//
+// Without it a corrupt timestamp on a hostile input restarts the channel, because
+// the only way to read a store refusal is "the stage is broken" (ING-12).
+func TestTheBytesRefusalsAnswerToTheSeamsSentinel(t *testing.T) {
+	t.Parallel()
+
+	for _, refusal := range []error{ErrOutOfOrder, ErrConflict} {
+		if !errors.Is(refusal, api.ErrUnwritable) {
+			t.Errorf("%v is not api.ErrUnwritable, so the packager reads it as a stage failure", refusal)
+		}
+		if errors.Is(refusal, api.ErrStaleTerm) {
+			t.Errorf("%v is api.ErrStaleTerm, which would make a wrong unit look like a demotion", refusal)
+		}
+	}
+
+	if errors.Is(api.ErrStaleTerm, api.ErrUnwritable) {
+		t.Error("a demotion is api.ErrUnwritable, so a fenced-out writer would keep running")
+	}
+
+	// The messages are the ones an operator reads out of the supervisor's reason,
+	// so they are part of the contract rather than incidental.
+	if got, want := ErrOutOfOrder.Error(),
+		"store: segment numbers are strictly monotonic per configuration and track"; got != want {
+		t.Errorf("ErrOutOfOrder reads %q, want %q", got, want)
+	}
+	if got, want := ErrConflict.Error(), "store: this key already holds different bytes"; got != want {
+		t.Errorf("ErrConflict reads %q, want %q", got, want)
+	}
+}
