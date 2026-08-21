@@ -12,9 +12,13 @@
 // video bitrate aliased to the next lower one — rather than by editing the
 // ladder mid-stream (PKG-3, ADR-0006).
 //
-// It reaches the rest of the system through one seam: it registers a renderer
-// with api.RenderManifest from an init, and a playlist is a pure function of
-// api.ManifestInput.
+// It reaches the rest of the system through one seam: it registers with
+// api.RenderManifest from an init, and a playlist is a pure function of
+// api.ManifestInput. Two registrations, not one — HLS needs two documents where
+// DASH needs one, so "the ladder" and "one rendition's window" are two renderings
+// of the same input, told apart by Protocol. The second key is this package's own
+// (ProtocolMedia), because a per-track playlist is not a protocol a client
+// negotiates and the frozen surface should not grow a constant to say otherwise.
 //
 // It does not own when a boundary happens — internal/output's writer decides
 // that and internal/timeline stores it. It does not own DASH: the two protocols

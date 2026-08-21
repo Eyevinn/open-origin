@@ -1,0 +1,120 @@
+package channel
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// A permanent defect is a stream that cannot be packaged as configured, and this
+// file is the whole list of them. Each one is discovered after the pipeline is up —
+// there is nothing in a ChannelConfig that could have predicted it — and none of
+// them can be helped by trying again.
+//
+// The sentinel is internal/hub's rather than this package's, because hub is what
+// owns which errors are retryable, exactly as it does for api.ErrStaleTerm.
+// internal/channel supplies the sentence, which is the part that matters: an
+// operator reading "GOP 1.92s does not divide segmentDuration 2s" knows which of
+// two numbers to change, and one reading "restart storm: 6 failures within 10m"
+// does not.
+
+// permanentDefect carries the operator-facing detail and answers to
+// hub.ErrPermanentDefect.
+//
+// It is a small type rather than an fmt.Errorf wrap, which is the shape
+// internal/store already uses for api.ErrUnwritable and for the same reason: the
+// message reaches an operator verbatim as the channel's stated reason, and
+// appending the sentinel's own phrasing would say "cannot be packaged as
+// configured" in front of a sentence that already says which two things disagree.
+type permanentDefect struct{ msg string }
+
+func (e permanentDefect) Error() string { return e.msg }
+func (e permanentDefect) Unwrap() error { return hub.ErrPermanentDefect }
+
+// misalignedGOP is the encoder-contract defect: one track's IDR cadence and the
+// configured d cannot both be right.
+//
+// The grid never bends to the GOP (TIME-1), so there are exactly two numbers here
+// and one of them has to move. Which one is the operator's decision — re-encode at
+// a cadence that divides d, or configure a d the cadence divides — and both of them
+// are in the message.
+//
+// The track is named because a ladder is N encodes and the defect may be in one of
+// them: "the GOP does not divide d" sends an operator to the channel's
+// segmentDuration, which on a three-leg ladder with one wrong -g is the one number
+// that is right.
+func misalignedGOP(track api.TrackID, cause error) error {
+	return permanentDefect{fmt.Sprintf("track %s: %s", track, cause.Error())}
+}
+
+// misalignedSegmentStart is the PKG-6 phase defect: a video rendition whose random
+// access points do not fall on the grid's boundaries.
+//
+// The reason names the rendition and the segment, because the two numbers an
+// operator needs are which encoder to look at and where to look in its output. It
+// does not name a cadence, because the cadence is right — that is what makes this
+// defect distinct from the one above, and stating a correct number as the fault
+// would send the operator to change it.
+func misalignedSegmentStart(track api.TrackID, segment int64) error {
+	return permanentDefect{fmt.Sprintf(
+		"track %s: segment %d does not begin on a random access point, so no client can switch into "+
+			"this rendition; its IDRs hold their cadence but land between the grid's boundaries", track, segment)}
+}
+
+// misalignedTracks is the PKG-6 defect: the declared track set cannot carry segment
+// numbers that mean one instant.
+func misalignedTracks(cause error) error { return permanentDefect{cause.Error()} }
+
+// absentInputs is the startPolicy defect: a declared track whose input never
+// arrived, under strict.
+//
+// strict is the default because of what the alternative hides. At channel start the
+// likeliest cause of a silent input is a configuration error — a wrong port, a group
+// with no route, a typo in an interface name — and a channel that went on air with a
+// thinner ladder would be serving a manifest that omits a rendition nobody knows is
+// missing. Mid-stream the reasoning inverts, and ADR-0012 makes continuing degraded
+// the rule there rather than a policy: an input that has produced media and stopped
+// is an outage, and taking the healthy renditions off air over it would be the wrong
+// blast radius.
+//
+// Every absent track is named, not just the first. An operator who mistyped one
+// digit of a base port has three wrong addresses, and reporting them one restart at
+// a time would be three edits.
+func absentInputs(absent []trackSpec, after time.Duration) error {
+	sorted := slices.Clone(absent)
+	slices.SortFunc(sorted, func(a, b trackSpec) int { return strings.Compare(string(a.id), string(b.id)) })
+
+	reasons := make([]string, 0, len(sorted))
+	for _, track := range sorted {
+		// The input name as well as the address: the address is what is wrong and
+		// the input name is the configuration path the operator edits to fix it,
+		// channels.<channel>.inputs.<input>.address.
+		reasons = append(reasons, fmt.Sprintf("track %s on input %s: no input at %s after %s",
+			track.id, track.input, track.address, after))
+	}
+	return permanentDefect{strings.Join(reasons, "; ")}
+}
+
+// checkTrackAlignment is the PKG-6 check run against what the stream revealed,
+// before a generation opens.
+//
+// Only this one can be judged there: it is a function of the grid and the declared
+// timescales, both of which are known the moment the grid is. The GOP cadence needs
+// two random-access points, so it arrives one GOP later and is checked on the unit
+// that carries it.
+func checkTrackAlignment(grid timing.Grid, specs []packager.TrackSpec) error {
+	timescales := make(map[api.TrackID]int64, len(specs))
+	for _, spec := range specs {
+		timescales[spec.ID] = spec.Timescale
+	}
+	if err := timing.SegmentInstantsAgree(grid, timescales); err != nil {
+		return misalignedTracks(err)
+	}
+	return nil
+}

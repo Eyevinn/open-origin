@@ -20,6 +20,7 @@ func TestEveryAdmittedChannelReachesStopped(t *testing.T) {
 
 	clock := scriptedClock()
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `
 node: maxChannels: 2
 channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}

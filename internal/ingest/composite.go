@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
@@ -33,7 +34,10 @@ import (
 //
 // This is also where NFR-3's two policies get physical homes. The bounded reorder
 // window and the dropped-unit accounting are inside a branch, where loss is
-// permitted; the merge is the trunk edge, where it is not.
+// permitted; the merge is the trunk edge, where it is not. The two edges are
+// reported under two labels for that reason: on the branch edge a non-zero drop
+// count is ordinary operation on a lossy network, and on the trunk edge it is an
+// assertion that nothing in merge can discard a unit.
 //
 // The goroutine budget per channel is 3N+3: a reader and a heartbeat per branch, a
 // forwarder per branch inside the merge, and three that outlive them — the merge
@@ -90,6 +94,16 @@ type CompositeOptions struct {
 	// down rather than named here so this package and internal/monitor have one
 	// vocabulary instead of two.
 	Edge string
+
+	// TrunkEdge is the label the merge point is reported under — the edge below
+	// the branches, where NFR-3 forbids dropping. It is a second label rather
+	// than a second Reporter because the asymmetry is the whole point: the two
+	// edges have opposite loss policies and one interface reports both, so a
+	// dashboard compares them without joining two metric families.
+	//
+	// Empty reports nothing about the trunk, which is what a test that only cares
+	// about a branch wants.
+	TrunkEdge string
 
 	// Logger is where a branch's transport events go. Nil discards.
 	Logger *slog.Logger
@@ -150,20 +164,12 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 		// forbids dropping, so it forwards by blocking and never by discarding.
 		go func() {
 			defer close(units)
-			merge(ctx, branches, units, report{to: o.Report}, o.Edge)
+			merge(ctx, branches, units, report{to: o.Report}, o.TrunkEdge)
 		}()
 
 		go func() {
 			defer close(events)
-			for event := range raw {
-				select {
-				case <-ctx.Done():
-					// Drain rather than return: raw's producers are still
-					// sending, and abandoning the receive would block them.
-					continue
-				case events <- event:
-				}
-			}
+			eventFanIn(ctx, raw, events)
 		}()
 
 		return units, events, nil
@@ -449,27 +455,66 @@ func (b *branch) emit(event api.SourceEvent) {
 
 // merge forwards every branch's access units onto the source's output.
 //
-// This is the trunk edge, so it never drops: it blocks. Queue depth is reported and
-// the drop counter is not, which is NFR-3's asymmetry made visible — a non-zero
-// drop count here would be a bug, and there is no code that could produce one.
+// This is the trunk edge, and NFR-3's two policies meet here: a branch above it
+// may drop with gap accounting, and this may not. So it blocks, and there is no
+// code path in it that could discard a unit — which is what makes
+// dropped_units_total on this edge an assertion rather than a measurement. The
+// series exists and is expected to stay at zero forever; a non-zero reading is a
+// bug in this function and nothing else.
+//
+// Queue depth is a measurement, and on an unbuffered handoff it is the number of
+// forwarders currently blocked waiting for the sink to take a unit. That is the
+// honest reading of "what is this edge holding": one per branch is the trunk
+// keeping up, and N sustained is the write chain being the bottleneck rather than
+// the network.
 func merge(ctx context.Context, branches []*branch, out chan<- api.MediaUnit, to report, edge string) {
-	var forwarding sync.WaitGroup
+	var (
+		forwarding sync.WaitGroup
+		waiting    atomic.Int64
+	)
 	for _, each := range branches {
 		forwarding.Add(1)
 		go func(b *branch) {
 			defer forwarding.Done()
 			for unit := range b.out {
+				if edge != "" {
+					to.QueueDepth(edge, int(waiting.Add(1)))
+				}
 				select {
 				case <-ctx.Done():
 					// Drain rather than return: the branch owns its channel and
 					// closes it, and abandoning the receive would leave it
 					// blocked on a send nobody takes.
-					continue
 				case out <- unit:
+				}
+				if edge != "" {
+					to.QueueDepth(edge, int(waiting.Add(-1)))
 				}
 			}
 		}(each)
 	}
 	forwarding.Wait()
-	to.QueueDepth(edge, 0)
+	if edge != "" {
+		to.QueueDepth(edge, 0)
+	}
+}
+
+// eventFanIn forwards the branches' transport events onto the source's output and
+// is the only thing that closes it.
+//
+// It is one goroutine for every branch rather than one per branch because a
+// transport event is a signal: the branches already share the buffered channel
+// this reads, so what is left is a single hand-off that outlives them all. A
+// consumer that has stopped reading is a channel being torn down, and the drain
+// below is what keeps that from blocking a branch that is still emitting.
+func eventFanIn(ctx context.Context, raw <-chan api.SourceEvent, out chan<- api.SourceEvent) {
+	for event := range raw {
+		select {
+		case <-ctx.Done():
+			// Drain rather than return: raw's producers are still sending, and
+			// abandoning the receive would block them.
+			continue
+		case out <- event:
+		}
+	}
 }

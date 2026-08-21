@@ -1,0 +1,139 @@
+package dash
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The ladder tests. Everything here is a fact a one-rendition channel could not
+// have: that N Representations land in one AdaptationSet, that each one describes
+// itself rather than its neighbour, and that the document's bytes do not depend on
+// which order a map happened to be walked in.
+//
+// The renderer needed no change for any of it — grouping by kind, sorting by
+// TrackID and looping the group were written in Phase 1 — which is exactly why the
+// tests belong here. A property that holds by accident and a property that holds by
+// design read the same until something is asserted about it.
+
+// TestTheLadderIsAGoldenAtAFrozenViewInstant pins the whole document for
+// examples/abr-ladder.cue's channel: three video renditions at the bitrates that
+// file declares, and the one audio track they share.
+func TestTheLadderIsAGoldenAtAFrozenViewInstant(t *testing.T) {
+	body, _, err := renderNumber(ladder(renderEpoch.Add(6 * time.Second)))
+	if err != nil {
+		t.Fatalf("renderNumber: %v", err)
+	}
+	testgolden.Assert(t, "manifest.mpd", body)
+}
+
+// TestTheSameLadderRendersTheSameBytesEveryTime: api.ManifestInput.Inits is a map,
+// so a renderer that emitted Representations in range order would produce different
+// bytes on different runs of one input — the exact failure HA-4 forbids, and the one
+// Go's randomized map order will find for you. Four tracks means twenty-four
+// orderings, so thirty-two renders is a comfortable margin rather than a ritual.
+func TestTheSameLadderRendersTheSameBytesEveryTime(t *testing.T) {
+	in := ladder(renderEpoch.Add(6 * time.Second))
+	first := mustRender(t, in)
+
+	for range 32 {
+		if again := mustRender(t, in); again != first {
+			t.Fatalf("two renders of one ladder differ:\n%s\n---\n%s", first, again)
+		}
+	}
+}
+
+// TestEachRepresentationDescribesItsOwnRendition. @bandwidth is what a player
+// switches on and @width/@height is what it reports, so a value attached to the
+// wrong Representation is worse than a wrong value — a client asked for the lowest
+// bitrate fetches the highest, with every signal on this node green.
+func TestEachRepresentationDescribesItsOwnRendition(t *testing.T) {
+	body := mustRender(t, ladder(renderEpoch.Add(6*time.Second)))
+
+	for _, want := range []string{
+		`id="v1080" bandwidth="6000000" width="1920" height="1080" frameRate="25" mimeType="video/mp4" codecs="avc1.640028"`,
+		`id="v720" bandwidth="3000000" width="1280" height="720" frameRate="25" mimeType="video/mp4" codecs="avc1.64001F"`,
+		`id="v540" bandwidth="1200000" width="960" height="540" frameRate="25" mimeType="video/mp4" codecs="avc1.64001F"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the ladder does not carry\n  %s\nin\n%s", want, body)
+		}
+	}
+}
+
+// TestTheLadderIsOneAdaptationSetPerKind: a client switches within a set, so three
+// video renditions in one set is what makes them alternatives to each other. Three
+// sets would offer a player three unrelated streams and no ladder at all.
+func TestTheLadderIsOneAdaptationSetPerKind(t *testing.T) {
+	body := mustRender(t, ladder(renderEpoch.Add(6*time.Second)))
+
+	if got, want := strings.Count(body, `contentType="video"`), 1; got != want {
+		t.Errorf("the ladder has %d video AdaptationSets, want %d:\n%s", got, want, body)
+	}
+	if got, want := strings.Count(body, "<Representation "), 4; got != want {
+		t.Errorf("the ladder has %d Representations, want one per track (%d):\n%s", got, want, body)
+	}
+}
+
+// --- fixtures -------------------------------------------------------------
+
+// ladder is examples/abr-ladder.cue's channel as an api.ManifestInput.
+func ladder(at time.Time) api.ManifestInput {
+	in := input(at)
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v1080":  {Track: "v1080", Version: 1, ParamSets: paramSets1080, Bandwidth: 6_000_000},
+		"v720":   {Track: "v720", Version: 1, ParamSets: paramSets720, Bandwidth: 3_000_000},
+		"v540":   {Track: "v540", Version: 1, ParamSets: paramSets540, Bandwidth: 1_200_000},
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+	}
+	return in
+}
+
+// The parameter sets are real, because a renderer derives a codec string and a
+// resolution from them and a fake would only ever exercise the error path. Each was
+// produced by encoding one frame at that size and keeping the SPS and PPS the
+// encoder emitted:
+//
+//	ffmpeg -f lavfi -i "testsrc2=size=1920x1080:rate=25" -frames:v 1 \
+//	  -c:v libx264 -profile:v high -f h264 -
+//
+// The three resolutions differ so that a renderer attaching one rendition's
+// description to another's Representation fails here rather than in a player.
+var (
+	paramSets1080 = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0,
+				0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x3c,
+				0x60, 0xc6, 0x58,
+			},
+			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+		},
+	}
+	paramSets720 = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10,
+				0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x83,
+				0x19, 0x60,
+			},
+			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+		},
+	}
+	paramSets540 = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0xf0, 0x11, 0x7e, 0xf0, 0x11,
+				0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x32, 0x0f, 0x18,
+				0x31, 0x96,
+			},
+			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+		},
+	}
+)

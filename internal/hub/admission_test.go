@@ -73,6 +73,7 @@ channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}
 // with a passing test behind it instead of having to cut one.
 func TestShardingIsAnAttachmentPointThatWorks(t *testing.T) {
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `channels: {"ch-a": {}, "ch-b": {}}`),
 		Clock:  scriptedClock(),
 		Logger: discardLogger(),
@@ -207,6 +208,7 @@ func runningHub(t *testing.T, document string) (*Hub, *timing.ScriptedClock) {
 
 	clock := scriptedClock()
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, document),
 		Clock:  clock,
 		Logger: discardLogger(),

@@ -19,6 +19,17 @@
 // A restart is usually not a new Configuration at all: two runs of content that
 // differ only by an outage between them share one (ADR-0004).
 //
+// It owns the channel's content condition and the verdict on a stream that cannot
+// be packaged as configured, and both for the same reason: each is a judgement over
+// every declared track at once. Whether the channel is LIVE or DEGRADED is the
+// comparison "producing on some tracks and not others", which no single track can
+// answer. An IDR cadence that does not divide d, a track set whose segment numbers
+// would name two different instants, and a declared track whose input never arrived
+// are all facts about the whole declaration, which is why they are decided here
+// rather than in the per-input demux or the per-track packager. The verdict travels
+// to the supervisor as hub.ErrPermanentDefect; the sentence an operator reads is
+// this package's (PKG-6, ADR-0012).
+//
 // It does not own supervision. internal/hub decides what is admitted, what is
 // restarted, and what is drained, and it decides which errors are retryable — this
 // package hands it stages and gets a lifetime. It does not own transports or

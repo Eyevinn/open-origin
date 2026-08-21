@@ -1,0 +1,400 @@
+package hls
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	// The bandwidth agreement below is a claim about two renderers, so the other
+	// one has to be in the build. It is a test-only import: the two protocols share
+	// segments, not code, and nothing outside this file reaches across.
+	_ "github.com/Eyevinn/fluxpackr/internal/dash"
+
+	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// A renderer's contract is that it reads api.ManifestInput and nothing else. These
+// tests hold it to that by never constructing anything but one: no store, no clock,
+// no channel — so a renderer that grew a dependency on any of them would not
+// compile against this file.
+//
+// Both documents are goldened here, over a three-rendition ladder, because a
+// playlist's value is in its whole text: an attribute in the wrong place is still
+// a valid tag. The route that serves them is goldened again in internal/output,
+// against a different fixture, which is what tells "the renderer changed" apart
+// from "the bridge changed".
+
+// renderEpoch is the instant the fixture's Configuration opened, and a grid
+// boundary. It is internal/dash's epoch, so a reader comparing the two protocols'
+// tests is comparing the same channel.
+var renderEpoch = time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
+
+// firstSegment is the grid position renderEpoch names: floor(unix / d). It is
+// spelled as arithmetic so moving the epoch cannot silently move the expectation.
+var firstSegment = renderEpoch.Unix() / 2
+
+// viewInstant6s is six seconds in — three complete segments, and a fourth in
+// progress that must not be listed.
+var viewInstant6s = renderEpoch.Add(6 * time.Second)
+
+func TestTheRegistryAnswersForBothHLSDocuments(t *testing.T) {
+	registered := api.RegisteredProtocols()
+
+	for _, want := range []api.Protocol{api.ProtocolHLS, ProtocolMedia} {
+		found := false
+		for _, protocol := range registered {
+			if protocol == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("RegisteredProtocols() = %v, want it to include %s", registered, want)
+		}
+	}
+}
+
+// TestTheMultivariantPlaylistIsAGolden pins the ladder's whole text. The fixture is
+// examples/abr-ladder.cue's ladder: three video renditions at the bitrates that
+// file declares, and the one audio track those three share.
+func TestTheMultivariantPlaylistIsAGolden(t *testing.T) {
+	testgolden.Assert(t, "index.m3u8", []byte(mustRender(t, ladder(viewInstant6s))))
+}
+
+// TestTheSameLadderRendersTheSameBytesEveryTime: api.ManifestInput.Inits is a map,
+// so a renderer that emitted renditions in range order would produce different
+// bytes on different runs of one input — the exact failure HA-4 forbids, and the one
+// Go's randomized map order will find for you. Four tracks means twenty-four
+// orderings, so thirty-two renders is a comfortable margin rather than a ritual.
+func TestTheSameLadderRendersTheSameBytesEveryTime(t *testing.T) {
+	in := ladder(viewInstant6s)
+	first := mustRender(t, in)
+
+	for range 32 {
+		if again := mustRender(t, in); again != first {
+			t.Fatalf("two renders of one ladder differ:\n%s\n---\n%s", first, again)
+		}
+	}
+}
+
+// TestEachVariantCarriesItsOwnRenditionsDescription: BANDWIDTH is what a player
+// switches on and RESOLUTION is what it reports, so a value attached to the wrong
+// rendition is worse than a wrong value — a client asked for the lowest bitrate
+// fetches the highest.
+func TestEachVariantCarriesItsOwnRenditionsDescription(t *testing.T) {
+	body := mustRender(t, ladder(viewInstant6s))
+
+	// The declared bitrate plus the audio group's, because a client playing this
+	// variant fetches both. The audio track declares 128000.
+	for _, want := range []string{
+		`BANDWIDTH=6128000,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=25.000,AUDIO="audio"`,
+		`BANDWIDTH=3128000,CODECS="avc1.64001F,mp4a.40.2",RESOLUTION=1280x720,FRAME-RATE=25.000,AUDIO="audio"`,
+		`BANDWIDTH=1328000,CODECS="avc1.64001F,mp4a.40.2",RESOLUTION=960x540,FRAME-RATE=25.000,AUDIO="audio"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the ladder does not carry\n  %s\nin\n%s", want, body)
+		}
+	}
+
+	for _, want := range []string{"v1080.m3u8", "v720.m3u8", "v540.m3u8"} {
+		if !strings.Contains(body, "\n"+want+"\n") {
+			t.Errorf("the ladder does not point at %s:\n%s", want, body)
+		}
+	}
+}
+
+// TestTheLadderIsOrderedFromCheapestToMostExpensive. The HLS Authoring
+// Specification asks a multivariant playlist to list its variants in ascending
+// BANDWIDTH, and mediastreamvalidator — the Phase 6 conformance gate — reports on
+// it. The startup behaviour is the reason behind the rule: a player with no
+// bandwidth estimate has to guess, several guess the first variant listed, and the
+// cheapest rendition is the guess that does not stall.
+//
+// This is deliberately not the order the renditions are named in. Sorting by track
+// name put 1080p first here, purely because "v1080" sorts before "v540" as text,
+// which is the most expensive variant offered to the client least able to say
+// whether it can afford it.
+func TestTheLadderIsOrderedFromCheapestToMostExpensive(t *testing.T) {
+	body := mustRender(t, ladder(viewInstant6s))
+
+	// The URIs in the order the document lists them, which is the order a client
+	// reading top to bottom sees.
+	var listed []string
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasSuffix(line, ".m3u8") && !strings.HasPrefix(line, "#") {
+			listed = append(listed, line)
+		}
+	}
+
+	want := []string{"v540.m3u8", "v720.m3u8", "v1080.m3u8"}
+	if len(listed) != len(want) {
+		t.Fatalf("the ladder lists %v, want the three video renditions %v:\n%s", listed, want, body)
+	}
+	for i := range want {
+		if listed[i] != want[i] {
+			t.Fatalf("the ladder lists %v, want ascending bitrate %v:\n%s", listed, want, body)
+		}
+	}
+}
+
+// TestTheAudioTrackIsARenditionGroupAndNotAVariant. Unified output produces one
+// video track per rendition and one audio track beside them, never muxed — so a
+// variant's video playlist has no audio in it and the audio has to arrive as a
+// group the variant names. A ladder that made audio a fourth variant would offer a
+// player a silent stream to switch to.
+func TestTheAudioTrackIsARenditionGroupAndNotAVariant(t *testing.T) {
+	body := mustRender(t, ladder(viewInstant6s))
+
+	if got, want := strings.Count(body, "#EXT-X-MEDIA:"), 1; got != want {
+		t.Errorf("the ladder carries %d EXT-X-MEDIA tags, want %d:\n%s", got, want, body)
+	}
+	if want := `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="a-main",LANGUAGE="und",` +
+		`DEFAULT=YES,AUTOSELECT=YES,CHANNELS="2",URI="a-main.m3u8"`; !strings.Contains(body, want) {
+		t.Errorf("the audio rendition is not described as\n  %s\nin\n%s", want, body)
+	}
+	if got, want := strings.Count(body, "#EXT-X-STREAM-INF:"), 3; got != want {
+		t.Errorf("the ladder has %d variants, want one per video rendition (%d):\n%s", got, want, body)
+	}
+}
+
+// TestAnAudioOnlyConfigurationStillHasAVariant: HLS requires at least one
+// EXT-X-STREAM-INF, so a Configuration with no video has to make its audio tracks
+// the variants. The alternative is a document with a rendition group and nothing to
+// select it from, which no client can play.
+func TestAnAudioOnlyConfigurationStillHasAVariant(t *testing.T) {
+	in := ladder(viewInstant6s)
+	in.Inits = map[api.TrackID]api.InitRef{
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+	}
+
+	body := mustRender(t, in)
+	if !strings.Contains(body, `#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2"`) {
+		t.Errorf("an audio-only Configuration produced no variant:\n%s", body)
+	}
+	if strings.Contains(body, "#EXT-X-MEDIA:") {
+		t.Errorf("an audio-only Configuration described a rendition group as well:\n%s", body)
+	}
+}
+
+// TestAnUndeclaredRenditionFallsBackToTheSameFigureDASHUses. Zero means undeclared,
+// and both protocols then state a nominal figure. They must state the *same* one:
+// mediastreamvalidator checks BANDWIDTH against real segment sizes while DASH-IF
+// conformance checks @bandwidth, so a track whose two manifests disagreed would
+// fail one gate and pass the other with nothing in either report naming the cause.
+//
+// The relation is stated as arithmetic rather than as two literals, because two
+// literals is what a shared heuristic already is and the point is to catch it
+// drifting on one side.
+func TestAnUndeclaredRenditionFallsBackToTheSameFigureDASHUses(t *testing.T) {
+	in := ladder(viewInstant6s)
+	for track, ref := range in.Inits {
+		ref.Bandwidth = 0
+		in.Inits[track] = ref
+	}
+
+	asDASH := in
+	asDASH.Protocol = api.ProtocolDASH
+	mpd, _, err := api.RenderManifest(asDASH)
+	if err != nil {
+		t.Fatalf("rendering the same input as DASH: %v", err)
+	}
+
+	audio := attribute(t, string(mpd), `id="a-main" bandwidth="`)
+	for _, track := range []string{"v1080", "v720", "v540"} {
+		video := attribute(t, string(mpd), `id="`+track+`" bandwidth="`)
+		want := "BANDWIDTH=" + decimal(video+audio) + ","
+		if body := mustRender(t, in); !strings.Contains(body, want) {
+			t.Errorf("%s's undeclared variant does not state %s, which is DASH's %d plus %d:\n%s",
+				track, want, video, audio, body)
+		}
+	}
+}
+
+// TestAChannelWithNoConfigurationCannotBeRendered: a renderer projects the events
+// it was handed, and no Configuration at the view instant means no grid — which is
+// a sentinel rather than an empty document, because an empty playlist is one a
+// player retries forever.
+func TestAChannelWithNoConfigurationCannotBeRendered(t *testing.T) {
+	for name, render := range map[string]api.RendererFunc{
+		"multivariant": renderMultivariant,
+		"media":        renderMedia,
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := ladder(viewInstant6s)
+			in.Events = nil
+
+			if _, _, err := render(in); !errors.Is(err, api.ErrNoTimingLock) {
+				t.Errorf("rendering with no events gave %v, want api.ErrNoTimingLock", err)
+			}
+		})
+	}
+}
+
+// TestATrackWhoseCodecIsNotPackagedIsRefusedByName: the detection table is broader
+// than what M1 packages (DEMUX-2), so a codec that reached a playlist is reported
+// rather than emitted as a variant pointing at nothing.
+func TestATrackWhoseCodecIsNotPackagedIsRefusedByName(t *testing.T) {
+	in := ladder(viewInstant6s)
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v1080": {Track: "v1080", Version: 1, ParamSets: api.ParamSets{
+			Codec: api.CodecAV1, Records: [][]byte{{0x0a}},
+		}},
+	}
+
+	_, _, err := renderMultivariant(in)
+	if err == nil {
+		t.Fatal("an AV1 track became a variant")
+	}
+	if !strings.Contains(err.Error(), "v1080") {
+		t.Errorf("the error does not name the track it refused: %v", err)
+	}
+}
+
+// --- fixtures -------------------------------------------------------------
+
+// ladder is examples/abr-ladder.cue's channel as an api.ManifestInput: three video
+// renditions with the bitrates that file declares, and the one audio track they
+// share. The ConfigID is 7 rather than 1 so that a path built from it cannot pass
+// by coincidence.
+func ladder(at time.Time) api.ManifestInput {
+	grid := api.GridConfig{
+		SegmentDuration:   480000,
+		Timescale:         240000,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: time.Unix(0, 0).UTC(),
+	}
+	return api.ManifestInput{
+		Grid: grid,
+		Inits: map[api.TrackID]api.InitRef{
+			"v1080":  {Track: "v1080", Version: 1, ParamSets: paramSets1080, Bandwidth: 6_000_000},
+			"v720":   {Track: "v720", Version: 1, ParamSets: paramSets720, Bandwidth: 3_000_000},
+			"v540":   {Track: "v540", Version: 1, ParamSets: paramSets540, Bandwidth: 1_200_000},
+			"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+		},
+		Events: []api.TimelineEvent{
+			api.ConfigurationOpened{
+				ConfigID: 7,
+				Grid:     grid,
+				Tracks:   []api.TrackID{"a-main", "v1080", "v540", "v720"},
+				Opened:   renderEpoch,
+			},
+			api.IntervalOpened{
+				ConfigID:   7,
+				IntervalID: 1,
+				Anchor:     api.TimingAnchor{PTS: 0, At: renderEpoch},
+				Opened:     renderEpoch,
+			},
+		},
+		Window:   api.Window{From: at.Add(-time.Minute)},
+		Protocol: api.ProtocolHLS,
+		NowMS:    at.UnixMilli(),
+	}
+}
+
+// The parameter sets are real, because a renderer derives a codec string, a
+// resolution and a channel count from them and a fake would only ever exercise the
+// error path. Each was produced by encoding one frame at that size and keeping the
+// SPS and PPS the encoder emitted:
+//
+//	ffmpeg -f lavfi -i "testsrc2=size=1920x1080:rate=25" -frames:v 1 \
+//	  -c:v libx264 -profile:v high -f h264 -
+//
+// The three resolutions differ so that a renderer attaching one rendition's
+// description to another's variant fails here rather than in a player.
+var (
+	paramSets1080 = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0,
+				0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x3c,
+				0x60, 0xc6, 0x58,
+			},
+			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+		},
+	}
+	paramSets720 = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10,
+				0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x83,
+				0x19, 0x60,
+			},
+			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+		},
+	}
+	paramSets540 = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0xf0, 0x11, 0x7e, 0xf0, 0x11,
+				0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x32, 0x0f, 0x18,
+				0x31, 0x96,
+			},
+			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+		},
+	}
+
+	// An AAC-LC AudioSpecificConfig: 48 kHz, stereo.
+	audioParamSets = api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{{0x11, 0x90}}}
+)
+
+// mustRender renders the input's own protocol through the registry, which is the
+// path the origin takes.
+func mustRender(t *testing.T, in api.ManifestInput) string {
+	t.Helper()
+
+	body, got, err := api.RenderManifest(in)
+	if err != nil {
+		t.Fatalf("rendering %s: %v", in.Protocol, err)
+	}
+	if want := "application/vnd.apple.mpegurl"; got != want {
+		t.Errorf("content type = %q, want %q", got, want)
+	}
+	return string(body)
+}
+
+// attribute reads the integer that follows a prefix, so a cross-protocol relation
+// can be stated as arithmetic instead of as a second literal.
+func attribute(t *testing.T, body, prefix string) int {
+	t.Helper()
+
+	rest, found := cutPrefix(body, prefix)
+	if !found {
+		t.Fatalf("no %q in\n%s", prefix, body)
+	}
+	value := 0
+	for _, c := range rest {
+		if c < '0' || c > '9' {
+			break
+		}
+		value = value*10 + int(c-'0')
+	}
+	if value == 0 {
+		t.Fatalf("the value after %q is not a positive integer", prefix)
+	}
+	return value
+}
+
+func cutPrefix(body, prefix string) (string, bool) {
+	at := strings.Index(body, prefix)
+	if at < 0 {
+		return "", false
+	}
+	return body[at+len(prefix):], true
+}
+
+// decimal renders an int the one way these tests render one.
+func decimal(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	var digits []byte
+	for v > 0 {
+		digits = append([]byte{byte('0' + v%10)}, digits...)
+		v /= 10
+	}
+	return string(digits)
+}

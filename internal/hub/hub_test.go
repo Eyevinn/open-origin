@@ -40,3 +40,23 @@ func scriptedClock() *timing.ScriptedClock {
 // who closes which channel, and that nothing outlives Run — which is exactly what
 // a counting sink shows and a write chain would only obscure.
 func testSink(_ api.ChannelID) *CountingSink { return NewCountingSink() }
+
+// TestAHubWithNoTopologyRefusesToBeBuilt: Options.Stages used to default to the
+// null topology, which is the most expensive default there is — a channel wired
+// that way reports liveness, publishes a lifecycle, and serves no media, so every
+// signal the node exports reads healthy. Now that internal/channel builds a real
+// chain there is nothing sensible to default to, and a nil Stages can only be a
+// wiring mistake at the one call site that composes the node.
+func TestAHubWithNoTopologyRefusesToBeBuilt(t *testing.T) {
+	defer func() {
+		if recovered := recover(); recovered == nil {
+			t.Error("a hub with no Stages was built; a channel it started would look alive and carry nothing")
+		}
+	}()
+
+	New(Options{
+		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1h"`),
+		Clock:  scriptedClock(),
+		Logger: discardLogger(),
+	})
+}

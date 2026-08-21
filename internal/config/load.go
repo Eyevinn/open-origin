@@ -615,9 +615,113 @@ func checkChannels(cfg *Config) error {
 					channel.ChunkDuration, channel.SegmentDuration),
 			})
 		}
+		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
+		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 	}
 	if len(out.Fields) == 0 {
 		return nil
+	}
+	return out
+}
+
+// checkTracks holds the two track constraints that are relations rather than
+// bounds, so CUE is the wrong place for both.
+//
+// The first is a contradiction inside one track. A track declares a kind, which is
+// how demuxed PIDs are matched to it, and optionally a codec, which is an
+// expectation to be alarmed on rather than a value to be used. When the two
+// disagree — kind "video" with codec "aac" — nothing downstream can do anything
+// sensible: the track is matched to a video PID and then alarms about the codec
+// forever, on a document that already contradicts itself. CUE could express this as
+// a disjunction of two closed shapes, at the cost of reporting a mistyped track name
+// as a failure against both branches.
+//
+// The second is a relation between two tracks. An input carrying two streams of one
+// kind is how a muxed ladder arrives, and matching by kind alone then pairs the
+// declarations against the PMT's PIDs in order. That is deterministic and it is also
+// arbitrary: which of two video PIDs is the 1080p rendition and which is the 540p
+// one is decided by PID ordering, so the bandwidth an operator declared for one can
+// end up attached to the other. The manifest is then wrong in the way a player acts
+// on — it switches *down* to the higher bitrate — while every signal the node
+// exports stays green. The pid selector makes it unambiguous, and demanding it here
+// is cheaper than discovering it in a bandwidth graph.
+func checkTracks(channel ChannelConfig, prefix string) []FieldError {
+	var out []FieldError
+	codecs := Codecs()
+
+	for _, name := range channel.InputNames() {
+		input := channel.Inputs[name]
+
+		kinds := map[string]int{}
+		for _, track := range input.Tracks {
+			kinds[track.Kind]++
+		}
+
+		for i, track := range input.Tracks {
+			path := fmt.Sprintf("%sinputs.%s.tracks[%d]", prefix, name, i)
+
+			if carries, known := codecs[track.Codec]; track.Codec != "" && known && carries != track.Kind {
+				out = append(out, FieldError{
+					Path: path + ".codec",
+					Msg: fmt.Sprintf("%q is %s codec, but this track declares kind %q",
+						track.Codec, article(carries), track.Kind),
+				})
+			}
+			if kinds[track.Kind] > 1 && track.PID == nil {
+				out = append(out, FieldError{
+					Path: path + ".pid",
+					Msg: fmt.Sprintf(
+						"must be set: input %s declares %d %s tracks, and without a pid selector "+
+							"which elementary stream each one names is decided by PMT order",
+						name, kinds[track.Kind], track.Kind),
+				})
+			}
+		}
+	}
+	return out
+}
+
+// article is the indefinite article for a track kind, so the message reads as a
+// sentence. Two kinds, one of which starts with a vowel; a general solution would be
+// longer than the set it serves.
+func article(kind string) string {
+	if kind == "audio" {
+		return "an " + kind
+	}
+	return "a " + kind
+}
+
+// checkTrackNames refuses one track name declared on two inputs.
+//
+// A track name is a storage-key component: it appears in every segment URL and
+// every store key for that track. The same name on two inputs is therefore two
+// streams of bytes competing for one key, and the archive's own idempotence rule
+// turns that into a refusal per segment — the second input's bytes differ from the
+// first's, so the store rejects the rewrite and the packager drops the span. That
+// is the right behaviour for a corrupt timestamp and a terrible way to learn about
+// a copy-pasted input block, because it is one counter climbing on a channel that
+// otherwise looks healthy.
+//
+// It is checked across the whole channel rather than per input, which is why it is
+// separate from checkTracks: the duplicate is invisible from inside either input.
+func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
+	var out []FieldError
+	declaredOn := map[string]string{}
+
+	for _, name := range channel.InputNames() {
+		for i, track := range channel.Inputs[name].Tracks {
+			if first, duplicate := declaredOn[track.Name]; duplicate {
+				out = append(out, FieldError{
+					Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, name, i),
+					Msg: fmt.Sprintf(
+						"%q is already declared on input %s: a track name is a storage-key component, "+
+							"so two inputs claiming one name would be two streams of bytes competing for one key",
+						track.Name, first),
+				})
+				continue
+			}
+			declaredOn[track.Name] = name
+		}
 	}
 	return out
 }

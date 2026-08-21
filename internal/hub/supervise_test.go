@@ -261,6 +261,56 @@ channels: "ch-a": heartbeatInterval: "1h"
 	stopHub(t, channels)
 }
 
+// TestAPermanentDefectFailsByNameWithNoRestarts: a GOP that does not divide d
+// cannot be packaged however many times the chain is rebuilt, so the storm
+// counter must never be spent on it. What the counter would cost is not the six
+// wasted attempts but the reason: an operator would read "restart storm: 6
+// failures within 10m" a minute later, which is what a flapping multicast reads
+// like, for a channel whose input has one number wrong.
+func TestAPermanentDefectFailsByNameWithNoRestarts(t *testing.T) {
+	clock := scriptedClock()
+	recorder := newTraceRecorder()
+
+	channels := New(Options{
+		Config: mustLoad(t, `
+node: restart: {base: "1s", maxIn: 5, window: "10m"}
+channels: "ch-a": heartbeatInterval: "1h"
+`),
+		Clock:  clock,
+		Logger: discardLogger(),
+		Stages: defectiveStages,
+		Trace:  recorder.record,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	channels.Start(ctx)
+	// admitted, running, failed.
+	recorder.await(t, 3)
+
+	state := channels.Snapshot()[0]
+	if state.Lifecycle != LifecycleFailed {
+		t.Errorf("lifecycle = %s, want %s:\n%s", state.Lifecycle, LifecycleFailed, recorder.rendered())
+	}
+	if want := "GOP 1.92s does not divide segmentDuration 2s"; state.Reason != want {
+		t.Errorf("reason = %q, want exactly the stage's own sentence %q", state.Reason, want)
+	}
+	if state.Restarts != 0 {
+		t.Errorf("restarts = %d, want 0 — a defect in the input contract is not retryable", state.Restarts)
+	}
+
+	// Time passing changes nothing: there is no backoff waiting to fire.
+	clock.Advance(time.Hour)
+	if got := channels.Snapshot()[0].Restarts; got != 0 {
+		t.Errorf("restarts after an hour = %d, want 0", got)
+	}
+	if strings.Count(string(recorder.rendered()), "lifecycle restarting") != 0 {
+		t.Errorf("a permanently defective channel traced a restart:\n%s", recorder.rendered())
+	}
+	stopHub(t, channels)
+}
+
 // --- fixtures -------------------------------------------------------------
 
 // demotedStages is the topology a demoted node runs: the null chain with a sink
@@ -312,3 +362,24 @@ func stopHub(t *testing.T, channels *Hub) {
 		t.Fatalf("Stop: %v", err)
 	}
 }
+
+// defectiveStages is the null chain with a sink that reports a defect in the
+// input contract, wrapped the way internal/channel wraps one: the sentinel is
+// reachable through errors.Is and the message is the operator's own two numbers,
+// with nothing of the seam's phrasing appended.
+//
+// The error is supplied by the stage rather than derived from a real misaligned
+// GOP, because what this test is about is the supervisor's response to
+// ErrPermanentDefect — whoever raised it. internal/channel tests that it raises
+// one, and internal/timing tests that the two numbers are the right two.
+func defectiveStages(o StageOptions) (Source, []Transform, Sink) {
+	source, transforms, _ := NullStages(o)
+	return source, transforms, func(context.Context, <-chan api.MediaUnit) error {
+		return permanentDefect{"GOP 1.92s does not divide segmentDuration 2s"}
+	}
+}
+
+type permanentDefect struct{ msg string }
+
+func (e permanentDefect) Error() string { return e.msg }
+func (e permanentDefect) Unwrap() error { return ErrPermanentDefect }

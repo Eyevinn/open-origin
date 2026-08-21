@@ -91,6 +91,8 @@ type healthCollector struct {
 	state     *prometheus.Desc
 	segments  *prometheus.Desc
 	refused   *prometheus.Desc
+	missing   *prometheus.Desc
+	anchor    *prometheus.Desc
 	dropped   *prometheus.Desc
 	depth     *prometheus.Desc
 }
@@ -118,6 +120,16 @@ func newHealthCollector(health *Health) *healthCollector {
 			"Spans the archive would not take for the track, because the unit that opened them contradicted what the key already held. Non-zero means the input is producing timestamps the grid cannot honour — corruption upstream, not a fault here. The channel drops the span and keeps running (ING-12), so this counter is the only evidence it happened.",
 			[]string{"channel", "track"}, nil,
 		),
+		missing: prometheus.NewDesc(
+			"fluxpackr_track_missing",
+			"1 while the track is declared and producing nothing, 0 while it is producing. The channel state says a ladder is degraded; this says which rendition, which is the next thing an operator needs and the one a channel-level gauge cannot carry.",
+			[]string{"channel", "track"}, nil,
+		),
+		anchor: prometheus.NewDesc(
+			"fluxpackr_channel_anchor_nondeterministic",
+			"1 while the channel's grid is pinned by an anchor source that is not reproducible on another node, 0 otherwise (ADR-0002). Arrival-time anchoring is the non-deterministic one: two NTP-synced nodes agree unless their arrival of the same IDR straddles a grid boundary, and then they differ by exactly one segment for the life of the anchor. This is therefore the set of channels that cannot participate in byte-identical or dual-writer scenarios.",
+			[]string{"channel", "source"}, nil,
+		),
 		dropped: prometheus.NewDesc(
 			"fluxpackr_dropped_units_total",
 			"Units lost on the edge. NFR-3 gives the two edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug.",
@@ -136,6 +148,8 @@ func (c *healthCollector) Describe(out chan<- *prometheus.Desc) {
 	out <- c.state
 	out <- c.segments
 	out <- c.refused
+	out <- c.missing
+	out <- c.anchor
 	out <- c.dropped
 	out <- c.depth
 }
@@ -174,6 +188,26 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		for track, count := range channel.refused {
 			out <- prometheus.MustNewConstMetric(
 				c.refused, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, absent := range channel.missing {
+			value := 0.0
+			if absent {
+				value = 1.0
+			}
+			out <- prometheus.MustNewConstMetric(
+				c.missing, prometheus.GaugeValue, value, name, string(track))
+		}
+
+		// Only once a generation has opened: before that the channel has no
+		// anchor, and a series claiming its anchor is deterministic would be a
+		// claim about arithmetic that has not happened yet.
+		if channel.anchor != "" {
+			value := 1.0
+			if channel.deterministic {
+				value = 0.0
+			}
+			out <- prometheus.MustNewConstMetric(
+				c.anchor, prometheus.GaugeValue, value, name, channel.anchor)
 		}
 
 		// Every declared edge, always. "Nothing has been dropped below the merge"

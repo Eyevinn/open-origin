@@ -4,13 +4,9 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -73,70 +69,12 @@ type StageOptions struct {
 
 // Stages builds one channel's pipeline.
 //
-// It is a function rather than a hard-wired call so that a supervision test can
-// substitute a stage — a panicking one, a finite one — without internal/hub
-// learning what a demuxer is, and so M1's swap is a change to NullStages rather
-// than to a channel's start path.
+// It is a function rather than a hard-wired call so that this package supervises
+// a topology it cannot name: internal/channel builds the real chain, and a
+// supervision test substitutes a panicking or finite stage, and neither makes
+// internal/hub learn what a demuxer is. Options.Stages is required for the same
+// reason — there is no topology this package could sensibly default to.
 type Stages func(o StageOptions) (Source, []Transform, Sink)
-
-// NullStages is the supervision topology: the real stage shape with a null
-// implementation in every slot, and no write chain behind it.
-//
-// It is what this package's own tests run on, and that is now its whole purpose.
-// The write chain moved to internal/channel when the media stages became real,
-// because holding a generation — one ConfigID, one store session, one appender,
-// one writer, torn down and rebuilt together — means owning stage
-// implementations, which this package's charter forbids. What is left here is
-// exactly what supervision needs: a source that reports liveness, two transforms
-// that hold their slots, and a sink that consumes.
-//
-// A channel wired this way records nothing on the timeline, which is the honest
-// answer: nothing has told it what a Configuration is.
-func NullStages(o StageOptions) (Source, []Transform, Sink) {
-	source := ingest.Null(ingest.NullOptions{
-		Clock:    o.Clock,
-		Interval: o.Config.HeartbeatInterval.Duration(),
-		Info: api.SourceInfo{
-			Transport: "null",
-			Endpoint:  string(o.ID),
-		},
-	})
-	return source, []Transform{demux.Null(), packager.Null()}, NewCountingSink().Drain
-}
-
-// CountingSink is the null topology's sink: it consumes its input and counts what
-// it consumed, and owns nothing.
-//
-// The count is the assertion. A null pipeline that carried units would mean a
-// stage forwarding something it was built not to forward, and the swap to real
-// media would then look like a no-op when it is not.
-type CountingSink struct{ units atomic.Int64 }
-
-// NewCountingSink returns a sink that drains and counts.
-func NewCountingSink() *CountingSink { return &CountingSink{} }
-
-// Units reports how many media units the sink has consumed.
-func (s *CountingSink) Units() int64 { return s.units.Load() }
-
-// Drain is the Sink stage: it consumes until its input closes or the context is
-// cancelled.
-//
-// A cancelled stop is not a failure: the supervisor cancels the pipeline context
-// to stop a channel, and reporting that as an error would make every deliberate
-// stop look like a fault in the logs, the restart counter, and /api/streams.
-func (s *CountingSink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case _, ok := <-in:
-			if !ok {
-				return nil
-			}
-			s.units.Add(1)
-		}
-	}
-}
 
 // ChannelOptions are one channel's dependencies. They are a struct rather than a
 // parameter list because the write chain adds a store and a timeline to every

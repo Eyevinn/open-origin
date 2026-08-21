@@ -35,8 +35,31 @@ import (
 // position are the same identifier all the way to the player:
 //
 //	GET /channels/{channel}/dash/manifest.mpd
+//	GET /channels/{channel}/hls/index.m3u8
+//	GET /channels/{channel}/hls/{track}.m3u8
 //	GET /channels/{channel}/{configID}/{track}/init-{version}.mp4
 //	GET /channels/{channel}/{configID}/{track}/{number}.m4s
+//
+// The last two are shared by both protocols, which is what "one packaging, several
+// protocols" means as a set of URLs rather than as a claim (OUT-1): a CDN caches
+// each segment once however the two are mixed.
+
+// protocolHLSMedia is the registry key internal/hls registers a per-track media
+// playlist under, restated here because the route table is the only thing on this
+// side that needs to name it.
+//
+// It is restated rather than imported on purpose. This package must not import a
+// renderer: api.RenderManifest's ErrNoRenderer branch is what lets a build ship
+// without DASH or without HLS and answer 404 for what it does not render, and an
+// import here would link both into every binary and make that branch dead. The
+// origin's own test imports internal/hls and asserts the two constants are equal,
+// so the restatement fails by name rather than by serving a 404 nobody expected.
+const protocolHLSMedia api.Protocol = "hls-media"
+
+// errNoSuchTrack reports that the channel's Configuration in force carries no such
+// track, which is a 404 and not a 500: from the read side, a track that was never
+// declared and a channel that does not exist are the same fact.
+var errNoSuchTrack = errors.New("output: no such track in the configuration in force")
 
 // DefaultWindow is the live window a channel advertises when none is configured.
 // It is the schema's default restated, because the origin has to answer a request
@@ -133,6 +156,27 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			}
 			manifests.Get("/dash/manifest.mpd", origin.serveManifest(api.ProtocolDASH))
 		})
+		// Each document class gets its own protocol label, because "the ladder" and
+		// "one rendition's window" have different request rates by construction — a
+		// player fetches the multivariant playlist once and a media playlist every
+		// segment — and one label over both would make the ratio unreadable (MON-2).
+		channel.Group(func(multivariant chi.Router) {
+			if o.Metrics != nil {
+				multivariant.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, api.ProtocolHLS))
+			}
+			multivariant.Get("/hls/index.m3u8", origin.serveManifest(api.ProtocolHLS))
+		})
+		channel.Group(func(playlists chi.Router) {
+			if o.Metrics != nil {
+				playlists.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, protocolHLSMedia))
+			}
+			// A static path element beats a pattern in chi, so index.m3u8 above
+			// wins over this route and a track named "index" would be shadowed by
+			// the ladder it belongs to. That is the cost of the URL shape the
+			// technical design fixed, and it is one the configuration can see: a
+			// track name is an operator's choice, made once, in a file.
+			playlists.Get("/hls/{track}.m3u8", origin.serveManifest(protocolHLSMedia))
+		})
 		channel.Group(func(inits chi.Router) {
 			if o.Metrics != nil {
 				inits.Use(o.Metrics.Delivery(o.Clock, monitor.KindInit, ""))
@@ -155,9 +199,17 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 func (o *Origin) ServeHTTP(w http.ResponseWriter, r *http.Request) { o.handler.ServeHTTP(w, r) }
 
 // serveManifest renders one protocol's document for a channel.
+//
+// A route that carries a {track} parameter asks for that track's document alone,
+// and the bridge expresses it by narrowing Inits — api.ManifestInput has no track
+// field and needs none, because a media playlist for one rendition genuinely is a
+// function of {grid, that track's init, events, window}. One handler serves both
+// because the difference between them is one argument, and a second handler would
+// be a second place the view instant is read.
 func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		channel := api.ChannelID(chi.URLParam(r, "channel"))
+		track := api.TrackID(chi.URLParam(r, "track"))
 
 		nowMS, err := monitor.ViewTime(r, o.clk)
 		if err != nil {
@@ -165,7 +217,7 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 			return
 		}
 
-		input, err := o.manifestInput(channel, protocol, "", nowMS)
+		input, err := o.manifestInput(channel, protocol, track, nowMS)
 		if err != nil {
 			// A channel with no Configuration in force at the view instant has no
 			// manifest, and that is a 404 rather than a 500: it is the same answer
@@ -173,6 +225,10 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 			// the same fact.
 			if errors.Is(err, api.ErrNoTimingLock) {
 				writeText(w, http.StatusNotFound, "no configuration is open for this channel at that instant\n")
+				return
+			}
+			if errors.Is(err, errNoSuchTrack) {
+				writeText(w, http.StatusNotFound, "no such track in this channel's configuration\n")
 				return
 			}
 			writeText(w, http.StatusInternalServerError, "the manifest could not be projected\n")
@@ -234,6 +290,13 @@ func (o *Origin) manifestInput(
 			continue
 		}
 		inits[ref.Track] = ref
+	}
+	if track != "" && len(inits) == 0 {
+		// The narrowing found nothing, and the renderer must not be handed an empty
+		// ladder to guess at: a media playlist for a track this Configuration never
+		// carried is a 404, told apart here from the 500 a projection failure gets.
+		return api.ManifestInput{}, fmt.Errorf("output: %s carries no track %s in configuration %d at %s: %w",
+			channel, track, lock.ConfigID, now.Format(time.RFC3339), errNoSuchTrack)
 	}
 
 	return api.ManifestInput{

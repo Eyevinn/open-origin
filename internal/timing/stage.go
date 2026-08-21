@@ -91,6 +91,19 @@ type GridUnit struct {
 	// floor(T_grid(unit) / d), ADR-0002's formula and nothing else.
 	Segment int64
 
+	// GOP is the measured IDR cadence of *this unit's own track*, in the grid's
+	// timescale, or 0 before two consecutive cadences on that track have agreed.
+	// It travels here for the same reason Grid does: it is a stream-derived fact
+	// this stage discovers, and the check it feeds — that d is an integer multiple
+	// of it (PKG-6) — is a decision about whether the channel can run at all,
+	// which belongs to whoever owns the channel rather than to the stage that
+	// placed a frame.
+	//
+	// Per track, because a ladder is N encodes and one leg's -g can be wrong on
+	// its own. A reader consuming this must judge each track's cadence rather than
+	// the first one it sees.
+	GOP int64
+
 	// Boundary is whether this unit opens a discontinuity boundary. Phase 1 emits
 	// BoundaryNone throughout; the evidence buffer and ADR-0008's classifier
 	// arrive with the discontinuity work.
@@ -210,6 +223,17 @@ type stage struct {
 	lastStep     int64
 	steps        int
 
+	// cadences is the IDR-cadence detection, one per video track.
+	//
+	// Per track, not per channel, because a cadence is a property of one encoder's
+	// output and a ladder is N encodes. Nothing stops one leg of a ladder from
+	// being encoded at a different -g from its siblings, and that leg alone cannot
+	// start its segments on a random-access point — so a channel-wide measurement
+	// would be measuring the interleaving of three streams rather than any one
+	// stream's cadence. Where the renditions agree it would agree with them, which
+	// is what makes the mistake survivable in a test and not in a ladder.
+	cadences map[api.TrackID]*cadence
+
 	grid  Grid
 	built bool
 
@@ -268,6 +292,9 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 	}
 
 	if s.built {
+		if track.Video {
+			s.observeGOP(unit)
+		}
 		return s.send(ctx, unit, out)
 	}
 
@@ -287,6 +314,7 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 			s.observeRate(unit.PTS)
 		}
 		s.lastVideoPTS, s.haveVideoPTS = unit.PTS, true
+		s.observeGOP(unit)
 	}
 
 	if !s.built {
@@ -389,6 +417,86 @@ func (s *stage) observeRate(pts int64) {
 	s.grid, s.anchor, s.built = grid, anchor, true
 }
 
+// maxGOPSteps bounds how long the stage keeps looking for two agreeing IDR
+// cadences. Past this many random-access points a feed whose cadence never repeats
+// has no cadence to divide d by, and the check that would have used it stays quiet
+// rather than failing a channel on a number nobody established.
+const maxGOPSteps = 8
+
+// cadence is one track's IDR-cadence detection. It is the same shape as the frame
+// rate's, for the same reason: one observation is not a cadence. A stray
+// random-access point produces a short step followed by the remainder, and the two
+// disagree, so nothing is locked — which is the safe direction, because a channel
+// must never be failed on a cadence that was never established. A *regular*
+// mid-GOP IDR is a different matter: its steps do agree, and the cadence they
+// agree on is the real one, since a segment boundary may land on any genuine
+// random-access point.
+type cadence struct {
+	lastIDRPTS int64
+	haveIDR    bool
+	step       int64
+	steps      int
+
+	// gop is the locked cadence in the grid's timescale, or 0.
+	gop int64
+}
+
+// observeGOP measures one track's IDR cadence, once.
+//
+// It runs on every video unit, before and after the grid exists, because the two
+// random-access points it needs may straddle the moment the grid was built — the
+// grid needs one IDR and two agreeing frame steps, which is typically a few frames
+// in, and the second IDR is a whole GOP later.
+//
+// The cadence is measured on presentation timestamps rather than on arrival
+// instants: a GOP is a property of the bitstream, and network jitter would make an
+// arrival-measured cadence disagree with itself on every step.
+func (s *stage) observeGOP(unit api.MediaUnit) {
+	if !unit.RandomAccess {
+		return
+	}
+	if s.cadences == nil {
+		s.cadences = map[api.TrackID]*cadence{}
+	}
+	c, tracked := s.cadences[unit.TrackID]
+	if !tracked {
+		c = &cadence{}
+		s.cadences[unit.TrackID] = c
+	}
+
+	if c.gop != 0 || c.steps >= maxGOPSteps {
+		return
+	}
+	if !c.haveIDR {
+		c.lastIDRPTS, c.haveIDR = unit.PTS, true
+		return
+	}
+
+	step := unit.PTS - c.lastIDRPTS
+	c.lastIDRPTS = unit.PTS
+	if step <= 0 {
+		// A repeated or reordered random-access timestamp says nothing about the
+		// cadence.
+		return
+	}
+
+	c.steps++
+	agreed := step == c.step
+	c.step = step
+	if !agreed {
+		return
+	}
+	c.gop = Rescale(step, s.options.SourceTimescale, s.options.Timescale)
+}
+
+// gopOf is a track's locked cadence, or 0 while it has none.
+func (s *stage) gopOf(track api.TrackID) int64 {
+	if c, tracked := s.cadences[track]; tracked {
+		return c.gop
+	}
+	return 0
+}
+
 // trackTimescale is the timescale a track's samples are counted in: its declared
 // one, or the Configuration's for a video track that did not state one.
 func (s *stage) trackTimescale(t Track) int64 {
@@ -414,6 +522,7 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		Grid:     s.grid,
 		Anchor:   s.anchor,
 		Segment:  trackGrid.Segment(gridTime),
+		GOP:      s.gopOf(unit.TrackID),
 		Boundary: BoundaryNone,
 	}
 

@@ -1,0 +1,227 @@
+package timing
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// TestAStableGOPThatDoesNotDivideDNeverYieldsACleanSegment is the case the check
+// exists for, and it is worth stating why it is permanent rather than transient. A
+// 1.92 s GOP against a 2 s grid produces an IDR on a grid boundary once every 48
+// seconds — the least common multiple — and nowhere in between. Nothing about
+// waiting, retrying, or rebuilding the pipeline changes that, because both numbers
+// are stable: one is configured and the other is what the encoder is doing.
+func TestAStableGOPThatDoesNotDivideDNeverYieldsACleanSegment(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	err := GOPDividesSegment(grid, TicksIn(1920*time.Millisecond, VideoTimescale))
+	if err == nil {
+		t.Fatal("a 1.92s GOP against a 2s segment was accepted; no segment it produces can start on an IDR")
+	}
+	// The exact sentence, because it is what reaches an operator as the channel's
+	// reason and the two numbers in it are the two they have to reconcile.
+	if want := "GOP 1.92s does not divide segmentDuration 2s"; err.Error() != want {
+		t.Errorf("the reason is %q, want %q", err.Error(), want)
+	}
+}
+
+// TestTheGOPsThatDoDivideDAreAccepted: an IDR on every boundary is the contract,
+// and an IDR on every second boundary meets it just as well — a segment needs a
+// random-access point at its start, not at every point in it.
+func TestTheGOPsThatDoDivideDAreAccepted(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	for _, gop := range []time.Duration{
+		2 * time.Second,        // the baseline capture's -g 50 at 25 fps
+		time.Second,            // every second boundary
+		500 * time.Millisecond, // every fourth
+	} {
+		if err := GOPDividesSegment(grid, TicksIn(gop, VideoTimescale)); err != nil {
+			t.Errorf("a %s GOP against a 2s segment was refused: %v", gop, err)
+		}
+	}
+
+	// A GOP longer than d is refused, and the message reads the same way: at d = 2s
+	// a 4s GOP leaves every other segment with no random-access point to open on.
+	if err := GOPDividesSegment(grid, TicksIn(4*time.Second, VideoTimescale)); err == nil {
+		t.Error("a 4s GOP against a 2s segment was accepted; every second segment would have no IDR")
+	}
+}
+
+// TestAnUnmeasuredGOPIsNotAVerdict: zero means the cadence was never established,
+// and a channel must never be failed on a number nobody measured.
+func TestAnUnmeasuredGOPIsNotAVerdict(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	err := GOPDividesSegment(grid, 0)
+	if err == nil {
+		t.Fatal("GOPDividesSegment accepted a cadence of zero as dividing d")
+	}
+	if !strings.Contains(err.Error(), "positive") {
+		t.Errorf("the error is %q, want it to name the precondition rather than the encoder", err.Error())
+	}
+}
+
+// TestTheSameSegmentNumberIsTheSameInstantInEveryVariant is PKG-6 stated as the
+// invariant rather than as the divisibility that implies it. A player switching
+// renditions fetches the same number from the new one and expects the media to
+// continue where the old one stopped, so the wall-clock instant that number names
+// has to be identical on every track — at the first segment and a decade later.
+func TestTheSameSegmentNumberIsTheSameInstantInEveryVariant(t *testing.T) {
+	grid := mustGrid(t, 25, 1)
+
+	tracks := map[api.TrackID]int64{
+		"v1080":  VideoTimescale,
+		"v540":   VideoTimescale,
+		"a-main": AudioTimescale,
+	}
+	if err := SegmentInstantsAgree(grid, tracks); err != nil {
+		t.Fatalf("the M1 track set does not agree about segment numbers: %v", err)
+	}
+
+	// The check is one exact division per track, so the invariant it stands for is
+	// asserted here rather than in the production code: segment 0, segment 1, and a
+	// segment number as large as the ones a wall-clock grid actually produces —
+	// 2026 is grid position 8.8e8 at d = 2s.
+	for _, seg := range []int64{0, 1, 30, 946684800, 1_000_000_000} {
+		want := grid.InstantOf(grid.PresentationStart(seg), grid.Config().Timescale)
+		for track, timescale := range tracks {
+			trackGrid, err := grid.Track(timescale)
+			if err != nil {
+				t.Fatalf("the grid for %s: %v", track, err)
+			}
+			got := grid.InstantOf(trackGrid.PresentationStart(seg), timescale)
+			if !got.Equal(want) {
+				t.Errorf("segment %d starts at %s on %s and at %s on the grid",
+					seg, got, track, want)
+			}
+		}
+	}
+}
+
+// TestATrackWhoseTimescaleCannotCarryTheGridIsNamedWithBothNumbers is the failure
+// this check exists to catch, and it takes a real channel to produce: 29.97 fps
+// needs d = 2.002 s for the grid to hold a whole number of frames, and a 44.1 kHz
+// audio track under that d has a segment 1 that starts 200 ms of a tick away from
+// the grid's. At a whole-second d no integer timescale can fail, which is why the
+// check is worth having rather than obviously satisfied — it is the 1001-rate
+// channels that break it, and they are the ones nobody tests by hand.
+//
+// The message has to carry the track as well as the arithmetic, because the track
+// is what the operator can change.
+func TestATrackWhoseTimescaleCannotCarryTheGridIsNamedWithBothNumbers(t *testing.T) {
+	grid, err := NewGrid(api.GridConfig{
+		// 2.002 s: the segment duration that makes 30000/1001 fps a whole number
+		// of frames per segment.
+		SegmentDuration:   480480,
+		Timescale:         VideoTimescale,
+		FrameRate:         api.Rational{Num: 30000, Den: 1001},
+		AvailabilityStart: Epoch(),
+	}, 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewGrid: %v", err)
+	}
+
+	// 48 kHz carries 2.002 s exactly, at 96096 ticks. 44.1 kHz does not.
+	if err := SegmentInstantsAgree(grid, map[api.TrackID]int64{
+		"v1080":  VideoTimescale,
+		"a-main": AudioTimescale,
+	}); err != nil {
+		t.Fatalf("a 29.97 fps channel with AAC at 48 kHz was refused: %v", err)
+	}
+
+	defect := SegmentInstantsAgree(grid, map[api.TrackID]int64{
+		"v1080":  VideoTimescale,
+		"a-cd":   44100,
+		"a-main": AudioTimescale,
+	})
+	if defect == nil {
+		t.Fatal("a 44.1 kHz track under a 2.002s segment was accepted; its segment numbers drift from the grid's")
+	}
+	for _, want := range []string{"a-cd", "44100", "480480"} {
+		if !strings.Contains(defect.Error(), want) {
+			t.Errorf("the reason %q does not name %q", defect.Error(), want)
+		}
+	}
+	// Sorted, not map order: this string is a channel's stated reason, and one that
+	// named a different track on each restart would read as two different faults.
+	if strings.Index(defect.Error(), "a-cd") != strings.LastIndex(defect.Error(), "a-cd") {
+		t.Errorf("the reason names one track twice: %q", defect.Error())
+	}
+}
+
+// TestTheStageMeasuresTheEncodersIDRCadence: the cadence is measured rather than
+// configured, because the operator declares no GOP anywhere — and because what a
+// segment boundary can actually land on is a real random-access point, not a
+// configured intention.
+func TestTheStageMeasuresTheEncodersIDRCadence(t *testing.T) {
+	// Four seconds of 25 fps with an IDR every 50 frames, which is the baseline
+	// capture's -g 50 and the cadence examples/single-track.cue is written for.
+	var units []api.MediaUnit
+	for frame := range 101 {
+		units = append(units, videoUnit(frame, frame%50 == 0))
+	}
+
+	placed := runStage(t, units, videoOnly())
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing")
+	}
+
+	last := placed[len(placed)-1]
+	if got, want := last.GOP, 2*VideoTimescale; got != want {
+		t.Errorf("the measured cadence is %d ticks, want %d — two seconds at timescale %d",
+			got, want, VideoTimescale)
+	}
+	if err := GOPDividesSegment(last.Grid, last.GOP); err != nil {
+		t.Errorf("the capture's own cadence was judged misaligned: %v", err)
+	}
+
+	// Nothing is claimed before two cadences have agreed, which takes three IDRs.
+	// The first units carry a zero rather than a guess.
+	if placed[0].GOP != 0 {
+		t.Errorf("the first placed unit already claims a cadence of %d ticks", placed[0].GOP)
+	}
+}
+
+// TestAnIrregularIDRIsNotACadence: a stray random-access point produces a short
+// step and then the remainder, and the two disagree. Nothing is locked, so the
+// alignment check stays quiet — which is the safe direction, because failing a
+// channel on a cadence that was never established is worse than not checking.
+func TestAnIrregularIDRIsNotACadence(t *testing.T) {
+	// IDRs at frames 0, 50, 63, 100: a steady 2 s cadence with one stray in it.
+	stray := map[int]bool{0: true, 50: true, 63: true, 100: true}
+
+	var units []api.MediaUnit
+	for frame := range 101 {
+		units = append(units, videoUnit(frame, stray[frame]))
+	}
+
+	placed := runStage(t, units, videoOnly())
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing")
+	}
+	if got := placed[len(placed)-1].GOP; got != 0 {
+		t.Errorf("the stage locked a cadence of %d ticks from steps that never repeated", got)
+	}
+}
+
+// TestARegularMidGOPIDRIsTheRealCadence: this is the case that separates
+// "measured" from "approximating what the encoder was configured with". An IDR
+// every 25 frames on a 50-frame GOP means there genuinely is a random-access point
+// every second, and a segment boundary may land on any of them — so one second is
+// the correct answer and two would be the wrong one.
+func TestARegularMidGOPIDRIsTheRealCadence(t *testing.T) {
+	var units []api.MediaUnit
+	for frame := range 101 {
+		units = append(units, videoUnit(frame, frame%25 == 0))
+	}
+
+	placed := runStage(t, units, videoOnly())
+	if got, want := placed[len(placed)-1].GOP, VideoTimescale; got != want {
+		t.Errorf("the measured cadence is %d ticks, want %d — one second, which is what arrived",
+			got, want)
+	}
+}

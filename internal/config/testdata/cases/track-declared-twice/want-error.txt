@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.lo.tracks[0].name: "v1080" is already declared on input hi: a track name is a storage-key component, so two inputs claiming one name would be two streams of bytes competing for one key

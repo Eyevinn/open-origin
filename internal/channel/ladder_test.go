@@ -1,0 +1,599 @@
+package channel
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The ladder tests. Everything here is a fact a one-track channel could not have:
+// that four independently fragmented tracks agree about what a segment number
+// means, that a channel refuses to start when a declared input never arrives, and
+// that losing one rendition mid-stream is a state rather than a failure.
+
+// TestTheSameSegmentNumberIsTheSameInstantOnEveryRendition is PKG-6 through the
+// whole trunk rather than as arithmetic. The renditions carry the same timestamps —
+// one encoder, one source, aligned IDRs — but nothing in the write chain
+// synchronizes them: four fragmenters open and close segments independently, and
+// each one converts grid time in its own timescale. The invariant a player relies
+// on when it switches renditions is that the number it asks the new one for names
+// the instant the old one stopped at.
+func TestTheSameSegmentNumberIsTheSameInstantOnEveryRendition(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
+
+	produced := map[api.TrackID][]int64{}
+	for _, track := range []api.TrackID{"v1080", "v540", "v720", "a-main"} {
+		produced[track] = storedSegments(t, run.segments, track)
+		if len(produced[track]) == 0 {
+			t.Fatalf("track %s produced no segments", track)
+		}
+	}
+
+	// Every rendition covers the same span. Audio is allowed to differ at the
+	// edges: its segment N starts at the first audio frame at or after the video
+	// boundary (TIME-4), so the last one can be short of a boundary the video
+	// tracks already crossed.
+	for _, track := range []api.TrackID{"v540", "v720"} {
+		if !equalInt64s(produced["v1080"], produced[track]) {
+			t.Errorf("v1080 produced %v and %s produced %v; a player switching between them "+
+				"would ask for a number the other rendition does not have",
+				produced["v1080"], track, produced[track])
+		}
+	}
+
+	// And the numbers mean one instant. This is the assertion, not the equality
+	// above: the tracks could agree on which numbers exist and still disagree about
+	// where they start, which is a switch that gaps or overlaps.
+	grid := run.grid(t)
+	for _, seg := range produced["v1080"] {
+		want := grid.InstantOf(grid.PresentationStart(seg), grid.Config().Timescale)
+		for _, track := range []api.TrackID{"v1080", "v720", "v540", "a-main"} {
+			trackGrid, err := grid.Track(run.timescale(track))
+			if err != nil {
+				t.Fatalf("the grid for %s: %v", track, err)
+			}
+			got := grid.InstantOf(trackGrid.PresentationStart(seg), trackGrid.Timescale)
+			if !got.Equal(want) {
+				t.Errorf("segment %d starts at %s on %s and at %s on the grid", seg, got, track, want)
+			}
+		}
+	}
+
+	assertNoGoroutineGrowth(t, baseline)
+}
+
+// TestEachRenditionCarriesTheBandwidthItWasDeclaredWith: @bandwidth is what a
+// player switches on, so a value attached to the wrong rendition is worse than a
+// wrong value — a client asked to choose the lowest bitrate fetches the highest.
+// Nothing in the stream states it, so the declaration is the only path.
+func TestEachRenditionCarriesTheBandwidthItWasDeclaredWith(t *testing.T) {
+	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
+
+	declared := map[api.TrackID]int{}
+	for _, track := range ladderTracks() {
+		declared[track.id] = track.bandwidth
+	}
+
+	announced := 0
+	for _, ref := range run.inits(t) {
+		want, known := declared[ref.Track]
+		if !known {
+			t.Errorf("the Configuration announces an init for undeclared track %s", ref.Track)
+			continue
+		}
+		if ref.Bandwidth != want {
+			t.Errorf("%s is announced at %d bit/s, want the declared %d", ref.Track, ref.Bandwidth, want)
+		}
+		announced++
+	}
+	if announced != len(declared) {
+		t.Errorf("the Configuration announces %d inits, want one per declared track (%d)",
+			announced, len(declared))
+	}
+}
+
+// TestBothProtocolsStateTheDeclaredBandwidthForEveryRendition is the end of the
+// declaration's journey: examples/abr-ladder.cue says a number, internal/config
+// parses it, internal/channel folds it into the InitRef it announces, and two
+// renderers state it. Each hop is covered on its own; this is the only test that
+// says the number that arrives is the number that was written.
+//
+// It has to be both protocols, and the reason is a conformance one. DASH-IF checks
+// @bandwidth and Apple's mediastreamvalidator checks BANDWIDTH against real segment
+// sizes, so a ladder whose two manifests disagreed would fail one gate and pass the
+// other with nothing in either report naming the cause — while a player switching
+// renditions would choose differently depending on which protocol it spoke.
+//
+// The HLS figure is the video declaration plus the audio group's, and that is not a
+// disagreement: a DASH Representation is one track, and an HLS variant is
+// everything a client plays for it — a video rendition and the audio it selects
+// alongside. Stating the video bitrate alone would under-declare the variant, which
+// is the direction that stalls a player.
+func TestBothProtocolsStateTheDeclaredBandwidthForEveryRendition(t *testing.T) {
+	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
+
+	declared := map[api.TrackID]int{}
+	for _, track := range ladderTracks() {
+		declared[track.id] = track.bandwidth
+	}
+
+	origin, err := output.NewOrigin(output.OriginOptions{
+		Store:    run.segments,
+		Inits:    run.segments,
+		Timeline: run.events,
+		Clock:    timing.NewScriptedClock(sinkEpoch),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	nowMS := decimal(sinkEpoch.Add(6 * time.Second).UnixMilli())
+
+	mpd := string(fetch(t, origin, "/channels/ch-a/dash/manifest.mpd?nowMS="+nowMS))
+	if got, want := strings.Count(mpd, "<Representation "), 4; got != want {
+		t.Errorf("the MPD carries %d Representations, want one per declared track (%d):\n%s",
+			got, want, mpd)
+	}
+	for track, bandwidth := range declared {
+		want := `id="` + string(track) + `" bandwidth="` + decimal(int64(bandwidth)) + `"`
+		if !strings.Contains(mpd, want) {
+			t.Errorf("the MPD does not carry %s:\n%s", want, mpd)
+		}
+	}
+
+	ladder := string(fetch(t, origin, "/channels/ch-a/hls/index.m3u8?nowMS="+nowMS))
+	if got, want := strings.Count(ladder, "#EXT-X-STREAM-INF:"), 3; got != want {
+		t.Errorf("the multivariant playlist has %d variants, want one per video rendition (%d):\n%s",
+			got, want, ladder)
+	}
+	for _, track := range []api.TrackID{"v1080", "v720", "v540"} {
+		want := "BANDWIDTH=" + decimal(int64(declared[track]+declared["a-main"])) + ","
+		if !strings.Contains(ladder, want) {
+			t.Errorf("%s's variant does not state %s, which is its %d plus audio's %d:\n%s",
+				track, want, declared[track], declared["a-main"], ladder)
+		}
+		if playlist := string(fetch(t, origin,
+			"/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+nowMS)); !strings.Contains(
+			playlist, "#EXT-X-MAP:URI=\"../1/"+string(track)+"/init-1.mp4\"") {
+			t.Errorf("%s's media playlist does not map its own init:\n%s", track, playlist)
+		}
+	}
+}
+
+// TestAMisalignedGOPFailsTheChannelNamingBothNumbers. The capture's encoder holds a
+// 2 s cadence, so a channel configured for 3 s segments can never open a segment on
+// a random-access point: the IDRs land on 0, 2, 4, 6 and the boundaries on 0, 3, 6.
+// The grid does not bend to the GOP (TIME-1), so one of the two numbers has to move
+// and both of them are in the reason.
+func TestAMisalignedGOPFailsTheChannelNamingBothNumbers(t *testing.T) {
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+	options.SegmentDuration = 3 * time.Second
+
+	err := drainFixture(t, options, ladderFixture(readFixture(t)))
+	if err == nil {
+		t.Fatal("a 2s IDR cadence against a 3s segment ran; no segment it produces can start on an IDR")
+	}
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Errorf("Drain returned %v, want it to carry hub.ErrPermanentDefect so the supervisor "+
+			"fails at once rather than spending the restart-storm budget", err)
+	}
+	for _, want := range []string{"GOP 2s", "segmentDuration 3s"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason %q does not name %q", err.Error(), want)
+		}
+	}
+}
+
+// TestOneRenditionWithItsOwnCadenceFailsTheChannel is the -g 48 leg from the
+// manual verification, as a test.
+//
+// A ladder is three separate encodes, and nothing stops an operator from getting
+// one leg's -g wrong. That leg alone cannot start its segments on a random-access
+// point, so the channel cannot be packaged as configured — and it is the same
+// permanent defect as a channel-wide mismatch, because the grid does not bend for
+// one rendition either (TIME-1, PKG-6).
+//
+// The distinction from TestAMisalignedGOPFailsTheChannelNamingBothNumbers matters:
+// there every rendition shares the cadence and the disagreement is with d, so any
+// track's measurement is the channel's. Here two legs are correct and one is not,
+// which is the case ladderFixture cannot express on its own — it copies one unit
+// into three renditions with identical timestamps, so every rendition has the same
+// cadence by construction.
+func TestOneRenditionWithItsOwnCadenceFailsTheChannel(t *testing.T) {
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+
+	// 48 frames at 25 fps is 1.92 s against the default d = 2 s: an IDR lands on a
+	// grid boundary once every 48 seconds and nowhere in between.
+	units := withCadence(ladderFixture(readFixture(t)), "v540", 48)
+
+	err := drainFixture(t, options, units)
+	if err == nil {
+		t.Fatal("a rendition whose IDR cadence is 1.92s ran against a 2s grid; " +
+			"no segment it produces can start on a random-access point")
+	}
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Errorf("Drain returned %v, want it to carry hub.ErrPermanentDefect", err)
+	}
+	for _, want := range []string{"v540", "1.92s", "segmentDuration 2s"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason %q does not name %q", err.Error(), want)
+		}
+	}
+}
+
+// TestARenditionWhoseIDRsMissTheGridFailsTheChannel is the phase-offset case, and
+// it is the one neither of the other two alignment checks can see.
+//
+// Three renditions, every one of them a clean 2 s cadence against d = 2 s, but one
+// leg's random access points landing halfway between the grid's boundaries.
+// GOPDividesSegment is satisfied per track — 2s divides 2s. SegmentInstantsAgree is
+// satisfied — every timescale is exact. The segments are still numbered on the one
+// shared grid, so EXT-X-MEDIA-SEQUENCE agrees across every variant and a manual
+// check of the served manifests reports PKG-6 as met.
+//
+// What does not agree is where a sync sample falls. That rendition's segment N does
+// not begin with one, so a player switching into it at a segment boundary cannot
+// decode from there — which is the guarantee PKG-6 exists for, and which every MPD
+// this renders asserts as startWithSAP="1". A manifest that says startWithSAP="1"
+// over bytes that do not is worse than a slow switch: the client has no way to find
+// out except by failing to decode.
+//
+// It is reachable rather than prevented by construction because the anchor is one
+// per Interval, snapped from whichever GOP-start IDR came first (ADR-0002), and
+// nothing then requires a second video track's IDRs to share that phase. The
+// committed ladder feed does not expose it — one ffmpeg process over a shared
+// source aligns the legs' IDRs by construction — so it takes two independent
+// encoders, or one leg restarted, to produce.
+func TestARenditionWhoseIDRsMissTheGridFailsTheChannel(t *testing.T) {
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+
+	// A 25-frame cadence — one second at 25 fps, which divides d = 2 s exactly and
+	// should therefore land on every second grid boundary — shifted by 12 frames so
+	// that it lands on none of them. The cadence is chosen shorter than the 2 s the
+	// other legs hold because a cadence is locked on two agreeing intervals, and
+	// three IDRs two seconds apart is most of a six-second capture: the fixture has
+	// to have segments left to open once the lock exists.
+	units := withCadencePhase(ladderFixture(readFixture(t)), "v540", 25, 12)
+
+	err := drainFixture(t, options, units)
+	if err == nil {
+		t.Fatal("a rendition whose IDRs land mid-segment ran; every segment it produces " +
+			"begins on a non-sync sample while the MPD asserts startWithSAP=\"1\"")
+	}
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Errorf("Drain returned %v, want hub.ErrPermanentDefect", err)
+	}
+	if !strings.Contains(err.Error(), "v540") {
+		t.Errorf("the reason %q does not name the rendition whose IDRs miss the grid", err.Error())
+	}
+}
+
+// TestStrictRejectsTheChannelNamingTheTrackWhoseInputNeverArrived. At start the
+// likeliest cause of a silent input is a wrong port or a group with no route, and a
+// channel that went on air with a thinner ladder would serve a manifest missing a
+// rendition nobody knows about. The reason has to carry the address, because that is
+// the field that was mistyped.
+func TestStrictRejectsTheChannelNamingTheTrackWhoseInputNeverArrived(t *testing.T) {
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+	options.Tracks[2].input = "lo"
+	options.Tracks[2].address = "udp://239.0.0.7:5002"
+	options.StartPolicy = "strict"
+	// Two segments of media rather than the derived five, so the decision lands
+	// inside the six seconds the capture covers.
+	options.StartGrace = 4 * time.Second
+
+	units := withoutTrack(ladderFixture(readFixture(t)), "v540")
+	err := drainFixture(t, options, units)
+	if err == nil {
+		t.Fatal("a channel with a declared track that never arrived went on air under strict")
+	}
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Errorf("Drain returned %v, want hub.ErrPermanentDefect", err)
+	}
+	for _, want := range []string{"track v540", "input lo", "udp://239.0.0.7:5002", "4s"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason %q does not name %q", err.Error(), want)
+		}
+	}
+}
+
+// TestDegradedGoesOnAirWithoutTheTrackAndSaysSo is the other half of the policy,
+// and the reason it is a policy at all: an operator who knows one leg of the ladder
+// is down would rather serve three renditions than none. What must not happen is
+// that it looks healthy — so the Configuration's track set is what the stream
+// described, the missing track is flagged, and the state is DEGRADED in the metric
+// and in the log from the first row.
+func TestDegradedGoesOnAirWithoutTheTrackAndSaysSo(t *testing.T) {
+	segments, events := store.NewMemory(store.Options{}), newTimeline(t)
+	tracker := &recordingStates{}
+
+	options := sinkOptions(segments, events, sinkEpoch)
+	options.Tracks = ladderTracks()
+	options.StartPolicy = "degraded"
+	options.StartGrace = 4 * time.Second
+	options.Report = tracker
+
+	if err := drainFixture(t, options, withoutTrack(ladderFixture(readFixture(t)), "v540")); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	lock, err := api.TimingLockAt(channelEvents(t, events), sinkEpoch.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("projecting the channel's timeline: %v", err)
+	}
+	for _, track := range lock.Tracks {
+		if track == "v540" {
+			t.Error("the Configuration's track set includes a track the stream never described")
+		}
+	}
+	if got, want := len(lock.Tracks), 3; got != want {
+		t.Errorf("the Configuration carries %d tracks, want %d", got, want)
+	}
+
+	// The state reaches the log as well as the metric, and it is the *first* row
+	// rather than a transition: a Configuration that opened without a declared
+	// track was never LIVE, and a log saying LIVE and then DEGRADED at one instant
+	// would record a change that never happened. A dashboard that knew a channel
+	// had been degraded while the archive did not would leave a view service
+	// replaying the log unable to say when.
+	if state := firstState(t, events); state != monitor.ChannelDegraded {
+		t.Errorf("the Configuration opened in state %s, want %s", state, monitor.ChannelDegraded)
+	}
+	if !tracker.sawState(monitor.ChannelDegraded) {
+		t.Errorf("channel_state never reported DEGRADED; states: %v", tracker.states)
+	}
+	if !tracker.sawMissing("v540", true) {
+		t.Error("the absent rendition is not flagged")
+	}
+	for _, track := range []api.TrackID{"v1080", "v720", "a-main"} {
+		if tracker.sawMissing(track, true) {
+			t.Errorf("healthy rendition %s was flagged with the absent one", track)
+		}
+	}
+
+	// And the healthy renditions produced, which is the whole point of the policy.
+	for _, track := range []api.TrackID{"v1080", "v720", "a-main"} {
+		if len(storedSegments(t, segments, track)) == 0 {
+			t.Errorf("track %s produced nothing on a channel that went on air degraded", track)
+		}
+	}
+}
+
+// TestARenditionLostMidStreamDegradesAndRecovers is ADR-0012's rule, which is not a
+// policy: a track that has produced media and stopped is an outage, and taking the
+// healthy renditions off air over it would be the wrong blast radius.
+//
+// It is detected without a clock, which is why it works here at all. Segment numbers
+// mean the same instant on every track, so the channel's leading edge is the highest
+// any track reached and a track two segments behind it has missed a whole one while
+// its neighbours produced.
+func TestARenditionLostMidStreamDegradesAndRecovers(t *testing.T) {
+	tracker := &recordingStates{}
+
+	// The capture is six seconds, which is three segments at the default d, so the
+	// window is chosen against those boundaries rather than round numbers: v540 goes
+	// quiet inside the first segment and comes back inside the third. Its neighbours
+	// carry the leading edge two segments past it — which is the lag — and then it
+	// catches up, which is the transition a gauge that only ever went up could not
+	// express.
+	silenced := silenceBetween(ladderFixture(readFixture(t)), "v540",
+		time.Second, 4500*time.Millisecond)
+
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+	options.Report = tracker
+
+	if err := drainFixture(t, options, silenced); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if !tracker.sawState(monitor.ChannelDegraded) {
+		t.Errorf("a channel that lost a rendition mid-stream never reported DEGRADED; states: %v",
+			tracker.states)
+	}
+	if !tracker.sawMissing("v540", true) {
+		t.Error("the lost rendition was never flagged as missing")
+	}
+	// Back to LIVE, and back before the channel stopped: a state that only moved
+	// one way would make every recovered channel read as broken until it restarted.
+	if !tracker.recoveredTo(monitor.ChannelLive) {
+		t.Errorf("the channel never returned to LIVE after the rendition resumed; states: %v",
+			tracker.states)
+	}
+	if !tracker.sawMissing("v540", false) {
+		t.Error("the resumed rendition was never cleared")
+	}
+	for _, track := range []api.TrackID{"v1080", "v720", "a-main"} {
+		if tracker.sawMissing(track, true) {
+			t.Errorf("track %s was flagged missing while a different rendition was down", track)
+		}
+	}
+}
+
+// TestASilentChannelIsNotADegradedOne: the missing-track rule is relative, so a
+// channel where every input died reports nothing through it — the leading edge stops
+// moving and no track falls behind. That is the honest division of labour.
+// "Producing on some tracks and not others" is what DEGRADED means, and "producing
+// nothing at all" is what segment_freshness_seconds is for; it is the SLI that moved
+// in both runs of the corrupted-stream test when nothing else did.
+func TestASilentChannelIsNotADegradedOne(t *testing.T) {
+	tracker := &recordingStates{}
+
+	// The whole ladder stops at four seconds.
+	units := ladderFixture(readFixture(t))
+	truncated := make([]fixtureUnit, 0, len(units))
+	for _, unit := range units {
+		if unit.arrivalOffset <= 4*time.Second {
+			truncated = append(truncated, unit)
+		}
+	}
+
+	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
+	options.Tracks = ladderTracks()
+	options.Report = tracker
+
+	if err := drainFixture(t, options, truncated); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	if tracker.sawState(monitor.ChannelDegraded) {
+		t.Errorf("a channel whose whole ladder stopped reported DEGRADED; states: %v", tracker.states)
+	}
+}
+
+// --- fixtures -------------------------------------------------------------
+
+// newTimeline is an in-process log closed with the test.
+func newTimeline(t *testing.T) *timeline.InProcess {
+	t.Helper()
+
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+	return events
+}
+
+// runLadder drains a fixture through a fresh store and timeline and fails on any
+// error, for the tests whose subject is what was produced rather than how it
+// stopped.
+func runLadder(t *testing.T, units []fixtureUnit, tracks []trackSpec) trunkRun {
+	t.Helper()
+
+	segments, events := store.NewMemory(store.Options{}), newTimeline(t)
+	options := sinkOptions(segments, events, sinkEpoch)
+	options.Tracks = tracks
+
+	sink := NewSink(options)
+	if err := drainInto(t, sink, units); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	return trunkRun{sink: sink, segments: segments, events: events}
+}
+
+// drainFixture runs one pass and returns what Drain returned, which is the subject
+// of the reject-at-start tests.
+func drainFixture(t *testing.T, options SinkOptions, units []fixtureUnit) error {
+	t.Helper()
+	return drainInto(t, NewSink(options), units)
+}
+
+func drainInto(t *testing.T, sink *Sink, units []fixtureUnit) error {
+	t.Helper()
+
+	source := syntheticSource(units, sinkEpoch)
+	media, sourceEvents, err := source(t.Context())
+	if err != nil {
+		t.Fatalf("starting the synthetic source: %v", err)
+	}
+	go func() {
+		for range sourceEvents {
+		}
+	}()
+	return sink.Drain(t.Context(), media)
+}
+
+// channelEvents is the channel's log, for the projection assertions.
+func channelEvents(t *testing.T, events *timeline.InProcess) []api.TimelineEvent {
+	t.Helper()
+
+	all, err := events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	return all
+}
+
+// firstState is the content condition the Configuration opened in.
+func firstState(t *testing.T, events *timeline.InProcess) api.ChannelState {
+	t.Helper()
+
+	for _, event := range channelEvents(t, events) {
+		if change, ok := event.(api.StateChange); ok {
+			return change.State
+		}
+	}
+	t.Fatal("the log records no state at all")
+	return ""
+}
+
+func equalInt64s(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// recordingStates is the hand-written Reporter these tests judge through — no
+// mocking framework, per the tree's convention. It keeps the order of the
+// transitions, because "went degraded and came back" is a sequence and not a final
+// value.
+type recordingStates struct {
+	states  []api.ChannelState
+	missing []trackFlag
+}
+
+type trackFlag struct {
+	track   api.TrackID
+	missing bool
+}
+
+var _ monitor.Reporter = (*recordingStates)(nil)
+
+func (r *recordingStates) SegmentProduced(api.TrackID, int64, time.Time) {}
+func (r *recordingStates) SegmentRefused(api.TrackID, int64, error)      {}
+func (r *recordingStates) Dropped(monitor.Edge, int)                     {}
+func (r *recordingStates) QueueDepth(monitor.Edge, int)                  {}
+func (r *recordingStates) Anchored(string, bool)                         {}
+
+func (r *recordingStates) State(s api.ChannelState) { r.states = append(r.states, s) }
+
+func (r *recordingStates) TrackMissing(track api.TrackID, missing bool) {
+	r.missing = append(r.missing, trackFlag{track: track, missing: missing})
+}
+
+func (r *recordingStates) sawState(want api.ChannelState) bool {
+	for _, state := range r.states {
+		if state == want {
+			return true
+		}
+	}
+	return false
+}
+
+// recoveredTo reports whether the state reached want after having been something
+// else, which is what distinguishes a recovery from never having left.
+func (r *recordingStates) recoveredTo(want api.ChannelState) bool {
+	for i := 1; i < len(r.states); i++ {
+		if r.states[i] == want && r.states[i-1] != want {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *recordingStates) sawMissing(track api.TrackID, missing bool) bool {
+	for _, flag := range r.missing {
+		if flag.track == track && flag.missing == missing {
+			return true
+		}
+	}
+	return false
+}

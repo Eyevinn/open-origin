@@ -199,3 +199,82 @@ func TestARefusedSpanIsCountedPerTrack(t *testing.T) {
 		t.Errorf("a healthy track grew a refusal series:\n%s", exported)
 	}
 }
+
+// TestAMissingTrackIsNamedRatherThanImplied: the channel state says a ladder is
+// degraded, which is the alert. Which rendition stopped is the next question, and
+// the answer has to be a series rather than a log line an operator has to go find.
+func TestAMissingTrackIsNamedRatherThanImplied(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	reporter := health.Channel("ch-a")
+	for _, track := range []api.TrackID{"v1080", "v540", "a-main"} {
+		reporter.TrackMissing(track, false)
+	}
+
+	// A present track carries a zero, unlike freshness. The declared track set is
+	// known the moment a Configuration opens, so "is any track missing on this
+	// node" must not be a query that depends on whether one ever was.
+	exported := scrape(t, health)
+	for _, track := range []string{"v1080", "v540", "a-main"} {
+		if !strings.Contains(exported, `fluxpackr_track_missing{channel="ch-a",track="`+track+`"} 0`) {
+			t.Errorf("track %s has no series while it is producing:\n%s", track, exported)
+		}
+	}
+
+	reporter.TrackMissing("v540", true)
+	reporter.State(ChannelDegraded)
+
+	exported = scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_track_missing{channel="ch-a",track="v540"} 1`) {
+		t.Errorf("the lost rendition is not flagged:\n%s", exported)
+	}
+	if !strings.Contains(exported, `fluxpackr_track_missing{channel="ch-a",track="v1080"} 0`) {
+		t.Errorf("a healthy rendition was flagged with its neighbour:\n%s", exported)
+	}
+	if !strings.Contains(exported, `fluxpackr_channel_state{channel="ch-a",state="DEGRADED"} 1`) {
+		t.Errorf("the channel does not report DEGRADED:\n%s", exported)
+	}
+
+	// And back: a rendition that resumes clears its own flag, because a gauge that
+	// only ever went up would make every recovered channel look broken.
+	reporter.TrackMissing("v540", false)
+	reporter.State(ChannelLive)
+	if exported = scrape(t, health); !strings.Contains(
+		exported, `fluxpackr_track_missing{channel="ch-a",track="v540"} 0`) {
+		t.Errorf("a resumed rendition stayed flagged:\n%s", exported)
+	}
+}
+
+// TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic is ADR-0002's requirement,
+// and the reason it is a metric rather than a log line: the question it answers is
+// "which of this node's channels can participate in a byte-identical or
+// dual-writer scenario", which is a question about a fleet at a moment.
+func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	arrival := health.Channel("ch-arrival")
+	inband := health.Channel("ch-inband")
+
+	// Before a generation opens there is no anchor, so there is no series: a zero
+	// would claim the channel's numbering is reproducible before any numbering has
+	// happened.
+	if exported := scrape(t, health); strings.Contains(
+		exported, "fluxpackr_channel_anchor_nondeterministic") {
+		t.Errorf("a channel with no anchor exports an anchor series:\n%s", exported)
+	}
+
+	arrival.Anchored("arrival-time", false)
+	inband.Anchored("cmaf-ingest-tfdt", true)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported,
+		`fluxpackr_channel_anchor_nondeterministic{channel="ch-arrival",source="arrival-time"} 1`) {
+		t.Errorf("arrival-time anchoring is not flagged:\n%s", exported)
+	}
+	if !strings.Contains(exported,
+		`fluxpackr_channel_anchor_nondeterministic{channel="ch-inband",source="cmaf-ingest-tfdt"} 0`) {
+		t.Errorf("a deterministic anchor has no series to compare against:\n%s", exported)
+	}
+}

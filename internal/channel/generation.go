@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -83,6 +82,20 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		return nil, err
 	}
 
+	// PKG-6, before a single byte is written. A track set whose timescales put
+	// segment N at two different instants cannot be switched between, and the
+	// arithmetic that says so is a function of the grid and the declaration —
+	// both known here, neither improved by waiting.
+	if err := checkTrackAlignment(observed.grid, specs); err != nil {
+		return nil, err
+	}
+
+	// The presence tracker is built before the writer because the writer needs the
+	// state it derives: a Configuration that opened without a declared track is
+	// degraded from its first row, and a log that said LIVE and then DEGRADED at
+	// one instant would record a transition that never happened.
+	presence := newPresence(s.options.Report, s.options.Tracks, s.absent)
+
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
 		ConfigID:       configID,
@@ -96,6 +109,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Classification: s.options.Classification,
 		Anchor:         observed.anchor.Published(observed.grid),
 		Window:         s.options.Window,
+		State:          presence.State(),
 	})
 	if err != nil {
 		return nil, err
@@ -115,9 +129,19 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		return nil, err
 	}
 
-	if s.options.Report != nil {
-		s.options.Report.State(monitor.ChannelLive)
+	if s.options.Report != nil && s.options.AnchorSource != "" {
+		// ADR-0002's flag, reported once a generation exists rather than at sink
+		// start: before the grid is pinned there is no anchor to describe, and a
+		// series claiming a channel's numbering is reproducible before any
+		// numbering has happened would be a claim about nothing.
+		s.options.Report.Anchored(s.options.AnchorSource, s.options.DeterministicAnchor)
 	}
+
+	// The generation exists, so the tracker may speak. Reporting from its
+	// constructor would have left a metric claiming a channel is live behind a
+	// writer or a packager that then failed to build.
+	presence.announce()
+	s.presence, s.published = presence, presence.State()
 
 	return &generation{
 		configID: configID,
@@ -165,7 +189,7 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 
 	priorTracks := slices.Clone(prior.Tracks)
 	slices.Sort(priorTracks)
-	observedTracks := trackNames(s.options.Tracks)
+	observedTracks := trackNames(s.presentTracks())
 	slices.Sort(observedTracks)
 	if !slices.Equal(priorTracks, observedTracks) {
 		return false
@@ -183,10 +207,11 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 // describeTracks turns the declaration plus the observation into the packager's
 // track specs and the init bytes the writer stores.
 func (s *Sink) describeTracks(observed observation) ([]packager.TrackSpec, []output.Init, error) {
-	specs := make([]packager.TrackSpec, 0, len(s.options.Tracks))
-	inits := make([]output.Init, 0, len(s.options.Tracks))
+	present := s.presentTracks()
+	specs := make([]packager.TrackSpec, 0, len(present))
+	inits := make([]output.Init, 0, len(present))
 
-	ordered := slices.Clone(s.options.Tracks)
+	ordered := slices.Clone(present)
 	slices.SortFunc(ordered, func(a, b trackSpec) int {
 		switch {
 		case a.id < b.id:

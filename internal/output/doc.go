@@ -5,8 +5,10 @@
 //
 // It is also where a renderer registers itself. api.RenderManifest is a
 // dispatcher in a package that may not import internal/dash or internal/hls, so
-// a renderer package names it from an init instead; the null renderer here is
-// that pattern's first user, answering for a protocol no client asks for.
+// a renderer package names it from an init instead, and this package holds the
+// routes that dispatch through it. Which renderers a build answers for is
+// therefore a property of the composition root's imports rather than of this
+// package, and cmd/fluxpackr goldens the list for that reason.
 //
 // It does not own where bytes live. The writer decides when a segment begins and
 // what a boundary means; internal/store decides keys, tiers, and eviction. Nor

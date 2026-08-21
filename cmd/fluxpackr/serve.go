@@ -20,6 +20,7 @@ import (
 	// answers for — visible at the composition root, which is where a decision
 	// about a node's public surface belongs.
 	_ "github.com/Eyevinn/fluxpackr/internal/dash"
+	_ "github.com/Eyevinn/fluxpackr/internal/hls"
 
 	"github.com/Eyevinn/fluxpackr/internal/channel"
 	"github.com/Eyevinn/fluxpackr/internal/config"

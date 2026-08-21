@@ -17,6 +17,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	_ "github.com/Eyevinn/fluxpackr/internal/dash" // registers the DASH renderer
+	_ "github.com/Eyevinn/fluxpackr/internal/hls"  // registers both HLS renderers
 
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"

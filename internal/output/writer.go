@@ -80,6 +80,17 @@ type WriterOptions struct {
 
 	// Window is the live window the manifests advertise.
 	Window time.Duration
+
+	// State is the content condition the channel opens in. Zero means
+	// api.ChannelState(monitor.ChannelLive), which is what a Configuration built
+	// from a complete track set is.
+	//
+	// It is an option rather than always LIVE because a Configuration can open
+	// thinner than it was declared: under startPolicy degraded a track whose input
+	// never arrived is simply not in the track set, and a log that said LIVE and
+	// then DEGRADED at the same instant would record a transition that never
+	// happened.
+	State api.ChannelState
 }
 
 // Init is one track's init segment: the reference the timeline records and the
@@ -207,10 +218,45 @@ func (w *Writer) open(o WriterOptions) error {
 		},
 		api.StateChange{
 			ChannelID: w.channel,
-			State:     monitor.ChannelLive,
+			State:     openingState(o.State),
 			Changed:   at,
 		},
 	)
+}
+
+// openingState is the state a Configuration opens in, defaulting to LIVE.
+func openingState(state api.ChannelState) api.ChannelState {
+	if state == "" {
+		return monitor.ChannelLive
+	}
+	return state
+}
+
+// PublishState records the channel's content condition changing.
+//
+// It is here rather than on the packager or the sink because this writer is what
+// appends the rows a channel's history is regenerated from, and the opening
+// StateChange is already one of them. A state a metric knew and the log did not
+// would leave a view service reading the archive unable to say a channel was ever
+// degraded — which is exactly the span someone reading the log afterwards is
+// looking for.
+//
+// It is not part of api.OutputWriter. The frozen surface has no state verb, and it
+// does not need one: a state change is a channel-level fact rather than a
+// protocol-shape decision, so nothing on the read side has to know it happened to
+// render a manifest.
+func (w *Writer) PublishState(state api.ChannelState) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return nil
+	}
+	return w.record(api.StateChange{
+		ChannelID: w.channel,
+		State:     state,
+		Changed:   w.clk.Now(),
+	})
 }
 
 // record appends events to the timeline and keeps them, because a writer is also

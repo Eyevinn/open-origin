@@ -23,6 +23,7 @@ func TestReconcileTouchesOnlyTheChannelThatChanged(t *testing.T) {
 	recorder := newTraceRecorder()
 
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `
 channels: {
 	"ch-a": heartbeatInterval: "1h"
@@ -91,6 +92,7 @@ func TestReconcileStartsStopsAndRejects(t *testing.T) {
 	recorder := newTraceRecorder()
 
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `
 node: maxChannels: 3
 channels: {
@@ -157,6 +159,7 @@ channels: {
 // decided first in both.
 func TestARemovalFreesCapacityForTheAdditionInTheSameGeneration(t *testing.T) {
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `
 node: maxChannels: 1
 channels: "ch-old": heartbeatInterval: "1h"
@@ -196,6 +199,7 @@ func TestARoleChangeStopsTheRunningChannels(t *testing.T) {
 	baseline := goroutineBaseline(t)
 
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `
 node: role: "packager"
 channels: "ch-a": heartbeatInterval: "1h"
@@ -232,6 +236,7 @@ func TestAnUnchangedGenerationIsEntirelyUnchanged(t *testing.T) {
 	document := `channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}`
 
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, document),
 		Clock:  scriptedClock(),
 		Logger: discardLogger(),
@@ -264,6 +269,7 @@ func TestAnUnchangedGenerationIsEntirelyUnchanged(t *testing.T) {
 // the hub answers admission questions with afterwards.
 func TestTheHubReportsTheGenerationItIsRunning(t *testing.T) {
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `channels: "ch-a": {}`),
 		Clock:  scriptedClock(),
 		Logger: discardLogger(),

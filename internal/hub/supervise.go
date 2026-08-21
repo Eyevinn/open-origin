@@ -26,6 +26,23 @@ import (
 // injected clock, which is what lets the restart trace be a golden fixture with
 // no sleep anywhere.
 
+// ErrPermanentDefect reports that the stream cannot be packaged as configured.
+// Retrying cannot help: the defect is in the input contract, not in this process.
+//
+// It lives here rather than in internal/channel for two reasons. The import would
+// be a cycle — channel.Stages returns hub.Source, []hub.Transform and hub.Sink, so
+// internal/channel already imports this package. And this is where it belongs: the
+// supervisor is what owns which errors are retryable, exactly as it already does
+// for api.ErrStaleTerm. What a defect *is* stays internal/channel's to decide; the
+// two conditions M1 can discover are a GOP that does not divide d and, under
+// startPolicy strict, a declared track whose input never arrived.
+//
+// Reject-at-start exists for the message. Without it a permanent defect still
+// reaches a terminal lifecycle — through the restart storm counter, a minute later,
+// with "restart storm: 6 failures within 10m" as its stated cause. That reads as a
+// flapping multicast, which is the one thing it is not.
+var ErrPermanentDefect = errors.New("hub: the input cannot be packaged as configured")
+
 // supervise runs the channel until its context is cancelled or it gives up.
 //
 // up is closed once the first attempt has been wired, whether or not it came up:
@@ -49,6 +66,14 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 			// The chain ended on its own: the source closed and every stage
 			// followed it down. Nothing failed, so there is nothing to restart.
 			c.enter(LifecycleStopped, "")
+			return
+		case errors.Is(err, ErrPermanentDefect):
+			// The stream cannot be packaged as configured, so the same chain
+			// rebuilt against the same input would fail the same way. Failing at
+			// once and carrying the stage's own words is the whole value: an
+			// operator reads "GOP 1.92s does not divide segmentDuration 2s" and
+			// knows which of two numbers to change.
+			c.enter(LifecycleFailed, defectReason(err))
 			return
 		case errors.Is(err, api.ErrStaleTerm):
 			// A demotion, not a fault. Another writer holds this channel's
@@ -147,6 +172,12 @@ func restartReason(attempt int, delay time.Duration, cause error) string {
 func demotionReason(cause error) string {
 	return fmt.Sprintf("demoted: %v", cause)
 }
+
+// defectReason is what /api/streams shows for a channel whose input cannot be
+// packaged as configured. It is the stage's own sentence and nothing else: the
+// detail is the two numbers or the track and address that disagree, and a prefix
+// naming the supervisor would push them past where an operator stops reading.
+func defectReason(cause error) string { return cause.Error() }
 
 // causeText renders a failure for a human. A panic is named as one, because "a
 // stage panicked" and "a stage returned an error" call for different reading.

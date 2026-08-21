@@ -1,0 +1,3 @@
+invalid configuration:
+  channels.news.inputs.main.tracks[0].codec: "aac" is an audio codec, but this track declares kind "video"
+  channels.news.inputs.main.tracks[1].codec: "hevc" is a video codec, but this track declares kind "audio"

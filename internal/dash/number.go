@@ -122,7 +122,8 @@ type adaptationSet struct {
 func adaptationSets(in api.ManifestInput) []adaptationSet {
 	byKind := map[packager.TrackKind][]api.InitRef{}
 	for _, ref := range in.Inits {
-		byKind[kindOf(ref)] = append(byKind[kindOf(ref)], ref)
+		kind := packager.KindOf(ref.ParamSets)
+		byKind[kind] = append(byKind[kind], ref)
 	}
 
 	groups := make([]adaptationSet, 0, len(byKind))
@@ -137,16 +138,6 @@ func adaptationSets(in api.ManifestInput) []adaptationSet {
 		groups = append(groups, adaptationSet{kind: kind, tracks: refs})
 	}
 	return groups
-}
-
-// kindOf maps a codec identity onto what a manifest groups by.
-func kindOf(ref api.InitRef) packager.TrackKind {
-	switch ref.ParamSets.Codec {
-	case api.CodecAAC, api.CodecAC3, api.CodecEAC3:
-		return packager.KindAudio
-	default:
-		return packager.KindVideo
-	}
 }
 
 func renderAdaptationSet(in api.ManifestInput, configID api.ConfigID, group adaptationSet) (*mpd.AdaptationSetType, error) {

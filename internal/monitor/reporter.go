@@ -87,9 +87,9 @@ const (
 func AllEdges() []Edge { return []Edge{EdgeIngestDemux, EdgeDemuxTrunk} }
 
 // Reporter is what one channel's media stages see of monitoring. Later phases add
-// methods — missed deadlines, re-anchors, a missing track — and each one is a
-// method here rather than a metric in the stage, so label cardinality stays a
-// decision this package makes.
+// methods — missed deadlines, re-anchors — and each one is a method here rather
+// than a metric in the stage, so label cardinality stays a decision this package
+// makes.
 //
 // A stage never depends on the whole of it. internal/packager declares the one
 // method it calls and internal/ingest declares the two it calls, each satisfied
@@ -113,6 +113,35 @@ type Reporter interface {
 
 	// State reports the channel's content condition.
 	State(s api.ChannelState)
+
+	// TrackMissing reports whether a declared track is producing nothing.
+	//
+	// It is per track because the channel-level state cannot answer the question
+	// an operator asks next: DEGRADED says some track is not producing, and this
+	// says which. A ladder loses one rendition far more often than it loses a
+	// channel, and the two need different responses.
+	//
+	// Both values are reported. Unlike freshness, where an absent series is the
+	// honest answer before a track's first segment, the declared track set is
+	// known the moment a Configuration opens — so a present track is a meaningful
+	// zero, and "is any track missing on this node" is a query that should not
+	// depend on whether one ever was.
+	TrackMissing(track api.TrackID, missing bool)
+
+	// Anchored reports how the channel established its PTS-to-grid map, and
+	// whether that source is deterministic across nodes (ADR-0002).
+	//
+	// The ADR asks for a metric flagging any channel running on arrival-time
+	// anchoring, because that is the set of channels that cannot participate in
+	// byte-identical or dual-writer scenarios: two NTP-synced nodes agree on the
+	// anchor unless their arrival of the same IDR straddles a grid boundary, and
+	// when it does they differ by exactly one segment for the life of the anchor.
+	//
+	// The determinism is the caller's to state rather than this package's to
+	// derive, for the same reason the edge labels are handed down: the anchor
+	// hierarchy is internal/config's vocabulary, and a copy of it here would be a
+	// second list to keep equal by eye. internal/channel imports both.
+	Anchored(source string, deterministic bool)
 
 	// Dropped reports units lost on an edge (ING-11, NFR-3).
 	Dropped(edge Edge, n int)
@@ -153,6 +182,18 @@ type channelHealth struct {
 	// the one channel that is losing spans among all the ones that are not.
 	refused map[api.TrackID]int64
 
+	// missing is the declared tracks and whether each is currently producing. It
+	// carries an entry per declared track from the moment a Configuration opens,
+	// because the track set is known then and a present track's zero is a fact
+	// rather than an absence.
+	missing map[api.TrackID]bool
+
+	// anchor is how this channel's grid was pinned, and whether that is
+	// reproducible on another node. Empty until a generation has opened, because
+	// before then the channel has no anchor to describe.
+	anchor        string
+	deterministic bool
+
 	// dropped and depth are the per-edge NFR-3 evidence. Unlike the freshness
 	// map, both carry a zero for every declared edge from the moment a channel
 	// exists: "nothing has been dropped" is the assertion the trunk edge is there
@@ -180,6 +221,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			produced: map[api.TrackID]time.Time{},
 			segments: map[api.TrackID]int64{},
 			refused:  map[api.TrackID]int64{},
+			missing:  map[api.TrackID]bool{},
 			dropped:  map[Edge]int64{},
 			depth:    map[Edge]int64{},
 		}
@@ -236,6 +278,24 @@ func (r channelReporter) State(s api.ChannelState) {
 
 	if channel, known := r.health.channels[r.channel]; known {
 		channel.state = s
+	}
+}
+
+func (r channelReporter) TrackMissing(track api.TrackID, missing bool) {
+	r.health.mu.Lock()
+	defer r.health.mu.Unlock()
+
+	if channel, known := r.health.channels[r.channel]; known {
+		channel.missing[track] = missing
+	}
+}
+
+func (r channelReporter) Anchored(source string, deterministic bool) {
+	r.health.mu.Lock()
+	defer r.health.mu.Unlock()
+
+	if channel, known := r.health.channels[r.channel]; known {
+		channel.anchor, channel.deterministic = source, deterministic
 	}
 }
 

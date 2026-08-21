@@ -28,6 +28,7 @@ func TestNullPipelineEventTrace(t *testing.T) {
 	recorder := newTraceRecorder()
 
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "5s"`),
 		Clock:  clock,
 		Logger: discardLogger(),
@@ -76,6 +77,7 @@ func TestTheHeartbeatCadenceIsTheConfiguredOne(t *testing.T) {
 	recorder := newTraceRecorder()
 
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "500ms"`),
 		Clock:  clock,
 		Logger: discardLogger(),
@@ -112,6 +114,7 @@ func TestHeartbeatAgeIsMeasuredOnTheHubsClock(t *testing.T) {
 	recorder := newTraceRecorder()
 
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1s"`),
 		Clock:  clock,
 		Logger: discardLogger(),
@@ -181,6 +184,7 @@ func TestStoppingAChannelLeavesNoGoroutineBehind(t *testing.T) {
 
 	clock := timing.NewScriptedClock(traceEpoch)
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}`),
 		Clock:  clock,
 		Logger: discardLogger(),
@@ -209,6 +213,7 @@ func TestStoppingAChannelLeavesNoGoroutineBehind(t *testing.T) {
 
 func TestChannelsStartInAStableOrder(t *testing.T) {
 	channels := New(Options{
+		Stages: NullStages,
 		Config: mustLoad(t, `channels: {"zulu": {}, "alpha": {}, "mike": {}}`),
 		Clock:  timing.NewScriptedClock(traceEpoch),
 		Logger: discardLogger(),

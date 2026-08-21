@@ -43,6 +43,28 @@ const (
 	KindAudio TrackKind = "audio"
 )
 
+// KindOf is the kind a codec identity implies.
+//
+// It lives here rather than in a renderer because "AAC is audio" is a fact about
+// the codec, and this is the package that owns codec identity. Both manifest
+// renderers group tracks by it — internal/dash into AdaptationSets, internal/hls
+// into a variant ladder and a rendition group — and two copies of the mapping
+// would be two lists to keep equal by eye, which is exactly how one protocol ends
+// up describing a track the other one does not.
+//
+// Anything that is not a known audio codec is video, which is deliberate rather
+// than lazy: a codec this package cannot describe is refused by name when its
+// descriptor is built, and refusing it there names the track and the codec. A
+// third kind here would only move that refusal somewhere it can say less.
+func KindOf(sets api.ParamSets) TrackKind {
+	switch sets.Codec {
+	case api.CodecAAC, api.CodecAC3, api.CodecEAC3:
+		return KindAudio
+	default:
+		return KindVideo
+	}
+}
+
 // TrackSpec is everything the packager needs about one track: what it carries,
 // what timescale its samples are counted in, and the parameter sets its init
 // segment is built from.

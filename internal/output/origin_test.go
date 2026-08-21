@@ -11,6 +11,8 @@ import (
 
 	_ "github.com/Eyevinn/fluxpackr/internal/dash" // registers the DASH renderer
 
+	"github.com/Eyevinn/fluxpackr/internal/hls" // registers both HLS renderers
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
@@ -226,6 +228,179 @@ func TestTheWriterAndTheOriginRenderThroughOneFunction(t *testing.T) {
 		if !strings.Contains(string(fromOrigin), fragment) {
 			t.Errorf("the origin's manifest does not carry %s", fragment)
 		}
+	}
+}
+
+// TestAConfigurationOpensInTheStateItWasGivenAndRecordsEveryChangeAfter: the
+// opening StateChange is part of the Configuration's first three rows, so a
+// Configuration that opened thinner than it was declared has to say so there rather
+// than by immediately contradicting itself. Everything after it is a transition, and
+// a closed writer records none — a state change appended after the closing row would
+// put a channel back in service in the log after it had stopped.
+func TestAConfigurationOpensInTheStateItWasGivenAndRecordsEveryChangeAfter(t *testing.T) {
+	_, written := fixture(t)
+
+	// The fixture states no opening condition, so it opened LIVE.
+	if got := states(t, written); len(got) != 1 || got[0] != monitor.ChannelLive {
+		t.Fatalf("the log opens with states %v, want just %s", got, monitor.ChannelLive)
+	}
+
+	if err := written.writer.PublishState(monitor.ChannelDegraded); err != nil {
+		t.Fatalf("PublishState: %v", err)
+	}
+	if got := states(t, written); len(got) != 2 || got[1] != monitor.ChannelDegraded {
+		t.Errorf("the log holds states %v, want the degraded transition appended", got)
+	}
+
+	if err := written.writer.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := written.writer.PublishState(monitor.ChannelLive); err != nil {
+		t.Errorf("PublishState after Close: %v", err)
+	}
+
+	got := states(t, written)
+	if got[len(got)-1] != monitor.ChannelStopped {
+		t.Errorf("the log ends in %s, want %s — a closed writer must not put a channel back in service",
+			got[len(got)-1], monitor.ChannelStopped)
+	}
+}
+
+// states lists the content conditions the log recorded, in order.
+func states(t *testing.T, written writtenChannel) []api.ChannelState {
+	t.Helper()
+
+	all, err := written.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+
+	var out []api.ChannelState
+	for _, event := range all {
+		if change, ok := event.(api.StateChange); ok {
+			out = append(out, change.State)
+		}
+	}
+	return out
+}
+
+// TestTheHLSDocumentsAreGoldensAtAFrozenViewInstant. Both documents go over the
+// route rather than through the renderer directly, because what is being pinned
+// here is the bridge: the same fixture is rendered inside internal/hls, so a diff
+// in one file and not the other says which side moved.
+func TestTheHLSDocumentsAreGoldensAtAFrozenViewInstant(t *testing.T) {
+	origin, _ := fixture(t)
+	nowMS := millis(originEpoch.Add(6 * time.Second))
+
+	for name, path := range map[string]string{
+		"index.m3u8": "/channels/ch-a/hls/index.m3u8?nowMS=" + nowMS,
+		"v720.m3u8":  "/channels/ch-a/hls/v720.m3u8?nowMS=" + nowMS,
+	} {
+		body, response := get(t, origin, path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, response.Code, body)
+		}
+		if got, want := response.Header().Get("Content-Type"), "application/vnd.apple.mpegurl"; got != want {
+			t.Errorf("%s Content-Type = %q, want %q (OUT-1)", name, got, want)
+		}
+		testgolden.Assert(t, name, body)
+	}
+}
+
+// TestAMediaPlaylistIsNarrowedToItsOwnTrack is the whole of the track selector as a
+// property: api.ManifestInput has no track field, so "this document is about v720"
+// exists only as a narrowed Inits — and if the narrowing were dropped, the playlist
+// would still render, from whichever rendition the map iterated first.
+func TestAMediaPlaylistIsNarrowedToItsOwnTrack(t *testing.T) {
+	origin, _ := fixture(t)
+	nowMS := millis(originEpoch.Add(6 * time.Second))
+
+	video, _ := get(t, origin, "/channels/ch-a/hls/v720.m3u8?nowMS="+nowMS)
+	audio, _ := get(t, origin, "/channels/ch-a/hls/a-main.m3u8?nowMS="+nowMS)
+
+	for _, c := range []struct {
+		track     string
+		body      []byte
+		neighbour string
+	}{
+		{track: "v720", body: video, neighbour: "a-main"},
+		{track: "a-main", body: audio, neighbour: "v720"},
+	} {
+		if want := `#EXT-X-MAP:URI="../1/` + c.track + `/init-1.mp4"`; !strings.Contains(string(c.body), want) {
+			t.Errorf("%s's playlist does not carry %s:\n%s", c.track, want, c.body)
+		}
+		if strings.Count(string(c.body), "#EXT-X-MAP:") != 1 {
+			t.Errorf("%s's playlist carries more than one EXT-X-MAP:\n%s", c.track, c.body)
+		}
+		if strings.Contains(string(c.body), c.neighbour) {
+			t.Errorf("%s's playlist mentions %s:\n%s", c.track, c.neighbour, c.body)
+		}
+		if got, want := strings.Count(string(c.body), "#EXTINF:"), 3; got != want {
+			t.Errorf("%s's playlist lists %d segments, want the %d that were written:\n%s",
+				c.track, got, want, c.body)
+		}
+	}
+}
+
+// TestEveryVariantTheLadderNamesIsFetchable: a multivariant playlist is a promise
+// about URLs, and a variant nobody can fetch is the one failure a player reports as
+// "the stream is broken" with nothing on this node to look at.
+func TestEveryVariantTheLadderNamesIsFetchable(t *testing.T) {
+	origin, _ := fixture(t)
+	nowMS := millis(originEpoch.Add(6 * time.Second))
+
+	ladder, _ := get(t, origin, "/channels/ch-a/hls/index.m3u8?nowMS="+nowMS)
+
+	named := 0
+	for _, line := range strings.Split(string(ladder), "\n") {
+		uri := line
+		if strings.HasPrefix(line, "#EXT-X-MEDIA:") {
+			_, quoted, found := strings.Cut(line, `URI="`)
+			if !found {
+				t.Errorf("an EXT-X-MEDIA tag names no URI: %s", line)
+				continue
+			}
+			uri, _, _ = strings.Cut(quoted, `"`)
+		} else if strings.HasPrefix(line, "#") || line == "" {
+			continue
+		}
+
+		named++
+		path := "/channels/ch-a/hls/" + uri + "?nowMS=" + nowMS
+		if body, response := get(t, origin, path); response.Code != http.StatusOK {
+			t.Errorf("GET %s = %d: %s", path, response.Code, body)
+		}
+	}
+	if named == 0 {
+		t.Fatalf("the ladder names no playlists at all:\n%s", ladder)
+	}
+}
+
+// TestAPlaylistForATrackTheConfigurationNeverCarriedIs404: from the read side, a
+// track that was never declared and a channel that does not exist are the same
+// fact, so they get the same answer. What must not happen is a 500 — a typo in a
+// URL is not this node's fault, and a 500 puts it in the wrong alert.
+func TestAPlaylistForATrackTheConfigurationNeverCarriedIs404(t *testing.T) {
+	origin, _ := fixture(t)
+
+	body, response := get(t, origin,
+		"/channels/ch-a/hls/nosuchtrack.m3u8?nowMS="+millis(originEpoch.Add(6*time.Second)))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("GET an unknown track's playlist = %d, want 404: %s", response.Code, body)
+	}
+	if !strings.Contains(string(body), "track") {
+		t.Errorf("the 404 body does not say what was missing: %s", body)
+	}
+}
+
+// TestTheMediaPlaylistKeyIsTheOneInternalHLSRegistered. The route table names the
+// registry key as a literal because this package must not import a renderer — the
+// ErrNoRenderer branch is what lets a build ship without one — so the two spellings
+// are held equal here instead, in the one place that can see both.
+func TestTheMediaPlaylistKeyIsTheOneInternalHLSRegistered(t *testing.T) {
+	if protocolHLSMedia != hls.ProtocolMedia {
+		t.Errorf("the origin routes %q to a renderer registered as %q",
+			protocolHLSMedia, hls.ProtocolMedia)
 	}
 }
 

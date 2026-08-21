@@ -41,7 +41,8 @@ const (
 	// wantUnits is how many access units a test waits for before it judges.
 	wantUnits = 40
 
-	edge = "ingest-demux"
+	edge      = "ingest-demux"
+	trunkEdge = "demux-trunk"
 )
 
 var (
@@ -383,6 +384,14 @@ const (
 
 func goroutineBaseline(t *testing.T) int {
 	t.Helper()
+	return settledGoroutines(t)
+}
+
+// settledGoroutines is the count once it has stopped climbing. It is the same
+// reading whether it is taken before a source starts or while one is running, which
+// is what lets the budget test subtract one from the other.
+func settledGoroutines(t *testing.T) int {
+	t.Helper()
 
 	settled := runtime.NumGoroutine()
 	deadline := time.Now().Add(goroutineSettleWindow)
@@ -412,4 +421,281 @@ func assertNoGoroutineGrowth(t *testing.T, baseline int) {
 			"a branch outliving its socket is the leak this topology grows first\n\n%s",
 			current, baseline, goroutineSettleWindow, buffer)
 	}
+}
+
+// The ladder tests below are the N-input case, and three inputs is the smallest N
+// that is genuinely N rather than "one, twice": it has two video renditions to
+// align and one audio track that belongs to neither, which is the shape a
+// pre-encoded ABR ladder actually arrives in (ADR-0012) and the shape
+// testdata/cases/channel-inputs declares.
+
+// ladderTracks is one declared track per input, the way a pre-encoded ladder is
+// configured: each input carries one rendition, and the demux session for that
+// input maps the one elementary stream of that kind it announces. The other PIDs in
+// the capture are unmapped, logged once, and otherwise untouched.
+func ladderTracks() []InputSpec {
+	return []InputSpec{
+		{Name: "hi", Tracks: []demux.TrackBinding{{ID: "v1080", Kind: demux.KindVideo}}},
+		{Name: "lo", Tracks: []demux.TrackBinding{{ID: "v540", Kind: demux.KindVideo}}},
+		{Name: "aud", Tracks: []demux.TrackBinding{{ID: "a-main", Kind: demux.KindAudio}}},
+	}
+}
+
+// TestThreeInputsBecomeOneStreamWithNothingDroppedBelowTheMerge is NFR-3's
+// asymmetry as an assertion. Above the merge a bounded window drops with gap
+// accounting and a non-zero count is ordinary operation on a lossy network; below
+// it there is no code path that could discard a unit, so a non-zero count on the
+// trunk edge is a bug in merge and nothing else.
+func TestThreeInputsBecomeOneStreamWithNothingDroppedBelowTheMerge(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	inputs := ladderTracks()
+	for i := range inputs {
+		inputs[i].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	}
+	reporter := &recordingReporter{}
+
+	units, drained := runLadder(t, inputs, reporter, func(conns []net.Conn) {
+		// Every input gets the same capture. What differs is what each one's
+		// configuration claims from it, which is exactly how a ladder of separate
+		// single-program streams is declared.
+		for _, datagram := range captureDatagrams(t)[:sentDatagrams] {
+			for _, conn := range conns {
+				if _, err := conn.Write(datagram); err != nil {
+					t.Errorf("writing a datagram: %v", err)
+					return
+				}
+			}
+		}
+	})
+	<-drained
+	assertNoGoroutineGrowth(t, baseline)
+
+	byTrack := map[api.TrackID]int{}
+	for _, unit := range units {
+		byTrack[unit.TrackID]++
+	}
+	for _, track := range []api.TrackID{"v1080", "v540", "a-main"} {
+		if byTrack[track] == 0 {
+			t.Errorf("track %s produced no access units; three inputs did not merge into one stream", track)
+		}
+	}
+	if got := len(byTrack); got != 3 {
+		t.Errorf("the merged stream carries %d tracks, want the three declared ones: %v", got, byTrack)
+	}
+
+	if dropped := reporter.dropped(trunkEdge); dropped != 0 {
+		t.Errorf("%d units were dropped below the merge; NFR-3 forbids dropping on this edge at all", dropped)
+	}
+	if depth := reporter.maxDepth(trunkEdge); depth == 0 {
+		t.Error("the trunk edge never reported a queue depth, so nothing is watching the edge that must not drop")
+	}
+}
+
+// TestOneBranchDyingLeavesTheChannelRunningOnTheRest is ADR-0012's mid-stream
+// posture, and the reason the fan-in is inside the source rather than in the hub.
+// A branch that cannot bind reconnects on its own; had it been a hub-visible stage,
+// one dead input would have restarted the whole channel and taken the healthy
+// renditions down with it — the wrong blast radius.
+func TestOneBranchDyingLeavesTheChannelRunningOnTheRest(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	inputs := ladderTracks()
+	inputs[0].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	inputs[1].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	// A multicast group joined on an interface this host does not have. The bind
+	// fails every time and for the same reason, which is what a mistyped interface
+	// or a group with no route looks like — and unlike a silent socket it is a
+	// failure the branch reports rather than one only the freshness SLI can see.
+	inputs[2].Address = Address{
+		Transport: TransportUDP, Host: "239.0.0.7", Port: freePort(t), Interface: "nope0",
+	}
+
+	reporter := &recordingReporter{}
+	units, drained := runLadder(t, inputs, reporter, func(conns []net.Conn) {
+		// Only the two healthy inputs are fed. Nothing is listening on the third
+		// port, so writing to it would fail the send rather than the branch, which
+		// is the opposite of what this test is about.
+		for _, datagram := range captureDatagrams(t)[:sentDatagrams] {
+			for _, conn := range conns[:2] {
+				if _, err := conn.Write(datagram); err != nil {
+					t.Errorf("writing a datagram: %v", err)
+					return
+				}
+			}
+		}
+	})
+	<-drained
+	assertNoGoroutineGrowth(t, baseline)
+
+	byTrack := map[api.TrackID]int{}
+	for _, unit := range units {
+		byTrack[unit.TrackID]++
+	}
+	for _, track := range []api.TrackID{"v1080", "v540"} {
+		if byTrack[track] == 0 {
+			t.Errorf("track %s stopped producing because a different input died", track)
+		}
+	}
+	if byTrack["a-main"] != 0 {
+		t.Errorf("the dead branch produced %d units", byTrack["a-main"])
+	}
+}
+
+// TestTheGoroutineBudgetIsThreePerBranchPlusThree holds the number in this
+// package's own charter comment to account. It is asserted exactly rather than as
+// an upper bound: a fourth goroutine per branch added without a thought is the way
+// a per-channel cost becomes a per-node problem at fifty channels, and an
+// inequality would let it through.
+func TestTheGoroutineBudgetIsThreePerBranchPlusThree(t *testing.T) {
+	inputs := ladderTracks()
+	for i := range inputs {
+		inputs[i].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	}
+
+	baseline := goroutineBaseline(t)
+
+	source := Composite(CompositeOptions{
+		Channel: "ladder",
+		Clock:   timing.NewScriptedClock(epoch),
+		// A cadence longer than the test, so no heartbeat fires and the count is
+		// about the topology rather than about timing.
+		Heartbeat: time.Hour,
+		Inputs:    inputs,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	units, events, err := source(ctx)
+	if err != nil {
+		cancel()
+		t.Fatalf("starting the source: %v", err)
+	}
+
+	// The connect events are read on this goroutine, so nothing the test itself
+	// starts is inside the measurement below.
+	for range inputs {
+		select {
+		case <-events:
+		case <-time.After(5 * time.Second):
+			cancel()
+			t.Fatal("the source never reported that it bound all three inputs")
+		}
+	}
+
+	const perBranch, fixed = 3, 3
+	want := baseline + perBranch*len(inputs) + fixed
+	if got := settledGoroutines(t); got != want {
+		t.Errorf("three branches cost %d goroutines against a baseline of %d, want %d "+
+			"(%d per branch — reader, heartbeat, forwarder — plus %d: merge, the event closer, the event fan-in)",
+			got, baseline, want, perBranch, fixed)
+	}
+
+	cancel()
+	for range units {
+	}
+	for range events {
+	}
+	assertNoGoroutineGrowth(t, baseline)
+}
+
+// runLadder starts an N-input source, waits for every branch to have tried its
+// address once, runs send against one connection per input, and returns the merged
+// access units.
+//
+// It waits for one event per input rather than for N SourceConnected events, so a
+// branch that cannot bind at all is a case this helper covers rather than a
+// deadlock: a bind failure reports SourceLost, which is still that branch saying it
+// has tried.
+func runLadder(
+	t *testing.T, inputs []InputSpec, reporter Reporter, send func([]net.Conn),
+) ([]api.MediaUnit, <-chan struct{}) {
+	t.Helper()
+
+	source := Composite(CompositeOptions{
+		Channel:       "ladder",
+		Clock:         timing.NewScriptedClock(epoch),
+		Heartbeat:     time.Hour,
+		RedialDelay:   time.Second,
+		ReorderWindow: 8,
+		Report:        reporter,
+		Edge:          edge,
+		TrunkEdge:     trunkEdge,
+		Inputs:        inputs,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	units, events, err := source(ctx)
+	if err != nil {
+		cancel()
+		t.Fatalf("starting the source: %v", err)
+	}
+
+	tried := map[string]bool{}
+	deadline := time.After(5 * time.Second)
+	for len(tried) < len(inputs) {
+		select {
+		case <-deadline:
+			cancel()
+			t.Fatalf("only %d of %d inputs reported binding", len(tried), len(inputs))
+		case event, open := <-events:
+			if !open {
+				cancel()
+				t.Fatal("the source's event channel closed before every input had tried")
+			}
+			tried[event.Detail] = true
+		}
+	}
+	go func() {
+		for range events {
+		}
+	}()
+
+	var (
+		mu        sync.Mutex
+		collected []api.MediaUnit
+		enough    = make(chan struct{})
+		once      sync.Once
+	)
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		for unit := range units {
+			mu.Lock()
+			collected = append(collected, unit)
+			if len(collected) >= wantUnits {
+				once.Do(func() { close(enough) })
+			}
+			mu.Unlock()
+		}
+	}()
+
+	conns := make([]net.Conn, 0, len(inputs))
+	for _, input := range inputs {
+		conn, dialErr := net.Dial("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(input.Address.Port)))
+		if dialErr != nil {
+			cancel()
+			t.Fatalf("dialling %s: %v", input.Name, dialErr)
+		}
+		conns = append(conns, conn)
+	}
+	send(conns)
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+
+	select {
+	case <-enough:
+	case <-time.After(10 * time.Second):
+		cancel()
+		<-drained
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("%d access units arrived in ten seconds, want %d", len(collected), wantUnits)
+	}
+
+	cancel()
+
+	mu.Lock()
+	defer mu.Unlock()
+	return append([]api.MediaUnit(nil), collected...), drained
 }

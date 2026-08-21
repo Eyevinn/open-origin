@@ -53,8 +53,8 @@ func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
 		"/",
 		"/index.mpd",
 		"/channels/ch-a",
-		"/channels/ch-a/hls/index.m3u8",
 		"/channels/ch-a/dash/timeline.mpd",
+		"/channels/ch-a/hls/index.m3u",
 		"/channel/1/video/42.m4s",
 	} {
 		if got := status(t, listeners.PublicAddr(), path); got != http.StatusNotFound {
@@ -68,17 +68,26 @@ func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
 	// body. The origin says why; an unmounted path is the router's own empty 404.
 	// Without this the negative test above would pass just as well against a
 	// handler with no routes at all.
-	code, mounted := response(t, listeners.PublicAddr(), "/channels/ch-a/dash/manifest.mpd")
-	if code != http.StatusNotFound {
-		t.Fatalf("the manifest route over an empty timeline = %d, want 404", code)
-	}
-	if !strings.Contains(mounted, "configuration") {
-		t.Errorf("the manifest route's 404 body is %q; the route is not mounted at all", mounted)
+	for _, path := range []string{
+		"/channels/ch-a/dash/manifest.mpd",
+		"/channels/ch-a/hls/index.m3u8",
+		"/channels/ch-a/hls/v720.m3u8",
+	} {
+		code, mounted := response(t, listeners.PublicAddr(), path)
+		if code != http.StatusNotFound {
+			t.Fatalf("%s over an empty timeline = %d, want 404", path, code)
+		}
+		if !strings.Contains(mounted, "configuration") {
+			t.Errorf("%s answered %q; the route is not mounted at all", path, mounted)
+		}
 	}
 
-	_, unmounted := response(t, listeners.PublicAddr(), "/channels/ch-a/hls/index.m3u8")
+	// timeline.mpd is Phase 4's second DASH addressing mode, and until it is a route
+	// it is the negative control: an unmounted path is answered by the router with
+	// nothing to say.
+	_, unmounted := response(t, listeners.PublicAddr(), "/channels/ch-a/dash/timeline.mpd")
 	if strings.Contains(unmounted, "configuration") {
-		t.Errorf("an unmounted path answered %q; this build serves no HLS yet", unmounted)
+		t.Errorf("an unmounted path answered %q; this build serves one DASH mode", unmounted)
 	}
 }
 

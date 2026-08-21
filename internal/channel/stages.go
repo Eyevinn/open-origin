@@ -2,6 +2,8 @@ package channel
 
 import (
 	"log/slog"
+	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -81,9 +83,13 @@ func Stages(o Options) hub.Stages {
 		// honest state of a node being set up rather than a channel that looks
 		// alive and carries no media.
 		//
-		// The edge label is handed down rather than named in internal/ingest,
-		// because a stage that named its own label would be a second vocabulary
-		// for one fact. This is the package that can see both.
+		// The edge labels are handed down rather than named in internal/ingest,
+		// because a stage that named its own labels would be a second vocabulary
+		// for one fact. This is the package that can see both. There are two of
+		// them because NFR-3 gives the two edges opposite loss policies: above the
+		// merge a bounded window may drop with gap accounting, and below it
+		// dropping is forbidden, so the trunk's counter is an assertion that stays
+		// at zero rather than a measurement.
 		source := ingest.Composite(ingest.CompositeOptions{
 			Channel:   stage.ID,
 			Inputs:    inputs(stage.Config),
@@ -91,8 +97,15 @@ func Stages(o Options) hub.Stages {
 			Heartbeat: stage.Config.HeartbeatInterval.Duration(),
 			Report:    report,
 			Edge:      monitor.EdgeIngestDemux,
+			TrunkEdge: monitor.EdgeDemuxTrunk,
 			Logger:    o.Logger,
 		})
+
+		// The anchor source the channel pins its grid with. Validation refuses
+		// every branch this build does not implement, so what reaches here is
+		// arrival-time — but the metric ADR-0002 asks for reports what the channel
+		// declared rather than what the build supports, so the two stay separate.
+		anchorSource := stage.Config.AnchorSource
 
 		sink := NewSink(SinkOptions{
 			Channel:         stage.ID,
@@ -105,7 +118,15 @@ func Stages(o Options) hub.Stages {
 			ChunkDuration:   stage.Config.ChunkDuration.Duration(),
 			Window:          stage.Config.Window.Duration(),
 			Classification:  classificationPolicy(stage.Config),
-			Report:          announceRefusals(report, o.Logger, stage.ID),
+			StartPolicy:     stage.Config.StartPolicy,
+			StartGrace:      defaultStartGrace(stage.Config.SegmentDuration.Duration()),
+			AnchorSource:    anchorSource,
+			// Every M1 channel is on arrival-time anchoring, so this is false
+			// for all of them today. It is computed rather than hardcoded
+			// because the series exists to say which channels stop carrying
+			// the ±1-segment risk as the in-stream sources land.
+			DeterministicAnchor: config.DeterministicAnchor(anchorSource),
+			Report:              announceRefusals(report, o.Logger, stage.ID),
 		})
 		return source, nil, sink.Drain
 	}
@@ -158,14 +179,16 @@ func bindings(input config.Input) []demux.TrackBinding {
 //
 // A track is declared once and appears in one input, because a track name is a
 // storage-key component: the same name arriving on two inputs would be two streams
-// of bytes competing for one key. The flattening keeps the first and leaves the
-// duplicate for the alignment checks that land with the ladder.
+// of bytes competing for one key. internal/config refuses that at validation, so
+// the dedup below is a belt rather than a rule — a ChannelConfig that reached here
+// has already been checked.
 func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 	seen := map[api.TrackID]bool{}
 	tracks := make([]trackSpec, 0, len(cfg.Inputs))
 
 	for _, name := range cfg.InputNames() {
-		for _, declared := range cfg.Inputs[name].Tracks {
+		input := cfg.Inputs[name]
+		for _, declared := range input.Tracks {
 			id := api.TrackID(declared.Name)
 			if seen[id] {
 				continue
@@ -178,10 +201,23 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 				// stream and not in the boxes, so if it is dropped here the
 				// manifest states a heuristic and nothing says so.
 				bandwidth: declared.Bandwidth,
+				// Where this track was meant to come from. It travels with the
+				// declaration because the one message a rejected start has to
+				// carry is which address produced nothing — a track name alone
+				// sends an operator looking through the config for it.
+				input:   name,
+				address: address(input.Address),
 			})
 		}
 	}
 	return tracks
+}
+
+// address renders an input's address the way a log line and a rejection reason
+// want it. It is this package's rendering rather than internal/ingest's because a
+// channel can be rejected before a source is ever built.
+func address(a config.Address) string {
+	return a.Transport + "://" + net.JoinHostPort(a.Host, strconv.Itoa(a.Port))
 }
 
 // kindOf maps the declared kind onto the packager's.

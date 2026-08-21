@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -619,6 +620,20 @@ func (w *recordingWriter) segment(track api.TrackID, seg int64) ([]byte, bool) {
 	return recorded.body.Bytes(), recorded.complete
 }
 
+// completed lists the segment numbers a track completed, in order. It is the
+// per-track view the degraded-operation test reads: which segments this track
+// finished, independently of what any other track did.
+func (w *recordingWriter) completed(track api.TrackID) []int64 {
+	var out []int64
+	for key, recorded := range w.segments {
+		if key.track == track && recorded.complete {
+			out = append(out, key.seg)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // began reports whether BeginSegment was called for a segment. It is a different
 // question from whether anything was appended: a segment that holds fewer samples
 // than a chunk is open with nothing flushed yet, which is the ordinary state of the
@@ -794,4 +809,117 @@ func TestADemotionStillFailsTheStage(t *testing.T) {
 	if !errors.Is(failed, api.ErrStaleTerm) {
 		t.Errorf("Push failed with %v, want an error that is api.ErrStaleTerm", failed)
 	}
+}
+
+// TestADeadRenditionStopsProducingWhileHealthyOnesKeepCompleting is the property
+// the whole per-track fragmenter design exists for, and it is worth asserting
+// rather than assuming: nothing in this package synchronizes the tracks, so
+// degraded operation is supposed to fall out for free. "For free" and "by accident"
+// look identical until something is holding one track's completion behind another's,
+// which is exactly what a shared segment closer or a global watermark would do.
+//
+// Four tracks, three of which run for the whole fixture while the fourth stops a
+// third of the way in. The healthy ones must complete every segment the fixture
+// covers, at their own boundaries, with the dead one contributing nothing.
+func TestADeadRenditionStopsProducingWhileHealthyOnesKeepCompleting(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer: written,
+		Tracks: []TrackSpec{
+			renditionSpec("v1080"), renditionSpec("v720"), renditionSpec("v540"), audioSpec(),
+		},
+		Clock: frozenClock{at: packagerEpoch},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// v540 goes silent after the first segment; the others run the whole fixture.
+	dead := api.TrackID("v540")
+	deadUntil := int64(0)
+	for _, unit := range ladderUnits() {
+		if unit.Unit.TrackID == dead {
+			if deadUntil == 0 {
+				deadUntil = unit.Segment + 1
+			}
+			if unit.Segment >= deadUntil {
+				continue
+			}
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push(%s, %d): %v", unit.Unit.TrackID, unit.Segment, err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	healthy := written.completed("v1080")
+	if len(healthy) < 2 {
+		t.Fatalf("v1080 completed %d segments, want the fixture's several", len(healthy))
+	}
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		if got := written.completed(track); !equalInt64Slices(got, healthy) {
+			t.Errorf("%s completed %v while v1080 completed %v; a dead rendition held a healthy one back",
+				track, got, healthy)
+		}
+	}
+
+	// The dead rendition completed what it had and then nothing. It is not an
+	// error and it is not a gap in anyone else's numbering.
+	stalled := written.completed(dead)
+	if len(stalled) == 0 {
+		t.Error("the rendition that stopped completed nothing at all, not even what it had")
+	}
+	if len(stalled) >= len(healthy) {
+		t.Errorf("the rendition that stopped completed %v, as many as the healthy %v",
+			stalled, healthy)
+	}
+	for _, seg := range stalled {
+		if seg >= deadUntil {
+			t.Errorf("the dead rendition completed segment %d, past where its units stopped", seg)
+		}
+	}
+}
+
+// renditionSpec is one video rendition of a ladder. The parameter sets are shared
+// because a pre-encoded ladder's renditions differ in bitrate and resolution and
+// this test is about neither: what it exercises is that four fragmenters advance
+// independently.
+func renditionSpec(id api.TrackID) TrackSpec {
+	spec := videoSpec()
+	spec.ID = id
+	return spec
+}
+
+// ladderUnits is the fixture with its video units replayed under three rendition
+// names, interleaved in arrival order the way a merge delivers them.
+func ladderUnits() []timing.GridUnit {
+	renditions := []api.TrackID{"v1080", "v720", "v540"}
+
+	var out []timing.GridUnit
+	for _, unit := range fixtureUnits() {
+		if unit.Unit.TrackID != "v720" {
+			out = append(out, unit)
+			continue
+		}
+		for _, rendition := range renditions {
+			copied := unit
+			copied.Unit.TrackID = rendition
+			out = append(out, copied)
+		}
+	}
+	return out
+}
+
+func equalInt64Slices(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

@@ -1,0 +1,3 @@
+invalid configuration:
+  channels.news.inputs.muxed.tracks[0].pid: must be set: input muxed declares 2 video tracks, and without a pid selector which elementary stream each one names is decided by PMT order
+  channels.news.inputs.muxed.tracks[1].pid: must be set: input muxed declares 2 video tracks, and without a pid selector which elementary stream each one names is decided by PMT order

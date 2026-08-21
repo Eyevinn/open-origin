@@ -29,8 +29,12 @@ type Options struct {
 	// Logger is the one logger; nothing under internal/ calls slog.Default.
 	Logger *slog.Logger
 
-	// Stages builds each channel's pipeline. Zero means NullStages, which is the
-	// only topology M0 has.
+	// Stages builds each channel's pipeline. It is required: there is no
+	// topology this package could default to now that a real pipeline exists,
+	// and the one it used to default to — a null chain that reports liveness and
+	// writes nothing — is the most expensive possible mistake to make silently.
+	// A channel wired that way looks alive in every signal the node exports and
+	// serves no media at all.
 	Stages Stages
 
 	// Store and Timeline are where every channel's write chain lands. They are
@@ -77,10 +81,18 @@ type Hub struct {
 
 // New builds a hub over a configuration snapshot. No channel exists until Start:
 // construction is not admission, and admission is not a goroutine.
+//
+// A nil Stages panics. New has no error return and the alternatives are all
+// worse: defaulting to a null topology is what this change removed, and failing
+// every channel at runtime would report a composition-root wiring bug through
+// the same lifecycle an operator reads a broken input from. Stages is not
+// operator input — no configuration can produce a nil one — so the only way here
+// is a programming error at the one call site that wires the node, discovered at
+// process start rather than at the first frame. Registering a renderer takes the
+// same posture (api.RegisterRenderer).
 func New(o Options) *Hub {
-	stages := o.Stages
-	if stages == nil {
-		stages = NullStages
+	if o.Stages == nil {
+		panic("hub: Options.Stages is required; a hub with no topology would supervise nothing")
 	}
 	owns := o.Owns
 	if owns == nil {
@@ -97,7 +109,7 @@ func New(o Options) *Hub {
 	return &Hub{
 		clk:      o.Clock,
 		logger:   o.Logger,
-		stages:   stages,
+		stages:   o.Stages,
 		store:    segments,
 		timeline: events,
 		owns:     owns,

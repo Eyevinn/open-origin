@@ -137,6 +137,76 @@ func declaredFixtureTracks() []trackSpec {
 	}
 }
 
+// ladderTracks is the three-input ABR ladder examples/abr-ladder.cue declares,
+// minus the audio-only leg: three video renditions and one audio track, with three
+// different declared bitrates so a value attached to the wrong rendition is visible.
+func ladderTracks() []trackSpec {
+	return []trackSpec{
+		{id: "v1080", kind: kindOf("video"), timescale: timing.VideoTimescale, bandwidth: 6_000_000},
+		{id: "v720", kind: kindOf("video"), timescale: timing.VideoTimescale, bandwidth: 3_000_000},
+		{id: "v540", kind: kindOf("video"), timescale: timing.VideoTimescale, bandwidth: 1_200_000},
+		{id: "a-main", kind: kindOf("audio"), timescale: timing.AudioTimescale, bandwidth: 128_000},
+	}
+}
+
+// ladderFixture turns the one-rendition golden into a ladder by replaying its video
+// units under three names.
+//
+// That is what a pre-encoded ladder *is* for everything downstream of the merge: one
+// process, one source, aligned IDRs, so the three renditions carry the same
+// timestamps and the same random-access points. The payload bytes would differ in
+// reality and nothing in the trunk reads them — the grid position comes from the
+// timestamp and the sample flags from RandomAccess — so copying them keeps the
+// fixture derived from real ffmpeg output instead of inventing three.
+//
+// The units stay in arrival order, interleaved across four tracks, which is the
+// property that makes the alignment assertion mean something: four fragmenters
+// advance independently and nothing synchronizes them.
+func ladderFixture(units []fixtureUnit) []fixtureUnit {
+	renditions := []api.TrackID{"v1080", "v720", "v540"}
+
+	out := make([]fixtureUnit, 0, len(units)*len(renditions))
+	for _, unit := range units {
+		if unit.track != "v720" {
+			out = append(out, unit)
+			continue
+		}
+		for _, rendition := range renditions {
+			copied := unit
+			copied.track = rendition
+			out = append(out, copied)
+		}
+	}
+	return out
+}
+
+// withoutTrack drops one track from a fixture, which is how an input that never
+// arrives is expressed: the other legs are healthy and this one says nothing about
+// itself for the whole stream.
+func withoutTrack(units []fixtureUnit, track api.TrackID) []fixtureUnit {
+	out := make([]fixtureUnit, 0, len(units))
+	for _, unit := range units {
+		if unit.track != track {
+			out = append(out, unit)
+		}
+	}
+	return out
+}
+
+// silenceBetween drops one track's units inside an arrival window, which is an
+// input lost mid-stream and recovered: it produced media, stopped while its
+// neighbours kept going, and came back.
+func silenceBetween(units []fixtureUnit, track api.TrackID, from, to time.Duration) []fixtureUnit {
+	out := make([]fixtureUnit, 0, len(units))
+	for _, unit := range units {
+		if unit.track == track && unit.arrivalOffset > from && unit.arrivalOffset < to {
+			continue
+		}
+		out = append(out, unit)
+	}
+	return out
+}
+
 // fixtureReader is a cursor over the fixture's fixed-width encoding. It records the
 // first error and then reads zeros, so a truncated file produces one message rather
 // than a panic.
@@ -185,4 +255,36 @@ func (r *fixtureReader) fail(wanted int) {
 	if r.err == nil {
 		r.err = fmt.Errorf("the fixture ends at byte %d with %d more expected", r.pos, wanted)
 	}
+}
+
+// withCadence re-marks one track's random-access points to every nth video unit of
+// that track, so a fixture can carry a rendition whose encoder used a different -g
+// from its siblings'.
+//
+// ladderFixture copies one capture unit into three renditions, which gives every
+// rendition the same cadence by construction — the one thing a ladder's alignment
+// checks exist to catch is therefore the one thing that fixture cannot express.
+func withCadence(units []fixtureUnit, track api.TrackID, every int) []fixtureUnit {
+	return withCadencePhase(units, track, every, 0)
+}
+
+// withCadencePhase is withCadence with the cadence shifted, so a fixture can carry
+// a rendition whose IDRs keep the right interval and land in the wrong places.
+//
+// That is the case neither alignment check can see: the cadence divides d, every
+// timescale is exact, and the segments are still numbered on the shared grid, so
+// the media sequence numbers agree across variants. What does not agree is where a
+// random access point falls, and a segment whose first sample is not a sync sample
+// is one a player switching in cannot decode from.
+func withCadencePhase(units []fixtureUnit, track api.TrackID, every, offset int) []fixtureUnit {
+	out := make([]fixtureUnit, 0, len(units))
+	seen := 0
+	for _, unit := range units {
+		if unit.track == track {
+			unit.randomAccess = (seen-offset)%every == 0 && seen >= offset
+			seen++
+		}
+		out = append(out, unit)
+	}
+	return out
 }
