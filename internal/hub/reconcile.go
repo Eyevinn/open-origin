@@ -28,7 +28,7 @@ import (
 // ReconcileAction is what the diff decided for one channel.
 type ReconcileAction string
 
-// The five decisions a reapply can make about a channel.
+// The six decisions a reapply can make about a channel.
 const (
 	// ReconcileUnchanged is the important one: same hash, still live, so the
 	// channel is not touched and not notified.
@@ -37,10 +37,25 @@ const (
 	// ReconcileStart is a channel the new generation added.
 	ReconcileStart ReconcileAction = "start"
 
-	// ReconcileRestart is a channel whose ChannelConfig changed, or one in a
-	// terminal lifecycle that a reapply is entitled to try again — which is how
-	// an operator recovers a failed channel.
+	// ReconcileRestart is a channel whose ChannelConfig changed in a way the
+	// running pipeline captured, or one in a terminal lifecycle that a reapply
+	// is entitled to try again — which is how an operator recovers a failed
+	// channel.
 	ReconcileRestart ReconcileAction = "restart"
+
+	// ReconcileUpdate is a channel whose ChannelConfig changed only in fields it
+	// re-reads from the live snapshot (config.LiveFields — window, today). The
+	// goroutine is not touched: the edit is already in effect, because the
+	// origin resolves window per request and the store's janitor per sweep, and
+	// the only thing left to do is record the new hash so /api/streams stops
+	// reporting the old one.
+	//
+	// It is a distinct action from Unchanged rather than folded into it, because
+	// the two are different facts an operator reads differently: unchanged means
+	// nothing moved, update means the depth a viewer can seek just changed
+	// without the channel going off air. Which of those happened is exactly what
+	// somebody watching a reapply is trying to find out.
+	ReconcileUpdate ReconcileAction = "update"
 
 	// ReconcileStop is a channel the new generation dropped.
 	ReconcileStop ReconcileAction = "stop"
@@ -72,6 +87,8 @@ func (s ReconcileStep) Detail() string {
 		return fmt.Sprintf("start (hash %s)", s.To)
 	case ReconcileRestart:
 		return fmt.Sprintf("restart (hash %s -> %s)", s.From, s.To)
+	case ReconcileUpdate:
+		return fmt.Sprintf("update (hash %s -> %s)", s.From, s.To)
 	case ReconcileStop:
 		return fmt.Sprintf("stop (hash %s)", s.From)
 	case ReconcileReject:
@@ -110,6 +127,14 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 			h.stopChannel(ctx, step.Channel)
 		}
 	}
+	// Updates run before the rebuilds, so a generation that updates one channel
+	// and restarts another does not leave the update waiting behind a drain it
+	// has nothing to do with.
+	for _, step := range plan {
+		if step.Action == ReconcileUpdate {
+			h.updateChannel(step.Channel, next.Channels[step.Channel])
+		}
+	}
 	for _, step := range plan {
 		switch step.Action {
 		case ReconcileStart, ReconcileRestart, ReconcileReject:
@@ -120,8 +145,9 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 			// longer admits must not keep running behind its own rejection.
 			h.stopChannel(ctx, step.Channel)
 			h.startChannel(lifetime, step.Channel, next.Channels[step.Channel])
-		case ReconcileUnchanged, ReconcileStop:
-			// Nothing to do: unchanged is the point, and stops already ran.
+		case ReconcileUnchanged, ReconcileStop, ReconcileUpdate:
+			// Nothing to do here: unchanged is the point, and stops and updates
+			// already ran.
 		}
 	}
 	return plan
@@ -201,9 +227,22 @@ func (h *Hub) plan(next *config.Config) []ReconcileStep {
 			// New, or refused last time and admitted now.
 			steps = append(steps, ReconcileStep{Channel: id, Action: ReconcileStart, To: hash})
 			running++
+		case state.RestartHash == chCfg.RestartHash() && !isTerminal(state.Lifecycle):
+			// The hash moved but only in fields the channel re-reads live
+			// (config.LiveFields), and the channel is healthy — so the edit is
+			// already in effect and tearing the pipeline down would cost a
+			// visible restart to deliver a change that has already happened.
+			//
+			// The terminal check is not redundant with the branch above it: a
+			// failed channel whose only edit was a window change still has to
+			// be rebuilt, because a reapply is how an operator recovers one and
+			// an update would leave it failed with a fresh hash.
+			steps = append(steps, ReconcileStep{
+				Channel: id, Action: ReconcileUpdate, From: state.ConfigHash, To: hash,
+			})
 		default:
-			// A changed ChannelConfig, or a terminal channel a reapply is
-			// entitled to try again.
+			// A changed ChannelConfig the pipeline captured, or a terminal
+			// channel a reapply is entitled to try again.
 			steps = append(steps, ReconcileStep{
 				Channel: id, Action: ReconcileRestart, From: state.ConfigHash, To: hash,
 			})
@@ -222,6 +261,27 @@ func sortedIDs(states map[api.ChannelID]State) []api.ChannelID {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+// updateChannel hands a running channel its new configuration in place. It
+// takes no context and cannot fail: there is nothing to drain, because the only
+// fields that reach here are ones the channel resolves from the live snapshot
+// anyway (config.LiveFields), so this call moves a record and not a pipeline.
+//
+// A channel that has gone away between the plan and the execution is a no-op
+// rather than an error. The plan is a decision about a state that may have moved
+// on — the same reading stopChannel already gives an absent channel — and the
+// alternative is a reapply that fails because a channel it was going to leave
+// alone stopped on its own.
+func (h *Hub) updateChannel(id api.ChannelID, cfg config.ChannelConfig) {
+	h.mu.RLock()
+	channel, running := h.channels[id]
+	h.mu.RUnlock()
+
+	if !running {
+		return
+	}
+	channel.Update(cfg)
 }
 
 // stopChannel drains a channel and forgets it. The rebuild that follows a

@@ -1,0 +1,246 @@
+package channel
+
+import (
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// A paramset change is the one boundary ADR-0008 never debounces: M1 carries
+// parameter sets out of band only (PKG-1), so a track that states a new SPS/PPS
+// or AudioSpecificConfig is stating a fact rather than evidence to corroborate.
+// These tests drive that fact straight through the real Sink, with a
+// hand-built unit stream rather than the committed capture — the capture
+// carries one Configuration by construction, and a resolution change needs a
+// second one nobody recorded.
+
+const (
+	reconfVideoStep = 3600 // 25 fps on a 90 kHz clock
+	reconfAudioStep = 1920 // one 1024-sample AAC frame at 48 kHz, on a 90 kHz clock
+	reconfGOP       = 50   // 2 s at 25 fps — exactly the default segment duration
+)
+
+// reconf720SPS/PPS and reconf1080SPS/PPS are two distinct, real, parseable AVC
+// parameter sets — the same bytes internal/hls's own ladder fixture carries for
+// 720p and 1080p, copied rather than imported: each package in this tree keeps
+// its own literal fixture bytes rather than coupling to another's test file.
+var (
+	reconf720SPS = []byte{
+		0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10,
+		0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x83,
+		0x19, 0x60,
+	}
+	reconf1080SPS = []byte{
+		0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0,
+		0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x3c,
+		0x60, 0xc6, 0x58,
+	}
+	reconfPPS = []byte{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0}
+
+	reconfASC = []byte{0x11, 0x90} // AAC-LC, 48 kHz, stereo
+)
+
+// reconfigureUnits builds an eight-second stream on the fixture's declared
+// track set: 200 video frames (four 2 s GOPs) and 375 audio frames, arriving
+// in the order a transport delivers them. The third GOP's IDR (frame 100,
+// four seconds in) restates the AVC parameter sets under a different
+// resolution; nothing about the audio track changes.
+func reconfigureUnits(base time.Time) []api.MediaUnit {
+	var units []api.MediaUnit
+
+	for frame := 0; frame < 200; frame++ {
+		pts := int64(frame) * reconfVideoStep
+		unit := api.MediaUnit{
+			TrackID:      "v720",
+			Payload:      []byte{0x00, 0x00, 0x00, 0x01, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    base.Add(time.Duration(pts) * time.Second / 90000),
+			RandomAccess: frame%reconfGOP == 0,
+		}
+		switch frame {
+		case 0:
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf720SPS, reconfPPS}}
+		case 2 * reconfGOP:
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS}}
+		}
+		units = append(units, unit)
+	}
+
+	for frame := 0; frame < 375; frame++ {
+		pts := int64(frame) * reconfAudioStep
+		unit := api.MediaUnit{
+			TrackID:      "a-main",
+			Payload:      []byte{0x21, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    base.Add(time.Duration(pts) * time.Second / 90000),
+			RandomAccess: true,
+		}
+		if frame == 0 {
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{reconfASC}}
+		}
+		units = append(units, unit)
+	}
+
+	sort.SliceStable(units, func(i, j int) bool { return units[i].ArrivalTS.Before(units[j].ArrivalTS) })
+	return units
+}
+
+// runReconfigure drains reconfigureUnits through a real Sink and returns what
+// landed in the store and the timeline.
+func runReconfigure(t *testing.T) trunkRun {
+	t.Helper()
+
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	sink := NewSink(sinkOptions(segments, events, sinkEpoch))
+
+	in := make(chan api.MediaUnit)
+	go func() {
+		defer close(in)
+		for _, unit := range reconfigureUnits(sinkEpoch) {
+			in <- unit
+		}
+	}()
+
+	if err := sink.Drain(t.Context(), in); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	return trunkRun{sink: sink, segments: segments, events: events}
+}
+
+// TestAParamsetChangeMintsANewConfiguration is the paramset-change half of
+// Phase 4's channel-level criterion: a new ConfigID, a new init, and a new
+// DASH Period — which on this log is a second ConfigurationOpened row rather
+// than a moved one, since the log is append-only (HA-4).
+func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
+	run := runReconfigure(t)
+
+	if got := run.ConfigID(); got != 2 {
+		t.Fatalf("the sink ended writing under Configuration %d, want 2", got)
+	}
+
+	events := run.timelineEvents(t)
+	var opened []api.ConfigurationOpened
+	for _, event := range events {
+		if configOpened, ok := event.(api.ConfigurationOpened); ok {
+			opened = append(opened, configOpened)
+		}
+	}
+	if len(opened) != 2 {
+		t.Fatalf("the log holds %d ConfigurationOpened rows, want 2 (one per Configuration)", len(opened))
+	}
+	if opened[0].ConfigID != 1 || opened[1].ConfigID != 2 {
+		t.Errorf("the two Configurations are %d and %d, want 1 then 2", opened[0].ConfigID, opened[1].ConfigID)
+	}
+
+	// The second Configuration's init describes 1080p, not 720p: the change
+	// that triggered the reconfiguration is what the new init says.
+	var secondInit api.InitRef
+	found := false
+	for _, ref := range opened[1].Inits {
+		if ref.Track == "v720" {
+			secondInit, found = ref, true
+		}
+	}
+	if !found {
+		t.Fatal("the second Configuration announces no init for v720")
+	}
+	if len(secondInit.ParamSets.Records) == 0 || string(secondInit.ParamSets.Records[0]) != string(reconf1080SPS) {
+		t.Errorf("the second Configuration's v720 init does not carry the 1080p SPS")
+	}
+
+	// The audio track's own description never changed, and it still has to be
+	// redescribed for the new Configuration's init to be complete.
+	for _, ref := range opened[1].Inits {
+		if ref.Track == "a-main" && (len(ref.ParamSets.Records) == 0 || string(ref.ParamSets.Records[0]) != string(reconfASC)) {
+			t.Errorf("the second Configuration's a-main init does not carry the unchanged ASC")
+		}
+	}
+}
+
+// TestTheOldConfigurationClosesAsAReconfigurationNotAStop: ADR-0004's
+// reconfiguration is not the channel stopping, so the row that ends the old
+// Configuration's Interval has to say so, and nothing on this boundary may
+// claim the channel went STOPPED — it never did.
+func TestTheOldConfigurationClosesAsAReconfigurationNotAStop(t *testing.T) {
+	run := runReconfigure(t)
+
+	var closedFirst *api.IntervalClosed
+	for _, event := range run.timelineEvents(t) {
+		if closed, ok := event.(api.IntervalClosed); ok && closed.ConfigID == 1 {
+			c := closed
+			closedFirst = &c
+		}
+	}
+	if closedFirst == nil {
+		t.Fatal("Configuration 1's Interval never closed")
+	}
+	if closedFirst.Reason != api.IntervalReconfigured {
+		t.Errorf("Configuration 1's Interval closed with reason %q, want %q",
+			closedFirst.Reason, api.IntervalReconfigured)
+	}
+
+	// The run does eventually stop — draining the fixture to its end closes
+	// Configuration 2 the ordinary way, once, for real — so the claim is not
+	// "never STOPPED" but "not stamped on Configuration 1's own boundary": the
+	// events package is append-only and orders by instant, so a Configuration
+	// 1 row's neighbours are exactly what happened around its own close.
+	stopped := 0
+	for _, event := range run.timelineEvents(t) {
+		if change, ok := event.(api.StateChange); ok && change.State == monitor.ChannelStopped {
+			stopped++
+		}
+	}
+	if stopped != 1 {
+		t.Errorf("the log holds %d StateChange rows to %s, want exactly 1 — the real end of the run, not the reconfiguration",
+			stopped, monitor.ChannelStopped)
+	}
+}
+
+// TestBothTracksCompleteAcrossTheReconfigurationBoundary: the trailing segment
+// of the old Configuration closes short and the new one opens cleanly — a
+// reconfiguration must not lose a track's production on either side of it.
+func TestBothTracksCompleteAcrossTheReconfigurationBoundary(t *testing.T) {
+	run := runReconfigure(t)
+
+	firstConfigSegments := storedSegmentsUnderConfig(t, run.segments, 1, "v720")
+	secondConfigSegments := storedSegmentsUnderConfig(t, run.segments, 2, "v720")
+
+	if len(firstConfigSegments) == 0 {
+		t.Error("Configuration 1 completed no v720 segments before the reconfiguration")
+	}
+	if len(secondConfigSegments) == 0 {
+		t.Error("Configuration 2 completed no v720 segments after the reconfiguration")
+	}
+}
+
+// storedSegmentsUnderConfig is storedSegments narrowed to one Configuration's
+// namespace, since a reconfiguration test has more than one to tell apart.
+func storedSegmentsUnderConfig(t *testing.T, segments *store.Memory, configID api.ConfigID, track api.TrackID) []int64 {
+	t.Helper()
+
+	iter, err := segments.ReadRange(api.TrackRef{Channel: "ch-a", ConfigID: configID, Track: track}, 0, 1<<40)
+	if err != nil {
+		t.Fatalf("ReadRange(%d/%s): %v", configID, track, err)
+	}
+
+	var found []int64
+	for iter.Next() {
+		number, _, _ := iter.Segment()
+		found = append(found, number)
+	}
+	if err := iter.Err(); err != nil {
+		t.Fatalf("iterating %d/%s: %v", configID, track, err)
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i] < found[j] })
+	return found
+}

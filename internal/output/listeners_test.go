@@ -53,7 +53,6 @@ func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
 		"/",
 		"/index.mpd",
 		"/channels/ch-a",
-		"/channels/ch-a/dash/timeline.mpd",
 		"/channels/ch-a/hls/index.m3u",
 		"/channel/1/video/42.m4s",
 	} {
@@ -68,8 +67,13 @@ func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
 	// body. The origin says why; an unmounted path is the router's own empty 404.
 	// Without this the negative test above would pass just as well against a
 	// handler with no routes at all.
+	//
+	// dash/timeline.mpd joined this list in Phase 4: both DASH addressing modes
+	// are always mounted, at their own URLs, so a conformance tool can diff them
+	// from one running channel.
 	for _, path := range []string{
 		"/channels/ch-a/dash/manifest.mpd",
+		"/channels/ch-a/dash/timeline.mpd",
 		"/channels/ch-a/hls/index.m3u8",
 		"/channels/ch-a/hls/v720.m3u8",
 	} {
@@ -80,14 +84,6 @@ func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
 		if !strings.Contains(mounted, "configuration") {
 			t.Errorf("%s answered %q; the route is not mounted at all", path, mounted)
 		}
-	}
-
-	// timeline.mpd is Phase 4's second DASH addressing mode, and until it is a route
-	// it is the negative control: an unmounted path is answered by the router with
-	// nothing to say.
-	_, unmounted := response(t, listeners.PublicAddr(), "/channels/ch-a/dash/timeline.mpd")
-	if strings.Contains(unmounted, "configuration") {
-		t.Errorf("an unmounted path answered %q; this build serves one DASH mode", unmounted)
 	}
 }
 

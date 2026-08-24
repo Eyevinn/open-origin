@@ -54,6 +54,25 @@ package schema
 	// knows its bitrates.
 	bandwidth: int & >0
 
+	// language is the RFC 5646 tag for what this track carries — LANGUAGE on an
+	// HLS EXT-X-MEDIA, @lang on a DASH AdaptationSet. It is optional in both
+	// protocols and optional here, and an unset one is rendered by being absent:
+	// no manifest carries a placeholder for it. That is not a style choice. This
+	// field exists because "und" was written into every audio rendition as a
+	// stand-in for a fact nobody had, and Apple's mediastreamvalidator refuses it
+	// as an unrecognized primary subtag — so the placeholder failed conformance
+	// where saying nothing would have passed.
+	//
+	// The constraint is syntax and not vocabulary. A well-formed tag is a 2- or
+	// 3-letter primary subtag with any number of alphanumeric subtags after it,
+	// which admits "sv", "en-US", "es-419" and "zh-Hant-CN" and refuses "en_US",
+	// "e" and "english". It deliberately does not check the tag against the IANA
+	// registry, which this build does not carry: "zz" passes. Refusing a value a
+	// client would have accepted is its own failure, and the client is the one
+	// with the registry — so the rule is to catch what is provably not a tag and
+	// pass on everything else.
+	language?: string & =~"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$"
+
 	// pid disambiguates two streams of one kind within one input. Without it, an
 	// input carrying two video streams is a mismatch that is alarmed rather than
 	// guessed at: PIDs are encoder-assigned plumbing, and a PMT remap is a stream

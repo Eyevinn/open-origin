@@ -153,6 +153,9 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, fmt.Errorf("config: decoding a validated document: %w", err)
 	}
 
+	if err := checkNode(cfg); err != nil {
+		return nil, err
+	}
 	if err := checkChannels(cfg); err != nil {
 		return nil, err
 	}
@@ -577,6 +580,40 @@ func trimRoot(p []string) []string {
 		return p[1:]
 	}
 	return p
+}
+
+// checkNode holds the node constraint that is a relation between two fields, so
+// CUE is the wrong place for it for checkChannels' reason: a hidden assertion
+// bounding one optional field against another reports the assertion's own name,
+// and it cascades a second error out of any document where the first field is
+// already wrong.
+//
+// segdir and segdirQuota are one decision written as two fields, and either one
+// alone is a document whose author believes something the node will not do. A
+// directory with no ceiling is a volume that fills; a ceiling with no directory
+// is a number with nothing to bound. Defaulting either from the other was the
+// alternative and it is worse in both directions: a default quota is a fraction
+// of a volume this process cannot measure, and a default directory is a path
+// under /tmp that a container fills its own overlay with.
+func checkNode(cfg *Config) error {
+	out := &Error{}
+	switch {
+	case cfg.Node.SegDir != "" && cfg.Node.SegDirQuota <= 0:
+		out.Fields = append(out.Fields, FieldError{
+			Path: "node.segdirQuota",
+			Msg:  "is required when node.segdir is set: a spill directory with no ceiling is a volume that fills",
+		})
+	case cfg.Node.SegDir == "" && cfg.Node.SegDirQuota > 0:
+		out.Fields = append(out.Fields, FieldError{
+			Path: "node.segdir",
+			Msg: fmt.Sprintf("is required when node.segdirQuota is set: %s bounds nothing without a directory to spill into",
+				cfg.Node.SegDirQuota),
+		})
+	}
+	if len(out.Fields) == 0 {
+		return nil
+	}
+	return out
 }
 
 // checkChannels holds the two channel constraints CUE is the wrong place for, and

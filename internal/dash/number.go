@@ -92,8 +92,23 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 }
 
 // timeShiftBufferDepth is how far back the manifest says a client may seek: the
-// window the caller asked for, floored at one segment so a depth of zero can
-// never be advertised.
+// window the caller asked for, narrowed to what the node can still serve, and
+// floored at one segment so a depth of zero can never be advertised.
+//
+// @timeShiftBufferDepth is an MPD-level attribute, so unlike the per-track
+// bounds the two renderers apply to their segment runs it has no
+// per-Representation floor to spend. It is clamped by the *worst* — the highest
+// — floor across the tracks in this document, because a depth is a promise about
+// every Representation at once: a client that seeks to the back of the buffer
+// expects every rendition it might switch to to have bytes there, and a depth
+// sized by the luckiest track would strand it on the others. Averaging or taking
+// the median would be a depth that is true of no Representation in particular.
+//
+// A track with no entry contributes nothing rather than a zero. Zero is a real
+// grid position and the floor is one, so folding an absent claim in as one would
+// make "nobody is claiming" the loosest possible claim instead of no claim at
+// all — the same distinction api.ManifestInput.PackagedThrough draws for the
+// other end of the window.
 func timeShiftBufferDepth(in api.ManifestInput, now time.Time, segment time.Duration) time.Duration {
 	if in.Window.From.IsZero() {
 		return segment
@@ -102,40 +117,116 @@ func timeShiftBufferDepth(in api.ManifestInput, now time.Time, segment time.Dura
 	if !in.Window.To.IsZero() {
 		upper = in.Window.To
 	}
-	if depth := upper.Sub(in.Window.From); depth > segment {
+
+	earliest := in.Window.From
+	if floor, claimed := worstRetainedFrom(in); claimed {
+		if at := instantOfSegment(in.Grid, floor); at.After(earliest) {
+			earliest = at
+		}
+	}
+	if depth := upper.Sub(earliest); depth > segment {
 		return depth
 	}
 	return segment
 }
 
-// adaptationSet is one group of renditions a client switches within: video
-// together, audio together. The tracks inside are sorted by TrackID, and the
-// groups themselves are emitted in a fixed order, because api.ManifestInput.Inits
-// is a map and HA-4 requires the bytes to be stable (the renderer's own test
-// renders repeatedly to catch a regression here).
-type adaptationSet struct {
-	kind   packager.TrackKind
-	tracks []api.InitRef
-}
-
-// adaptationSets groups the input's inits by what they carry.
-func adaptationSets(in api.ManifestInput) []adaptationSet {
-	byKind := map[packager.TrackKind][]api.InitRef{}
-	for _, ref := range in.Inits {
-		kind := packager.KindOf(ref.ParamSets)
-		byKind[kind] = append(byKind[kind], ref)
-	}
-
-	groups := make([]adaptationSet, 0, len(byKind))
-	// Video before audio, always: the order is fixed here rather than derived
-	// from a map so that adding a codec cannot reorder an existing manifest.
-	for _, kind := range []packager.TrackKind{packager.KindVideo, packager.KindAudio} {
-		refs, present := byKind[kind]
-		if !present {
+// worstRetainedFrom is the highest retention floor among the tracks this
+// document describes, and it reads Inits rather than the whole map: a per-track
+// media playlist narrows Inits to one rendition and a full MPD carries the
+// ladder, so a floor for a track that is not in this document is a floor about
+// somebody else's manifest.
+func worstRetainedFrom(in api.ManifestInput) (int64, bool) {
+	var (
+		worst   int64
+		claimed bool
+	)
+	for track := range in.Inits {
+		floor, known := in.RetainedFrom[track]
+		if !known {
 			continue
 		}
-		slices.SortFunc(refs, func(a, b api.InitRef) int { return strings.Compare(string(a.Track), string(b.Track)) })
-		groups = append(groups, adaptationSet{kind: kind, tracks: refs})
+		if !claimed || floor > worst {
+			worst, claimed = floor, true
+		}
+	}
+	return worst, claimed
+}
+
+// instantOfSegment inverts timelineSegmentAt: the wall-clock instant grid
+// position seg begins at.
+//
+// The whole seconds are scaled separately from the remainder because the obvious
+// one-line form overflows an int64 for any instant within decades of now — the
+// same split internal/timing makes, and for the same reason.
+func instantOfSegment(grid api.GridConfig, seg int64) time.Time {
+	ticks := seg * grid.SegmentDuration
+	seconds := timelineFloorDiv(ticks, grid.Timescale)
+	remainder := ticks - seconds*grid.Timescale
+	return grid.AvailabilityStart.
+		Add(time.Duration(seconds) * time.Second).
+		Add(time.Duration(remainder) * time.Second / time.Duration(grid.Timescale))
+}
+
+// adaptationSet is one group of renditions a client switches within: video
+// together, audio together, and never across a language. The tracks inside are
+// sorted by TrackID, and the groups themselves are emitted in a fixed order,
+// because api.ManifestInput.Inits is a map and HA-4 requires the bytes to be
+// stable (the renderer's own test renders repeatedly to catch a regression here).
+type adaptationSet struct {
+	kind     packager.TrackKind
+	language string
+	tracks   []api.InitRef
+}
+
+// adaptationSets groups the input's inits by what they carry and what language
+// they carry it in.
+//
+// The language is part of the grouping rather than an attribute chosen after it,
+// because DASH puts @lang on the AdaptationSet and nowhere below it: a
+// Representation has no @lang, so a set holding two languages either states one
+// of them — a lie about half its Representations — or states none, which throws
+// away the operator's answer. An AdaptationSet is also what a client switches
+// *within*, and switching from Swedish to English mid-stream because the
+// bandwidth changed is not a rendition switch. Two languages are two sets, which
+// is the shape the specification already has for this.
+//
+// It costs nothing where nobody declared a language: every track's is empty, one
+// group per kind comes out, and the attribute is omitted — which is what every
+// Configuration in this tree renders as today.
+//
+// The order is fixed rather than derived from a map: video before audio so that
+// adding a codec cannot reorder an existing manifest, and within a kind by
+// language, which puts the undeclared group first because the empty string sorts
+// first. Sorting by the language rather than by the first track's name keeps the
+// groups stable when a track is added to one of them.
+func adaptationSets(in api.ManifestInput) []adaptationSet {
+	type group struct {
+		kind     packager.TrackKind
+		language string
+	}
+
+	byGroup := map[group][]api.InitRef{}
+	for _, ref := range in.Inits {
+		key := group{kind: packager.KindOf(ref.ParamSets), language: ref.Language}
+		byGroup[key] = append(byGroup[key], ref)
+	}
+
+	languages := map[packager.TrackKind][]string{}
+	for key := range byGroup {
+		languages[key.kind] = append(languages[key.kind], key.language)
+	}
+
+	groups := make([]adaptationSet, 0, len(byGroup))
+	for _, kind := range []packager.TrackKind{packager.KindVideo, packager.KindAudio} {
+		spoken := languages[kind]
+		slices.Sort(spoken)
+		for _, language := range spoken {
+			refs := byGroup[group{kind: kind, language: language}]
+			slices.SortFunc(refs, func(a, b api.InitRef) int {
+				return strings.Compare(string(a.Track), string(b.Track))
+			})
+			groups = append(groups, adaptationSet{kind: kind, language: language, tracks: refs})
+		}
 	}
 	return groups
 }
@@ -147,6 +238,12 @@ func renderAdaptationSet(in api.ManifestInput, configID api.ConfigID, group adap
 	}
 
 	set := mpd.NewAdaptationSetWithParams(string(group.kind), mimeType, true, 1)
+	// @lang is written only when the operator stated one. It is omitted rather
+	// than filled with a placeholder for the same reason HLS's LANGUAGE is: a
+	// stand-in for a fact nobody has is a claim, and "und" is the claim a
+	// conformance run already refused on the other protocol. The library omits an
+	// empty attribute, so this line is the whole of it.
+	set.Lang = group.language
 
 	for _, ref := range group.tracks {
 		representation, err := renderRepresentation(in, configID, group.kind, ref)
@@ -181,7 +278,7 @@ func renderRepresentation(
 		}
 		representation = mpd.NewVideoRepresentation(
 			string(ref.Track), codec, "video/mp4", frameRate(in.Grid.FrameRate),
-			bandwidthOf(ref, nominalVideoBandwidth(width, height, in.Grid.FrameRate)), width, height)
+			bandwidthOf(in, ref, nominalVideoBandwidth(width, height, in.Grid.FrameRate)), width, height)
 
 	case packager.KindAudio:
 		codec, rate, channels, err := packager.AACCodecString(ref.ParamSets)
@@ -190,7 +287,7 @@ func renderRepresentation(
 		}
 		representation = mpd.NewAudioRepresentation(
 			string(ref.Track), codec, "audio/mp4",
-			bandwidthOf(ref, nominalAudioBandwidth(channels)), rate)
+			bandwidthOf(in, ref, nominalAudioBandwidth(channels)), rate)
 		trackTimescale = int64(rate)
 
 	default:
@@ -214,6 +311,17 @@ func renderRepresentation(
 //
 // startNumber is 0 because the grid's origin is the epoch: $Number$ is the grid
 // position itself, floor(t/d), rather than an index into a period.
+//
+// It does not move with the retention floor, and the reason is that it is not a
+// bound. A client computes a segment's number as startNumber +
+// floor((t - periodStart) / duration), so with the Period at the grid origin and
+// startNumber at zero the number *is* the grid position, which is what makes a
+// URL, a store key and a grid position one identifier (ARC-1). Raising
+// startNumber to the floor would not stop a client asking for anything: it would
+// re-index every segment in the document and put a whole window's worth of URLs
+// on the wrong bytes. How far back a $Number$ client may seek is
+// @timeShiftBufferDepth and nothing else, which is exactly where the floor is
+// spent.
 //
 // @timescale is the track's own media timescale, not the grid's, and @duration is d
 // restated in it through timing.TrackSegmentDuration — the same function the
@@ -250,30 +358,48 @@ func segmentTemplate(
 
 // @bandwidth is required by DASH and is not something the stream states.
 //
-// The operator's declared per-track bitrate is the value a Representation carries,
-// and it reaches here now: api.InitRef.Bandwidth is what internal/channel folded
-// the configuration's declaration into when it announced the Configuration, so the
-// figure in the MPD is the figure in the operator's file. The PRD fixes it as the
-// one manifest field the operator declares, because a PCR-derived measurement
-// differs run to run and node to node and would fight byte-identical manifests —
-// "you built the ladder, you know its bitrates".
+// The operator's declared per-track bitrate is the floor, and it reaches here
+// through api.InitRef.Bandwidth, which internal/channel folded the
+// configuration's declaration into when it announced the Configuration — so the
+// figure in the MPD is the figure in the operator's file until the bytes say
+// otherwise. The PRD fixes the declaration as the one manifest field an operator
+// states, because "you built the ladder, you know its bitrates".
 //
-// Zero means undeclared, and the nominal figures below are what an undeclared
-// track gets. Two things produce one: a timeline row written before InitRef
-// carried the field, which decodes with a zero, and a generated track that has no
-// operator declaration to fold in. They are derived from the paramsets and the
-// grid, so a fallback is still identical on every node, and they are rounded hard
-// enough that nobody mistakes one for a measurement. What they cannot be is an ABR
-// switching order — a resolution-derived figure inverts a high-bitrate 720p60
-// against a low-bitrate 1080p25 — which is why a ladder declares.
+// What the PRD rejected was a *PCR-derived* measurement, which differs run to
+// run and node to node and would fight byte-identical manifests. The measurement
+// this folds in is not that one. It is the weight of the segments the packager
+// wrote, published by the leader through the timeline's checkpoint and read back
+// here, so two nodes rendering one instant read one number rather than forming
+// two opinions from bytes they can each see (HA-4). And it is what the other
+// protocol's conformance gate measures: mediastreamvalidator found a declared
+// BANDWIDTH 10.58% under the delivered peak, and a track whose MPD and playlist
+// disagreed about its bitrate would fail one gate while passing the other.
+//
+// Zero means undeclared, and the nominal figures below are what an undeclared and
+// unmeasured track gets. Two things produce one: a timeline row written before
+// InitRef carried the field, which decodes with a zero, and a generated track
+// that has no operator declaration to fold in. They are derived from the
+// paramsets and the grid, so a fallback is still identical on every node, and
+// they are rounded hard enough that nobody mistakes one for a measurement. What
+// they cannot be is an ABR switching order — a resolution-derived figure inverts
+// a high-bitrate 720p60 against a low-bitrate 1080p25 — which is why a ladder
+// declares.
 
-// bandwidthOf is the @bandwidth a Representation states: the declaration when
-// there is one, the nominal figure when there is not.
-func bandwidthOf(ref api.InitRef, nominal int) int {
-	if ref.Bandwidth > 0 {
-		return ref.Bandwidth
+// bandwidthOf is the @bandwidth a Representation states: the largest of the
+// declaration (or the nominal figure standing in for it) and what the track's
+// segments have actually weighed.
+//
+// It is deliberately the same rule internal/hls applies to BANDWIDTH, restated
+// rather than shared, and the measured average is folded into the maximum on
+// both sides for the same reason: HLS may state an AVERAGE-BANDWIDTH beside the
+// peak, and a Representation whose @bandwidth sat below the average its playlist
+// declares would be the two protocols disagreeing about one track.
+func bandwidthOf(in api.ManifestInput, ref api.InitRef, nominal int) int {
+	declared := ref.Bandwidth
+	if declared <= 0 {
+		declared = nominal
 	}
-	return nominal
+	return max(declared, in.MeasuredPeak[ref.Track], in.MeasuredAverage[ref.Track])
 }
 
 // nominalVideoBandwidth is a rough bits-per-pixel-per-second figure, rounded to

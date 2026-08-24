@@ -101,6 +101,10 @@ var eventTable = map[EventType]eventSpec{
 		e.Changed = e.Changed.UTC()
 		return e
 	}),
+	EventSegmentsMissing: spec(KindMissing, func(e SegmentsMissing) SegmentsMissing {
+		e.Detected = e.Detected.UTC()
+		return e
+	}),
 }
 
 // MarshalEvent renders an event as its wire discriminator and a stable JSON
@@ -167,6 +171,7 @@ func EventTypes() []EventType {
 		EventScte35Cue,
 		EventProgramEntry,
 		EventStateChange,
+		EventSegmentsMissing,
 	}
 }
 

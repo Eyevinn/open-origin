@@ -8,8 +8,8 @@ import (
 // The timeline is the log ARC-3 makes manifests regenerable from: every
 // occurrence a manifest depends on — a Configuration opening, an Interval
 // opening or closing, a filler span, a key period, a discontinuity, an SCTE-35
-// cue, an EPG entry, a channel-state change — is an appended row, and nothing a
-// renderer needs lives anywhere else.
+// cue, an EPG entry, a channel-state change, a missing span — is an appended
+// row, and nothing a renderer needs lives anywhere else.
 //
 // Two shape decisions in this file carry most of that weight.
 //
@@ -76,7 +76,7 @@ type KeyID string
 //
 // Stability: frozen
 //
-// Designed against: ARC-3 (channel state change is one of the eight event
+// Designed against: ARC-3 (channel state change is one of the nine event
 // kinds a manifest regeneration depends on), MON-11 (state transitions are
 // observable), GEN-7 (input-loss switchover is a state change a view has to be
 // able to read).
@@ -207,12 +207,21 @@ type GridConfig struct {
 // charter). Storing the derivation instead of its input would mean a renderer
 // improvement could not be applied to an archived Configuration.
 //
-// A bandwidth is not among those derivations and never was. An AVC SPS states no
-// bitrate unless it carries VUI HRD parameters, which broadcast encoders usually
-// omit; an AudioSpecificConfig states none at all; and the esds avgBitrate is a
-// number the packager writes rather than one it reads. So the bitrate a manifest
-// states is the operator's declaration, carried in Bandwidth below — the one
-// manifest value the stream cannot state deterministically.
+// A bandwidth is not among those derivations and never was, and that has not
+// changed. An AVC SPS states no bitrate unless it carries VUI HRD parameters,
+// which broadcast encoders usually omit; an AudioSpecificConfig states none at
+// all; and the esds avgBitrate is a number the packager writes rather than one
+// it reads. Nothing here or in any init segment carries a bitrate.
+//
+// What changed is where else a bitrate can come from. The conclusion drawn from
+// the paragraph above used to be "so the bitrate a manifest states is the
+// operator's declaration", and that is one step too far: the parameter sets are
+// not the only evidence, the packaged bytes are evidence too, and HLS defines
+// BANDWIDTH as the peak bit rate the variant actually delivers rather than the
+// one its author intended. A real feed measured 10.58% above its declaration and
+// mediastreamvalidator called it a MUST-fix. So Bandwidth below is a floor and a
+// first answer rather than the whole one, and ManifestInput.MeasuredPeak is what
+// raises it once bytes exist. Deriving is still impossible; measuring is not.
 //
 // Stability: frozen
 //
@@ -236,7 +245,33 @@ type InitRef struct {
 
 	// Bandwidth is the operator's declared bitrate for this track, in bits per
 	// second — @bandwidth in DASH, BANDWIDTH in HLS. Zero means undeclared.
+	//
+	// A renderer states the larger of this and ManifestInput.MeasuredPeak: the
+	// declaration is the only answer a manifest has before a segment exists, and
+	// it is the only one a stateless view over an archive ever has, while the
+	// measurement is what corrects it once the bytes are there. Over-declaring
+	// therefore survives on purpose — an operator who left headroom keeps it —
+	// and under-declaring does not, because under-declaring is the direction
+	// that stalls a player.
 	Bandwidth int `json:"bandwidth,omitempty"`
+
+	// Language is the RFC 5646 tag for what this track carries — LANGUAGE on an
+	// HLS EXT-X-MEDIA, @lang on a DASH AdaptationSet. Empty means the operator
+	// did not state one, and a renderer then omits the attribute rather than
+	// substituting a value.
+	//
+	// It is here and not derived because nothing in the media states it. An
+	// MPEG-2 transport stream can carry an ISO 639 language descriptor in its
+	// PMT, but it is optional, routinely absent, and a Configuration is
+	// announced from parameter sets rather than from PSI — so the operator is
+	// the only source there is, exactly as for Bandwidth above.
+	//
+	// Both attributes are OPTIONAL in their protocols, and omitting is the whole
+	// point of the field: this exists because every audio rendition carried a
+	// hardcoded LANGUAGE="und" standing in for a fact nobody had, and Apple's
+	// mediastreamvalidator refuses "und" as an unrecognized primary subtag. A
+	// placeholder for an unknown fact fails a gate that silence passes.
+	Language string `json:"language,omitempty"`
 }
 
 // ClassificationPolicy is ADR-0008's discontinuity thresholds — the numbers that
@@ -338,23 +373,26 @@ const (
 
 	// EventStateChange is the channel's published condition changing.
 	EventStateChange EventType = "state.change"
+
+	// EventSegmentsMissing is a span the packager could not produce.
+	EventSegmentsMissing EventType = "segments.missing"
 )
 
-// EventKind is the coarse ARC-3 taxonomy: the eight families the ten event types
-// fall into, for a consumer that wants "every key event" without enumerating
-// which types those are.
+// EventKind is the coarse ARC-3 taxonomy: the nine families the eleven event
+// types fall into, for a consumer that wants "every key event" without
+// enumerating which types those are.
 //
 // It is derived from the type rather than stored beside it (see KindOf), so a
 // row cannot carry a kind that disagrees with its type.
 //
 // Stability: frozen
 //
-// Designed against: ARC-3 (the eight occurrence families a manifest
+// Designed against: ARC-3 (the nine occurrence families a manifest
 // regeneration depends on), ARC-4 (a view service filters the log before
 // rendering), MON-11 (a monitor subscribes to one family).
 type EventKind string
 
-// The eight event families.
+// The nine event families.
 const (
 	// KindConfiguration is the packaging-identity family.
 	KindConfiguration EventKind = "configuration"
@@ -379,6 +417,9 @@ const (
 
 	// KindState is the channel-state family.
 	KindState EventKind = "state"
+
+	// KindMissing is the missing-span family: a stalled track's deadline firing.
+	KindMissing EventKind = "missing"
 )
 
 // TimelineEvent is one occurrence on a channel's timeline, and the taxonomy is
@@ -700,7 +741,7 @@ func (e ProgramEntry) isTimelineEvent() {}
 //
 // Stability: frozen
 //
-// Designed against: ARC-3 (channel state change is one of the eight occurrence
+// Designed against: ARC-3 (channel state change is one of the nine occurrence
 // families), MON-11 (state transitions are observable), MON-14 (a view or load
 // balancer reads channel state), GEN-7 (a switchover is a state change).
 type StateChange struct {
@@ -725,6 +766,58 @@ func (e StateChange) Type() EventType { return EventStateChange }
 func (e StateChange) At() time.Time { return e.Changed }
 
 func (e StateChange) isTimelineEvent() {}
+
+// SegmentsMissing records a span the packager could not produce: a track that
+// stalled past its deadline while its siblings kept completing on time.
+//
+// It is per-*span* rather than per-segment: a stalled track's whole outage is
+// one row when the span opens, and — because the row's own To cannot grow
+// once appended — one further row amending it with the true final extent
+// once the track recovers or the Configuration ends, never one row per
+// missed number in between. A track dead for an hour is two rows, not
+// eighteen hundred, which is ADR-0004's "a few rows per channel per day,
+// never per-segment" budget holding for a long stall rather than only for a
+// short one. From, To are grid positions in the track's own timescale,
+// half-open like every other range in this package: [From, To) — and while a
+// span is still open, a renderer reading only the one row appended so far
+// must treat To as a lower bound, not the current truth (see
+// internal/hls.missingSegments and internal/dash.missingTimelineSegments,
+// which extend it to their own window's live edge for exactly that reason).
+//
+// A DASH $Number$ document needs nothing from this event — a segment nobody
+// wrote is simply absent, and the client 404s and falls back (ADR-0012). HLS has
+// no equivalent silence: a playlist enumerates, so a media playlist renders the
+// span as EXT-X-GAP, and a SegmentTimeline document renders it as an explicit
+// break in the S-element run. Both derive it from here and nowhere else, which
+// is what keeps "the origin knows a rendition died" and "the manifest says so"
+// one fact instead of two that can drift apart.
+//
+// Stability: frozen
+//
+// Designed against: PKG-5 (a stalled track's deadline is recorded rather than
+// silently absorbed), OUT-1 (DASH and HLS both derive their missing-segment
+// treatment from one packaging fact).
+type SegmentsMissing struct {
+	// ConfigID and Track name which track's namespace the span belongs to.
+	ConfigID ConfigID `json:"configID"`
+	Track    TrackID  `json:"track"`
+
+	// From and To bound the span, in the track's own timescale: [From, To).
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+
+	// Detected is when the deadline actually fired. It is an honest reading of a
+	// timer rather than a value derived after the fact.
+	Detected time.Time `json:"detected"`
+}
+
+// Type implements TimelineEvent.
+func (e SegmentsMissing) Type() EventType { return EventSegmentsMissing }
+
+// At implements TimelineEvent.
+func (e SegmentsMissing) At() time.Time { return e.Detected }
+
+func (e SegmentsMissing) isTimelineEvent() {}
 
 // Timeline is the event log's seam: an in-process sink at M0, a Postgres table
 // in Milestone HA, and — because the codec lives here rather than in each

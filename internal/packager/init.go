@@ -160,11 +160,36 @@ func describeAudio(trak *mp4.TrakBox, sets api.ParamSets) error {
 		return fmt.Errorf("aac object type %d is not AAC-LC; HE-AAC and SBR are out of the MVP (TIME-4)",
 			config.ObjectType)
 	}
-	if err := trak.SetAACDescriptor(config.ObjectType, config.SamplingFrequency); err != nil {
-		return fmt.Errorf("setting the mp4a descriptor: %w", err)
+	// The sample entry's rate field is 16 bits, so a rate it cannot hold has to be
+	// refused rather than truncated into a different stream's description. The ADTS
+	// table reaches 96 kHz, so this is reachable from a real feed.
+	if config.SamplingFrequency > maxSampleRate {
+		return fmt.Errorf("a sampling frequency of %d Hz does not fit an mp4a sample entry",
+			config.SamplingFrequency)
 	}
+
+	// Not mp4ff's SetAACDescriptor: it hardcodes ChannelConfiguration: 2 and
+	// re-encodes the AudioSpecificConfig from an object type and a rate, so a mono
+	// track ships an init segment claiming stereo — the playlist's CHANNELS, read
+	// from the record below, would then contradict the bytes it describes. The
+	// captured record *is* the out-of-band paramset (PKG-1), so it is carried
+	// verbatim and the channel count is read from it rather than assumed.
+	esds := mp4.CreateEsdsBox(sets.Records[0])
+	trak.Mdia.Minf.Stbl.Stsd.AddChild(mp4.CreateAudioSampleEntryBox(
+		"mp4a", uint16(config.ChannelConfiguration), audioSampleSize,
+		uint16(config.SamplingFrequency), esds))
 	return nil
 }
+
+const (
+	// audioSampleSize is the mp4a sample entry's bit depth. It describes the box
+	// and not the coded audio — AAC is not PCM — and 16 is what every packager
+	// writes there, mp4ff included.
+	audioSampleSize = 16
+
+	// maxSampleRate is what the sample entry's 16-bit rate field can hold.
+	maxSampleRate = 1<<16 - 1
+)
 
 // splitAVCParamSets sorts the epoch's records into SPS and PPS by NAL unit type.
 //

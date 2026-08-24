@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,82 @@ func TestTheConfigHashCoversEveryField(t *testing.T) {
 	}
 }
 
+// TestRestartHashCoversEveryFieldButTheLiveOnes is the guard on the *other*
+// hash, and it is the more dangerous of the two. A field omitted from Hash makes
+// an edit do nothing; a field omitted from RestartHash makes an edit do nothing
+// *while reporting success*, because reconcile calls it an update and hands the
+// channel a snapshot whose pipeline already captured the old value.
+//
+// So the assertion is symmetric with the one above and inverted for the live
+// set: every field must move RestartHash, except exactly the fields LiveFields
+// names, which must not.
+func TestRestartHashCoversEveryFieldButTheLiveOnes(t *testing.T) {
+	live := map[string]bool{}
+	for _, name := range LiveFields() {
+		live[name] = true
+	}
+
+	baseline := ChannelConfig{}
+	zero := baseline.RestartHash()
+
+	value := reflect.ValueOf(&baseline).Elem()
+	for i := range value.NumField() {
+		field := value.Type().Field(i)
+		jsonName := strings.Split(field.Tag.Get("json"), ",")[0]
+
+		mutated := ChannelConfig{}
+		distinct := reflect.ValueOf(&mutated).Elem().Field(i)
+		switch field.Type.Kind() {
+		case reflect.String:
+			distinct.SetString("changed")
+		case reflect.Int64:
+			distinct.SetInt(int64(7 * time.Second))
+		case reflect.Map:
+			distinct.Set(reflect.ValueOf(map[string]Input{"hi": distinctInput()}))
+		default:
+			t.Fatalf("ChannelConfig.%s is a %s, which this test does not know how to vary;\n"+
+				"teach it, then confirm RestartHash's treatment of the field is deliberate",
+				field.Name, field.Type)
+		}
+
+		moved := mutated.RestartHash() != zero
+		switch {
+		case live[jsonName] && moved:
+			t.Errorf("ChannelConfig.%s is named in LiveFields but still moves RestartHash;\n"+
+				"a live field must not force a restart", field.Name)
+		case !live[jsonName] && !moved:
+			t.Errorf("changing ChannelConfig.%s did not move RestartHash;\n"+
+				"fold it in, or reconcile will call an edit to it an update and the running "+
+				"pipeline will keep the old value while reporting the new hash", field.Name)
+		}
+	}
+}
+
+// TestALiveFieldChangeIsAnUpdateAndNotARestart states the pair of comparisons
+// reconcile actually makes, so the two hashes' relationship is pinned in this
+// package rather than only inferable from internal/hub's plan.
+func TestALiveFieldChangeIsAnUpdateAndNotARestart(t *testing.T) {
+	before := ChannelConfig{
+		SegmentDuration: Duration(2 * time.Second),
+		Window:          Duration(60 * time.Second),
+	}
+	windowOnly := before
+	windowOnly.Window = Duration(30 * time.Minute)
+
+	if windowOnly.Hash() == before.Hash() {
+		t.Error("a window change did not move Hash, so reconcile would call it unchanged")
+	}
+	if windowOnly.RestartHash() != before.RestartHash() {
+		t.Error("a window change moved RestartHash, so reconcile would restart the channel")
+	}
+
+	andTheGrid := windowOnly
+	andTheGrid.SegmentDuration = Duration(4 * time.Second)
+	if andTheGrid.RestartHash() == before.RestartHash() {
+		t.Error("a segmentDuration change did not move RestartHash; the grid needs a rebuild")
+	}
+}
+
 // distinctInput is a fully-populated input: every optional field set, so a leaf
 // the hash forgot is a leaf this test can see.
 func distinctInput() Input {
@@ -116,6 +193,7 @@ func distinctInput() Input {
 			Name:      "v1080",
 			Kind:      "video",
 			Bandwidth: 5_000_000,
+			Language:  "sv",
 			PID:       &pid,
 			Codec:     "avc",
 		}},
@@ -140,6 +218,7 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"tracks[0].name":       func(i *Input) { i.Tracks[0].Name = "v720" },
 		"tracks[0].kind":       func(i *Input) { i.Tracks[0].Kind = "audio" },
 		"tracks[0].bandwidth":  func(i *Input) { i.Tracks[0].Bandwidth = 1_200_000 },
+		"tracks[0].language":   func(i *Input) { i.Tracks[0].Language = "en-GB" },
 		"tracks[0].pid":        func(i *Input) { i.Tracks[0].PID = &otherPID },
 		"tracks[0].codec":      func(i *Input) { i.Tracks[0].Codec = "hevc" },
 		"an added track":       func(i *Input) { i.Tracks = append(i.Tracks, Track{Name: "a", Kind: "audio", Bandwidth: 1}) },

@@ -4,8 +4,10 @@
 // typo'd key is a validation error and not a runtime surprise.
 //
 // Everything the stream states — codec, resolution, framerate — is discovered. The
-// operator declares the two things it cannot: the track names, which are storage
-// key components, and the per-track bandwidth a manifest requires.
+// operator declares the three things it cannot: the track names, which are
+// storage key components, the per-track bandwidth a manifest requires, and the
+// audio track's language — optional, because an operator who does not know one
+// gets a manifest with no LANGUAGE rather than a placeholder.
 channels: news: {
 	inputs: {
 		hi: {
@@ -18,7 +20,7 @@ channels: news: {
 		}
 		aud: {
 			address: {transport: "udp", host: "239.0.0.7", port: 5002}
-			tracks: [{name: "a-main", kind: "audio", bandwidth: 128_000, pid: 257}]
+			tracks: [{name: "a-main", kind: "audio", bandwidth: 128_000, language: "sv", pid: 257}]
 		}
 	}
 	segmentDuration: "4s"

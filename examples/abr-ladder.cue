@@ -57,6 +57,13 @@ channels: ladder: {
 			}
 			// The audio track is declared here and nowhere else. A track name is a
 			// storage-key component, so it belongs to one input by construction.
+			//
+			// No language, deliberately: the feed above is a 1 kHz sine and has
+			// none. An operator who knows adds language: "sv" here and the
+			// manifests state it; nobody does, so they state nothing — HLS's
+			// LANGUAGE and DASH's @lang are both optional, and the placeholder
+			// that used to stand in for this ("und") is a MUST-fix finding in
+			// Apple's mediastreamvalidator.
 			tracks: [
 				{name: "v1080", kind: "video", bandwidth: 6_000_000},
 				{name: "a-main", kind: "audio", bandwidth: 128_000},
@@ -86,6 +93,13 @@ channels: ladder: {
 			]
 		}
 	}
+
+	// The bandwidths above are declarations and floors, not the whole answer. HLS
+	// requires BANDWIDTH to be the peak a variant actually delivers, so a manifest
+	// states the larger of the declaration and what the segments have weighed —
+	// this feed runs a few percent over its -b:v targets, as x264 does, and the
+	// manifests say so rather than repeating the target. Declaring high is still
+	// an operator's choice and survives; declaring low is corrected by the bytes.
 
 	// The grid's d. Every leg above is -g 50 at 25 fps, so the IDR cadence is
 	// exactly 2 s and an IDR lands on every grid boundary. A leg with a different

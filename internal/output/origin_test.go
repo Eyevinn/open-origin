@@ -1,7 +1,9 @@
 package output
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/Eyevinn/fluxpackr/internal/dash" // registers the DASH renderer
-
-	"github.com/Eyevinn/fluxpackr/internal/hls" // registers both HLS renderers
+	"github.com/Eyevinn/fluxpackr/internal/dash" // registers both DASH renderers
+	"github.com/Eyevinn/fluxpackr/internal/hls"  // registers both HLS renderers
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
@@ -266,6 +267,67 @@ func TestAConfigurationOpensInTheStateItWasGivenAndRecordsEveryChangeAfter(t *te
 	}
 }
 
+// TestRecordMissingAppendsToTheTimelineAndStopsAfterClose: the deadline
+// backstop's one write path onto the log, and the same close discipline every
+// other append on this writer already has — a closed writer must not put a
+// new row behind a Configuration the log already says ended.
+func TestRecordMissingAppendsToTheTimelineAndStopsAfterClose(t *testing.T) {
+	_, written := fixture(t)
+
+	detected := originEpoch.Add(6 * time.Second)
+	if err := written.writer.RecordMissing(api.SegmentsMissing{
+		ConfigID: 1,
+		Track:    "v720",
+		From:     firstSegment + 3,
+		To:       firstSegment + 4,
+		Detected: detected,
+	}); err != nil {
+		t.Fatalf("RecordMissing: %v", err)
+	}
+
+	all, err := written.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	found := false
+	for _, event := range all {
+		missing, ok := event.(api.SegmentsMissing)
+		if !ok {
+			continue
+		}
+		found = true
+		if missing.Track != "v720" || missing.From != firstSegment+3 || missing.To != firstSegment+4 {
+			t.Errorf("the recorded span is %+v, want {Track: v720, From: %d, To: %d}",
+				missing, firstSegment+3, firstSegment+4)
+		}
+		if !missing.Detected.Equal(detected) {
+			t.Errorf("Detected = %s, want %s", missing.Detected, detected)
+		}
+	}
+	if !found {
+		t.Fatal("no SegmentsMissing event reached the timeline")
+	}
+
+	if err := written.writer.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := written.writer.RecordMissing(api.SegmentsMissing{
+		ConfigID: 1, Track: "v720", From: firstSegment + 4, To: firstSegment + 5, Detected: detected,
+	}); err != nil {
+		t.Errorf("RecordMissing after Close: %v", err)
+	}
+
+	after, err := written.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel after Close: %v", err)
+	}
+	for _, event := range after {
+		if missing, ok := event.(api.SegmentsMissing); ok && missing.From == firstSegment+4 {
+			t.Error("a closed writer recorded a span behind a Configuration the log already says ended")
+		}
+	}
+}
+
 // states lists the content conditions the log recorded, in order.
 func states(t *testing.T, written writtenChannel) []api.ChannelState {
 	t.Helper()
@@ -393,6 +455,262 @@ func TestAPlaylistForATrackTheConfigurationNeverCarriedIs404(t *testing.T) {
 	}
 }
 
+// The packaged-through watermark, end to end. internal/hls and internal/dash pin
+// the rule against a hand-built api.ManifestInput; these two pin the wiring, which
+// is the half that can be complete and still deliver nothing — the fixture wrote
+// its three segments right up to the predictive edge, so every golden above is
+// blind to whether the watermark reaches the renderer at all.
+
+// TestAStalledTrackIsNotAdvertisedPastWhatItProduced is the head-of-outage defect
+// on the path that serves clients. The fixture stops producing at
+// firstSegment+2 and the view instant is four seconds past it, so the predictive
+// window would list two positions no writer ever opened — the bare 404 hls.js
+// escalates to fatal on a rendition with no alternate.
+func TestAStalledTrackIsNotAdvertisedPastWhatItProduced(t *testing.T) {
+	origin, _ := fixture(t)
+
+	// Ten seconds in: positions firstSegment..firstSegment+4 have all had their
+	// nominal ends pass, and only the first three were written.
+	body, response := get(t, origin,
+		"/channels/ch-a/hls/v720.m3u8?nowMS="+millis(originEpoch.Add(10*time.Second)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET v720.m3u8 = %d: %s", response.Code, body)
+	}
+
+	playlist := string(body)
+	if got, want := strings.Count(playlist, "#EXTINF:"), 3; got != want {
+		t.Fatalf("the playlist lists %d segments, want the %d that were written:\n%s",
+			got, want, playlist)
+	}
+	for _, unwritten := range []int64{firstSegment + 3, firstSegment + 4} {
+		uri := fmt.Sprintf("/1/v720/%d.m4s", unwritten)
+		if strings.Contains(playlist, uri) {
+			t.Errorf("%s is advertised and was never written:\n%s", uri, playlist)
+		}
+		// The other half of the claim: it really would 404, so listing it is
+		// not merely untidy.
+		_, segment := get(t, origin, "/channels/ch-a"+uri)
+		if segment.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404 — the fixture does not reproduce a stall", uri, segment.Code)
+		}
+	}
+}
+
+// TestAConfigurationThatHasProducedNothingAdvertisesNothing is the case that
+// actually froze hls.js in Phase 4's item 2. A reconfiguration mints a ConfigID
+// whose positions run from its anchor, and the predictive window starts listing
+// them as their nominal ends pass — so an encoder that dies across the boundary
+// leaves a whole window advertised before anything has written a byte into the
+// new namespace, and long before any deadline can fire.
+//
+// The seed is what covers it: a writer states the position before its first from
+// the moment it opens, so absence of a watermark never has to stand in for
+// "nothing yet".
+func TestAConfigurationThatHasProducedNothingAdvertisesNothing(t *testing.T) {
+	origin, written := fixture(t)
+
+	// A second Configuration on the same channel, opened and then silent.
+	reconfigured, err := NewWriter(t.Context(), WriterOptions{
+		Channel:     "ch-a",
+		ConfigID:    2,
+		Store:       written.segments,
+		Timeline:    written.events,
+		Checkpoints: written.events,
+		Clock:       timing.NewScriptedClock(originEpoch.Add(6 * time.Second)),
+		Grid: api.GridConfig{
+			SegmentDuration:   2 * timing.VideoTimescale,
+			Timescale:         timing.VideoTimescale,
+			FrameRate:         api.Rational{Num: 25, Den: 1},
+			AvailabilityStart: timing.Epoch(),
+		},
+		Tracks: []api.TrackID{"v720"},
+		Inits: []Init{
+			{
+				Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: videoParamSets},
+				Data: []byte("video-init-bytes"),
+			},
+		},
+		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch.Add(6 * time.Second)},
+		Window:         60 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWriter for the second Configuration: %v", err)
+	}
+	t.Cleanup(func() { _ = reconfigured.Close() })
+
+	body, response := get(t, origin,
+		"/channels/ch-a/hls/v720.m3u8?nowMS="+millis(originEpoch.Add(14*time.Second)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET v720.m3u8 = %d: %s", response.Code, body)
+	}
+	playlist := string(body)
+
+	if strings.Contains(playlist, "#EXTINF:") {
+		t.Errorf("a Configuration that has produced nothing advertised segments:\n%s", playlist)
+	}
+	// Still a live playlist rather than an error: a client reloads it, which is
+	// the posture a Configuration that opened this second has always taken.
+	if !strings.Contains(playlist, "#EXT-X-MAP") || strings.Contains(playlist, "#EXT-X-ENDLIST") {
+		t.Errorf("the empty window is not a live playlist a client would reload:\n%s", playlist)
+	}
+	// And it is the new Configuration's document, so the emptiness is not just
+	// the projection having missed the reconfiguration entirely.
+	if !strings.Contains(playlist, "../2/v720/init-1.mp4") {
+		t.Errorf("the playlist does not describe configuration 2:\n%s", playlist)
+	}
+}
+
+// TestARefusalDoesNotCarryTheWatermarkPastItself bounds the isolated-refusal gap
+// the watermark deliberately does not close.
+//
+// A segment that begins and is then refused by the archive is inside the watermark
+// — BeginSegment advanced it, and nothing retracts it — so that one position is
+// still listed bare until the deadline backstop marks it. That is the known gap
+// recorded in 17-manual-verification-players-phase-4.md, one segment wide, and
+// closing it means `abandon` recording a span, which is its own commit.
+//
+// What must hold is that the refusal does not carry the watermark any *further*.
+// Everything after a refused position is still clamped, so the failure shape is one
+// bare segment rather than every position until real recovery — which is exactly
+// the difference 7101994 drew at the other end of an outage.
+func TestARefusalDoesNotCarryTheWatermarkPastItself(t *testing.T) {
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	refused := firstSegment + 1
+	writer, err := NewWriter(t.Context(), WriterOptions{
+		Channel:     "ch-a",
+		ConfigID:    1,
+		Store:       refusingStore{SegmentStore: segments, refuse: refused},
+		Timeline:    events,
+		Checkpoints: events,
+		Clock:       timing.NewScriptedClock(originEpoch),
+		Grid: api.GridConfig{
+			SegmentDuration:   2 * timing.VideoTimescale,
+			Timescale:         timing.VideoTimescale,
+			FrameRate:         api.Rational{Num: 25, Den: 1},
+			AvailabilityStart: timing.Epoch(),
+		},
+		Tracks: []api.TrackID{"v720"},
+		Inits: []Init{{
+			Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: videoParamSets},
+			Data: []byte("video-init-bytes"),
+		}},
+		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
+		Window:         60 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	for _, seg := range []int64{firstSegment, refused} {
+		segment, beginErr := writer.BeginSegment("v720", seg)
+		if beginErr != nil {
+			t.Fatalf("BeginSegment(%d): %v", seg, beginErr)
+		}
+		if err := segment.Append([]byte("bytes")); err != nil {
+			t.Fatalf("Append(%d): %v", seg, err)
+		}
+		completeErr := segment.Complete()
+		if seg == refused && !errors.Is(completeErr, api.ErrUnwritable) {
+			t.Fatalf("the double did not refuse segment %d: %v", seg, completeErr)
+		}
+		if seg != refused && completeErr != nil {
+			t.Fatalf("Complete(%d): %v", seg, completeErr)
+		}
+	}
+
+	// The refused position is the watermark: the known one-segment gap.
+	if got, want := events.PackagedThrough("ch-a", 1)["v720"], refused; got != want {
+		t.Fatalf("the watermark is %d, want %d", got, want)
+	}
+
+	// And the bound that matters — a later view lists through the refused
+	// position and no further, so the outage is one bare segment and not an
+	// open-ended run of them.
+	origin, err := NewOrigin(OriginOptions{
+		Store: segments, Inits: segments, Timeline: events,
+		Clock:  timing.NewScriptedClock(originEpoch),
+		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	body, response := get(t, origin,
+		"/channels/ch-a/hls/v720.m3u8?nowMS="+millis(originEpoch.Add(12*time.Second)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET v720.m3u8 = %d: %s", response.Code, body)
+	}
+	playlist := string(body)
+	if got, want := strings.Count(playlist, "#EXTINF:"), 2; got != want {
+		t.Errorf("the playlist lists %d segments, want %d — the refusal carried the watermark past itself:\n%s",
+			got, want, playlist)
+	}
+	for _, beyond := range []int64{refused + 1, refused + 2, refused + 3} {
+		uri := fmt.Sprintf("../1/v720/%d.m4s", beyond)
+		if strings.Contains(playlist, uri) {
+			t.Errorf("%s is advertised past the refusal:\n%s", uri, playlist)
+		}
+	}
+}
+
+// TestABegunSegmentWithNoBytesIsNotInTheWatermark is the mistake a live run found
+// after the unit tests were green, and it is worth a test because it turned the
+// watermark into the very thing it exists to prevent.
+//
+// BeginSegment creates nothing. The store's segment comes into existence on the
+// first AppendChunk, so a watermark advanced at BeginSegment advertised a position
+// that 404s for as long as the packager took to fill a chunk — half a second at
+// the default chunkDuration, in *healthy* operation, on every segment.
+func TestABegunSegmentWithNoBytesIsNotInTheWatermark(t *testing.T) {
+	_, written := fixture(t)
+
+	begun := firstSegment + 3
+	if _, err := written.writer.BeginSegment("v720", begun); err != nil {
+		t.Fatalf("BeginSegment: %v", err)
+	}
+
+	if got := written.events.PackagedThrough("ch-a", 1)["v720"]; got >= begun {
+		t.Errorf("the watermark is %d, which covers segment %d — begun, but holding no bytes yet",
+			got, begun)
+	}
+}
+
+// refusingStore is store.Memory with one segment the archive will not take. It
+// embeds the real seam and delegates everything else, so the refusal is the only
+// difference between this and the real write path.
+type refusingStore struct {
+	api.SegmentStore
+	refuse int64
+}
+
+func (s refusingStore) OpenWrite(
+	ctx context.Context, scope api.WriteScope,
+) (api.SegmentWriteSession, error) {
+	session, err := s.SegmentStore.OpenWrite(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	return refusingSession{SegmentWriteSession: session, refuse: s.refuse}, nil
+}
+
+type refusingSession struct {
+	api.SegmentWriteSession
+	refuse int64
+}
+
+func (s refusingSession) CompleteSegment(track api.TrackID, seg int64) error {
+	if seg == s.refuse {
+		return fmt.Errorf("store: %s segment %d is not writable here: %w",
+			track, seg, api.ErrUnwritable)
+	}
+	return s.SegmentWriteSession.CompleteSegment(track, seg)
+}
+
 // TestTheMediaPlaylistKeyIsTheOneInternalHLSRegistered. The route table names the
 // registry key as a literal because this package must not import a renderer — the
 // ErrNoRenderer branch is what lets a build ship without one — so the two spellings
@@ -401,6 +719,43 @@ func TestTheMediaPlaylistKeyIsTheOneInternalHLSRegistered(t *testing.T) {
 	if protocolHLSMedia != hls.ProtocolMedia {
 		t.Errorf("the origin routes %q to a renderer registered as %q",
 			protocolHLSMedia, hls.ProtocolMedia)
+	}
+}
+
+// TestTheTimelineKeyIsTheOneInternalDASHRegistered is protocolDASHTimeline's
+// version of the check above.
+func TestTheTimelineKeyIsTheOneInternalDASHRegistered(t *testing.T) {
+	if protocolDASHTimeline != dash.ProtocolTimeline {
+		t.Errorf("the origin routes %q to a renderer registered as %q",
+			protocolDASHTimeline, dash.ProtocolTimeline)
+	}
+}
+
+// TestBothDASHModesAreAlwaysServed: $Number$ and SegmentTimeline describe one
+// packaging, at distinct URLs, so a conformance tool — or a player that trusts
+// arithmetic over one that does not — can fetch either from the one channel
+// this fixture writes.
+func TestBothDASHModesAreAlwaysServed(t *testing.T) {
+	origin, _ := fixture(t)
+	nowMS := millis(originEpoch.Add(6 * time.Second))
+
+	number, response := get(t, origin, "/channels/ch-a/dash/manifest.mpd?nowMS="+nowMS)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET manifest.mpd = %d: %s", response.Code, number)
+	}
+
+	timeline, response := get(t, origin, "/channels/ch-a/dash/timeline.mpd?nowMS="+nowMS)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET timeline.mpd = %d: %s", response.Code, timeline)
+	}
+	if got, want := response.Header().Get("Content-Type"), "application/dash+xml"; got != want {
+		t.Errorf("Content-Type = %q, want %q (OUT-1)", got, want)
+	}
+	if !strings.Contains(string(timeline), "<SegmentTimeline>") {
+		t.Errorf("timeline.mpd does not carry a SegmentTimeline:\n%s", timeline)
+	}
+	if strings.Contains(string(number), "<SegmentTimeline>") {
+		t.Errorf("manifest.mpd unexpectedly carries a SegmentTimeline:\n%s", number)
 	}
 }
 
@@ -438,11 +793,12 @@ func fixture(t *testing.T) (*Origin, writtenChannel) {
 	t.Cleanup(func() { _ = events.Close() })
 
 	writer, err := NewWriter(t.Context(), WriterOptions{
-		Channel:  "ch-a",
-		ConfigID: 1,
-		Store:    segments,
-		Timeline: events,
-		Clock:    timing.NewScriptedClock(originEpoch),
+		Channel:     "ch-a",
+		ConfigID:    1,
+		Store:       segments,
+		Timeline:    events,
+		Checkpoints: events,
+		Clock:       timing.NewScriptedClock(originEpoch),
 		Grid: api.GridConfig{
 			SegmentDuration:   2 * timing.VideoTimescale,
 			Timescale:         timing.VideoTimescale,
@@ -563,4 +919,67 @@ func decimal(v int64) string {
 		return "-" + string(digits)
 	}
 	return string(digits)
+}
+
+// TestATimeAddressedSegmentIsTheSameBytesAsTheNumberAddressedOne is the
+// invariant the $Time$ alias exists to keep: two addresses, one segment.
+//
+// dash/timeline.mpd addresses by $Time$ because $Number$ under a SegmentTimeline
+// needs a client to read S@n and dash.js does not, so the timeline document was
+// unplayable by the reference DASH client. The alias is only sound if it cannot
+// disagree with the number route about a segment's bytes — hence a byte
+// comparison rather than a status check.
+func TestATimeAddressedSegmentIsTheSameBytesAsTheNumberAddressedOne(t *testing.T) {
+	origin, _ := fixture(t)
+
+	// The address the timeline's $Time$ template produces: the grid position
+	// times d, in the grid's own timescale.
+	const d = 2 * timing.VideoTimescale
+	at := firstSegment * d
+
+	byTime, timeResponse := get(t, origin, "/channels/ch-a/1/v720/time/"+decimal(at)+".m4s")
+	if timeResponse.Code != http.StatusOK {
+		t.Fatalf("GET a time-addressed segment = %d: %s", timeResponse.Code, byTime)
+	}
+	byNumber, numberResponse := get(t, origin, "/channels/ch-a/1/v720/"+decimal(firstSegment)+".m4s")
+	if numberResponse.Code != http.StatusOK {
+		t.Fatalf("GET the same segment by number = %d: %s", numberResponse.Code, byNumber)
+	}
+
+	if string(byTime) != string(byNumber) {
+		t.Errorf("the two addresses for segment %d serve different bytes:\nby time:   %q\nby number: %q",
+			firstSegment, byTime, byNumber)
+	}
+	if got, want := timeResponse.Header().Get("Content-Type"), "video/mp4"; got != want {
+		t.Errorf("the time-addressed Content-Type is %q, want %q", got, want)
+	}
+}
+
+// TestATimeThatIsNotASegmentBoundaryIsNotFound: rounding would serve a client
+// bytes for an instant it did not ask for, and a client that computed an address
+// wrongly is better told so. Every real $Time$ value is a multiple of d, because
+// every segment starts at N·d on the grid.
+func TestATimeThatIsNotASegmentBoundaryIsNotFound(t *testing.T) {
+	origin, _ := fixture(t)
+
+	const d = 2 * timing.VideoTimescale
+	for _, tc := range []struct {
+		name string
+		path string
+		want int
+	}{
+		{"a time inside a segment", "/channels/ch-a/1/v720/time/" + decimal(firstSegment*d+1) + ".m4s",
+			http.StatusNotFound},
+		{"a negative time", "/channels/ch-a/1/v720/time/-480000.m4s", http.StatusBadRequest},
+		{"a time that is not a number", "/channels/ch-a/1/v720/time/soon.m4s", http.StatusBadRequest},
+		{"a boundary in a track that does not exist", "/channels/ch-a/1/nope/time/" + decimal(firstSegment*d) + ".m4s",
+			http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, response := get(t, origin, tc.path)
+			if response.Code != tc.want {
+				t.Errorf("GET %s = %d, want %d: %s", tc.path, response.Code, tc.want, body)
+			}
+		})
+	}
 }

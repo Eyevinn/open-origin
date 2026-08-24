@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -28,12 +29,23 @@ import (
 //
 // Two numbers are fixed here because getting them wrong is invisible until a
 // conformance run. Chunk boundaries are a frame count derived from an exact ratio
-// and never from wall time, so two nodes cut the same chunks (HA-4). And a segment's
-// tfdt is the decode time of the sample that opens it, which for a GOP-aligned video
-// track is the grid presentation start d·N by construction (TIME-3) and for audio is
-// the first frame at or after it (TIME-4) — see openSegment for why taking the real
-// value rather than declaring d·N is what keeps tfdt(N+1) equal to tfdt(N) plus the
-// durations between them.
+// and never from wall time, so two nodes cut the same chunks (HA-4) — qualified by
+// one rule, cutsCleanlyBefore, that a reordered stream needs and a non-reordered
+// one never notices: the count says where a chunk *may* end and the rule says the
+// chunk may not end in the middle of a reorder group, because a fragment is a
+// presentation interval and two fragments of one segment may not overlap in it.
+// And a segment's tfdt is the decode time of the sample that opens it, which for a
+// GOP-aligned video track is the grid presentation start d·N by construction
+// (TIME-3) and for audio is the first frame at or after it (TIME-4) — see
+// openSegment for why taking the real value rather than declaring d·N is what
+// keeps tfdt(N+1) equal to tfdt(N) plus the durations between them.
+//
+// Both of those were wrong in a way no golden in this tree could see for four
+// phases, because every fixture here carried PTS == DTS. The `-bf 0` on the
+// committed capture bought a fixture that tested one thing at a time and cost the
+// conformance lane its only reordering; internal/channel/testdata/capture-bframes.ts
+// is the answer, and TestAReorderedSegmentsFragmentsDoNotOverlapInPresentation is
+// what it is for.
 
 // Reporter is the slice of monitoring the packager needs: that a segment reached
 // the store, and when.
@@ -42,7 +54,7 @@ import (
 // internal/monitor reads the hub's channel snapshots and internal/hub builds this
 // package's stages — importing it would close a cycle. Declaring the consumer's
 // half of the interface is also what keeps the dependency honest: the packager
-// needs one method, so it asks for one.
+// needs three methods, so it asks for three.
 type Reporter interface {
 	// SegmentProduced reports that a track's segment is complete in the store.
 	SegmentProduced(track api.TrackID, seg int64, at time.Time)
@@ -52,6 +64,23 @@ type Reporter interface {
 	// counter that keeps dropping honest: without it a corrupt input degrades
 	// silently, which is worse than the restart this replaced.
 	SegmentRefused(track api.TrackID, seg int64, cause error)
+
+	// SegmentMissed reports that the deadline backstop completed a segment
+	// short because nothing closed it the ordinary way.
+	SegmentMissed(track api.TrackID, seg int64)
+}
+
+// MissingRecorder is where a span the deadline backstop caught lands on the
+// timeline.
+//
+// It is not part of api.OutputWriter: the frozen writer interface decides
+// protocol shape, and a missing span is a channel-level fact rather than one —
+// exactly the split api.OutputWriter's own doc comment draws, and the same
+// reason internal/output.Writer.PublishState exists beside it rather than on
+// it. The concrete *output.Writer satisfies this structurally, the same way it
+// satisfies packager.Reporter's neighbours elsewhere in this tree.
+type MissingRecorder interface {
+	RecordMissing(event api.SegmentsMissing) error
 }
 
 // Options are the packager's dependencies.
@@ -64,14 +93,26 @@ type Options struct {
 	// per entry and nothing that spans them.
 	Tracks []TrackSpec
 
-	// Clock stamps the instant a segment completed, for the freshness SLI. It is
-	// a Clock rather than a Scheduler because nothing here waits — the deadline
-	// backstop that would need a Scheduler is not in this phase.
+	// Clock stamps the instant a segment completed, for the freshness SLI, and
+	// is what CheckDeadlines compares an open segment's deadline against.
 	Clock timing.Clock
 
 	// Report receives the segment-production SLI. Nil means nothing is reported,
 	// which is what a box-level golden test wants.
 	Report Reporter
+
+	// Missing records a span the deadline backstop completed short. Nil means
+	// the backstop still fires and still completes what exists — CheckDeadlines
+	// is the caller's to invoke at all — but nothing is appended to the
+	// timeline, which is what a box-level test with no writer in the loop wants.
+	Missing MissingRecorder
+
+	// Grace is added to a segment's ordinary close instant — d·(N+1) from the
+	// grid's origin — before its deadline fires. Zero means one more of the
+	// track's own segment durations: generous enough that a healthy track,
+	// which closes on its next segment's first unit well before this ever
+	// fires, is never touched by it.
+	Grace time.Duration
 }
 
 // Packager turns placed units into Conditioned CMAF and hands the bytes to the
@@ -79,9 +120,11 @@ type Options struct {
 // closes it, and a Configuration boundary builds a new one rather than teaching
 // this one about two grids (ADR-0004).
 type Packager struct {
-	writer api.OutputWriter
-	clk    timing.Clock
-	report Reporter
+	writer  api.OutputWriter
+	clk     timing.Clock
+	report  Reporter
+	missing MissingRecorder
+	grace   time.Duration
 
 	tracks map[api.TrackID]*fragmenter
 	order  []api.TrackID
@@ -100,10 +143,12 @@ func New(o Options) (*Packager, error) {
 	}
 
 	p := &Packager{
-		writer: o.Writer,
-		clk:    o.Clock,
-		report: o.Report,
-		tracks: make(map[api.TrackID]*fragmenter, len(o.Tracks)),
+		writer:  o.Writer,
+		clk:     o.Clock,
+		report:  o.Report,
+		missing: o.Missing,
+		grace:   o.Grace,
+		tracks:  make(map[api.TrackID]*fragmenter, len(o.Tracks)),
 	}
 	for _, spec := range o.Tracks {
 		if _, duplicate := p.tracks[spec.ID]; duplicate {
@@ -111,6 +156,7 @@ func New(o Options) (*Packager, error) {
 		}
 		p.tracks[spec.ID] = &fragmenter{
 			spec: spec, packager: p, openSeg: noSegment, refusedSeg: noSegment,
+			expected: noSegment, missingFrom: noSegment,
 		}
 		p.order = append(p.order, spec.ID)
 	}
@@ -135,6 +181,27 @@ func (p *Packager) Push(gu timing.GridUnit) error {
 	return track.push(gu)
 }
 
+// CheckDeadlines completes, short, any track whose open segment has run past
+// its deadline — the backstop that closes a segment nothing else closed.
+//
+// Ordinary closure is the next segment's first unit arriving; this is what
+// closes one when that unit never does. Per-track independence is what makes
+// degraded operation fall out for free here too: a stalled track's deadline
+// fires for it alone, and a healthy track's own segment has already been
+// closed the ordinary way — by the time this fires — so it is untouched. The
+// caller decides when "now" is, on whatever cadence it schedules; this
+// function makes no assumption about how often it is called beyond "at least
+// once past the deadline it is checking against".
+func (p *Packager) CheckDeadlines(now time.Time) error {
+	var failures []error
+	for _, id := range p.order {
+		if err := p.tracks[id].checkDeadline(now); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // Close completes every open segment and releases the fragmenters.
 //
 // A segment that is still open when a Configuration ends is completed with the
@@ -157,6 +224,14 @@ func (p *Packager) Close() error {
 // real grid position — the first two seconds of 1 January 1970.
 const noSegment int64 = -1
 
+// maxDeadlineCatchUp bounds how many overdue positions one CheckDeadlines
+// call resolves before giving up. A poll that runs every fraction of a
+// segment duration should never see more than a handful at once; a run this
+// long is a sign the caller stopped polling for a very long time rather than
+// a track genuinely needing this many, and failing loudly beats looping
+// indefinitely on a scheduler that is not calling back.
+const maxDeadlineCatchUp = 100000
+
 // fragmenter is one track's segment and chunk state.
 type fragmenter struct {
 	spec     TrackSpec
@@ -177,6 +252,13 @@ type fragmenter struct {
 	// flushed when it reaches framesPerChunk samples, so one moof plus mdat is
 	// one chunk and never one whole segment (PKG-2).
 	chunk []mp4.FullSample
+
+	// chunkEnd is the latest instant anything already in the chunk is still being
+	// presented at — max(decode time + composition offset + duration) over its
+	// samples. It is the whole state cutsCleanlyBefore needs, and it is a running
+	// maximum rather than a scan because with reordering the last sample added is
+	// routinely not the last one shown. Meaningless while chunk is empty.
+	chunkEnd int64
 
 	// held is the sample whose duration is not yet known. A sample's duration is
 	// the step to the next sample's decode time, so exactly one sample is always
@@ -205,10 +287,43 @@ type fragmenter struct {
 	// following timestamp exists to difference against: a Configuration's last
 	// sample, and a repeated decode time that measures as zero.
 	lastDuration int64
+
+	// configID and grid are the identity CheckDeadlines needs to compute a
+	// deadline and to stamp a missing span: the ConfigID this track is writing
+	// under, and the grid the open segment's boundaries are computed against.
+	// They travel on every unit already (ADR-0002), so keeping the latest is
+	// free and never stale by more than one push.
+	configID api.ConfigID
+	grid     timing.Grid
+
+	// expected is the next grid position CheckDeadlines has not yet resolved,
+	// once openSeg itself is no longer it. A track that stops producing
+	// entirely never has anything open — nothing arrives to open it — so
+	// without this a dead track's deadline would fire exactly once, for
+	// whatever segment happened to be open when it died, and never again:
+	// every later position is simply never opened, so there would be nothing
+	// left for openSeg-based logic to find overdue. expected is what lets
+	// CheckDeadlines keep discovering that the *next* position, and the one
+	// after it, are also overdue, for as long as the track stays dead.
+	//
+	// It is noSegment until the first segment this track ever completes —
+	// before that there is nothing established to be overdue about, which is
+	// TrackMissing's fact to report, not this one's.
+	expected int64
+
+	// missingFrom is the start of the currently open (unclosed) missing span,
+	// or noSegment when the track is not currently missing anything. It stays
+	// fixed while consecutive positions keep missing their deadlines, which is
+	// what keeps a long outage one logical span rather than one row per
+	// position (ADR-0004's "a few rows... never per-segment" budget) — see
+	// CheckDeadlines for how it is re-recorded as it grows.
+	missingFrom int64
 }
 
 // push is the whole segment and chunk state machine.
 func (f *fragmenter) push(gu timing.GridUnit) error {
+	f.configID, f.grid = gu.ConfigID, gu.Grid
+
 	if f.refusedSeg == gu.Segment {
 		// Still inside the span the archive refused. Dropping the rest of it is
 		// the decision already taken, not a new one.
@@ -221,10 +336,12 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		f.chunkTicks = timing.TicksIn(gu.Grid.ChunkDuration(), f.spec.Timescale)
 	}
 
-	// The held sample's duration is now known: it is the step to this unit.
+	// The held sample's duration is now known: it is the step to this unit — and
+	// this unit's presentation time is what decides whether the open chunk can be
+	// cut before it (see emitHeld).
 	if f.holding {
 		open := f.openSeg
-		if err := f.emitHeld(dts - f.heldDTS); err != nil {
+		if err := f.emitHeld(dts-f.heldDTS, f.gridPresentationTime(gu)); err != nil {
 			if !archiveRefused(err) {
 				return err
 			}
@@ -278,12 +395,12 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 func (f *fragmenter) close() error {
 	if f.holding && f.held != nil {
 		open := f.openSeg
-		if err := f.emitHeld(0); err != nil {
+		if err := f.emitHeld(0, noNextUnit); err != nil {
 			if !archiveRefused(err) {
 				return err
 			}
 			f.abandon(open, err)
-			return nil
+			return f.closeMissingSpan()
 		}
 	}
 	open := f.openSeg
@@ -293,7 +410,163 @@ func (f *fragmenter) close() error {
 		}
 		f.abandon(open, err)
 	}
+	return f.closeMissingSpan()
+}
+
+// closeMissingSpan amends a still-open missing span with the Configuration's
+// own ending as its close — there is no recovery to bound it against, so the
+// last position CheckDeadlines actually resolved is the honest final extent.
+// A Configuration that ends with nothing ever having missed its deadline has
+// no span to close, and this is a no-op for it.
+func (f *fragmenter) closeMissingSpan() error {
+	if f.missingFrom == noSegment {
+		return nil
+	}
+	err := f.recordMissingSpan(f.expected, f.packager.clk.Now())
+	f.missingFrom = noSegment
+	return err
+}
+
+// checkDeadline completes this track's open segment short if its deadline has
+// passed, and reports the miss.
+//
+// The deadline is d·(N+1) since the grid's origin, plus grace — the instant
+// the next segment would ordinarily have opened at, with room for the jitter a
+// healthy close already tolerates. A track with nothing open has nothing to
+// check: either it is between segments (the ordinary state) or it never
+// started, which is TrackMissing's fact to report, not this one's.
+func (f *fragmenter) checkDeadline(now time.Time) error {
+	trackGrid, err := f.grid.Track(f.spec.Timescale)
+	if err != nil {
+		// The grid this track's units carried cannot express this track's own
+		// timescale — a fact push would already have failed loudly on, so
+		// there is nothing new to report here.
+		return nil
+	}
+	grace := f.packager.grace
+	if grace <= 0 {
+		grace = time.Duration(trackGrid.SegmentDuration) * time.Second / time.Duration(trackGrid.Timescale)
+	}
+
+	// resolvedThrough is the last position this call itself judged overdue, or
+	// noSegment if it found nothing to do. One call may resolve several
+	// positions at once — a poll that was delayed, or a grace shorter than the
+	// poll interval.
+	//
+	// None of that growth is appended here, on purpose: SegmentsMissing is a
+	// timeline row, not a live gauge, and a row per position is exactly the
+	// per-segment cost ADR-0004 forbids ("a few rows per channel per day,
+	// never per-segment") — a track dead for an hour at d=2s would otherwise
+	// be 1800 rows. Two consumers were being served by one emission before
+	// this: the renderers, which need the *current* extent on every request,
+	// and the timeline, which wants the exception recorded rather than
+	// restated. The split is that opened records the span once, closed (see
+	// openSegment and close) amends it once with the true final extent when
+	// the track recovers or the Configuration ends, and nothing is appended
+	// in between — internal/hls and internal/dash both extend a still-open
+	// span (exactly one recorded row for its From) out to their own window's
+	// live edge themselves, which is free: it is the same computation they
+	// already do for every other segment.
+	resolvedThrough := int64(noSegment)
+	spanOpenedThisCall := false
+
+	for iterations := 0; ; iterations++ {
+		if iterations > maxDeadlineCatchUp {
+			return fmt.Errorf(
+				"packager: track %s: the deadline backstop did not catch up to %s in %d checks",
+				f.spec.ID, now.Format(time.RFC3339), maxDeadlineCatchUp)
+		}
+
+		target := f.nextUnresolved()
+		if target == noSegment {
+			break
+		}
+		deadline := f.grid.InstantOf(trackGrid.PresentationStart(target+1), trackGrid.Timescale).Add(grace)
+		if now.Before(deadline) {
+			break
+		}
+
+		if err := f.completeOverdue(target); err != nil {
+			return err
+		}
+		if f.packager.report != nil {
+			f.packager.report.SegmentMissed(f.spec.ID, target)
+		}
+		if f.missingFrom == noSegment {
+			f.missingFrom = target
+			spanOpenedThisCall = true
+		}
+		f.expected = target + 1
+		resolvedThrough = target
+	}
+
+	if resolvedThrough == noSegment || !spanOpenedThisCall {
+		// Either nothing newly overdue, or a span that was already open
+		// before this call grew further: both are silent. The span's own
+		// From is unchanged, so nothing needs re-stating — the extent is in
+		// f.expected, which the next open/close record (or the renderers'
+		// own live-edge extension) will read.
+		return nil
+	}
+	return f.recordMissingSpan(resolvedThrough+1, now)
+}
+
+// nextUnresolved is the one grid position CheckDeadlines has not yet decided
+// about: whatever is currently open, or — once nothing is, because a track
+// that stops producing never has anything open again — the next position
+// expected after the last one this track resolved. noSegment means there is
+// nothing established for this track to be overdue about yet.
+func (f *fragmenter) nextUnresolved() int64 {
+	if f.openSeg != noSegment {
+		return f.openSeg
+	}
+	return f.expected
+}
+
+// completeOverdue does whatever the store needs for one overdue position:
+// completes it short if it was open with samples in it, or does nothing at
+// all if nothing was ever produced for it — a position that never opened
+// stays absent, which is $Number$'s own mechanism for a missing segment
+// (ADR-0012), and there is no reason to write an empty one just to have
+// written something.
+func (f *fragmenter) completeOverdue(target int64) error {
+	if target != f.openSeg {
+		return nil
+	}
+	if f.holding && f.held != nil {
+		if err := f.emitHeld(0, noNextUnit); err != nil {
+			if !archiveRefused(err) {
+				return err
+			}
+			f.abandon(target, err)
+			return nil
+		}
+	}
+	if err := f.closeSegment(); err != nil {
+		if !archiveRefused(err) {
+			return err
+		}
+		f.abandon(target, err)
+	}
 	return nil
+}
+
+// recordMissingSpan re-records the currently open missing span with its
+// latest extent. Every call after the first for one span carries the same
+// From and a larger To, which is what a renderer unioning every recorded
+// range for a track already treats correctly with no change of its own: the
+// latest row's range is always a superset of the ones before it.
+func (f *fragmenter) recordMissingSpan(to int64, now time.Time) error {
+	if f.packager.missing == nil {
+		return nil
+	}
+	return f.packager.missing.RecordMissing(api.SegmentsMissing{
+		ConfigID: f.configID,
+		Track:    f.spec.ID,
+		From:     f.missingFrom,
+		To:       to,
+		Detected: now,
+	})
 }
 
 // archiveRefused reports whether the error is the archive rejecting these bytes
@@ -316,7 +589,7 @@ func archiveRefused(err error) bool {
 // and nothing after it is.
 func (f *fragmenter) abandon(seg int64, cause error) {
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
-	f.chunk, f.held, f.holding = nil, nil, false
+	f.chunk, f.chunkEnd, f.held, f.holding = nil, 0, nil, false
 	f.refusedSeg = seg
 
 	if f.packager.report != nil {
@@ -333,14 +606,19 @@ func (f *fragmenter) abandon(seg int64, cause error) {
 // cancels in a difference — so measuring durations here rather than in source time
 // changes nothing about them while making the absolute value usable.
 //
-// A unit with no DTS of its own decodes when it presents, which is every audio frame
-// and every video frame of a stream with no reordering.
+// api.MediaUnit.DTS is always populated: a PES header with no DTS flag makes it the
+// PTS (internal/demux/pes), an audio frame is its own decode time
+// (internal/demux/es/adts), so "a unit with no DTS decodes when it presents" is the
+// producer's rule and not this function's. It used to be enforced here as well, by
+// reading DTS == 0 as "unset" — which is a sentinel collision, because zero is a
+// perfectly ordinary decode time. On a reordered stream anchored at zero it does
+// real damage: the first unit is given its *presentation* time as its decode time,
+// two frames ahead of where it decodes, and the second unit's genuine decode time
+// then measures as a negative duration. That is not theoretical — it is what the
+// reordered fixture produced the first time it was packaged, and it produced a
+// segment with one fragment of fifty samples, each one tick long.
 func (f *fragmenter) gridDecodeTime(gu timing.GridUnit) int64 {
-	dts := gu.Unit.DTS
-	if dts == 0 {
-		dts = gu.Unit.PTS
-	}
-	return gu.Anchor.GridTime(gu.Grid, dts, f.spec.Timescale)
+	return gu.Anchor.GridTime(gu.Grid, gu.Unit.DTS, f.spec.Timescale)
 }
 
 // gridPresentationTime is the unit's presentation timestamp on the grid. It is what
@@ -353,18 +631,37 @@ func (f *fragmenter) gridPresentationTime(gu timing.GridUnit) int64 {
 // compositionOffset is PTS minus DTS in the track's timescale — the signed v1
 // composition offset that lands a reordered picture at its presentation time
 // (TIME-3).
+//
+// The equality shortcut is arithmetic, not a sentinel: PTS == DTS rescales to zero
+// anyway, and saying so costs nothing and reads better than a rescale of zero. It
+// used to be `DTS == 0 || DTS == PTS`, which was a sentinel, and the two halves
+// disagreed with gridDecodeTime's reading of the same sentinel in the one case
+// where it mattered — see gridDecodeTime.
 func (f *fragmenter) compositionOffset(gu timing.GridUnit) int64 {
-	if gu.Unit.DTS == 0 || gu.Unit.DTS == gu.Unit.PTS {
+	if gu.Unit.DTS == gu.Unit.PTS {
 		return 0
 	}
 	return timing.Rescale(gu.Unit.PTS-gu.Unit.DTS, gu.Anchor.Timescale, f.spec.Timescale)
 }
 
+// noNextUnit is the nextPresentation a caller passes when no unit follows the
+// held sample: the Configuration is ending, or the deadline backstop is
+// completing a segment nothing else will close. It is the smallest int64 rather
+// than a sentinel like -1 because a grid presentation time is signed and a
+// stream anchored before the epoch may legitimately be negative.
+const noNextUnit int64 = math.MinInt64
+
 // emitHeld gives the held sample its duration and adds it to the open chunk. A
 // non-positive duration means "measure it from nothing": a repeated decode time,
 // or the last sample of a Configuration. Carrying the previous sample's duration
 // is the only answer that neither invents a rate nor drops a frame.
-func (f *fragmenter) emitHeld(duration int64) error {
+//
+// nextPresentation is the grid presentation time of the unit that follows this
+// one in decode order, or noNextUnit when nothing does. It is a parameter rather
+// than something read back off the chunk because the cut has to be decided
+// against the sample that would open the *next* chunk, and that sample is not in
+// this fragmenter's hands yet — it is the unit push is placing.
+func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 	if duration <= 0 {
 		duration = f.lastDuration
 	}
@@ -394,12 +691,64 @@ func (f *fragmenter) emitHeld(duration int64) error {
 	}
 
 	sample.DecodeTime = f.tfdt + f.chunkDuration()
+	end := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset) + int64(sample.Dur)
+	if len(f.chunk) == 0 || end > f.chunkEnd {
+		f.chunkEnd = end
+	}
 	f.chunk = append(f.chunk, sample)
 
-	if f.framesPer > 0 && int64(len(f.chunk)) >= f.framesPer {
+	if f.framesPer > 0 && int64(len(f.chunk)) >= f.framesPer && f.cutsCleanlyBefore(nextPresentation) {
 		return f.flushChunk()
 	}
 	return nil
+}
+
+// cutsCleanlyBefore reports whether the open chunk can be cut before a sample
+// that presents at nextPresentation — that is, whether everything already in the
+// chunk has finished presenting by then.
+//
+// This is the frame-count target's one qualifier, and it exists because a chunk
+// is a presentation interval and a frame count is a decode-order quantity. With
+// picture reordering the two disagree: sample 12 in decode order can present
+// before sample 11 does, so cutting on the count alone puts two fragments in one
+// segment whose presentation ranges *overlap*. Nothing about that is visible in
+// a tfdt, a duration or a frame count — every one of those stays exact — which is
+// why it survived four phases of goldens over a `-bf 0` capture.
+//
+// What found it was Apple's mediastreamvalidator, which measures a segment's
+// presentation duration as the sum of its fragments' presentation spans and
+// derives a frame rate from it. Overlapping fragments make that sum larger than
+// the segment, so 50 frames in two seconds measured as 21.6 to 25 fps depending
+// on where the reorder groups happened to fall — a "framerate change without
+// discontinuity tag" on half the segments of a live run, errorStatusCode -50041,
+// MUST fix. The frame rate never changed; the arithmetic over overlapping
+// fragments did.
+//
+// Two shapes were rejected. Cutting on presentation time rather than on a frame
+// count would make the boundary depend on which samples happened to arrive,
+// which is exactly the wall-clock dependence HA-4 forbids — two nodes must cut
+// the same chunks. Normalising the composition offsets so that a fragment's
+// tfdt is its earliest presentation time was rejected on the oracle's evidence
+// rather than on taste: GPAC's own CMAF writer (`--cmaf=cmf2`) puts the first
+// sample's *decode* time in tfdt and leaves the composition offsets positive,
+// exactly as this file does, and states the earliest presentation time in the
+// manifest's @presentationTimeOffset instead — which is what internal/dash
+// already does with S@t = d·N. The tfdt was never the defect. The chunk
+// boundary was, and GPAC's chunked output (`cdur=0.5`) has the same overlap in
+// milder form, so this is one place where being right costs a little more than
+// the oracle spends.
+//
+// The cost is that a chunk can run past its frame target — never past its
+// segment, because closeSegment flushes whatever is left — by however deep the
+// encoder's reordering is. That is a frame or two at the reorder depths a
+// contribution feed uses, and it is paid only by streams that reorder: with
+// PTS == DTS the condition is true at every sample and the chunking is
+// bit-identical to what it was.
+func (f *fragmenter) cutsCleanlyBefore(nextPresentation int64) bool {
+	if nextPresentation == noNextUnit {
+		return true
+	}
+	return nextPresentation >= f.chunkEnd
 }
 
 // chunkDuration is the accumulated duration of the samples already in the chunk,
@@ -460,7 +809,14 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 
 	f.writer, f.openSeg, f.wroteStyp = writer, seg, false
 	f.tfdt = uint64(firstDTS)
-	f.chunk = nil
+	f.chunk, f.chunkEnd = nil, 0
+
+	// An open missing span is deliberately *not* closed here. A unit reaching
+	// this point is the track attempting again, which is not the same fact as
+	// the track producing again: these bytes can still be refused, and a
+	// refusal after a close would have closed the span at a position that is
+	// itself missing. See closeSegment, which closes the span once a segment
+	// has actually completed.
 	return nil
 }
 
@@ -486,8 +842,30 @@ func (f *fragmenter) closeSegment() error {
 		f.packager.report.SegmentProduced(f.spec.ID, f.openSeg, f.packager.clk.Now())
 	}
 
+	// A completed segment is the only honest close for a missing span: it is
+	// the first position since the outage that a client can actually fetch.
+	// The recorded extent is [missingFrom, openSeg) — every position up to but
+	// not including this one — which is also the one place the true extent can
+	// exceed whatever CheckDeadlines last resolved, if a poll was slow to catch
+	// up before the track recovered. Nothing renders past a closed span's own
+	// recorded To once this lands (see internal/hls and internal/dash's
+	// live-edge extension, which only applies while a span's From has no
+	// second, closing row yet).
+	//
+	// Closing on the attempt instead of on the completion is the defect a live
+	// encoder restart found: a segment that begins and is then refused closed
+	// the span at its own number, leaving itself and every later position until
+	// real recovery listed, absent and unmarked — which is fatal to hls.js when
+	// there is no other rendition to switch to.
+	if f.missingFrom != noSegment && f.openSeg > f.missingFrom {
+		if err := f.recordMissingSpan(f.openSeg, f.packager.clk.Now()); err != nil {
+			return err
+		}
+		f.missingFrom = noSegment
+	}
+
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
-	f.chunk = nil
+	f.chunk, f.chunkEnd = nil, 0
 	return nil
 }
 
@@ -526,7 +904,7 @@ func (f *fragmenter) flushChunk() error {
 	}
 
 	f.tfdt += f.chunkDuration()
-	f.chunk = nil
+	f.chunk, f.chunkEnd = nil, 0
 	return nil
 }
 

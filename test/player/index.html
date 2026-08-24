@@ -1,0 +1,170 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>fluxpackr — Phase 3 ladder verification</title>
+<style>
+  :root { color-scheme: dark light }
+  body { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 1.5rem; }
+  h1 { font-size: 1rem; margin: 0 0 1rem }
+  section { display: inline-block; vertical-align: top; margin: 0 1.5rem 1.5rem 0 }
+  video { width: 480px; background: #000; display: block }
+  .row { margin: .5rem 0 }
+  button { font: inherit; margin-right: .25rem }
+  .stat { white-space: pre; padding: .25rem 0 }
+  .log { width: 480px; height: 11rem; overflow: auto; border: 1px solid currentColor;
+         padding: .25rem; white-space: pre-wrap; opacity: .85 }
+  .bad { color: #d33; font-weight: bold }
+</style>
+
+<h1>fluxpackr Phase 3 — <span id="ch"></span> · both players, same origin</h1>
+
+<section>
+  <strong>HLS (hls.js)</strong>
+  <video id="v-hls" controls muted autoplay playsinline></video>
+  <div class="row" id="btn-hls"></div>
+  <div class="stat" id="stat-hls">—</div>
+  <div class="log" id="log-hls"></div>
+</section>
+
+<section>
+  <strong>DASH (dash.js)</strong>
+  <video id="v-dash" controls muted autoplay playsinline></video>
+  <div class="row" id="btn-dash"></div>
+  <div class="stat" id="stat-dash">—</div>
+  <div class="log" id="log-dash"></div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js"></script>
+<script>
+const channel = new URLSearchParams(location.search).get('channel') || 'ladder';
+document.getElementById('ch').textContent = channel;
+
+// Stalls are the thing item 1 measures, so they are counted rather than watched.
+// A rendition switch that rebuffers is a failed switch even if playback resumes.
+function instrument(video, log, name) {
+  const stalls = { waiting: 0, stalled: 0, error: 0 };
+  for (const kind of ['waiting', 'stalled', 'error']) {
+    video.addEventListener(kind, () => {
+      stalls[kind]++;
+      log(`${kind.toUpperCase()} #${stalls[kind]}` + (kind === 'error' ? ` ${video.error && video.error.message}` : ''), true);
+    });
+  }
+  return stalls;
+}
+
+function logger(id) {
+  const el = document.getElementById(id);
+  const t0 = performance.now();
+  return (msg, bad) => {
+    const at = ((performance.now() - t0) / 1000).toFixed(1).padStart(6);
+    const line = document.createElement('div');
+    if (bad) line.className = 'bad';
+    line.textContent = `${at}s  ${msg}`;
+    el.appendChild(line);
+    el.scrollTop = el.scrollHeight;
+  };
+}
+
+function buffered(video) {
+  const b = video.buffered;
+  if (!b.length) return '0.0';
+  return (b.end(b.length - 1) - video.currentTime).toFixed(1);
+}
+
+/* ---------- HLS ---------- */
+(function () {
+  const video = document.getElementById('v-hls');
+  const log = logger('log-hls');
+  const stat = document.getElementById('stat-hls');
+  const stalls = instrument(video, log, 'hls');
+
+  if (!window.Hls || !Hls.isSupported()) {
+    log('hls.js unsupported here — use Safari native against the origin directly', true);
+    return;
+  }
+  const hls = new Hls();
+  hls.on(Hls.Events.MANIFEST_PARSED, (_e, d) => {
+    log(`manifest: ${d.levels.length} levels ${d.levels.map(l => l.height + 'p@' + Math.round(l.bitrate / 1000) + 'k').join(' ')}`);
+    const box = document.getElementById('btn-hls');
+    d.levels.forEach((l, i) => {
+      const b = document.createElement('button');
+      b.textContent = `${l.height}p`;
+      // nextLevel switches at the next segment boundary and does not flush the
+      // buffer; currentLevel flushes and will rebuffer by design, which is not
+      // the thing under test.
+      b.onclick = () => { hls.nextLevel = i; log(`forced nextLevel=${i} (${l.height}p)`); };
+      box.appendChild(b);
+    });
+    const auto = document.createElement('button');
+    auto.textContent = 'auto';
+    auto.onclick = () => { hls.nextLevel = -1; log('forced auto'); };
+    box.appendChild(auto);
+  });
+  hls.on(Hls.Events.LEVEL_SWITCHED, (_e, d) => {
+    const l = hls.levels[d.level];
+    log(`level switched -> ${d.level} (${l && l.height}p) stalls so far w=${stalls.waiting}`);
+  });
+  hls.on(Hls.Events.ERROR, (_e, d) => log(`error ${d.type}/${d.details} fatal=${d.fatal}`, d.fatal));
+  hls.loadSource(`/channels/${channel}/hls/index.m3u8`);
+  hls.attachMedia(video);
+
+  setInterval(() => {
+    const l = hls.levels && hls.levels[hls.currentLevel];
+    stat.textContent = `level ${hls.currentLevel}${hls.autoLevelEnabled ? ' (auto)' : ' (forced)'}`
+      + ` ${l ? l.height + 'p' : '—'}  buffer ${buffered(video)}s`
+      + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`;
+  }, 1000);
+})();
+
+/* ---------- DASH ---------- */
+(function () {
+  const video = document.getElementById('v-dash');
+  const log = logger('log-dash');
+  const stat = document.getElementById('stat-dash');
+  const stalls = instrument(video, log, 'dash');
+
+  if (!window.dashjs) { log('dash.js failed to load', true); return; }
+  const player = dashjs.MediaPlayer().create();
+  player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
+  player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+    const list = player.getBitrateInfoListFor('video') || [];
+    log(`manifest: ${list.length} representations ${list.map(r => r.height + 'p@' + Math.round(r.bitrate / 1000) + 'k').join(' ')}`);
+    const box = document.getElementById('btn-dash');
+    list.forEach((r, i) => {
+      const b = document.createElement('button');
+      b.textContent = `${r.height}p`;
+      b.onclick = () => {
+        player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
+        player.setQualityFor('video', i);
+        log(`forced quality=${i} (${r.height}p)`);
+      };
+      box.appendChild(b);
+    });
+    const auto = document.createElement('button');
+    auto.textContent = 'auto';
+    auto.onclick = () => {
+      player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
+      log('forced auto');
+    };
+    box.appendChild(auto);
+  });
+  player.on(dashjs.MediaPlayer.events.QUALITY_CHANGE_RENDERED, (e) => {
+    if (e.mediaType !== 'video') return;
+    log(`quality rendered -> ${e.newQuality} stalls so far w=${stalls.waiting}`);
+  });
+  player.on(dashjs.MediaPlayer.events.ERROR, (e) => log(`error ${JSON.stringify(e.error && e.error.code)}`, true));
+  player.on(dashjs.MediaPlayer.events.PLAYBACK_STALLED, () => log('PLAYBACK_STALLED', true));
+  player.initialize(video, `/channels/${channel}/dash/timeline.mpd`, true);
+
+  setInterval(() => {
+    let q = '—', h = '—';
+    try {
+      q = player.getQualityFor('video');
+      const list = player.getBitrateInfoListFor('video') || [];
+      h = list[q] ? list[q].height + 'p' : '—';
+    } catch (_) { /* before init */ }
+    stat.textContent = `quality ${q} ${h}  buffer ${buffered(video)}s`
+      + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`;
+  }, 1000);
+})();
+</script>

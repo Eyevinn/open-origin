@@ -66,6 +66,16 @@ type generation struct {
 	writer   *output.Writer
 	packager *packager.Packager
 	interval api.IntervalID
+
+	// anchor is the open Interval's PTS-to-grid map, in the form the log records
+	// it. It is kept so that a unit arriving with a boundary can be asked the one
+	// question that decides what the boundary was: did the anchor actually move.
+	// A re-anchor and a reconfiguration both reach the sink as a run whose
+	// timestamps left the old anchor, and a Configuration that was just minted
+	// has already opened its first Interval on the new one — so without this
+	// comparison a reconfiguration would record a second Interval with no content
+	// in it.
+	anchor api.TimingAnchor
 }
 
 // open projects the log, compares it against what the stream revealed, and builds
@@ -102,6 +112,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Term:           s.options.Term,
 		Store:          s.options.Store,
 		Timeline:       s.options.Timeline,
+		Checkpoints:    s.options.Timeline,
 		Clock:          s.options.Clock,
 		Grid:           observed.grid.Config(),
 		Tracks:         specNames(specs),
@@ -119,7 +130,15 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Writer: writer,
 		Tracks: specs,
 		Clock:  s.options.Clock,
-		Report: s.options.Report,
+		// Through the tracker rather than straight to the node's reporter. The
+		// packager's deadline backstop is what decides that a track stopped
+		// producing when no neighbour is producing either — the case the
+		// leading-edge comparison cannot see — and routing its verdict through
+		// one tee is what keeps channel_state and the SegmentsMissing rows from
+		// disagreeing about when that happened. Everything else forwards
+		// unchanged.
+		Report:  stallWatch{report: s.options.Report, to: presence},
+		Missing: writer,
 	})
 	if err != nil {
 		// The writer already holds the channel's fence and has announced a
@@ -149,6 +168,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		writer:   writer,
 		packager: media,
 		interval: firstInterval,
+		anchor:   observed.anchor.Published(observed.grid),
 	}, nil
 }
 
@@ -255,6 +275,7 @@ func (s *Sink) describeTracks(observed observation) ([]packager.TrackSpec, []out
 				Version:   firstInitVersion,
 				ParamSets: sets,
 				Bandwidth: track.bandwidth,
+				Language:  track.language,
 			},
 			Data: data,
 		})
@@ -272,6 +293,20 @@ func (g *generation) close() error {
 	}
 	packagerErr := g.packager.Close()
 	writerErr := g.writer.Close()
+	return errors.Join(packagerErr, writerErr)
+}
+
+// closeForReconfigure tears the generation down the way a Configuration
+// boundary does: the packager completes its trailing segments short exactly
+// as close does, but the writer records the ending as ADR-0004's
+// reconfiguration rather than as the channel stopping — see
+// output.Writer.CloseForReconfigure.
+func (g *generation) closeForReconfigure() error {
+	if g == nil {
+		return nil
+	}
+	packagerErr := g.packager.Close()
+	writerErr := g.writer.CloseForReconfigure()
 	return errors.Join(packagerErr, writerErr)
 }
 

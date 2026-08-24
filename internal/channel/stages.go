@@ -30,6 +30,7 @@ import (
 var (
 	_ packager.Reporter = (monitor.Reporter)(nil)
 	_ ingest.Reporter   = (monitor.Reporter)(nil)
+	_ timing.Reporter   = (monitor.Reporter)(nil)
 )
 
 // Stages is the topology the hub supervises: a source, no transforms, and this
@@ -201,6 +202,7 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 				// stream and not in the boxes, so if it is dropped here the
 				// manifest states a heuristic and nothing says so.
 				bandwidth: declared.Bandwidth,
+				language:  declared.Language,
 				// Where this track was meant to come from. It travels with the
 				// declaration because the one message a rejected start has to
 				// carry is which address produced nothing — a track name alone

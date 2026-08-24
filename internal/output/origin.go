@@ -31,18 +31,31 @@ import (
 // rejected outright: two code paths producing one channel's bytes are two chances
 // to disagree.
 //
-// The routes mirror the storage key one-to-one, so a URL, a store key and a grid
-// position are the same identifier all the way to the player:
+// The routes mirror the storage key, so a URL, a store key and a grid position are
+// the same identifier all the way to the player:
 //
 //	GET /channels/{channel}/dash/manifest.mpd
+//	GET /channels/{channel}/dash/timeline.mpd
 //	GET /channels/{channel}/hls/index.m3u8
 //	GET /channels/{channel}/hls/{track}.m3u8
 //	GET /channels/{channel}/{configID}/{track}/init-{version}.mp4
 //	GET /channels/{channel}/{configID}/{track}/{number}.m4s
+//	GET /channels/{channel}/{configID}/{track}/time/{time}.m4s
 //
-// The last two are shared by both protocols, which is what "one packaging, several
-// protocols" means as a set of URLs rather than as a claim (OUT-1): a CDN caches
-// each segment once however the two are mixed.
+// The init and {number} routes are shared by HLS and by dash/manifest.mpd, which is
+// what "one packaging, several protocols" means as a set of URLs rather than as a
+// claim (OUT-1): a CDN caches each segment once however those are mixed.
+//
+// The time route is the one exception, and it is a deliberate cost rather than an
+// oversight. dash/timeline.mpd addresses by $Time$ because $Number$ under a
+// SegmentTimeline requires a client to read S@n and dash.js does not, so the
+// timeline document was unplayable by the reference DASH client
+// (17-manual-verification-players-phase-4.md). It resolves to the same store key
+// and streams through the same code path — the bytes cannot differ — but a segment
+// fetched by both a $Number$ and a $Time$ client occupies two CDN entries. The
+// shared-URL property therefore holds across protocols that address the same way,
+// not across all five documents. Closing that back up means retiring one of the two
+// DASH addressing modes, which is a Phase 6 decision beside the DASH-IF gate.
 
 // protocolHLSMedia is the registry key internal/hls registers a per-track media
 // playlist under, restated here because the route table is the only thing on this
@@ -55,6 +68,11 @@ import (
 // origin's own test imports internal/hls and asserts the two constants are equal,
 // so the restatement fails by name rather than by serving a 404 nobody expected.
 const protocolHLSMedia api.Protocol = "hls-media"
+
+// protocolDASHTimeline is the SegmentTimeline registry key internal/dash
+// registers, restated for the same reason protocolHLSMedia is: this package
+// must not import a renderer.
+const protocolDASHTimeline api.Protocol = "dash-timeline"
 
 // errNoSuchTrack reports that the channel's Configuration in force carries no such
 // track, which is a 404 and not a 500: from the read side, a track that was never
@@ -71,13 +89,40 @@ const DefaultWindow = 60 * time.Second
 //
 // It is narrower than api.Timeline on purpose. The frozen Query has no channel
 // scope and most event variants carry no ChannelID, so the scope lives with the
-// storage layer that already records it — and asking for exactly the one method
-// keeps a view service's implementation to one function (internal/timeline's
-// QueryChannel).
+// storage layer that already records it (internal/timeline's QueryChannel).
+//
+// The second method is the log's checkpoint companion rather than more log, and
+// it is on this interface rather than on an optional one it would be legal to
+// omit. A composition that supplied the events and not the watermark would render
+// the predictive window again — silently, and only under an outage, which is the
+// one condition nothing in a test rig reproduces by accident. Making a view
+// service implement two functions is the cheaper of the two costs.
 type ChannelTimeline interface {
 	// QueryChannel returns one channel's events in [from, to), ordered by their
 	// instant. A zero upper bound means the live edge.
 	QueryChannel(channel api.ChannelID, from, to time.Time) ([]api.TimelineEvent, error)
+
+	// PackagedThrough is one Configuration's packaged-through watermarks: the
+	// newest grid position each track is known to have completed. A track with
+	// no entry is one nobody is claiming anything about.
+	PackagedThrough(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64
+
+	// MeasuredBitrate is one Configuration's measured segment bitrates: the peak
+	// and the mean each track's segments have actually weighed, in bits per
+	// second. A track with no entry is one nobody has measured, and a renderer
+	// states the operator's declaration for it.
+	//
+	// It is on this interface beside the watermark rather than on an optional one
+	// for the reason stated above, and the failure is the same shape: a
+	// composition that supplied the events and not the measurement would declare
+	// whatever the configuration said, silently, and only fail a conformance run
+	// somebody eventually thought to make.
+	//
+	// Both maps come from one call because a caller that could fetch them
+	// separately could fetch them a segment apart, and a peak read before an
+	// average is the one combination that renders AVERAGE-BANDWIDTH above
+	// BANDWIDTH.
+	MeasuredBitrate(channel api.ChannelID, configID api.ConfigID) (peak, average map[api.TrackID]int)
 }
 
 // InitStore is the init half of the read side. api.SegmentStore has PutInit on the
@@ -86,6 +131,41 @@ type ChannelTimeline interface {
 type InitStore interface {
 	// ReadInit returns a track's init segment bytes.
 	ReadInit(track api.TrackRef, version int) ([]byte, error)
+}
+
+// RetentionFloor is the store's own answer to "the oldest position I can still
+// serve", per track. It is the floor of the advertised window where
+// ChannelTimeline.PackagedThrough is its ceiling, and it is declared here rather
+// than imported for the same reason those two are: a narrow interface at the
+// point of use is the documentation of what this package needs (Decision 6).
+//
+// It is read from the *store* and not from the timeline, which is the one
+// asymmetry with the watermark worth stating rather than leaving to be
+// rediscovered. A watermark is published through the log and read back because
+// HA-4 forbids a follower to form its own opinion about which positions exist —
+// two nodes rendering one instant must not disagree. Retention is not that kind
+// of fact. Two nodes have two rings and two volumes and genuinely different
+// depths, and a node advertising a depth it does not hold is precisely the
+// defect this closes, so the honest source is the local tier and nowhere else.
+//
+// It is discovered by a type assertion on Store rather than given its own
+// Options field, which is Decision 12's argument at this seam. The floor has to
+// describe the very store the bytes come from: stream() reads Store, so a floor
+// resolved from any other object would advertise one node's depth over another's
+// bytes, and a second field is exactly how a composition root arranges that. An
+// api.SegmentStore that is not a local tier — a test double, a view service over
+// an archive — answers no floor, which is the documented "nobody is claiming"
+// fallback to the configured window.
+//
+// This differs from Inits, which *is* its own field, and the difference is real:
+// an init read is a separate fact that a view service can legitimately serve
+// from an archive it does not serve segments from, while a floor about anything
+// but these bytes is not a floor.
+type RetentionFloor interface {
+	// RetainedFrom is one Configuration's per-track floors: the oldest grid
+	// position each track's bytes are still retrievable from. A track with no
+	// entry is one nobody is claiming anything about.
+	RetainedFrom(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64
 }
 
 // OriginOptions are the delivery origin's dependencies.
@@ -120,7 +200,11 @@ type OriginOptions struct {
 
 // Origin is the public listener's handler.
 type Origin struct {
-	store    api.SegmentStore
+	store api.SegmentStore
+	// floors is store again when the store is a local tier, and nil when it is
+	// not. Resolved once at construction rather than asserted per request, the
+	// same shape store.NewMemory uses to find its durable tier.
+	floors   RetentionFloor
 	inits    InitStore
 	timeline ChannelTimeline
 	clk      timing.Clock
@@ -147,6 +231,9 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		clk:      o.Clock,
 		window:   o.Window,
 	}
+	if floors, local := o.Store.(RetentionFloor); local {
+		origin.floors = floors
+	}
 
 	router := chi.NewRouter()
 	router.Route("/channels/{channel}", func(channel chi.Router) {
@@ -155,6 +242,16 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 				manifests.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, api.ProtocolDASH))
 			}
 			manifests.Get("/dash/manifest.mpd", origin.serveManifest(api.ProtocolDASH))
+		})
+		// The SegmentTimeline document is served at its own URL rather than
+		// behind a query parameter, so a conformance tool addresses it
+		// directly and both modes are always available to diff against each
+		// other from one running channel.
+		channel.Group(func(timelines chi.Router) {
+			if o.Metrics != nil {
+				timelines.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, protocolDASHTimeline))
+			}
+			timelines.Get("/dash/timeline.mpd", origin.serveManifest(protocolDASHTimeline))
 		})
 		// Each document class gets its own protocol label, because "the ladder" and
 		// "one rendition's window" have different request rates by construction — a
@@ -187,6 +284,10 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			if o.Metrics != nil {
 				media.Use(o.Metrics.Delivery(o.Clock, monitor.KindMedia, ""))
 			}
+			// The time-addressed alias comes first because it is the more
+			// specific pattern: a static "time" element cannot be a segment
+			// number, so the two can never both match one path.
+			media.Get("/{configID}/{track}/time/{time}.m4s", origin.serveMediaByTime)
 			media.Get("/{configID}/{track}/{number}.m4s", origin.serveMedia)
 		})
 	})
@@ -299,14 +400,43 @@ func (o *Origin) manifestInput(
 			channel, track, lock.ConfigID, now.Format(time.RFC3339), errNoSuchTrack)
 	}
 
+	measuredPeak, measuredAverage := o.timeline.MeasuredBitrate(channel, lock.ConfigID)
+
 	return api.ManifestInput{
-		Grid:     lock.Grid,
-		Inits:    inits,
-		Events:   events,
-		Window:   api.Window{From: from},
-		Protocol: protocol,
-		NowMS:    nowMS,
+		Grid:  lock.Grid,
+		Inits: inits,
+		// The watermark is read for the Configuration the projection landed on,
+		// not for the channel: segment numbers live in a {configID, track}
+		// namespace, so a watermark from the Configuration before this one names
+		// positions on a grid this document does not describe.
+		Events:          events,
+		PackagedThrough: o.timeline.PackagedThrough(channel, lock.ConfigID),
+		// And the measurement for the same Configuration, for a third reason of
+		// the same kind: a peak measured on the previous ladder describes tracks
+		// the current one may not even have, and a re-encode is exactly when the
+		// bitrates change.
+		MeasuredPeak:    measuredPeak,
+		MeasuredAverage: measuredAverage,
+		// The floor is read for the same Configuration and for the same reason:
+		// segment numbers live in a {configID, track} namespace, so a floor from
+		// the Configuration before this one names positions on a grid this
+		// document does not describe.
+		RetainedFrom: o.retainedFrom(channel, lock.ConfigID),
+		Window:       api.Window{From: from},
+		Protocol:     protocol,
+		NowMS:        nowMS,
 	}, nil
+}
+
+// retainedFrom is the local tier's floors, or nothing when the store is not a
+// local tier. A nil map is the "nobody is claiming" case every renderer already
+// falls back from, so a view service over an archive keeps rendering the window
+// it was configured with.
+func (o *Origin) retainedFrom(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64 {
+	if o.floors == nil {
+		return nil
+	}
+	return o.floors.RetainedFrom(channel, configID)
 }
 
 // windowFor resolves the channel's advertised live window.
@@ -372,6 +502,67 @@ func (o *Origin) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.stream(w, ref, number)
+}
+
+// serveMediaByTime is the same bytes under the address dash/timeline.mpd's
+// $Time$ template produces: a presentation time in grid ticks rather than a
+// grid position.
+//
+// It is an alias and not a second representation — it resolves to the same
+// store key and streams through the same code path, so the two URLs cannot
+// disagree about a segment's bytes. What it costs is cache locality: a segment
+// fetched by both a $Number$ client and a $Time$ client occupies two CDN
+// entries, so the shared-URL property OUT-1 claims holds within a document and
+// across protocols addressing the same way, rather than across all four
+// documents. That is the price of dash.js reading the timeline at all
+// (17-manual-verification-players-phase-4.md), and it is stated here because
+// the route table is where a reader would look for it.
+//
+// The mapping is exact rather than approximate. Every segment starts at N·d on
+// the grid, and the timeline states its @t in the grid's own timescale for every
+// track, so N is t/d with no per-track knowledge — which is what keeps this
+// package from having to learn a track's media timescale, and so from having to
+// import a codec parser to find an AAC sampling rate.
+func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
+	ref, ok := o.trackRef(w, r)
+	if !ok {
+		return
+	}
+	at, err := strconv.ParseInt(chi.URLParam(r, "time"), 10, 64)
+	if err != nil || at < 0 {
+		writeText(w, http.StatusBadRequest, "a segment time must be a non-negative integer\n")
+		return
+	}
+
+	// The grid comes from the same projection every manifest is rendered from,
+	// so a time-addressed request answers against the same Configuration a
+	// client just read the timeline out of.
+	in, err := o.manifestInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
+	if err != nil {
+		writeText(w, http.StatusNotFound, "no such segment\n")
+		return
+	}
+	d := in.Grid.SegmentDuration
+	if d <= 0 {
+		writeText(w, http.StatusNotFound, "no such segment\n")
+		return
+	}
+	if at%d != 0 {
+		// A time that is not a segment boundary names no segment. Rounding it
+		// would serve a client bytes for an instant it did not ask for, which
+		// is worse than telling it the address was wrong.
+		//
+		// This is also what keeps the d above from being the wrong one. The
+		// grid comes from the Configuration in force now, and the path names a
+		// Configuration that could in principle be an earlier one with a
+		// different segmentDuration — but an address built against one d is
+		// almost never a multiple of another, so a stale client gets a 404 and
+		// re-reads the MPD its minimumUpdatePeriod already has it polling,
+		// rather than bytes for the wrong instant.
+		writeText(w, http.StatusNotFound, "no segment starts at that time\n")
+		return
+	}
+	o.stream(w, ref, at/d)
 }
 
 // trackRef reads the storage address out of the path. The path is the key, so this

@@ -1,0 +1,498 @@
+package store
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The d these tests are written against: K = 15, so a partition is 30s wide and
+// holds positions [15n, 15n+15). Every window below is expressed in partitions
+// via this, because a window in seconds that had to be divided in the reader's
+// head is a test whose arithmetic nobody checks.
+const testD = 2 * time.Second
+
+const testPartition = 15 // partitionSize(testD)
+
+// recordingReporter is the store's Reporter, hand-written (no mocking
+// framework) and recording only what an assertion reads. The six methods are
+// the janitor's three and the spill tier's three; a test that cares about one
+// of them still has to satisfy all six, which is the compile-time drift check
+// Decision 6 buys.
+type recordingReporter struct {
+	mu sync.Mutex
+
+	evicted       []int64
+	resident      []int
+	depth         []time.Duration
+	spillResident map[api.TrackID]int64
+	written       []int64
+	refused       []int64
+}
+
+func newRecordingReporter() *recordingReporter {
+	return &recordingReporter{spillResident: map[api.TrackID]int64{}}
+}
+
+func (r *recordingReporter) PartitionEvicted(_ api.TrackRef, partition int64, _ int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.evicted = append(r.evicted, partition)
+}
+
+func (r *recordingReporter) Resident(_ api.TrackRef, segments int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resident = append(r.resident, segments)
+}
+
+func (r *recordingReporter) TimeShiftDepth(_ api.ChannelID, depth time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.depth = append(r.depth, depth)
+}
+
+func (r *recordingReporter) SpillResident(ref api.TrackRef, bytes int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.spillResident[ref.Track] = bytes
+}
+
+func (r *recordingReporter) PackWritten(_ api.TrackRef, partition int64, _ int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.written = append(r.written, partition)
+}
+
+func (r *recordingReporter) PackRefused(_ api.TrackRef, partition int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused = append(r.refused, partition)
+}
+
+func (r *recordingReporter) packsWritten() []int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]int64(nil), r.written...)
+}
+
+func (r *recordingReporter) packsRefused() []int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]int64(nil), r.refused...)
+}
+
+func (r *recordingReporter) residentBytes(track api.TrackID) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.spillResident[track]
+}
+
+// spilling builds a hot tier over a fresh spill directory, wired the way a
+// composition root wires it: the *Spill goes into WriteThrough and the Durable
+// half comes with it (Decision 12), so a test cannot accidentally exercise a
+// store with read-back and no write-through, or the reverse.
+func spilling(t *testing.T, window time.Duration, quota int64, reporter Reporter) (*Memory, *Spill, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	retention := fixedRetention(Retention{Window: window, SegmentDuration: testD})
+	spill, err := NewSpill(SpillOptions{Dir: dir, Quota: quota, Retention: retention, Reporter: reporter})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	return NewMemory(Options{WriteThrough: spill, Retention: retention, Reporter: reporter}), spill, dir
+}
+
+// writeSegments writes [0, count) one-segment-per-call, each carrying bytes a
+// reader can attribute to its own position — a single repeated byte would pass
+// a round-trip test that returned the wrong segment.
+func writeSegments(t *testing.T, session api.SegmentWriteSession, count int64) {
+	t.Helper()
+
+	for seg := int64(0); seg < count; seg++ {
+		if err := session.AppendChunk(trackV0, seg, bytesFor(seg)); err != nil {
+			t.Fatalf("AppendChunk(%d): %v", seg, err)
+		}
+		if err := session.CompleteSegment(trackV0, seg); err != nil {
+			t.Fatalf("CompleteSegment(%d): %v", seg, err)
+		}
+	}
+}
+
+func bytesFor(seg int64) []byte {
+	return []byte{byte(seg), byte(seg >> 8), 0xAB, byte(seg)}
+}
+
+// packPathIn is the pack path spelt out by hand rather than through
+// Spill.packPath, because the layout is the thing under test: a helper that
+// asked the implementation where it put the file would agree with any layout it
+// chose, including a wrong one.
+func packPathIn(dir string, partition int64) string {
+	return filepath.Join(dir, string(channelA), "1", string(trackV0),
+		strconv.FormatInt(partition, 10)+".pack")
+}
+
+// TestAPackRoundTripsThroughTheSameReadAPI is the property the whole tier
+// exists for: a segment the ring has evicted is still served, by the same
+// api.SegmentStore.Read the origin already calls, with no tier in the caller's
+// vocabulary (ARC-1, OUT-8).
+//
+// The proof that the bytes came from disk rather than from RAM is the second
+// half: the pack is unlinked out from under the store and the identical Read
+// then misses. A round-trip assertion alone would pass just as happily if the
+// ring had never evicted anything.
+func TestAPackRoundTripsThroughTheSameReadAPI(t *testing.T) {
+	// window = 4 partitions of depth, so nothing is unlinked; the ring keeps
+	// the hot tail of 2 and partition 0 lives only on disk.
+	memStore, _, dir := spilling(t, 120*time.Second, 0, nil)
+	session := openSession(t, memStore, 0)
+
+	writeSegments(t, session, 3*testPartition)
+
+	for seg := int64(0); seg < testPartition; seg++ {
+		got := readWhole(t, memStore, seg)
+		if want := bytesFor(seg); string(got) != string(want) {
+			t.Fatalf("segment %d read back %q from the spill tier, want %q", seg, got, want)
+		}
+	}
+
+	pack := packPathIn(dir, 0)
+	if err := os.Remove(pack); err != nil {
+		t.Fatalf("removing %s: %v", pack, err)
+	}
+	for seg := int64(0); seg < testPartition; seg++ {
+		if _, _, err := memStore.Read(refFor(trackV0, 1), seg); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("segment %d after its pack was unlinked = %v, want %v — the earlier read "+
+				"was answered from RAM, not from disk", seg, err, ErrNotFound)
+		}
+	}
+}
+
+// TestTheRingKeepsOnlyTheHotTailOnceADurableTierIsAttached is Decision 11: the
+// same window, the same writes, and the ring holds a different amount depending
+// on whether the depth has somewhere else to live.
+//
+// It is asserted as a contrast rather than by reaching into trackState, because
+// what an operator cares about is which tier answers — and the observable for
+// that is "does this position survive the pack being unlinked".
+func TestTheRingKeepsOnlyTheHotTailOnceADurableTierIsAttached(t *testing.T) {
+	const window = 120 * time.Second // 4 partitions of depth: resident = 5
+
+	ramOnly := NewMemory(Options{Retention: fixedRetention(Retention{Window: window, SegmentDuration: testD})})
+	writeSegments(t, openSession(t, ramOnly, 0), 3*testPartition)
+	for seg := int64(0); seg < 3*testPartition; seg++ {
+		if _, _, err := ramOnly.Read(refFor(trackV0, 1), seg); err != nil {
+			t.Fatalf("RAM-only: segment %d = %v, want it resident — window covers it", seg, err)
+		}
+	}
+
+	spilled, _, dir := spilling(t, window, 0, nil)
+	writeSegments(t, openSession(t, spilled, 0), 3*testPartition)
+
+	if err := os.RemoveAll(filepath.Join(dir, string(channelA))); err != nil {
+		t.Fatalf("removing the packs: %v", err)
+	}
+	// Partitions 1 and 2 are the hot tail and must survive with no disk at all.
+	for seg := testPartition; seg < 3*testPartition; seg++ {
+		if _, _, err := spilled.Read(refFor(trackV0, 1), int64(seg)); err != nil {
+			t.Errorf("spilling: segment %d = %v, want it in the hot tail", seg, err)
+		}
+	}
+	// Partition 0 is past the hot tail, so with the packs gone it is gone.
+	for seg := int64(0); seg < testPartition; seg++ {
+		if _, _, err := spilled.Read(refFor(trackV0, 1), seg); !errors.Is(err, ErrNotFound) {
+			t.Errorf("spilling: segment %d = %v, want %v — the ring kept more than the hot tail",
+				seg, err, ErrNotFound)
+		}
+	}
+}
+
+// TestAPartitionThatLeavesTheWindowIsUnlinked is the disk half of ARC-2. The
+// unit is the pack: one unlink drops fifteen positions, and the file itself is
+// the assertion, because "the manifest stopped listing it" would pass over a
+// volume that never freed a byte.
+func TestAPartitionThatLeavesTheWindowIsUnlinked(t *testing.T) {
+	// window = one partition: resident = 2, so at partition 3 everything below
+	// partition 2 has left the window.
+	memStore, _, dir := spilling(t, 30*time.Second, 0, nil)
+	session := openSession(t, memStore, 0)
+
+	writeSegments(t, session, 4*testPartition)
+
+	for _, partition := range []int64{0, 1} {
+		if _, err := os.Stat(packPathIn(dir, partition)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("pack %d = %v, want it unlinked — it has left the window", partition, err)
+		}
+	}
+	if _, err := os.Stat(packPathIn(dir, 2)); err != nil {
+		t.Errorf("pack 2 = %v, want it still on disk — it is inside the window", err)
+	}
+	for seg := int64(0); seg < 2*testPartition; seg++ {
+		if _, _, err := memStore.Read(refFor(trackV0, 1), seg); !errors.Is(err, ErrNotFound) {
+			t.Errorf("segment %d = %v, want %v — its pack is unlinked and the ring evicted it",
+				seg, err, ErrNotFound)
+		}
+	}
+}
+
+// TestATruncatedPackWithNoFooterIsDiscarded is the crash case the footer exists
+// for (Decision 13). A pack whose footer never reached the volume reads as an
+// absent segment — not as an error an operator has to triage — because that is
+// what it is: bytes nothing ever committed to.
+func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
+	memStore, _, dir := spilling(t, 120*time.Second, 0, nil)
+	// Three partitions, not two: with the hot tail two deep, partition 0 has to
+	// have left the ring or Read never reaches the pack at all.
+	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
+
+	pack := packPathIn(dir, 0)
+	info, err := os.Stat(pack)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", pack, err)
+	}
+	if err = os.Truncate(pack, info.Size()-packFooterSize); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+
+	_, _, err = memStore.Read(refFor(trackV0, 1), 0)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a pack with no footer = %v, want %v", err, ErrNotFound)
+	}
+	if errors.Is(err, ErrPackCorrupt) {
+		t.Error("a pack with no footer reported corruption; an uncommitted pack is absent, not broken")
+	}
+}
+
+// TestACommittedPackThatDoesNotReadBackIsNotAMiss is the other half of
+// Decision 13, and the half that is easy to get wrong: once the footer is
+// there, the pack claimed to be complete, so a disagreement inside it is a
+// broken volume. Reporting it as ErrNotFound would let a failing disk read as a
+// working eviction policy.
+func TestACommittedPackThatDoesNotReadBackIsNotAMiss(t *testing.T) {
+	memStore, _, dir := spilling(t, 120*time.Second, 0, nil)
+	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
+
+	// Corrupt one byte of the index, leaving the footer — and therefore the
+	// pack's claim to be committed — intact.
+	pack := packPathIn(dir, 0)
+	raw, err := os.ReadFile(pack) //nolint:gosec // a path this test just built
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	indexStart := len(raw) - packFooterSize - testPartition*packEntrySize
+	raw[indexStart] ^= 0xFF
+	if err = os.WriteFile(pack, raw, spillFileMode); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	_, _, err = memStore.Read(refFor(trackV0, 1), 0)
+	if errors.Is(err, ErrNotFound) {
+		t.Fatalf("a corrupt committed pack = %v, want a corruption error rather than a miss", err)
+	}
+	if !errors.Is(err, ErrPackCorrupt) {
+		t.Fatalf("a corrupt committed pack = %v, want it to answer to ErrPackCorrupt", err)
+	}
+}
+
+// TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging is Decision 14. The
+// quota is set below one pack's worth, so every roll is refused, and the two
+// things that must not happen are a failed CompleteSegment and a silent one.
+func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
+	reporter := newRecordingReporter()
+	// One segment is 4 bytes; a partition is 15 of them. A 20-byte quota fills
+	// partway through the first partition, which is the mid-partition refusal
+	// PackRefused's own doc comment describes.
+	memStore, _, dir := spilling(t, 120*time.Second, 20, reporter)
+	session := openSession(t, memStore, 0)
+
+	// Deliberately not writeSegments: a completion failing here is the failure
+	// this test is about, so it is asserted rather than t.Fatalf'd by a helper.
+	for seg := int64(0); seg < 2*testPartition; seg++ {
+		if err := session.AppendChunk(trackV0, seg, bytesFor(seg)); err != nil {
+			t.Fatalf("AppendChunk(%d): %v", seg, err)
+		}
+		if err := session.CompleteSegment(trackV0, seg); err != nil {
+			t.Fatalf("CompleteSegment(%d) = %v, want nil — a full volume must not "+
+				"stop a channel packaging", seg, err)
+		}
+	}
+
+	refused := reporter.packsRefused()
+	if len(refused) == 0 {
+		t.Fatal("the quota filled and nothing was reported; a refusal that is not reported is a silent one")
+	}
+	// One report per refused partition, not one per segment that hit the
+	// ceiling: the refusal is a property of the partition, and a counter that
+	// ticked per segment would read as fifteen failures where there was one.
+	if len(refused) > 2 {
+		t.Errorf("PackRefused fired %d times over two partitions: %v", len(refused), refused)
+	}
+	if written := reporter.packsWritten(); len(written) != 0 {
+		t.Errorf("packs committed = %v, want none — the quota was full for all of them", written)
+	}
+	if resident := reporter.residentBytes(trackV0); resident != 0 {
+		t.Errorf("SpillResident = %d, want 0 — no pack committed", resident)
+	}
+
+	// The abandoned pack must not be left occupying the volume it was refused
+	// for, and the hot tail must still serve the live edge.
+	if _, err := os.Stat(packPathIn(dir, 0)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused pack = %v, want it unlinked", err)
+	}
+	for seg := testPartition; seg < 2*testPartition; seg++ {
+		if _, _, err := memStore.Read(refFor(trackV0, 1), int64(seg)); err != nil {
+			t.Errorf("segment %d = %v, want the ring still serving its hot tail", seg, err)
+		}
+	}
+}
+
+// TestAPackIsSegmentsConcatenatedInGridOrder pins the layout, which is the part
+// an operator debugs with dd and the part a future archive adapter has to
+// reproduce. The media region is exactly the segments, in order, with nothing
+// between them — no per-segment header, because the index is the header.
+func TestAPackIsSegmentsConcatenatedInGridOrder(t *testing.T) {
+	reporter := newRecordingReporter()
+	memStore, _, dir := spilling(t, 120*time.Second, 0, reporter)
+	writeSegments(t, openSession(t, memStore, 0), 2*testPartition)
+
+	pack := packPathIn(dir, 0)
+	raw, err := os.ReadFile(pack) //nolint:gosec // a path this test just built
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", pack, err)
+	}
+
+	var want []byte
+	for seg := int64(0); seg < testPartition; seg++ {
+		want = append(want, bytesFor(seg)...)
+	}
+	if got := raw[:len(want)]; string(got) != string(want) {
+		t.Errorf("the pack's media region = %q, want the segments concatenated: %q", got, want)
+	}
+	if got, wantSize := len(raw), len(want)+testPartition*packEntrySize+packFooterSize; got != wantSize {
+		t.Errorf("pack size = %d bytes, want %d — media, a fixed-width index and the footer, nothing else",
+			got, wantSize)
+	}
+	if written := reporter.packsWritten(); len(written) != 1 || written[0] != 0 {
+		t.Errorf("PackWritten = %v, want exactly partition 0 — one report per roll, not per segment", written)
+	}
+	if got, wantBytes := reporter.residentBytes(trackV0), int64(len(raw)); got != wantBytes {
+		t.Errorf("SpillResident = %d, want %d — the whole pack, index and footer included", got, wantBytes)
+	}
+}
+
+// TestSpillHoldsNothingForAChannelThatEvictsNothing: a channel with no window
+// has an unbounded ring, so a pack would be a second copy of bytes nothing will
+// ever unlink. The tier declines for exactly the same Retention the janitor
+// declines for, which is what keeps "which channels spill" from being a second
+// question with a second answer.
+func TestSpillHoldsNothingForAChannelThatEvictsNothing(t *testing.T) {
+	dir := t.TempDir()
+	retention := fixedRetention(Retention{SegmentDuration: testD}) // no window
+	spill, err := NewSpill(SpillOptions{Dir: dir, Retention: retention})
+	if err != nil {
+		t.Fatalf("NewSpill: %v", err)
+	}
+	memStore := NewMemory(Options{WriteThrough: spill, Retention: retention})
+	writeSegments(t, openSession(t, memStore, 0), 2*testPartition)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the spill directory holds %d entries, want none for a channel that never evicts", len(entries))
+	}
+	for seg := int64(0); seg < 2*testPartition; seg++ {
+		if _, _, readErr := memStore.Read(refFor(trackV0, 1), seg); readErr != nil {
+			t.Errorf("segment %d = %v, want it resident — the ring is unbounded", seg, readErr)
+		}
+	}
+}
+
+// TestNewSpillRefusesToStartWithoutWhatAPackBoundaryNeeds: both fields are
+// required rather than defaulted, for WriterOptions.Produced's reason — a
+// defaulted d would draw pack boundaries the janitor does not evict on, and the
+// disagreement would only show up as a segment in no pack at all.
+func TestNewSpillRefusesToStartWithoutWhatAPackBoundaryNeeds(t *testing.T) {
+	if _, err := NewSpill(SpillOptions{Retention: fixedRetention(Retention{})}); err == nil {
+		t.Error("NewSpill with no directory succeeded, want an error")
+	}
+	if _, err := NewSpill(SpillOptions{Dir: t.TempDir()}); err == nil {
+		t.Error("NewSpill with no Retention succeeded, want an error")
+	}
+}
+
+// TestPathComponentKeepsANameAName is the traversal guard. These ids are
+// validated config rather than request input, so this is not the boundary that
+// stops an attack — it is the boundary that makes one unreachable through this
+// tier if config validation ever loosens.
+func TestPathComponentKeepsANameAName(t *testing.T) {
+	cases := map[string]string{
+		"demo":       "demo",
+		"demo-1_v.2": "demo-1_v.2",
+		"..":         "__",
+		".":          "_",
+		// Only an exact "." or ".." means something other than a name to the
+		// filesystem, so a dot inside a longer component keeps its own byte.
+		"../../etc": ".._.._etc",
+		"a/b":       "a_b",
+		"":          "_",
+	}
+	for in, want := range cases {
+		if got := pathComponent(in); got != want {
+			t.Errorf("pathComponent(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestADeepReadDoesNotWaitForTheLiveEdge pins the claim Spill.mu's own doc
+// comment makes: Get takes no lock, so a viewer seeking into a pack cannot
+// stall the packager writing the live edge, and a roll or an unlink underneath
+// the reader comes out as an answer it already has to handle.
+//
+// It is a -race test rather than a timing one. Measuring "did not stall" from
+// wall clock would be a flake; what is actually being asserted is that the read
+// path touches no state the write path mutates, and the race detector is what
+// says so.
+func TestADeepReadDoesNotWaitForTheLiveEdge(t *testing.T) {
+	memStore, spill, _ := spilling(t, 120*time.Second, 0, nil)
+	session := openSession(t, memStore, 0)
+	ref := refFor(trackV0, 1)
+
+	// One partition on disk before the readers start, so they have something to
+	// hit rather than only missing.
+	writeSegments(t, session, 2*testPartition)
+
+	const rounds = 200
+	var readers sync.WaitGroup
+	for reader := 0; reader < 4; reader++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for i := 0; i < rounds; i++ {
+				seg := int64(i % (2 * testPartition))
+				if _, err := spill.Get(ref, seg); err != nil && !errors.Is(err, ErrNotFound) {
+					t.Errorf("Get(%d) while the live edge advanced: %v", seg, err)
+					return
+				}
+			}
+		}()
+	}
+
+	for seg := int64(2 * testPartition); seg < 5*testPartition; seg++ {
+		if err := session.AppendChunk(trackV0, seg, bytesFor(seg)); err != nil {
+			t.Fatalf("AppendChunk(%d): %v", seg, err)
+		}
+		if err := session.CompleteSegment(trackV0, seg); err != nil {
+			t.Fatalf("CompleteSegment(%d): %v", seg, err)
+		}
+	}
+	readers.Wait()
+}

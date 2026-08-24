@@ -1,0 +1,166 @@
+# The two lanes that cannot run per pull request: long-form fuzzing, which needs
+# minutes per target, and the oracle diff, which needs docker. Both are `make`
+# targets, so this file holds no build knowledge a developer does not have — the
+# same rule ci.yml opens with. If a lane here needs a step, the Makefile is
+# missing a target.
+name: nightly
+
+on:
+  schedule:
+    # 03:17 UTC. Off the hour on purpose: the top of the hour is when every
+    # scheduled workflow on the platform starts, and a fuzzing job that spends
+    # its first minutes queued is a fuzzing job that fuzzed for less than it
+    # reported.
+    - cron: "17 3 * * *"
+  # A release wants last night's answer today. Dispatch runs the same lanes on
+  # the same targets rather than being a second, hand-maintained recipe.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One nightly at a time, and never cancelled. A nightly run is the record of a
+# night — cancelling one leaves that record with a hole, which is ci.yml's
+# argument for exempting main, and here it applies to every run. The fuzzing jobs
+# also carry their corpora in a cache keyed by target, so two overlapping runs
+# would be writing the same keys; queueing is the cheaper answer.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The matrix is discovered rather than written down. A hand-written list of
+  # targets in this file rots the moment a ninth lands, and a job that fuzzes
+  # eight of nine while reporting green is a lane that has silently stopped
+  # covering. The list it reads is itself kept honest by `make check`
+  # (internal/fuzztargets_test.go compares it against the source), so a target
+  # can only be missing from the nightly by first failing a developer's check.
+  targets:
+    runs-on: ubuntu-latest
+    # Nothing here builds: `make fuzz-targets` reads a file. Anything slower than
+    # this is the platform, not the work.
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.enumerate.outputs.targets }}
+    steps:
+      # No fetch-depth here, unlike ci.yml: its `0` buys `git describe` for
+      # `make build`'s version stamp, and no target in this workflow builds the
+      # binary.
+      - uses: actions/checkout@v4
+
+      # No Go toolchain either — this job is one `sed` behind a make target.
+      - id: enumerate
+        run: |
+          echo "targets=$(make fuzz-targets | awk '{print $2}' | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: targets
+    runs-on: ubuntu-latest
+    strategy:
+      # One target's crasher must not cancel the other seven. Coverage that stops
+      # at the first failure is the same silent gap the discovered matrix exists
+      # to prevent, one level down.
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.targets) }}
+    # FUZZTIME plus a cold build, plus room for the cache round trip. `go test
+    # -fuzz` honours its own deadline, so this ceiling is for the failure that
+    # does not self-terminate, exactly as ci.yml's is.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # setup-go's cache keys GOCACHE on go.sum, and the fuzzing corpus lives
+          # inside GOCACHE. Keyed that way it would be written once per
+          # dependency change and then never again, which is the opposite of a
+          # corpus that grows. The explicit cache below owns that directory.
+          cache: false
+
+      - id: gocache
+        run: echo "dir=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      # ING-12 asks for continuous fuzzing, and continuity is the corpus, not the
+      # schedule: `go test -fuzz` keeps the inputs it found interesting under
+      # $GOCACHE/fuzz, and a runner is destroyed at the end of the job. Without
+      # this the lane restarts from the committed seeds every night and explores
+      # the same shallow shell of the input space forever. One cache per target,
+      # because each target's corpus is its own and a shared key would have eight
+      # jobs racing to write it.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.gocache.outputs.dir }}/fuzz
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - run: make fuzz FUZZ=${{ matrix.target }} FUZZTIME=10m
+
+      # A crasher must survive the runner. The toolchain writes the failing input
+      # into the package's own testdata/fuzz/<target>/, so it is sitting in the
+      # workspace as an untracked file — this names it and keeps it.
+      #
+      # Uploading and failing, rather than opening a pull request with the seed:
+      # a committed seed runs as an ordinary test case in `make check`, so a
+      # crasher that landed on its own would turn every developer's check and
+      # every pull request red until somebody fixed the bug behind it. The seed
+      # belongs in the same commit as the fix, which is a person's judgement about
+      # a defect and not a bot's about a file. Downloading the artifact into the
+      # package directory reproduces the failure with `go test`.
+      - name: collect the crashers
+        if: failure()
+        run: |
+          git ls-files --others --exclude-standard -- '*testdata/fuzz/*' \
+            | tee /dev/stderr \
+            | while read -r crasher; do install -D "$crasher" "/tmp/crashers/$crasher"; done
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: crashers-${{ matrix.target }}
+          # The untracked inputs only, at the path they belong at: unpacking the
+          # artifact over the repository root puts each one where `go test` will
+          # pick it up as a seed.
+          path: /tmp/crashers
+          # Long enough that a crasher found on a Friday survives a holiday, and
+          # short enough that it is not an archive nobody prunes. The fix commits
+          # the seed; this is only the hand-off.
+          retention-days: 30
+          # A failed job with nothing new written is a committed seed failing or
+          # the build breaking. Both reproduce from the tree, so there is nothing
+          # to hand over and nothing to be alarmed about here.
+          if-no-files-found: warn
+
+  oracle:
+    runs-on: ubuntu-latest
+    # The containers are pulled by digest and read one small file each; the
+    # ceiling is for a wedged pull, not for the work.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Two questions, and the order between them is the whole point.
+      #
+      # `oracle-check` asks whether the committed reading is still what the tool
+      # produces from this packager's committed boxes. That is the drift gate: it
+      # goes red when our goldens changed without their oracles, or when the host
+      # reads the same bytes differently than the host that recorded them.
+      #
+      # `oracle` then regenerates and `git diff` asks the same question of the
+      # write path — which can also see an oracle file that no golden pairs with
+      # any more, something the check walks past because it iterates goldens.
+      #
+      # The reverse order is the trap the phase plan's "against freshly
+      # regenerated output" invites: regenerating first and checking afterwards
+      # compares the fresh output against files the regeneration has just
+      # overwritten, so it passes by construction and reports a drift gate that
+      # cannot fail. Fresh output is worth having; it has to be diffed against
+      # what is committed, not against itself.
+      - run: make oracle-check
+      - run: make oracle
+      - run: git diff --exit-code -- internal/packager/testdata/oracle

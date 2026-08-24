@@ -149,7 +149,14 @@ func TestACapturedStreamOverASocketBecomesSegmentsAndAManifest(t *testing.T) {
 	// link dropped anywhere along it leaves the manifest stating internal/dash's
 	// nominal figure instead — 1200000 for this capture's 1280x720 at 25 fps, which
 	// is why socketConfig declares something else.
-	for _, want := range []string{`id="v720" bandwidth="1000000"`, `id="a-main" bandwidth="64000"`} {
+	//
+	// The declaration is now a floor, so these are examples/single-track.cue's own
+	// numbers rather than smaller invented ones: this capture weighs about 1.21
+	// Mbit/s of video and 71 kbit/s of audio, and a declaration under either would
+	// be raised by the measurement — which would make this test's subject
+	// invisible. The measurement's own path is covered end to end in ladder_test.go,
+	// where a rendition is deliberately declared below what it weighs.
+	for _, want := range []string{`id="v720" bandwidth="4000000"`, `id="a-main" bandwidth="128000"`} {
 		if !strings.Contains(manifest, want) {
 			t.Errorf("the manifest does not state the declared bandwidth %s:\n%s", want, manifest)
 		}
@@ -171,8 +178,8 @@ func socketConfig(port int) config.ChannelConfig {
 			"main": {
 				Address: config.Address{Transport: "udp", Host: "127.0.0.1", Port: port},
 				Tracks: []config.Track{
-					{Name: "v720", Kind: "video", Bandwidth: 1_000_000},
-					{Name: "a-main", Kind: "audio", Bandwidth: 64_000},
+					{Name: "v720", Kind: "video", Bandwidth: 4_000_000},
+					{Name: "a-main", Kind: "audio", Bandwidth: 128_000},
 				},
 			},
 		},

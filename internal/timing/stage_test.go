@@ -137,6 +137,110 @@ func TestTheFrameRateIsLockedOnlyWhenTwoStepsAgree(t *testing.T) {
 	}
 }
 
+// TestPictureReorderingDoesNotChangeTheLockedFrameRate is the frame rate's half of
+// the defect 45a6efd and 84c04b0 each closed one field over, and it is the one that
+// reached a conformance gate.
+//
+// observeRate read the step off presentation timestamps while units arrive in
+// decode order, so an encoder that reorders pictures made consecutive steps
+// multiples and negatives of the frame duration. At libx264's defaults the positive
+// steps run 4Δ, 2Δ, 5Δ, 2Δ, 5Δ… — no two consecutive ones agree, maxRateSteps
+// expires, and whatever step frame eight happened to show is locked as the rate.
+//
+// Against this fixture the PTS reading locks 25/2: 12.5 fps for a 25 fps feed,
+// which is exactly what Apple's mediastreamvalidator reported as a MUST-fix against
+// examples/abr-ladder.cue — FRAME-RATE=12.5 declared against 21.552 measured. The
+// live Phase 5 logs recorded the other arm of the same defect, 25/3, where two 3Δ
+// steps happened to agree. Decode timestamps advance by one frame duration per
+// frame whatever the reordering does, so the second step agrees with the first.
+func TestPictureReorderingDoesNotChangeTheLockedFrameRate(t *testing.T) {
+	units := reorderedVideoUnits(200, 50)
+
+	// The fixture's own two claims, checked here rather than trusted, because a
+	// fixture that quietly stopped reordering would make this test pass by being
+	// the thing it exists not to be.
+	reordered := 0
+	for i, unit := range units {
+		if unit.PTS < unit.DTS {
+			t.Fatalf("unit %d is presented at %d before it is decoded at %d", i, unit.PTS, unit.DTS)
+		}
+		if want := int64(i) * videoStep; unit.DTS != want {
+			t.Fatalf("unit %d decodes at %d, want one frame duration per unit at %d", i, unit.DTS, want)
+		}
+		if i > 0 && unit.PTS-units[i-1].PTS != videoStep {
+			reordered++
+		}
+	}
+	if reordered == 0 {
+		t.Fatal("no presentation step in the fixture differs from a frame duration, so nothing is reordered")
+	}
+
+	placed := runStage(t, units, videoOnly())
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing, so no rate was ever locked")
+	}
+	if got, want := placed[0].Grid.Config().FrameRate, (api.Rational{Num: 25, Den: 1}); got != want {
+		t.Errorf("the locked rate is %d/%d, want %d/%d — a reordered PTS step was read as a frame duration",
+			got.Num, got.Den, want.Num, want.Den)
+	}
+	if got, want := len(placed), len(units); got != want {
+		t.Errorf("the stage emitted %d of %d units; reordering is not a discontinuity", got, want)
+	}
+}
+
+// TestAStreamWithoutPictureReorderingLocksItsFrameRate pins the ordinary case the
+// whole rest of this suite is made of, as one named assertion.
+//
+// Every other fixture in this tree carries PTS == DTS, so "the ordinary case still
+// works" is asserted everywhere and findable nowhere. Moving the rate onto decode
+// timestamps cannot regress it — the two clocks are the same number here — and this
+// is where a reader looking for that property finds it stated.
+func TestAStreamWithoutPictureReorderingLocksItsFrameRate(t *testing.T) {
+	var units []api.MediaUnit
+	for frame := range 200 {
+		units = append(units, videoUnit(frame, frame%50 == 0))
+	}
+
+	placed := runStage(t, units, videoOnly())
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing, so no rate was ever locked")
+	}
+	for i, unit := range units {
+		if unit.PTS != unit.DTS {
+			t.Fatalf("unit %d carries PTS %d and DTS %d; this fixture is the un-reordered one",
+				i, unit.PTS, unit.DTS)
+		}
+	}
+	if got, want := placed[0].Grid.Config().FrameRate, (api.Rational{Num: 25, Den: 1}); got != want {
+		t.Errorf("the locked rate is %d/%d, want %d/%d", got.Num, got.Den, want.Num, want.Den)
+	}
+}
+
+// TestPictureReorderingDoesNotChangeTheMeasuredIDRCadence is the neighbour to the
+// rate, and it is a pin rather than a fix: observeGOP reads presentation timestamps
+// and is right to.
+//
+// The reorder delay is constant, and an IDR-to-IDR step is a difference between two
+// frames of the same kind, so the delay cancels and the PTS step is the GOP
+// duration exactly. That was worked out rather than measured when the rate moved to
+// decode timestamps, so here it is measured: the same reordered fixture that locked
+// 12.5 fps for a 25 fps feed locks its 2 s cadence correctly, before and after.
+func TestPictureReorderingDoesNotChangeTheMeasuredIDRCadence(t *testing.T) {
+	placed := runStage(t, reorderedVideoUnits(200, 50), videoOnly())
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing, so no cadence was ever measured")
+	}
+
+	last := placed[len(placed)-1]
+	if got, want := last.GOP, 2*VideoTimescale; got != want {
+		t.Fatalf("the locked cadence is %d ticks, want the fixture's own %d — 2 s at %d",
+			got, want, VideoTimescale)
+	}
+	if err := GOPDividesSegment(last.Grid, last.GOP); err != nil {
+		t.Errorf("the cadence measured off a reordered stream does not divide d: %v", err)
+	}
+}
+
 // TestSegmentNumbersAreTheGridPositionOfEachTrack is the stage's golden: two tracks
 // on their own timescales, placed on one grid.
 func TestSegmentNumbersAreTheGridPositionOfEachTrack(t *testing.T) {
@@ -191,6 +295,121 @@ func TestSegmentNumbersAreTheGridPositionOfEachTrack(t *testing.T) {
 	}
 }
 
+// TestACorruptPTSIsDroppedRatherThanPoisoningTheHighWaterMark is Test 4's
+// residual, reproduced directly: a single unit whose PTS was bitflipped lands
+// hours off the grid, and everything after it in the golden's own log kept
+// being refused by the store because the corrupt unit had already become the
+// per-track high-water mark. The clamp exists so this unit never reaches that
+// far in the first place — it is dropped and counted, and every honest unit
+// after it is placed normally.
+func TestACorruptPTSIsDroppedRatherThanPoisoningTheHighWaterMark(t *testing.T) {
+	// A steady run first, so the rate is locked and the grid built well before
+	// the corruption — exactly the shape Test 4 recorded: a channel that had
+	// been running cleanly hit one bitflipped PES header.
+	var units []api.MediaUnit
+	for frame := 0; frame < 10; frame++ {
+		units = append(units, videoUnit(frame, frame == 0))
+	}
+
+	// A PTS ~6.6h ahead of its own arrival stamp — the shape Test 4 recorded —
+	// with an otherwise ordinary arrival time.
+	corrupt := videoUnit(10, false)
+	corrupt.PTS += 6*3600*MPEG2TSTimescale + 36*60*MPEG2TSTimescale
+	units = append(units, corrupt)
+	for frame := 11; frame < 14; frame++ {
+		units = append(units, videoUnit(frame, false))
+	}
+
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Report = report
+
+	placed := runStage(t, units, options)
+
+	if len(placed) != len(units)-1 {
+		t.Fatalf("the stage emitted %d units, want %d — exactly the corrupt one dropped",
+			len(placed), len(units)-1)
+	}
+	for _, unit := range placed {
+		if unit.Unit.PTS == corrupt.PTS {
+			t.Fatalf("the corrupt unit at pts %d was emitted; it must be dropped", corrupt.PTS)
+		}
+	}
+
+	// Nothing about the honest units on either side of the corruption moved: the
+	// stream never actually jumped, only one PES header's timestamp did.
+	last := placed[len(placed)-1]
+	if last.Unit.PTS != int64(13)*videoStep {
+		t.Errorf("the last emitted unit carries pts %d, want the honest frame 13's %d",
+			last.Unit.PTS, int64(13)*videoStep)
+	}
+
+	if len(report.implausible) != 1 {
+		t.Fatalf("the reporter saw %d implausible units, want exactly 1", len(report.implausible))
+	}
+	if track := report.implausible[0].track; track != "v720" {
+		t.Errorf("the reporter named track %q, want v720", track)
+	}
+}
+
+// TestOrdinaryJitterNeverTripsThePlausibilityClamp: the clamp exists for a
+// timestamp that is categorically wrong, not for the ordinary handful of
+// milliseconds between a frame's encode and its arrival. A unit whose PTS and
+// arrival agree exactly — as every fixture in this file already arranges —
+// must never be refused.
+func TestOrdinaryJitterNeverTripsThePlausibilityClamp(t *testing.T) {
+	var units []api.MediaUnit
+	for frame := 0; frame < 10; frame++ {
+		units = append(units, videoUnit(frame, frame == 0))
+	}
+
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Report = report
+
+	placed := runStage(t, units, options)
+	if len(placed) != len(units) {
+		t.Fatalf("the stage emitted %d of %d ordinary units", len(placed), len(units))
+	}
+	if len(report.implausible) != 0 {
+		t.Errorf("the reporter saw %d implausible units on a clean feed, want 0", len(report.implausible))
+	}
+}
+
+// TestAUnitWithNoArrivalStampIsNotRefused: the clamp judges a unit against its
+// own wall-clock arrival, so a unit that carries none has no evidence to judge
+// it against — refusing it on a fact this stage does not have would be worse
+// than letting it through.
+func TestAUnitWithNoArrivalStampIsNotRefused(t *testing.T) {
+	var units []api.MediaUnit
+	for frame := 0; frame < 5; frame++ {
+		units = append(units, videoUnit(frame, frame == 0))
+	}
+	units = append(units, api.MediaUnit{TrackID: "v720", PTS: 5 * videoStep, DTS: 5 * videoStep})
+
+	placed := runStage(t, units, videoOnly())
+	if len(placed) != len(units) {
+		t.Fatalf("the stage emitted %d of %d units; a unit with no arrival stamp must not be refused",
+			len(placed), len(units))
+	}
+}
+
+// recordingReporter is a hand-written test double for timing.Reporter — no
+// mocking framework, per this tree's convention.
+type recordingReporter struct {
+	implausible []struct {
+		track api.TrackID
+		seg   int64
+	}
+}
+
+func (r *recordingReporter) PTSImplausible(track api.TrackID, seg int64) {
+	r.implausible = append(r.implausible, struct {
+		track api.TrackID
+		seg   int64
+	}{track, seg})
+}
+
 // TestTheStageStopsRatherThanGrowingItsBuffer is ING-12's posture on the one buffer
 // this stage has: a stream that never states a rate is not a stream this channel can
 // package, and dropping the held units would silently package a hole.
@@ -226,6 +445,62 @@ func videoUnit(frame int, randomAccess bool) api.MediaUnit {
 		ArrivalTS:    stageEpoch.Add(time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale)),
 		RandomAccess: randomAccess,
 	}
+}
+
+// reorderedVideoUnits is one video track in *decode* order, carrying presentation
+// timestamps that jump the way an encoder that reorders pictures produces them.
+//
+// It exists because every other fixture in this tree carries PTS == DTS — the
+// committed capture's encoder emits no B-frames — so no test here could tell the
+// two clocks apart, which is how one defect reached three fields in a row
+// (45a6efd, 84c04b0, observeRate).
+//
+// The shape is libx264 at its defaults: bframes=3 with b-pyramid=normal, so a
+// mini-GOP of four display frames is emitted as the P that closes it, then the
+// middle B the other two reference, then those two. A mini-GOP truncated by the
+// next IDR is emitted in display order, which is what an encoder does with the
+// frames it has left. Decode order is the order the bytes reach a socket, so
+// ArrivalTS follows DTS.
+//
+// The two invariants a reader should hold this fixture to: DTS advances by exactly
+// one frame duration per unit, whatever any of the above does to PTS, and no unit
+// is presented before it is decoded.
+func reorderedVideoUnits(frames, gop int) []api.MediaUnit {
+	// reorderDelay is how many frame durations the presentation clock runs ahead of
+	// the decode clock. One mini-GOP is what this structure needs and what a real
+	// muxer states.
+	const reorderDelay = 4
+
+	display := make([]int, 0, frames)
+	for base := 0; base < frames; base += gop {
+		display = append(display, base) // the IDR opens its own GOP
+		for start := base + 1; start < base+gop && start < frames; start += 4 {
+			end := min(start+4, base+gop, frames) // exclusive
+			block := []int{end - 1}               // the P that closes the mini-GOP
+			var bidirectional []int
+			for i := start; i < end-1; i++ {
+				bidirectional = append(bidirectional, i)
+			}
+			if len(bidirectional) == 3 {
+				// b-pyramid: the middle B is a reference, so it is decoded first.
+				bidirectional[0], bidirectional[1] = bidirectional[1], bidirectional[0]
+			}
+			display = append(display, append(block, bidirectional...)...)
+		}
+	}
+
+	units := make([]api.MediaUnit, 0, len(display))
+	for decode, shown := range display {
+		dts := int64(decode) * videoStep
+		units = append(units, api.MediaUnit{
+			TrackID:      "v720",
+			PTS:          int64(shown+reorderDelay) * videoStep,
+			DTS:          dts,
+			ArrivalTS:    stageEpoch.Add(time.Duration(dts) * time.Second / time.Duration(MPEG2TSTimescale)),
+			RandomAccess: shown%gop == 0,
+		})
+	}
+	return units
 }
 
 func audioUnit(frame int) api.MediaUnit {

@@ -91,9 +91,21 @@ type State struct {
 	// Restarts counts supervised restarts since the channel was admitted.
 	Restarts int
 
-	// ConfigHash is the hash of the ChannelConfig this channel is running, and
-	// the whole restart decision when a new generation arrives.
+	// ConfigHash is the hash of the ChannelConfig this channel is running. It is
+	// the whole *change* decision when a new generation arrives: equal means
+	// untouched and unnotified.
 	ConfigHash string
+
+	// RestartHash is the same configuration with the fields the channel re-reads
+	// live left out (config.LiveFields). It is what splits a changed ConfigHash
+	// into a restart and an update: equal here with a different ConfigHash means
+	// the edit is already in effect and the pipeline does not need rebuilding.
+	//
+	// It is carried beside ConfigHash rather than recomputed by reconcile from
+	// the new snapshot, because the question is about the configuration the
+	// channel is *running* — recomputing it from the incoming document would
+	// compare the new config against itself and never see a difference.
+	RestartHash string
 
 	// Since is when the channel entered its current lifecycle.
 	Since time.Time

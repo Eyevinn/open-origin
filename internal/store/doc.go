@@ -4,10 +4,14 @@
 // tier chain behind api.SegmentStore — RAM ring, local spill, write-through
 // archive adapter (ARC-1, ARC-2, OUT-2, OUT-7).
 //
-// M0 implements the hot tier and nothing below it. The spill directory and the
-// archive adapter are future owners of this package rather than future packages:
-// they attach behind WriteThrough and behind the read path's tier resolution, so
-// a caller keeps addressing a segment rather than a tier.
+// M0 implements the hot tier and nothing below it. M1's Phase 5 adds the
+// second tier — spill.go, a local disk pack per grid-aligned partition — as an
+// owner of this package rather than a new package: it attaches as the Durable
+// half of the one WriteThrough a Memory is given, so a caller keeps addressing
+// a segment rather than a tier. The eventual archive adapter attaches the same
+// way and satisfies only the write-only half (ReadInit's own doc comment
+// already makes the write-only argument for inits; an object-store archive is
+// the same argument for segments).
 //
 // It does not own protocol shape. When a segment begins, when a period breaks,
 // and which segments a playlist still lists are internal/output's decisions —
@@ -15,7 +19,9 @@
 // a manifest makes of them. It does not own the timeline either: a boundary is
 // an event internal/timeline stores, and nothing here reads or writes one. And
 // it never decides eviction policy per segment: eviction is coarse and
-// time-partitioned, never refcounted (ARC-2).
+// time-partitioned, never refcounted (ARC-2) — partition.go is the janitor that
+// enforces this, evicting whole grid-aligned partitions on a roll rather than
+// individual segments, and it never consults a reader to decide.
 //
 // Two properties are load-bearing and easy to lose:
 //

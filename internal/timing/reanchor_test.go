@@ -1,0 +1,699 @@
+package timing
+
+import (
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The evidence buffer's tests are written against a fixture that can express
+// *disagreement between renditions*, and that is not incidental to them — it is
+// the whole reason the fixture exists.
+//
+// `45a6efd` was this exact defect one field over: observeGOP held one cadence for
+// the whole stage where a ladder needs one per encoder, and it passed its test
+// because ladderFixture gives every rendition identical timestamps by
+// construction. A single evidence buffer for the stage would fail the same way
+// and pass the same tests — three renditions interleaved into one run, finding
+// agreement wherever the legs happen to share a timestamp, which for a fixture
+// built from one encoder is everywhere.
+//
+// So restartLadder takes a *set* of tracks to restart. A restart of all of them
+// is a shared encoder coming back and is a channel-level re-anchor. A restart of
+// one of them is one leg's own problem and must not move the grid under the two
+// that are still numbering correctly (ADR-0012). The two cases differ only in that
+// argument, which is what makes the second one a real test rather than a
+// restatement of the first.
+
+// The ladder's three video legs and its audio track. The names are the ones
+// examples/abr-ladder.cue declares, so a reader comparing a failure here against a
+// live channel is looking at the same track set.
+const (
+	legLo  api.TrackID = "v540"
+	legMid api.TrackID = "v720"
+	legHi  api.TrackID = "v1080"
+	legAud api.TrackID = "a-main"
+)
+
+// ladderGOP is 2 s at 25 fps: the baseline capture's -g 50, and exactly the
+// default segment duration, so every segment opens on an IDR.
+const ladderGOP = 50
+
+// ladderPolicy is the policy internal/channel derives for a two-second channel:
+// half a segment of drift is the entry trigger, eight frames of it is a verdict.
+// Stated here rather than defaulted, because the defaults collapse the entry
+// trigger onto the plausibility clamp and these tests are about the gap between
+// the two thresholds.
+func ladderPolicy() api.ClassificationPolicy {
+	return api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8}
+}
+
+func ladderTracks() StageOptions {
+	return StageOptions{
+		SegmentDuration: 2 * VideoTimescale,
+		ChunkDuration:   500 * time.Millisecond,
+		Classification:  ladderPolicy(),
+		Tracks: map[api.TrackID]Track{
+			legLo:  {Timescale: VideoTimescale, Video: true},
+			legMid: {Timescale: VideoTimescale, Video: true},
+			legHi:  {Timescale: VideoTimescale, Video: true},
+			legAud: {Timescale: AudioTimescale},
+		},
+	}
+}
+
+// restartLadder builds a three-leg ladder plus audio that runs cleanly for
+// restartAt frames and then restarts the named tracks: their PTS returns to zero
+// while their arrival stamps carry on, which is what an encoder coming back
+// actually looks like on the wire. Tracks not named keep counting.
+//
+// Units are emitted in arrival order across all four tracks, the way a merged
+// trunk delivers them, so a stage holding one run for the whole stage would see
+// them interleaved exactly as a live ladder interleaves them.
+func restartLadder(restartAt, frames int, restarted ...api.TrackID) []api.MediaUnit {
+	restarting := map[api.TrackID]bool{}
+	for _, track := range restarted {
+		restarting[track] = true
+	}
+
+	// PTS as a function of the frame index, per track: continuous before the
+	// restart, and counted from zero again after it for the tracks that restarted.
+	videoPTS := func(track api.TrackID, frame int) int64 {
+		if restarting[track] && frame >= restartAt {
+			return int64(frame-restartAt) * videoStep
+		}
+		return int64(frame) * videoStep
+	}
+
+	var units []api.MediaUnit
+	for frame := range frames {
+		// Arrival is the same instant for every leg: one encoder, one mux, one
+		// wall clock. That is what makes the per-leg PTS the only thing that
+		// differs between the two cases these tests compare.
+		arrival := stageEpoch.Add(time.Duration(int64(frame)*videoStep) * time.Second /
+			time.Duration(MPEG2TSTimescale))
+
+		for _, track := range []api.TrackID{legLo, legMid, legHi} {
+			// A restart begins on an IDR — a decoder joining the new stream has
+			// nowhere else to start — so the restart frame is one whether or not
+			// the cadence would have put one there.
+			randomAccess := frame%ladderGOP == 0
+			if restarting[track] && frame == restartAt {
+				randomAccess = true
+			}
+			units = append(units, api.MediaUnit{
+				TrackID:      track,
+				PTS:          videoPTS(track, frame),
+				DTS:          videoPTS(track, frame),
+				ArrivalTS:    arrival,
+				RandomAccess: randomAccess,
+			})
+		}
+
+		// Audio at 48 kHz rides between the video frames. Its own frame cadence
+		// does not divide the video's, so the count is derived from elapsed time
+		// rather than from the frame index: roughly two AAC frames per video one.
+		for _, pts := range audioBetween(frame) {
+			source := pts
+			if restarting[legAud] && frame >= restartAt {
+				source = pts - int64(restartAt)*videoStep
+			}
+			units = append(units, api.MediaUnit{
+				TrackID:      legAud,
+				PTS:          source,
+				DTS:          source,
+				ArrivalTS:    stageEpoch.Add(time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale)),
+				RandomAccess: true,
+			})
+		}
+	}
+	return units
+}
+
+// audioBetween lists the AAC frame timestamps that fall inside one video frame's
+// span, on the 90 kHz transport clock.
+func audioBetween(frame int) []int64 {
+	from, to := int64(frame)*videoStep, int64(frame+1)*videoStep
+	var stamps []int64
+	for pts := ((from + audioStep - 1) / audioStep) * audioStep; pts < to; pts += audioStep {
+		stamps = append(stamps, pts)
+	}
+	return stamps
+}
+
+// TestTheWholeLadderRestartingReanchorsTheChannel is Phase 4's re-anchor, on the
+// shape it exists for: one ffmpeg over a shared source is restarted, so every leg
+// and the audio reset their timestamps together. The anchor is re-established, the
+// grid does not move, and the boundary lands on the first unit of the run rather
+// than on whichever unit the verdict arrived with.
+func TestTheWholeLadderRestartingReanchorsTheChannel(t *testing.T) {
+	const restartAt = 100 // four seconds in, on a GOP boundary
+
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+
+	units := restartLadder(restartAt, 150, legLo, legMid, legHi, legAud)
+	placed := runStage(t, units, options)
+
+	before, after := splitAtRestart(placed, restartAt)
+	if len(before) == 0 || len(after) == 0 {
+		t.Fatalf("the fixture placed %d units before the restart and %d after", len(before), len(after))
+	}
+
+	boundaries := boundaryUnits(placed)
+	if len(boundaries) != 1 {
+		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v", len(boundaries), describe(boundaries))
+	}
+
+	boundary := boundaries[0]
+	if boundary.Boundary != BoundaryReanchor {
+		t.Errorf("the boundary is %s, want %s — no parameter set was restated",
+			boundary.Boundary, BoundaryReanchor)
+	}
+	if boundary.Unit.PTS != 0 {
+		t.Errorf("the boundary landed on pts %d, want 0 — the first unit of the run, not where the verdict fell",
+			boundary.Unit.PTS)
+	}
+	if !boundary.Unit.RandomAccess {
+		t.Error("the boundary landed on a unit that is not a random access point, so no segment can start there")
+	}
+
+	// TIME-1: the anchor moves, the grid does not. availabilityStartTime is the
+	// grid's origin, and a re-anchor that moved it would renumber every segment
+	// the Configuration had already written.
+	if got, want := after[0].Grid.Config(), before[0].Grid.Config(); got != want {
+		t.Errorf("the grid moved across the re-anchor:\n got %+v\nwant %+v", got, want)
+	}
+	if before[0].Anchor == after[0].Anchor {
+		t.Error("the anchor did not move, so nothing was re-anchored")
+	}
+
+	// The re-anchored units land where their own arrival says they belong. That is
+	// the whole point of re-anchoring rather than concealing: a restart's PTS reset
+	// would otherwise put four seconds of media two segments in the past.
+	trackGrid, err := after[0].Grid.Track(VideoTimescale)
+	if err != nil {
+		t.Fatalf("Track(%d): %v", VideoTimescale, err)
+	}
+	arrival := after[0].Grid.TicksSince(boundary.Unit.ArrivalTS, VideoTimescale)
+	if got, want := boundary.Segment, trackGrid.Segment(arrival); got != want {
+		t.Errorf("the re-anchored run opens segment %d, want %d — the position its arrival names", got, want)
+	}
+
+	// Nothing was dropped. The held units *are* the tail that would otherwise
+	// have had to be un-written, which is what lets "confirm before you boundary"
+	// and "boundaries truncate at the change" both hold at once (ADR-0008).
+	if len(report.implausible) != 0 {
+		t.Errorf("the stage refused %d units across a re-anchor it accepted, want 0", len(report.implausible))
+	}
+	if got := placedOn(placed, legMid); got != 150 {
+		t.Errorf("v720 placed %d units, want all %d — a re-anchor drops nothing", got, 150)
+	}
+}
+
+// TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers is the case a single
+// evidence buffer for the whole stage cannot get right, and the reason the buffer
+// is per track.
+//
+// An anchor is one per Interval and maps the whole Configuration, so breaking it
+// is a channel-level act. One leg of a pre-encoded ladder coming back on its own
+// is not a channel-level fact: the other two renditions are still numbering
+// correctly against the anchor in force, and moving it for the third would break
+// them to fix it. ADR-0012 makes that leg degraded instead.
+func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
+	const restartAt = 100
+
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+	// Small enough that the refusal happens inside the fixture rather than after
+	// it. The bound is what turns "held forever" into "this leg produces nothing",
+	// and a test that never reached it would be asserting on the holding.
+	options.MaxSuspect = 16
+
+	units := restartLadder(restartAt, 150, legLo)
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("one leg's restart opened %d boundaries, want 0: %v",
+			len(boundaries), describe(boundaries))
+	}
+
+	// The two healthy legs and the audio are untouched: every unit placed, and
+	// none of them refused.
+	for _, track := range []api.TrackID{legMid, legHi} {
+		if got, want := placedOn(placed, track), 150; got != want {
+			t.Errorf("%s placed %d of %d units; a sibling's restart must cost it nothing", track, got, want)
+		}
+	}
+
+	// The restarted leg stops producing rather than producing at stale positions.
+	// Emitting its units against the anchor in force would put them two segments
+	// behind, where this Configuration has already written.
+	lo := placedOn(placed, legLo)
+	if lo == 150 {
+		t.Error("v540 placed every unit, so its restarted run was emitted against an anchor that cannot place it")
+	}
+	if lo < restartAt {
+		t.Errorf("v540 placed %d units, want at least the %d before its restart", lo, restartAt)
+	}
+
+	// And it is counted, on that track alone, so the degradation is visible rather
+	// than silent.
+	if len(report.implausible) == 0 {
+		t.Error("the restarted leg's refused units were not reported, so the leg goes quiet without a signal")
+	}
+	for _, refused := range report.implausible {
+		if refused.track != legLo {
+			t.Errorf("the stage refused a unit on %s; only the restarted leg may lose units", refused.track)
+		}
+	}
+}
+
+// TestALoneAnomalyIsConcealedAndNeverBoundaryed is ADR-0008's first row, driven
+// through the live buffer rather than through classify alone: one unit's timestamp
+// jumped and the stream carried on exactly where it was, so there is nothing to
+// corroborate and no boundary to open. The unit is still placed — it is one frame
+// off, not unplaceable — which is what "conceal in-segment" means.
+func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+
+	units := restartLadder(0, 150)
+	// One video frame on one leg, four seconds off its neighbours: past the
+	// entry trigger, nowhere near the plausibility clamp.
+	moved := 0
+	for i := range units {
+		if units[i].TrackID == legMid && units[i].PTS == int64(100)*videoStep {
+			units[i].PTS += 4 * MPEG2TSTimescale
+			units[i].DTS = units[i].PTS
+			moved++
+		}
+	}
+	if moved != 1 {
+		t.Fatalf("the fixture moved %d units, want exactly 1", moved)
+	}
+
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("a lone anomaly opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	if len(report.implausible) != 0 {
+		t.Errorf("a concealed unit was refused %d times; four seconds is placeable", len(report.implausible))
+	}
+	if got, want := placedOn(placed, legMid), 150; got != want {
+		t.Errorf("v720 placed %d of %d units; a concealed anomaly loses nothing", got, want)
+	}
+}
+
+// TestATransportFlagWithIntactTimingIsConcealed: internal/demux raises
+// Discontinuity on a continuity-counter break, which ordinary datagram loss
+// produces on a feed whose timestamps never moved. Such a unit is evidence and is
+// held — but for one unit, until the next agreeing one concludes the run — and it
+// must never become a boundary.
+func TestATransportFlagWithIntactTimingIsConcealed(t *testing.T) {
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+
+	units := restartLadder(0, 60)
+	flagged := 0
+	for i := range units {
+		if units[i].TrackID == legMid && units[i].PTS == int64(30)*videoStep {
+			units[i].Discontinuity = true
+			flagged++
+		}
+	}
+	if flagged != 1 {
+		t.Fatalf("the fixture flagged %d units, want exactly 1", flagged)
+	}
+
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("a continuity break opened %d boundaries, want 0: %v", len(boundaries), describe(boundaries))
+	}
+	if got, want := placedOn(placed, legMid), 60; got != want {
+		t.Errorf("v720 placed %d of %d units; a flagged unit whose timing is intact is content", got, want)
+	}
+	if len(report.implausible) != 0 {
+		t.Errorf("a flagged unit was refused %d times, want 0", len(report.implausible))
+	}
+}
+
+// TestARestartRestatingItsParameterSetsIsAReconfigureBoundary: which of ADR-0008's
+// two boundaries a corroborated run is depends on whether a parameter set rode in
+// with it — and whether that epoch is *new* is a question only the open
+// Configuration can answer, so the stage states what arrived and stops there.
+func TestARestartRestatingItsParameterSetsIsAReconfigureBoundary(t *testing.T) {
+	const restartAt = 100
+
+	units := restartLadder(restartAt, 150, legLo, legMid, legHi, legAud)
+	stated := 0
+	for i := range units {
+		if units[i].PTS == 0 && units[i].RandomAccess && i > 10 {
+			units[i].ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}}}
+			stated++
+		}
+	}
+	if stated == 0 {
+		t.Fatal("the fixture restated no parameter sets")
+	}
+
+	placed := runStage(t, units, ladderTracks())
+
+	boundaries := boundaryUnits(placed)
+	if len(boundaries) != 1 {
+		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v", len(boundaries), describe(boundaries))
+	}
+	if got := boundaries[0].Boundary; got != BoundaryReconfigure {
+		t.Errorf("the boundary is %s, want %s — the run restated a parameter set", got, BoundaryReconfigure)
+	}
+}
+
+// TestAThirtyThreeBitWrapReanchorsRatherThanGoingSilent is the case
+// internal/demux/doc.go's "a PTS step that is not a wrap" invites the wrong
+// answer to. A rollover looks like a break because the anchor's own arithmetic
+// makes it one: an Anchor holds its anchored PTS absolutely and GridTime
+// subtracts it, so past the rollover every unit is 26.5 hours off and unplaceable.
+// So it re-anchors — one Interval and at most one partial GOP every 26.5 hours —
+// rather than being concealed into a channel that has gone quiet.
+//
+// The wrap deliberately lands mid-GOP, which is where a real one lands: the run
+// therefore has no random access point to anchor on when it first corroborates,
+// and it has to keep holding for the next IDR. That path has no other test.
+func TestAThirtyThreeBitWrapReanchorsRatherThanGoingSilent(t *testing.T) {
+	const (
+		frames  = 200
+		wrapAt  = 113 // mid-GOP: the nearest IDR is at frame 150
+		ptsWrap = int64(1) << 33
+	)
+
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Classification = ladderPolicy()
+	options.Report = report
+
+	// The stream starts just short of the rollover, so it crosses it at wrapAt.
+	base := ptsWrap - int64(wrapAt)*videoStep
+	var units []api.MediaUnit
+	for frame := range frames {
+		pts := (base + int64(frame)*videoStep) % ptsWrap
+		units = append(units, api.MediaUnit{
+			TrackID:      "v720",
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    stageEpoch.Add(time.Duration(int64(frame)*videoStep) * time.Second / time.Duration(MPEG2TSTimescale)),
+			RandomAccess: frame%ladderGOP == 0,
+		})
+	}
+	if units[wrapAt].PTS != 0 {
+		t.Fatalf("the fixture wraps to pts %d, want 0", units[wrapAt].PTS)
+	}
+	if units[wrapAt].RandomAccess {
+		t.Fatal("the fixture wraps on an IDR; it must wrap mid-GOP to exercise the wait for one")
+	}
+
+	placed := runStage(t, units, options)
+
+	boundaries := boundaryUnits(placed)
+	if len(boundaries) != 1 {
+		t.Fatalf("a wrap opened %d boundaries, want exactly 1: %v", len(boundaries), describe(boundaries))
+	}
+	if !boundaries[0].Unit.RandomAccess {
+		t.Error("the wrap's boundary landed on a non-IDR, so no segment can start there")
+	}
+
+	// The stream keeps producing past the wrap. That is the claim: a channel that
+	// concealed the wrap instead would place nothing at all after it.
+	after := 0
+	for _, unit := range placed {
+		if unit.Unit.ArrivalTS.Compare(units[wrapAt].ArrivalTS) >= 0 {
+			after++
+		}
+	}
+	if after == 0 {
+		t.Fatal("nothing was placed after the wrap, so the channel went silent rather than re-anchoring")
+	}
+
+	// The cost is bounded and is the partial GOP between the wrap and the IDR that
+	// could anchor it — units with no segment they could open, which is the same
+	// rule replay applies to a leading partial GOP.
+	if got, want := len(placed), frames-(ladderGOP*3-wrapAt); got != want {
+		t.Errorf("the wrap cost %d units, want the %d between it and the next IDR",
+			frames-got, frames-want)
+	}
+}
+
+// TestARestartOnAReorderedStreamStillReanchors is the same fact as classify's
+// B-frame row, driven through the live buffer, because that is where it actually
+// cost something.
+//
+// Every other fixture in this tree carries PTS == DTS — the committed capture's
+// encoder emits no B-frames — so the whole suite was blind to picture reordering.
+// The live channel was not: libx264 at its defaults emits three B-frames, the PTS
+// steps swung either side of the frame duration, no two consecutive ones agreed,
+// and a real encoder restart was concealed instead of re-anchored. Seven segments
+// were refused by the store and the re-anchor counter never moved.
+func TestARestartOnAReorderedStreamStillReanchors(t *testing.T) {
+	const restartAt = 100
+
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Classification = ladderPolicy()
+	options.Report = report
+
+	// Decode order throughout, with the presentation stamp running ahead of decode
+	// by up to two frames and back again — the pattern the live encoder was
+	// measured producing.
+	offsets := []int64{2, 4, 1, 3}
+	var units []api.MediaUnit
+	for frame := range 200 {
+		dts := int64(frame) * videoStep
+		if frame >= restartAt {
+			dts = int64(frame-restartAt) * videoStep
+		}
+		units = append(units, api.MediaUnit{
+			TrackID: "v720",
+			PTS:     dts + offsets[frame%len(offsets)]*videoStep,
+			DTS:     dts,
+			ArrivalTS: stageEpoch.Add(time.Duration(int64(frame)*videoStep) * time.Second /
+				time.Duration(MPEG2TSTimescale)),
+			RandomAccess: frame%ladderGOP == 0 || frame == restartAt,
+		})
+	}
+
+	placed := runStage(t, units, options)
+
+	boundaries := boundaryUnits(placed)
+	if len(boundaries) != 1 {
+		t.Fatalf("a restart on a reordered stream opened %d boundaries, want exactly 1: %v",
+			len(boundaries), describe(boundaries))
+	}
+	if boundaries[0].Unit.DTS != 0 {
+		t.Errorf("the boundary landed on dts %d, want 0 — the first unit of the restarted run",
+			boundaries[0].Unit.DTS)
+	}
+	if len(report.implausible) != 0 {
+		t.Errorf("the stage refused %d units across a re-anchor it accepted, want 0",
+			len(report.implausible))
+	}
+	if got, want := placedOn(placed, "v720"), 200; got != want {
+		t.Errorf("v720 placed %d of %d units", got, want)
+	}
+}
+
+// TestATrackThatWasNotYetHoldingRecoversWithTheReanchor is the defect a live
+// channel found and no fixture here could, because every other fixture in this
+// file interleaves its tracks tightly enough that they all hold a run at once.
+//
+// The order matters and it is not under anyone's control. A re-anchor is decided
+// by whichever video track corroborates first, and a track whose own first
+// post-restart unit arrives a few milliseconds *after* that verdict was holding
+// nothing when it landed — so there is no run of its own to be flushed against
+// the new anchor. What it does still have is a lastPlaced from before the restart,
+// and every unit it ever receives afterwards reads as a step break against it. An
+// audio track cannot break the anchor itself (ADR-0002 anchors on a GOP-start
+// IDR), so its run is refused at the bound and starts over, indefinitely, on
+// units that were placeable all along.
+//
+// Measured live before the fix: the video leg recovered inside one segment while
+// the audio track dropped 512 units over eleven seconds at a drift of 0.28s.
+func TestATrackThatWasNotYetHoldingRecoversWithTheReanchor(t *testing.T) {
+	const (
+		restartAt = 100
+		frames    = 200
+	)
+
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+	// Small, so a track that failed to recover would exhaust its buffer inside the
+	// fixture rather than merely be holding at the end of it.
+	options.MaxSuspect = 16
+
+	// Every track restarts together — one mux, one restart — and the audio track's
+	// datagrams arrive half a second behind their own timestamps, which is ordinary
+	// mux and network delay. That is all it takes: the video legs reach their
+	// verdict 320 ms after the restart, and the audio track's first post-restart
+	// unit has not arrived yet, so it is holding nothing when the anchor moves.
+	//
+	// The delay is on *arrival* rather than on the timestamps, because arrival order
+	// is what decides who is holding what when a verdict lands. An earlier draft of
+	// this test moved the audio restart later in PTS instead, which reproduces a
+	// different scenario entirely and passes whether or not the fix is present.
+	const audioDelay = 500 * time.Millisecond
+
+	units := restartLadder(restartAt, frames, legLo, legMid, legHi, legAud)
+	for i := range units {
+		if units[i].TrackID == legAud {
+			units[i].ArrivalTS = units[i].ArrivalTS.Add(audioDelay)
+		}
+	}
+	sortByArrival(units)
+
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 1 {
+		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v",
+			len(boundaries), describe(boundaries))
+	}
+
+	// Split by *arrival*, which is the one ordering a PTS reset does not disturb.
+	// Counting by PTS would count the pre-restart units too, since the restarted
+	// stream reuses their numbers — which is exactly how this assertion was
+	// vacuous on its first draft.
+	_, after := splitAtRestart(placed, restartAt)
+
+	audioAfter := 0
+	for _, unit := range after {
+		if unit.Unit.TrackID == legAud {
+			audioAfter++
+		}
+	}
+	// Two AAC frames ride between each pair of video frames, and the fixture runs
+	// for as many frames after the restart as before it, so a recovered audio track
+	// places hundreds of units here. A stuck one places none.
+	if audioAfter < frames-restartAt {
+		t.Errorf("the audio track placed %d units after the re-anchor, want at least %d — "+
+			"a track still measuring against the broken anchor holds and refuses every unit forever",
+			audioAfter, frames-restartAt)
+	}
+
+	// And it loses at most the handful of units between the restart and the
+	// verdict, rather than a whole buffer over and over.
+	if len(report.implausible) > options.MaxSuspect {
+		t.Errorf("the stage refused %d units, want no more than one buffer's worth (%d)",
+			len(report.implausible), options.MaxSuspect)
+	}
+}
+
+// TestABurstDeliveredFeedIsNotADiscontinuity is the other false positive, and the
+// one that shows why anchor disagreement alone cannot be the trigger.
+//
+// A feed can arrive arbitrarily faster than real time — a capture replayed as fast
+// as a socket will take it, a receiver catching up after a network stall — and its
+// timestamps still march forward one frame at a time. Nothing about it is a break:
+// the timeline is intact and the grid positions it implies are the correct ones.
+// But its drift from arrival grows without bound, one frame duration per unit, so
+// a stage that judged only whether the anchor still agreed with arrival would read
+// the whole burst as one continuous discontinuity and re-anchor every debounce
+// window.
+//
+// That is not hypothetical either: it is what internal/channel's socket test does
+// on every run, and it is how the first draft of this was caught.
+func TestABurstDeliveredFeedIsNotADiscontinuity(t *testing.T) {
+	const frames = 400 // sixteen seconds of media, so the drift dwarfs any margin
+
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Classification = ladderPolicy()
+	options.Report = report
+
+	var units []api.MediaUnit
+	for frame := range frames {
+		pts := int64(frame) * videoStep
+		units = append(units, api.MediaUnit{
+			TrackID: "v720",
+			PTS:     pts,
+			DTS:     pts,
+			// A hundred times faster than real time: sixteen seconds of media
+			// delivered in a hundred and sixty milliseconds.
+			ArrivalTS: stageEpoch.Add(time.Duration(pts) * time.Second /
+				time.Duration(MPEG2TSTimescale*100)),
+			RandomAccess: frame%ladderGOP == 0,
+		})
+	}
+
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+		t.Fatalf("a burst-delivered feed opened %d boundaries, want 0: %v",
+			len(boundaries), describe(boundaries))
+	}
+	if got, want := placedOn(placed, "v720"), frames; got != want {
+		t.Errorf("v720 placed %d of %d units; nothing about a burst is a break", got, want)
+	}
+	if len(report.implausible) != 0 {
+		t.Errorf("the stage refused %d units of an intact timeline, want 0", len(report.implausible))
+	}
+}
+
+// --- helpers --------------------------------------------------------------
+
+func placedOn(placed []GridUnit, track api.TrackID) int {
+	count := 0
+	for _, unit := range placed {
+		if unit.Unit.TrackID == track {
+			count++
+		}
+	}
+	return count
+}
+
+func boundaryUnits(placed []GridUnit) []GridUnit {
+	var found []GridUnit
+	for _, unit := range placed {
+		if unit.Boundary != BoundaryNone {
+			found = append(found, unit)
+		}
+	}
+	return found
+}
+
+// splitAtRestart partitions the placed units by which side of the restart their
+// own arrival stamp puts them on, which is the one ordering that survives a PTS
+// reset.
+func splitAtRestart(placed []GridUnit, restartAt int) (before, after []GridUnit) {
+	at := stageEpoch.Add(time.Duration(int64(restartAt)*videoStep) * time.Second /
+		time.Duration(MPEG2TSTimescale))
+	for _, unit := range placed {
+		if unit.Unit.ArrivalTS.Before(at) {
+			before = append(before, unit)
+			continue
+		}
+		after = append(after, unit)
+	}
+	return before, after
+}
+
+// sortByArrival puts the fixture in the order a merged trunk delivers it, which
+// is the order that decides which tracks are holding a run when a verdict lands.
+func sortByArrival(units []api.MediaUnit) {
+	sort.SliceStable(units, func(i, j int) bool {
+		return units[i].ArrivalTS.Before(units[j].ArrivalTS)
+	})
+}
+
+func describe(units []GridUnit) []string {
+	out := make([]string, 0, len(units))
+	for _, unit := range units {
+		out = append(out, string(unit.Unit.TrackID)+"/"+unit.Boundary.String())
+	}
+	return out
+}

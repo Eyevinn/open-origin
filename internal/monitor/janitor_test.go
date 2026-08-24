@@ -1,0 +1,187 @@
+package monitor
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// These tests exercise store.Reporter's shape rather than monitor.Reporter's:
+// *Health satisfies internal/store's own narrow interface directly (see the doc
+// comment on Health), keying the channel out of the api.TrackRef the store already
+// had to build. So the calls below go straight to Health's methods, the way
+// internal/store itself does, rather than through Channel(id).
+
+// TestResidentIsAbsentBeforeTheFirstSweep: the ring-fill gauge is written once
+// the janitor has run for a track at all, zero included — but not before, the
+// same "absent beats zero" rule freshness is under, because before any sweep
+// there is nothing the janitor can honestly say about this track's ring.
+func TestResidentIsAbsentBeforeTheFirstSweep(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	health.Channel("ch-a")
+
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_partition_resident_segments") {
+		t.Errorf("a channel the janitor has not swept exports a resident series:\n%s", exported)
+	}
+
+	health.Resident(api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}, 0)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_partition_resident_segments{channel="ch-a",track="v720"} 0`) {
+		t.Errorf("a swept track holding zero segments has no series — zero is a fact once the janitor has run:\n%s",
+			exported)
+	}
+}
+
+// TestEvictionsAreAbsentUntilTheFirstNonEmptyEviction: a zero-segment eviction
+// (a partition the track never wrote into) must not grow a series, the same
+// reading Dropped(edge, n) already gives for n <= 0 — an alert should not have
+// to explain a counter that ticks on partitions with nothing in them.
+func TestEvictionsAreAbsentUntilTheFirstNonEmptyEviction(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	health.Channel("ch-a")
+
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+	health.PartitionEvicted(ref, 3, 0)
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_partition_evictions_total") {
+		t.Errorf("a zero-segment eviction grew a series:\n%s", exported)
+	}
+
+	health.PartitionEvicted(ref, 4, 15)
+	health.PartitionEvicted(ref, 5, 3)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_partition_evictions_total{channel="ch-a",track="v720"} 18`) {
+		t.Errorf("the eviction counter did not accumulate across sweeps:\n%s", exported)
+	}
+}
+
+// TestTimeShiftDepthIsAbsentUntilTheJanitorHasRun is the series a SIGHUP that
+// changes window is verified against — absent while eviction is unconfigured
+// for the channel, because a depth of 0 would read as "no time-shift at all"
+// rather than "nobody has said anything yet".
+func TestTimeShiftDepthIsAbsentUntilTheJanitorHasRun(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	health.Channel("ch-a")
+
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_time_shift_depth_seconds") {
+		t.Errorf("a channel with eviction unconfigured exports a depth series:\n%s", exported)
+	}
+
+	health.TimeShiftDepth("ch-a", 62*time.Second)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_time_shift_depth_seconds{channel="ch-a"} 62`) {
+		t.Errorf("the depth series did not report the janitor's figure:\n%s", exported)
+	}
+}
+
+// TestPartitionSeriesKeyByTheRefsChannelNotAHandle: the store never receives a
+// per-channel handle, only *Health itself — so calling these methods for a
+// channel that has not called Health.Channel yet must be a safe no-op, the
+// same reading every other channelHealth lookup already gives an unknown
+// channel.
+func TestPartitionSeriesAreANoOpForAnUnknownChannel(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	ref := api.TrackRef{Channel: "ch-ghost", ConfigID: 1, Track: "v720"}
+	health.PartitionEvicted(ref, 0, 5)
+	health.Resident(ref, 5)
+	health.TimeShiftDepth("ch-ghost", time.Minute)
+
+	if exported := scrape(t, health); strings.Contains(exported, "ch-ghost") {
+		t.Errorf("a channel that was never registered exports a series:\n%s", exported)
+	}
+}
+
+// TestSpillResidentIsAZeroOnceTheTierHasLookedAtTheTrack: the disk gauge takes
+// the same shape the ring's does. "This track has no packs" is a fact about a
+// configured spill tier and an absence is not — a configured tier that has not
+// rolled yet and no tier at all are different operational states, and the graph
+// has to be able to tell them apart.
+func TestSpillResidentIsAZeroOnceTheTierHasLookedAtTheTrack(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	health.Channel("ch-a")
+
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_spill_resident_bytes") {
+		t.Errorf("a channel with no spill tier exports a resident-bytes series:\n%s", exported)
+	}
+
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+	health.SpillResident(ref, 0)
+	if exported := scrape(t, health); !strings.Contains(exported,
+		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 0`) {
+		t.Errorf("a tier holding nothing for a track it has looked at has no series:\n%s", exported)
+	}
+
+	// A gauge, so the second report replaces the first rather than adding to
+	// it: the store already keeps the total, and accumulating here would
+	// double-count every roll.
+	health.SpillResident(ref, 4096)
+	health.SpillResident(ref, 2048)
+	if exported := scrape(t, health); !strings.Contains(exported,
+		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 2048`) {
+		t.Errorf("the resident gauge accumulated instead of replacing:\n%s", exported)
+	}
+}
+
+// TestPackSeriesFollowTheRefusedRule: the two pack counters are absent until
+// the first occurrence, so a fleet of healthy tracks does not bury the one
+// whose volume is full. The refusal counter is the one an operator alerts on —
+// the resident gauge beside it merely stops growing, which is also what a quiet
+// channel looks like.
+func TestPackSeriesFollowTheRefusedRule(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	health.Channel("ch-a")
+
+	exported := scrape(t, health)
+	if strings.Contains(exported, "fluxpackr_spill_packs_total") ||
+		strings.Contains(exported, "fluxpackr_spill_packs_refused_total") {
+		t.Errorf("a channel with no spill tier exports a pack counter:\n%s", exported)
+	}
+
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+	health.PackWritten(ref, 11, 4096)
+	health.PackWritten(ref, 12, 4096)
+
+	exported = scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_spill_packs_total{channel="ch-a",track="v720"} 2`) {
+		t.Errorf("the committed-pack counter did not accumulate across rolls:\n%s", exported)
+	}
+	if strings.Contains(exported, "fluxpackr_spill_packs_refused_total") {
+		t.Errorf("a tier that has refused nothing exports a refusal counter:\n%s", exported)
+	}
+
+	health.PackRefused(ref, 13)
+	if exported = scrape(t, health); !strings.Contains(exported,
+		`fluxpackr_spill_packs_refused_total{channel="ch-a",track="v720"} 1`) {
+		t.Errorf("the refusal counter did not appear:\n%s", exported)
+	}
+}
+
+// TestSpillSeriesAreANoOpForAnUnknownChannel is the partition series' own rule
+// applied to the three new methods, for the identical reason: the store holds
+// *Health and not a per-channel handle, so it can report for a channel that has
+// not registered yet.
+func TestSpillSeriesAreANoOpForAnUnknownChannel(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	ref := api.TrackRef{Channel: "ch-ghost", ConfigID: 1, Track: "v720"}
+	health.SpillResident(ref, 4096)
+	health.PackWritten(ref, 1, 4096)
+	health.PackRefused(ref, 2)
+
+	if exported := scrape(t, health); strings.Contains(exported, "ch-ghost") {
+		t.Errorf("a channel that was never registered exports a series:\n%s", exported)
+	}
+}

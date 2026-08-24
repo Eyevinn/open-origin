@@ -86,6 +86,12 @@ type trackSpec struct {
 	timescale int64
 	bandwidth int
 
+	// language is the RFC 5646 tag the manifests state for this track, or empty.
+	// It travels beside bandwidth because it is the same kind of fact: declared
+	// by the operator, absent from the stream, and rendered by being omitted
+	// when nobody declared it.
+	language string
+
 	// input and address are where this track was declared to come from. They
 	// exist for one message: a channel rejected because a declared track never
 	// arrived has to name the address that produced nothing, because that is the
@@ -112,8 +118,10 @@ type SinkOptions struct {
 	// frozen interface: the projection is over this channel's rows.
 	Timeline ChannelTimeline
 
-	// Clock stamps the boundary events and the freshness readings.
-	Clock timing.Clock
+	// Clock stamps the boundary events and the freshness readings, and drives
+	// the deadline-backstop cadence (PKG-5) — a Scheduler rather than a plain
+	// Clock because the sink now waits on it.
+	Clock timing.Scheduler
 
 	// Tracks is the declared track set.
 	Tracks []trackSpec
@@ -173,6 +181,18 @@ type ChannelTimeline interface {
 	// QueryChannel returns one channel's events in [from, to). A zero bound is
 	// unbounded.
 	QueryChannel(channel api.ChannelID, from, to time.Time) ([]api.TimelineEvent, error)
+
+	// PublishPackaged advances a track's packaged-through watermark. It is the
+	// log's checkpoint companion rather than a row, because it moves once per
+	// segment (internal/timeline's packaged.go); the writer is what calls it, and
+	// this package is only the wiring that hands it over.
+	PublishPackaged(scope api.WriteScope, track api.TrackID, through int64) error
+
+	// PublishBitrate records what a track's segments have weighed, and is the
+	// log's second checkpoint for the same reason as the first: it moves once per
+	// segment (internal/timeline's bitrate.go). Same wiring, same writer, and the
+	// same object satisfies both.
+	PublishBitrate(scope api.WriteScope, track api.TrackID, peak, average int) error
 }
 
 // Sink is one channel's write chain.
@@ -200,8 +220,13 @@ type Sink struct {
 	absent map[api.TrackID]bool
 
 	// firstArrival is the arrival stamp of the first unit the sink saw, which is
-	// what the start grace is measured from.
+	// what the start grace is measured from while media is arriving.
 	firstArrival time.Time
+
+	// started is the clock reading the sink began draining at, which is what the
+	// start grace is measured from when nothing is arriving at all — see
+	// decideOnDeadline.
+	started time.Time
 
 	// gopChecked is the tracks whose measured IDR cadence has been judged against
 	// d. Once per track, because the answer cannot change: both numbers are
@@ -270,6 +295,12 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
 		Timescale:       timing.VideoTimescale,
 		ChunkDuration:   s.options.ChunkDuration,
 		Tracks:          s.stageTracks(),
+		// ADR-0008's thresholds go to the stage that holds the evidence. They are
+		// the same values published on ConfigurationOpened, which is what makes a
+		// follower replaying the log reach this stage's verdicts rather than
+		// recompute them from a threshold of its own (HA-4).
+		Classification: s.options.Classification,
+		Report:         s.options.Report,
 	})
 	if err != nil {
 		return fmt.Errorf("channel: starting %s's anchoring stage: %w", s.options.Channel, err)
@@ -306,10 +337,54 @@ func (s *Sink) drainOnly(ctx context.Context, in <-chan api.MediaUnit) error {
 // consume reads the placed units, opening the generation as soon as the stream has
 // described itself.
 func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
+	ticker := s.options.Clock.NewTicker(s.deadlineCheckInterval())
+	defer ticker.Stop()
+
+	s.started = s.options.Clock.Now()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case now := <-ticker.Ticks():
+			if ctx.Err() != nil {
+				// A tick and a cancellation that arrive together are a coin
+				// flip in select, and this is where the tie is broken:
+				// STOPPED wins. A channel being drained deliberately is not
+				// producing media because somebody stopped it, and a
+				// deadline resolved on the way out would report DEGRADED one
+				// instant before STOPPED — paging whoever is on call for
+				// every planned stop. The other order costs nothing: a
+				// channel that really was starved before the stop has
+				// already said so on an earlier poll, and closeGeneration
+				// completes the open segments and closes the missing span
+				// whether this ran or not.
+				return nil
+			}
+			// A stalled track's deadline is checked on this cadence rather than
+			// on unit arrival, because a track that stalls has stopped
+			// producing anything to arrive on — the very case the backstop
+			// exists for (PKG-5). A generation that has not opened yet has
+			// nothing to check — but it does have a start verdict of its own
+			// that nothing arriving would otherwise never reach.
+			if s.current == nil {
+				if err := s.decideOnDeadline(ctx, now); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := s.current.packager.CheckDeadlines(now); err != nil {
+				return err
+			}
+			// A fired deadline moves the content condition — that is the whole
+			// of how a wholly starved channel is seen at all — so the log has
+			// to hear about it here. push publishes for the unit path, and a
+			// starved channel has no unit path left: without this the metric
+			// would say DEGRADED while the timeline still said LIVE, and a view
+			// service replaying the log could not say when the input died.
+			if err := s.publishState(); err != nil {
+				return err
+			}
 		case placed, open := <-in:
 			if !open {
 				return nil
@@ -320,6 +395,20 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
 			}
 		}
 	}
+}
+
+// deadlineCheckInterval is how often the deadline backstop is polled: twice a
+// segment, which is generous against the grace CheckDeadlines itself applies
+// and cheap enough that a channel with no stalled track never notices it.
+func (s *Sink) deadlineCheckInterval() time.Duration {
+	segment := s.options.SegmentDuration
+	if segment <= 0 {
+		segment = 2 * time.Second
+	}
+	if interval := segment / 2; interval > 0 {
+		return interval
+	}
+	return time.Second
 }
 
 // place either holds a unit against the observation or pushes it into the open
@@ -339,7 +428,7 @@ func (s *Sink) place(ctx context.Context, placed timing.GridUnit) error {
 	if s.current == nil {
 		return s.observe(ctx, placed)
 	}
-	return s.push(placed)
+	return s.push(ctx, placed)
 }
 
 // checkGOP judges one track's measured cadence against d, once per track.
@@ -492,6 +581,12 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 		}
 	}
 
+	return s.openWithHeld(ctx)
+}
+
+// openWithHeld opens the generation over what the stream revealed and pushes
+// everything the sink held while it waited for it.
+func (s *Sink) openWithHeld(ctx context.Context) error {
 	generation, err := s.open(ctx, s.observed)
 	if err != nil {
 		return err
@@ -501,11 +596,53 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 	held := s.held
 	s.held = nil
 	for _, pending := range held {
-		if err := s.push(pending); err != nil {
+		if err := s.push(ctx, pending); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// decideOnDeadline applies the start policy on a wall-clock deadline, for the
+// channel that has not opened a Configuration yet.
+//
+// It is the other half of graceExpired, and it exists because that one measures
+// the span between *arrival stamps*. That is the right measurement when media is
+// arriving — it makes the verdict a fact about the stream rather than about how
+// this process was scheduled — but it is unreachable in the case it matters most:
+// a channel where **no** input arrives at all produces nothing to measure, so no
+// unit ever gets as far as being asked whether the grace expired. Before this,
+// such a channel fell through to maxObservationUnits, a bound on units that never
+// come, and waited forever on a mistyped address.
+//
+// So the two live side by side rather than one replacing the other. Whichever
+// fires first reaches the same verdict through the same decideAbsent, and a
+// channel that is receiving media still reaches it on the stream's own timeline.
+//
+// A channel where nothing arrived has no grid, so it cannot describe a
+// Configuration at all — decideAbsent answers that with the strict rejection
+// naming every declared input, whatever the policy says, because a Configuration
+// is a track set and an empty one is not one.
+func (s *Sink) decideOnDeadline(ctx context.Context, now time.Time) error {
+	if s.started.IsZero() || now.Sub(s.started) < s.startGrace() {
+		return nil
+	}
+	if s.observed.complete(s.presentTracks()) {
+		// The stream described itself on this very tick's boundary; the arrival
+		// path is about to open the Configuration and this one must not race it.
+		return nil
+	}
+	if err := s.decideAbsent(); err != nil {
+		return err
+	}
+	if !s.observed.complete(s.presentTracks()) {
+		// Nothing arrived, so there is no grid and no Configuration to open. This
+		// is unreachable in practice — decideAbsent rejects an all-absent track
+		// set by name — and returning rather than opening keeps it that way
+		// instead of handing output.NewWriter a zero grid.
+		return nil
+	}
+	return s.openWithHeld(ctx)
 }
 
 // graceExpired reports whether the healthy tracks have covered the start grace.
@@ -591,7 +728,25 @@ func (s *Sink) presentTracks() []trackSpec {
 // The identity is stamped here rather than in the anchoring stage because it is
 // the generation's: a ConfigID is projected from the log, and the stage that
 // places a unit on the grid has no log to project.
-func (s *Sink) push(placed timing.GridUnit) error {
+//
+// A unit carrying a paramset epoch is checked against the open generation's
+// description first, because a genuine change has to be reconfigured into a
+// new Configuration before it is pushed anywhere — ADR-0008's "boundaries
+// truncate at the change" is what makes the order matter: the trailing
+// segment of the old generation has to close short before this unit's own
+// segment can open in the new one.
+func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
+	if placed.Unit.ParamSets != nil {
+		if err := s.reconfigureIfChanged(ctx, placed); err != nil {
+			return err
+		}
+	}
+	if placed.Boundary != timing.BoundaryNone {
+		if err := s.reanchor(placed); err != nil {
+			return err
+		}
+	}
+
 	placed.ConfigID = s.current.configID
 	placed.IntervalID = s.current.interval
 	if err := s.current.packager.Push(placed); err != nil {
@@ -603,6 +758,93 @@ func (s *Sink) push(placed timing.GridUnit) error {
 	// every span as healthy.
 	s.presence.saw(placed.Unit.TrackID, placed.Segment)
 	return s.publishState()
+}
+
+// reconfigureIfChanged mints a new Configuration when a unit's paramset epoch
+// is not what the open generation already describes for that track —
+// including a track this Configuration opened without, under the degraded
+// start policy: adopting an input that was absent is a new Configuration
+// rather than an adjustment to this one, exactly as declaredTracks'
+// stageTracks comment already promises.
+//
+// It never runs the classifier: M1 never absorbs an inband paramset change,
+// so ADR-0008 decides this one the moment it is seen rather than after
+// policy.Debounce agrees about it.
+func (s *Sink) reconfigureIfChanged(ctx context.Context, placed timing.GridUnit) error {
+	track := placed.Unit.TrackID
+	incoming := *placed.Unit.ParamSets
+
+	if current, described := s.observed.sets[track]; described && sameParamSets(current, incoming) {
+		return nil
+	}
+
+	next := observation{
+		grid:   placed.Grid,
+		anchor: placed.Anchor,
+		sets:   make(map[api.TrackID]api.ParamSets, len(s.observed.sets)+1),
+	}
+	for id, sets := range s.observed.sets {
+		next.sets[id] = sets
+	}
+	next.sets[track] = incoming
+	delete(s.absent, track)
+
+	if err := s.closeForReconfigure(); err != nil {
+		return err
+	}
+	generation, err := s.open(ctx, next)
+	if err != nil {
+		return err
+	}
+	s.current, s.configID, s.observed = generation, generation.configID, next
+	return nil
+}
+
+// reanchor opens the next Interval when the anchoring stage broke the anchor and
+// the Configuration did not change under it.
+//
+// The stage decides *that* a boundary happened, because it holds the evidence;
+// this decides *which* boundary it was, because that depends on a fact only the
+// open generation holds. A re-anchor and a reconfiguration both arrive as a run
+// of units whose timestamps left the anchor in force, and whether the parameter
+// sets that rode in with them are new is a question about the epoch this
+// Configuration already describes. So the anchor is the test: a reconfiguration
+// has already minted a generation whose first Interval opened on the new anchor,
+// and opening a second one on top of it would record an Interval with no content
+// in it.
+//
+// StartPeriod on the live writer, not a new one: the grid, the storage namespace
+// and the ConfigID all stay, and only the map from the encoder's timeline onto
+// the grid moves (TIME-1). availabilityStartTime cannot move here because it is
+// the grid's, and the grid is the writer's — which is the whole reason ADR-0004's
+// two boundary kinds land on opposite sides of the OutputWriter seam.
+func (s *Sink) reanchor(placed timing.GridUnit) error {
+	anchor := placed.Anchor.Published(placed.Grid)
+	if anchor == s.current.anchor {
+		return nil
+	}
+
+	next := s.current.interval + 1
+	err := s.current.writer.StartPeriod(api.PeriodBoundary{
+		IntervalID: next,
+		Anchor:     anchor,
+		Reason:     api.IntervalAnchorBroken,
+		// The boundary instant is the grid boundary the new anchor snapped to,
+		// not the clock reading at which the verdict was reached. They differ by
+		// however long the evidence took to corroborate, and the log has to name
+		// where the content actually changed — a follower replaying these rows
+		// derives its own timing lock from them.
+		At: anchor.At,
+	})
+	if err != nil {
+		return err
+	}
+
+	s.current.interval, s.current.anchor = next, anchor
+	if s.options.Report != nil {
+		s.options.Report.Reanchored(uint64(next))
+	}
+	return nil
 }
 
 // publishState appends a StateChange row when the content condition moved.
@@ -635,6 +877,20 @@ func (s *Sink) closeGeneration() error {
 	if s.options.Report != nil {
 		s.options.Report.State(monitor.ChannelStopped)
 	}
+	return err
+}
+
+// closeForReconfigure tears down the open Configuration the way a
+// reconfiguration does: the presence tracker goes with it, exactly as
+// closeGeneration's does, but nothing reports the channel stopped — it is
+// not, and the caller opens the next generation immediately after this
+// returns.
+func (s *Sink) closeForReconfigure() error {
+	if s.current == nil {
+		return nil
+	}
+	err := s.current.closeForReconfigure()
+	s.current, s.presence, s.published = nil, nil, ""
 	return err
 }
 

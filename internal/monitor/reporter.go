@@ -36,17 +36,33 @@ const (
 	// ChannelLive is producing media on every declared track.
 	ChannelLive api.ChannelState = "LIVE"
 
-	// ChannelDegraded is producing media on some tracks and not others, which
-	// ADR-0012 makes the mid-stream posture rather than a failure.
+	// ChannelDegraded is running and not producing media on every declared
+	// track, which ADR-0012 makes the mid-stream posture rather than a failure.
+	//
+	// Including none of them. It read "on some tracks and not others" until a
+	// live run showed what that excludes: when every input dies the channel
+	// produces nothing, no track is behind any other, and the state stayed LIVE
+	// with only segment_freshness_seconds moving — against a milestone criterion
+	// that asks for both. A channel serving no media is not live, so the common
+	// case is a description and not the definition (internal/channel/presence.go
+	// carries the whole argument, including what a fifth state would have cost).
 	ChannelDegraded api.ChannelState = "DEGRADED"
 
-	// ChannelStopped is producing nothing.
+	// ChannelStopped is not running. It is the supervisor's word rather than the
+	// content's, which is what keeps it apart from a degraded channel that is
+	// producing nothing: one has been taken off air and the other is on air with
+	// nothing arriving, and an operator does the opposite thing about each.
 	ChannelStopped api.ChannelState = "STOPPED"
 
 	// ChannelFiller is producing slate on the continuous grid. It is declared so
 	// the enum is complete and a dashboard's query does not have to be rewritten
 	// when slate ships; nothing in M1 sets it, because M1 has no slate generator
 	// (GEN-1 lands in M3).
+	//
+	// ADR-0012 gives it the all-tracks-gone case, and that is still where it
+	// lands — once there is a generator. Until then a starved channel is
+	// DEGRADED, because a state naming what is being served while nothing is
+	// being served would be a lie a dashboard cannot see through.
 	ChannelFiller api.ChannelState = "FILLER"
 )
 
@@ -148,6 +164,23 @@ type Reporter interface {
 
 	// QueueDepth reports how much an edge is currently holding.
 	QueueDepth(edge Edge, depth int)
+
+	// PTSImplausible reports a unit internal/timing refused to place: its own
+	// PTS implied a grid position too far from its wall-clock arrival to be
+	// ordinary jitter. Non-zero means a track is receiving corrupt timestamps —
+	// upstream, not a fault here — the same reading SegmentRefused gives for a
+	// corruption the store caught one layer later.
+	PTSImplausible(track api.TrackID, seg int64)
+
+	// SegmentMissed reports that a track's deadline backstop fired: the segment
+	// was completed short, with whatever samples had arrived by then, because
+	// nothing closed it in the ordinary way (PKG-5).
+	SegmentMissed(track api.TrackID, seg int64)
+
+	// Reanchored reports that the channel opened a new Interval under a broken
+	// anchor. The counter is what an operator reads to confirm a re-anchor
+	// happened, and how many times, without grepping the timeline for it.
+	Reanchored(intervalID uint64)
 }
 
 // Health holds the packager-health SLIs for every channel on the node and turns
@@ -157,6 +190,20 @@ type Reporter interface {
 // every channel in one Collect, and because forgetting a channel has to be a
 // single act — a per-channel collector would have to be unregistered, which is the
 // stale-series problem again in a different shape.
+//
+// It plays a second role, below Channel: it is also the concrete type that
+// satisfies store.Reporter, the store's own narrow interface for its janitor's
+// three series (partition.go). That interface is shaped differently from this
+// package's own Reporter — store.Reporter's methods carry an api.TrackRef and
+// answer for the whole node in one call, because the store is node-wide and
+// names a channel by looking inside the ref, while a media stage's Reporter is
+// handed out pre-scoped to one channel by Channel below. Health is what both
+// shapes resolve to: it already holds every channel, so there is nothing a
+// second, per-channel handle onto it would buy that a channel-keyed method on
+// this type does not already give the store for free. The three methods live
+// beside Channel's rather than on channelReporter for exactly that reason — the
+// store never receives a per-channel handle, only this one, channel-keying
+// itself out of api.TrackRef on every call.
 type Health struct {
 	clk timing.Clock
 
@@ -200,6 +247,45 @@ type channelHealth struct {
 	// to make, and an absent series could not make it.
 	dropped map[Edge]int64
 	depth   map[Edge]int64
+
+	// implausible and missed are per-track counters, absent until the first
+	// occurrence like refused: a healthy track must not grow a zero series that
+	// buries the one track that is losing spans.
+	implausible map[api.TrackID]int64
+	missed      map[api.TrackID]int64
+
+	// reanchors is channel-scoped rather than per-track: a re-anchor is the
+	// channel's Interval boundary, not a fact about one rendition.
+	reanchors int64
+
+	// resident and evictions are the janitor's own two per-track series
+	// (internal/store/partition.go). resident is a gauge — zero is a real
+	// answer once a sweep has run, the same "present track's zero is a fact"
+	// reasoning missing takes — while evictions follows refused and missed:
+	// absent until the first eviction, because a healthy track must not grow
+	// a zero series that buries the one that is actually losing segments.
+	resident  map[api.TrackID]int64
+	evictions map[api.TrackID]int64
+
+	// spillResident, packs and packsRefused are the disk tier's own three
+	// per-track series (internal/store/spill.go). spillResident is a gauge and
+	// carries a zero once the tier has looked at the track at all, for
+	// resident's reason: "this track has no packs" is a fact about a
+	// configured spill tier, and absent instead would be indistinguishable
+	// from no spill tier at all. The two counters follow evictions: absent
+	// until the first occurrence, so a fleet of healthy tracks does not bury
+	// the one whose volume is full.
+	spillResident map[api.TrackID]int64
+	packs         map[api.TrackID]int64
+	packsRefused  map[api.TrackID]int64
+
+	// timeShiftDepth is the janitor's one channel-scoped series: the history
+	// the ring can currently still answer for. hasTimeShiftDepth gates it the
+	// way anchor's own emptiness does — absent until eviction is configured
+	// for this channel and at least one partition has rolled, because before
+	// that there is no depth to report, predicted or otherwise.
+	timeShiftDepth    time.Duration
+	hasTimeShiftDepth bool
 }
 
 // NewHealth builds the SLI store over the node's clock.
@@ -217,13 +303,21 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 
 	if _, known := h.channels[id]; !known {
 		channel := &channelHealth{
-			state:    ChannelStopped,
-			produced: map[api.TrackID]time.Time{},
-			segments: map[api.TrackID]int64{},
-			refused:  map[api.TrackID]int64{},
-			missing:  map[api.TrackID]bool{},
-			dropped:  map[Edge]int64{},
-			depth:    map[Edge]int64{},
+			state:       ChannelStopped,
+			produced:    map[api.TrackID]time.Time{},
+			segments:    map[api.TrackID]int64{},
+			refused:     map[api.TrackID]int64{},
+			missing:     map[api.TrackID]bool{},
+			dropped:     map[Edge]int64{},
+			depth:       map[Edge]int64{},
+			implausible: map[api.TrackID]int64{},
+			missed:      map[api.TrackID]int64{},
+			resident:    map[api.TrackID]int64{},
+			evictions:   map[api.TrackID]int64{},
+
+			spillResident: map[api.TrackID]int64{},
+			packs:         map[api.TrackID]int64{},
+			packsRefused:  map[api.TrackID]int64{},
 		}
 		for _, edge := range AllEdges() {
 			channel.dropped[edge] = 0
@@ -318,5 +412,122 @@ func (r channelReporter) QueueDepth(edge Edge, depth int) {
 
 	if channel, known := r.health.channels[r.channel]; known {
 		channel.depth[edge] = int64(depth)
+	}
+}
+
+func (r channelReporter) PTSImplausible(track api.TrackID, _ int64) {
+	r.health.mu.Lock()
+	defer r.health.mu.Unlock()
+
+	if channel, known := r.health.channels[r.channel]; known {
+		channel.implausible[track]++
+	}
+}
+
+func (r channelReporter) SegmentMissed(track api.TrackID, _ int64) {
+	r.health.mu.Lock()
+	defer r.health.mu.Unlock()
+
+	if channel, known := r.health.channels[r.channel]; known {
+		channel.missed[track]++
+	}
+}
+
+func (r channelReporter) Reanchored(_ uint64) {
+	r.health.mu.Lock()
+	defer r.health.mu.Unlock()
+
+	if channel, known := r.health.channels[r.channel]; known {
+		channel.reanchors++
+	}
+}
+
+// The six methods below are Health's other interface: internal/store's own
+// narrow Reporter (Decision 6), satisfied directly rather than through a
+// per-channel handle — see the doc comment on Health for why. Each keys the
+// channel out of the api.TrackRef the store already had to build to identify
+// the segments it evicted, rather than being handed one, because the store is
+// node-wide and has no per-channel handle to be handed in the first place.
+
+// PartitionEvicted records the janitor's own eviction count. A zero-segment
+// eviction — a partition the track never wrote into — moves nothing: the
+// same "n <= 0 means nothing happened" reading Dropped already gives, and for
+// the same reason an alert should not have to explain a counter that ticks on
+// partitions with nothing in them.
+func (h *Health) PartitionEvicted(ref api.TrackRef, _ int64, segments int) {
+	if segments <= 0 {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if channel, known := h.channels[ref.Channel]; known {
+		channel.evictions[ref.Track] += int64(segments)
+	}
+}
+
+// Resident records the ring fill right after a sweep. Unlike evictions, a
+// zero here is written: once the janitor has run for a track at all, "this
+// track's ring currently holds nothing" is itself the fact worth a memory
+// graph seeing, not an absence of one.
+func (h *Health) Resident(ref api.TrackRef, segments int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if channel, known := h.channels[ref.Channel]; known {
+		channel.resident[ref.Track] = int64(segments)
+	}
+}
+
+// TimeShiftDepth records the depth this channel can currently still answer for
+// across its tiers. It is channel-scoped, not per-track, because it is the
+// number a SIGHUP-driven window change is verified against as one figure per
+// channel — the same granularity the manifest's own timeShiftBufferDepth
+// reports at.
+func (h *Health) TimeShiftDepth(channel api.ChannelID, depth time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if ch, known := h.channels[channel]; known {
+		ch.timeShiftDepth = depth
+		ch.hasTimeShiftDepth = true
+	}
+}
+
+// SpillResident records the bytes the disk tier holds for the track. It is
+// set rather than added: the store reports a total it already keeps, so
+// accumulating here would double-count every roll.
+func (h *Health) SpillResident(ref api.TrackRef, bytes int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if channel, known := h.channels[ref.Channel]; known {
+		channel.spillResident[ref.Track] = bytes
+	}
+}
+
+// PackWritten records one committed pack. The byte count is not kept beside
+// the counter: SpillResident already carries the total, and a second series
+// summing pack sizes would be the same number arrived at differently — which
+// is how two graphs disagree.
+func (h *Health) PackWritten(ref api.TrackRef, _ int64, _ int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if channel, known := h.channels[ref.Channel]; known {
+		channel.packs[ref.Track]++
+	}
+}
+
+// PackRefused records one pack the disk tier would not write. This is the
+// series that says a spill tier is degraded — the resident gauge beside it
+// merely stops growing, which is also what a quiet channel looks like.
+func (h *Health) PackRefused(ref api.TrackRef, _ int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if channel, known := h.channels[ref.Channel]; known {
+		channel.packsRefused[ref.Track]++
 	}
 }

@@ -65,6 +65,19 @@ type InProcess struct {
 	// keeps, for the same reason (HA-3).
 	terms map[api.ChannelID]api.Term
 
+	// produced is the packaged-through watermark per {channel, Configuration,
+	// track} — the log's checkpoint companion, and the one piece of state here
+	// that is updated in place rather than appended. See packaged.go for why a
+	// fact moving once per segment cannot be a row.
+	produced map[packagedKey]int64
+
+	// bitrates is the measured segment bitrate per {channel, Configuration,
+	// track}: the same key the watermark uses, because it is the same kind of
+	// fact about the same thing. See bitrate.go for why a manifest states a
+	// measurement at all, given that a bitrate is not derivable from anything
+	// the stream declares.
+	bitrates map[packagedKey]trackBitrate
+
 	nextWatcher int
 	watchers    map[int]chan Record
 }
@@ -73,6 +86,8 @@ type InProcess struct {
 func New() *InProcess {
 	return &InProcess{
 		terms:    make(map[api.ChannelID]api.Term),
+		produced: make(map[packagedKey]int64),
+		bitrates: make(map[packagedKey]trackBitrate),
 		watchers: make(map[int]chan Record),
 	}
 }

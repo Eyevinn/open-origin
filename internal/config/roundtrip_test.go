@@ -54,6 +54,8 @@ node: {
 		maxIn:     9
 		window:    "20m"
 	}
+	segdir:      "/var/lib/fluxpackr/segments"
+	segdirQuota: "50GiB"
 	postgres: {
 		dsn: file: "/run/secrets/fluxpackr-dsn"
 		leaseTTL: "11s"

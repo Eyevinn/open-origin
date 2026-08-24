@@ -1,0 +1,13 @@
+# case                                                          verdict
+empty                                                        undecided
+one anomalous unit, below debounce                           undecided
+a lone anomaly is concealed, never boundary-ed               concealed
+steps agree for exactly debounce units: reanchored           re-anchor
+steps agree for one unit short of debounce: undecided        undecided
+steps disagree throughout: concealed                         concealed
+a non-positive step never corroborates                       concealed
+a paramset epoch is reconfigure at once, even alone          reconfigure
+a paramset epoch is reconfigure even before debounce is met  reconfigure
+debounce of zero behaves as one                              concealed
+a longer debounce still needs every one of its units to agree re-anchor
+a B-frame run corroborates on decode order, not presentation order re-anchor

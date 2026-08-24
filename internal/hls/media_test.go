@@ -192,6 +192,209 @@ func TestTheFirstSegmentIsDatedAndTheRestAreDerived(t *testing.T) {
 	}
 }
 
+// TestAMissingSpanRendersAsEXTXGAP is the fix for the failure
+// 12-manual-verification-players.md recorded: a dead rendition's playlist kept
+// advertising segments that 404, and with no EXT-X-GAP a client that reached one
+// had been told nothing, so both hls.js and dash.js retried it forever instead of
+// switching away. A gap is still listed, with the duration the grid says it
+// should have had, and flagged.
+func TestAMissingSpanRendersAsEXTXGAP(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	// Two rows — open, then the closing amendment internal/packager appends
+	// once the track recovers — is what a *closed* one-position span looks
+	// like on the wire (a single row means still open, and renders extended
+	// to the live edge instead; see TestAStillOpenSpanExtendsToTheLiveEdge).
+	in.Events = append(in.Events,
+		api.SegmentsMissing{
+			ConfigID: 7, Track: "v720",
+			From: firstSegment + 1, To: firstSegment + 2,
+			Detected: renderEpoch.Add(4 * time.Second),
+		},
+		api.SegmentsMissing{
+			ConfigID: 7, Track: "v720",
+			From: firstSegment + 1, To: firstSegment + 2,
+			Detected: renderEpoch.Add(4200 * time.Millisecond),
+		},
+	)
+
+	body := mustRender(t, in)
+
+	if got, want := strings.Count(body, "#EXT-X-GAP\n"), 1; got != want {
+		t.Fatalf("the playlist carries %d gap tags, want %d:\n%s", got, want, body)
+	}
+
+	lines := strings.Split(body, "\n")
+	gapSegment := ""
+	for i, line := range lines {
+		if line == "#EXT-X-GAP" {
+			gapSegment = uriAfterExtinf(lines, i+1)
+		}
+	}
+	want := "../7/v720/" + decimal(int(firstSegment)+1) + ".m4s"
+	if gapSegment != want {
+		t.Errorf("EXT-X-GAP applies to %q, want %q:\n%s", gapSegment, want, body)
+	}
+	// The gap still carries its EXTINF: the missing span is listed, not hidden —
+	// a client that skips a gap has to know how far it advanced the media
+	// sequence by doing so.
+	if got, want := strings.Count(body, "#EXTINF:"), 3; got != want {
+		t.Errorf("a one-segment gap changed the segment count to %d, want %d:\n%s", got, want, body)
+	}
+}
+
+// TestAMissingSpanOutsideTheWindowIsNotRendered: a stall that happened before the
+// current live window is not a fact this playlist has anything to say about — the
+// window's own bounds already decide what is listed.
+func TestAMissingSpanOutsideTheWindowIsNotRendered(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	// Closed (two rows) — an old, long-since-recovered outage. A single row
+	// this far back would be read as still open and would paint the *current*
+	// window with it (see TestAStillOpenSpanExtendsToTheLiveEdge), which is
+	// exactly the failure mode this test would otherwise not be able to tell
+	// apart from the one it means to check.
+	in.Events = append(in.Events,
+		api.SegmentsMissing{
+			ConfigID: 7, Track: "v720",
+			From: firstSegment - 100, To: firstSegment - 99,
+			Detected: renderEpoch,
+		},
+		api.SegmentsMissing{
+			ConfigID: 7, Track: "v720",
+			From: firstSegment - 100, To: firstSegment - 99,
+			Detected: renderEpoch.Add(time.Millisecond),
+		},
+	)
+
+	body := mustRender(t, in)
+	if strings.Contains(body, "#EXT-X-GAP") {
+		t.Errorf("a span outside the window still rendered a gap:\n%s", body)
+	}
+}
+
+// TestAStillOpenSpanExtendsToTheLiveEdge is the point of the coalescing
+// change: internal/packager appends exactly one row while an outage is
+// ongoing, and this window must still mark every expired position through
+// the live edge from that one row — not just the position the row's own To
+// happened to name when it was appended.
+func TestAStillOpenSpanExtendsToTheLiveEdge(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	in.Events = append(in.Events, api.SegmentsMissing{
+		ConfigID: 7, Track: "v720",
+		From: firstSegment, To: firstSegment + 1,
+		Detected: renderEpoch,
+	})
+
+	body := mustRender(t, in)
+
+	// viewInstant6s lists three segments (firstSegment..firstSegment+2), and
+	// the one recorded row must not cap the gap at just the first of them.
+	if got, want := strings.Count(body, "#EXT-X-GAP\n"), 3; got != want {
+		t.Errorf("a still-open span rendered %d gaps, want all %d segments in the window:\n%s",
+			got, want, body)
+	}
+}
+
+// TestAMissingSpanOnAnotherTrackIsNotRendered: the gap is per track, so one
+// rendition's stall must not paint every other rendition's playlist with it.
+func TestAMissingSpanOnAnotherTrackIsNotRendered(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	in.Events = append(in.Events, api.SegmentsMissing{
+		ConfigID: 7,
+		Track:    "v1080",
+		From:     firstSegment + 1,
+		To:       firstSegment + 2,
+		Detected: renderEpoch.Add(4 * time.Second),
+	})
+
+	body := mustRender(t, in)
+	if strings.Contains(body, "#EXT-X-GAP") {
+		t.Errorf("v1080's gap leaked into v720's playlist:\n%s", body)
+	}
+}
+
+// TestAReanchorIsADiscontinuity: every Interval beyond a Configuration's first
+// is a re-anchor (TIME-8), and a client's media-time bookkeeping resets there.
+func TestAReanchorIsADiscontinuity(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	reanchorAt := renderEpoch.Add(4 * time.Second)
+	in.Events = append(in.Events, api.IntervalOpened{
+		ConfigID:   7,
+		IntervalID: 2,
+		Anchor:     api.TimingAnchor{PTS: 0, At: reanchorAt},
+		Opened:     reanchorAt,
+	})
+
+	body := mustRender(t, in)
+
+	if got, want := strings.Count(body, "#EXT-X-DISCONTINUITY\n"), 1; got != want {
+		t.Fatalf("the playlist carries %d discontinuity tags, want %d:\n%s", got, want, body)
+	}
+	// A discontinuity inside the window contributes nothing to the starting
+	// sequence, which is why the library omits the tag entirely at zero rather
+	// than printing it: EXT-X-DISCONTINUITY-SEQUENCE is what a client joining
+	// mid-window needs, and this one did not.
+	if strings.Contains(body, "#EXT-X-DISCONTINUITY-SEQUENCE:") {
+		t.Errorf("a discontinuity inside the window must not move the starting sequence:\n%s", body)
+	}
+
+	lines := strings.Split(body, "\n")
+	discSegment := ""
+	for i, line := range lines {
+		if line == "#EXT-X-DISCONTINUITY" {
+			discSegment = uriAfterExtinf(lines, i+1)
+		}
+	}
+	want := "../7/v720/" + decimal(int(firstSegment)+2) + ".m4s"
+	if discSegment != want {
+		t.Errorf("the discontinuity applies to %q, want %q (segment at %s):\n%s",
+			discSegment, want, reanchorAt, body)
+	}
+}
+
+// TestADiscontinuityBeforeTheWindowMovesTheStartingSequence. A client joining
+// mid-window still has to count discontinuities that happened before the first
+// segment this playlist lists, because EXT-X-DISCONTINUITY-SEQUENCE is what lets
+// it reconcile media time across a rendition switch.
+func TestADiscontinuityBeforeTheWindowMovesTheStartingSequence(t *testing.T) {
+	at := renderEpoch.Add(10 * time.Second)
+	in := oneTrack(at, "v720")
+	in.Window = api.Window{From: at.Add(-4 * time.Second)}
+	reanchorAt := renderEpoch.Add(2 * time.Second)
+	in.Events = append(in.Events, api.IntervalOpened{
+		ConfigID:   7,
+		IntervalID: 2,
+		Anchor:     api.TimingAnchor{PTS: 0, At: reanchorAt},
+		Opened:     reanchorAt,
+	})
+
+	body := mustRender(t, in)
+	if !strings.Contains(body, "#EXT-X-DISCONTINUITY-SEQUENCE:1\n") {
+		t.Errorf("the starting sequence did not count the earlier discontinuity:\n%s", body)
+	}
+	if strings.Contains(body, "#EXT-X-DISCONTINUITY\n") {
+		t.Errorf("a discontinuity before the window must not also be tagged inside it:\n%s", body)
+	}
+}
+
+// uriAfterExtinf reads the segment URI two lines after an #EXTINF tag starting
+// at from, which is the shape hls-m3u8 always writes a segment in: EXTINF, then
+// the URI, with any per-segment tags (gap, discontinuity, date) between them.
+func uriAfterExtinf(lines []string, from int) string {
+	for i := from; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "#EXTINF:") {
+			continue
+		}
+		if strings.HasPrefix(lines[i], "#") {
+			continue
+		}
+		if lines[i] == "" {
+			continue
+		}
+		return lines[i]
+	}
+	return ""
+}
+
 // TestAMediaPlaylistRefusesAWholeLadder. The narrowing is the whole of the track
 // selector, so handing this renderer four tracks is a bridge that forgot to narrow —
 // and the honest failure is a refusal naming the count, not whichever rendition the
@@ -206,6 +409,100 @@ func TestAMediaPlaylistRefusesAWholeLadder(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "one track") {
 		t.Errorf("the error does not say what it wanted: %v", err)
+	}
+}
+
+// The packaged-through watermark. The three tests below are the whole of the
+// head-of-outage defect 17-manual-verification-players-phase-4.md recorded, and
+// the arithmetic they turn on is worth stating once. At d = 2 s and a view
+// instant six seconds in, position firstSegment+2 covers [4 s, 6 s): its nominal
+// end has just passed, so liveWindow lists it — while its deadline, d·(N+1) plus
+// one d of grace, does not fall until 8 s. Those two seconds are the race, and
+// they are why the third test's view instant is the one it is rather than a round
+// number chosen for looks.
+
+// TestAWatermarkAtTheLiveEdgeSpendsNoLatency is the property the whole design
+// rests on: in healthy operation the watermark is at or past the newest position
+// the predictive bound would list, so clamping to it must change nothing at all. Asserted as byte-identity against
+// the same render with no watermark, because "the same number of segments" would
+// still pass if the window had slid.
+func TestAWatermarkAtTheLiveEdgeSpendsNoLatency(t *testing.T) {
+	unclaimed := mustRender(t, oneTrack(viewInstant6s, "v720"))
+
+	in := oneTrack(viewInstant6s, "v720")
+	in.PackagedThrough = map[api.TrackID]int64{"v720": firstSegment + 2}
+	claimed := mustRender(t, in)
+
+	if claimed != unclaimed {
+		t.Errorf("a healthy watermark changed the playlist:\n--- with ---\n%s\n--- without ---\n%s",
+			claimed, unclaimed)
+	}
+}
+
+// TestAnOutageStillListsItsMarkedRun is the regression this change must not
+// make. EXT-X-GAP is what lets a client leave a dead rendition (Phase 3's item 3),
+// so trimming the window to the watermark must stop at a position a recorded span
+// accounts for rather than walking straight through it — otherwise closing the
+// head of an outage would silently reopen the failure the marking exists to fix.
+func TestAnOutageStillListsItsMarkedRun(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	in.PackagedThrough = map[api.TrackID]int64{"v720": firstSegment}
+	// One row: the span is open, so it extends to the live edge, which is what
+	// covers both positions above the watermark.
+	in.Events = append(in.Events, api.SegmentsMissing{
+		ConfigID: 7, Track: "v720",
+		From: firstSegment + 1, To: firstSegment + 2,
+		Detected: renderEpoch.Add(4 * time.Second),
+	})
+
+	body := mustRender(t, in)
+
+	if got, want := strings.Count(body, "#EXTINF:"), 3; got != want {
+		t.Errorf("an open outage listed %d segments, want %d — a marked position was trimmed:\n%s",
+			got, want, body)
+	}
+	if got, want := strings.Count(body, "#EXT-X-GAP\n"), 2; got != want {
+		t.Errorf("the outage rendered %d gap tags, want %d:\n%s", got, want, body)
+	}
+}
+
+// TestAPositionPastItsEndButNotItsDeadlineIsNotListed is the defect itself. The
+// packager has not called firstSegment+2 missing — its deadline is two seconds
+// away — and nothing produced it either, so the playlist has no business naming
+// it. Before the watermark it was listed bare, and a client that fetched it got a
+// 404 hls.js escalates to fatal on a rendition with no alternate.
+func TestAPositionPastItsEndButNotItsDeadlineIsNotListed(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	in.PackagedThrough = map[api.TrackID]int64{"v720": firstSegment + 1}
+
+	body := mustRender(t, in)
+
+	if got, want := strings.Count(body, "#EXTINF:"), 2; got != want {
+		t.Fatalf("the playlist listed %d segments, want %d:\n%s", got, want, body)
+	}
+	unproduced := "../7/v720/" + decimal(int(firstSegment)+2) + ".m4s"
+	if strings.Contains(body, unproduced) {
+		t.Errorf("%s was advertised with nothing said about it:\n%s", unproduced, body)
+	}
+	// Trimmed, not marked: a position nobody has ruled on is not a gap, and
+	// saying it is would be the false mark shortening the grace was rejected for.
+	if strings.Contains(body, "#EXT-X-GAP") {
+		t.Errorf("an unadjudicated position was marked as a gap:\n%s", body)
+	}
+}
+
+// TestATrackWithNoWatermarkKeepsThePredictiveEdge: absence is no evidence rather
+// than no production. A golden test, an adapter compiled before the field existed
+// and a view service with no checkpoint all render as they did before it.
+func TestATrackWithNoWatermarkKeepsThePredictiveEdge(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	// A claim about a different rendition entirely, so the map is non-nil and
+	// the lookup still misses — the case a nil map cannot tell apart.
+	in.PackagedThrough = map[api.TrackID]int64{"v1080": firstSegment}
+
+	body := mustRender(t, in)
+	if got, want := strings.Count(body, "#EXTINF:"), 3; got != want {
+		t.Errorf("an unclaimed track listed %d segments, want the predictive %d:\n%s", got, want, body)
 	}
 }
 

@@ -25,6 +25,30 @@ import "time"
 	// under (NFR-4).
 	restart: #RestartPolicy
 
+	// segdir turns on the disk spill tier (OPS-7): the directory its packs are
+	// written under, one subdirectory per channel, Configuration and track. Absent
+	// is RAM-only, which stays the default — a node that spills is a deliberate
+	// statement about a volume, and inventing a path under /tmp for a node whose
+	// operator never asked for one is how a container fills its own overlay.
+	//
+	// It does not change what an operator sizes. window is still the only depth
+	// knob; segdir is where that depth lives once it is longer than a ring
+	// (internal/store/partition.go, Decision 11).
+	segdir?: string & !=""
+
+	// segdirQuota bounds what the spill tier holds across every channel on this
+	// node. It is required alongside segdir rather than defaulted, and the loader
+	// enforces the pair: a default would have to be either a fraction of a volume
+	// this schema cannot measure, or a number small enough to be wrong on every
+	// real deployment.
+	//
+	// Reaching it refuses the pack being written rather than evicting a resident
+	// one — eviction order is window's, and a quota that evicted would be a second
+	// retention policy competing with the first. The cost is seekable depth and
+	// never liveness: fluxpackr_spill_packs_refused_total is the series that says
+	// it is happening.
+	segdirQuota?: #Bytes
+
 	// postgres switches the deployment profile from standalone to HA (HA-1).
 	// M0 validates it and runs standalone anyway: leader election, write
 	// fencing, and lock adoption land in Milestone HA. Its presence is reported

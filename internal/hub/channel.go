@@ -110,7 +110,6 @@ type ChannelOptions struct {
 // Channel is one supervised pipeline and the state it publishes.
 type Channel struct {
 	id       api.ChannelID
-	cfg      config.ChannelConfig
 	clk      timing.Scheduler
 	stages   Stages
 	store    api.SegmentStore
@@ -118,7 +117,12 @@ type Channel struct {
 	trace    func(TraceEvent)
 	restarts *restarts
 
-	mu            sync.Mutex
+	mu sync.Mutex
+	// cfg is under the mutex because Update replaces it while State reads it.
+	// The pipeline does not read it: everything a running stage needed was
+	// resolved at construction, which is exactly why only the fields in
+	// config.LiveFields may arrive through Update.
+	cfg           config.ChannelConfig
 	lifecycle     Lifecycle
 	health        Health
 	reason        string
@@ -249,6 +253,7 @@ func (c *Channel) State() State {
 		Reason:        c.reason,
 		Restarts:      c.restartCount,
 		ConfigHash:    c.cfg.Hash(),
+		RestartHash:   c.cfg.RestartHash(),
 		Since:         c.since,
 		LastHeartbeat: c.lastHeartbeat,
 	}
@@ -256,6 +261,31 @@ func (c *Channel) State() State {
 		state.HeartbeatAge = c.clk.Since(c.lastHeartbeat)
 	}
 	return state
+}
+
+// Update replaces the channel's configuration in place. It is only ever called
+// with a configuration whose RestartHash matches the running one (reconcile's
+// update branch), so there is nothing to rebuild — the edit is already in effect
+// through the live snapshot every consumer reads, and what moves here is the
+// hash /api/streams reports.
+//
+// It deliberately does not touch since, restartCount, or the lifecycle. Those
+// are what an operator checks to confirm the channel was *not* restarted, so an
+// update that moved any of them would destroy the evidence it exists to
+// produce.
+func (c *Channel) Update(cfg config.ChannelConfig) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if cfg.RestartHash() != c.cfg.RestartHash() {
+		// Reconcile is the only caller and its update branch has already
+		// compared these, so reaching here means the plan and the execution
+		// disagree about what the channel is running. Ignoring the new config is
+		// the safe half of that: a pipeline built for one grid must not start
+		// reporting a hash for another.
+		return
+	}
+	c.cfg = cfg
 }
 
 // observe is the source-event tap. It is the one place channel state learns

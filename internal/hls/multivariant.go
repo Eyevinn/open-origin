@@ -75,7 +75,7 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	video, audio := renditions(in)
-	alternatives, audioCodecs, audioPeak, err := audioGroupOf(audio)
+	group, err := audioGroupOf(in, audio)
 	if err != nil {
 		return nil, "", err
 	}
@@ -87,12 +87,12 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	// EXT-X-STREAM-INF, and the alternative — a playlist with a rendition group
 	// and nothing to select it from — is a document no client can play.
 	if len(video) == 0 {
-		if err := appendAudioVariants(playlist, audio); err != nil {
+		if err := appendAudioVariants(playlist, in, audio); err != nil {
 			return nil, "", err
 		}
 	}
 	for _, ref := range video {
-		if err := appendVideoVariant(playlist, in, ref, alternatives, audioCodecs, audioPeak); err != nil {
+		if err := appendVideoVariant(playlist, in, ref, group); err != nil {
 			return nil, "", err
 		}
 	}
@@ -127,9 +127,12 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 }
 
 // appendVideoVariant adds one rendition's EXT-X-STREAM-INF.
+//
+// A variant's numbers are its video track's plus its audio group's, because
+// BANDWIDTH is a statement about everything a client fetches to play the variant
+// and unified output never muxes the two.
 func appendVideoVariant(
-	playlist *m3u8.MasterPlaylist, in api.ManifestInput, ref api.InitRef,
-	alternatives []*m3u8.Alternative, audioCodecs []string, audioPeak int,
+	playlist *m3u8.MasterPlaylist, in api.ManifestInput, ref api.InitRef, group audioRenditions,
 ) error {
 	codec, err := packager.AVCCodecString(ref.ParamSets)
 	if err != nil {
@@ -141,14 +144,18 @@ func appendVideoVariant(
 	}
 
 	params := m3u8.VariantParams{
-		Bandwidth:  uint32(bandwidthOf(ref, nominalVideoBandwidth(width, height, in.Grid.FrameRate)) + audioPeak),
-		Codecs:     strings.Join(append([]string{codec}, audioCodecs...), ","),
+		Bandwidth: uint32(bandwidthOf(in, ref, nominalVideoBandwidth(width, height, in.Grid.FrameRate)) +
+			group.peak),
+		Codecs:     strings.Join(append([]string{codec}, group.codecs...), ","),
 		Resolution: fmt.Sprintf("%dx%d", width, height),
 		FrameRate:  rate(in.Grid.FrameRate),
 	}
-	if len(alternatives) > 0 {
+	if average, known := averageOf(in, ref); known && group.averageKnown {
+		params.AverageBandwidth = uint32(average + group.average)
+	}
+	if len(group.alternatives) > 0 {
 		params.Audio = audioGroup
-		params.Alternatives = alternatives
+		params.Alternatives = group.alternatives
 	}
 	playlist.Append(mediaPlaylistURI(ref.Track), nil, params)
 	return nil
@@ -156,18 +163,39 @@ func appendVideoVariant(
 
 // appendAudioVariants makes each audio track a variant of its own, which is what
 // an audio-only Configuration is.
-func appendAudioVariants(playlist *m3u8.MasterPlaylist, audio []api.InitRef) error {
+func appendAudioVariants(playlist *m3u8.MasterPlaylist, in api.ManifestInput, audio []api.InitRef) error {
 	for _, ref := range audio {
 		codec, _, channels, err := packager.AACCodecString(ref.ParamSets)
 		if err != nil {
 			return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
 		}
-		playlist.Append(mediaPlaylistURI(ref.Track), nil, m3u8.VariantParams{
-			Bandwidth: uint32(bandwidthOf(ref, nominalAudioBandwidth(channels))),
+		params := m3u8.VariantParams{
+			Bandwidth: uint32(bandwidthOf(in, ref, nominalAudioBandwidth(channels))),
 			Codecs:    codec,
-		})
+		}
+		if average, known := averageOf(in, ref); known {
+			params.AverageBandwidth = uint32(average)
+		}
+		playlist.Append(mediaPlaylistURI(ref.Track), nil, params)
 	}
 	return nil
+}
+
+// audioRenditions is the audio group as a video variant has to describe it: the
+// EXT-X-MEDIA tags themselves, and the three numbers a variant states about the
+// group it names.
+type audioRenditions struct {
+	alternatives []*m3u8.Alternative
+	codecs       []string
+
+	// peak and average are the group's contribution to the variant's BANDWIDTH
+	// and AVERAGE-BANDWIDTH. averageKnown is false as soon as one rendition in
+	// the group has not been measured, because a variant's average has to cover
+	// whichever rendition the client picked, and an average missing one of them
+	// is an average of a group that is not this one.
+	peak         int
+	average      int
+	averageKnown bool
 }
 
 // audioGroupOf turns the audio tracks into the rendition group every video variant
@@ -180,19 +208,34 @@ func appendAudioVariants(playlist *m3u8.MasterPlaylist, audio []api.InitRef) err
 // figure is the worst case it could have chosen. Taking the first would make the
 // number depend on track ordering, and summing would charge a variant for audio
 // nobody plays at once.
-func audioGroupOf(audio []api.InitRef) (alternatives []*m3u8.Alternative, codecs []string, peak int, err error) {
+func audioGroupOf(in api.ManifestInput, audio []api.InitRef) (audioRenditions, error) {
+	group := audioRenditions{averageKnown: true}
+
 	for i, ref := range audio {
 		codec, _, channels, codecErr := packager.AACCodecString(ref.ParamSets)
 		if codecErr != nil {
-			return nil, nil, 0, fmt.Errorf("hls: describing track %s: %w", ref.Track, codecErr)
+			return audioRenditions{}, fmt.Errorf("hls: describing track %s: %w", ref.Track, codecErr)
 		}
 
-		alternatives = append(alternatives, &m3u8.Alternative{
-			Type:     "AUDIO",
-			GroupId:  audioGroup,
-			Name:     string(ref.Track),
-			URI:      mediaPlaylistURI(ref.Track),
-			Language: "und",
+		group.alternatives = append(group.alternatives, &m3u8.Alternative{
+			Type:    "AUDIO",
+			GroupId: audioGroup,
+			Name:    string(ref.Track),
+			URI:     mediaPlaylistURI(ref.Track),
+			// LANGUAGE is OPTIONAL on EXT-X-MEDIA, and an empty one is written by
+			// not writing it — the library omits the attribute rather than
+			// emitting an empty quoted-string.
+			//
+			// This used to be a hardcoded "und" for every audio rendition, which
+			// is what a placeholder for a fact nobody had costs: mediastreamvalidator
+			// 1.24.5 refuses it as an unrecognized primary language subtag, so a
+			// ladder failed conformance for saying something instead of nothing.
+			// "und" is a real ISO 639-2 code and a legal RFC 5646 primary subtag,
+			// so the tool is arguably stricter than the spec — which changes
+			// nothing, because the operator's answer to "what language is this"
+			// was never "undetermined", it was silence, and silence is what
+			// api.InitRef.Language spells as empty.
+			Language: ref.Language,
 			// The first declared track is the one a client plays when it is told
 			// nothing else. It is the first in TrackID order rather than a flag
 			// on the declaration, because a Configuration that opened without its
@@ -207,14 +250,21 @@ func audioGroupOf(audio []api.InitRef) (alternatives []*m3u8.Alternative, codecs
 			Channels: &m3u8.Channels{Amount: channels},
 		})
 
-		if !slices.Contains(codecs, codec) {
-			codecs = append(codecs, codec)
+		if !slices.Contains(group.codecs, codec) {
+			group.codecs = append(group.codecs, codec)
 		}
-		if declared := bandwidthOf(ref, nominalAudioBandwidth(channels)); declared > peak {
-			peak = declared
+		if stated := bandwidthOf(in, ref, nominalAudioBandwidth(channels)); stated > group.peak {
+			group.peak = stated
+		}
+		average, known := averageOf(in, ref)
+		if !known {
+			group.averageKnown = false
+		}
+		if average > group.average {
+			group.average = average
 		}
 	}
-	return alternatives, codecs, peak, nil
+	return group, nil
 }
 
 // renditions splits the input's inits into the video ladder and the audio tracks,
@@ -268,25 +318,59 @@ func minVersion(playlist m3u8.Playlist) uint8 {
 	return version
 }
 
-// bandwidthOf is the bitrate a rendition states: the operator's declaration when
-// there is one, the nominal figure when there is not.
+// bandwidthOf is the bitrate a rendition states: the largest of everything
+// anybody knows about the track.
 //
-// It is deliberately the same rule internal/dash applies to @bandwidth, including
-// the same nominal fallbacks. The two protocols may describe a track differently
-// in every other respect, but mediastreamvalidator checks HLS BANDWIDTH against
-// real segment sizes, so a track whose two manifests disagreed about its bitrate
-// would fail conformance in one protocol while passing in the other — and the
-// number itself is the ABR switching input, so the disagreement would show up as
-// a client choosing differently depending on which protocol it speaks.
+// The operator's declaration is the floor, because it is the only figure that
+// exists before a segment does and the only one a stateless view over an archive
+// ever has. Zero means undeclared — a timeline row written before InitRef
+// carried the field, or a generated track with no declaration behind it — and
+// the nominal figure stands in, because BANDWIDTH=0 is a variant no client will
+// choose.
 //
-// Zero means undeclared: a timeline row written before InitRef carried the field,
-// or a generated track with no operator declaration behind it. Neither may render
-// BANDWIDTH=0, which is a variant no client will choose.
-func bandwidthOf(ref api.InitRef, nominal int) int {
-	if ref.Bandwidth > 0 {
-		return ref.Bandwidth
+// The measured peak raises it, and that is what BANDWIDTH means: RFC 8216 asks
+// for the peak segment bit rate the variant actually delivers, and
+// mediastreamvalidator measures exactly that against exactly this number. A
+// declaration is what the encoder was asked for, and the first live run of the
+// gate found the feed 10.58% above it. Under-declaring is the direction that
+// stalls a player, so where the two disagree the bytes win.
+//
+// The measured average is folded in too, and it never binds in practice — a
+// mean is at most a peak. It is here so that a caller supplying one map and not
+// the other cannot produce a variant whose AVERAGE-BANDWIDTH exceeds its
+// BANDWIDTH, which is a playlist a validator refuses. Repairing that by dropping
+// the average would hide the disagreement instead.
+//
+// It is deliberately the same rule internal/dash applies to @bandwidth,
+// including the same nominal fallbacks and the same maximum. The two protocols
+// may describe a track differently in every other respect, but a track whose two
+// manifests disagreed about its bitrate would fail one conformance gate while
+// passing the other — and the number is the ABR switching input, so the
+// disagreement would show up as a client choosing differently depending on which
+// protocol it speaks.
+func bandwidthOf(in api.ManifestInput, ref api.InitRef, nominal int) int {
+	declared := ref.Bandwidth
+	if declared <= 0 {
+		declared = nominal
 	}
-	return nominal
+	average, _ := averageOf(in, ref)
+	return max(declared, in.MeasuredPeak[ref.Track], average)
+}
+
+// averageOf is a track's measured mean segment bit rate, and whether anybody has
+// measured one.
+//
+// A missing or non-positive entry is unmeasured rather than zero, and there is
+// no fallback: a declared bitrate is an encoder target and not an average, so
+// stating it as one would be inventing a fact to fill an optional attribute. An
+// unmeasured track simply carries no AVERAGE-BANDWIDTH, which is what every
+// golden in this tree and every view service over an archive renders.
+func averageOf(in api.ManifestInput, ref api.InitRef) (int, bool) {
+	average, known := in.MeasuredAverage[ref.Track]
+	if !known || average <= 0 {
+		return 0, false
+	}
+	return average, true
 }
 
 // nominalVideoBandwidth and nominalAudioBandwidth are internal/dash's fallbacks

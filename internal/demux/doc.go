@@ -5,10 +5,38 @@
 // video or audio — SCTE-35 sections, SDT and EIT, teletext and DVB-sub PES,
 // CTA-608/708 payloads, SMPTE-2038 VANC (DEMUX-1..14).
 //
-// It also owns the *detection* of discontinuity: a PCR discontinuity indicator, a
-// PMT version change, a continuity-counter break, a resolution or framerate
-// change, or a PTS step that is not a wrap is detected and reported on the unit
-// that carries it (DEMUX-10, ADR-0008).
+// It also owns the *detection* of discontinuity (DEMUX-10, ADR-0008). Exactly two
+// of the five sources reach api.MediaUnit.Discontinuity from here: a signalled PCR
+// discontinuity indicator, and a continuity-counter break. Both are reported on
+// the next unit the affected PID completes.
+//
+// Being precise about the other three is load-bearing rather than pedantic — this
+// comment used to name all five as though the flag carried them, and a reader who
+// takes it that way builds an evidence buffer on a signal that does not carry the
+// case it exists for:
+//
+//   - A resolution or framerate change arrives as api.MediaUnit.ParamSets, not as
+//     this flag. It is a *description* rather than a break: out-of-band parameter
+//     sets (PKG-1) make the new epoch definitive the instant it is seen, which is
+//     why ADR-0008 never debounces it.
+//   - A PTS step that is not a wrap belongs to internal/timing, and cannot be
+//     detected here at all. The reason is the one that keeps classification out of
+//     this package too: a step is only a break relative to an anchor, and this
+//     package runs per input while an anchor is per channel. From inside one
+//     transport stream, a PTS reset and a catch-up burst after a network stall are
+//     the same bytes.
+//   - A PMT version change is detected and logged, and deliberately does not reach
+//     the flag. The two shapes it takes are both already handled: a remap moves a
+//     track to a PID with no accumulated state, which is a fresh start rather than
+//     a break in the middle of anything, and a PID whose classification changed
+//     loses its parser — this build parses AVC and AAC-ADTS and nothing else — so
+//     it emits no further unit that could carry a flag. Marking it would be dead
+//     code standing in for a claim.
+//
+// So this flag is a *transport* fact. internal/timing does hold an evidence run
+// open on it, but it says nothing about timing by itself: ordinary datagram loss
+// raises it on a feed whose timestamps never moved, which is why the run is
+// concluded by the next unit that continues the timeline.
 //
 // It does not own classification. Which of ADR-0008's four responses an anomaly
 // becomes — conceal in-segment, re-anchor into a new Interval, start a new

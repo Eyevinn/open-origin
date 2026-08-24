@@ -3,8 +3,8 @@
 // gen.go derives the golden unit stream from the committed transport-stream
 // capture, and checks the committed derivation against a fresh one.
 //
-//	go run gen.go            # rewrite testdata/units.fixture and testdata/units.golden
-//	go run gen.go -check     # fail if the committed files are not what the capture says
+//	go run gen.go            # rewrite testdata/units*.{fixture,golden}
+//	go run gen.go -check     # fail if the committed files are not what the captures say
 //
 // It sits behind //go:build ignore for the reason pkg/api/gen.go does: a tool that
 // produces a package's fixtures must not be able to become an import of the
@@ -22,6 +22,17 @@
 // The capture itself is committed, and the command that made it is in
 // docs/ffmpeg-references.md. A test fixture derived from a command nobody else has
 // is not reproducible.
+//
+// There are two captures, and the second one exists because of what the first one
+// left uncovered. capture.ts is `-bf 0` — decode order is presentation order and
+// every composition offset is zero — which was the right call for the fixture every
+// trunk test runs first, and which also meant that for four phases *nothing* in this
+// tree exercised picture reordering end to end. Three defects were found by
+// something other than the suite because of it (timing.classify, timing.observeRate,
+// and the packager's chunk boundary), the last of them by Apple's
+// mediastreamvalidator. capture-bframes.ts is the same six seconds with `-bf 3
+// -b_strategy 1`: adaptive B-frames, so the reorder depth varies within the clip
+// rather than being one constant a fixture could accidentally satisfy.
 package main
 
 import (
@@ -41,11 +52,26 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-const (
-	captureFile = "testdata/capture.ts"
-	fixtureFile = "testdata/units.fixture"
-	goldenFile  = "testdata/units.golden"
+// captures are the committed transport streams and the files each one derives.
+// A capture joins the lane by being listed here and by having its command in
+// docs/ffmpeg-references.md; nothing else knows there are two.
+var captures = []capture{
+	{ts: "testdata/capture.ts", fixture: "testdata/units.fixture", golden: "testdata/units.golden"},
+	{
+		ts:      "testdata/capture-bframes.ts",
+		fixture: "testdata/units-bframes.fixture",
+		golden:  "testdata/units-bframes.golden",
+	},
+}
 
+// capture is one committed transport stream and the two files derived from it.
+type capture struct {
+	ts      string
+	fixture string
+	golden  string
+}
+
+const (
 	// remuxFile is where the capture is stream-copied to so mp4ff can read its
 	// access units. It is a working file and is never committed: the derivation is
 	// TS in, units out, and an intermediate that lived in the tree would be a
@@ -70,38 +96,45 @@ const (
 )
 
 func main() {
-	check := flag.Bool("check", false, "verify the committed fixture instead of rewriting it")
+	check := flag.Bool("check", false, "verify the committed fixtures instead of rewriting them")
 	flag.Parse()
 
-	units, err := derive()
+	for _, c := range captures {
+		if err := c.run(*check); err != nil {
+			fmt.Fprintf(os.Stderr, "gen: %v\n", err)
+			os.Exit(1)
+		}
+	}
+}
+
+// run derives one capture and either writes or verifies the two files it produces.
+func (c capture) run(check bool) error {
+	units, err := derive(c.ts)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gen: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	fixture := encodeFixture(units)
-	golden := renderGolden(units)
+	golden := renderGolden(c.ts, units)
 
-	if *check {
-		if err := verify(fixtureFile, fixture); err != nil {
-			fmt.Fprintf(os.Stderr, "gen: %v\n", err)
-			os.Exit(1)
+	if check {
+		if err := verify(c.fixture, fixture); err != nil {
+			return err
 		}
-		if err := verify(goldenFile, golden); err != nil {
-			fmt.Fprintf(os.Stderr, "gen: %v\n", err)
-			os.Exit(1)
+		if err := verify(c.golden, golden); err != nil {
+			return err
 		}
-		fmt.Printf("gen: %d units match the committed fixture\n", len(units))
-		return
+		fmt.Printf("gen: %d units match the committed derivation of %s\n", len(units), c.ts)
+		return nil
 	}
 
-	for path, body := range map[string][]byte{fixtureFile: fixture, goldenFile: golden} {
+	for path, body := range map[string][]byte{c.fixture: fixture, c.golden: golden} {
 		if err := os.WriteFile(path, body, 0o644); err != nil {
-			fmt.Fprintf(os.Stderr, "gen: writing %s: %v\n", path, err)
-			os.Exit(1)
+			return fmt.Errorf("writing %s: %w", path, err)
 		}
 	}
-	fmt.Printf("gen: wrote %d units to %s and %s\n", len(units), fixtureFile, goldenFile)
+	fmt.Printf("gen: wrote %d units to %s and %s\n", len(units), c.fixture, c.golden)
+	return nil
 }
 
 // unit is one derived access unit. It mirrors api.MediaUnit minus the fields a
@@ -143,7 +176,7 @@ type unit struct {
 // one call with their absolute decode times already resolved. Walking stsc, stco
 // and stsz to reconstruct the same thing is thirty lines of index arithmetic whose
 // only purpose would be to be wrong once.
-func derive() ([]unit, error) {
+func derive(captureFile string) ([]unit, error) {
 	if _, err := os.Stat(captureFile); err != nil {
 		return nil, fmt.Errorf("the committed capture %s is missing: %w", captureFile, err)
 	}
@@ -156,7 +189,7 @@ func derive() ([]unit, error) {
 		{selector: "0:v:0", name: videoTrack},
 		{selector: "0:a:0", name: audioTrack},
 	} {
-		streamUnits, err := deriveStream(stream.selector, stream.name)
+		streamUnits, err := deriveStream(captureFile, stream.selector, stream.name)
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +231,7 @@ func derive() ([]unit, error) {
 // traf boxes in one moof, and reading them apart is index work this tool has no
 // reason to do — two ffmpeg passes cost a second and remove the whole class of
 // mistake.
-func deriveStream(selector, name string) ([]unit, error) {
+func deriveStream(captureFile, selector, name string) ([]unit, error) {
 	remux := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
 		"-i", captureFile,
 		"-map", selector, "-c", "copy",
@@ -229,7 +262,7 @@ func deriveStream(selector, name string) ([]unit, error) {
 	}
 
 	trak := parsed.Init.Moov.Traks[0]
-	described, err := describeTrack(parsed.Init, trak, name)
+	described, err := describeTrack(captureFile, parsed.Init, trak, name)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +307,7 @@ func deriveStream(selector, name string) ([]unit, error) {
 // The ADTS header in the transport stream is where the configuration actually is,
 // which makes reading it from there the derivation rather than the workaround —
 // and it is the same place the real demux will read it from (DEMUX-3).
-func audioSpecificConfig() ([]byte, error) {
+func audioSpecificConfig(captureFile string) ([]byte, error) {
 	extract := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
 		"-i", captureFile, "-map", "0:a:0", "-c", "copy", "-t", "0.5", "-f", "adts", adtsFile)
 	extract.Stderr = os.Stderr
@@ -321,7 +354,7 @@ type track struct {
 
 // describeTrack reads what the init says about one track: its timescale and the
 // parameter sets its sample entry was built from.
-func describeTrack(init *mp4.InitSegment, trak *mp4.TrakBox, name string) (track, error) {
+func describeTrack(captureFile string, init *mp4.InitSegment, trak *mp4.TrakBox, name string) (track, error) {
 	id := trak.Tkhd.TrackID
 	stsd := trak.Mdia.Minf.Stbl.Stsd
 
@@ -346,7 +379,7 @@ func describeTrack(init *mp4.InitSegment, trak *mp4.TrakBox, name string) (track
 		}
 	case stsd.Mp4a != nil:
 		described.codec = "aac"
-		asc, err := audioSpecificConfig()
+		asc, err := audioSpecificConfig(captureFile)
 		if err != nil {
 			return track{}, fmt.Errorf("track %d: %w", id, err)
 		}
@@ -418,7 +451,7 @@ func encodeFixture(units []unit) []byte {
 // the timestamps and the flags; the real demux, when it lands, has to produce the
 // same digests from the same capture, and a payload that differs by one byte fails
 // the same line a missing unit does.
-func renderGolden(units []unit) []byte {
+func renderGolden(captureFile string, units []unit) []byte {
 	var out strings.Builder
 
 	fmt.Fprintf(&out, "# derived from %s by gen.go — %d units, timestamps in %d Hz\n",

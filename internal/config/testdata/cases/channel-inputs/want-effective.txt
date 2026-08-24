@@ -36,6 +36,7 @@ node: {
 }
 templates: {}
 channels: news: {
+	heartbeatInterval: "5s"
 	inputs: {
 		hi: {
 			address: {
@@ -74,14 +75,14 @@ channels: news: {
 				name:      "a-main"
 				kind:      "audio"
 				bandwidth: 128000
+				language:  "sv"
 				pid:       257
 			}]
 		}
 	}
-	segmentDuration:   "4s"
-	chunkDuration:     "1s"
-	window:            "5m"
-	heartbeatInterval: "5s"
-	startPolicy:       "strict"
-	anchorSource:      "arrival-time"
+	segmentDuration: "4s"
+	chunkDuration:   "1s"
+	window:          "5m"
+	startPolicy:     "strict"
+	anchorSource:    "arrival-time"
 }

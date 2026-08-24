@@ -82,6 +82,135 @@ channels: {
 	assertNoGoroutineGrowth(t, baseline)
 }
 
+// TestAWindowEditIsAnUpdateAndTheChannelStaysUp is Phase 5's "window is a knob
+// and not a restart", observed the same way the test above observes isolation:
+// as a trace with no lifecycle events in it.
+//
+// The trace is the assertion rather than a supplement to it. A restart of ch-b
+// would show four lifecycle lines, and a golden with none of them is a claim a
+// counter cannot make — a restart that happened and completed inside the
+// reconcile would leave Restarts at zero and Since moved, and only one of those
+// two is easy to notice.
+func TestAWindowEditIsAnUpdateAndTheChannelStaysUp(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	clock := scriptedClock()
+	recorder := newTraceRecorder()
+
+	channels := New(Options{
+		Stages: NullStages,
+		Config: mustLoad(t, `
+channels: {
+	"ch-a": {heartbeatInterval: "1h", window: "60s"}
+	"ch-b": {heartbeatInterval: "1h", window: "60s"}
+}
+`),
+		Clock:  clock,
+		Logger: discardLogger(),
+		Trace:  recorder.record,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+	recorder.await(t, 4)
+
+	before := channels.Snapshot()
+	recorder.reset()
+	clock.Advance(5 * time.Second)
+
+	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	plan := channels.Reconcile(reconcile, mustLoad(t, `
+channels: {
+	"ch-a": {heartbeatInterval: "1h", window: "60s"}
+	"ch-b": {heartbeatInterval: "1h", window: "30m"}
+}
+`))
+
+	if got, want := len(plan), 2; got != want {
+		t.Fatalf("the plan has %d steps, want %d: %+v", got, want, plan)
+	}
+	if plan[0].Action != ReconcileUnchanged || plan[1].Action != ReconcileUpdate {
+		t.Fatalf("plan = %+v, want ch-a unchanged and ch-b updated", plan)
+	}
+
+	after := channels.Snapshot()
+	// The evidence an operator checks by hand: the channel did not go off air.
+	if before[1].Since != after[1].Since {
+		t.Errorf("ch-b's since moved from %v to %v; a window change restarted the channel",
+			before[1].Since, after[1].Since)
+	}
+	if after[1].Restarts != 0 {
+		t.Errorf("ch-b's restart counter = %d, want 0", after[1].Restarts)
+	}
+	if after[1].Lifecycle != LifecycleRunning {
+		t.Errorf("ch-b is %s, want it still running", after[1].Lifecycle)
+	}
+	// And the hash did move, or /api/streams would report the old depth
+	// forever — which is the half an update could quietly skip while still
+	// looking like a success in the trace.
+	if before[1].ConfigHash == after[1].ConfigHash {
+		t.Error("ch-b's config hash did not change, but its window did")
+	}
+	if before[1].RestartHash != after[1].RestartHash {
+		t.Error("ch-b's restart hash moved on a window-only edit; that would have been a restart")
+	}
+	if before[0].ConfigHash != after[0].ConfigHash || before[0].Since != after[0].Since {
+		t.Error("ch-a was touched by an edit to ch-b")
+	}
+
+	testgolden.Assert(t, "edit-window-only", recorder.rendered())
+	stopHub(t, channels)
+	assertNoGoroutineGrowth(t, baseline)
+}
+
+// TestAGridEditStillRestartsEvenAlongsideAWindowEdit is the other half of the
+// split, and the one that decides whether RestartHash is worth having: an edit
+// that changes both window and segmentDuration is a restart, because the grid is
+// captured at construction. An implementation that compared only the live fields
+// would call this an update and leave a channel running on the old grid while
+// reporting the new hash.
+func TestAGridEditStillRestartsEvenAlongsideAWindowEdit(t *testing.T) {
+	clock := scriptedClock()
+	recorder := newTraceRecorder()
+
+	channels := New(Options{
+		Stages: NullStages,
+		Config: mustLoad(t, `
+channels: "ch-a": {heartbeatInterval: "1h", window: "60s", segmentDuration: "2s"}
+`),
+		Clock:  clock,
+		Logger: discardLogger(),
+		Trace:  recorder.record,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+	recorder.await(t, 2)
+
+	before := channels.Snapshot()
+	clock.Advance(5 * time.Second)
+
+	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	plan := channels.Reconcile(reconcile, mustLoad(t, `
+channels: "ch-a": {heartbeatInterval: "1h", window: "30m", segmentDuration: "4s"}
+`))
+
+	if got, want := len(plan), 1; got != want {
+		t.Fatalf("the plan has %d steps, want %d: %+v", got, want, plan)
+	}
+	if plan[0].Action != ReconcileRestart {
+		t.Fatalf("plan = %+v, want a restart: segmentDuration is captured at construction", plan)
+	}
+	if after := channels.Snapshot(); before[0].Since.Equal(after[0].Since) {
+		t.Error("the channel's since did not move, so the pipeline was not rebuilt")
+	}
+	stopHub(t, channels)
+}
+
 // TestReconcileStartsStopsAndRejects is the rest of the diff in one generation,
 // including the two entries that make an operator's question answerable from
 // /api/streams alone.

@@ -7,4 +7,5 @@ interval	interval.opened	{"configID":7,"intervalID":12,"anchor":{"pts":8100900,"
 key	key-period.opened	{"configID":7,"intervalID":13,"kid":"6b8f2c1e-0000-4f00-9a00-1122334455aa","scheme":"cbcs","opened":"2026-08-14T11:22:42.456789Z"}
 program	program.entry	{"programID":"prog-8814","from":"2026-08-14T12:22:33.456789Z","to":"2026-08-14T13:22:33.456789Z","title":"Kvällsnytt"}
 cue	scte35.cue	{"configID":7,"cue":"/DARAA==","signalled":"2026-08-14T11:22:53.456789Z"}
+missing	segments.missing	{"configID":7,"track":"v0","from":480000,"to":960000,"detected":"2026-08-14T11:23:13.456789Z"}
 state	state.change	{"channelID":"ch-a","state":"running","reason":"restart 2 after a stage panicked","changed":"2026-08-14T11:23:03.456789Z"}

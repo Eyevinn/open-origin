@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>fluxpackr — Safari native HLS</title>
+<style>
+  :root { color-scheme: dark light }
+  body { font: 13px/1.5 ui-monospace, Menlo, monospace; margin: 1.5rem }
+  video { width: 640px; background: #000; display: block }
+  .stat { white-space: pre; padding: .5rem 0 }
+  .log { width: 640px; height: 16rem; overflow: auto; border: 1px solid currentColor;
+         padding: .25rem; white-space: pre-wrap }
+  .bad { color: #d33; font-weight: bold }
+</style>
+
+<h1 style="font-size:1rem">Safari native HLS — <span id="ch"></span></h1>
+<p>Same-origin through the proxy, so every request Safari makes shows up in the
+proxy's <code>--verbose</code> log next to what the element reports here.</p>
+
+<video id="v" controls muted autoplay playsinline></video>
+<div class="stat" id="stat">—</div>
+<div class="log" id="log"></div>
+
+<script>
+const channel = new URLSearchParams(location.search).get('channel') || 'ladder';
+document.getElementById('ch').textContent = channel;
+const el = document.getElementById('log');
+const t0 = performance.now();
+function log(msg, bad) {
+  const line = document.createElement('div');
+  if (bad) line.className = 'bad';
+  line.textContent = ((performance.now() - t0) / 1000).toFixed(1).padStart(6) + 's  ' + msg;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+
+const video = document.getElementById('v');
+const counts = {};
+// MEDIA_ERR_* is the only thing Safari's native engine tells a page, so it is
+// worth printing by name rather than by number.
+const ERRORS = {1: 'MEDIA_ERR_ABORTED', 2: 'MEDIA_ERR_NETWORK',
+                3: 'MEDIA_ERR_DECODE', 4: 'MEDIA_ERR_SRC_NOT_SUPPORTED'};
+
+for (const kind of ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'waiting',
+                    'stalled', 'suspend', 'emptied', 'ended', 'error', 'pause']) {
+  video.addEventListener(kind, () => {
+    counts[kind] = (counts[kind] || 0) + 1;
+    let extra = '';
+    if (kind === 'error' && video.error) {
+      extra = ` ${ERRORS[video.error.code] || video.error.code}: ${video.error.message}`;
+    }
+    log(`${kind} #${counts[kind]}${extra}`, kind === 'error' || kind === 'stalled');
+  });
+}
+
+video.src = `/channels/${channel}/hls/index.m3u8`;
+
+setInterval(() => {
+  const b = video.buffered;
+  const ahead = b.length ? (b.end(b.length - 1) - video.currentTime).toFixed(1) : '0.0';
+  document.getElementById('stat').textContent =
+    `t=${video.currentTime.toFixed(1)}s  buffer ${ahead}s  readyState ${video.readyState}`
+    + `  networkState ${video.networkState}  paused ${video.paused}`
+    + `  waiting ${counts.waiting || 0} stalled ${counts.stalled || 0} error ${counts.error || 0}`;
+}, 1000);
+</script>

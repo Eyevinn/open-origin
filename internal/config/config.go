@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -86,9 +88,30 @@ type NodeConfig struct {
 	// into ChannelConfig.Hash to avoid changing silently.
 	Restart RestartConfig `json:"restart"`
 
+	// SegDir is the disk spill tier's directory, empty when the node is
+	// RAM-only (OPS-7). It is a node field rather than a channel one because a
+	// volume is a property of the machine: two channels on one node sharing one
+	// quota is the arithmetic an operator can actually reason about against a
+	// disk, where per-channel quotas summing past the volume would validate and
+	// then fill it.
+	SegDir string `json:"segdir,omitempty"`
+
+	// SegDirQuota bounds what the spill tier holds across the node. Zero means
+	// no spill tier, which is the same thing an empty SegDir means — the loader
+	// refuses a document that sets one without the other, so the two are never
+	// separately meaningful.
+	SegDirQuota Bytes `json:"segdirQuota,omitempty"`
+
 	// Postgres is nil in the standalone profile. When it is set the node still
 	// runs standalone at M0 — see HAProfile.
 	Postgres *PostgresConfig `json:"postgres,omitempty"`
+}
+
+// Spills reports whether this node has a disk tier at all. It is one method
+// rather than two field checks at every call site, because "segdir set" and
+// "quota set" are one fact the loader has already made inseparable.
+func (n NodeConfig) Spills() bool {
+	return n.SegDir != "" && n.SegDirQuota > 0
 }
 
 // NodeRoles lists the roles the schema permits, in schema order (ADR-0013).
@@ -170,6 +193,98 @@ type Duration time.Duration
 
 // Duration returns the standard-library value.
 func (d Duration) Duration() time.Duration { return time.Duration(d) }
+
+// Bytes is a size carried as int64 and written with its unit ("50GiB"), the
+// same bargain Duration makes: one form in the file, in the effective
+// rendering, and in a log line.
+//
+// Binary units only, and the schema's regexp is what refuses everything else
+// before this parser is reached. Decimal units are not accepted at all rather
+// than accepted-and-converted: an operator who writes GB and gets GiB has been
+// silently given 7% more than they asked for, and a quota is the one number
+// where that difference is the whole point.
+type Bytes int64
+
+// Int64 returns the size in bytes.
+func (b Bytes) Int64() int64 { return int64(b) }
+
+// String renders the size in the largest binary unit that divides it exactly,
+// which is what makes a round-trip through the effective rendering produce the
+// operator's own spelling back rather than a number in a smaller unit.
+func (b Bytes) String() string {
+	if b == 0 {
+		return "0B"
+	}
+	for _, unit := range byteUnits {
+		if int64(b)%unit.scale == 0 {
+			return strconv.FormatInt(int64(b)/unit.scale, 10) + unit.suffix
+		}
+	}
+	return strconv.FormatInt(int64(b), 10) + "B"
+}
+
+// MarshalJSON is what the CUE round-trip encoder uses; it must produce a string
+// the schema's #Bytes accepts.
+func (b Bytes) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(b.String())
+	if err != nil {
+		return nil, fmt.Errorf("config: marshaling size %d: %w", int64(b), err)
+	}
+	return encoded, nil
+}
+
+// UnmarshalJSON is what cue.Value.Decode reaches for on a #Bytes field.
+func (b *Bytes) UnmarshalJSON(raw []byte) error {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return fmt.Errorf("config: a size must be a string such as \"50GiB\": %w", err)
+	}
+	parsed, err := ParseBytes(text)
+	if err != nil {
+		return err
+	}
+	*b = parsed
+	return nil
+}
+
+// byteUnits are the accepted suffixes, largest first so String picks the
+// largest exact one. The order is also the parse order, and TiB has to precede
+// nothing and B has to follow everything: "B" is a suffix of every other unit,
+// so a shortest-first scan would read "50GiB" as a malformed 50Gi.
+var byteUnits = []struct {
+	suffix string
+	scale  int64
+}{
+	{"TiB", 1 << 40},
+	{"GiB", 1 << 30},
+	{"MiB", 1 << 20},
+	{"KiB", 1 << 10},
+	{"B", 1},
+}
+
+// ParseBytes reads a #Bytes string. It is exported because the schema's regexp
+// and this parser are two statements of one grammar, and node_test.go compares
+// them the way NodeRoles is compared against the schema's role list.
+func ParseBytes(text string) (Bytes, error) {
+	for _, unit := range byteUnits {
+		digits, found := strings.CutSuffix(text, unit.suffix)
+		if !found || digits == "" {
+			continue
+		}
+		count, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil || count <= 0 {
+			return 0, fmt.Errorf("config: %q is not a size: the count must be a positive integer", text)
+		}
+		// A size that overflows int64 is a size no volume has, and letting it
+		// wrap would turn a fat-fingered quota into a negative one — which
+		// reads as "no spill tier" rather than as an error.
+		if count > (1<<62)/unit.scale {
+			return 0, fmt.Errorf("config: %q is larger than any volume this can address", text)
+		}
+		return Bytes(count * unit.scale), nil
+	}
+	return 0, fmt.Errorf("config: %q is not a size: it needs a unit — B, KiB, MiB, GiB or TiB", text)
+}
 
 func (d Duration) String() string { return time.Duration(d).String() }
 

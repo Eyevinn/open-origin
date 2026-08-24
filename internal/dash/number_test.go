@@ -180,6 +180,58 @@ func TestAnUndeclaredBandwidthFallsBackToTheNominalFigure(t *testing.T) {
 	}
 }
 
+// TestTheMeasuredPeakRaisesADeclarationItExceeds. @bandwidth is a claim about
+// what a client must be able to pull, and a declaration is what the encoder was
+// asked for rather than what it sent. Decision 7 predicted the gap and Apple's
+// mediastreamvalidator measured it at 10.58% on the other protocol; a
+// Representation whose @bandwidth sat under its playlist's BANDWIDTH would be
+// one track described two ways.
+//
+// The declaration stays the floor, which is the half a renderer taking the
+// measurement alone would lose, so both directions are asserted: a measurement
+// above the declaration wins and one below it does not. Both documents are
+// checked, because they are two renderings of one packaging.
+func TestTheMeasuredPeakRaisesADeclarationItExceeds(t *testing.T) {
+	in := input(renderEpoch.Add(6 * time.Second))
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v720":   {Track: "v720", Version: 1, ParamSets: videoParamSets, Bandwidth: 4_000_000},
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 96_000},
+	}
+	in.MeasuredPeak = map[api.TrackID]int{"v720": 4_400_000, "a-main": 80_000}
+
+	for _, protocol := range []api.Protocol{api.ProtocolDASH, ProtocolTimeline} {
+		in.Protocol = protocol
+		body, _, err := api.RenderManifest(in)
+		if err != nil {
+			t.Fatalf("rendering %s: %v", protocol, err)
+		}
+		for _, want := range []string{
+			`id="v720" bandwidth="4400000"`, // measured above the declaration
+			`id="a-main" bandwidth="96000"`, // measured below it, so the declaration stands
+		} {
+			if !strings.Contains(string(body), want) {
+				t.Errorf("%s does not carry %s:\n%s", protocol, want, body)
+			}
+		}
+	}
+}
+
+// TestAMeasuredAverageCannotExceedTheStatedBandwidth. HLS may state an
+// AVERAGE-BANDWIDTH beside its BANDWIDTH, and a Representation whose @bandwidth
+// sat below the average its playlist declares would be the two protocols
+// disagreeing about one track. The average is therefore folded into the maximum
+// here as well, where it never binds in practice — a mean is at most a peak —
+// and binds exactly when a caller supplied one map and not the other.
+func TestAMeasuredAverageCannotExceedTheStatedBandwidth(t *testing.T) {
+	in := input(renderEpoch.Add(6 * time.Second))
+	in.MeasuredAverage = map[api.TrackID]int{"v720": 900_000}
+
+	body := mustRender(t, in)
+	if want := `id="v720" bandwidth="900000"`; !strings.Contains(body, want) {
+		t.Errorf("an average above the nominal figure did not raise @bandwidth to %s:\n%s", want, body)
+	}
+}
+
 // TestVideoAndAudioBecomeTheirOwnAdaptationSets: a client switches within a group,
 // so grouping by what the track carries is what makes an ABR ladder switchable and
 // an audio track not a rendition of the video.

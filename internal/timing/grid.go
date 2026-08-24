@@ -163,6 +163,31 @@ func TicksIn(d time.Duration, timescale int64) int64 {
 	return nanosToTicks(d.Nanoseconds(), timescale)
 }
 
+// SegmentAt is the grid position of a wall-clock instant:
+// floor((at - availabilityStart) / d), ADR-0002's formula read forwards from an
+// instant rather than from a placed unit.
+//
+// It is package-level and takes an api.GridConfig rather than being a Grid method
+// because its callers have a Configuration's grid and no chunk duration to build a
+// Grid with — the writer seeding a watermark from an Interval's anchor is the
+// first of them. Grid.Segment is the same arithmetic from a grid time already in
+// ticks, and the two must not drift: this converts and defers to it.
+//
+// The division rounds towards negative infinity, which Go's / does not: an instant
+// one tick before the grid's origin belongs to segment -1, and truncation would
+// put it in segment 0 beside the tick after it.
+func SegmentAt(grid api.GridConfig, at time.Time) int64 {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		return 0
+	}
+	ticks := TicksIn(at.Sub(grid.AvailabilityStart), grid.Timescale)
+	position := ticks / grid.SegmentDuration
+	if ticks%grid.SegmentDuration != 0 && (ticks < 0) != (grid.SegmentDuration < 0) {
+		position--
+	}
+	return position
+}
+
 // TrackSegmentDuration is d restated in a track's own timescale.
 //
 // It is a package-level function rather than a method because two callers need the

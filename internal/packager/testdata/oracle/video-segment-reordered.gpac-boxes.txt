@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--MP4Box dump trace-->
+<IsoMediaFile xmlns="urn:mpeg:isobmff:schema:file:2016" Name="video-segment-reordered.golden">
+<SegmentTypeBox Size="24" Type="styp" Specification="p12" Container="file" MajorBrand="cmfs" MinorVersion="0">
+<BrandEntry AlternateBrand="dash"/>
+<BrandEntry AlternateBrand="msdh"/>
+</SegmentTypeBox>
+<MovieFragmentBox Size="280" Type="moof" Specification="p12" Container="file" TrackFragments="1">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="1">
+</MovieFragmentHeaderBox>
+<TrackFragmentBox Size="256" Type="traf" Specification="p12" Container="moof" >
+<TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">
+</TrackFragmentHeaderBox>
+<TrackFragmentBaseMediaDecodeTimeBox Size="20" Type="tfdt" Version="1" Flags="0" Specification="p12" Container="traf" baseMediaDecodeTime="428809247980800">
+</TrackFragmentBaseMediaDecodeTimeBox>
+<TrackRunBox Size="212" Type="trun" Version="1" Flags="3841" Specification="p12" Container="traf" SampleCount="12" DataOffset="288">
+<TrackRunEntry Duration="9600" Size="22944" CTSOffset="19200" SamplePadding="0" Sync="1" DegradationPriority="0" IsLeading="0" DependsOn="2" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="8484" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3725" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="7201" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3450" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="7128" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="9325" CTSOffset="48000" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3961" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3009" CTSOffset="0" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3016" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="6450" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="2830" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+</TrackRunBox>
+</TrackFragmentBox>
+</MovieFragmentBox>
+<MediaDataBox Size="81531" Type="mdat" Specification="p12" Container="file" dataSize="81523">
+</MediaDataBox>
+<MovieFragmentBox Size="280" Type="moof" Specification="p12" Container="file" TrackFragments="1">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="2">
+</MovieFragmentHeaderBox>
+<TrackFragmentBox Size="256" Type="traf" Specification="p12" Container="moof" >
+<TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">
+</TrackFragmentHeaderBox>
+<TrackFragmentBaseMediaDecodeTimeBox Size="20" Type="tfdt" Version="1" Flags="0" Specification="p12" Container="traf" baseMediaDecodeTime="428809248096000">
+</TrackFragmentBaseMediaDecodeTimeBox>
+<TrackRunBox Size="212" Type="trun" Version="1" Flags="3841" Specification="p12" Container="traf" SampleCount="12" DataOffset="288">
+<TrackRunEntry Duration="9600" Size="6212" CTSOffset="38400" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3586" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3272" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="6031" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="6313" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="2905" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="6316" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="2766" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="7564" CTSOffset="48000" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3814" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3057" CTSOffset="0" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="2747" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+</TrackRunBox>
+</TrackFragmentBox>
+</MovieFragmentBox>
+<MediaDataBox Size="54591" Type="mdat" Specification="p12" Container="file" dataSize="54583">
+</MediaDataBox>
+<MovieFragmentBox Size="328" Type="moof" Specification="p12" Container="file" TrackFragments="1">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="3">
+</MovieFragmentHeaderBox>
+<TrackFragmentBox Size="304" Type="traf" Specification="p12" Container="moof" >
+<TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">
+</TrackFragmentHeaderBox>
+<TrackFragmentBaseMediaDecodeTimeBox Size="20" Type="tfdt" Version="1" Flags="0" Specification="p12" Container="traf" baseMediaDecodeTime="428809248211200">
+</TrackFragmentBaseMediaDecodeTimeBox>
+<TrackRunBox Size="260" Type="trun" Version="1" Flags="3841" Specification="p12" Container="traf" SampleCount="15" DataOffset="336">
+<TrackRunEntry Duration="9600" Size="8144" CTSOffset="48000" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="4219" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="2792" CTSOffset="0" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="2731" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="6875" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="2853" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="6852" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3087" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="6407" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="7467" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3081" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="7938" CTSOffset="48000" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="4759" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3206" CTSOffset="0" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3498" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+</TrackRunBox>
+</TrackFragmentBox>
+</MovieFragmentBox>
+<MediaDataBox Size="73917" Type="mdat" Specification="p12" Container="file" dataSize="73909">
+</MediaDataBox>
+<MovieFragmentBox Size="264" Type="moof" Specification="p12" Container="file" TrackFragments="1">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="4">
+</MovieFragmentHeaderBox>
+<TrackFragmentBox Size="240" Type="traf" Specification="p12" Container="moof" >
+<TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">
+</TrackFragmentHeaderBox>
+<TrackFragmentBaseMediaDecodeTimeBox Size="20" Type="tfdt" Version="1" Flags="0" Specification="p12" Container="traf" baseMediaDecodeTime="428809248355200">
+</TrackFragmentBaseMediaDecodeTimeBox>
+<TrackRunBox Size="196" Type="trun" Version="1" Flags="3841" Specification="p12" Container="traf" SampleCount="11" DataOffset="272">
+<TrackRunEntry Duration="9600" Size="7844" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3326" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="7247" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3152" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="7572" CTSOffset="28800" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3258" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="8624" CTSOffset="48000" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="5230" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3111" CTSOffset="0" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3033" CTSOffset="9600" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+<TrackRunEntry Duration="9600" Size="3989" CTSOffset="19200" SamplePadding="0" Sync="0" DegradationPriority="0" IsLeading="0" DependsOn="0" IsDependedOn="0" HasRedundancy="0"/>
+</TrackRunBox>
+</TrackFragmentBox>
+</MovieFragmentBox>
+<MediaDataBox Size="56394" Type="mdat" Specification="p12" Container="file" dataSize="56386">
+</MediaDataBox>
+</IsoMediaFile>
+[iso file] Movie fragment but no moov (yet) - possibly broken parsing!

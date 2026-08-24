@@ -62,12 +62,38 @@ const oracleDir = "testdata/oracle"
 var oracles = []oracle{
 	{
 		name:  "gpac",
-		image: "gpac/ubuntu@sha256:1788b73cd50de4f7591ad70f4d694e42d5c7c40440dbf5ca793b70fac0151a07",
+		image: gpacImage,
 		// MP4Box -info on a segment reports its fragments and each one's TFDT,
 		// which is exactly the timing PKG-15 asks to be byte-exact about.
 		argv: []string{"MP4Box", "-info", "-std"},
 	},
+	{
+		name:  "gpac-boxes",
+		image: gpacImage,
+		// MP4Box -diso is the box tree, attribute by attribute, and it is here
+		// because -info is not enough and it took a conformance run to notice.
+		//
+		// This file's own comment says the lane exists so that "a tfdt, a
+		// composition offset or an edit list" cannot get it wrong quietly. -info
+		// prints the TFDT and stops: a per-sample CTSOffset does not appear in it
+		// at all, so for four phases the lane could not have seen a composition
+		// offset even if a fixture had carried one — and none did, because every
+		// capture in this tree was `-bf 0`. Both halves of that had to be fixed
+		// together; a reordered fixture read by a reading that omits the field
+		// would have been the same blindness with more bytes.
+		//
+		// -diso rather than a narrower flag because the failure mode being guarded
+		// against is a field nobody thought to print. The dump is verbose and that
+		// is the point: a box that appears, an attribute that moves, an edit list
+		// that materialises are all one diff line.
+		argv: []string{"MP4Box", "-diso", "-std"},
+	},
 }
+
+// gpacImage is the pinned reader both GPAC oracles run. One constant, because two
+// rows that drifted onto different builds would make a diff between them a
+// statement about GPAC rather than about this package.
+const gpacImage = "gpac/ubuntu@sha256:1788b73cd50de4f7591ad70f4d694e42d5c7c40440dbf5ca793b70fac0151a07"
 
 // oracle is one containerized reader.
 type oracle struct {

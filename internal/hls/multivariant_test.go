@@ -149,12 +149,42 @@ func TestTheAudioTrackIsARenditionGroupAndNotAVariant(t *testing.T) {
 	if got, want := strings.Count(body, "#EXT-X-MEDIA:"), 1; got != want {
 		t.Errorf("the ladder carries %d EXT-X-MEDIA tags, want %d:\n%s", got, want, body)
 	}
-	if want := `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="a-main",LANGUAGE="und",` +
+	if want := `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="a-main",` +
 		`DEFAULT=YES,AUTOSELECT=YES,CHANNELS="2",URI="a-main.m3u8"`; !strings.Contains(body, want) {
 		t.Errorf("the audio rendition is not described as\n  %s\nin\n%s", want, body)
 	}
 	if got, want := strings.Count(body, "#EXT-X-STREAM-INF:"), 3; got != want {
 		t.Errorf("the ladder has %d variants, want one per video rendition (%d):\n%s", got, want, body)
+	}
+}
+
+// TestARenditionStatesALanguageOnlyWhenOneWasDeclared. LANGUAGE is OPTIONAL on
+// EXT-X-MEDIA, so a track nobody named a language for gets no attribute — and
+// getting that wrong is not cosmetic. Every audio rendition used to carry a
+// hardcoded LANGUAGE="und", and mediastreamvalidator 1.24.5 refuses "und" as an
+// unrecognized primary language subtag: a MUST-fix finding earned by saying
+// something instead of nothing.
+//
+// Both halves are asserted, because only one of them is the defect and only the
+// other one is the feature: an implementation that dropped the attribute
+// unconditionally would pass the first assertion and lose an operator's answer.
+func TestARenditionStatesALanguageOnlyWhenOneWasDeclared(t *testing.T) {
+	undeclared := mustRender(t, ladder(viewInstant6s))
+	if strings.Contains(undeclared, "LANGUAGE") {
+		t.Errorf("a track with no declared language still states one:\n%s", undeclared)
+	}
+	if strings.Contains(undeclared, "und") {
+		t.Errorf("the placeholder mediastreamvalidator refuses is back:\n%s", undeclared)
+	}
+
+	in := ladder(viewInstant6s)
+	ref := in.Inits["a-main"]
+	ref.Language = "sv"
+	in.Inits["a-main"] = ref
+
+	declared := mustRender(t, in)
+	if want := `NAME="a-main",LANGUAGE="sv",DEFAULT=YES`; !strings.Contains(declared, want) {
+		t.Errorf("a declared language does not reach the rendition as\n  %s\nin\n%s", want, declared)
 	}
 }
 
@@ -192,6 +222,9 @@ func TestAnUndeclaredRenditionFallsBackToTheSameFigureDASHUses(t *testing.T) {
 		ref.Bandwidth = 0
 		in.Inits[track] = ref
 	}
+	// A measurement on one leg only, so this asserts the agreement over both
+	// branches of the rule at once: the measured track and the fallback ones.
+	in.MeasuredPeak = map[api.TrackID]int{"v720": 3_458_830}
 
 	asDASH := in
 	asDASH.Protocol = api.ProtocolDASH
@@ -207,6 +240,105 @@ func TestAnUndeclaredRenditionFallsBackToTheSameFigureDASHUses(t *testing.T) {
 		if body := mustRender(t, in); !strings.Contains(body, want) {
 			t.Errorf("%s's undeclared variant does not state %s, which is DASH's %d plus %d:\n%s",
 				track, want, video, audio, body)
+		}
+	}
+}
+
+// TestTheMeasuredPeakRaisesADeclarationItExceeds is the defect
+// mediastreamvalidator found: a variant declared 3128000 while its segments
+// delivered 3458830, and BANDWIDTH is defined as the peak the variant actually
+// delivers rather than the one its author intended.
+//
+// The declaration is not discarded. It is the floor, so the two directions are
+// asserted separately — a measurement above it wins, and a measurement below it
+// loses. Over-declaring is a choice an operator is allowed to make (headroom for
+// a CDN contract) and under-declaring is the direction that stalls a player, so
+// max is not a tie-break, it is the whole rule.
+func TestTheMeasuredPeakRaisesADeclarationItExceeds(t *testing.T) {
+	in := ladder(viewInstant6s)
+	// v720 as the live run measured it, and v540 measured comfortably under its
+	// declaration. The audio is unmeasured, so the group still contributes its
+	// declared 128000 and the arithmetic below stays readable.
+	in.MeasuredPeak = map[api.TrackID]int{"v720": 3_458_830, "v540": 400_000}
+
+	body := mustRender(t, in)
+	for _, want := range []string{
+		"BANDWIDTH=3586830,", // 3458830 measured + 128000 audio
+		"BANDWIDTH=1328000,", // 1200000 declared, the 400000 measurement ignored
+		"BANDWIDTH=6128000,", // 6000000 declared, unmeasured
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the ladder does not state %s in\n%s", want, body)
+		}
+	}
+}
+
+// TestAMeasuredVariantStatesItsAverageBandwidth. Apple's authoring specification
+// asks a variant for AVERAGE-BANDWIDTH and its report reads it back, and it is
+// the counterweight that makes a monotonic peak affordable: a client that plans
+// on the average is not pushed down a rung by one spike.
+//
+// It is emitted only when every track the variant is assembled from has been
+// measured. A declared bitrate is an encoder target and not an average, so
+// filling the attribute from one would be inventing a fact — the same mistake
+// LANGUAGE="und" was.
+func TestAMeasuredVariantStatesItsAverageBandwidth(t *testing.T) {
+	unmeasured := mustRender(t, ladder(viewInstant6s))
+	if strings.Contains(unmeasured, "AVERAGE-BANDWIDTH") {
+		t.Errorf("an unmeasured ladder states an average anyway:\n%s", unmeasured)
+	}
+
+	in := ladder(viewInstant6s)
+	in.MeasuredPeak = map[api.TrackID]int{"v720": 3_458_830, "a-main": 132_000}
+	in.MeasuredAverage = map[api.TrackID]int{"v720": 3_010_000, "a-main": 129_000}
+
+	body := mustRender(t, in)
+	// v720 is the only video track whose average is known, so it is the only
+	// variant that may state one — the other two name the same measured audio
+	// group but have no average of their own.
+	if got, want := strings.Count(body, "AVERAGE-BANDWIDTH="), 1; got != want {
+		t.Errorf("%d variants state an average, want %d:\n%s", got, want, body)
+	}
+	if want := "BANDWIDTH=3590830,AVERAGE-BANDWIDTH=3139000,"; !strings.Contains(body, want) {
+		t.Errorf("v720 does not state\n  %s\nin\n%s", want, body)
+	}
+
+	// One unmeasured rendition in the group takes the average away from every
+	// variant that names the group, even the ones whose own video is measured. A
+	// client may select any rendition in the group, so an average that covered
+	// only the measured ones would be an average of a group that is not this one
+	// — and it would understate, which is the direction that matters.
+	in.Inits["a-alt"] = api.InitRef{
+		Track: "a-alt", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000,
+	}
+
+	thinned := mustRender(t, in)
+	if strings.Contains(thinned, "AVERAGE-BANDWIDTH") {
+		t.Errorf("a variant states an average over a group holding an unmeasured rendition:\n%s", thinned)
+	}
+}
+
+// TestNoVariantStatesAnAverageAboveItsBandwidth is the invariant a validator
+// checks and the one place the two measurements can contradict each other: they
+// are published together by one writer, so an average above a peak means a
+// caller supplied one map and not the other. The renderer folds the average into
+// the maximum rather than dropping it, because dropping it would render a
+// playlist that hides the disagreement.
+func TestNoVariantStatesAnAverageAboveItsBandwidth(t *testing.T) {
+	in := ladder(viewInstant6s)
+	in.MeasuredAverage = map[api.TrackID]int{
+		"v1080": 9_000_000, "v720": 3_500_000, "v540": 1_500_000, "a-main": 200_000,
+	}
+
+	body := mustRender(t, in)
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
+			continue
+		}
+		bandwidth := attribute(t, line, "BANDWIDTH=")
+		average := attribute(t, line, "AVERAGE-BANDWIDTH=")
+		if average > bandwidth {
+			t.Errorf("AVERAGE-BANDWIDTH=%d exceeds BANDWIDTH=%d in\n  %s", average, bandwidth, line)
 		}
 	}
 }

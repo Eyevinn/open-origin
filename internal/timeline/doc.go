@@ -23,6 +23,15 @@
 //     it, so a demoted leader cannot interleave events with its successor's
 //     (HA-3).
 //
+// The produced-through watermark (produced.go) is the one thing here that is not
+// a row, and it is stated plainly rather than left to be discovered: it is a
+// checkpoint beside the log, updated in place, because it moves once per segment
+// and ADR-0004 fixes the log at a few rows per channel per day. It does not
+// weaken either property above — the log is still append-only and still fenced,
+// and the watermark is fenced by the same term — but a reader who takes
+// "append-only" to describe this whole package will be surprised by it, which is
+// the kind of surprise a charter exists to prevent.
+//
 // Governed by: ARC-3, ARC-4, MEDIA-4, DRM-13, HA-3, HA-4, AD-1, DEMUX-12;
 // ADR-0001, ADR-0004, ADR-0005, ADR-0008.
 //

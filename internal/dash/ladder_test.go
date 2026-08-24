@@ -78,6 +78,70 @@ func TestTheLadderIsOneAdaptationSetPerKind(t *testing.T) {
 	}
 }
 
+// TestAnAdaptationSetStatesTheLanguageItsTracksWereDeclaredIn. DASH puts @lang on
+// the AdaptationSet and nowhere below it — a Representation has no @lang — so the
+// language has to be part of what makes a set rather than an attribute chosen
+// after the grouping. A set holding two languages would either state one of them,
+// which is false of half its Representations, or state none and throw the
+// operator's answer away.
+//
+// The undeclared half is the one the conformance run cares about: no @lang at all,
+// rather than the "und" its HLS counterpart used to carry.
+func TestAnAdaptationSetStatesTheLanguageItsTracksWereDeclaredIn(t *testing.T) {
+	undeclared := mustRender(t, ladder(renderEpoch.Add(6*time.Second)))
+	if strings.Contains(undeclared, "lang=") {
+		t.Errorf("a ladder nobody declared a language for still states one:\n%s", undeclared)
+	}
+
+	in := ladder(renderEpoch.Add(6 * time.Second))
+	swedish := in.Inits["a-main"]
+	swedish.Language = "sv"
+	in.Inits["a-main"] = swedish
+	in.Inits["a-eng"] = api.InitRef{
+		Track: "a-eng", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000, Language: "en",
+	}
+
+	body := mustRender(t, in)
+	if got, want := strings.Count(body, `contentType="audio"`), 2; got != want {
+		t.Fatalf("two audio languages became %d AdaptationSets, want %d:\n%s", got, want, body)
+	}
+	if got, want := strings.Count(body, `contentType="video"`), 1; got != want {
+		t.Errorf("the video ladder split into %d sets, want %d:\n%s", got, want, body)
+	}
+	for _, want := range []string{`lang="en"`, `lang="sv"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the MPD does not carry %s:\n%s", want, body)
+		}
+	}
+
+	// English before Swedish, because the sets are ordered by the language and not
+	// by whichever track the map happened to yield first (HA-4).
+	if strings.Index(body, `lang="en"`) > strings.Index(body, `lang="sv"`) {
+		t.Errorf("the language groups are not in a fixed order:\n%s", body)
+	}
+	// And a Representation still carries none: putting it there would be an
+	// attribute the schema has no place for.
+	if strings.Contains(body, `<Representation `+`id="a-eng" `) &&
+		strings.Contains(body, `id="a-eng" lang=`) {
+		t.Errorf("a Representation carries @lang, which DASH has no attribute for:\n%s", body)
+	}
+
+	// The SegmentTimeline document describes the same packaging, so it states the
+	// same languages. It renders through its own AdaptationSet builder, which is
+	// where "mirrors renderAdaptationSet" stops being enforced by anything but an
+	// assertion.
+	in.Protocol = ProtocolTimeline
+	timeline, _, err := api.RenderManifest(in)
+	if err != nil {
+		t.Fatalf("rendering the same input as a SegmentTimeline MPD: %v", err)
+	}
+	for _, want := range []string{`lang="en"`, `lang="sv"`} {
+		if !strings.Contains(string(timeline), want) {
+			t.Errorf("the timeline MPD does not carry %s:\n%s", want, timeline)
+		}
+	}
+}
+
 // --- fixtures -------------------------------------------------------------
 
 // ladder is examples/abr-ladder.cue's channel as an api.ManifestInput.

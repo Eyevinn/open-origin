@@ -278,3 +278,66 @@ func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 		t.Errorf("a deterministic anchor has no series to compare against:\n%s", exported)
 	}
 }
+
+// TestAnImplausiblePTSIsCountedPerTrack: the plausibility clamp in
+// internal/timing drops a unit rather than packaging it, and this counter is
+// the only evidence that happened — the same shape SegmentRefused already has
+// for the store's own version of the same story.
+func TestAnImplausiblePTSIsCountedPerTrack(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	reporter := health.Channel("ch-a")
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_pts_implausible_total") {
+		t.Errorf("a channel that has refused nothing exports an implausibility series:\n%s", exported)
+	}
+
+	reporter.PTSImplausible("v720", 893627961)
+	reporter.PTSImplausible("v720", 893627962)
+	reporter.SegmentProduced("a-main", 1, healthEpoch)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_pts_implausible_total{channel="ch-a",track="v720"} 2`) {
+		t.Errorf("the implausibility counter did not move for v720:\n%s", exported)
+	}
+	if strings.Contains(exported, `fluxpackr_pts_implausible_total{channel="ch-a",track="a-main"}`) {
+		t.Errorf("a healthy track grew an implausibility series:\n%s", exported)
+	}
+}
+
+// TestASegmentMissedByDeadlineIsCountedPerTrack: PKG-5's deadline backstop
+// completes a stalled segment short, and this counter is the honest reading of
+// a timer that actually fired.
+func TestASegmentMissedByDeadlineIsCountedPerTrack(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	reporter := health.Channel("ch-a")
+	reporter.SegmentMissed("v540", 42)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_segments_missed_deadline_total{channel="ch-a",track="v540"} 1`) {
+		t.Errorf("the missed-deadline counter did not move for v540:\n%s", exported)
+	}
+}
+
+// TestAReanchorMovesTheChannelScopedCounter: a re-anchor is the channel's
+// Interval boundary rather than a fact about one rendition, so the counter it
+// moves carries no track label.
+func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	reporter := health.Channel("ch-a")
+	if exported := scrape(t, health); !strings.Contains(exported, `fluxpackr_reanchors_total{channel="ch-a"} 0`) {
+		t.Errorf("a channel that has never re-anchored has no series:\n%s", exported)
+	}
+
+	reporter.Reanchored(2)
+	reporter.Reanchored(3)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_reanchors_total{channel="ch-a"} 2`) {
+		t.Errorf("the re-anchor counter did not move:\n%s", exported)
+	}
+}

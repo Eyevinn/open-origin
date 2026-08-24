@@ -97,6 +97,13 @@ var sampleEvents = map[string]TimelineEvent{
 		Reason:    "restart 2 after a stage panicked",
 		Changed:   codecEpoch.Add(30 * time.Second),
 	},
+	"SegmentsMissing": SegmentsMissing{
+		ConfigID: 7,
+		Track:    "v0",
+		From:     480000,
+		To:       960000,
+		Detected: codecEpoch.Add(40 * time.Second),
+	},
 }
 
 func TestEveryTimelineEventRoundTrips(t *testing.T) {

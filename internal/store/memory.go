@@ -69,17 +69,112 @@ type WriteThrough interface {
 	Put(track api.TrackRef, seg int64, data []byte) error
 }
 
+// Durable is a WriteThrough that is also a *local* tier: one the hot tier can
+// read a segment back out of, and one it evicts from. internal/store/spill.go
+// is M1's only implementation (Decision 12).
+//
+// It is discovered by a type assertion on the one WriteThrough a Memory was
+// given, not through Options fields of its own, and that is the point rather
+// than a shortcut. The three verbs are always the same object — a tier that
+// could be read back from but not evicted, or the reverse, is not a
+// composition anyone wants — so a second and third Options field would only be
+// two more things a composition root can wire inconsistently. The eviction
+// half is the one whose absence is silent: a disk that grows until the volume
+// is full, with every metric green.
+//
+// The split from WriteThrough is still real, because the write-only tier is
+// real: an object-store archive takes Put and is never read back through the
+// frozen interface — exactly the argument ReadInit's own doc comment already
+// makes for inits — so it satisfies WriteThrough and not this, and gets the
+// write-through path with no read-back and no eviction.
+type Durable interface {
+	WriteThrough
+
+	// Get returns one segment's bytes from the tier below the ring. A miss —
+	// the tier does not have this segment — must answer to ErrNotFound, the
+	// same sentinel a hot-tier miss answers to, so Memory can fall through to
+	// "not found anywhere" without caring which tier said no. Anything else —
+	// a pack that committed and will not read back, a filesystem error — must
+	// not answer to ErrNotFound: that would read a broken disk as an evicted
+	// segment, and the two want different operator responses (Decision 13).
+	//
+	// Unlike Put it is not called from inside a fenced session: a read is a
+	// delivery request, and it carries no term because there is no leadership
+	// question in handing out bytes that are already written.
+	Get(track api.TrackRef, seg int64) ([]byte, error)
+
+	// EvictPartition drops one whole partition (ARC-2), and is called with no
+	// store lock held: it is a filesystem operation, and holding m.mu across
+	// an unlink would stall every writer on the node behind it. Evicting a
+	// partition that was never written, or was already evicted, must succeed —
+	// the janitor sweeps a range and does not track which partitions a lower
+	// tier happened to hold.
+	EvictPartition(track api.TrackRef, partition int64) error
+
+	// ContiguousFrom is the lowest partition from which this tier holds every
+	// partition it has been handed — the disk half of the retention floor
+	// Memory.RetainedFrom publishes. It is a partition number, not a grid
+	// position: the tier's unit is the pack, and converting to positions needs
+	// a K only the janitor's Retention lookup has.
+	//
+	// "Contiguous" rather than "lowest held" is the whole of it. A refused pack
+	// (Decision 14) leaves a *hole* rather than a truncation — partitions below
+	// it may still be on the volume — and a floor that named the lowest pack
+	// present would advertise a span with a 30-second crater in the middle of
+	// it, which is the failure this number exists to stop rather than a smaller
+	// version of it.
+	//
+	// It is a cursor the tier advances on eviction and on roll, never a scan:
+	// answering this by listing segdir would put a directory walk on every
+	// manifest request, which is the one request rate this node has no budget
+	// for.
+	//
+	// A tier that has neither evicted nor refused anything answers zero, which
+	// is a true lower bound on what it holds and therefore safe: the floor only
+	// ever raises a manifest's lower bound, so under-stating it is exactly
+	// today's behaviour and over-stating it is a 404 inside the window.
+	ContiguousFrom(track api.TrackRef) int64
+}
+
 // Options are the hot tier's dependencies.
 type Options struct {
 	// WriteThrough is the next tier down. Nil means none, which is M0's
 	// standalone answer: the ring is the only tier, and a restart loses the
 	// bytes but not the addresses (OUT-8).
 	WriteThrough WriteThrough
+
+	// Retention resolves a channel's eviction arithmetic, read at eviction time
+	// rather than captured, which is what makes window an operator knob rather
+	// than a restart. Nil means no eviction: the ring is unbounded, which is
+	// what every test that is not about eviction wants.
+	//
+	// This is the opposite posture from WriterOptions.Produced, and
+	// deliberately so: Produced is required because a nil default there means
+	// a manifest silently predicts again, under an outage, which is the one
+	// condition no fixture reproduces by accident. An unbounded ring has no
+	// such quiet failure mode — it is visibly wrong on a memory graph within
+	// minutes, as the ring grows without bound, so defaulting to "do not evict"
+	// costs nothing to get wrong and everything to force on a caller that has
+	// no channel to size it against yet (every existing
+	// store.NewMemory(store.Options{}) test, for one).
+	Retention func(api.ChannelID) Retention
+
+	// Reporter is where the janitor's own series go (Decision 6): ring fill,
+	// eviction count, and the advertised time-shift depth. Nil discards, which
+	// keeps every existing store.NewMemory(store.Options{}) test compiling and
+	// behaving unchanged.
+	Reporter Reporter
 }
 
 // Memory is the RAM tier: the always-present first tier of ARC-1's chain.
 type Memory struct {
 	through WriteThrough
+	// durable is through again when through is a local tier, and nil when it
+	// is a write-only one or absent. Resolved once at construction rather than
+	// asserted per call, so the read path is a nil check.
+	durable   Durable
+	retention func(api.ChannelID) Retention
+	reporter  Reporter
 
 	mu sync.Mutex
 	// terms is the highest term seen per channel — the fence. It is per channel
@@ -107,16 +202,50 @@ type trackState struct {
 	highest  int64
 	started  bool
 	segments map[int64]*segment
+
+	// firstOpened is the first segment number this namespace ever opened, kept
+	// only so the janitor's first sweep has a lower bound that costs nothing to
+	// establish. Without it, a namespace whose grid began at some large wall-clock
+	// position would have its first sweep walk every partition between 0 and the
+	// resident window's edge before finding one that ever held a segment.
+	firstOpened int64
+
+	// The janitor's own bookkeeping for this namespace — see partition.go. Both
+	// fields are seeded lazily, on the first sweep rather than at namespace
+	// creation, because the partition size they are seeded against is a
+	// function of Retention, and Retention is not read until a sweep runs.
+	sweepInitialized bool
+	// observedPartition is the partition the highest segment belonged to as of
+	// the last sweep. It lets the janitor recognise "nothing has rolled since I
+	// last looked" in O(1), rather than recomputing K and resident on every
+	// AppendChunk.
+	observedPartition int64
+	// sweptTo is the first partition this namespace's janitor has not yet
+	// evicted from the ring. Everything below it is gone, or was never written.
+	sweptTo int64
+	// unlinkedTo is the same cursor for the durable tier below the ring, and a
+	// separate field rather than a derivation from sweptTo because with a hot
+	// tail the two run a whole window apart (partition.go, Decision 11). It is
+	// what makes each partition handed to the durable tier exactly once,
+	// however many rolls happen between it leaving the ring and leaving the
+	// window.
+	unlinkedTo int64
 }
 
 // NewMemory builds the hot tier.
 func NewMemory(o Options) *Memory {
-	return &Memory{
-		through: o.WriteThrough,
-		terms:   make(map[api.ChannelID]api.Term),
-		tracks:  make(map[trackKey]*trackState),
-		inits:   make(map[initKey][]byte),
+	memory := &Memory{
+		through:   o.WriteThrough,
+		retention: o.Retention,
+		reporter:  o.Reporter,
+		terms:     make(map[api.ChannelID]api.Term),
+		tracks:    make(map[trackKey]*trackState),
+		inits:     make(map[initKey][]byte),
 	}
+	if durable, local := o.WriteThrough.(Durable); local {
+		memory.durable = durable
+	}
+	return memory
 }
 
 var _ api.SegmentStore = (*Memory)(nil)
@@ -144,6 +273,18 @@ func (m *Memory) OpenWrite(ctx context.Context, scope api.WriteScope) (api.Segme
 // Read returns a reader over one segment and the bytes available now. The length
 // is a snapshot: for a segment still being appended to it grows, and a reader
 // that runs past it blocks rather than seeing an end that is not there.
+//
+// The hot tier is checked first, always (Decision 12): it may hold a segment
+// still growing, and a completed copy on disk would answer a live-edge request
+// with a shorter, stale byte range if it were allowed to win that race.
+//
+// A durable-tier hit takes a different shape from a hot-tier hit on purpose. A
+// segment a lower tier holds is complete, always — nothing spills a segment
+// before it completes (spill.go) — so there is nothing to grow and nothing to
+// wait for, and wrapping it in the hot tier's blocking *segment machinery
+// would be modelling a property the bytes do not have. bytes.NewReader is a
+// plain io.ReaderAt over an immutable slice of a known length, which is
+// exactly what a completed segment is.
 func (m *Memory) Read(track api.TrackRef, seg int64) (io.ReaderAt, int64, error) {
 	m.mu.Lock()
 	state, known := m.tracks[keyOf(track)]
@@ -153,17 +294,44 @@ func (m *Memory) Read(track api.TrackRef, seg int64) (io.ReaderAt, int64, error)
 	}
 	m.mu.Unlock()
 
-	if found == nil {
-		return nil, 0, fmt.Errorf("store: %s/%d/%s segment %d: %w",
-			track.Channel, track.ConfigID, track.Track, seg, ErrNotFound)
+	if found != nil {
+		return &segmentReader{segment: found}, found.available(), nil
 	}
-	return &segmentReader{segment: found}, found.available(), nil
+
+	if m.durable != nil {
+		data, err := m.durable.Get(track, seg)
+		switch {
+		case err == nil:
+			return bytes.NewReader(data), int64(len(data)), nil
+		case !errors.Is(err, ErrNotFound):
+			// A broken tier, not an absent segment (Decision 13): surfaced as
+			// its own error rather than folded into the ErrNotFound below, so
+			// an operator sees "the spill tier is broken" and not "this
+			// segment was evicted".
+			return nil, 0, fmt.Errorf("store: %s/%d/%s segment %d: reading the durable tier: %w",
+				track.Channel, track.ConfigID, track.Track, seg, err)
+		}
+		// A clean miss: fall through to the same ErrNotFound the hot tier
+		// alone would have reported.
+	}
+
+	return nil, 0, fmt.Errorf("store: %s/%d/%s segment %d: %w",
+		track.Channel, track.ConfigID, track.Track, seg, ErrNotFound)
 }
 
 // ReadRange iterates the segments present in [from, to), ascending. Numbers with
 // no segment — evicted, or never written — are skipped: eviction is coarse, so a
 // harvest compares what it received against what it asked for rather than
 // expecting the store to remember what it dropped.
+//
+// It reads the hot tier only, which is deliberate and is a difference from Read
+// worth stating rather than discovering. Nothing in M1 calls it — it is the
+// harvest seam the outline keeps open with no route using it yet — and serving
+// a range from the durable tier is not the same operation as serving a point:
+// it would walk a pack's index rather than look one entry up in it, and a range
+// spanning a partition boundary would have to stitch two packs together. Doing
+// that speculatively, with no caller to state what it needs, is how a seam ends
+// up with semantics nobody chose.
 func (m *Memory) ReadRange(track api.TrackRef, from, to int64) (api.SegmentIter, error) {
 	if to < from {
 		return nil, fmt.Errorf("store: range [%d, %d) runs backwards", from, to)
@@ -277,14 +445,49 @@ func (s *session) PutInit(track api.TrackID, version int, data []byte) error {
 // AppendChunk appends to a segment, opening it on the first chunk. The bytes are
 // copied: the caller owns its buffer and is free to reuse it, which a packager
 // writing from a pool will.
+//
+// Opening a segment is also where a partition can roll (partition.go), so this
+// is where a stale partition's segments — if any fell out of the ring on this
+// open — are abandoned, and where the partitions that have left the window are
+// unlinked from the durable tier below. Both happen after the store's lock is
+// released, never under it. A reader a sweep just evicted is blocked on the
+// segment's own condition variable rather than on m.mu, but releasing it while
+// still holding m.mu is the discipline RemoveSegment already keeps and the
+// janitor has no reason to keep a second one; an unlink is a filesystem call,
+// and holding the store's lock across one would stall every writer on the node
+// behind a volume that is slow for reasons of its own.
 func (s *session) AppendChunk(track api.TrackID, seg int64, chunk []byte) error {
 	s.store.mu.Lock()
-	target, err := s.segmentForWrite(track, seg)
+	target, swept, err := s.segmentForWrite(track, seg)
 	s.store.mu.Unlock()
+
+	for _, victim := range swept.segments {
+		victim.abandon()
+	}
+	s.store.unlinkPartitions(swept.ref, swept.partitions)
 	if err != nil {
 		return err
 	}
 	return target.append(chunk)
+}
+
+// unlinkPartitions hands the janitor's disk victims to the durable tier, one
+// whole partition at a time (ARC-2). It is called with no lock held.
+//
+// A tier that refuses to unlink is not a reason to fail the append that
+// triggered the sweep: the bytes the caller is writing are unaffected, and the
+// alternative — failing a live segment because a stale partition would not
+// delete — trades a full volume for a dead channel. It is not silent either:
+// the durable tier reports its own refusals through the same Reporter (spill.go
+// reports PackRefused), and a volume that stops accepting unlinks is a volume
+// that will start refusing packs.
+func (m *Memory) unlinkPartitions(ref api.TrackRef, partitions []int64) {
+	if m.durable == nil {
+		return
+	}
+	for _, partition := range partitions {
+		_ = m.durable.EvictPartition(ref, partition)
+	}
 }
 
 // CompleteSegment coalesces the chunks into one buffer and hands it to the next
@@ -385,20 +588,34 @@ func (s *session) Close() error {
 
 // segmentForWrite resolves the segment a chunk belongs to, enforcing
 // monotonicity. It runs under the store's lock.
-func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, error) {
+//
+// It is also where a partition roll is detected (Decision 4 of the Phase 5
+// structure outline): state.highest is the fence's own out-of-order high-water
+// mark, advanced here on open rather than on completion, and the janitor reads
+// this number rather than the produced-through watermark for exactly that
+// reason — a partition holding a segment still being written must not be
+// dropped, and "opened" is the number that is never behind the segment in
+// flight (Decision 9). The evicted segments are returned rather than abandoned
+// here, because this call runs under s.store.mu and abandoning under the lock
+// is not this package's discipline (see AppendChunk).
+func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, sweepResult, error) {
 	if err := s.checkLocked(); err != nil {
-		return nil, err
+		return nil, sweepResult{}, err
 	}
 
-	state := s.store.namespace(s.trackKey(track))
+	key := s.trackKey(track)
+	state := s.store.namespace(key)
 	if existing := state.segments[seg]; existing != nil {
-		return existing, nil
+		return existing, sweepResult{}, nil
 	}
 	if state.started && seg <= state.highest {
-		return nil, fmt.Errorf("store: %s/%d/%s segment %d follows %d: %w",
+		return nil, sweepResult{}, fmt.Errorf("store: %s/%d/%s segment %d follows %d: %w",
 			s.scope.Channel, s.scope.ConfigID, track, seg, state.highest, ErrOutOfOrder)
 	}
 
+	if !state.started {
+		state.firstOpened = seg
+	}
 	opened := newSegment()
 	state.segments[seg] = opened
 	state.highest = seg
@@ -411,7 +628,26 @@ func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, error
 	s.open[openKey{track: track, seg: seg}] = opened
 	s.mu.Unlock()
 
-	return opened, nil
+	var swept sweepResult
+	if s.store.retention != nil {
+		swept.ref = api.TrackRef{Channel: s.scope.Channel, ConfigID: s.scope.ConfigID, Track: track}
+		swept.segments, swept.partitions = s.store.sweepLocked(
+			swept.ref, state, s.store.retention(s.scope.Channel), seg)
+	}
+
+	return opened, swept, nil
+}
+
+// sweepResult is the work one sweep left for the caller to do once it has let
+// go of m.mu — the segments to abandon and the partitions to unlink, plus the
+// track they belong to. It is one struct rather than three return values
+// because the two lists are always empty or non-empty together with a ref that
+// means something, and a bare []int64 travelling beside a []*segment is the
+// kind of pair that eventually gets passed in the wrong order.
+type sweepResult struct {
+	ref        api.TrackRef
+	segments   []*segment
+	partitions []int64
 }
 
 // finished drops a segment from the session's open set, which is what keeps the

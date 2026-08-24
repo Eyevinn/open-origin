@@ -87,14 +87,24 @@ func (c *channelCollector) Collect(out chan<- prometheus.Metric) {
 type healthCollector struct {
 	health *Health
 
-	freshness *prometheus.Desc
-	state     *prometheus.Desc
-	segments  *prometheus.Desc
-	refused   *prometheus.Desc
-	missing   *prometheus.Desc
-	anchor    *prometheus.Desc
-	dropped   *prometheus.Desc
-	depth     *prometheus.Desc
+	freshness   *prometheus.Desc
+	state       *prometheus.Desc
+	segments    *prometheus.Desc
+	refused     *prometheus.Desc
+	missing     *prometheus.Desc
+	anchor      *prometheus.Desc
+	dropped     *prometheus.Desc
+	depth       *prometheus.Desc
+	implausible *prometheus.Desc
+	missed      *prometheus.Desc
+	reanchors   *prometheus.Desc
+
+	resident       *prometheus.Desc
+	evictions      *prometheus.Desc
+	timeShiftDepth *prometheus.Desc
+	spillResident  *prometheus.Desc
+	packs          *prometheus.Desc
+	packsRefused   *prometheus.Desc
 }
 
 func newHealthCollector(health *Health) *healthCollector {
@@ -140,6 +150,51 @@ func newHealthCollector(health *Health) *healthCollector {
 			"What the edge is currently holding, in the unit that edge queues: datagrams in the reorder window plus bytes held by a frame in progress on ingest-demux.",
 			[]string{"channel", "edge"}, nil,
 		),
+		implausible: prometheus.NewDesc(
+			"fluxpackr_pts_implausible_total",
+			"Units the anchoring stage refused to place because their own PTS implied a grid position too far from their wall-clock arrival to be jitter. Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12).",
+			[]string{"channel", "track"}, nil,
+		),
+		missed: prometheus.NewDesc(
+			"fluxpackr_segments_missed_deadline_total",
+			"Segments the packager's deadline backstop completed short because nothing closed them the ordinary way — a timer that actually fired, not a statistic derived after the fact (PKG-5).",
+			[]string{"channel", "track"}, nil,
+		),
+		reanchors: prometheus.NewDesc(
+			"fluxpackr_reanchors_total",
+			"Intervals the channel opened under a broken anchor (TIME-8) — an encoder restart, a PTS wrap, a PCR break absorbed as a re-anchor rather than a reconfiguration.",
+			[]string{"channel"}, nil,
+		),
+		resident: prometheus.NewDesc(
+			"fluxpackr_partition_resident_segments",
+			"Segments the RAM ring currently holds for the track — the janitor's own ring fill (internal/store/partition.go), reported once a sweep has run. With a spill tier configured this is the hot tail (two partitions) and does not follow window; without one it is the whole window. Absent before eviction is configured for the channel or before the first partition roll.",
+			[]string{"channel", "track"}, nil,
+		),
+		evictions: prometheus.NewDesc(
+			"fluxpackr_partition_evictions_total",
+			"Segments the janitor has dropped from the RAM ring for the track by evicting a whole partition in one pass (ARC-2) — never a per-segment delete, never a refcount. This is a ring eviction and not a loss: with a spill tier configured the ring keeps only the hot tail, so this counter climbs continuously while the segments stay served from disk (fluxpackr_spill_resident_bytes). It is fluxpackr_spill_packs_refused_total that says depth is being lost. Absent until the first eviction, the same rule fluxpackr_segments_refused_total is under.",
+			[]string{"channel", "track"}, nil,
+		),
+		spillResident: prometheus.NewDesc(
+			"fluxpackr_spill_resident_bytes",
+			"Bytes the disk spill tier currently holds for the track — every pack it has committed and not unlinked (internal/store/spill.go). Zero once the tier has looked at the track at all; absent when no spill tier is configured.",
+			[]string{"channel", "track"}, nil,
+		),
+		packs: prometheus.NewDesc(
+			"fluxpackr_spill_packs_total",
+			"Packs the disk spill tier has committed for the track — one per partition roll, which is two a minute at the 2s segment default, not one per segment (ADR-0009). Absent until the first roll.",
+			[]string{"channel", "track"}, nil,
+		),
+		packsRefused: prometheus.NewDesc(
+			"fluxpackr_spill_packs_refused_total",
+			"Packs the disk spill tier did not write for the track — the quota was full, or the write failed. The channel keeps packaging and the RAM ring keeps serving its hot tail, so this is the series that says seekable depth is being lost. Absent until the first refusal.",
+			[]string{"channel", "track"}, nil,
+		),
+		timeShiftDepth: prometheus.NewDesc(
+			"fluxpackr_time_shift_depth_seconds",
+			"The depth of history this channel can currently still answer for across its tiers, per channel — resident partitions times the effective partition size, always >= the configured window by the janitor's own rounding margin. It is the node's depth and not the ring's: with a spill tier the ring holds two partitions while the window lives in packs. This is the series a SIGHUP that changes window is verified against, and it moves on the next partition roll rather than at the reapply — the manifest's own timeShiftBufferDepth moves immediately. Absent until eviction is configured for the channel and the first partition has rolled.",
+			[]string{"channel"}, nil,
+		),
 	}
 }
 
@@ -152,6 +207,15 @@ func (c *healthCollector) Describe(out chan<- *prometheus.Desc) {
 	out <- c.anchor
 	out <- c.dropped
 	out <- c.depth
+	out <- c.implausible
+	out <- c.missed
+	out <- c.reanchors
+	out <- c.resident
+	out <- c.evictions
+	out <- c.timeShiftDepth
+	out <- c.spillResident
+	out <- c.packs
+	out <- c.packsRefused
 }
 
 func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
@@ -218,6 +282,45 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 				c.dropped, prometheus.CounterValue, float64(channel.dropped[edge]), name, edge)
 			out <- prometheus.MustNewConstMetric(
 				c.depth, prometheus.GaugeValue, float64(channel.depth[edge]), name, edge)
+		}
+
+		for track, count := range channel.implausible {
+			out <- prometheus.MustNewConstMetric(
+				c.implausible, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, count := range channel.missed {
+			out <- prometheus.MustNewConstMetric(
+				c.missed, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		out <- prometheus.MustNewConstMetric(
+			c.reanchors, prometheus.CounterValue, float64(channel.reanchors), name)
+
+		for track, count := range channel.resident {
+			out <- prometheus.MustNewConstMetric(
+				c.resident, prometheus.GaugeValue, float64(count), name, string(track))
+		}
+		for track, count := range channel.evictions {
+			out <- prometheus.MustNewConstMetric(
+				c.evictions, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, bytes := range channel.spillResident {
+			out <- prometheus.MustNewConstMetric(
+				c.spillResident, prometheus.GaugeValue, float64(bytes), name, string(track))
+		}
+		for track, count := range channel.packs {
+			out <- prometheus.MustNewConstMetric(
+				c.packs, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, count := range channel.packsRefused {
+			out <- prometheus.MustNewConstMetric(
+				c.packsRefused, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		// Absent rather than zero until the janitor has actually run for this
+		// channel: a depth of 0 would read as "no time-shift at all", which is
+		// a claim about a ring that has not been asked to say anything yet.
+		if channel.hasTimeShiftDepth {
+			out <- prometheus.MustNewConstMetric(
+				c.timeShiftDepth, prometheus.GaugeValue, channel.timeShiftDepth.Seconds(), name)
 		}
 	}
 }

@@ -103,24 +103,32 @@ func TestEachRenditionCarriesTheBandwidthItWasDeclaredWith(t *testing.T) {
 	}
 }
 
-// TestBothProtocolsStateTheDeclaredBandwidthForEveryRendition is the end of the
-// declaration's journey: examples/abr-ladder.cue says a number, internal/config
-// parses it, internal/channel folds it into the InitRef it announces, and two
-// renderers state it. Each hop is covered on its own; this is the only test that
-// says the number that arrives is the number that was written.
+// TestBothProtocolsStateTheSameBitrateForEveryRendition is the end of the
+// bitrate's journey: examples/abr-ladder.cue declares a number, internal/config
+// parses it, internal/channel folds it into the InitRef it announces, the writer
+// weighs every segment it completes and publishes the result, and two renderers
+// state the larger of the two. Each hop is covered on its own; this is the only
+// test that runs a real capture through the whole of it.
 //
-// It has to be both protocols, and the reason is a conformance one. DASH-IF checks
-// @bandwidth and Apple's mediastreamvalidator checks BANDWIDTH against real segment
-// sizes, so a ladder whose two manifests disagreed would fail one gate and pass the
-// other with nothing in either report naming the cause — while a player switching
-// renditions would choose differently depending on which protocol it spoke.
+// It has to be both protocols, and the reason is a conformance one. DASH-IF
+// checks @bandwidth and Apple's mediastreamvalidator checks BANDWIDTH against
+// real segment sizes, so a ladder whose two manifests disagreed would fail one
+// gate and pass the other with nothing in either report naming the cause — while
+// a player switching renditions would choose differently depending on which
+// protocol it spoke.
 //
-// The HLS figure is the video declaration plus the audio group's, and that is not a
+// The HLS figure is the video track's plus the audio group's, and that is not a
 // disagreement: a DASH Representation is one track, and an HLS variant is
-// everything a client plays for it — a video rendition and the audio it selects
-// alongside. Stating the video bitrate alone would under-declare the variant, which
-// is the direction that stalls a player.
-func TestBothProtocolsStateTheDeclaredBandwidthForEveryRendition(t *testing.T) {
+// everything a client plays for it. Stating the video bitrate alone would
+// under-declare the variant, which is the direction that stalls a player.
+//
+// The declaration is asserted as a floor rather than as the value, because the
+// value is now partly a measurement — which is the defect mediastreamvalidator
+// found, arriving here as a fixture whose v540 leg weighs slightly more than the
+// 1200000 it declares. That one rendition is why the last assertion exists: a
+// wiring that dropped the measurement anywhere between the segment writer and
+// the renderer would still satisfy everything above it.
+func TestBothProtocolsStateTheSameBitrateForEveryRendition(t *testing.T) {
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())
 
 	declared := map[api.TrackID]int{}
@@ -145,10 +153,15 @@ func TestBothProtocolsStateTheDeclaredBandwidthForEveryRendition(t *testing.T) {
 		t.Errorf("the MPD carries %d Representations, want one per declared track (%d):\n%s",
 			got, want, mpd)
 	}
-	for track, bandwidth := range declared {
-		want := `id="` + string(track) + `" bandwidth="` + decimal(int64(bandwidth)) + `"`
-		if !strings.Contains(mpd, want) {
-			t.Errorf("the MPD does not carry %s:\n%s", want, mpd)
+
+	// What the MPD states, read back rather than restated, so the HLS assertions
+	// below are a relation between the two documents instead of a second literal.
+	stated := map[api.TrackID]int{}
+	for track := range declared {
+		stated[track] = attributeAfter(t, mpd, `id="`+string(track)+`" bandwidth="`)
+		if stated[track] < declared[track] {
+			t.Errorf("%s states %d, below the %d it declares — the declaration is the floor",
+				track, stated[track], declared[track])
 		}
 	}
 
@@ -158,10 +171,10 @@ func TestBothProtocolsStateTheDeclaredBandwidthForEveryRendition(t *testing.T) {
 			got, want, ladder)
 	}
 	for _, track := range []api.TrackID{"v1080", "v720", "v540"} {
-		want := "BANDWIDTH=" + decimal(int64(declared[track]+declared["a-main"])) + ","
+		want := "BANDWIDTH=" + decimal(int64(stated[track]+stated["a-main"])) + ","
 		if !strings.Contains(ladder, want) {
-			t.Errorf("%s's variant does not state %s, which is its %d plus audio's %d:\n%s",
-				track, want, declared[track], declared["a-main"], ladder)
+			t.Errorf("%s's variant does not state %s, which is the MPD's %d plus audio's %d:\n%s",
+				track, want, stated[track], stated["a-main"], ladder)
 		}
 		if playlist := string(fetch(t, origin,
 			"/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+nowMS)); !strings.Contains(
@@ -169,6 +182,43 @@ func TestBothProtocolsStateTheDeclaredBandwidthForEveryRendition(t *testing.T) {
 			t.Errorf("%s's media playlist does not map its own init:\n%s", track, playlist)
 		}
 	}
+
+	// And the measurement really reached the wire. The capture's v540 leg is
+	// declared at 1200000 and weighs more than that, so exactly one rendition
+	// here states a figure above its declaration — which is the whole defect, at
+	// the only place in the tree where real bytes produce it.
+	raised := 0
+	for track, bandwidth := range stated {
+		if bandwidth > declared[track] {
+			raised++
+		}
+	}
+	if raised == 0 {
+		t.Errorf("no rendition states more than it declared, so nothing measured the segments:\n%s", mpd)
+	}
+}
+
+// attributeAfter reads the integer following a prefix, so one document's number
+// can be asserted against another's instead of against a literal that would have
+// to be kept equal by eye.
+func attributeAfter(t *testing.T, body, prefix string) int {
+	t.Helper()
+
+	at := strings.Index(body, prefix)
+	if at < 0 {
+		t.Fatalf("no %q in\n%s", prefix, body)
+	}
+	value := 0
+	for _, c := range body[at+len(prefix):] {
+		if c < '0' || c > '9' {
+			break
+		}
+		value = value*10 + int(c-'0')
+	}
+	if value == 0 {
+		t.Fatalf("the value after %q is not a positive integer", prefix)
+	}
+	return value
 }
 
 // TestAMisalignedGOPFailsTheChannelNamingBothNumbers. The capture's encoder holds a
@@ -425,13 +475,25 @@ func TestARenditionLostMidStreamDegradesAndRecovers(t *testing.T) {
 	}
 }
 
-// TestASilentChannelIsNotADegradedOne: the missing-track rule is relative, so a
-// channel where every input died reports nothing through it — the leading edge stops
-// moving and no track falls behind. That is the honest division of labour.
-// "Producing on some tracks and not others" is what DEGRADED means, and "producing
-// nothing at all" is what segment_freshness_seconds is for; it is the SLI that moved
-// in both runs of the corrupted-stream test when nothing else did.
-func TestASilentChannelIsNotADegradedOne(t *testing.T) {
+// TestASilentLadderIsJudgedOnTheChannelsOwnClock is what is left of
+// TestASilentChannelIsNotADegradedOne once the decision it pinned was taken the
+// other way.
+//
+// That test asserted that a channel whose whole ladder stopped never reported
+// DEGRADED, on the argument that the missing-track rule is relative and "producing
+// on some tracks and not others" is what the word means. It is not: a channel
+// serving no media is not live, and the argument lost to success criterion #4,
+// which is about the case it excluded (see presence.go and starvation_test.go).
+//
+// What survives is the property that made widening the rule safe rather than the
+// property it widened. Starvation is now judged against the channel's injected
+// Clock, and this fixture never moves one: the units carry their own arrival
+// stamps, the scripted clock stays at sinkEpoch, and no deadline can fire. A rule
+// written against wall time would instead find sinkEpoch's deadlines years overdue
+// on the first poll and report every fixture run — every *test* — as a starved
+// channel, which is exactly what the old comment warned a time-based rule would
+// do. So this stays, as the guard on that.
+func TestASilentLadderIsJudgedOnTheChannelsOwnClock(t *testing.T) {
 	tracker := &recordingStates{}
 
 	// The whole ladder stops at four seconds.
@@ -451,7 +513,10 @@ func TestASilentChannelIsNotADegradedOne(t *testing.T) {
 		t.Fatalf("Drain: %v", err)
 	}
 	if tracker.sawState(monitor.ChannelDegraded) {
-		t.Errorf("a channel whose whole ladder stopped reported DEGRADED; states: %v", tracker.states)
+		t.Errorf("a ladder that stopped under a clock that never advanced reported DEGRADED; "+
+			"states: %v — the deadline that decides starvation is read off the channel's own "+
+			"Clock, and a rule that reached past it to the wall clock would report a stalled "+
+			"test and a stalled channel identically", tracker.states)
 	}
 }
 
@@ -548,6 +613,18 @@ func equalInt64s(a, b []int64) bool {
 type recordingStates struct {
 	states  []api.ChannelState
 	missing []trackFlag
+
+	// clk, when set, stamps each transition with the scripted instant it was
+	// reported at, and remembers when the deadline backstop first fired.
+	//
+	// The starvation tests judge *when* the channel changed state, and reading
+	// that from outside while the sink is still running is a race the -race
+	// build is right to fail. Recording it on the reporting goroutine and
+	// asserting once Drain has returned is the same fact without one — and it is
+	// scripted time, so it does not depend on how quickly that goroutine woke up.
+	clk         timing.Clock
+	stamps      []time.Time
+	firstMissed time.Time
 }
 
 type trackFlag struct {
@@ -562,8 +639,41 @@ func (r *recordingStates) SegmentRefused(api.TrackID, int64, error)      {}
 func (r *recordingStates) Dropped(monitor.Edge, int)                     {}
 func (r *recordingStates) QueueDepth(monitor.Edge, int)                  {}
 func (r *recordingStates) Anchored(string, bool)                         {}
+func (r *recordingStates) PTSImplausible(api.TrackID, int64)             {}
+func (r *recordingStates) Reanchored(uint64)                             {}
 
-func (r *recordingStates) State(s api.ChannelState) { r.states = append(r.states, s) }
+func (r *recordingStates) SegmentMissed(api.TrackID, int64) {
+	if r.clk != nil && r.firstMissed.IsZero() {
+		r.firstMissed = r.clk.Now()
+	}
+}
+
+func (r *recordingStates) State(s api.ChannelState) {
+	r.states = append(r.states, s)
+	if r.clk != nil {
+		r.stamps = append(r.stamps, r.clk.Now())
+	}
+}
+
+// enteredAt is the instant the channel first entered a state, which is what the
+// starvation tests measure the criterion's "within one segment duration" against.
+func (r *recordingStates) enteredAt(want api.ChannelState) (time.Time, bool) {
+	return r.enteredAtAfter(want, time.Time{})
+}
+
+// enteredAtAfter is the same for a state a channel entered, left and entered
+// again: a recovery is the second LIVE and not the first.
+func (r *recordingStates) enteredAtAfter(want api.ChannelState, after time.Time) (time.Time, bool) {
+	for i, state := range r.states {
+		if state != want || i >= len(r.stamps) {
+			continue
+		}
+		if r.stamps[i].After(after) || after.IsZero() {
+			return r.stamps[i], true
+		}
+	}
+	return time.Time{}, false
+}
 
 func (r *recordingStates) TrackMissing(track api.TrackID, missing bool) {
 	r.missing = append(r.missing, trackFlag{track: track, missing: missing})

@@ -22,8 +22,9 @@
 // It owns the channel's content condition and the verdict on a stream that cannot
 // be packaged as configured, and both for the same reason: each is a judgement over
 // every declared track at once. Whether the channel is LIVE or DEGRADED is the
-// comparison "producing on some tracks and not others", which no single track can
-// answer. An IDR cadence that does not divide d, a track set whose segment numbers
+// question "is every declared track producing", which no single track can answer —
+// neither the common case, one rendition behind its neighbours, nor the case that
+// has no neighbours left to be behind (presence.go). An IDR cadence that does not divide d, a track set whose segment numbers
 // would name two different instants, and a declared track whose input never arrived
 // are all facts about the whole declaration, which is why they are decided here
 // rather than in the per-input demux or the per-track packager. The verdict travels

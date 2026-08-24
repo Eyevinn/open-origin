@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,179 @@ func TestTheInitSegmentSaysWhatTIME2Requires(t *testing.T) {
 	if got, want := audio.Moov.Traks[0].Mdia.Mdhd.Timescale, uint32(timing.AudioTimescale); got != want {
 		t.Errorf("the audio track's timescale is %d, want %d — audio keeps its own (TIME-2)", got, want)
 	}
+}
+
+// TestTheAudioInitDescribesTheChannelsTheStreamActuallyHas is a regression test
+// with a manual verification behind it: Safari stalled on a ladder whose audio leg
+// was mono, because every audio init this packager wrote claimed stereo.
+//
+// mp4ff's SetAACDescriptor hardcodes ChannelConfiguration: 2 and re-encodes the
+// AudioSpecificConfig from an object type and a rate, so the channel count never
+// reached the boxes. Every fixture in this tree is 48 kHz stereo — the committed
+// capture is `-ac 2 -ar 48000` and testASC is stereo — so at stereo the hardcoded
+// value is accidentally right and no golden could see it. The mono case is the
+// whole test.
+func TestTheAudioInitDescribesTheChannelsTheStreamActuallyHas(t *testing.T) {
+	for _, channels := range []byte{1, 2, 6} {
+		spec := audioSpec()
+		spec.ParamSets.Records = [][]byte{ascWithChannels(t, channels)}
+
+		init := mustInit(t, spec)
+		stsd := init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd
+		if stsd.Mp4a == nil {
+			t.Fatalf("%d channels: the audio sample entry is not an mp4a one", channels)
+		}
+		if got := stsd.Mp4a.ChannelCount; got != uint16(channels) {
+			t.Errorf("the mp4a sample entry declares %d channels, want %d", got, channels)
+		}
+		// The esds has to agree with the sample entry, because a decoder configures
+		// itself from the AudioSpecificConfig and not from the box around it.
+		if stsd.Mp4a.Esds == nil {
+			t.Fatalf("%d channels: the mp4a carries no esds, so no decoder can configure itself", channels)
+		}
+		config, err := aac.DecodeAudioSpecificConfig(bytes.NewReader(stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo.DecConfig))
+		if err != nil {
+			t.Fatalf("%d channels: decoding the esds AudioSpecificConfig: %v", channels, err)
+		}
+		if got := config.ChannelConfiguration; got != channels {
+			t.Errorf("the esds AudioSpecificConfig declares %d channels, want %d", got, channels)
+		}
+	}
+}
+
+// TestTheInitAcrossAReconfigurationDescribesTheNewResolution is the boundary
+// artifact, and it is a golden so that the conformance lane reads it too.
+//
+// A reconfiguration changes exactly one kind of byte: the init. The media segments
+// either side of the boundary are the same moof-and-mdat shape — what makes the
+// second Configuration a different stream is that its init declares a different
+// picture. So the thing an independent reader has to agree about is this file, and
+// until it existed `make oracle-check` read one 480x270 init and called the lane
+// covered.
+//
+// The reading below is deliberately of three places, because the resolution is
+// written three times and mp4ff derives all three from the SPS: tkhd's display
+// size, the visual sample entry's coded size, and the avcC's copy of the SPS
+// itself. A packager that updated the avcC and left the sample entry behind would
+// hand a player an init that contradicts its own parameter sets, and the golden
+// alone could not say which of the two was wrong.
+func TestTheInitAcrossAReconfigurationDescribesTheNewResolution(t *testing.T) {
+	before := mustInit(t, videoSpec())
+	if got, want := visualSize(t, before), [2]uint16{480, 270}; got != want {
+		t.Fatalf("the fixture's own init is %dx%d, want %dx%d — the rest of this test reads against it",
+			got[0], got[1], want[0], want[1])
+	}
+
+	spec := videoSpec()
+	spec.ParamSets = api.ParamSets{
+		Codec:   api.CodecAVC,
+		Records: [][]byte{reconfiguredSPS, testPPS},
+	}
+
+	data, err := InitSegment(spec)
+	if err != nil {
+		t.Fatalf("the init after a reconfiguration: %v", err)
+	}
+	testgolden.Assert(t, "video-init-reconfigured", data)
+
+	after := mustInit(t, spec)
+	if got, want := visualSize(t, after), [2]uint16{1920, 1080}; got != want {
+		t.Errorf("the reconfigured avc1 sample entry is %dx%d, want %dx%d",
+			got[0], got[1], want[0], want[1])
+	}
+	// tkhd is a Fixed32, so the display size is the top 16 bits.
+	trak := after.Moov.Traks[0]
+	if got, want := uint32(trak.Tkhd.Width)>>16, uint32(1920); got != want {
+		t.Errorf("the reconfigured tkhd declares a display width of %d, want %d", got, want)
+	}
+	if got, want := uint32(trak.Tkhd.Height)>>16, uint32(1080); got != want {
+		t.Errorf("the reconfigured tkhd declares a display height of %d, want %d", got, want)
+	}
+
+	// The avcC has to carry the new SPS verbatim: PKG-1 is out-of-band-only
+	// carriage, so this record is the only place a decoder can read the new
+	// picture from.
+	avcC := after.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.AvcX.AvcC
+	if len(avcC.SPSnalus) != 1 || !bytes.Equal(avcC.SPSnalus[0], reconfiguredSPS) {
+		t.Error("the reconfigured avcC does not carry the new SPS")
+	}
+
+	// A level that did not move would mean the ladder advertised the same
+	// RFC 6381 codecs string across a boundary that changed the picture.
+	codec, err := AVCCodecString(spec.ParamSets)
+	if err != nil {
+		t.Fatalf("the reconfigured codec string: %v", err)
+	}
+	if want := "avc1.640028"; !strings.EqualFold(codec, want) {
+		t.Errorf("the reconfigured codec string is %s, want %s", codec, want)
+	}
+
+	// And the whole file must differ, or the golden pair proves nothing.
+	beforeBytes, err := InitSegment(videoSpec())
+	if err != nil {
+		t.Fatalf("re-encoding the fixture's init: %v", err)
+	}
+	if bytes.Equal(beforeBytes, data) {
+		t.Error("the init either side of a reconfiguration is byte-identical")
+	}
+}
+
+// reconfiguredSPS is a real 1920x1080 High profile SPS at level 4.0 — the same
+// bytes internal/channel's reconfiguration fixture restates mid-stream, copied
+// rather than imported because each package in this tree keeps its own literal
+// fixture bytes.
+var reconfiguredSPS = []byte{
+	0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0,
+	0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x3c,
+	0x60, 0xc6, 0x58,
+}
+
+// visualSize is the coded picture size the avc1 sample entry declares.
+func visualSize(t *testing.T, init *mp4.InitSegment) [2]uint16 {
+	t.Helper()
+	stsd := init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd
+	if stsd.AvcX == nil {
+		t.Fatal("the video sample entry is not an AVC one")
+	}
+	return [2]uint16{stsd.AvcX.Width, stsd.AvcX.Height}
+}
+
+// TestASamplingFrequencyTooLargeForTheBoxIsRefused guards the one conversion in
+// describeAudio that could silently describe a different stream: the sample entry's
+// rate field is 16 bits and the ADTS table reaches 96 kHz.
+func TestASamplingFrequencyTooLargeForTheBoxIsRefused(t *testing.T) {
+	var out bytes.Buffer
+	config := aac.AudioSpecificConfig{
+		ObjectType:           aac.AAClc,
+		ChannelConfiguration: 2,
+		SamplingFrequency:    96000,
+	}
+	if err := config.Encode(&out); err != nil {
+		t.Fatalf("encoding a 96 kHz AudioSpecificConfig: %v", err)
+	}
+	spec := audioSpec()
+	spec.ParamSets.Records = [][]byte{out.Bytes()}
+
+	if _, err := InitSegment(spec); err == nil {
+		t.Fatal("a 96 kHz track was truncated into an mp4a sample entry rather than refused")
+	}
+}
+
+// ascWithChannels builds an AAC-LC AudioSpecificConfig that differs from testASC in
+// the channel count alone.
+func ascWithChannels(t *testing.T, channels byte) []byte {
+	t.Helper()
+
+	var out bytes.Buffer
+	config := aac.AudioSpecificConfig{
+		ObjectType:           aac.AAClc,
+		ChannelConfiguration: channels,
+		SamplingFrequency:    48000,
+	}
+	if err := config.Encode(&out); err != nil {
+		t.Fatalf("encoding an AudioSpecificConfig for %d channels: %v", channels, err)
+	}
+	return out.Bytes()
 }
 
 // TestACodecThatIsDetectedButNotPackagedIsRefusedByName is DEMUX-2's posture: the
@@ -593,6 +767,9 @@ type recordingWriter struct {
 	// which is how these tests reproduce a corrupt unit reaching the store
 	// without a store in the loop.
 	refuse func(track api.TrackID, seg int64, op string) error
+
+	// missing is every span RecordMissing was asked to keep.
+	missing []api.SegmentsMissing
 }
 
 type segmentKey struct {
@@ -610,7 +787,19 @@ func newRecordingWriter() *recordingWriter {
 	return &recordingWriter{segments: map[segmentKey]*recordedSegment{}}
 }
 
-var _ api.OutputWriter = (*recordingWriter)(nil)
+var (
+	_ api.OutputWriter = (*recordingWriter)(nil)
+	_ MissingRecorder  = (*recordingWriter)(nil)
+)
+
+// RecordMissing keeps every span CheckDeadlines reported, in the order it fired
+// — the same double as the writer's, because *output.Writer is the one
+// concrete type that satisfies both api.OutputWriter and MissingRecorder in
+// the real tree.
+func (w *recordingWriter) RecordMissing(event api.SegmentsMissing) error {
+	w.missing = append(w.missing, event)
+	return nil
+}
 
 func (w *recordingWriter) segment(track api.TrackID, seg int64) ([]byte, bool) {
 	recorded, known := w.segments[segmentKey{track: track, seg: seg}]
@@ -693,6 +882,7 @@ type recordingReporter struct {
 	segments []string
 	instants []time.Time
 	refused  []string
+	missed   []string
 }
 
 func (r *recordingReporter) SegmentRefused(track api.TrackID, seg int64, _ error) {
@@ -702,6 +892,10 @@ func (r *recordingReporter) SegmentRefused(track api.TrackID, seg int64, _ error
 func (r *recordingReporter) SegmentProduced(track api.TrackID, seg int64, at time.Time) {
 	r.segments = append(r.segments, fmt.Sprintf("%s/%d", track, seg))
 	r.instants = append(r.instants, at)
+}
+
+func (r *recordingReporter) SegmentMissed(track api.TrackID, seg int64) {
+	r.missed = append(r.missed, fmt.Sprintf("%s/%d", track, seg))
 }
 
 // --- the archive refusing a unit -------------------------------------------
@@ -882,6 +1076,528 @@ func TestADeadRenditionStopsProducingWhileHealthyOnesKeepCompleting(t *testing.T
 	}
 }
 
+// --- the deadline backstop --------------------------------------------------
+
+// TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt is PKG-5: the only
+// closer before this phase was the next segment's first unit, so a track that
+// stalls mid-segment left it open forever. The deadline backstop closes it
+// short, reports the miss, and records the span on the timeline — the fact
+// EXT-X-GAP and SegmentTimeline both render from.
+func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt(t *testing.T) {
+	written := newRecordingWriter()
+	reported := &recordingReporter{}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Report:  reported,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, unit := range fixtureUnits() {
+		unit.ConfigID = 9
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	// The fixture's last video segment is open by design (the only ordinary
+	// closer is the next segment's first unit, which the fixture never sends).
+	openSeg := firstSegment + wholeSegments
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinaryClose := grid.InstantOf(videoGrid.PresentationStart(openSeg+1), timing.VideoTimescale)
+
+	if err := media.CheckDeadlines(ordinaryClose); err != nil {
+		t.Fatalf("CheckDeadlines before the deadline: %v", err)
+	}
+	if _, complete := written.segment("v720", openSeg); complete {
+		t.Fatal("the open segment completed before its own deadline")
+	}
+	if len(reported.missed) != 0 {
+		t.Fatalf("CheckDeadlines reported a miss before the deadline: %v", reported.missed)
+	}
+
+	past := ordinaryClose.Add(3 * time.Second)
+	if err := media.CheckDeadlines(past); err != nil {
+		t.Fatalf("CheckDeadlines past the deadline: %v", err)
+	}
+
+	if _, complete := written.segment("v720", openSeg); !complete {
+		t.Fatal("the stalled segment was not completed by the deadline")
+	}
+
+	foundMissed := false
+	for _, m := range reported.missed {
+		if m == fmt.Sprintf("v720/%d", openSeg) {
+			foundMissed = true
+		}
+	}
+	if !foundMissed {
+		t.Errorf("SegmentMissed was not reported for v720/%d, saw %v", openSeg, reported.missed)
+	}
+
+	foundEvent := false
+	for _, event := range written.missing {
+		if event.Track == "v720" && event.From == openSeg && event.To == openSeg+1 {
+			foundEvent = true
+			if event.ConfigID != 9 {
+				t.Errorf("the recorded span carries ConfigID %d, want 9 (the unit's own)", event.ConfigID)
+			}
+			if !event.Detected.Equal(past) {
+				t.Errorf("Detected = %s, want the instant the deadline actually fired (%s)", event.Detected, past)
+			}
+		}
+	}
+	if !foundEvent {
+		t.Errorf("no SegmentsMissing{Track: v720, From: %d, To: %d} was recorded; got %+v",
+			openSeg, openSeg+1, written.missing)
+	}
+
+	// Calling it again before the *next* position's own deadline must not
+	// re-report anything: v720's segment is closed now, and the position
+	// after it is not yet due.
+	before := len(reported.missed)
+	if err := media.CheckDeadlines(past.Add(500 * time.Millisecond)); err != nil {
+		t.Fatalf("CheckDeadlines shortly after: %v", err)
+	}
+	if len(reported.missed) != before {
+		t.Errorf("a call before the next position's deadline reported something new: %v", reported.missed)
+	}
+
+	// But the track never actually recovers, so calling it much later must
+	// keep discovering that every later position missed its deadline too —
+	// PKG-5's whole point for a track that stops rather than merely stalls
+	// once. SegmentMissed keeps counting per position; the timeline does not
+	// grow a second row for it, because the span already opened and nothing
+	// has closed it yet (ADR-0004's row budget — see
+	// TestASpanDeadForManyPositionsIsOneRowUntilItCloses for the count this
+	// pins).
+	if err := media.CheckDeadlines(past.Add(time.Hour)); err != nil {
+		t.Fatalf("CheckDeadlines an hour later: %v", err)
+	}
+	if len(reported.missed) <= before {
+		t.Errorf("an hour of continued silence reported no further misses for v720")
+	}
+
+	v720Rows := 0
+	for _, event := range written.missing {
+		if event.Track == "v720" && event.From == openSeg {
+			v720Rows++
+		}
+	}
+	if v720Rows != 1 {
+		t.Errorf("v720's still-open span is recorded as %d rows, want exactly 1 until it closes", v720Rows)
+	}
+}
+
+// TestCheckDeadlinesNeverTouchesATrackThatIsStillWithinItsDeadline: calling the
+// backstop must not itself become a way to close a segment early. A track that
+// has not yet reached its deadline is left exactly as it was.
+func TestCheckDeadlinesFiresOnlyForTheStalledTrack(t *testing.T) {
+	written := newRecordingWriter()
+	reported := &recordingReporter{}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Report:  reported,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Audio goes silent after its very first unit; video runs the whole fixture
+	// and is still well inside its own final segment's deadline when the check
+	// below fires for audio.
+	audioSeen := false
+	for _, unit := range fixtureUnits() {
+		if unit.Unit.TrackID == "a-main" {
+			if audioSeen {
+				continue
+			}
+			audioSeen = true
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	videoBefore := written.completed("v720")
+	if len(videoBefore) < wholeSegments {
+		t.Fatalf("video completed %d segments before any deadline check, want at least %d",
+			len(videoBefore), wholeSegments)
+	}
+
+	// Comfortably past audio's one-frame segment's deadline (packagerEpoch+4s
+	// at the default grace) and comfortably before video's final open
+	// segment's (packagerEpoch+12s) — the window this test exists to find.
+	at := packagerEpoch.Add(5 * time.Second)
+
+	if err := media.CheckDeadlines(at); err != nil {
+		t.Fatalf("CheckDeadlines: %v", err)
+	}
+
+	if got := written.completed("v720"); !equalInt64Slices(got, videoBefore) {
+		t.Errorf("CheckDeadlines changed video's completions from %v to %v", videoBefore, got)
+	}
+	if _, complete := written.segment("a-main", firstSegment); !complete {
+		t.Fatal("the stalled audio segment was not completed")
+	}
+
+	sawVideoMissed, sawAudioMissed := false, false
+	for _, m := range reported.missed {
+		if strings.HasPrefix(m, "v720/") {
+			sawVideoMissed = true
+		}
+		if strings.HasPrefix(m, "a-main/") {
+			sawAudioMissed = true
+		}
+	}
+	if sawVideoMissed {
+		t.Errorf("the healthy track was reported as missed: %v", reported.missed)
+	}
+	if !sawAudioMissed {
+		t.Errorf("the stalled track was never reported as missed: %v", reported.missed)
+	}
+}
+
+// TestCheckDeadlinesKeepsReportingATrackThatStopsEntirely is the regression
+// test for the gap a live run against the real binary found: a track whose
+// segment happened to be open when it died gets one deadline and one
+// SegmentsMissing span, but a track that stops between segments never has
+// anything open again — nothing arrives to open it — so an
+// openSeg-only backstop fires exactly once and then never again, even though
+// the track never comes back. Every position after that is a listed segment
+// that 404s with no EXT-X-GAP and no SegmentTimeline break, which is what
+// left both hls.js and dash.js retrying a dead rendition forever
+// (12-manual-verification-players.md).
+//
+// This drives the sink's own ticker cadence directly: repeated
+// CheckDeadlines calls, one segment duration apart, simulating the track
+// staying dead for five more segments after the one that was open when it
+// died.
+func TestCheckDeadlinesKeepsReportingATrackThatStopsEntirely(t *testing.T) {
+	written := newRecordingWriter()
+	reported := &recordingReporter{}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Report:  reported,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, unit := range fixtureUnits() {
+		unit.ConfigID = 3
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	openSeg := firstSegment + wholeSegments
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+	ordinaryClose := grid.InstantOf(videoGrid.PresentationStart(openSeg+1), timing.VideoTimescale)
+
+	// Nothing else ever arrives for v720. Poll the backstop the way the sink's
+	// own ticker does — every half segment duration — for five more segment
+	// durations past the point openSeg's own deadline already fired.
+	const morePolls = 10                         // five segment durations at the sink's half-segment cadence
+	at := ordinaryClose.Add(2 * segmentDuration) // openSeg's own deadline has fired by here
+	for i := 0; i < morePolls; i++ {
+		if err := media.CheckDeadlines(at); err != nil {
+			t.Fatalf("CheckDeadlines poll %d at %s: %v", i, at, err)
+		}
+		at = at.Add(segmentDuration / 2)
+	}
+
+	// Nothing beyond openSeg was ever opened, so nothing beyond it exists in
+	// the store either — a position that never opened stays absent, which is
+	// $Number$'s own mechanism (ADR-0012).
+	completed := written.completed("v720")
+	if len(completed) == 0 || completed[len(completed)-1] != openSeg {
+		t.Fatalf("v720 completed %v, want the run to end at openSeg=%d and nothing later", completed, openSeg)
+	}
+
+	// The track kept being judged overdue: SegmentMissed fired for several
+	// positions after openSeg, not just for openSeg itself.
+	missedBeyondOpenSeg := 0
+	for _, m := range reported.missed {
+		track, segText, found := strings.Cut(m, "/")
+		if !found || track != "v720" {
+			continue
+		}
+		seg, err := strconv.ParseInt(segText, 10, 64)
+		if err == nil && seg > openSeg {
+			missedBeyondOpenSeg++
+		}
+	}
+	if missedBeyondOpenSeg == 0 {
+		t.Fatalf("SegmentMissed never fired for v720 past openSeg=%d; the track only ever got credit for the "+
+			"segment that was open when it died, not for staying dead: %v", openSeg, reported.missed)
+	}
+
+	// And it is one logical span, coalesced — a single From for v720, recorded
+	// exactly once. The span is still open (the track never recovers and the
+	// Configuration never closes in this test), so nothing amends it further:
+	// SegmentMissed above is what proves the backstop kept discovering later
+	// positions, and this is what proves the timeline never grew a second row
+	// for finding them (ADR-0004's row budget: coalesce, do not enumerate).
+	rows := 0
+	var recorded api.SegmentsMissing
+	for _, event := range written.missing {
+		if event.Track != "v720" {
+			continue
+		}
+		rows++
+		recorded = event
+	}
+	if rows != 1 {
+		t.Errorf("v720's missing span was recorded as %d rows, want exactly 1 while it stays open", rows)
+	}
+	if recorded.From != openSeg {
+		t.Errorf("the span starts at %d, want openSeg=%d", recorded.From, openSeg)
+	}
+}
+
+// TestASpanDeadForManyPositionsIsOneRowUntilItCloses pins the budget rather
+// than the shape, since nothing else fails when it regresses: SegmentsMissing's
+// own doc comment promises one row per outage, not one per missed number
+// (ADR-0004 — "a few rows per channel per day, never per-segment"). A track
+// dead across a couple of dozen positions must still be exactly one recorded
+// row for as long as it stays dead.
+func TestASpanDeadForManyPositionsIsOneRowUntilItCloses(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, unit := range fixtureUnits() {
+		unit.ConfigID = 4
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	openSeg := firstSegment + wholeSegments
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+	ordinaryClose := grid.InstantOf(videoGrid.PresentationStart(openSeg+1), timing.VideoTimescale)
+
+	// Twenty-five more segment durations of silence, polled the way the
+	// sink's own ticker does — every half segment duration.
+	const positions = 25
+	at := ordinaryClose.Add(2 * segmentDuration)
+	for i := 0; i < positions*2; i++ {
+		if err := media.CheckDeadlines(at); err != nil {
+			t.Fatalf("CheckDeadlines poll %d at %s: %v", i, at, err)
+		}
+		at = at.Add(segmentDuration / 2)
+	}
+
+	v720Rows := 0
+	for _, event := range written.missing {
+		if event.Track == "v720" {
+			v720Rows++
+		}
+	}
+	if v720Rows != 1 {
+		t.Errorf("v720 dead across %d positions was recorded as %d rows, want exactly 1 while it stays open",
+			positions, v720Rows)
+	}
+}
+
+// TestRecoveringAmendsTheSpanExactlyOnce: the track comes back after a real
+// outage, and the close is one row, not a second growing series.
+func TestRecoveringAmendsTheSpanExactlyOnce(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, unit := range fixtureUnits() {
+		unit.ConfigID = 5
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	openSeg := firstSegment + wholeSegments
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+	ordinaryClose := grid.InstantOf(videoGrid.PresentationStart(openSeg+1), timing.VideoTimescale)
+
+	// Three more segment durations of silence before it comes back.
+	at := ordinaryClose.Add(2 * segmentDuration)
+	for i := 0; i < 6; i++ {
+		if err := media.CheckDeadlines(at); err != nil {
+			t.Fatalf("CheckDeadlines poll %d: %v", i, err)
+		}
+		at = at.Add(segmentDuration / 2)
+	}
+
+	// A real unit for the fourth position after openSeg — recovery. Its PTS
+	// is built the same way fixtureUnits' own video frames are: frame*videoStep
+	// on the 90 kHz clock, landing exactly on the grid segment it opens, the
+	// way an IDR-aligned encoder's frames do.
+	recovered := openSeg + 4
+	frame := int64(wholeSegments+4) * 50 // 50 frames/segment at 25 fps, 2 s d
+	pts := frame * videoStep
+	anchor := timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: packagerEpoch}
+	closer := timing.GridUnit{
+		Unit: api.MediaUnit{
+			TrackID: "v720", PTS: pts, DTS: pts, RandomAccess: true,
+			Payload: []byte{0x00}, ArrivalTS: at,
+		},
+		Grid:    grid,
+		Anchor:  anchor,
+		Segment: videoGrid.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale)),
+	}
+	if closer.Segment != recovered {
+		t.Fatalf("the fixture's recovering unit landed on segment %d, want %d", closer.Segment, recovered)
+	}
+	closer.ConfigID = 5
+	if err := media.Push(closer); err != nil {
+		t.Fatalf("Push (recovery): %v", err)
+	}
+
+	// The span closes when the recovering segment *completes*, not when its
+	// first unit arrives — a unit that has only been accepted for writing can
+	// still be refused, and a close on the attempt is what left a refused
+	// segment listed, absent and unmarked (see
+	// TestARefusedSegmentStaysInsideTheMissingSpan). So one more unit, in the
+	// segment after it, to close it the ordinary way. The recorded extent is
+	// unchanged by this: it is still [openSeg, recovered).
+	frame = int64(wholeSegments+5) * 50
+	pts = frame * videoStep
+	next := timing.GridUnit{
+		Unit: api.MediaUnit{
+			TrackID: "v720", PTS: pts, DTS: pts, RandomAccess: true,
+			Payload: []byte{0x00}, ArrivalTS: at.Add(segmentDuration),
+		},
+		Grid:    grid,
+		Anchor:  anchor,
+		Segment: videoGrid.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale)),
+	}
+	if next.Segment != recovered+1 {
+		t.Fatalf("the fixture's closing unit landed on segment %d, want %d", next.Segment, recovered+1)
+	}
+	next.ConfigID = 5
+	if err := media.Push(next); err != nil {
+		t.Fatalf("Push (completing the recovering segment): %v", err)
+	}
+
+	var rows []api.SegmentsMissing
+	for _, event := range written.missing {
+		if event.Track == "v720" {
+			rows = append(rows, event)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("v720's outage was recorded as %d rows, want exactly 2 (open, then close): %+v", len(rows), rows)
+	}
+	if rows[0].From != openSeg || rows[1].From != openSeg {
+		t.Errorf("the open and close rows disagree about From: %+v", rows)
+	}
+	if rows[1].To != recovered {
+		t.Errorf("the close row's To is %d, want the recovering segment %d", rows[1].To, recovered)
+	}
+}
+
+// TestTheConfigurationEndingAmendsAStillOpenSpanOnce: a Configuration that
+// ends while a track is still dead has no recovery to bound the span
+// against, so Close is what gets the final amendment instead — still exactly
+// one more row, not zero and not a third growing series.
+func TestTheConfigurationEndingAmendsAStillOpenSpanOnce(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, unit := range fixtureUnits() {
+		unit.ConfigID = 6
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	openSeg := firstSegment + wholeSegments
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+	ordinaryClose := grid.InstantOf(videoGrid.PresentationStart(openSeg+1), timing.VideoTimescale)
+
+	at := ordinaryClose.Add(2 * segmentDuration)
+	for i := 0; i < 6; i++ {
+		if err := media.CheckDeadlines(at); err != nil {
+			t.Fatalf("CheckDeadlines poll %d: %v", i, err)
+		}
+		at = at.Add(segmentDuration / 2)
+	}
+
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	var rows []api.SegmentsMissing
+	for _, event := range written.missing {
+		if event.Track == "v720" {
+			rows = append(rows, event)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("v720's outage was recorded as %d rows across the Configuration's end, want exactly 2: %+v",
+			len(rows), rows)
+	}
+	if rows[1].To <= rows[0].To {
+		t.Errorf("Close's amendment did not extend the span: %+v", rows)
+	}
+}
+
 // renditionSpec is one video rendition of a ladder. The parameter sets are shared
 // because a pre-encoded ladder's renditions differ in bitrate and resolution and
 // this test is about neither: what it exercises is that four fragmenters advance
@@ -922,4 +1638,115 @@ func equalInt64Slices(a, b []int64) bool {
 		}
 	}
 	return true
+}
+
+// TestARefusedSegmentStaysInsideTheMissingSpan is the regression test for the
+// defect a live encoder restart found, with the manifests measured rather than
+// the events inspected: a segment the archive refuses must not be left listed,
+// absent, and unmarked.
+//
+// The mechanism is an ordering one. openSegment used to record the missing
+// span's close as soon as BeginSegment succeeded, on the reasoning that a unit
+// reaching it means the track is producing again. A unit reaching it means the
+// track is *attempting* again. If those bytes are then refused, the span has
+// been closed at a position that is itself missing — so that position, and
+// every later one until the track truly recovers, renders as an ordinary
+// segment that 404s.
+//
+// Measured live at 84c04b0 on a single-rendition channel: three segments 404ed
+// with no EXT-X-GAP, hls.js retried them and then raised a *fatal*
+// networkError, and playback never resumed. The audio track of the same
+// channel, which had no refusal, closed its span correctly — which is what
+// identified the refusal as the trigger.
+func TestARefusedSegmentStaysInsideTheMissingSpan(t *testing.T) {
+	t.Parallel()
+
+	// The third segment the fixture opens: late enough that the track is
+	// established and a span can already be open when it begins.
+	refusedSeg := firstSegment + 2
+
+	written := newRecordingWriter()
+	// Refused on append, not on begin. That is the whole point: BeginSegment
+	// has to succeed, because it is BeginSegment that used to be read as
+	// evidence of recovery.
+	written.refuse = func(track api.TrackID, seg int64, op string) error {
+		if track == "v720" && seg == refusedSeg && op == "append" {
+			return fmt.Errorf(
+				"store: replayed bytes differ from the completed segment at offset 0: %w", api.ErrUnwritable)
+		}
+		return nil
+	}
+	reported := &recordingReporter{}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Report:  reported,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+	// One position's deadline is d·(N+1) plus grace, and the default grace is
+	// one d. Poll just past the deadline of the segment before the refused one,
+	// so exactly that one position is judged overdue and the span opens there.
+	openSpanAt := grid.InstantOf(videoGrid.PresentationStart(refusedSeg), timing.VideoTimescale).
+		Add(segmentDuration).Add(time.Millisecond)
+
+	polled := false
+	for _, unit := range fixtureUnits() {
+		// The poll goes in immediately before the refused segment's first unit,
+		// which is the live ordering: the encoder stalled, the backstop noticed,
+		// and then bytes started arriving again.
+		if !polled && unit.Unit.TrackID == "v720" && unit.Segment == refusedSeg {
+			if err := media.CheckDeadlines(openSpanAt); err != nil {
+				t.Fatalf("CheckDeadlines: %v", err)
+			}
+			polled = true
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push failed the stage on a refused unit: %v", err)
+		}
+	}
+	if !polled {
+		t.Fatalf("the fixture never opened segment %d, so this test drove nothing", refusedSeg)
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// The premise: the segment really was refused and really is absent.
+	if got := reported.refused; len(got) != 1 || got[0] != fmt.Sprintf("v720/%d", refusedSeg) {
+		t.Fatalf("reported refusals %v, want exactly [v720/%d] — the test's own premise", got, refusedSeg)
+	}
+	if _, complete := written.segment("v720", refusedSeg); complete {
+		t.Fatalf("segment %d completed despite the refusal — the test's own premise", refusedSeg)
+	}
+
+	// And the claim: it is inside a recorded span, so a renderer marks it. The
+	// union over every recorded row is what a renderer computes for a closed
+	// span; for one still open it extends further, so this is a lower bound.
+	covered := false
+	var rows []string
+	for _, event := range written.missing {
+		if event.Track != "v720" {
+			continue
+		}
+		rows = append(rows, fmt.Sprintf("[%d,%d)", event.From, event.To))
+		if event.From <= refusedSeg && refusedSeg < event.To {
+			covered = true
+		}
+	}
+	if !covered {
+		t.Errorf("segment %d was refused, is absent, and no recorded span covers it — it renders as an "+
+			"ordinary listed segment that 404s, which is fatal to hls.js on a single-rendition channel.\n"+
+			"v720's recorded spans: %v", refusedSeg, rows)
+	}
 }

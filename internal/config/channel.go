@@ -88,6 +88,12 @@ type Track struct {
 	Kind      string `json:"kind"`
 	Bandwidth int    `json:"bandwidth"`
 
+	// Language is the RFC 5646 tag a manifest states for this track, or empty.
+	// Empty is rendered by omitting the attribute rather than by substituting
+	// one: HLS's LANGUAGE and DASH's @lang are both optional, and a placeholder
+	// standing in for a fact nobody has is what made a conformance run fail.
+	Language string `json:"language,omitempty"`
+
 	// PID disambiguates two streams of one kind within one input.
 	PID *int `json:"pid,omitempty"`
 
@@ -159,6 +165,35 @@ func (c ChannelConfig) InputNames() []string {
 	return names
 }
 
+// ProjectedWindowBytes is roughly how much media one window of this channel is,
+// summed over every declared track: the ladder's declared bandwidth times the
+// window. It is what turns "a large window on a RAM-only node" from a mystery
+// OOM into a startup warning (OPS-7).
+//
+// It is a projection and not a measurement, and the distinction is the reason it
+// is safe to compute here at all. bandwidth is what the operator who built the
+// ladder declared, not what the encoder is sending — the manifest already treats
+// it that way — so this number is wrong by however wrong that declaration is.
+// That is fine for the one thing it is for: an operator who has asked a node
+// with 8 GiB to hold 40 GiB of ring does not need the estimate to be within 10%
+// to want to know.
+//
+// Zero is returned for a channel with no declared tracks, which is a channel
+// whose ring size nothing can be said about rather than a channel that needs no
+// RAM.
+func (c ChannelConfig) ProjectedWindowBytes() int64 {
+	var bitsPerSecond int64
+	for _, name := range c.InputNames() {
+		for _, track := range c.Inputs[name].Tracks {
+			bitsPerSecond += int64(track.Bandwidth)
+		}
+	}
+	if bitsPerSecond <= 0 {
+		return 0
+	}
+	return bitsPerSecond / 8 * int64(c.Window.Duration().Seconds())
+}
+
 // Hash is the whole restart decision. Reconcile compares the hash of a channel's
 // old and new configuration: equal means untouched and unnotified, different
 // means restart that channel and only that channel — which is how NFR-4's
@@ -168,6 +203,44 @@ func (c ChannelConfig) InputNames() []string {
 // forgetting to hash it is caught by the reflective test beside this file rather
 // than by a channel that quietly ignores a configuration change.
 func (c ChannelConfig) Hash() string {
+	return c.hash(true)
+}
+
+// RestartHash is the same digest with the fields a running channel reads *live*
+// left out, so that reconcile can tell "this edit needs the pipeline rebuilt"
+// from "this edit is already in effect". Equal RestartHash with a changed Hash
+// is the update case: nothing is torn down, and the channel's own record picks
+// up the new snapshot.
+//
+// LiveFields is the whole difference and it is one field today — window. A field
+// belongs there only if every consumer resolves it from config.Store per use;
+// window qualifies because both of its consumers do (internal/output's
+// channelWindow per request, internal/store's Retention per sweep) and it is
+// the knob Phase 5 exists to make turnable.
+//
+// **The name is not MediaHash**, which is what the structure outline asked for,
+// and the rename is the point rather than a preference. The question this
+// answers is "does this edit need the pipeline rebuilt", and heartbeatInterval
+// is not a media property but does need one — internal/channel's stages capture
+// it at construction (stages.go), so an edit treated as an update would be an
+// edit that silently did nothing. A hash named for media invites exactly that
+// mistake, the same way ProducedThrough invited it against SegmentProduced: one
+// word for two facts is how the next reader derives the wrong conclusion. What
+// keeps this honest is not the name, though — it is that a new field is
+// *restart-affecting by default*, because hash() folds everything in unless it
+// is named in LiveFields, and the reflective test beside this file fails on a
+// field neither hash covers.
+func (c ChannelConfig) RestartHash() string {
+	return c.hash(false)
+}
+
+// LiveFields names the ChannelConfig fields a running channel re-reads from the
+// live snapshot, in the JSON spelling an operator sees. It is exported so the
+// test that pins RestartHash against Hash can state the difference as data
+// rather than as a second copy of the list.
+func LiveFields() []string { return []string{"window"} }
+
+func (c ChannelConfig) hash(includeLive bool) string {
 	digest := sha256.New()
 	// A hash.Hash never fails a write; the results are discarded explicitly
 	// rather than silently.
@@ -175,7 +248,9 @@ func (c ChannelConfig) Hash() string {
 	_, _ = fmt.Fprintf(digest, "heartbeatInterval=%s\n", c.HeartbeatInterval)
 	_, _ = fmt.Fprintf(digest, "segmentDuration=%s\n", c.SegmentDuration)
 	_, _ = fmt.Fprintf(digest, "chunkDuration=%s\n", c.ChunkDuration)
-	_, _ = fmt.Fprintf(digest, "window=%s\n", c.Window)
+	if includeLive {
+		_, _ = fmt.Fprintf(digest, "window=%s\n", c.Window)
+	}
 	_, _ = fmt.Fprintf(digest, "startPolicy=%s\n", c.StartPolicy)
 	_, _ = fmt.Fprintf(digest, "anchorSource=%s\n", c.AnchorSource)
 
@@ -192,8 +267,8 @@ func (c ChannelConfig) Hash() string {
 			if track.PID != nil {
 				pid = fmt.Sprintf("%d", *track.PID)
 			}
-			_, _ = fmt.Fprintf(digest, "  track=%s kind=%s bandwidth=%d pid=%s codec=%s\n",
-				track.Name, track.Kind, track.Bandwidth, pid, track.Codec)
+			_, _ = fmt.Fprintf(digest, "  track=%s kind=%s bandwidth=%d pid=%s codec=%s language=%s\n",
+				track.Name, track.Kind, track.Bandwidth, pid, track.Codec, track.Language)
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))[:configHashLength]

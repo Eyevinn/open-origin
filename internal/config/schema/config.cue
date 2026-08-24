@@ -34,6 +34,18 @@ import "time"
 // same in the file, in the effective rendering, and in a log line.
 #Duration: time.Duration
 
+// #Bytes is a size with its unit spelt out ("50GiB", "512MiB"), so a quota reads
+// the same in the file, in the effective rendering, and in a log line — the same
+// bargain #Duration makes.
+//
+// The regexp is the whole schema-side check, because CUE has a time.ParseDuration
+// builtin and no byte-size equivalent: the units are fixed here so a typo fails
+// validation rather than reaching a parser, and the arithmetic is
+// internal/config's. Binary units only, and no bare number: "50G" is ambiguous
+// between two vendors' readings of it, and a bare 53687091200 is a number nobody
+// checks.
+#Bytes: string & =~"^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$"
+
 // #SecretRef is the only way a secret enters the configuration: by reference,
 // never as a literal (OPS-5, DRM-8). A literal in a #SecretRef position fails
 // validation, so the effective-config rendering can show an operator where a

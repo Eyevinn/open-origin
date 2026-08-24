@@ -1,8 +1,9 @@
 # The corruption harness
 
-Two scripts for the manual verification steps that need a hostile feed rather than a clean one:
-`tsfeed.py` sends a TS file over UDP at its own mux rate while deliberately damaging it, and
-`sample.py` watches what the node makes of that once a second.
+Three scripts for the manual verification steps that need something other than one clean feed:
+`tsfeed.py` sends a TS file over UDP at its own mux rate while deliberately damaging it,
+`sample.py` watches what the node makes of that once a second, and `legrelay.py` forwards one leg
+of a ladder so that leg's input can be cut without restarting the encoder behind it.
 
 They are here rather than in a shell history for the same reason `docs/ffmpeg-references.md` is:
 a verification run nobody else can repeat is a verification run that proves nothing. Test 4 of
@@ -78,3 +79,24 @@ What each column is for: restarts must stay at zero (hostile input is not a stag
 freshness is the only signal that distinguishes a stalled track from a healthy one, refusals name
 a track that went quiet with every lifecycle indicator still green, and RSS tracks the ring rather
 than the corruption or something is amplifying.
+
+## Cutting one leg of a ladder
+
+Phase 3's item 3 kills one rendition's input while the others keep producing. The ladder's legs
+share one ffmpeg process, because that is what aligns their IDRs and the channel's alignment check
+polices it — so killing a leg means killing every leg, and the restart re-anchors all four tracks
+at once. Three separate encoders avoid that and introduce three independent IDR phases instead,
+which the channel is entitled to refuse to start on.
+
+`legrelay.py` avoids both. Point the leg under test at the relay's port instead of the node's, and
+stopping the relay stops exactly one input while every encoder and every IDR phase stays as it was:
+
+```bash
+./hack/tsfeed/legrelay.py 6002 5002 &            # then feed :6002 instead of :5002
+kill "$(pgrep -f 'legrelay.py 6002')"            # that rendition's input is now dead
+```
+
+Measured on `examples/abr-ladder.cue`: `channel_state` reaches `DEGRADED` within one segment
+duration with `track_missing` set on that rendition alone, and restarting the relay returns the
+channel to `LIVE` with zero restarts **and zero refusals** — the encoder's PTS never went
+backwards, so nothing poisons the high-water mark the way a feed restart does.
