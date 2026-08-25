@@ -130,10 +130,6 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// The disk tier goes in as WriteThrough and nothing else: *store.Spill also
 	// satisfies store.Durable, so read-back and pack eviction come with it and
 	// there is no second field to forget (Decision 12).
-	// The event log is built before the store rather than after it, and the
-	// order is load-bearing now: reclaimSegDir projects it to decide which
-	// channels can still claim media on the volume, and a sweep that ran before
-	// the log existed would have to assume the answer.
 	events := timeline.New()
 	defer func() { _ = events.Close() }()
 
@@ -142,7 +138,12 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	if err != nil {
 		return err
 	}
-	reclaimSegDir(logger, spill, events, cfg, clock.Now())
+	// Before the hot tier exists and long before a channel starts, which is the
+	// ordering the sweep's whole safety argument rests on. It is also checked
+	// inside the tier rather than trusted to these statements staying in this
+	// order, because an invariant that is only true at one call site is one
+	// refactor away from not being true at all.
+	reclaimSegDir(logger, spill, cfg)
 	warnIfTheWindowDoesNotFit(logger, cfg)
 	segments := store.NewMemory(store.Options{
 		WriteThrough: spill,
@@ -552,41 +553,54 @@ func openSpill(cfg *config.Config, retention func(api.ChannelID) store.Retention
 // RAM-only node's nil WriteThrough fails the assertion and this whole path says
 // nothing.
 type segDirReclaimer interface {
-	ReclaimPreviousRuns(resumable []api.ChannelID) (store.Reclamation, error)
+	ReclaimPreviousRuns(configured []api.ChannelID) (store.Reclamation, error)
 }
 
-// channelHistory is the one question channelsThatMayResume asks of the event
-// log, declared here rather than taking *timeline.InProcess so the projection
-// can be driven by a hand-written double — the whole point of the function is
-// what it does with a log that is *not* empty, which is a state this build
-// cannot otherwise reach.
-type channelHistory interface {
-	QueryChannel(channel api.ChannelID, from, to time.Time) ([]api.TimelineEvent, error)
-}
-
-// reclaimSegDir unlinks the packs a previous run of this node left on the spill
-// volume, before anything writes to it. It is Decision 14's parked second half,
-// and it lives here rather than in the tier for exactly the reason that decision
-// gives: startup's posture toward segdir is a statement about the *node's*
-// volume, next to the two warnings above that are the same kind of statement,
-// while the tier serves one channel's configuration and has no business
-// deciding what a process start means.
+// reclaimSegDir settles this node's account with whatever a previous run left
+// on the spill volume, before anything writes to it: the previous run's
+// committed packs go on this tier's books and go on serving, and its
+// footer-less packs and the trees of channels that have left the configuration
+// are unlinked. It is Decision 14's parked second half, and it lives here rather
+// than in the tier for exactly the reason that decision gives: startup's posture
+// toward segdir is a statement about the *node's* volume, next to the two
+// warnings above that are the same kind of statement, while the tier serves one
+// channel's configuration and has no business deciding what a process start
+// means.
 //
 // What it is fixing is not wasted disk. Every pack a previous run wrote is
 // counted by nothing — Spill.total starts at zero and the janitor's cursors
 // start empty — so segdirQuota, which is the node's promise about the volume,
-// silently understates by however much dead media is down there. A node
-// restarted a few times can fill a volume while reporting itself well inside
-// its ceiling, with every series green. That is the same shape as the defect
-// 6b845d7 measured, and it is why this is a delete rather than a warning: a
-// warning would leave the promise false and merely say so.
+// silently understates by however much media is down there. A node restarted a
+// few times can fill a volume while reporting itself well inside its ceiling,
+// with every series green. That is the same shape as the defect 6b845d7
+// measured, and it is why "warn and continue" is not an option: a warning would
+// leave the promise false and merely say so.
+//
+// **The first version of this fixed it by deleting everything, and that cost
+// media**, which is worth stating here as well as in reclaim.go because this is
+// where the wrong list came from. It swept every channel whose event log could
+// not still project a Configuration, and internal/timeline's log is in-process,
+// so the list was empty on every start and the node deleted every pack it had.
+// TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks measured what
+// that costs: a SIGKILL mid-roll, a restart, and a 404 on a segment URI the
+// manifest had already advertised and a committed pack still held — under this
+// function's own log line, `reclaimed a previous run's packs ... packs=4
+// bytes=8326677 channels_kept_for_resume=0`. The packs were not unreachable.
+// Every channel starts again at ConfigID 1 and segment numbers come from wall
+// clock, so they sat at the exact paths the new run addresses, and Spill.Get
+// parses a footer off the volume with no cross-run index to lose. So the list
+// this function computes is now simply the configured channels: whose media may
+// stay. The resumability projection it used to run had nothing left to decide —
+// keeping a configured channel's committed packs is right whether it resumes an
+// old ConfigID or starts again at 1 — and it is gone rather than left as a
+// condition the next reader has to disprove.
 //
 // Failure never stops the node. A disk problem costs seekable depth and never
 // liveness (Decision 14), so a sweep that could not finish is logged and the
 // process goes on to bind its listeners — but it is logged at Error, because
 // the thing it failed to prevent is precisely the invisible one.
 //
-// It gets a log line and no series, which is a deliberate answer to the
+// It gets log lines and no series, which is a deliberate answer to the
 // handover's rule that spill_packs_refused_total is the series to alert on
 // because a gauge that stops growing looks like a quiet channel. Two reasons,
 // and the second is the stronger. Reclamation happens once, before serving, so
@@ -597,95 +611,68 @@ type channelHistory interface {
 // a directory, across channels, before any track exists. Widening a per-track
 // interface for one node-scoped call at startup would make the interface stop
 // describing what it describes.
-func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, history channelHistory,
-	cfg *config.Config, now time.Time) {
+func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, cfg *config.Config) {
 	sweeper, local := tier.(segDirReclaimer)
 	if !local {
 		return
 	}
 
-	resumable := channelsThatMayResume(logger, history, cfg, now)
-	done, err := sweeper.ReclaimPreviousRuns(resumable)
-	switch {
-	case err != nil:
+	done, err := sweeper.ReclaimPreviousRuns(cfg.ChannelIDs())
+	if err != nil {
 		logger.Error("the spill directory could not be fully reclaimed: this node's quota now "+
 			"understates what is on the volume, and the shortfall grows with every restart",
 			"segdir", cfg.Node.SegDir,
 			"error", err,
 			"packs_reclaimed", done.Packs,
 			"bytes_reclaimed", done.Bytes,
+			"packs_kept", done.Kept,
 			"quota", cfg.Node.SegDirQuota.String())
-	case done.Adopted && done.Foreign > 0:
-		logger.Warn("this spill directory holds files fluxpackr did not mark as its own: nothing was "+
-			"reclaimed, and the marker is written now so the next start can",
-			"segdir", cfg.Node.SegDir,
-			"entries_left_alone", done.Foreign)
-	case done.Packs > 0:
-		logger.Info("reclaimed a previous run's packs from the spill directory",
+		return
+	}
+	if done.Adopted {
+		if done.Foreign > 0 {
+			logger.Warn("this spill directory holds files fluxpackr did not mark as its own: nothing was "+
+				"reclaimed and nothing was counted, and the marker is written now so the next start can",
+				"segdir", cfg.Node.SegDir,
+				"entries_left_alone", done.Foreign)
+		}
+		return
+	}
+
+	// Three independent lines rather than one with attributes, and a live run is
+	// why: each of these facts arrives on its own schedule. A stray file in
+	// segdir is a permanent condition, so folding it into the reclamation line
+	// would print "reclaimed a previous run's packs ... packs=0" on every start
+	// for the life of that file — and after a clean restart the usual outcome is
+	// packs kept and none reclaimed, which under one line would read as a
+	// reclamation that did nothing. Each message is true on its own or is not
+	// printed.
+	if done.Packs > 0 {
+		logger.Info("reclaimed a previous run's unusable packs from the spill directory",
 			"segdir", cfg.Node.SegDir,
 			"packs", done.Packs,
 			"bytes", done.Bytes,
-			"mib", mebibytes(done.Bytes),
-			"channels_kept_for_resume", done.Kept,
-			"entries_left_alone", done.Foreign)
-	case done.Foreign > 0:
-		// Said apart from the line above rather than folded into it as an
-		// attribute, and a live run is why: a stray file in segdir is a
-		// permanent condition, so one message covering both facts would print
-		// "reclaimed a previous run's packs ... packs=0" on every single start
-		// for the life of that file. Two messages, each true on its own.
+			"mib", mebibytes(done.Bytes))
+	}
+	if done.Kept > 0 {
+		// The bytes are the point of this line. They are on the volume and they
+		// are now against the quota, so an operator reading a spill gauge that
+		// starts at a number rather than at zero has the sentence that explains
+		// it — and the DVR depth a restart used to throw away is the same
+		// number, from the other side.
+		logger.Info("kept a previous run's committed packs: their media still serves, and their bytes "+
+			"count against this node's quota",
+			"segdir", cfg.Node.SegDir,
+			"packs", done.Kept,
+			"bytes", done.KeptBytes,
+			"mib", mebibytes(done.KeptBytes),
+			"quota", cfg.Node.SegDirQuota.String())
+	}
+	if done.Foreign > 0 {
 		logger.Info("the spill directory holds entries fluxpackr did not write, and they were left alone",
 			"segdir", cfg.Node.SegDir,
-			"entries_left_alone", done.Foreign,
-			"channels_kept_for_resume", done.Kept)
+			"entries_left_alone", done.Foreign)
 	}
-}
-
-// channelsThatMayResume lists the channels whose media on the volume might
-// still be addressable after this restart, and it is the check that keeps
-// reclaimSegDir from being a guess.
-//
-// The outline's premise for this item was that "every channel mints a new
-// ConfigID, so no old pack is addressable again". That is not true of this
-// codebase, and it is untrue in the direction that costs media: nextConfigID
-// (internal/channel/generation.go) *projects* the ConfigID from the channel's
-// own event log and reuses the prior one when the stream matches it, because
-// ADR-0004 says two runs of content separated by an outage are one
-// Configuration. What is true today is narrower and is a property of the node
-// rather than of the channel: the event log is internal/timeline's in-process
-// one, so it does not outlive the process, the projection finds nothing, and
-// every channel starts again at ConfigID 1.
-//
-// So the fact is computed from the log rather than assumed from the milestone.
-// A channel the projection can still answer for is left alone, and today it
-// answers for none — but on the day the log gains a durable backend, a resumed
-// channel's packs stop being reclaimed without anyone having to remember that
-// this function exists.
-//
-// Two directions are deliberate. A channel that is *not* configured has no tree
-// kept, because nothing will run to claim it: an operator who deleted a channel
-// from the file has said its media is finished. And a history that cannot be
-// read counts as resumable, because the only safe answer to "can this channel
-// claim these bytes" is yes when nobody knows.
-func channelsThatMayResume(logger *slog.Logger, history channelHistory,
-	cfg *config.Config, now time.Time) []api.ChannelID {
-	var resumable []api.ChannelID
-	for _, id := range cfg.ChannelIDs() {
-		events, err := history.QueryChannel(id, time.Time{}, time.Time{})
-		if err != nil {
-			logger.Warn("this channel's history could not be projected, so its spilled media is left alone",
-				"channel", string(id), "error", err)
-			resumable = append(resumable, id)
-			continue
-		}
-		if _, err = api.TimingLockAt(events, now); errors.Is(err, api.ErrNoTimingLock) {
-			continue
-		}
-		// Either a Configuration this channel can resume, or a log this
-		// projection cannot make sense of. Both leave the media where it is.
-		resumable = append(resumable, id)
-	}
-	return resumable
 }
 
 // warnIfTheWindowDoesNotFit is OPS-7's "not a mystery OOM", and after a live run

@@ -2,6 +2,7 @@ package dash
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -60,7 +61,8 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 	document.PublishTime = mpd.DateTime(instant(now))
 	document.MinimumUpdatePeriod = duration(segment)
 	document.MinBufferTime = duration(segment)
-	document.TimeShiftBufferDepth = duration(timeShiftBufferDepth(in, now, segment))
+	spans := periods(in, lock, now)
+	document.TimeShiftBufferDepth = duration(timeShiftBufferDepth(in, spans, now, segment))
 	document.SuggestedPresentationDelay = duration(2 * segment)
 	document.UTCTimings = []*mpd.DescriptorType{
 		// A client that anchors on its own clock computes a different live edge
@@ -69,19 +71,25 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 		mpd.NewDescriptor("urn:mpeg:dash:utc:http-iso:2014", "https://time.akamai.com/?iso", ""),
 	}
 
-	period := mpd.NewPeriod()
-	// One Period per Configuration, starting at the grid origin so that $Number$
-	// is the grid position and not an offset into a period (ADR-0004, PKG-14).
-	period.Id = fmt.Sprintf("cfg-%d", lock.ConfigID)
-	period.Start = duration(0)
-	document.Periods = []*mpd.Period{period}
+	// One Period per Configuration, in the order their numbering took over, and
+	// no Period@duration: the extent of a closed Period is the start of the one
+	// after it, which is the DASH default and the only statement of the two that
+	// cannot disagree with the other. Stating both would also make the oldest
+	// Period announce the ~56 years between the epoch and now as a duration,
+	// which is arithmetically true and reads as a defect.
+	for _, span := range spans {
+		period := mpd.NewPeriod()
+		period.Id = fmt.Sprintf("cfg-%d", span.configID)
+		period.Start = duration(instantOfSegment(span.grid, span.start).Sub(span.grid.AvailabilityStart))
 
-	for _, group := range adaptationSets(in) {
-		set, setErr := renderAdaptationSet(in, lock.ConfigID, group)
-		if setErr != nil {
-			return nil, "", setErr
+		for _, group := range adaptationSets(span.inits) {
+			set, setErr := renderAdaptationSet(in, span, group)
+			if setErr != nil {
+				return nil, "", setErr
+			}
+			period.AdaptationSets = append(period.AdaptationSets, set)
 		}
-		period.AdaptationSets = append(period.AdaptationSets, set)
+		document.Periods = append(document.Periods, period)
 	}
 
 	body, err := document.WriteToString("  ", true)
@@ -109,7 +117,23 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 // make "nobody is claiming" the loosest possible claim instead of no claim at
 // all — the same distinction api.ManifestInput.PackagedThrough draws for the
 // other end of the window.
-func timeShiftBufferDepth(in api.ManifestInput, now time.Time, segment time.Duration) time.Duration {
+//
+// It is also clamped by the oldest Period's own start, because a depth reaching
+// behind the first Period in the document is a depth naming presentation time no
+// Period covers. That clamp is free on a single-Configuration channel — the
+// oldest Configuration in the log takes over at the grid origin, which is before
+// any window — and it is the whole of the answer once the document's oldest
+// Period is a Configuration that started an hour ago.
+//
+// The retention floor applies only when the oldest Period *is* the Configuration
+// in force. api.ManifestInput's floors describe that Configuration alone, and a
+// floor of ~the reconfiguration instant is exactly what a fresh Configuration
+// reports — so applying it to a document that also lists the Configuration
+// before it would collapse the advertised depth to one segment at every
+// reconfiguration, on a document that goes on listing a full window.
+func timeShiftBufferDepth(
+	in api.ManifestInput, spans []periodSpan, now time.Time, segment time.Duration,
+) time.Duration {
 	if in.Window.From.IsZero() {
 		return segment
 	}
@@ -118,9 +142,13 @@ func timeShiftBufferDepth(in api.ManifestInput, now time.Time, segment time.Dura
 		upper = in.Window.To
 	}
 
+	oldest := spans[0]
 	earliest := in.Window.From
-	if floor, claimed := worstRetainedFrom(in); claimed {
-		if at := instantOfSegment(in.Grid, floor); at.After(earliest) {
+	if at := instantOfSegment(oldest.grid, oldest.start); at.After(earliest) {
+		earliest = at
+	}
+	if floor, claimed := worstRetainedFrom(in); claimed && oldest.current {
+		if at := instantOfSegment(oldest.grid, floor); at.After(earliest) {
 			earliest = at
 		}
 	}
@@ -199,14 +227,14 @@ type adaptationSet struct {
 // language, which puts the undeclared group first because the empty string sorts
 // first. Sorting by the language rather than by the first track's name keeps the
 // groups stable when a track is added to one of them.
-func adaptationSets(in api.ManifestInput) []adaptationSet {
+func adaptationSets(inits map[api.TrackID]api.InitRef) []adaptationSet {
 	type group struct {
 		kind     packager.TrackKind
 		language string
 	}
 
 	byGroup := map[group][]api.InitRef{}
-	for _, ref := range in.Inits {
+	for _, ref := range inits {
 		key := group{kind: packager.KindOf(ref.ParamSets), language: ref.Language}
 		byGroup[key] = append(byGroup[key], ref)
 	}
@@ -231,7 +259,7 @@ func adaptationSets(in api.ManifestInput) []adaptationSet {
 	return groups
 }
 
-func renderAdaptationSet(in api.ManifestInput, configID api.ConfigID, group adaptationSet) (*mpd.AdaptationSetType, error) {
+func renderAdaptationSet(in api.ManifestInput, span periodSpan, group adaptationSet) (*mpd.AdaptationSetType, error) {
 	mimeType := "video/mp4"
 	if group.kind == packager.KindAudio {
 		mimeType = "audio/mp4"
@@ -246,7 +274,7 @@ func renderAdaptationSet(in api.ManifestInput, configID api.ConfigID, group adap
 	set.Lang = group.language
 
 	for _, ref := range group.tracks {
-		representation, err := renderRepresentation(in, configID, group.kind, ref)
+		representation, err := renderRepresentation(in, span, group.kind, ref)
 		if err != nil {
 			return nil, err
 		}
@@ -256,14 +284,14 @@ func renderAdaptationSet(in api.ManifestInput, configID api.ConfigID, group adap
 }
 
 func renderRepresentation(
-	in api.ManifestInput, configID api.ConfigID, kind packager.TrackKind, ref api.InitRef,
+	in api.ManifestInput, span periodSpan, kind packager.TrackKind, ref api.InitRef,
 ) (*mpd.RepresentationType, error) {
 	var (
 		representation *mpd.RepresentationType
 		// The template's timescale is the track's own media timescale — the one its
 		// mdhd declares and its tfdt counts in. Video counts in the Configuration's
 		// timescale by definition (TIME-2); audio keeps its sample rate.
-		trackTimescale = in.Grid.Timescale
+		trackTimescale = span.grid.Timescale
 	)
 
 	switch kind {
@@ -277,8 +305,8 @@ func renderRepresentation(
 			return nil, fmt.Errorf("dash: describing track %s: %w", ref.Track, err)
 		}
 		representation = mpd.NewVideoRepresentation(
-			string(ref.Track), codec, "video/mp4", frameRate(in.Grid.FrameRate),
-			bandwidthOf(in, ref, nominalVideoBandwidth(width, height, in.Grid.FrameRate)), width, height)
+			string(ref.Track), codec, "video/mp4", frameRate(span.grid.FrameRate),
+			bandwidthOf(in, span, ref, nominalVideoBandwidth(width, height, span.grid.FrameRate)), width, height)
 
 	case packager.KindAudio:
 		codec, rate, channels, err := packager.AACCodecString(ref.ParamSets)
@@ -287,14 +315,14 @@ func renderRepresentation(
 		}
 		representation = mpd.NewAudioRepresentation(
 			string(ref.Track), codec, "audio/mp4",
-			bandwidthOf(in, ref, nominalAudioBandwidth(channels)), rate)
+			bandwidthOf(in, span, ref, nominalAudioBandwidth(channels)), rate)
 		trackTimescale = int64(rate)
 
 	default:
 		return nil, fmt.Errorf("dash: track %s has kind %q, which has no representation", ref.Track, kind)
 	}
 
-	template, err := segmentTemplate(in.Grid, trackTimescale, configID, ref)
+	template, err := segmentTemplate(span, trackTimescale, ref)
 	if err != nil {
 		return nil, fmt.Errorf("dash: addressing track %s: %w", ref.Track, err)
 	}
@@ -309,19 +337,30 @@ func renderRepresentation(
 // and a grid position are therefore the same identifier all the way to the
 // player, and a CDN caches each segment once however the protocols are mixed.
 //
-// startNumber is 0 because the grid's origin is the epoch: $Number$ is the grid
-// position itself, floor(t/d), rather than an index into a period.
+// @startNumber is the Period's own start — the grid position its Configuration's
+// numbering took over at — and @presentationTimeOffset is that same position
+// restated in the template's timescale. The three attributes are one statement
+// written three times, and the client-visible consequence is that $Number$ stays
+// the grid position: DASH resolves segment k to periodStart + (k − startNumber)·d,
+// which with periodStart = startNumber·d is k·d, the instant the grid already
+// puts it at. @presentationTimeOffset carries the same equality into the media
+// timeline, where a tfdt of k·D has to land at k·d rather than at a Period's own
+// offset — so a client's presentation timeline runs continuously across a
+// Configuration boundary instead of restarting at it.
 //
-// It does not move with the retention floor, and the reason is that it is not a
-// bound. A client computes a segment's number as startNumber +
-// floor((t - periodStart) / duration), so with the Period at the grid origin and
-// startNumber at zero the number *is* the grid position, which is what makes a
-// URL, a store key and a grid position one identifier (ARC-1). Raising
-// startNumber to the floor would not stop a client asking for anything: it would
-// re-index every segment in the document and put a whole window's worth of URLs
-// on the wrong bytes. How far back a $Number$ client may seek is
-// @timeShiftBufferDepth and nothing else, which is exactly where the floor is
-// spent.
+// The oldest Configuration in the log takes over at position 0, so the whole of
+// this collapses to the shape it had before there were Periods: start PT0S,
+// startNumber 0, no @presentationTimeOffset. That is not a compatibility branch
+// but the same arithmetic with nothing in front of it, and it is why a
+// single-Configuration channel's document is unchanged to the byte.
+//
+// Raising @startNumber *without* moving Period@start would be the defect the old
+// comment here warned about — it would re-index every segment in the document
+// and put a whole window's worth of URLs on the wrong bytes. The two move
+// together or not at all, which is why they are derived from one field.
+//
+// How far back a client may seek is still @timeShiftBufferDepth and nothing
+// else, which is where the retention floor is spent.
 //
 // @timescale is the track's own media timescale, not the grid's, and @duration is d
 // restated in it through timing.TrackSegmentDuration — the same function the
@@ -340,19 +379,37 @@ func renderRepresentation(
 // timescale now means the manifest and the boxes cannot disagree later, in the one
 // mode where the disagreement would be silent.
 func segmentTemplate(
-	grid api.GridConfig, trackTimescale int64, configID api.ConfigID, ref api.InitRef,
+	span periodSpan, trackTimescale int64, ref api.InitRef,
 ) (*mpd.SegmentTemplateType, error) {
-	duration, err := timing.TrackSegmentDuration(grid, trackTimescale)
+	duration, err := timing.TrackSegmentDuration(span.grid, trackTimescale)
 	if err != nil {
 		return nil, err
 	}
+	if span.start < 0 || span.start > math.MaxUint32 {
+		// @startNumber is an xs:unsignedInt, so the spec itself caps the
+		// handover a $Number$ document can state. On an epoch-anchored grid the
+		// position is the age of the epoch over d — 32 bits runs out below
+		// roughly a quarter-second d, and only once a second Configuration
+		// exists, since the first hands over at zero. Refusing by name beats
+		// emitting a wrapped number, which would address a client at bytes
+		// 4294967296 positions away.
+		return nil, fmt.Errorf(
+			"dash: configuration %d hands over at grid position %d, which @startNumber cannot state in 32 bits",
+			span.configID, span.start)
+	}
 
 	template := mpd.NewSegmentTemplate()
-	template.Initialization = fmt.Sprintf("../%d/%s/init-%d.mp4", configID, ref.Track, ref.Version)
-	template.Media = fmt.Sprintf("../%d/%s/$Number$.m4s", configID, ref.Track)
-	template.StartNumber = mpd.Ptr(uint32(0))
+	template.Initialization = fmt.Sprintf("../%d/%s/init-%d.mp4", span.configID, ref.Track, ref.Version)
+	template.Media = fmt.Sprintf("../%d/%s/$Number$.m4s", span.configID, ref.Track)
+	template.StartNumber = mpd.Ptr(uint32(span.start))
 	template.Timescale = mpd.Ptr(uint32(trackTimescale))
 	template.Duration = mpd.Ptr(uint32(duration))
+	if span.start > 0 {
+		// Zero is the attribute's default, so the Period that takes over at the
+		// grid origin states nothing: an attribute written to say what its
+		// absence already says is one more thing to keep consistent.
+		template.PresentationTimeOffset = mpd.Ptr(uint64(span.start) * uint64(duration))
+	}
 	return template, nil
 }
 
@@ -394,10 +451,21 @@ func segmentTemplate(
 // both sides for the same reason: HLS may state an AVERAGE-BANDWIDTH beside the
 // peak, and a Representation whose @bandwidth sat below the average its playlist
 // declares would be the two protocols disagreeing about one track.
-func bandwidthOf(in api.ManifestInput, ref api.InitRef, nominal int) int {
+// A Period for a Configuration that is no longer in force states the declaration
+// alone. api.ManifestInput's measurements are scoped to the Configuration the
+// projection landed on — a re-encode is exactly when the bitrates change, and a
+// peak taken off the ladder running now describes tracks the previous one may
+// not even have had — so folding them into an earlier Period's Representation
+// would be stating one ladder's bytes as another's. That is the same "a track
+// with no entry is a track nobody has measured" fallback the field already
+// documents, reached by Configuration rather than by track.
+func bandwidthOf(in api.ManifestInput, span periodSpan, ref api.InitRef, nominal int) int {
 	declared := ref.Bandwidth
 	if declared <= 0 {
 		declared = nominal
+	}
+	if !span.current {
+		return declared
 	}
 	return max(declared, in.MeasuredPeak[ref.Track], in.MeasuredAverage[ref.Track])
 }

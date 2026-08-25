@@ -6,32 +6,16 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// stubHistory is a hand-written channelHistory (no mocking framework): canned
-// events per channel, and a canned failure, because the two answers this
-// projection has to get right are "a log that holds a Configuration" and "a log
-// that cannot be read" — neither of which a real in-process timeline reaches at
-// startup.
-type stubHistory struct {
-	events map[api.ChannelID][]api.TimelineEvent
-	fail   map[api.ChannelID]error
-}
-
-func (h stubHistory) QueryChannel(channel api.ChannelID, _, _ time.Time) ([]api.TimelineEvent, error) {
-	if err := h.fail[channel]; err != nil {
-		return nil, err
-	}
-	return h.events[channel], nil
-}
-
 // stubSweeper records what the composition root asked for and answers with what
-// a test wants it to have found.
+// a test wants it to have found. Hand-written, no mocking framework: the two
+// things worth asserting are which channels the root named and which sentence
+// each Reclamation produces, and neither needs a real volume.
 type stubSweeper struct {
 	asked  []api.ChannelID
 	called int
@@ -41,9 +25,9 @@ type stubSweeper struct {
 
 func (s *stubSweeper) Put(api.TrackRef, int64, []byte) error { return nil }
 
-func (s *stubSweeper) ReclaimPreviousRuns(resumable []api.ChannelID) (store.Reclamation, error) {
+func (s *stubSweeper) ReclaimPreviousRuns(configured []api.ChannelID) (store.Reclamation, error) {
 	s.called++
-	s.asked = resumable
+	s.asked = configured
 	return s.result, s.err
 }
 
@@ -63,69 +47,6 @@ func captureLog(t *testing.T) (*slog.Logger, *bytes.Buffer) {
 	return slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), &out
 }
 
-// TestAChannelWithNoHistoryCannotResumeItsMedia is the check the whole sweep
-// rests on, and it is a check rather than an assumption on purpose: the
-// outline's premise — a new ConfigID every run, so no old pack is addressable —
-// is not what internal/channel does. nextConfigID reuses the prior ConfigID
-// when the stream matches the log, so what makes today's packs dead is that the
-// log is empty at startup, not that the ConfigID is new.
-func TestAChannelWithNoHistoryCannotResumeItsMedia(t *testing.T) {
-	logger, _ := captureLog(t)
-	now := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)
-
-	history := stubHistory{
-		events: map[api.ChannelID][]api.TimelineEvent{
-			// A channel whose log survived the restart: it can project a
-			// Configuration, so it can mint the ConfigID that addresses the
-			// packs already on the volume.
-			"resumed": {api.ConfigurationOpened{
-				ConfigID: 4,
-				Tracks:   []api.TrackID{"v0"},
-				Opened:   now.Add(-time.Hour),
-			}},
-			// A channel with rows but no Configuration open: nothing to resume.
-			"empty": nil,
-		},
-	}
-
-	got := channelsThatMayResume(logger, history, configWithChannels("resumed", "empty"), now)
-	if len(got) != 1 || got[0] != api.ChannelID("resumed") {
-		t.Fatalf("channelsThatMayResume = %v, want only [resumed]", got)
-	}
-}
-
-// TestAHistoryThatCannotBeReadKeepsItsMedia: the only safe answer to "can this
-// channel still claim these bytes" is yes when nobody knows. An unreadable log
-// that read as "no history" would turn a projection failure into a delete.
-func TestAHistoryThatCannotBeReadKeepsItsMedia(t *testing.T) {
-	logger, logged := captureLog(t)
-	history := stubHistory{fail: map[api.ChannelID]error{"broken": errors.New("the log is unavailable")}}
-
-	got := channelsThatMayResume(logger, history, configWithChannels("broken"), time.Now())
-	if len(got) != 1 || got[0] != api.ChannelID("broken") {
-		t.Fatalf("channelsThatMayResume = %v, want [broken] — an unreadable log is not an empty one", got)
-	}
-	if !strings.Contains(logged.String(), "could not be projected") {
-		t.Errorf("nothing was logged about the unreadable history:\n%s", logged)
-	}
-}
-
-// TestAnUnconfiguredChannelsMediaIsNotKept. The other direction, and it is the
-// one that frees a volume: an operator who removed a channel from the file has
-// said its media is finished, and no channel will ever run to claim it.
-func TestAnUnconfiguredChannelsMediaIsNotKept(t *testing.T) {
-	logger, _ := captureLog(t)
-	history := stubHistory{
-		events: map[api.ChannelID][]api.TimelineEvent{
-			"gone": {api.ConfigurationOpened{ConfigID: 2, Opened: time.Now().Add(-time.Hour)}},
-		},
-	}
-
-	if got := channelsThatMayResume(logger, history, configWithChannels("still-here"), time.Now()); len(got) != 0 {
-		t.Fatalf("channelsThatMayResume = %v, want none — neither channel can claim anything", got)
-	}
-}
-
 // TestARamOnlyNodeSweepsNothing: openSpill returns a nil store.WriteThrough when
 // no segdir is configured, and a node with no directory has no directory to
 // sweep. The assertion is that the path is silent as well as safe — a startup
@@ -133,7 +54,7 @@ func TestAnUnconfiguredChannelsMediaIsNotKept(t *testing.T) {
 // has to work out the meaning of.
 func TestARamOnlyNodeSweepsNothing(t *testing.T) {
 	logger, logged := captureLog(t)
-	reclaimSegDir(logger, nil, stubHistory{}, configWithChannels("demo"), time.Now())
+	reclaimSegDir(logger, nil, configWithChannels("demo"))
 
 	if logged.Len() != 0 {
 		t.Errorf("a RAM-only node logged about reclaiming a spill directory:\n%s", logged)
@@ -152,7 +73,7 @@ func TestAFailedReclamationIsLoudAndNamesWhatItCosts(t *testing.T) {
 		err:    errors.New("permission denied"),
 	}
 
-	reclaimSegDir(logger, sweeper, stubHistory{}, configWithChannels("demo"), time.Now())
+	reclaimSegDir(logger, sweeper, configWithChannels("demo"))
 
 	line := logged.String()
 	if !strings.Contains(line, "level=ERROR") {
@@ -175,14 +96,63 @@ func TestAStrayFileIsNotReportedAsAReclamation(t *testing.T) {
 	logger, logged := captureLog(t)
 	sweeper := &stubSweeper{result: store.Reclamation{Foreign: 1}}
 
-	reclaimSegDir(logger, sweeper, stubHistory{}, configWithChannels("demo"), time.Now())
+	reclaimSegDir(logger, sweeper, configWithChannels("demo"))
 
 	line := logged.String()
-	if strings.Contains(line, "reclaimed a previous run's packs") {
+	if strings.Contains(line, "reclaimed a previous run") {
 		t.Errorf("a sweep that reclaimed nothing announced a reclamation:\n%s", line)
 	}
 	if !strings.Contains(line, "left alone") {
 		t.Errorf("the stray entry was not mentioned at all:\n%s", line)
+	}
+}
+
+// TestKeptPacksAreAnnouncedWithTheirBytesAndNotAsAReclamation is the line the
+// SIGKILL defect would have needed to exist. After a crash the usual outcome is
+// packs kept and none reclaimed, and the two facts must not share a message: an
+// operator reading "reclaimed ... packs=0" over a restart that in fact carried a
+// window of DVR media forward learns the opposite of what happened.
+//
+// The bytes are asserted because they are the half that closes the original
+// defect from the other side: kept media is counted against the quota, so a
+// spill gauge that starts at a number rather than at zero has a sentence in the
+// log that accounts for it.
+func TestKeptPacksAreAnnouncedWithTheirBytesAndNotAsAReclamation(t *testing.T) {
+	logger, logged := captureLog(t)
+	sweeper := &stubSweeper{result: store.Reclamation{Kept: 4, KeptBytes: 8326677}}
+
+	reclaimSegDir(logger, sweeper, configWithChannels("ladder"))
+
+	line := logged.String()
+	if strings.Contains(line, "reclaimed a previous run") {
+		t.Errorf("a sweep that only kept packs announced a reclamation:\n%s", line)
+	}
+	for _, want := range []string{"kept a previous run's committed packs", "packs=4", "bytes=8326677"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the kept-packs line does not mention %q:\n%s", want, line)
+		}
+	}
+}
+
+// TestACrashRestartReportsBothHalvesSeparately: the sweep after a SIGKILL
+// unlinks the footer-less packs and keeps the committed ones in the same pass,
+// and an operator needs both numbers. One line with both would have to choose a
+// verb for a sweep that did two opposite things.
+func TestACrashRestartReportsBothHalvesSeparately(t *testing.T) {
+	logger, logged := captureLog(t)
+	sweeper := &stubSweeper{result: store.Reclamation{Packs: 2, Bytes: 939742, Kept: 2, KeptBytes: 7386935}}
+
+	reclaimSegDir(logger, sweeper, configWithChannels("ladder"))
+
+	line := logged.String()
+	if !strings.Contains(line, "reclaimed a previous run's unusable packs") {
+		t.Errorf("the footer-less half was not reported:\n%s", line)
+	}
+	if !strings.Contains(line, "kept a previous run's committed packs") {
+		t.Errorf("the committed half was not reported:\n%s", line)
+	}
+	if strings.Contains(line, "level=ERROR") || strings.Contains(line, "level=WARN") {
+		t.Errorf("an ordinary crash recovery was reported as a problem:\n%s", line)
 	}
 }
 
@@ -191,34 +161,55 @@ func TestAStrayFileIsNotReportedAsAReclamation(t *testing.T) {
 func TestASweptCleanDirectoryIsSilent(t *testing.T) {
 	logger, logged := captureLog(t)
 
-	reclaimSegDir(logger, &stubSweeper{}, stubHistory{}, configWithChannels("demo"), time.Now())
+	reclaimSegDir(logger, &stubSweeper{}, configWithChannels("demo"))
 
 	if logged.Len() != 0 {
 		t.Errorf("a sweep with nothing to do logged:\n%s", logged)
 	}
 }
 
-// TestTheSweepIsToldWhichChannelsMayResume is the wiring, and it is worth its
-// own test because the two halves are written apart: the projection decides,
-// the tier obeys, and a root that computed the list and then swept with nil
-// would delete a resumed channel's window with both halves individually
-// correct.
-func TestTheSweepIsToldWhichChannelsMayResume(t *testing.T) {
-	logger, _ := captureLog(t)
-	now := time.Now()
-	sweeper := &stubSweeper{}
-	history := stubHistory{
-		events: map[api.ChannelID][]api.TimelineEvent{
-			"resumed": {api.ConfigurationOpened{ConfigID: 9, Opened: now.Add(-time.Minute)}},
-		},
-	}
+// TestAnUnmarkedDirectoryIsReportedAsUntouched. Adoption is the one outcome
+// where the node deliberately leaves the quota understating the volume for one
+// run, so it is a Warn and it says that nothing was counted — an operator who
+// reads it and does nothing has chosen the delay knowingly.
+func TestAnUnmarkedDirectoryIsReportedAsUntouched(t *testing.T) {
+	logger, logged := captureLog(t)
+	sweeper := &stubSweeper{result: store.Reclamation{Adopted: true, Foreign: 3}}
 
-	reclaimSegDir(logger, sweeper, history, configWithChannels("resumed", "fresh"), now)
+	reclaimSegDir(logger, sweeper, configWithChannels("demo"))
+
+	line := logged.String()
+	if !strings.Contains(line, "level=WARN") {
+		t.Errorf("an unmarked directory was not reported at WARN:\n%s", line)
+	}
+	if !strings.Contains(line, "nothing was counted") {
+		t.Errorf("the adoption line does not say the quota is short:\n%s", line)
+	}
+}
+
+// TestTheSweepIsToldWhichChannelsAreConfigured is the wiring, and it is worth
+// its own test because the two halves are written apart: the root names the
+// channels whose media may stay, the tier decides pack by pack, and a root that
+// swept with nil would delete every channel's committed window with both halves
+// individually correct.
+//
+// The list is *configured* channels rather than resumable ones, which is the
+// correction the SIGKILL defect forced: the old projection answered "none" on
+// every start, because internal/timeline's log does not outlive the process.
+func TestTheSweepIsToldWhichChannelsAreConfigured(t *testing.T) {
+	logger, _ := captureLog(t)
+	sweeper := &stubSweeper{}
+
+	reclaimSegDir(logger, sweeper, configWithChannels("ladder", "demo"))
 
 	if sweeper.called != 1 {
 		t.Fatalf("the sweep ran %d times, want once", sweeper.called)
 	}
-	if len(sweeper.asked) != 1 || sweeper.asked[0] != api.ChannelID("resumed") {
-		t.Fatalf("the sweep was told %v may resume, want [resumed]", sweeper.asked)
+	got := map[api.ChannelID]bool{}
+	for _, id := range sweeper.asked {
+		got[id] = true
+	}
+	if len(got) != 2 || !got["ladder"] || !got["demo"] {
+		t.Fatalf("the sweep was told %v is configured, want both channels", sweeper.asked)
 	}
 }

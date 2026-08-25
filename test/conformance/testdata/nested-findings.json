@@ -1,0 +1,51 @@
+{
+  "messages": [
+    {
+      "errorRequirementLevel": 1,
+      "errorComment": "Top-level playlist finding",
+      "errorDetail": "multivariant detail"
+    }
+  ],
+  "variants": [
+    {
+      "messages": [
+        {
+          "errorRequirementLevel": 1,
+          "errorComment": "Variant finding",
+          "errorDetail": "variant v720"
+        }
+      ],
+      "discontinuities": [
+        {
+          "messages": [
+            {
+              "errorRequirementLevel": 4,
+              "errorComment": "Discontinuity finding",
+              "errorDetail": "discontinuity 0"
+            }
+          ],
+          "segments": [
+            {
+              "messages": [
+                {
+                  "errorRequirementLevel": 4,
+                  "errorComment": "Framerate change without discontinuity tag",
+                  "errorDetail": "variant v720 segment 4"
+                }
+              ]
+            },
+            {
+              "messages": [
+                {
+                  "errorRequirementLevel": 4,
+                  "errorComment": "Framerate change without discontinuity tag",
+                  "errorDetail": "variant v720 segment 5"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

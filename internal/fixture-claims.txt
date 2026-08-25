@@ -1,0 +1,11 @@
+# Fixture adversity contract: <id> <tier> <package> <test> <motivating defect>.
+# Sorted by claim ID. internal/fixtureclaims_test.go checks this file against
+# every `Fixture claim:` marker in the module in both directions.
+
+adaptive-composition-offsets hermetic internal/packager TestTheReorderedFixtureActuallyReorders 794981c
+audio-leads-video-at-reanchor hermetic internal/channel TestALeadingAudioFrameWritesNoSegmentBelowTheReanchor 50e0e85
+independent-mux-offsets hermetic internal/timing TestAMixedRateLadderTakesTheAnchoringLegsRate 1bbc46c
+mono-aac hermetic internal/demux TestTheMonoCaptureKeepsOneChannelThroughThePipeline 6fcac78
+multiple-configurations hermetic internal/output TestTheHLSWindowAcrossAReconfigurationFetchesEveryPositionItLists ab2c9e3
+noninstant-completion-phase live internal/live TestWatermarkTracksCompletedPositions dff6322
+renditions-disagree-on-cadence hermetic internal/channel TestOneRenditionWithItsOwnCadenceFailsTheChannel 45a6efd

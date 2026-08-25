@@ -23,7 +23,7 @@
 // docs/ffmpeg-references.md. A test fixture derived from a command nobody else has
 // is not reproducible.
 //
-// There are two captures, and the second one exists because of what the first one
+// There are three captures. The second exists because of what the first one
 // left uncovered. capture.ts is `-bf 0` — decode order is presentation order and
 // every composition offset is zero — which was the right call for the fixture every
 // trunk test runs first, and which also meant that for four phases *nothing* in this
@@ -32,7 +32,9 @@
 // and the packager's chunk boundary), the last of them by Apple's
 // mediastreamvalidator. capture-bframes.ts is the same six seconds with `-bf 3
 // -b_strategy 1`: adaptive B-frames, so the reorder depth varies within the clip
-// rather than being one constant a fixture could accidentally satisfy.
+// rather than being one constant a fixture could accidentally satisfy. The third
+// keeps the baseline video but uses mono AAC, so channel-count propagation is no
+// longer tested only at the stereo value once hardcoded by the packager.
 package main
 
 import (
@@ -54,13 +56,18 @@ import (
 
 // captures are the committed transport streams and the files each one derives.
 // A capture joins the lane by being listed here and by having its command in
-// docs/ffmpeg-references.md; nothing else knows there are two.
+// docs/ffmpeg-references.md; nothing else knows there are three.
 var captures = []capture{
 	{ts: "testdata/capture.ts", fixture: "testdata/units.fixture", golden: "testdata/units.golden"},
 	{
 		ts:      "testdata/capture-bframes.ts",
 		fixture: "testdata/units-bframes.fixture",
 		golden:  "testdata/units-bframes.golden",
+	},
+	{
+		ts:      "testdata/capture-mono.ts",
+		fixture: "testdata/units-mono.fixture",
+		golden:  "testdata/units-mono.golden",
 	},
 }
 

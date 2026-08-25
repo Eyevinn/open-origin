@@ -496,17 +496,28 @@ func TestAStalledTrackIsNotAdvertisedPastWhatItProduced(t *testing.T) {
 	}
 }
 
-// TestAConfigurationThatHasProducedNothingAdvertisesNothing is the case that
-// actually froze hls.js in Phase 4's item 2. A reconfiguration mints a ConfigID
-// whose positions run from its anchor, and the predictive window starts listing
-// them as their nominal ends pass — so an encoder that dies across the boundary
-// leaves a whole window advertised before anything has written a byte into the
-// new namespace, and long before any deadline can fire.
+// TestAConfigurationThatHasProducedNothingAdvertisesNoneOfItsOwnPositions is
+// the case that actually froze hls.js in Phase 4's item 2, and it is now two
+// claims rather than one.
 //
-// The seed is what covers it: a writer states the position before its first from
-// the moment it opens, so absence of a watermark never has to stand in for
-// "nothing yet".
-func TestAConfigurationThatHasProducedNothingAdvertisesNothing(t *testing.T) {
+// A reconfiguration mints a ConfigID whose positions run from its anchor, and
+// the predictive window starts listing them as their nominal ends pass — so an
+// encoder that dies across the boundary would leave a whole window advertised
+// before anything had written a byte into the new namespace, and long before any
+// deadline could fire. The watermark is what covers it: a writer states the
+// position before its first from the moment it opens, so absence of a watermark
+// never has to stand in for "nothing yet". That half is unchanged.
+//
+// What changed is the other half. This used to assert that the whole document
+// was empty, because the playlist was clipped to the Configuration in force — and
+// an empty level is what hls.js escalates to networkError/levelEmptyError with
+// fatal=true on a rendition with no alternate, measured at 1 of 3 reconfiguration
+// boundaries (24-manual-verification-dash-periods.md). Empty was honest about the
+// new Configuration and wrong about the channel: the previous Configuration's
+// tail is still inside the window and the origin still serves it. So the new
+// Configuration advertises none of its own positions, and the document is not
+// empty.
+func TestAConfigurationThatHasProducedNothingAdvertisesNoneOfItsOwnPositions(t *testing.T) {
 	origin, written := fixture(t)
 
 	// A second Configuration on the same channel, opened and then silent.
@@ -546,18 +557,32 @@ func TestAConfigurationThatHasProducedNothingAdvertisesNothing(t *testing.T) {
 	}
 	playlist := string(body)
 
-	if strings.Contains(playlist, "#EXTINF:") {
-		t.Errorf("a Configuration that has produced nothing advertised segments:\n%s", playlist)
+	// Not one position of the silent Configuration, which is the watermark
+	// doing its job — eight seconds past the boundary the predictive edge is
+	// four positions above the handover and every one of them would 404.
+	if strings.Contains(playlist, "../2/v720/") {
+		t.Errorf("a Configuration that has produced nothing advertised its own positions:\n%s", playlist)
 	}
-	// Still a live playlist rather than an error: a client reloads it, which is
-	// the posture a Configuration that opened this second has always taken.
-	if !strings.Contains(playlist, "#EXT-X-MAP") || strings.Contains(playlist, "#EXT-X-ENDLIST") {
-		t.Errorf("the empty window is not a live playlist a client would reload:\n%s", playlist)
+
+	// And the document is not empty: the previous Configuration's tail is still
+	// inside the window, addressed under its own configID and its own init.
+	listed := listedSegments(playlist)
+	if len(listed) == 0 {
+		t.Fatalf("the window straddling a reconfiguration is empty, which is the level hls.js "+
+			"escalates to a fatal error on a rendition with no alternate:\n%s", playlist)
 	}
-	// And it is the new Configuration's document, so the emptiness is not just
-	// the projection having missed the reconfiguration entirely.
-	if !strings.Contains(playlist, "../2/v720/init-1.mp4") {
-		t.Errorf("the playlist does not describe configuration 2:\n%s", playlist)
+	for _, seg := range listed {
+		uri := fmt.Sprintf("/channels/ch-a/1/v720/%d.m4s", seg)
+		if _, segment := get(t, origin, uri); segment.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200 — the tail is listed and does not serve", uri, segment.Code)
+		}
+	}
+	if !strings.Contains(playlist, `#EXT-X-MAP:URI="../1/v720/init-1.mp4"`) {
+		t.Errorf("the tail is listed under an init that is not its own:\n%s", playlist)
+	}
+	// Still a live playlist rather than an error: a client reloads it.
+	if strings.Contains(playlist, "#EXT-X-ENDLIST") {
+		t.Errorf("a live playlist was closed:\n%s", playlist)
 	}
 }
 

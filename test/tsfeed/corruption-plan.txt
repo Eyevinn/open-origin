@@ -1,0 +1,3 @@
+# Deterministic Phase 4 live scenario input for tsfeed.py.
+# Pass the second line as --plan and use --seed 20260820.
+clean:8,bitflip:4,syncloss:4,header:4,truncate:4,garbage:4,drop:4,jumbo:4,runt:4,clean:8

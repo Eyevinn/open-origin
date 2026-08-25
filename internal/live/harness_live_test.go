@@ -1,0 +1,423 @@
+//go:build live
+
+package live
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type Ports struct{ Control, Public, Hi, Mid, Lo, RelayHi, RelayMid, RelayLo int }
+
+type Process struct {
+	name string
+	cmd  *exec.Cmd
+	mu   sync.Mutex
+	log  bytes.Buffer
+	done chan struct{}
+	exit error
+}
+
+func (p *Process) text() string { p.mu.Lock(); defer p.mu.Unlock(); return p.log.String() }
+
+func processText(p *Process) string {
+	if p == nil {
+		return "<not started>"
+	}
+	return p.text()
+}
+
+type lockedWriter struct{ process *Process }
+
+func (w lockedWriter) Write(body []byte) (int, error) {
+	w.process.mu.Lock()
+	defer w.process.mu.Unlock()
+	return w.process.log.Write(body)
+}
+
+type Harness struct {
+	t                                                  *testing.T
+	tmp                                                string
+	ports                                              Ports
+	feed, node, relay                                  *Process
+	retired                                            []*Process
+	control, public                                    *http.Client
+	controlBase, publicBase                            string
+	configPath                                         string
+	multicastGroup, multicastLocal, multicastInterface string
+	taps                                               map[string]*udpPTSTap
+	closed                                             bool
+}
+
+var portAllocation sync.Mutex
+
+func reservePorts(t *testing.T) Ports {
+	t.Helper()
+	portAllocation.Lock()
+	defer portAllocation.Unlock()
+	listeners := make([]net.Listener, 0, 2)
+	for range 2 {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, listener)
+	}
+	ports := make([]int, 0, 5)
+	for i, listener := range listeners {
+		_ = i
+		ports = append(ports, listener.Addr().(*net.TCPAddr).Port)
+		_ = listener.Close()
+	}
+	sockets := make([]*net.UDPConn, 0, 6)
+	for range 6 {
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sockets = append(sockets, socket)
+	}
+	for _, socket := range sockets {
+		ports = append(ports, socket.LocalAddr().(*net.UDPAddr).Port)
+		_ = socket.Close()
+	}
+	return Ports{ports[0], ports[1], ports[2], ports[3], ports[4], ports[5], ports[6], ports[7]}
+}
+
+func newHarness(t *testing.T, template string) *Harness {
+	t.Helper()
+	h := &Harness{t: t, tmp: t.TempDir(), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
+	if template == "multicast" {
+		h.multicastLocal = os.Getenv("LIVE_MULTICAST_LOCALADDR")
+		var resolveErr error
+		h.multicastInterface, resolveErr = interfaceNameForIP(h.multicastLocal)
+		if resolveErr != nil {
+			t.Fatal(resolveErr)
+		}
+		h.multicastGroup = fmt.Sprintf("239.192.%d.%d", time.Now().UnixNano()>>8&255, time.Now().UnixNano()&255)
+	}
+	t.Cleanup(h.Close)
+	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(h.tmp, "scenario.cue")
+	h.configPath = configPath
+	for attempt := 1; attempt <= 3; attempt++ {
+		h.ports = reservePorts(t)
+		h.controlBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Control)
+		h.publicBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Public)
+		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconvQuote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface}
+		rendered, renderErr := RenderTemplate(body, replacements)
+		if renderErr != nil {
+			t.Fatal(renderErr)
+		}
+		if err := os.WriteFile(configPath, rendered, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if template != "multicast" {
+			h.startTaps()
+		}
+		h.startFeed()
+		h.WaitFor(15*time.Second, "ffmpeg frame progress", func() (bool, string, error) {
+			log := processText(h.feed)
+			return strings.Contains(log, "frame="), log, nil
+		})
+		h.startNode()
+		if h.waitForNodeStartup(10 * time.Second) {
+			return h
+		}
+		log := processText(h.node)
+		if !strings.Contains(log, "address already in use") || attempt == 3 {
+			t.Fatalf("fluxpackr did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
+		}
+		stopProcess(h.node)
+		stopProcess(h.feed)
+		h.stopTaps()
+		h.node, h.feed, h.relay = nil, nil, nil
+	}
+	t.Fatal("unreachable")
+	return nil
+}
+
+func (h *Harness) startNode() {
+	h.node = startProcess(h.t, "fluxpackr", os.Getenv("FLUXPACKR_BIN"), "serve", "-config", h.configPath)
+}
+
+func (h *Harness) restartNode() {
+	h.startNode()
+	if !h.waitForNodeStartup(10 * time.Second) {
+		h.t.Fatalf("restarted fluxpackr did not become ready\n%s", h.diagnostics("restart", nil))
+	}
+}
+
+func (h *Harness) waitForNodeStartup(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		log := processText(h.node)
+		if strings.Contains(log, "fluxpackr serving") {
+			return true
+		}
+		if strings.Contains(log, "address already in use") {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}
+
+func startProcess(t *testing.T, name, command string, args ...string) *Process {
+	t.Helper()
+	if command == "" {
+		t.Fatalf("%s command is empty", name)
+	}
+	p := &Process{name: name, done: make(chan struct{})}
+	p.cmd = exec.Command(command, args...)
+	p.cmd.Stdout, p.cmd.Stderr = lockedWriter{p}, lockedWriter{p}
+	if err := p.cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", name, err)
+	}
+	go func() {
+		err := p.cmd.Wait()
+		p.mu.Lock()
+		p.exit = err
+		p.mu.Unlock()
+		close(p.done)
+	}()
+	return p
+}
+
+func (p *Process) exitStatus() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exit
+}
+
+func (p *Process) hasExited() bool {
+	if p == nil {
+		return true
+	}
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Harness) startFeed() {
+	if h.multicastGroup != "" {
+		args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-f", "mpegts", fmt.Sprintf("udp://%s:%d?pkt_size=1316&localaddr=%s", h.multicastGroup, h.ports.Hi, h.multicastLocal), "-progress", "pipe:1", "-nostats"}
+		h.feed = startProcess(h.t, "ffmpeg multicast", "ffmpeg", args...)
+		return
+	}
+	h.startFeedWithSizes("640x360", "480x270", "320x180")
+}
+
+func (h *Harness) startFeedWithSizes(hi, mid, lo string) {
+	args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a", "-s:v", hi, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "96k", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayHi),
+		"-map", "0:v", "-map", "1:a", "-s:v", mid, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "96k", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayMid),
+		"-map", "0:v", "-map", "1:a", "-s:v", lo, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "96k", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayLo), "-progress", "pipe:1", "-nostats"}
+	h.feed = startProcess(h.t, "ffmpeg", "ffmpeg", args...)
+}
+
+func (h *Harness) stopFeed() {
+	stopProcess(h.feed)
+	h.retired = append(h.retired, h.feed)
+	h.feed = nil
+}
+
+func (h *Harness) restartFeed() {
+	h.startFeed()
+	h.WaitFor(15*time.Second, "restarted ffmpeg frame progress", func() (bool, string, error) {
+		log := processText(h.feed)
+		return strings.Contains(log, "frame="), log, nil
+	})
+}
+
+func (h *Harness) stopNode(signal os.Signal) {
+	if h.node == nil {
+		return
+	}
+	_ = h.node.cmd.Process.Signal(signal)
+	select {
+	case <-h.node.done:
+	case <-time.After(3 * time.Second):
+		_ = h.node.cmd.Process.Kill()
+		<-h.node.done
+	}
+	h.retired = append(h.retired, h.node)
+	h.node = nil
+}
+
+func (h *Harness) startRelay() {
+	h.startTap("lo", h.ports.RelayLo, h.ports.Lo)
+}
+
+func (h *Harness) stopRelay() {
+	if tap := h.taps["lo"]; tap != nil {
+		tap.Close()
+		delete(h.taps, "lo")
+	}
+}
+
+func (h *Harness) restartRelay() { h.startRelay() }
+
+func (h *Harness) startTaps() {
+	h.taps = make(map[string]*udpPTSTap)
+	h.startTap("hi", h.ports.RelayHi, h.ports.Hi)
+	h.startTap("mid", h.ports.RelayMid, h.ports.Mid)
+	h.startTap("lo", h.ports.RelayLo, h.ports.Lo)
+}
+
+func (h *Harness) startTap(name string, listen, target int) {
+	tap, err := newUDPPTSTap(listen, target)
+	if err != nil {
+		h.t.Fatalf("start %s PTS tap: %v", name, err)
+	}
+	h.taps[name] = tap
+}
+
+func (h *Harness) stopTaps() {
+	for _, tap := range h.taps {
+		tap.Close()
+	}
+	h.taps = nil
+}
+
+func (h *Harness) metric(name string) (float64, bool, string, error) {
+	body, err := h.metrics()
+	if err != nil {
+		return 0, false, string(body), err
+	}
+	value, ok := ParseMetrics(body)[name]
+	return value, ok, string(body), nil
+}
+
+func (h *Harness) WaitFor(timeout time.Duration, description string, observe func() (bool, string, error)) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last string
+	var lastErr error
+	for time.Now().Before(deadline) {
+		ok, observation, err := observe()
+		last, lastErr = observation, err
+		if err == nil && ok {
+			return
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-h.t.Context().Done():
+			h.t.Fatalf("%s\n%s", description, h.diagnostics(last, lastErr))
+		}
+	}
+	h.t.Fatalf("timed out waiting for %s\n%s", description, h.diagnostics(last, lastErr))
+}
+
+func (h *Harness) get(client *http.Client, target string) ([]byte, int, error) {
+	response, err := client.Get(target)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	return body, response.StatusCode, err
+}
+
+func (h *Harness) metrics() ([]byte, error) {
+	body, status, err := h.get(h.control, h.controlBase+"/metrics")
+	if err == nil && status != 200 {
+		err = fmt.Errorf("metrics status %d", status)
+	}
+	return body, err
+}
+
+func (h *Harness) diagnostics(last string, err error) string {
+	return fmt.Sprintf("last=%q error=%v\nfeed:\n%s\nnode:\n%s\nrelay:\n%s", last, err, processText(h.feed), processText(h.node), processText(h.relay))
+}
+
+func stopProcess(p *Process) {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(os.Interrupt)
+	select {
+	case <-p.done:
+	case <-time.After(3 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
+}
+
+func (h *Harness) Close() {
+	if h.closed {
+		return
+	}
+	h.closed = true
+	stopProcess(h.node)
+	stopProcess(h.feed)
+	stopProcess(h.relay)
+	h.stopTaps()
+	for _, port := range []int{h.ports.Control, h.ports.Public} {
+		if port == 0 {
+			continue
+		}
+		listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			h.t.Errorf("owned port %d remains bound: %v", port, err)
+			continue
+		}
+		_ = listener.Close()
+	}
+	for _, port := range []int{h.ports.Hi, h.ports.Mid, h.ports.Lo, h.ports.RelayHi, h.ports.RelayMid, h.ports.RelayLo} {
+		if port == 0 {
+			continue
+		}
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
+		if err != nil {
+			h.t.Errorf("owned UDP port %d remains bound: %v", port, err)
+			continue
+		}
+		_ = socket.Close()
+	}
+	if h.t.Failed() {
+		h.persistReport("failure", nil)
+	}
+}
+
+func (h *Harness) persistReport(kind string, evidence any) string {
+	root := os.Getenv("LIVE_REPORT_DIR")
+	if root == "" {
+		root = filepath.Join(h.tmp, "reports")
+	}
+	dir := filepath.Join(root, strings.ReplaceAll(h.t.Name(), "/", "-")+"-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		h.t.Errorf("creating report: %v", err)
+		return ""
+	}
+	sha, _ := exec.Command("git", "rev-parse", "HEAD").Output()
+	ffmpeg, _ := exec.Command("ffmpeg", "-version").Output()
+	report := map[string]any{"kind": kind, "test": h.t.Name(), "at": time.Now().UTC(), "sha": strings.TrimSpace(string(sha)), "go": runtime.Version(), "ffmpeg": strings.SplitN(string(ffmpeg), "\n", 2)[0], "evidence": evidence}
+	body, _ := json.MarshalIndent(report, "", "  ")
+	_ = os.WriteFile(filepath.Join(dir, "report.json"), body, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "feed.log"), []byte(processText(h.feed)), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "node.log"), []byte(processText(h.node)), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "relay.log"), []byte(processText(h.relay)), 0o644)
+	for i, process := range h.retired {
+		_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("retired-%02d-%s.log", i, strings.ReplaceAll(process.name, " ", "-"))), []byte(processText(process)), 0o644)
+	}
+	return dir
+}

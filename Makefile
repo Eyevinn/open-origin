@@ -2,8 +2,9 @@
 # a developer does not have, so a release build is reproducible locally by
 # definition and the ldflags stamping recipe exists in exactly one place.
 #
-# A clean clone needs the Go toolchain and nothing else: golangci-lint and cue
-# are pinned as tool dependencies in go.mod and run through `go tool`.
+# A clean clone needs the Go toolchain and Python 3 stdlib: golangci-lint and cue
+# are pinned as tool dependencies in go.mod and run through `go tool`, while the
+# conformance verdict unit tests deliberately have no Python package dependencies.
 
 VERSION ?= $(shell git describe --tags --always --dirty)
 COMMIT  ?= $(shell git rev-parse HEAD)
@@ -28,10 +29,18 @@ CHANNEL ?= demo
 MSV_TIMEOUT ?= 300
 MSV_OUT     ?= /tmp/fluxpackr-conformance
 
-.PHONY: check build test golden lint api-deps api-freeze generate oracle oracle-check fixtures fixtures-check fuzz-targets fuzz conformance clean
+LIVE_REPEAT ?= 12
+LIVE_REPORT_DIR ?= /tmp/fluxpackr-live
+LIVE_DIAG_DURATION ?= 5m
+
+PKG ?= ./...
+RUN ?=
+GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
+
+.PHONY: check build test golden race cover conformance-verdict-check handover-facts lint api-deps api-freeze generate oracle oracle-check fixtures fixtures-check fuzz-targets fuzz conformance live live-diagnose clean
 
 ## check: build, test, lint, and the two pkg/api gates — the one command CI runs
-check: build test lint api-deps api-freeze
+check: build test lint api-deps api-freeze conformance-verdict-check
 
 ## build: the single static pure-Go binary, version-stamped
 build:
@@ -45,7 +54,53 @@ test:
 ## This target always fails: -update rewrites expectations, so the run that
 ## rewrote them proves nothing. Review the diff, then run `make test`.
 golden:
-	go test ./... -update
+	@git diff --quiet -- ':(glob)**/testdata/**' || { \
+		echo "golden fixtures are already dirty; review them before updating again"; exit 2; }
+	@if go test $(PKG) $(GO_TEST_RUN) -update; then \
+		echo "-update unexpectedly passed; the golden guard is not active"; exit 1; fi
+	@git diff --stat -- ':(glob)**/testdata/**'
+	@go test $(PKG) $(GO_TEST_RUN)
+	@git diff --quiet -- ':(glob)**/testdata/**' || { \
+		echo "goldens updated and verified; review the diff, then run make test"; exit 1; }
+
+## race: repeat the whole suite under the race detector.
+race:
+	go test -race -count=2 ./...
+
+## cover: write whole-tree coverage and print the per-function report.
+cover:
+	go test -coverpkg=./... -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out
+
+## conformance-verdict-check: the fail-closed Apple report parser's stdlib tests.
+conformance-verdict-check:
+	python3 -m unittest discover -s hack/conformance -p 'test_*.py'
+
+## handover-facts: print the reproducible state after both verification gates.
+handover-facts: check oracle-check
+	@printf 'sha: '; git rev-parse HEAD
+	@printf 'tree: '; test -z "$$(git status --short)" && echo clean || git status --short
+	@printf 'freeze: '; grep -m1 -E '[0-9]+ frozen.*[0-9]+ provisional' docs/interface-freeze.md
+	@echo 'check: green'
+	@echo 'oracle-check: green and current'
+
+## live: run the evidence-driven live scenarios with repository-built code.
+## NEEDS FFMPEG. It is intentionally outside check.
+live: build
+	@command -v ffmpeg >/dev/null || { echo "make live needs ffmpeg"; exit 1; }
+	@command -v python3 >/dev/null || { echo "make live needs python3"; exit 1; }
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPEAT=$(LIVE_REPEAT) \
+		LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		go test -tags live -count=1 -v ./internal/live $(GO_TEST_RUN)
+
+## live-diagnose: reproduce and retain evidence for the known gap finding.
+live-diagnose: build
+	@command -v ffmpeg >/dev/null || { echo "make live-diagnose needs ffmpeg"; exit 1; }
+	@command -v python3 >/dev/null || { echo "make live-diagnose needs python3"; exit 1; }
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_DIAGNOSE=1 \
+		LIVE_DIAG_DURATION=$(LIVE_DIAG_DURATION) \
+		go test -tags live -count=1 -v ./internal/live \
+		-run '^TestReproducesOpenEveryPositionMarkedFinding$$'
 
 ## lint: vet plus the pinned golangci-lint
 lint:
@@ -104,12 +159,12 @@ oracle-check:
 ## in docs/ffmpeg-references.md, so this is reproducible — but it is not hermetic,
 ## which is why it is a target rather than a test.
 ##
-## Two captures. capture.ts is `-bf 0` because the fixture every trunk test runs
+## Three captures. capture.ts is `-bf 0` because the fixture every trunk test runs
 ## first should test one thing at a time; capture-bframes.ts is the same six seconds
 ## with `-bf 3 -b_strategy 1`, because for four phases the first one being the only
-## one meant nothing in this tree carried a composition offset and three defects
-## landed in that gap. See docs/ffmpeg-references.md and the `## conformance`
-## comment below.
+## one meant nothing in this tree carried a composition offset. capture-mono.ts
+## changes only `-ac 2` to `-ac 1`, guarding channel-count propagation through
+## demux and packaging. See docs/ffmpeg-references.md.
 fixtures:
 	cd internal/channel && go run gen.go
 

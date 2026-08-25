@@ -1,0 +1,25 @@
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: {
+		hi: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]
+		}
+		mid: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}
+			tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]
+		}
+		lo: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_LO_PORT@}
+			tracks: [{name: "v540", kind: "video", bandwidth: 900000}]
+		}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+	startPolicy: "strict"
+}

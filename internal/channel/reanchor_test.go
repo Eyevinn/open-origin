@@ -1,9 +1,15 @@
 package channel
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
@@ -399,4 +405,247 @@ type countingReanchors struct {
 func (c *countingReanchors) Reanchored(intervalID uint64) {
 	c.reanchors++
 	c.intervals = intervalID
+}
+
+// --- the runt segment at a re-anchor ---------------------------------------
+
+// The restart the runt segment needs: four seconds of clean feed, six seconds of
+// nothing, then the encoder back with audio one AAC frame ahead of video. Six
+// seconds rather than one d, so that the position immediately below the new
+// anchor is unambiguously inside the outage and not merely the cell the feed
+// stopped in.
+const (
+	restartFrame = 100 // 4 s at 25 fps, and a grid boundary
+	outageFrames = 150 // 6 s, three whole grid positions
+)
+
+// restartAfterOutage is restartUnits with the two facts a live encoder restart
+// has and that fixture deliberately leaves out: the feed is *gone* while the
+// encoder is down, and it comes back with audio a frame ahead of video.
+//
+// Both are load-bearing, and neither is decoration. The outage is what leaves the
+// grid cells below the new anchor genuinely empty, so one frame written into one
+// of them is a whole segment rather than a position the store refuses. The lead
+// is TIME-4's interleaving: a mux emits the frame whose presentation time comes
+// next, so the first AAC frame of a restart routinely precedes the IDR ADR-0002
+// snaps the anchor from — which puts that one frame, and nothing else, below the
+// Interval it belongs to.
+//
+// The lead is expressed as the resumed video starting one AAC frame *after* its
+// own zero rather than as a negative audio timestamp. That is what a muxer
+// actually puts on the wire, and a negative PTS would be a second thing for a
+// reader of this fixture to hold in their head for no gain.
+func restartAfterOutage(base time.Time, restartAt, outage int, lead int64) []api.MediaUnit {
+	const frames = 450
+
+	videoSets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf720SPS, reconfPPS}}
+	audioSets := &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{reconfASC}}
+
+	resumeAt := restartAt + outage
+	resumePTS := int64(resumeAt) * reconfVideoStep
+
+	var units []api.MediaUnit
+	for frame := range frames {
+		if frame >= restartAt && frame < resumeAt {
+			// The encoder is down. Nothing is on the wire, and the wall clock
+			// carries on regardless — which is the whole of what an outage is.
+			continue
+		}
+
+		elapsed := int64(frame) * reconfVideoStep
+		pts := elapsed
+		randomAccess := frame%reconfGOP == 0
+		if frame >= resumeAt {
+			// The resumed encoder counts from zero again, and its first picture is
+			// an IDR whatever the cadence would have put there: a decoder joining
+			// the new stream has nowhere else to start.
+			pts = elapsed - resumePTS + lead
+			randomAccess = frame == resumeAt || (frame-resumeAt)%reconfGOP == 0
+		}
+
+		unit := api.MediaUnit{
+			TrackID:      "v720",
+			Payload:      []byte{0x00, 0x00, 0x00, 0x01, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    base.Add(time.Duration(elapsed) * time.Second / 90000),
+			RandomAccess: randomAccess,
+		}
+		if frame == 0 || frame == resumeAt {
+			unit.ParamSets = videoSets
+		}
+		units = append(units, unit)
+	}
+
+	for frame := 0; int64(frame)*reconfAudioStep < int64(frames)*reconfVideoStep; frame++ {
+		elapsed := int64(frame) * reconfAudioStep
+		if elapsed >= int64(restartAt)*reconfVideoStep && elapsed < resumePTS {
+			continue
+		}
+
+		pts := elapsed
+		if elapsed >= resumePTS {
+			pts = elapsed - resumePTS
+		}
+
+		unit := api.MediaUnit{
+			TrackID:      "a-main",
+			Payload:      []byte{0x21, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    base.Add(time.Duration(elapsed) * time.Second / 90000),
+			RandomAccess: true,
+		}
+		if frame == 0 {
+			unit.ParamSets = audioSets
+		}
+		units = append(units, unit)
+	}
+
+	sort.SliceStable(units, func(i, j int) bool { return units[i].ArrivalTS.Before(units[j].ArrivalTS) })
+	return units
+}
+
+// drainUnits runs a hand-built stream through a real Sink, a real store and a
+// real timeline.
+func drainUnits(t *testing.T, units []api.MediaUnit) trunkRun {
+	t.Helper()
+
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	sink := NewSink(sinkOptions(segments, events, sinkEpoch))
+
+	in := make(chan api.MediaUnit)
+	go func() {
+		defer close(in)
+		for _, unit := range units {
+			in <- unit
+		}
+	}()
+
+	if err := sink.Drain(t.Context(), in); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	return trunkRun{sink: sink, segments: segments, events: events}
+}
+
+// TestALeadingAudioFrameWritesNoSegmentBelowTheReanchor is the runt segment,
+// reproduced.
+//
+// At an encoder restart the anchor is snapped from a video IDR's arrival
+// (ADR-0002), so audio that leads that IDR by one AAC frame maps below the grid
+// boundary the new Interval opened at. The packager used to open that cell and
+// write the single frame into it as a whole segment — measured live as
+// `bytes=420 moofs=1 trun0_samples=1`, `tfdt` exactly 1024 ticks below the new
+// Interval's first position — and the media playlist then advertised 21 ms of
+// media as `#EXTINF:2.000`, unmarked, on the *old* side of
+// `#EXT-X-DISCONTINUITY`. hls.js fetched it once and never asked for that
+// rendition again: a permanent stall with no fatal error and no non-200, four
+// runs out of four.
+//
+// The assertion is positional rather than a size bound, because a short segment
+// is not by itself a defect — a track whose encoder dies mid-cell completes one
+// short on purpose, and it is marked. What cannot be true is a segment inside the
+// outage: those cells belong to the Interval that has closed, nothing produced
+// them, and both renderers mark them absent. The live probe found exactly this
+// asymmetry — the video and audio tracks' missing runs disagreeing by one
+// position, always the position below the discontinuity — so the two tracks are
+// checked against the same window.
+//
+// Fixture claim: audio-leads-video-at-reanchor.
+func TestALeadingAudioFrameWritesNoSegmentBelowTheReanchor(t *testing.T) {
+	run := drainUnits(t, restartAfterOutage(sinkEpoch, restartFrame, outageFrames, reconfAudioStep))
+
+	opened := reanchoredInterval(t, run)
+	grid := run.grid(t)
+
+	// The cells the outage covers: from the one the feed stopped in through to the
+	// one the new Interval opened at. The fixture stops the feed on a grid boundary
+	// so the first of them is genuinely empty rather than half-written, and that is
+	// asserted rather than assumed — an outage that started mid-cell would leave a
+	// legitimately short segment here and quietly weaken every check below.
+	stopped := sinkEpoch.Add(time.Duration(restartFrame) * reconfVideoStep * time.Second / 90000)
+	if !gridBoundary(grid, stopped) {
+		t.Fatalf("the fixture stops the feed at %s, which is not a grid boundary — "+
+			"the cell it stops in would hold a legitimately short segment", stopped)
+	}
+	from, to := segmentAt(t, grid, stopped), segmentAt(t, grid, opened.Anchor.At)
+	if to-from < 2 {
+		t.Fatalf("the outage covers positions [%d, %d), which is too few to leave the position "+
+			"below the re-anchor empty", from, to)
+	}
+
+	for _, track := range []api.TrackID{"a-main", "v720"} {
+		for _, seg := range storedSegmentsUnderConfig(t, run.segments, 1, track) {
+			if seg < from || seg >= to {
+				continue
+			}
+			t.Errorf("%s wrote segment %d, inside the outage [%d, %d) and below the position "+
+				"Interval %d anchored at: %s",
+				track, seg, from, to, opened.IntervalID, segmentShape(t, run, track, seg))
+		}
+	}
+}
+
+// reanchoredInterval is the second Interval the run opened — the one the restart
+// established.
+func reanchoredInterval(t *testing.T, run trunkRun) api.IntervalOpened {
+	t.Helper()
+
+	for _, event := range run.timelineEvents(t) {
+		if opened, ok := event.(api.IntervalOpened); ok && opened.IntervalID == firstInterval+1 {
+			return opened
+		}
+	}
+	t.Fatal("the run opened no second Interval, so the fixture's restart never re-anchored")
+	return api.IntervalOpened{}
+}
+
+// segmentAt is the grid position of an instant, in the grid's own timescale.
+func segmentAt(t *testing.T, grid timing.Grid, at time.Time) int64 {
+	t.Helper()
+
+	trackGrid, err := grid.Track(grid.Config().Timescale)
+	if err != nil {
+		t.Fatalf("the grid in its own timescale: %v", err)
+	}
+	return trackGrid.Segment(grid.TicksSince(at, grid.Config().Timescale))
+}
+
+// gridBoundary reports whether an instant is the exact start of a grid position.
+func gridBoundary(grid timing.Grid, at time.Time) bool {
+	ticks := grid.TicksSince(at, grid.Config().Timescale)
+	return ticks%grid.Config().SegmentDuration == 0
+}
+
+// segmentShape reads a stored segment the way the live probe read it: byte count,
+// fragment count, samples in the first fragment and the declared decode time.
+// Those four numbers are what turned "hls.js stalls" into a 420-byte one-sample
+// segment, and a counter would have said the position was produced.
+func segmentShape(t *testing.T, run trunkRun, track api.TrackID, seg int64) string {
+	t.Helper()
+
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: run.sink.ConfigID(), Track: track}
+	reader, size, err := run.segments.Read(ref, seg)
+	if err != nil {
+		t.Fatalf("reading %s segment %d: %v", track, seg, err)
+	}
+	body := make([]byte, size)
+	if _, err := reader.ReadAt(body, 0); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("reading %s segment %d: %v", track, seg, err)
+	}
+
+	parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("re-parsing %s segment %d: %v", track, seg, err)
+	}
+	if len(parsed.Segments) != 1 || len(parsed.Segments[0].Fragments) == 0 {
+		t.Fatalf("%s segment %d parsed as %d segments", track, seg, len(parsed.Segments))
+	}
+	fragments := parsed.Segments[0].Fragments
+	return fmt.Sprintf("bytes=%d moofs=%d trun0_samples=%d tfdt=%d",
+		size, len(fragments), len(fragments[0].Moof.Traf.Trun.Samples),
+		fragments[0].Moof.Traf.Tfdt.BaseMediaDecodeTime())
 }

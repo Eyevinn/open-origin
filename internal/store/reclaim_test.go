@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"hash/crc32"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,8 +13,10 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// seedPreviousRun writes what a previous process left on the volume: a marked
-// segdir holding one channel's packs under one ConfigID.
+// seedPreviousRun writes what a crash left on the volume: a marked segdir
+// holding one channel's *footer-less* packs under one ConfigID — the file a
+// SIGKILL mid-partition reliably produces, which is also the only kind of pack
+// the sweep is still allowed to delete out of a configured channel.
 //
 // The paths are spelt out rather than asked of packPath, for the reason
 // packPathIn already gives: the layout is what is under test, and a helper that
@@ -38,6 +41,42 @@ func seedPreviousRun(t *testing.T, dir, channel, configID, track string, partiti
 		bytes += int64(len(body))
 	}
 	return bytes
+}
+
+// seedCommittedPack writes what a previous process left on the volume when its
+// partition *rolled*: media, index and footer, in the layout packPath produces,
+// holding positions [partition*testPartition, +count).
+//
+// The bytes are laid out with encodePackIndex and encodePackFooter rather than
+// by hand, which is the opposite choice from the paths around it and is
+// deliberate. The path is what the sweep matches, so spelling it out is what
+// keeps the test from agreeing with a wrong layout; the footer is what a
+// *reader* parses, and a hand-rolled copy of it here would test this file's
+// idea of a commit record rather than the tier's.
+func seedCommittedPack(t *testing.T, dir, channel, configID, track string, partition, count int64) int64 {
+	t.Helper()
+
+	markSegDir(t, dir)
+	var media []byte
+	var index []packEntry
+	for i := int64(0); i < count; i++ {
+		seg := partition*testPartition + i
+		body := bytesFor(seg)
+		index = append(index, packEntry{seg: seg, offset: int64(len(media)), length: int64(len(body))})
+		media = append(media, body...)
+	}
+	encoded := encodePackIndex(index)
+	footer := encodePackFooter(len(index), crc32.Checksum(encoded, crc32.MakeTable(crc32.Castagnoli)), int64(len(media)))
+
+	path := filepath.Join(dir, channel, configID, track, strconv.FormatInt(partition, 10)+packSuffix)
+	if err := os.MkdirAll(filepath.Dir(path), spillDirMode); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", filepath.Dir(path), err)
+	}
+	whole := append(append(media, encoded...), footer...)
+	if err := os.WriteFile(path, whole, spillFileMode); err != nil {
+		t.Fatalf("WriteFile(%s): %v", path, err)
+	}
+	return int64(len(whole))
 }
 
 // markSegDir writes the marker a previous fluxpackr run would have left.
@@ -82,14 +121,57 @@ func volumeBytes(t *testing.T, dir string) int64 {
 func newSpillIn(t *testing.T, dir string) *Spill {
 	t.Helper()
 
+	return newSpillWith(t, dir, 120*time.Second, 0, nil)
+}
+
+// newSpillWith is a tier over a directory that already has content, which is
+// what every restart is. The window and the quota are arguments because the two
+// questions a kept pack raises — does it age out, and does it count — are
+// answered by those two numbers and nothing else.
+func newSpillWith(t *testing.T, dir string, window time.Duration, quota int64, reporter Reporter) *Spill {
+	t.Helper()
+
 	spill, err := NewSpill(SpillOptions{
 		Dir:       dir,
-		Retention: fixedRetention(Retention{Window: 120 * time.Second, SegmentDuration: testD}),
+		Quota:     quota,
+		Retention: fixedRetention(Retention{Window: window, SegmentDuration: testD}),
+		Reporter:  reporter,
 	})
 	if err != nil {
 		t.Fatalf("NewSpill: %v", err)
 	}
 	return spill
+}
+
+// memoryOver puts a hot tier in front of a tier that has already swept, which a
+// composition root does in that order and no test helper otherwise can: spilling
+// builds both at once, so it can only ever start on an empty volume.
+func memoryOver(spill *Spill, window time.Duration) *Memory {
+	return NewMemory(Options{
+		WriteThrough: spill,
+		Retention:    fixedRetention(Retention{Window: window, SegmentDuration: testD}),
+	})
+}
+
+// quotaTotal reads the number the quota is enforced against, under the lock
+// that owns it. It is defined here rather than on the tier because nothing in
+// the product asks the question — the quota is checked inside Put, where the
+// number already is — and a getter shipped for a test's benefit is a getter the
+// next reader has to work out the intended caller for.
+func (s *Spill) quotaTotal() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.total
+}
+
+// onTheVolume is what segdir holds excluding the marker — the number the tier's
+// own total is a claim about. Every assertion below that compares the two is
+// asking the question the original defect answered wrongly: does this node's
+// idea of how full the volume is match the volume.
+func onTheVolume(t *testing.T, dir string) int64 {
+	t.Helper()
+
+	return volumeBytes(t, dir) - int64(len(segDirMarkerText))
 }
 
 func exists(t *testing.T, path string) bool {
@@ -175,37 +257,255 @@ func TestReclamationRefusesOnceTheTierHasWritten(t *testing.T) {
 	}
 }
 
-// TestAChannelThatMayResumeKeepsItsPacks is the other half of "no live channel's
-// media", and it is the half that is not about ordering. A ConfigID is *not*
-// per-run in this codebase — nextConfigID reuses the prior one when the stream
-// matches the log — so the day a node's event log outlives the process, a
-// restart resumes a Configuration and its packs on disk are live DVR media.
-// Excluding those channels is what keeps this sweep correct in that future
-// rather than merely correct today.
-func TestAChannelThatMayResumeKeepsItsPacks(t *testing.T) {
+// TestACommittedPackSurvivesTheSweepAndReadsBackByteIdentically is the defect
+// the SIGKILL live test measured, in one hermetic pass.
+//
+// The first version of this sweep deleted every pack a previous run left,
+// arguing that a pack is addressable only through the Configuration that wrote
+// it. It is not: Get computes packPath, opens the file and parses the footer off
+// the volume, with no cross-run index to lose — so a committed pack written by
+// another process is media this one can serve, and deleting it is throwing away
+// a window of DVR depth a client has already been told it can seek into.
+//
+// The assertion is the bytes and not the file. A pack that survived the sweep
+// and read back as the wrong segment, or short, would pass an existence check
+// and fail the only thing a viewer cares about.
+func TestACommittedPackSurvivesTheSweepAndReadsBackByteIdentically(t *testing.T) {
 	dir := t.TempDir()
-	seedPreviousRun(t, dir, "ch-a", "1", "v0", 0, 1)
-	seedPreviousRun(t, dir, "ch-b", "7", "v0", 0)
+	const count = 4
+	size := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, count)
 
-	done, err := newSpillIn(t, dir).ReclaimPreviousRuns([]api.ChannelID{"ch-a"})
+	spill := newSpillIn(t, dir)
+	done, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA})
 	if err != nil {
 		t.Fatalf("ReclaimPreviousRuns: %v", err)
 	}
 
-	if done.Kept != 1 {
-		t.Errorf("Kept = %d, want 1 — the resumable channel's tree was not recorded as kept", done.Kept)
+	if done.Packs != 0 || done.Bytes != 0 {
+		t.Errorf("the sweep unlinked %d packs (%d bytes) from a configured channel's committed media",
+			done.Packs, done.Bytes)
 	}
-	for _, partition := range []int64{0, 1} {
-		path := filepath.Join(dir, "ch-a", "1", "v0", strconv.FormatInt(partition, 10)+packSuffix)
-		if !exists(t, path) {
-			t.Errorf("%s was reclaimed; a channel that may resume owns its media", path)
+	if done.Kept != 1 || done.KeptBytes != size {
+		t.Errorf("Kept = %d packs / %d bytes, want 1 / %d", done.Kept, done.KeptBytes, size)
+	}
+	for seg := int64(0); seg < count; seg++ {
+		got, getErr := spill.Get(refFor(trackV0, 1), seg)
+		if getErr != nil {
+			t.Fatalf("segment %d after the sweep: %v — a committed pack was not readable by the next run", seg, getErr)
+		}
+		if want := bytesFor(seg); string(got) != string(want) {
+			t.Fatalf("segment %d read back %q, want %q", seg, got, want)
 		}
 	}
-	if exists(t, filepath.Join(dir, "ch-b")) {
-		t.Error("ch-b survived; no channel can resume it, so its packs are addressable by nothing")
+}
+
+// TestAFooterlessPackIsUnlinkedEvenUnderAConfiguredChannel is the other half of
+// the same pass, and the half the first version already had right. A pack with
+// no footer is a crash mid-partition: Get finds no magic and answers
+// ErrNotFound, so no client can ever be served a byte of it, and Decision 13
+// says the answer is an unlink rather than a repair pass. Keeping the channel's
+// committed media must not turn into keeping its debris.
+func TestAFooterlessPackIsUnlinkedEvenUnderAConfiguredChannel(t *testing.T) {
+	dir := t.TempDir()
+	committed := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+	seedPreviousRun(t, dir, string(channelA), "1", string(trackV0), 1)
+
+	done, err := newSpillIn(t, dir).ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
 	}
+
 	if done.Packs != 1 {
-		t.Errorf("reclaimed %d packs, want 1 — only ch-b's", done.Packs)
+		t.Errorf("reclaimed %d packs, want 1 — the footerless one", done.Packs)
+	}
+	if done.Kept != 1 || done.KeptBytes != committed {
+		t.Errorf("Kept = %d packs / %d bytes, want 1 / %d", done.Kept, done.KeptBytes, committed)
+	}
+	if exists(t, filepath.Join(dir, string(channelA), "1", string(trackV0), "1"+packSuffix)) {
+		t.Error("the footerless pack survived: it is a file no reader can address and no janitor would unlink")
+	}
+	if !exists(t, filepath.Join(dir, string(channelA), "1", string(trackV0), "0"+packSuffix)) {
+		t.Error("the committed pack went with it")
+	}
+	if got := onTheVolume(t, dir); got != committed {
+		t.Errorf("the volume holds %d bytes, want %d — only the committed pack", got, committed)
+	}
+}
+
+// TestAnUnconfiguredChannelsCommittedPacksAreStillDeleted is the direction that
+// frees a volume, and the one place a committed pack is still destroyed: an
+// operator who removed a channel from the file has said its media is finished,
+// and no session will ever open that namespace to claim it. Without this the
+// sweep would have no way to release anything a clean shutdown left behind.
+func TestAnUnconfiguredChannelsCommittedPacksAreStillDeleted(t *testing.T) {
+	dir := t.TempDir()
+	kept := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+	gone := seedCommittedPack(t, dir, "ch-b", "7", string(trackV0), 3, 2)
+
+	done, err := newSpillIn(t, dir).ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+
+	if done.Packs != 1 || done.Bytes != gone {
+		t.Errorf("reclaimed %d packs / %d bytes, want 1 / %d — only ch-b's", done.Packs, done.Bytes, gone)
+	}
+	if done.Kept != 1 || done.KeptBytes != kept {
+		t.Errorf("Kept = %d packs / %d bytes, want 1 / %d — only ch-a's", done.Kept, done.KeptBytes, kept)
+	}
+	if exists(t, filepath.Join(dir, "ch-b")) {
+		t.Error("ch-b's tree survived; nothing will ever run to claim it")
+	}
+}
+
+// TestAChannelThisTierWillNotSpillForKeepsNothing. "Configured" is not the same
+// gate as "this tier holds media for it", and the looser reading would leak. A
+// channel with no window or no d is one gridFor declines: Put writes nothing for
+// it and Get answers ErrNotFound for every position, so a kept pack would be
+// bytes against the quota that no client can reach and no janitor sweep will
+// ever name — the pinned-forever case, arriving through the config file rather
+// than through a cursor.
+func TestAChannelThisTierWillNotSpillForKeepsNothing(t *testing.T) {
+	dir := t.TempDir()
+	size := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+
+	// Window zero is the "do not evict this channel" posture Retention states,
+	// and the tier follows it all the way down.
+	spill := newSpillWith(t, dir, 0, 0, nil)
+	done, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+
+	if done.Kept != 0 {
+		t.Errorf("Kept = %d packs over a channel this tier neither writes nor reads", done.Kept)
+	}
+	if done.Packs != 1 || done.Bytes != size {
+		t.Errorf("reclaimed %d packs / %d bytes, want 1 / %d", done.Packs, done.Bytes, size)
+	}
+	if got := spill.quotaTotal(); got != 0 {
+		t.Errorf("the tier counts %d bytes over a volume it emptied", got)
+	}
+}
+
+// TestKeptBytesCountAgainstTheQuota is the half that keeps this fix from
+// reintroducing the defect it replaced. b35d61f and 455d1f7 exist because
+// Spill.total starts at zero, so a previous run's packs were bytes the ceiling
+// did not know about and a node could fill a volume while every series read
+// green. Keeping those packs without counting them would be that defect again,
+// wearing the fix's name.
+//
+// The observable is a refusal rather than the counter: the quota is set to
+// exactly what the kept pack occupies, so a tier that had counted it has no room
+// for a single segment and one that had not would happily write a whole
+// partition.
+func TestKeptBytesCountAgainstTheQuota(t *testing.T) {
+	dir := t.TempDir()
+	size := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+
+	reporter := newRecordingReporter()
+	spill := newSpillWith(t, dir, 120*time.Second, size, reporter)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+
+	memStore := memoryOver(spill, 120*time.Second)
+	writeSegmentsFrom(t, openSession(t, memStore, 0), 5*testPartition, 5*testPartition+2)
+
+	if len(reporter.packsRefused()) == 0 {
+		t.Fatalf("a quota of %d bytes admitted a new pack over a kept pack of exactly that size: "+
+			"the kept bytes were never counted, which is the defect reclamation exists to prevent", size)
+	}
+}
+
+// TestAKeptPartitionLeavesOnTheOrdinaryWindowPolicy is the second half of the
+// same worry, from the other end. Keeping a pack and counting it, with nothing
+// to unlink it, would turn a guillotine at startup into a slow leak: the
+// janitor's unlink cursor starts at the first partition *this* process opened
+// (partition.go's unlinkedTo), so it never names an older one, and the kept
+// bytes would sit against the quota until the process died.
+//
+// The measurement is the volume and the tier's own total together. A test that
+// only checked the file was gone would pass over a tier that had forgotten to
+// credit the bytes back, which is the same ceiling being wrong in the other
+// direction.
+func TestAKeptPartitionLeavesOnTheOrdinaryWindowPolicy(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+	pack := filepath.Join(dir, string(channelA), "1", string(trackV0), "0"+packSuffix)
+
+	// window = one partition, so resident = 2: at partition 8 everything below
+	// partition 7 has left the window, and the kept pack at partition 0 is a
+	// long way below it.
+	const window = 30 * time.Second
+	spill := newSpillWith(t, dir, window, 0, nil)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	memStore := memoryOver(spill, window)
+	session := openSession(t, memStore, 0)
+
+	// This run opens at partition 5, which is where a restart lands: grid
+	// positions come from wall clock, not from zero.
+	writeSegmentsFrom(t, session, 5*testPartition, 6*testPartition)
+	if !exists(t, pack) {
+		t.Fatal("the kept pack was unlinked before the window had moved past it")
+	}
+
+	writeSegmentsFrom(t, session, 6*testPartition, 9*testPartition)
+	if exists(t, pack) {
+		t.Error("the kept pack outlived the window: no cursor reaches it, so its bytes are pinned " +
+			"against the quota until the process exits")
+	}
+	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("the tier counts %d bytes over a volume holding %d — the kept bytes were not credited back",
+			got, want)
+	}
+}
+
+// TestAKeptPackThisRunOverwritesIsCountedOnce is the collision the crash makes
+// likely rather than rare. A node killed mid-partition is restarted seconds
+// later into the same partition, so createLocked opens the same path with
+// O_TRUNC — and if that path is one the sweep kept and counted, the bytes leave
+// the volume by a route the quota never sees. The ceiling would then overstate
+// for the life of the process, refusing packs over a volume with room, which is
+// the untracked-bytes defect run backwards.
+func TestAKeptPackThisRunOverwritesIsCountedOnce(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+
+	spill := newSpillWith(t, dir, 120*time.Second, 0, nil)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+
+	// Straight back into partition 0, the partition the previous run had open.
+	memStore := memoryOver(spill, 120*time.Second)
+	writeSegmentsFrom(t, openSession(t, memStore, 0), 0, 2*testPartition)
+
+	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("the tier counts %d bytes over a volume holding %d — the truncated pack's bytes are "+
+			"counted twice, or not at all", got, want)
+	}
+}
+
+// TestASecondSweepIsRefusedRatherThanCountingTwice. The ordering guard used to
+// be only about deletion; keeping packs gives it a second job, because a sweep
+// that ran twice would credit the same bytes twice and there is no later event
+// that would ever take them off again.
+func TestASecondSweepIsRefusedRatherThanCountingTwice(t *testing.T) {
+	dir := t.TempDir()
+	size := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+
+	spill := newSpillIn(t, dir)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("the first ReclaimPreviousRuns: %v", err)
+	}
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err == nil {
+		t.Fatal("a second sweep on a tier that had already kept packs succeeded, want a refusal")
+	}
+	if got := spill.quotaTotal(); got != size {
+		t.Errorf("the tier counts %d bytes over one kept pack of %d", got, size)
 	}
 }
 

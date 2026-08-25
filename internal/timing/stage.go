@@ -310,6 +310,31 @@ func Stage(ctx context.Context, in <-chan api.MediaUnit, o StageOptions) (<-chan
 	return out, nil
 }
 
+// Every field below is either a fact about the *channel* or a fact about one
+// *track*, and one field standing in for N is the only recurring defect this file
+// has ever had. This is the fourth time it has been closed: the IDR cadence
+// (45a6efd), the evidence buffer (84c04b0), the frame rate's clock (ae361c9) and
+// now the frame rate's scope. Every one of them was found by a live ladder and
+// none of them by this suite, because a ladder is N encodes interleaved onto one
+// edge and a fixture built from one encoder gives every rendition identical
+// timestamps by construction — so where the renditions agree, a field shared by
+// all of them measures the right number by accident.
+//
+// The scope of each field is therefore stated once, here, where a reader about to
+// add a fifth sees it before the fields themselves:
+//
+// Per channel, and correctly so, because each names something a Configuration has
+// exactly one of: options, held (one arrival order, which is what replay drains),
+// anchorIndex/anchored/anchorTrack (one anchor per Interval, ADR-0002), grid/built
+// (one grid, TIME-1), anchor (one PTS-to-grid map, which is why canBreakAnchor
+// exists at all).
+//
+// Per track, in a map, because each names something one encoder or one elementary
+// stream does on its own: tracks, rates, cadences, suspect, lastPlaced, lastAgreed,
+// carried.
+//
+// The rate is the one entry that is both, and it is the interesting case rather
+// than an exception — see rates and observeRate.
 type stage struct {
 	options StageOptions
 	tracks  map[api.TrackID]TrackGrid
@@ -325,20 +350,39 @@ type stage struct {
 	anchorIndex int
 	anchored    bool
 
-	// lastVideoDTS and lastStep are the frame-rate detection's whole state. The
-	// rate is the exact reduced ratio of the source timescale to the step between
-	// two consecutive frames — but it is locked only when two consecutive steps
-	// agree, because the first step off a mid-GOP join or a container boundary is
-	// routinely not a frame duration at all, and a rate read off that one step
-	// yields a frame duration the grid cannot express.
+	// anchorTrack is the video track that IDR belongs to. It is the one stream the
+	// Configuration's timing is read off: ADR-0002 already takes the grid's origin
+	// from it, and observeRate takes the grid's frame rate from it for the reason
+	// stated there.
+	anchorTrack api.TrackID
+
+	// rates is the frame-rate detection, one per video track.
 	//
-	// Decode timestamps, for the reason observeRate states. Nothing outside it may
-	// write these: the whole of the defect it closes was one field read on the
-	// wrong clock in one place.
-	lastVideoDTS int64
-	haveVideoDTS bool
-	lastStep     int64
-	steps        int
+	// Per track for the same reason cadences and suspect are — a ladder is N
+	// encodes and a step between two of them is not a frame duration — and the
+	// answer it feeds is nevertheless one number for the whole channel, because a
+	// Grid carries one FrameRate. Both halves are load-bearing: the map is what
+	// stops one leg's timestamp being read as another leg's frame duration, and
+	// observeRate is what decides which leg's answer becomes the Configuration's.
+	//
+	// It is a map rather than the anchoring track's state alone because the
+	// anchoring track is not known until its IDR arrives, and the units of that
+	// track *before* its IDR are the ones its first step is measured across. A
+	// single field would be written by every video track over that stretch and
+	// then read as one track's.
+	//
+	// What that is worth was measured rather than assumed, and it is worth less
+	// than the guard beside it: with observeRate already refusing to measure any
+	// track but the anchoring one, a shared field corrupts at most the single step
+	// taken across the anchoring IDR, and two consecutive steps have to agree, so
+	// the rate locked is the same and only one more frame is held. Stubbing the map
+	// out therefore fails no test in this package, which is stated here rather than
+	// left for a reader to discover as licence to remove it. It stays for the case
+	// that one step does decide — maxRateSteps' fallback, where a bogus step at
+	// index one shifts which step index eight lands on — and because this file has
+	// now had four defects whose whole content was a per-track fact kept in one
+	// field.
+	rates map[api.TrackID]*framerate
 
 	// cadences is the IDR-cadence detection, one per video track.
 	//
@@ -379,6 +423,10 @@ type stage struct {
 	// moving the grid under two renditions that are still correct is the wrong
 	// answer to it (ADR-0012).
 	lastAgreed map[api.TrackID]time.Time
+
+	// carried holds the parameter sets of units this stage decided not to emit,
+	// per track, until a unit of that track does go out. See drop.
+	carried map[api.TrackID]*api.ParamSets
 
 	grid  Grid
 	built bool
@@ -466,6 +514,7 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 	if track.Video {
 		if !s.anchored && unit.RandomAccess {
 			s.anchorIndex, s.anchored = len(s.held)-1, true
+			s.anchorTrack = unit.TrackID
 		}
 		s.observeRate(unit)
 		s.observeGOP(unit)
@@ -479,34 +528,34 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 
 // replay emits the held units once the grid exists.
 //
-// A video unit ahead of the anchoring IDR is dropped: a segment can only start on
-// an IDR, so a partial leading GOP has no segment it could open. Everything else is
-// emitted — audio needs no IDR, and an audio frame that arrived a few milliseconds
-// before the video anchor belongs on the grid exactly where its own timestamp puts
-// it.
+// A video unit ahead of the anchoring IDR is dropped here: a segment can only
+// start on an IDR, so a partial leading GOP has no segment it could open. That is
+// a rule about *tracks* — audio needs no IDR — and it is the only one this
+// function applies.
 //
-// A paramset epoch that rode on a dropped unit is carried onto the next unit of
-// that track. Losing it would leave the Configuration undescribable for a track
-// whose SPS happened to arrive on a frame the anchor excluded, which is a channel
-// that cannot start for a reason nobody could see.
+// It used to be stated with a second half that read as a rule and was really an
+// assumption: that everything which is not a leading video frame "belongs on the
+// grid exactly where its own timestamp puts it". The first half stands. The
+// second was true of the track and false of the Interval, and the difference cost
+// a permanent hls.js stall to find — an audio frame that leads the anchoring IDR
+// maps *before* the instant its own Interval opened, which is a position no
+// anchor can hold whatever track it is on. place is where that is decided now,
+// uniformly and for every path into the output, and this function is left with
+// the one question only it can answer: which held units precede the anchor in the
+// buffer it is draining.
+//
+// A paramset epoch that rode on a unit nothing emits is carried onto the next
+// unit of that track rather than lost with it — see drop, which is where that
+// happens for every unit this stage declines to emit.
 func (s *stage) replay(ctx context.Context, out chan<- GridUnit) bool {
 	held := s.held
 	s.held = nil
 
-	carried := map[api.TrackID]*api.ParamSets{}
 	for i, unit := range held {
 		track := s.options.Tracks[unit.TrackID]
 		if track.Video && i < s.anchorIndex {
-			if unit.ParamSets != nil {
-				carried[unit.TrackID] = unit.ParamSets
-			}
+			s.drop(unit)
 			continue
-		}
-		if unit.ParamSets == nil {
-			if sets, waiting := carried[unit.TrackID]; waiting {
-				unit.ParamSets = sets
-				delete(carried, unit.TrackID)
-			}
 		}
 		if !s.send(ctx, unit, out) {
 			return false
@@ -520,26 +569,97 @@ func (s *stage) replay(ctx context.Context, out chan<- GridUnit) bool {
 // many frames is a feed whose rate is not detectable, and holding for it forever
 // would be an unbounded buffer waiting on a fact that is not coming.
 //
-// The fallback takes a step rather than refusing the channel, and that was
-// re-examined rather than inherited when the measurement moved to DTS, because it
-// is the weaker half of this detector: the step it takes is whichever one frame
-// eight happened to show, so a wrong rate is locked silently where a refusal would
-// have said so. It stays, for two reasons. Blast radius is the first (ADR-0012):
-// an undetectable frame rate is one input degrading, and a channel that serves
-// nothing is a worse answer to it than a grid whose rate is approximately right —
-// the same trade checkSegmentStart makes one package over. The second is that on
-// decode timestamps this path is nearly unreachable: a CFR feed agrees on its
-// second step, so eight without agreement now needs genuine VFR or repeated frame
-// loss inside the first eight frames. Neither wrong rate this defect actually
-// produced came from here — 25/3 in the Phase 5 logs and 25/2 against
-// mediastreamvalidator were both two reordered PTS steps *agreeing*.
+// The fallback takes a step rather than refusing the channel, and that has now
+// been re-examined twice rather than inherited, because it is the weaker half of
+// this detector: the step it takes is whichever one frame eight happened to show,
+// so a wrong rate is locked silently where a refusal would have said so.
+//
+// The second look said something the first could not. ae361c9 left it on the
+// reasoning that on decode timestamps the path is nearly unreachable, since a CFR
+// feed agrees on its second step — and that was true of *one* stream and false of
+// a channel, because the steps this budget was being spent on were the intervals
+// between three renditions' frames. On the live ladder it therefore expired on
+// every start: the interleaved steps alternate 1920 and 1680 ticks, no two
+// consecutive ones agree, and this fallback is what locked 46.875 fps on nine
+// origin restarts out of twelve. So the path was not nearly unreachable, it was
+// the *only* path being taken, and the reason was the scope of the fields above
+// rather than anything about this constant.
+//
+// It stays, and the argument for it is now the one it always should have been.
+// Blast radius (ADR-0012): a genuinely undetectable frame rate is one input
+// degrading, and a channel that serves nothing is a worse answer to it than a grid
+// whose rate is approximately right — the same trade checkSegmentStart makes one
+// package over. With the measurement scoped to one track's decode timestamps, the
+// two ways left to reach here are genuine VFR and repeated frame loss inside the
+// anchoring leg's first eight frames, both of which are that: one input degrading.
+// Refusing on them would newly fail channels that work today.
 const maxRateSteps = 8
 
-// observeRate turns the inter-frame step into the Configuration's grid, once two
-// consecutive steps agree.
+// framerate is one video track's frame-rate detection. The rate is the exact
+// reduced ratio of the source timescale to the step between two consecutive frames
+// — but it is locked only when two consecutive steps agree, because the first step
+// off a mid-GOP join or a container boundary is routinely not a frame duration at
+// all, and a rate read off that one step yields a frame duration the grid cannot
+// express.
+//
+// Decode timestamps, for the reason observeRate states. Nothing outside observeRate
+// may write these: one of the two defects it closes was this state read on the
+// wrong clock in one place, and the other was it being shared by four tracks.
+type framerate struct {
+	lastDTS int64
+	haveDTS bool
+	step    int64
+	steps   int
+}
+
+// observeRate turns the anchoring track's inter-frame step into the Configuration's
+// grid, once two of its consecutive steps agree.
 //
 // It runs once: the rate is locked with the grid, and a settled change to it is a
 // new Configuration rather than an adjustment (ADR-0008).
+//
+// **Which track's rate becomes the Configuration's.** A Grid carries one FrameRate
+// and a ladder has N video tracks, so this has to be answered rather than avoided.
+// It is the anchoring track's: the one whose GOP-start IDR ADR-0002 already snapped
+// the grid's origin from. That makes the Configuration's two timing facts — where
+// the grid lands and how fast it ticks — facts about one named stream, which is the
+// only reading under which they cannot contradict each other.
+//
+// Two other answers were considered. *The first track to lock a rate* is the same
+// arithmetic and a worse property: which leg gets there first depends on how the
+// merge interleaves, so a mixed-rate ladder would declare 25 on one restart and 50
+// on the next — the same nondeterminism this change exists to remove, moved one
+// level up. *Every video track must agree, and a disagreement fails the channel*
+// is the shape align.go's two cross-track checks have, and it is the one to reach
+// for if this ever becomes a defect worth refusing. It is not taken here because it
+// would newly refuse a configuration that runs today: a ladder with a 25 fps leg
+// and a 50 fps leg is a thing operators build, and nothing about it is unpackageable
+// — every leg's own segments are correct, the IDR cadences still divide d, and only
+// the *declared* rate on the other legs' variants is wrong. It is wrong today too,
+// and worse, so refusing it is a strictly separate decision from this fix.
+//
+// What that leaves owed is worth naming: HLS states FRAME-RATE per variant and DASH
+// states @frameRate per Representation, so the manifests can express a mixed-rate
+// ladder exactly and the Grid is the only thing in the way. Carrying a per-track
+// rate to the renderers is the real fix and it moves api.GridConfig, which is
+// frozen — so it is a milestone's decision rather than a defect's.
+//
+// **Scope.** The state is per track (see rates) and only the anchoring track's is
+// ever measured. Held per stage, it measured the interleaving of a ladder rather
+// than any one leg: with three renditions numbered by three separate muxers the
+// steps alternate between fractions and multiples of a frame duration, and against
+// examples/abr-ladder.cue twelve origin restarts over one running 25 fps feed
+// declared 46.875 nine times, 16.304 once and 25.000 twice. This is the fourth
+// field in this file to have made that mistake — the cadence (45a6efd), the
+// evidence buffer (84c04b0), and now the rate — and the comment on stage's fields
+// that states the principle sat a few lines above the fields that violated it.
+// Which is why the scope of every field on that struct is now written down there.
+//
+// Audio cannot reach here: forward calls this only under Track.Video, and this
+// reads one video track by name. That is worth stating because the number the live
+// defect locked, 46.875, is 90000/1920 and 1920 ticks is exactly one AAC frame, so
+// "it is reading the audio" was as good a hypothesis as the ladder until it was
+// measured. TestAudioNeverFeedsTheVideoFrameRate pins it.
 //
 // The step is measured on *decode* timestamps, and the two clocks are not
 // interchangeable here. This is the third field in this stage to have learned that
@@ -556,8 +676,10 @@ const maxRateSteps = 8
 // declared as FRAME-RATE on every variant of the multivariant playlist, and Apple's
 // mediastreamvalidator reads a declared 12.5 against a measured 21.552 as a
 // MUST-fix — which is 25/2, two 2Δ steps agreeing, reproduced exactly by
-// TestPictureReorderingDoesNotChangeTheLockedFrameRate. The Phase 5 live logs
-// carried the other arm of it, 25/3.
+// TestPictureReorderingDoesNotChangeTheLockedFrameRate. The 25/3 in the Phase 5
+// logs was filed here as the other arm of it and belongs to the scope defect
+// instead: 10800 ticks is three frame durations, which is what a step between
+// renditions is on a ladder whose muxes agreed on a phase.
 //
 // DTS is always populated: internal/demux/pes sets it to PTS when the header
 // carried none and the ADTS framer does the same, which is the guarantee sourceStep
@@ -566,13 +688,30 @@ const maxRateSteps = 8
 // such a fallback would fire exactly where it is hardest to see and would put this
 // bug back.
 //
-// It records the timestamp whether or not it measures a step, so the field this
-// reads has one writer. A step across the anchoring IDR is not measured: before the
-// anchor the run may be a mid-GOP join, whose first step is routinely not a frame
-// duration at all.
+// Every video track's timestamp is recorded whether or not a step is measured, and
+// both halves of that are deliberate. Recording is unconditional so each track's
+// field has one writer, and it is done for *every* video track because which one
+// will anchor is not known until its IDR arrives — the anchoring track's own units
+// before that IDR are the ones its first step is measured across, and they are
+// legitimate frames of the very stream the rate is being read off. No step is
+// measured before the anchor exists, because before it the run may be a mid-GOP
+// join whose first step is routinely not a frame duration; two of them still have
+// to agree, which is what keeps such a step from locking anything on its own.
 func (s *stage) observeRate(unit api.MediaUnit) {
-	previous, comparable := s.lastVideoDTS, s.haveVideoDTS
-	s.lastVideoDTS, s.haveVideoDTS = unit.DTS, true
+	if s.anchored && unit.TrackID != s.anchorTrack {
+		return
+	}
+	if s.rates == nil {
+		s.rates = map[api.TrackID]*framerate{}
+	}
+	r, tracked := s.rates[unit.TrackID]
+	if !tracked {
+		r = &framerate{}
+		s.rates[unit.TrackID] = r
+	}
+
+	previous, comparable := r.lastDTS, r.haveDTS
+	r.lastDTS, r.haveDTS = unit.DTS, true
 
 	if !s.anchored || !comparable {
 		return
@@ -583,10 +722,10 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 		return
 	}
 
-	s.steps++
-	agreed := step == s.lastStep
-	s.lastStep = step
-	if !agreed && s.steps < maxRateSteps {
+	r.steps++
+	agreed := step == r.step
+	r.step = step
+	if !agreed && r.steps < maxRateSteps {
 		return
 	}
 
@@ -922,6 +1061,52 @@ func (s *stage) placedOn(unit api.MediaUnit) {
 	s.lastAgreed[unit.TrackID] = unit.ArrivalTS
 }
 
+// drop records that a unit will not reach the output, so that the one thing on it
+// which is not merely its own does not go with it.
+//
+// Parameter sets are that thing. A Configuration is describable only because some
+// unit of each track carried an epoch, and which unit that was is the encoder's
+// choice, not this stage's: a mux is free to put the audio ASC on the first AAC
+// frame of a restart and the SPS on the IDR after it. So a unit this stage
+// declines to emit hands its sets to the next unit of its own track that is
+// emitted, and only then are they considered delivered.
+//
+// This is not a tidiness rule, and the evidence is a live failure. The first
+// attempt at place's Interval guard was written without it, and it removed
+// exactly one audio frame from a healthy channel start — the frame carrying the
+// ASC. The generation could then not describe the audio track, so it opened no
+// Configuration, so **both** tracks produced zero segments for the whole run.
+// One dropped frame, a silent channel, and nothing in the log naming the reason.
+// The guard was read as having too large a blast radius and reverted; the blast
+// radius was this.
+//
+// carry is the other half, and the two are deliberately a pair rather than one
+// function that both drops and emits: what to do with a unit is decided in four
+// places and what to do with its parameter sets is decided in none of them.
+func (s *stage) drop(unit api.MediaUnit) {
+	if unit.ParamSets == nil {
+		return
+	}
+	if s.carried == nil {
+		s.carried = map[api.TrackID]*api.ParamSets{}
+	}
+	s.carried[unit.TrackID] = unit.ParamSets
+}
+
+// carry hands whatever drop is holding for this track to a unit that is about to
+// be emitted, and is a no-op for a unit that already states its own epoch — a
+// restated epoch is the encoder's own and the more recent of the two.
+func (s *stage) carry(unit api.MediaUnit) api.MediaUnit {
+	if unit.ParamSets != nil {
+		return unit
+	}
+	if sets, waiting := s.carried[unit.TrackID]; waiting {
+		unit.ParamSets = sets
+		delete(s.carried, unit.TrackID)
+	}
+	return unit
+}
+
 // hold appends one unit to its track's evidence buffer and acts on whatever
 // verdict the run now supports.
 func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUnit) bool {
@@ -1102,7 +1287,14 @@ func (s *stage) reanchor(ctx context.Context, track api.TrackID, out chan<- Grid
 	}
 
 	// This run first, so the boundary lands on the unit that carries the anomaly.
-	if !s.release(ctx, s.take(track)[idr:], boundary, out) {
+	// The units ahead of the IDR go through drop rather than simply off the end of
+	// a slice: a restart routinely restates its parameter sets, and on a mux that
+	// leads with audio the frame carrying them is one of these.
+	held := s.take(track)
+	for _, ahead := range held[:idr] {
+		s.drop(ahead)
+	}
+	if !s.release(ctx, held[idr:], boundary, out) {
 		return false
 	}
 	// Every other track's held run is evidence of the same break and the new
@@ -1157,16 +1349,58 @@ func (s *stage) release(
 }
 
 // place puts one unit on the grid against the anchor in force and hands it
-// downstream, unless the plausibility clamp refuses it.
+// downstream, unless it belongs to no Interval or the plausibility clamp refuses
+// it.
 //
-// A 33-bit PTS field is one bitflip away from moving a unit hours off the grid,
-// and such a unit must never become the store's high-water mark for
-// {configID, track} — every honest segment after it would sit below that mark and
-// be refused for the life of the Configuration. So it is dropped and counted
-// here. This is deliberately the last line of defense rather than the only one:
-// the evidence buffer upstream is what tells a corrupt timestamp apart from a
-// real shift, and by the time a unit reaches this clamp that question has already
-// been answered against it.
+// **Before the Interval opened.** An Interval opens at its anchor's grid
+// boundary — api.IntervalOpened.Opened *is* Anchor.At, and the Interval before it
+// closed at exactly that instant, so the two partition the timeline with no
+// overlap and no hole. ADR-0002 snaps that boundary *down* from the anchoring
+// IDR's arrival, so a unit whose own timestamp precedes that IDR's maps below the
+// boundary: into the Interval that has just closed, whose anchor is the one this
+// stage abandoned. Nothing can place it. The old anchor is gone and the new one
+// puts it outside its own Interval, so it is dropped, on whichever track it
+// arrived — which is the general form of the rule reanchor already applies to the
+// anchoring run and replay to a leading partial GOP.
+//
+// The cost of not doing it was measured on a live channel rather than reasoned
+// about. Audio leads video by about one frame at an encoder restart (TIME-4's
+// interleaving), so the first post-restart AAC frame landed one grid cell below
+// the new Interval's first position; the packager opened that cell and wrote the
+// single frame into it as a whole segment — 420 bytes, one moof, one sample — and
+// the media playlist advertised those 21 ms as #EXTINF:2.000, unmarked, on the
+// *old* side of EXT-X-DISCONTINUITY. It also closed that track's missing span one
+// position early, so the cell that genuinely was missing went unmarked too.
+// hls.js fetched it once and never requested the rendition again: a permanent
+// stall with no fatal error and no non-200, in four runs out of four.
+//
+// At channel start the same arithmetic wrote the same runt one cell below the
+// Configuration's first position, where nothing ever advertised it — liveWindow's
+// floor is that same anchor — so it cost dead bytes rather than a stall, and was
+// invisible for five phases.
+//
+// Two other shapes were rejected. Clamping the unit up into the Interval's first
+// position needs its PTS rewritten (TIME-8 forbids it) or else openSegment
+// refuses the segment by name, because a segment's first sample is checked
+// against its own presentation bound. Moving EXT-X-DISCONTINUITY down a cell
+// instead puts the tag where the anchoring *video* track demonstrably does not
+// start, and still advertises 21 ms as two seconds.
+//
+// **The plausibility clamp.** A 33-bit PTS field is one bitflip away from moving
+// a unit hours off the grid, and such a unit must never become the store's
+// high-water mark for {configID, track} — every honest segment after it would sit
+// below that mark and be refused for the life of the Configuration. So it is
+// dropped and counted here. This is deliberately the last line of defense rather
+// than the only one: the evidence buffer upstream is what tells a corrupt
+// timestamp apart from a real shift, and by the time a unit reaches this clamp
+// that question has already been answered against it.
+//
+// The Interval drop is silent, which is the same reading replay and reanchor
+// already take of the units they drop: media from before an Interval opened was
+// never that Interval's to produce, and a frame of it per boundary is not an SLI.
+// The clamp's refusal is counted, because a unit whose timestamp disagrees with
+// its own arrival is a fact about the feed and this is the only place that sees
+// it.
 //
 // The first result says whether the unit was emitted; the second is the stage's
 // usual "keep going".
@@ -1181,16 +1415,22 @@ func (s *stage) place(
 	gridTime := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
 	segment := trackGrid.Segment(gridTime)
 
+	if gridTime < s.grid.TicksSince(s.anchor.At, trackGrid.Timescale) {
+		s.drop(unit)
+		return false, true
+	}
+
 	if drift, judgeable := s.drift(unit, trackGrid); judgeable &&
 		drift > TicksIn(s.options.plausibilityTolerance(), trackGrid.Timescale) {
 		if s.options.Report != nil {
 			s.options.Report.PTSImplausible(unit.TrackID, segment)
 		}
+		s.drop(unit)
 		return false, true
 	}
 
 	placed := GridUnit{
-		Unit:     unit,
+		Unit:     s.carry(unit),
 		Grid:     s.grid,
 		Anchor:   s.anchor,
 		Segment:  segment,

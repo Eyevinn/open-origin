@@ -51,6 +51,8 @@ var bframeMagic = []byte("FLUXUNIT1")
 // encoder default that moved — would make all of them pass by having nothing to
 // find, which is exactly how the blind spot they exist to close was created in the
 // first place.
+//
+// Fixture claim: adaptive-composition-offsets.
 func TestTheReorderedFixtureActuallyReorders(t *testing.T) {
 	var reordered, depth int64
 	for _, unit := range readBFrameFixture(t) {

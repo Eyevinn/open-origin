@@ -188,6 +188,201 @@ func TestPictureReorderingDoesNotChangeTheLockedFrameRate(t *testing.T) {
 	}
 }
 
+// TestTheFrameRateIsOneLegsOwnAndNotTheLaddersInterleave is the fourth time this
+// tree has learned that a ladder is N encodes interleaved onto one edge, and the
+// first time the frame rate has been asked.
+//
+// observeRate kept one lastVideoDTS, one candidate step and one budget for the
+// whole stage, and a stage is one channel while a frame rate is one encoder's. With
+// three renditions the step it measured was routinely the difference between
+// *different legs'* decode timestamps, which is not a frame duration at all — and
+// on a ladder whose legs were numbered by three separate muxers it is not even a
+// multiple of one.
+//
+// Against this fixture the per-stage reading locks **375/7, 53.571 fps for a 25 fps
+// ladder**, by running its eight-step budget out on steps that alternate 1920 and
+// 1680 ticks and taking whichever one frame eight showed. Live, against
+// examples/abr-ladder.cue on the ffmpeg command that file documents, twelve origin
+// restarts over one running feed locked 46.875 nine times (375/8, a 1920-tick
+// cross-leg step), 16.304 once (375/23, a 5520-tick one) and the correct 25.000
+// twice. Which one a run got depended on nothing but how the merge happened to
+// interleave, which is why a ladder verification could pass over it.
+//
+// The 25/3 the Phase 5 logs recorded and ae361c9 attributed to picture reordering
+// was the same defect's other arm: 10800 ticks is three frame durations, which is
+// what a cross-leg step is on a ladder whose muxes *did* agree on a phase.
+//
+// Nothing about a wrong lock is cosmetic. The rate is the grid's, so it sets
+// FramesPerChunk, DASH's @frameRate and HLS's FRAME-RATE — a declared rate against
+// a measured one is the MUST-fix Apple's mediastreamvalidator raised over this
+// file's neighbour.
+func TestTheFrameRateIsOneLegsOwnAndNotTheLaddersInterleave(t *testing.T) {
+	// The measured shape: the leg carrying the audio numbered its video one AAC
+	// frame off its siblings'. See skewedLadder.
+	units := skewedLadder(200, map[api.TrackID]int64{legHi: audioStep})
+
+	// The fixture's own claim, checked rather than trusted, because a fixture whose
+	// legs agreed would make this test pass by being the thing it exists not to be:
+	// every leg advances by exactly one frame duration on its own timeline, and the
+	// interleaved sequence does not.
+	lastOf := map[api.TrackID]int64{}
+	crossLeg := 0
+	var previous api.MediaUnit
+	for i, unit := range units {
+		if !ladderTracks().Tracks[unit.TrackID].Video {
+			continue
+		}
+		if last, seen := lastOf[unit.TrackID]; seen && unit.DTS-last != videoStep {
+			t.Fatalf("unit %d of leg %s steps %d on its own timeline, want one frame duration %d",
+				i, unit.TrackID, unit.DTS-last, videoStep)
+		}
+		lastOf[unit.TrackID] = unit.DTS
+		if step := unit.DTS - previous.DTS; previous.TrackID != "" && step > 0 && step != videoStep {
+			crossLeg++
+		}
+		previous = unit
+	}
+	if crossLeg == 0 {
+		t.Fatal("every step in the interleaved order is a frame duration, so reading the ladder " +
+			"and reading one leg cannot give different answers and this fixture proves nothing")
+	}
+
+	placed := runStage(t, units, ladderTracks())
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing, so no rate was ever locked")
+	}
+	if got, want := placed[0].Grid.Config().FrameRate, (api.Rational{Num: 25, Den: 1}); got != want {
+		t.Errorf("the locked rate is %d/%d, want %d/%d — a step between two renditions was read "+
+			"as one rendition's frame duration", got.Num, got.Den, want.Num, want.Den)
+	}
+}
+
+// TestAMixedRateLadderTakesTheAnchoringLegsRate is the decision the test above
+// cannot express, and it is the half of the question that is a design rather than a
+// defect: a Grid carries one FrameRate and a ladder has N video tracks, so *which
+// leg's* has to be answered out loud.
+//
+// It is the anchoring track's — the one whose GOP-start IDR ADR-0002 already
+// snapped the grid's origin from — so the Configuration's two timing facts are
+// facts about one named stream. Per-track state alone would pass the test above and
+// fail this one: it would lock whichever leg reached two agreeing steps first, which
+// on a mixed-rate ladder is decided by how the merge interleaves, and that is the
+// nondeterminism this work exists to remove rather than to move one level up.
+//
+// A mixed-rate ladder is deliberately *not* refused. Nothing about it is
+// unpackageable — every leg's own segments are correct and every cadence still
+// divides d — and the only thing wrong is the rate declared on the legs that are not
+// the anchoring one, which is wrong today and worse. So this asserts that both legs
+// still place every unit, and observeRate records what is owed: HLS states
+// FRAME-RATE per variant and DASH @frameRate per Representation, so the manifests
+// can express this exactly and the frozen api.GridConfig is the only thing in the
+// way.
+//
+// Fixture claim: independent-mux-offsets.
+func TestAMixedRateLadderTakesTheAnchoringLegsRate(t *testing.T) {
+	const frames = 200
+
+	options := StageOptions{
+		SegmentDuration: 2 * VideoTimescale,
+		ChunkDuration:   500 * time.Millisecond,
+		Classification:  ladderPolicy(),
+		Tracks: map[api.TrackID]Track{
+			legMid: {Timescale: VideoTimescale, Video: true},
+			legHi:  {Timescale: VideoTimescale, Video: true},
+		},
+	}
+
+	var units []api.MediaUnit
+	for frame := range frames {
+		at := int64(frame) * videoStep
+		arrival := stageEpoch.Add(time.Duration(at) * time.Second / time.Duration(MPEG2TSTimescale))
+
+		// The 25 fps leg goes first, so it is the one whose IDR anchors.
+		units = append(units, api.MediaUnit{
+			TrackID: legMid, PTS: at, DTS: at, ArrivalTS: arrival,
+			RandomAccess: frame%ladderGOP == 0,
+		})
+		// And the 50 fps leg puts two frames in the same span, on the same 2 s
+		// cadence, which is what makes it a legitimate rendition of one channel
+		// rather than a broken one.
+		for half := range int64(2) {
+			pts := at + half*videoStep/2
+			units = append(units, api.MediaUnit{
+				TrackID: legHi, PTS: pts, DTS: pts, ArrivalTS: arrival,
+				RandomAccess: frame%ladderGOP == 0 && half == 0,
+			})
+		}
+	}
+
+	placed := runStage(t, units, options)
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing, so no rate was ever locked")
+	}
+	if got, want := placed[0].Grid.Config().FrameRate, (api.Rational{Num: 25, Den: 1}); got != want {
+		t.Errorf("the locked rate is %d/%d, want the anchoring leg's %d/%d", got.Num, got.Den, want.Num, want.Den)
+	}
+
+	// Neither leg is refused over the disagreement, and the 50 fps one is not
+	// thinned to fit the grid: the grid numbers segments, it does not resample.
+	for _, leg := range []struct {
+		track api.TrackID
+		want  int
+	}{{legMid, frames}, {legHi, 2 * frames}} {
+		if got := placedOn(placed, leg.track); got != leg.want {
+			t.Errorf("leg %s placed %d of %d units; a rate disagreement is not a reason to drop media",
+				leg.track, got, leg.want)
+		}
+	}
+}
+
+// TestAudioNeverFeedsTheVideoFrameRate is a pin rather than a fix: it holds before
+// this file's ladder change and after it, and it is here because the number the
+// live defect locked made it worth measuring rather than reading off the call site.
+//
+// FRAME-RATE=46.875 is 90000/1920, and 1920 ticks is exactly one 1024-sample AAC
+// frame at 48 kHz — so "the rate detector is reading the audio track" was as good
+// an explanation of the live measurement as the ladder was, and the two are fixed
+// differently. It is not what happened: forward calls observeRate only under
+// Track.Video, and observeRate now looks at one *video* track's units by name.
+//
+// The reason to hold it is that Track.Video is not read off the bitstream. It comes
+// from the operator's declared kind through internal/channel's kindOf, which
+// answers video for every kind that is not exactly "audio" — safe only because the
+// CUE schema constrains the field to two values. This fails if that ever stops
+// being true.
+func TestAudioNeverFeedsTheVideoFrameRate(t *testing.T) {
+	options := StageOptions{
+		SegmentDuration: 2 * VideoTimescale,
+		ChunkDuration:   500 * time.Millisecond,
+		Tracks: map[api.TrackID]Track{
+			"v720":   {Timescale: VideoTimescale, Video: true},
+			"a-main": {Timescale: AudioTimescale},
+		},
+	}
+
+	// Audio leads, so its own steps are the first this stage ever sees, and two of
+	// them agree long before the video's do: read as video, 1920 ticks locks 375/8
+	// — the 46.875 the live ladder declared.
+	var units []api.MediaUnit
+	for frame := range 40 {
+		for _, pts := range audioBetween(frame) {
+			units = append(units, api.MediaUnit{
+				TrackID: "a-main", PTS: pts, DTS: pts, RandomAccess: true,
+				ArrivalTS: stageEpoch.Add(time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale)),
+			})
+		}
+		units = append(units, videoUnit(frame, frame%ladderGOP == 0))
+	}
+
+	placed := runStage(t, units, options)
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing, so no rate was ever locked")
+	}
+	if got, want := placed[0].Grid.Config().FrameRate, (api.Rational{Num: 25, Den: 1}); got != want {
+		t.Errorf("the locked rate is %d/%d, want the video track's %d/%d", got.Num, got.Den, want.Num, want.Den)
+	}
+}
+
 // TestAStreamWithoutPictureReorderingLocksItsFrameRate pins the ordinary case the
 // whole rest of this suite is made of, as one named assertion.
 //

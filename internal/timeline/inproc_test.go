@@ -286,8 +286,28 @@ func TestAWatcherThatFallsBehindIsDisconnected(t *testing.T) {
 				" it received %d events and the channel is still open", appended, received)
 		}
 	}
-	if received > watcherBuffer {
-		t.Errorf("the watcher received %d events with a %d-event buffer", received, watcherBuffer)
+	// The bound is the whole chain's capacity, which is what the comment above
+	// derives and what this assertion used to contradict: it read watcherBuffer,
+	// so it passed only in the interleavings where the forwarder loses the race
+	// and never gets a record into the event channel before the Record channel
+	// fills. Measured over 300 runs, 293 delivered exactly watcherBuffer and
+	// seven delivered between 102 and 127 — every one of them inside this bound
+	// and every one of them a failure under the old number. A flaky assertion in
+	// a backpressure test is worse than none: it trains a reader to re-run.
+	//
+	// The two numbers say different things and both are the point. The upper
+	// bound is that a slow watcher cannot make the writer buffer without limit —
+	// the property blocking would spend. The lower one is that a drop really
+	// happened, because a bound alone is satisfied by a watcher that stayed
+	// connected and got everything, which is the outcome this test exists to
+	// rule out.
+	if capacity := 2*watcherBuffer + 1; received > capacity {
+		t.Errorf("the watcher received %d events; two %d-event buffers and the record"+
+			" in flight bound it at %d", received, watcherBuffer, capacity)
+	}
+	if received >= appended {
+		t.Errorf("the watcher received all %d events, so nothing was ever dropped"+
+			" and the disconnect this test is about did not happen", appended)
 	}
 
 	// The log itself is complete: a disconnected watcher recovers with Query.

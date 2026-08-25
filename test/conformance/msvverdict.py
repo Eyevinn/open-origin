@@ -47,17 +47,22 @@ def messages(node):
             yield from messages(value)
 
 
-def main(path):
-    with open(path, encoding="utf-8") as report:
-        found = list(messages(json.load(report)))
-
-    if not found:
-        return 0
-
+def verdict(document):
+    """Return every finding and a stable grouping for report rendering."""
+    found = list(messages(document))
     grouped = collections.OrderedDict()
     for message in found:
         key = (message.get("errorRequirementLevel"), message.get("errorComment"))
         grouped.setdefault(key, []).append(message.get("errorDetail"))
+    return found, grouped
+
+
+def main(path):
+    with open(path, encoding="utf-8") as report:
+        found, grouped = verdict(json.load(report))
+
+    if not found:
+        return 0
 
     print(f"{len(found)} validator messages in {path}:")
     for (level, comment), details in grouped.items():

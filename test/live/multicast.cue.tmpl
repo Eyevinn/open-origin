@@ -1,0 +1,20 @@
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: multicast: {
+		address: {
+			transport: "udp"
+			host: "@MULTICAST_GROUP@"
+			port: @INPUT_HI_PORT@
+			interface: "@MULTICAST_INTERFACE@"
+		}
+		tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}

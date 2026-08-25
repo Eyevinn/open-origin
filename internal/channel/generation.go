@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -67,25 +68,86 @@ type generation struct {
 	packager *packager.Packager
 	interval api.IntervalID
 
-	// anchor is the open Interval's PTS-to-grid map, in the form the log records
-	// it. It is kept so that a unit arriving with a boundary can be asked the one
-	// question that decides what the boundary was: did the anchor actually move.
-	// A re-anchor and a reconfiguration both reach the sink as a run whose
-	// timestamps left the old anchor, and a Configuration that was just minted
-	// has already opened its first Interval on the new one — so without this
-	// comparison a reconfiguration would record a second Interval with no content
-	// in it.
+	// anchor is the open Interval's PTS-to-grid map as the anchoring stage
+	// stated it. It is kept so that a unit arriving with a boundary can be asked
+	// the one question that decides what the boundary was: did the anchor
+	// actually move. A re-anchor and a reconfiguration both reach the sink as a
+	// run whose timestamps left the old anchor, and a Configuration that was just
+	// minted has already opened its first Interval on the new one — so without
+	// this comparison a reconfiguration would record a second Interval with no
+	// content in it.
+	//
+	// As the stage stated it, and not as the log recorded it, because those two
+	// are no longer always the same value: a Configuration whose handover
+	// collided with its predecessor's had the anchor it *published* pushed one or
+	// more whole cells forward (timing.PushPast). The published pair describes the
+	// same map, so nothing downstream can tell the difference — but comparing a
+	// unit's own anchor against the pushed one would find them unequal on the very
+	// first unit after the boundary and open the empty Interval this field exists
+	// to prevent.
 	anchor api.TimingAnchor
+
+	// handover is the grid position this Configuration's numbering takes over at:
+	// the position its first Interval's published anchor names, which is precisely
+	// what internal/dash/period.go and internal/hls/configuration.go read back out
+	// of the log to place a Period and to floor a media playlist.
+	//
+	// It is kept here because it is also a *write* rule and not only a rendering
+	// one. Everything below it belongs to the Configuration that came before —
+	// which is why push drops a unit that lands there rather than writing it into
+	// a namespace whose own document will never advertise it.
+	handover int64
+
+	// wrote is the tracks that have placed a unit under this Configuration, and
+	// tracks is how many it has to hold before this Configuration is one a
+	// successor must hand over *after* rather than replace.
+	//
+	// Every track, not the first one, because a Period is rendered for the whole
+	// track set: internal/dash/period.go gives each one an AdaptationSet over the
+	// Period's whole extent and internal/hls/media.go lists a closed
+	// Configuration's run for every track from its handover, neither of them
+	// asking which tracks actually produced there. A Configuration holding a
+	// position it filled for one rendition and not for the others is therefore a
+	// position advertised and 404ed on every other rendition — measured on a
+	// ladder where the coalescing wait committed on one leg's new epoch while the
+	// other two legs' units were still held, so the Configuration it minted
+	// covered a grid position it never wrote v1080 into
+	// ("reconfiguration cycle 2 availability incomplete: positions=2 rows=2
+	// plain404=1", 17:19:26Z). Such a Configuration is exactly what
+	// internal/dash/period.go's truncation is for, so it is left to it.
+	wrote  map[api.TrackID]bool
+	tracks int
 }
+
+// unoccupied is the handover floor of a Configuration with nothing in front of
+// it: no position at all. It is math.MinInt64 rather than 0 or -1 because grid
+// position 0 is a real position — the grid counts from the Unix epoch (TIME-1),
+// so 0 is 1970 and negative positions are 1969 — and a floor stated as "before
+// the epoch" would still be a floor a channel could be pushed off.
+const unoccupied = int64(math.MinInt64)
 
 // open projects the log, compares it against what the stream revealed, and builds
 // the generation: a ConfigID, a writer over a fenced session pair, and a packager
 // over that writer.
 func (s *Sink) open(ctx context.Context, observed observation) (*generation, error) {
-	configID, err := s.nextConfigID(observed)
+	configID, occupied, err := s.nextConfigID(observed)
 	if err != nil {
 		return nil, err
 	}
+
+	// Where this Configuration's numbering takes over, which is not always where
+	// its anchor snapped to. ADR-0002 snaps down to the grid boundary containing
+	// an arrival, so a Configuration minted less than one d after the one before
+	// it — two ffmpeg restarts inside one 2 s cell, which chunkDuration=500ms
+	// makes reachable because a position is advertisable long before its segment
+	// closes — would otherwise hand over at the position its predecessor is
+	// already rendered at, and internal/dash/period.go would correctly truncate
+	// that predecessor to nothing and drop a Period it had already published. So
+	// the handover is pushed past it, the map is left exactly where it was, and a
+	// Configuration that produced content keeps every position it produced it in
+	// (ADR-0004's push-forward, see timing.PushPast).
+	stated := observed.anchor.Published(observed.grid)
+	published := timing.PushPast(stated, observed.grid.Config(), s.handoverFloor(occupied))
 
 	specs, inits, err := s.describeTracks(observed)
 	if err != nil {
@@ -118,7 +180,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Tracks:         specNames(specs),
 		Inits:          inits,
 		Classification: s.options.Classification,
-		Anchor:         observed.anchor.Published(observed.grid),
+		Anchor:         published,
 		Window:         s.options.Window,
 		State:          presence.State(),
 	})
@@ -168,17 +230,28 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		writer:   writer,
 		packager: media,
 		interval: firstInterval,
-		anchor:   observed.anchor.Published(observed.grid),
+		anchor:   stated,
+		handover: timing.SegmentAt(observed.grid.Config(), published.At),
+		wrote:    make(map[api.TrackID]bool, len(specs)),
+		tracks:   len(specs),
 	}, nil
 }
 
 // nextConfigID is the projection. It runs over the channel's own events, because a
 // node runs many channels into one log and another channel's Configuration says
 // nothing about this one's.
-func (s *Sink) nextConfigID(observed observation) (api.ConfigID, error) {
+//
+// The second result is the handover the Configuration about to open has to clear:
+// the position the Configuration in force took its own numbering over at, or
+// unoccupied when the one about to open *is* that Configuration resumed. Both
+// answers come out of the same projection because they are the same question
+// asked twice — "what is already in front of us" — and reading them apart would
+// be two passes over one log that could disagree about which row is the prior
+// one.
+func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 	events, err := s.options.Timeline.QueryChannel(s.options.Channel, time.Time{}, time.Time{})
 	if err != nil {
-		return 0, fmt.Errorf("channel: projecting %s's timeline: %w", s.options.Channel, err)
+		return 0, unoccupied, fmt.Errorf("channel: projecting %s's timeline: %w", s.options.Channel, err)
 	}
 
 	prior, err := api.TimingLockAt(events, s.options.Clock.Now())
@@ -186,16 +259,92 @@ func (s *Sink) nextConfigID(observed observation) (api.ConfigID, error) {
 		// The channel has never run. ConfigID 1 rather than 0: a configID appears
 		// in storage keys, where a leading zero reads as "unset" to the first
 		// person who greps for one.
-		return 1, nil
+		return 1, unoccupied, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("channel: projecting %s's timeline: %w", s.options.Channel, err)
+		return 0, unoccupied, fmt.Errorf("channel: projecting %s's timeline: %w", s.options.Channel, err)
 	}
 
 	if s.matches(prior, observed) {
-		return prior.ConfigID, nil
+		// A resumption, not a handover: the same Configuration continuing after an
+		// outage keeps the position it took over at the first time it opened —
+		// internal/dash/period.go says so in as many words, "the first row wins,
+		// because the handover is when the numbering took over and a resumption is
+		// not a handover" — so there is nothing in front of it to clear. The store's
+		// monotonic cursor is what keeps the resumed run from rewriting the outage's
+		// numbers (ADR-0004), and that is a different rule at a different layer.
+		return prior.ConfigID, unoccupied, nil
 	}
-	return prior.ConfigID + 1, nil
+	return prior.ConfigID + 1, priorHandover(events, prior), nil
+}
+
+// handoverFloor is the position the Configuration about to open has to take its
+// numbering over strictly after: the handover of the newest Configuration that
+// both took one over and wrote a unit there on every track it describes, or —
+// before this sink has written anything at all — the one the log projects for
+// the Configuration in force, which is the same question asked of a run that
+// ended before this process started.
+//
+// "wrote on every track" is the whole of the second half, and it is what keeps
+// the push from reserving a position nobody will fill. A Configuration is
+// rendered as one Period over one track set, so the position it holds is held
+// for every rendition at once — and a Configuration that never wrote it, or
+// wrote it on one leg of a ladder and not the others, holds a position that
+// 404s on the rest. Both shapes were measured on the live ladder rather than
+// reasoned about:
+//
+//   - Nothing at all: three epochs inside the cell that opened at 17:10:00 left
+//     a closed Configuration owning exactly one position with no bytes in it,
+//     and internal/hls/media.go lists a closed Configuration's run from its
+//     handover with no watermark to stop it, so that position was advertised and
+//     404ed. Each such Configuration also pushed the live edge one further
+//     segment into the future.
+//   - One leg only: the coalescing wait (see pendingReconfigure) committed on
+//     v720's new epoch while v1080's and v540's units were still held, so the
+//     Configuration it minted covered a position it never wrote v1080 into —
+//     "reconfiguration cycle 2 availability incomplete: positions=2 rows=2
+//     plain404=1" (17:19:26Z).
+//
+// internal/dash/period.go's truncation is exactly right about both: a
+// Configuration that owns no position anybody can fetch is dropped from the
+// document. So a Configuration that did not describe every track at its handover
+// passes its own floor on unchanged and the next one takes the position it could
+// not hold.
+func (s *Sink) handoverFloor(projected int64) int64 {
+	if s.occupied != unoccupied {
+		return s.occupied
+	}
+	return projected
+}
+
+// priorHandover is the grid position the Configuration in force took its
+// numbering over at: the position its *earliest* Interval anchored to.
+//
+// It is deliberately the same reading internal/dash/period.go's handover and
+// internal/hls/configuration.go's handoverOf take, off the same rows, because a
+// write rule derived from one reading and a document derived from another would
+// be two answers to "where does this Configuration begin" — which is the
+// disagreement the push exists to remove rather than to relocate. Earliest and
+// not latest for the same reason they say: a later Interval is a re-anchor
+// inside the Configuration, and a re-anchor does not move a Period.
+//
+// It answers unoccupied for a Configuration with no Interval on the log at all.
+// internal/output's writer appends ConfigurationOpened and the opening Interval's
+// row in one call, so that is not reachable from this tree — but a log a view
+// service or an external adapter handed back is not this writer's, and "I cannot
+// see where the predecessor began" has exactly one safe answer: leave the
+// anchor where the stream put it. The renderers already treat such a
+// Configuration as beginning at the instant it was opened, which is within one
+// position of the same number.
+func priorHandover(events []api.TimelineEvent, prior api.TimingLock) int64 {
+	for _, event := range events {
+		interval, ok := event.(api.IntervalOpened)
+		if !ok || interval.ConfigID != prior.ConfigID {
+			continue
+		}
+		return timing.SegmentAt(prior.Grid, interval.Anchor.At)
+	}
+	return unoccupied
 }
 
 // matches asks whether what the stream revealed is the Configuration the log

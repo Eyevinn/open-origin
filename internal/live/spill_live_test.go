@@ -1,0 +1,288 @@
+//go:build live
+
+package live
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const livePackMagic uint64 = 0x31_4b_43_41_50_58_4c_46
+
+type packFact struct {
+	Path        string  `json:"path"`
+	Size        int64   `json:"size"`
+	Committed   bool    `json:"committed"`
+	FooterValid bool    `json:"footerValid"`
+	Segments    []int64 `json:"segments"`
+}
+
+func inspectPacks(root string) ([]packFact, error) {
+	paths, err := packFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	facts := make([]packFact, 0, len(paths))
+	for _, path := range paths {
+		body, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, readErr
+		}
+		fact := packFact{Path: path, Size: int64(len(body))}
+		if len(body) >= 24 {
+			footer := body[len(body)-24:]
+			count := int(binary.LittleEndian.Uint32(footer[8:12]))
+			indexCRC := binary.LittleEndian.Uint32(footer[12:16])
+			offset := int(binary.LittleEndian.Uint64(footer[16:24]))
+			fact.Committed = binary.LittleEndian.Uint64(footer[:8]) == livePackMagic
+			if fact.Committed && offset >= 0 && offset+count*24 == len(body)-24 {
+				index := body[offset : len(body)-24]
+				fact.FooterValid = crc32.Checksum(index, crc32.MakeTable(crc32.Castagnoli)) == indexCRC
+				if fact.FooterValid {
+					for at := 0; at < len(index); at += 24 {
+						fact.Segments = append(fact.Segments, int64(binary.LittleEndian.Uint64(index[at:at+8])))
+					}
+				}
+			}
+		}
+		facts = append(facts, fact)
+	}
+	return facts, nil
+}
+
+func packFiles(root string) ([]string, error) {
+	var packs []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".pack") {
+			packs = append(packs, path)
+		}
+		return err
+	})
+	return packs, err
+}
+
+func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
+	h := newHarness(t, "spill")
+	waitForLive(t, h, "v1080", "a-main")
+	var pack string
+	var selected Position
+	// 120 s, and the figure is arithmetic rather than taste. The fact this waits
+	// on is a RAM eviction, and with a durable tier the ring keeps a two-partition
+	// hot tail (internal/store/partition.go, hotTailPartitions), so the first
+	// eviction is not the first partition roll — it is the second. Partitions are
+	// K=15 segments of 2 s, a 30 s span, and they are cut on absolute grid
+	// positions, so their boundaries are wall-clock instants the channel does not
+	// get to choose: a channel that comes up just after a boundary waits the full
+	// 30 s for its first roll and 60 s for its second. The scenario then needs an
+	// advertised position two partitions behind the live one, which needs the 60 s
+	// window this template configures to be full. 60 + 30 + margin is the honest
+	// bound; anything under it is a deadline shorter than the earliest moment the
+	// fact can exist, which is a coin flip on the phase and not a test.
+	//
+	// It was measured, because 55 s was the previous figure and it looked
+	// sufficient. Five consecutive `make live RUN=^TestSpillReadThroughRestoresIdenticalBytes$`
+	// runs failed identically at the 55 s deadline (57.0-57.2 s wall each), every
+	// one of them with fluxpackr_spill_packs_total{track="v1080"} 1 and
+	// fluxpackr_partition_evictions_total absent entirely — the second roll simply
+	// had not happened yet. The same five runs with the deadline raised passed at
+	// 46.7, 54.9, 56.3, 56.3 and 56.4 s wall, which is the same fact arriving in
+	// the same place with room to arrive in. Consecutive runs cluster because each
+	// run costs ~62 s and the partition grid repeats every 30 s, so the phase
+	// drifts only ~2 s per run: an unlucky phase is not one flaky run, it is a
+	// streak, which is exactly how this presented in `make live`.
+	//
+	// The deadline is the only thing that moved. The condition still requires a
+	// counted eviction, a committed pack on disk, and an advertised position that
+	// resolves into it; a longer deadline cannot make any of those true.
+	h.WaitFor(120*time.Second, "an advertised segment evicted from RAM into a committed spill pack", func() (bool, string, error) {
+		packs, err := packFiles(h.tmp)
+		positions, playlist, listErr := mediaPositions(h, "v1080")
+		if listErr != nil {
+			return false, playlist, listErr
+		}
+		evicted, present, metrics, metricErr := h.metric(`fluxpackr_partition_evictions_total{channel="ladder",track="v1080"}`)
+		if metricErr != nil || !present || evicted == 0 {
+			return false, metrics, metricErr
+		}
+		if len(positions) == 0 {
+			return false, playlist, nil
+		}
+		livePartition := positions[len(positions)-1].Number / 15
+		for _, position := range positions {
+			if position.Number/15 > livePartition-2 {
+				continue
+			}
+			for _, candidate := range packs {
+				if filepath.Base(filepath.Dir(candidate)) != "v1080" {
+					continue
+				}
+				partition, parseErr := strconv.ParseInt(strings.TrimSuffix(filepath.Base(candidate), ".pack"), 10, 64)
+				if parseErr != nil {
+					continue
+				}
+				if position.Number/15 == partition {
+					pack = candidate
+					selected = position
+					return true, candidate, nil
+				}
+			}
+		}
+		return false, fmt.Sprintf("livePartition=%d need<=%d positions=%v packs=%v", livePartition, livePartition-2, positionNumbers(positions), packs), err
+	})
+	body, status, err := h.get(h.public, selected.URI)
+	if err != nil || status != 200 {
+		t.Fatalf("baseline spill fetch status=%d err=%v", status, err)
+	}
+	want := sha256.Sum256(body)
+	away := pack + ".away"
+	if err := os.Rename(pack, away); err != nil {
+		t.Fatal(err)
+	}
+	h.WaitFor(5*time.Second, "renamed spill pack returns 404", func() (bool, string, error) {
+		body, status, err := h.get(h.public, selected.URI)
+		return status == 404, fmt.Sprintf("status=%d body=%s", status, body), err
+	})
+	if err := os.Rename(away, pack); err != nil {
+		t.Fatal(err)
+	}
+	h.WaitFor(5*time.Second, "restored spill pack returns identical bytes", func() (bool, string, error) {
+		body, status, err := h.get(h.public, selected.URI)
+		got := sha256.Sum256(body)
+		return status == 200 && got == want, fmt.Sprintf("status=%d digest=%x want=%x", status, got, want), err
+	})
+	h.Close()
+}
+
+func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
+	h := newHarness(t, "quota")
+	waitForLive(t, h, "v1080", "a-main")
+	key := `fluxpackr_spill_packs_refused_total{channel="ladder",track="v1080"}`
+	var beforePositions []Position
+	var beforePlaylist string
+	h.WaitFor(10*time.Second, "quota client-visible baseline", func() (bool, string, error) {
+		var err error
+		beforePositions, beforePlaylist, err = mediaPositions(h, "v1080")
+		return len(beforePositions) > 0, beforePlaylist, err
+	})
+	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
+	var baselineProduced float64
+	h.WaitFor(10*time.Second, "quota production baseline", func() (bool, string, error) {
+		produced, present, body, err := h.metric(producedKey)
+		if present {
+			baselineProduced = produced
+		}
+		return present, body, err
+	})
+	h.WaitFor(50*time.Second, "spill quota refusal", func() (bool, string, error) {
+		value, present, body, err := h.metric(key)
+		return present && value > 0, body, err
+	})
+	h.WaitFor(90*time.Second, "30 post-baseline segment completions mature the configured window", func() (bool, string, error) {
+		produced, present, body, err := h.metric(producedKey)
+		return present && produced-baselineProduced >= 30, fmt.Sprintf("produced=%.0f baseline=%.0f completed=%.0f\n%s", produced, baselineProduced, produced-baselineProduced, body), err
+	})
+	var positions []Position
+	var playlist string
+	var report AvailabilityReport
+	var err error
+	depths := make([]int, 0, 3)
+	for sample := 0; sample < 3; sample++ {
+		positions, playlist, err = mediaPositions(h, "v1080")
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err = ProbeAvailability(t.Context(), h.public, positions)
+		requireCompleteAvailability(t, fmt.Sprintf("quota v1080 mature sample %d", sample+1), positions, report, err)
+		depths = append(depths, len(positions))
+		if sample < 2 {
+			time.Sleep(2 * time.Second)
+		}
+	}
+	refused, refusedPresent, metrics, metricErr := h.metric(key)
+	reduced := depths[0] < 30 && depths[1] < 30 && depths[2] < 30
+	if report.Plain404 != 0 || !strings.Contains(processText(h.node), "packs will be refused") || !reduced || metricErr != nil || !refusedPresent || refused <= 0 {
+		dir := h.persistReport("quota-mismatch", map[string]any{"beforePlaylist": beforePlaylist, "beforePositions": beforePositions, "maturePlaylist": playlist, "maturePositions": positions, "matureDepthSamples": depths, "postBaselineCompletions": 30, "availability": report, "advertisedPositions": len(positions), "configuredPositions": 30, "refusedPacks": refused, "metrics": metrics})
+		t.Fatalf("quota evidence warning=%t plain404=%d advertised=%d configured=30 reduced=%t refused=%.0f present=%t err=%v; evidence in %s", strings.Contains(processText(h.node), "packs will be refused"), report.Plain404, len(positions), reduced, refused, refusedPresent, metricErr, dir)
+	}
+	h.Close()
+}
+
+func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.T) {
+	h := newHarness(t, "spill")
+	waitForLive(t, h, "v1080", "a-main")
+	var before []packFact
+	var committed packFact
+	var openPath string
+	openSizes := map[string]int64{}
+	h.WaitFor(55*time.Second, "a footer-valid committed pack plus a growing footerless pack", func() (bool, string, error) {
+		facts, err := inspectPacks(h.tmp)
+		before = facts
+		for _, fact := range facts {
+			if filepath.Base(filepath.Dir(fact.Path)) != "v1080" {
+				continue
+			}
+			if fact.FooterValid && len(fact.Segments) > 0 {
+				committed = fact
+			}
+			if !fact.Committed && fact.Size > 0 {
+				previous := openSizes[fact.Path]
+				if previous > 0 && fact.Size > previous && committed.Path != "" {
+					openPath = fact.Path
+					return true, fmt.Sprintf("committed=%+v growing=%s %d->%d", committed, fact.Path, previous, fact.Size), nil
+				}
+				openSizes[fact.Path] = fact.Size
+			}
+		}
+		return false, fmt.Sprintf("facts=%+v openSizes=%v", facts, openSizes), err
+	})
+	positions, _, _ := mediaPositions(h, "v1080")
+	var selected Position
+	for _, position := range positions {
+		for _, segment := range committed.Segments {
+			if position.Number == segment {
+				selected = position
+			}
+		}
+	}
+	if selected.URI == "" {
+		t.Fatalf("committed pack segment not advertised: pack=%+v positions=%v", committed, positionNumbers(positions))
+	}
+	body, status, err := h.get(h.public, selected.URI)
+	if err != nil || status != 200 {
+		t.Fatalf("committed baseline fetch status=%d err=%v", status, err)
+	}
+	digest := sha256.Sum256(body)
+	h.stopNode(syscall.SIGKILL)
+	h.restartNode()
+	waitForLive(t, h, "v1080", "a-main")
+	after, err := inspectPacks(h.tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	footerlessGone := true
+	committedPresent := false
+	for _, fact := range after {
+		if fact.Path == openPath {
+			footerlessGone = false
+		}
+		if fact.Path == committed.Path && fact.FooterValid {
+			committedPresent = true
+		}
+	}
+	restored, restoredStatus, restoredErr := h.get(h.public, selected.URI)
+	restoredDigest := sha256.Sum256(restored)
+	if !footerlessGone || !committedPresent || restoredErr != nil || restoredStatus != 200 || restoredDigest != digest {
+		dir := h.persistReport("crash-recovery-mismatch", map[string]any{"before": before, "after": after, "openPath": openPath, "committed": committed, "segment": selected, "digestBefore": fmt.Sprintf("%x", digest), "digestAfter": fmt.Sprintf("%x", restoredDigest), "statusAfter": restoredStatus, "errorAfter": fmt.Sprint(restoredErr)})
+		t.Fatalf("crash recovery footerlessGone=%t committedPresent=%t status=%d digestEqual=%t err=%v; evidence in %s", footerlessGone, committedPresent, restoredStatus, restoredDigest == digest, restoredErr, dir)
+	}
+	h.Close()
+}

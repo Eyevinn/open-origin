@@ -106,3 +106,66 @@ func (a Anchor) Published(g Grid) api.TimingAnchor {
 		At:  a.At,
 	}
 }
+
+// PushPast restates a published anchor so that the Interval it opens takes its
+// grid numbering over strictly after occupied, without moving the map that
+// anchor describes.
+//
+// Both halves move by the same span, and that is the whole of the mechanism: the
+// pinned timestamp advances exactly as far as the pinned instant does, so
+// PTS→grid is the identical function afterwards and every unit still lands on
+// the grid position it landed on before. What moves is only the position the
+// Interval — and with it the Configuration the Interval opens under — declares
+// its numbering to begin at. Nothing here rewrites a media timestamp (TIME-8):
+// an anchor is a pair that names one point on a line, and this names a later
+// point on the same line.
+//
+// ADR-0004 already states the rule for the identity it was written for: a
+// resuming interval starts at max(wall-clock-snapped position, last_written + 1),
+// and "if a restart's natural position would fall at or before last_written, it
+// is pushed forward (a sub-second shift) rather than overlapping". This is that
+// push one identity up. A *Configuration's* handover is the position its
+// earliest Interval anchored to — internal/dash/period.go and
+// internal/hls/configuration.go both read it exactly that way — and two
+// Configurations that hand over at the same position are one Period too many for
+// a document whose only way to order them is that position: the earlier one is
+// truncated to nothing and dropped, which is a Period disappearing from a
+// dynamic MPD that already published it.
+//
+// Two of them reach one position because ADR-0002 snaps an anchor *down* to the
+// grid boundary containing an arrival, so every arrival inside one d snaps to
+// the same instant — and because a Configuration boundary needs no re-anchor at
+// all to be minted: a restated parameter-set epoch mints one against whatever
+// anchor is in force, which is the same anchor the Configuration before it
+// opened on. TestAResolutionChangeKeepsBothProtocolsContinuous measured both
+// halves at once on a three-leg ladder: every ConfigurationOpened row of one
+// restart cycle carried the identical `anchor {"pts":341120,"at":"…T14:45:38Z"}`,
+// and the next update of the MPD had lost the Period for cfg-4
+// (reconfiguration-prior-period-missing, cycle 2).
+//
+// occupied is a grid position rather than an instant because a position is what
+// has to be compared: the caller knows which position an earlier Configuration's
+// numbering already owns, and two nodes replaying the same rows must reach the
+// same answer with nothing to synchronize (HA-4). A caller with no predecessor
+// to clear passes a position below every real one and gets its anchor back
+// untouched.
+func PushPast(anchor api.TimingAnchor, grid api.GridConfig, occupied int64) api.TimingAnchor {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		// A grid that states no arithmetic cannot say which position an anchor
+		// opens at, so there is no collision to resolve and nothing to push.
+		return anchor
+	}
+	position := SegmentAt(grid, anchor.At)
+	if position > occupied {
+		return anchor
+	}
+
+	// The whole cells between the two, and never a fraction of one: a handover
+	// is a grid position, and an anchor that opened part-way into a cell would
+	// be an Interval whose first segment starts before its own start.
+	ticks := (occupied + 1 - position) * grid.SegmentDuration
+	return api.TimingAnchor{
+		PTS: anchor.PTS + ticks,
+		At:  anchor.At.Add(time.Duration(ticksToNanos(ticks, grid.Timescale))),
+	}
+}

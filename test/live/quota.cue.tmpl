@@ -1,0 +1,19 @@
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+node: {
+	role: "all-in-one"
+	segdir: @SEGDIR@
+	// 1 MiB is deliberately below a 60-second, 3 Mbit/s window.
+	segdirQuota: "1MiB"
+}
+channels: ladder: {
+	inputs: hi: {
+		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+		tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+}

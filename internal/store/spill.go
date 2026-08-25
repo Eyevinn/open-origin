@@ -41,10 +41,18 @@ import (
 //
 // What this tier does *not* do, deliberately: it does not fsync per segment
 // (only per roll, twice — see commitLocked), it does not cache an index across
-// requests, and it does not scan segdir at startup. The first is the durability
-// bargain a live packager wants; the second is measured work nobody has
-// measured yet; the third is a parked question rather than an oversight
-// (Decision 14's second half).
+// requests, and NewSpill does not scan segdir. The first is the durability
+// bargain a live packager wants; the second is measured work nobody has measured
+// yet; the third is a split rather than an omission — the walk is here, in
+// reclaim.go, and only ReclaimPreviousRuns runs it, from the composition root
+// that knows which channels this node is holding (Decision 14).
+//
+// Which is also why a pack a *previous* process committed is readable by this
+// one with nothing to restore: Get holds no cross-run index, it computes
+// packPath and parses the footer off the volume on demand. Startup keeps those
+// packs where they are and puts their bytes on this tier's books
+// (ReclaimPreviousRuns), and from then on they are ordinary depth — served by
+// Get, counted by the quota, unlinked when the window passes them.
 
 // spillFileMode and spillDirMode are what a pack and its directories are
 // created with. A pack is media a delivery process reads, not a secret, and it
@@ -131,18 +139,36 @@ type Spill struct {
 	open map[trackKey]*pack
 	// resident is committed bytes per namespace, the SpillResident gauge. It
 	// counts what this process wrote and has not unlinked, which is not the
-	// same as what is on the volume if a previous run left packs behind
-	// (Decision 14).
+	// same as what is on the volume: a previous run's packs this node kept at
+	// startup are on the volume and against the quota, and deliberately not
+	// here — see kept below, and reclaim.go's adoptLocked for why a sweep has
+	// no honest trackKey to file them under.
 	resident map[trackKey]int64
-	// total is resident summed across namespaces plus the bytes of every open
-	// pack, because the quota is about the volume and an open pack occupies it
-	// exactly as much as a committed one does.
+	// total is resident summed across namespaces, plus the bytes of every open
+	// pack, plus the bytes of every pack kept from a previous run — because the
+	// quota is about the volume, and an open pack and a pack this process
+	// inherited occupy it exactly as much as one it committed itself does.
 	total int64
 	// contiguous is ContiguousFrom's cursor per namespace: the lowest partition
 	// from which this tier holds every partition it was handed. It is raised by
 	// the two things that punch a hole in that run — an unlink, and a pack that
 	// rolled refused — and never lowered.
 	contiguous map[trackKey]int64
+	// kept is the previous run's committed packs this process took over at
+	// startup (reclaim.go), keyed by the channel's segdir directory name —
+	// pathComponent(channel), which is what packPath wrote and what
+	// EvictPartition can recompute from a TrackRef. It is written once, by
+	// ReclaimPreviousRuns before anything else touches this tier, and only
+	// shrinks afterwards.
+	//
+	// It is keyed by channel rather than by track because a partition is a
+	// channel-wide interval: gridFor derives K from the channel's Retention, so
+	// every track of a channel shares the same boundaries and partition p covers
+	// the same seconds on every one of them. That is what lets a kept pack under
+	// a track this run never writes — a leg an operator dropped from the ladder
+	// — still leave on the first eviction any other leg of that channel takes,
+	// instead of pinning its bytes until the process dies.
+	kept map[string][]keptPack
 }
 
 // pack is one partition's file while it is being written.
@@ -195,6 +221,7 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 		open:       make(map[trackKey]*pack),
 		resident:   make(map[trackKey]int64),
 		contiguous: make(map[trackKey]int64),
+		kept:       make(map[string][]keptPack),
 	}, nil
 }
 
@@ -330,6 +357,18 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 	// served rather than about what was deleted.
 	s.raiseContiguousLocked(key, partition+1)
 
+	// The previous run's packs age out here and nowhere else, which is the half
+	// that keeps startup's keep-what-is-committed rule from being a slow leak.
+	// The janitor's cursors start at the first partition *this* process wrote
+	// (partition.go's unlinkedTo), so it never names an older one, and a kept
+	// pack would otherwise sit below every EvictPartition this tier is ever
+	// asked for and hold its bytes against the quota until the process died.
+	// The first ordinary eviction is the correct moment for them: it arrives
+	// when diskKeepFrom passes the partition this run opened at, and everything
+	// kept is at or below that, so a pack going here is a pack a whole window
+	// older than the oldest one the policy is still keeping.
+	s.dropKeptLocked(track.Channel, partition)
+
 	// The janitor never evicts the partition being written — it sweeps well
 	// below the current one — but if it ever did, closing the handle before
 	// unlinking is the difference between freeing the bytes and leaking them
@@ -384,6 +423,88 @@ func (s *Spill) raiseContiguousLocked(key trackKey, partition int64) {
 	}
 }
 
+// dropKeptLocked unlinks every pack this tier kept from a previous run for one
+// channel at or below a partition, and takes their bytes back out of the quota.
+//
+// At or below, rather than exactly at, and across every track of the channel
+// rather than the one being evicted: partition p is the same interval of
+// seconds on every track of a channel (see the kept field), so one leg's
+// eviction of p is the whole channel's statement that p has left the window. A
+// kept pack that only its own track's janitor could reach would be pinned
+// forever whenever the previous run wrote a leg this run does not.
+//
+// Only s.total moves. These bytes were never in s.resident — reclaim.go's
+// adoptLocked says why the sweep has no trackKey to put them under — so
+// subtracting them from a namespace's gauge would drive an honest number
+// negative over bytes it never held.
+func (s *Spill) dropKeptLocked(channel api.ChannelID, through int64) {
+	name := pathComponent(string(channel))
+	packs := s.kept[name]
+	if len(packs) == 0 {
+		return
+	}
+
+	remaining := packs[:0]
+	for _, p := range packs {
+		if p.partition > through {
+			remaining = append(remaining, p)
+			continue
+		}
+		// A pack that is already gone is still credited back: the bytes left
+		// the volume either way, and an unlink this tier lost the race for is
+		// not a reason to keep counting them.
+		if err := os.Remove(p.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// The same posture EvictPartition takes for its own packs one level
+			// down would be to return the error, but there is no caller for it
+			// here: this is a side effect of evicting a different pack, and a
+			// previous run's file that will not unlink must not fail the
+			// eviction of this run's. It stays on the books so the next sweep
+			// past this partition tries again.
+			remaining = append(remaining, p)
+			continue
+		}
+		s.creditTotalLocked(-p.bytes)
+	}
+	if len(remaining) == 0 {
+		delete(s.kept, name)
+		return
+	}
+	s.kept[name] = remaining
+}
+
+// forgetKeptLocked takes one kept pack off the books without unlinking it,
+// because the caller is about to destroy its bytes by another route — O_TRUNC on
+// the same path. It is a no-op for every path this tier did not keep, which is
+// every path on a node that started on an empty volume.
+func (s *Spill) forgetKeptLocked(channel api.ChannelID, path string) {
+	name := pathComponent(string(channel))
+	packs := s.kept[name]
+	for i, p := range packs {
+		if p.path != path {
+			continue
+		}
+		s.creditTotalLocked(-p.bytes)
+		packs = append(packs[:i], packs[i+1:]...)
+		if len(packs) == 0 {
+			delete(s.kept, name)
+			return
+		}
+		s.kept[name] = packs
+		return
+	}
+}
+
+// creditTotalLocked moves the node total on its own, for the bytes that have no
+// namespace to belong to. The clamp is credit's, for credit's reason: a total
+// that went negative would make the quota generous exactly when the accounting
+// had stopped being trustworthy.
+func (s *Spill) creditTotalLocked(delta int64) {
+	s.total += delta
+	if s.total < 0 {
+		s.total = 0
+	}
+}
+
 // gridFor resolves the channel's partition size, and reports whether this tier
 // should hold anything for the channel at all. It is the same evictable() gate
 // the janitor uses rather than a looser "is d set" one: spilling for a channel
@@ -401,11 +522,20 @@ func (s *Spill) gridFor(channel api.ChannelID) (int64, bool) {
 // truncates: a file already at this path is a previous run's pack under a
 // namespace this run has reused, and appending this run's segments after it
 // would produce a pack whose index disagrees with its bytes.
+//
+// Which means the truncate can land on a pack startup kept and counted — the
+// partition that was open when the node was killed rolls into a committed one
+// under the same path if the restart is quick enough — so the books are settled
+// before the handle is opened. Without that, O_TRUNC would free the bytes on the
+// volume while the quota went on counting them, which is the untracked-bytes
+// defect run backwards: a ceiling that overstates until the process exits, and a
+// node refusing packs over a volume that has room.
 func (s *Spill) createLocked(track api.TrackRef, partition int64) (*pack, error) {
 	path := s.packPath(track, partition)
 	if err := os.MkdirAll(filepath.Dir(path), spillDirMode); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
+	s.forgetKeptLocked(track.Channel, path)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, spillFileMode) //nolint:gosec // see Get
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w", path, err)

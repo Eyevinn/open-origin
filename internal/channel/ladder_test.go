@@ -1,7 +1,9 @@
 package channel
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
+	"github.com/Eyevinn/mp4ff/mp4"
 )
 
 // The ladder tests. Everything here is a fact a one-track channel could not have:
@@ -52,25 +55,87 @@ func TestTheSameSegmentNumberIsTheSameInstantOnEveryRendition(t *testing.T) {
 		}
 	}
 
-	// And the numbers mean one instant. This is the assertion, not the equality
-	// above: the tracks could agree on which numbers exist and still disagree about
-	// where they start, which is a switch that gaps or overlaps.
+	// And the stored boxes say the numbers mean one instant. This reads the mdhd,
+	// tfdt, and opening composition offset that a player reads rather than proving
+	// the same arithmetic a second time. Video must land exactly on the shared
+	// boundary. Audio starts at the first AAC frame at or after it (TIME-4).
 	grid := run.grid(t)
+	initVersions := map[api.TrackID]int{}
+	for _, ref := range run.inits(t) {
+		initVersions[ref.Track] = ref.Version
+	}
+	audioSegments := make(map[int64]bool, len(produced["a-main"]))
+	for _, seg := range produced["a-main"] {
+		audioSegments[seg] = true
+	}
 	for _, seg := range produced["v1080"] {
-		want := grid.InstantOf(grid.PresentationStart(seg), grid.Config().Timescale)
-		for _, track := range []api.TrackID{"v1080", "v720", "v540", "a-main"} {
-			trackGrid, err := grid.Track(run.timescale(track))
-			if err != nil {
-				t.Fatalf("the grid for %s: %v", track, err)
+		want := durationAtTimescale(grid.PresentationStart(seg), grid.Config().Timescale)
+		for _, track := range []api.TrackID{"v1080", "v720", "v540"} {
+			got := storedSegmentOpening(t, run, track, initVersions[track], seg)
+			if got != want {
+				t.Errorf("segment %d starts at %v on %s and at %v on the grid", seg, got, track, want)
 			}
-			got := grid.InstantOf(trackGrid.PresentationStart(seg), trackGrid.Timescale)
-			if !got.Equal(want) {
-				t.Errorf("segment %d starts at %s on %s and at %s on the grid", seg, got, track, want)
+		}
+		if audioSegments[seg] {
+			audioAt := storedSegmentOpening(t, run, "a-main", initVersions["a-main"], seg)
+			delta := audioAt - want
+			frame := 1024 * time.Second / time.Duration(timing.AudioTimescale)
+			if delta < 0 || delta >= frame {
+				t.Errorf("segment %d audio opens %v after video, want [0, %v)", seg, delta, frame)
 			}
 		}
 	}
 
 	assertNoGoroutineGrowth(t, baseline)
+}
+
+func storedSegmentOpening(
+	t *testing.T, run trunkRun, track api.TrackID, initVersion int, seg int64,
+) time.Duration {
+	t.Helper()
+
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: run.sink.ConfigID(), Track: track}
+	initBytes, err := run.segments.ReadInit(ref, initVersion)
+	if err != nil {
+		t.Fatalf("reading %s init %d: %v", track, initVersion, err)
+	}
+	initFile, err := mp4.DecodeFile(bytes.NewReader(initBytes))
+	if err != nil {
+		t.Fatalf("parsing %s init %d: %v", track, initVersion, err)
+	}
+	if initFile.Init == nil || len(initFile.Init.Moov.Traks) != 1 {
+		t.Fatalf("parsing %s init %d: want one track", track, initVersion)
+	}
+	timescale := int64(initFile.Init.Moov.Traks[0].Mdia.Mdhd.Timescale)
+
+	reader, size, err := run.segments.Read(ref, seg)
+	if err != nil {
+		t.Fatalf("reading %s segment %d: %v", track, seg, err)
+	}
+	body := make([]byte, size)
+	if _, err := reader.ReadAt(body, 0); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("reading %s segment %d: %v", track, seg, err)
+	}
+	media, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("parsing %s segment %d: %v", track, seg, err)
+	}
+	if len(media.Segments) != 1 || len(media.Segments[0].Fragments) == 0 {
+		t.Fatalf("parsing %s segment %d: want one segment with fragments", track, seg)
+	}
+	opening := media.Segments[0].Fragments[0].Moof.Traf
+	ticks := int64(opening.Tfdt.BaseMediaDecodeTime())
+	if len(opening.Trun.Samples) == 0 {
+		t.Fatalf("%s segment %d has no opening sample", track, seg)
+	}
+	ticks += int64(opening.Trun.Samples[0].CompositionTimeOffset)
+	return durationAtTimescale(ticks, timescale)
+}
+
+func durationAtTimescale(ticks, timescale int64) time.Duration {
+	seconds, remainder := ticks/timescale, ticks%timescale
+	return time.Duration(seconds)*time.Second +
+		time.Duration(remainder)*time.Second/time.Duration(timescale)
 }
 
 // TestEachRenditionCarriesTheBandwidthItWasDeclaredWith: @bandwidth is what a
@@ -261,6 +326,8 @@ func TestAMisalignedGOPFailsTheChannelNamingBothNumbers(t *testing.T) {
 // which is the case ladderFixture cannot express on its own — it copies one unit
 // into three renditions with identical timestamps, so every rendition has the same
 // cadence by construction.
+//
+// Fixture claim: renditions-disagree-on-cadence.
 func TestOneRenditionWithItsOwnCadenceFailsTheChannel(t *testing.T) {
 	options := sinkOptions(store.NewMemory(store.Options{}), newTimeline(t), sinkEpoch)
 	options.Tracks = ladderTracks()

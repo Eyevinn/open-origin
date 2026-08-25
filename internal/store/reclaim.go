@@ -11,27 +11,77 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// Reclaiming segdir at startup, and why the tier supplies the mechanism while
-// the composition root supplies the decision.
+// Startup's posture toward segdir, and why the tier supplies the mechanism
+// while the composition root supplies the decision.
 //
-// A restart leaves the previous run's packs on the volume and nothing unlinks
-// them. The janitor cannot: its cursors are per live namespace and start empty,
-// so it only ever unlinks what this process wrote. The quota cannot: Spill.total
-// starts at zero, so every byte a previous run left is a byte the ceiling does
-// not know about. That second half is the sharp edge and it is not "wasted
-// disk": the quota is the node's promise about the volume, and orphaned packs
-// make the promise false — a node restarted a few times can fill a volume while
-// every signal, including segdirQuota's own accounting, reports it comfortably
-// inside its ceiling.
+// A restart leaves the previous run's packs on the volume and nothing here
+// looks at them. The janitor cannot: its cursors are per live namespace and
+// start empty, so it only ever unlinks what this process wrote. The quota
+// cannot: Spill.total starts at zero, so every byte a previous run left is a
+// byte the ceiling does not know about. That second half is the sharp edge and
+// it is not "wasted disk": the quota is the node's promise about the volume, and
+// packs nobody counts make the promise false — a node restarted a few times can
+// fill a volume while every signal, including segdirQuota's own accounting,
+// reports it comfortably inside its ceiling. That is the defect b35d61f and
+// 455d1f7 were written for, and it is the one this file must not reintroduce
+// from the other side.
 //
-// Decision 14 parked this on the tier's behalf and it was right to: startup's
-// posture toward segdir is a node question, not a channel's. The tier serves one
-// channel's configuration and the directory belongs to the node. So NewSpill
-// still neither scans nor deletes, this is never called from inside the tier,
-// and cmd/fluxpackr decides whether a node reclaims at all — while the walk
-// itself lives here, beside packPath, because the shape it matches has to be the
-// shape packPath writes and two copies of that shape in two packages is the one
-// drift this file cannot survive.
+// **The first version of this file closed that hole by deleting everything, and
+// deleting was the wrong half of the answer.** Its premise was that a pack is
+// addressable only through the Configuration that wrote it, so a run that
+// cannot resume one leaves media nothing can ever ask for. Measured against a
+// running node, that premise is false for exactly the packs a crash leaves
+// behind, and false in the direction that costs media:
+// TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks killed a node
+// mid-roll, restarted it against the same segdir, and re-fetched a segment URI
+// the committed pack held and the manifest had already advertised — and got a
+// 404 over a log line reading `reclaimed a previous run's packs ... packs=4
+// bytes=8326677 channels_kept_for_resume=0`. Spill.Get holds no cross-run index:
+// it computes packPath, opens the file, and parses the footer and index off the
+// volume on demand, so a committed pack written by a previous process is fully
+// readable by this one. And because internal/timeline's log is in-process,
+// every channel starts again at ConfigID 1 and segment numbers are derived from
+// wall clock, so the previous run's packs sit at *the exact paths this run
+// addresses*, holding positions just below the new run's live edge — inside the
+// time-shift window a client is being told it can seek into.
+//
+// So the rule is narrower than "delete what the log cannot vouch for", and it
+// is three rules rather than one:
+//
+//   - a pack with **no commit footer** is unlinked. It holds only positions the
+//     hot ring still has, no reader can address it (Decision 13), and a crash
+//     mid-partition needs an unlink rather than a repair pass. This is the half
+//     the first version already had right.
+//   - a **committed** pack under a channel this node **still has configured** is
+//     kept: left on the volume so its positions keep serving, and its bytes
+//     credited to Spill.total so the ceiling stays true. It is then evicted by
+//     the ordinary window policy — the janitor's EvictPartition, which spill.go
+//     teaches to reach a kept pack — rather than by a guillotine at startup.
+//   - a pack under a channel that is **no longer configured** is deleted
+//     whatever its footer says. An operator who removed a channel from the file
+//     has said its media is finished, and nothing will ever run to claim it.
+//
+// Resumability does not appear in that list any more, and its absence is the
+// point rather than an omission. The first version conditioned the sweep on
+// whether api.TimingLockAt could still project a Configuration for a channel
+// (cmd/fluxpackr's channelsThatMayResume, now gone), because under a
+// delete-everything rule that projection was the only thing standing between a
+// restart and a resumed channel's DVR window. Keeping every committed pack of
+// every configured channel is strictly the safer answer in the same future: a
+// channel that resumes ConfigID 4 finds its ConfigID 4 packs where it left
+// them, and a channel that starts again at 1 finds its ConfigID 1 packs. The
+// projection had nothing left to decide, and a condition that decides nothing
+// is a condition the next reader has to disprove.
+//
+// Decision 14 parked all of this on the tier's behalf and it was right to:
+// startup's posture toward segdir is a node question, not a channel's. The tier
+// serves one channel's configuration and the directory belongs to the node. So
+// NewSpill still neither scans nor deletes, this is never called from inside the
+// tier, and cmd/fluxpackr decides whether a node sweeps at all and which
+// channels it is holding — while the walk itself lives here, beside packPath,
+// because the shape it matches has to be the shape packPath writes and two
+// copies of that shape in two packages is the one drift this file cannot
+// survive.
 
 // segDirMarker is the file that says "fluxpackr writes this directory, and
 // deletes from it". It is the evidence, and requiring it is the whole of this
@@ -48,16 +98,19 @@ const segDirMarker = ".fluxpackr-segdir"
 
 // segDirMarkerText is written into the marker rather than leaving it empty,
 // because the person who finds this file is an operator wondering what created
-// it, and an empty file answers nothing. It states the layout and the deletion
-// so that the sentence an operator needs is in the directory itself and not only
-// in this repository.
+// it, and an empty file answers nothing. It states the layout, what survives a
+// restart and what does not, so that the sentences an operator needs are in the
+// directory itself and not only in this repository.
 const segDirMarkerText = `fluxpackr spill directory (node.segdir).
 
-Media below this file is written as {channel}/{configID}/{track}/{partition}.pack
-and is deleted at startup once no configured channel can still claim it: a pack
-is addressable only through the Configuration that wrote it, so a run that
-cannot resume one leaves media nothing can ever ask for, against a quota that
-does not count it.
+Media below this file is written as {channel}/{configID}/{track}/{partition}.pack.
+
+At startup fluxpackr keeps every pack that carries a commit footer and belongs to
+a channel this node still has configured: those packs go on being served, their
+bytes are counted against node.segdir_quota, and they leave later on the ordinary
+live-window policy. It deletes the rest — a pack with no footer, which is a crash
+mid-partition and holds nothing a reader can address, and any pack under a
+channel that is no longer in the configuration.
 
 fluxpackr deletes only files matching that layout, and only in a directory
 holding this marker. Do not keep anything else here.
@@ -74,12 +127,14 @@ type Reclamation struct {
 	Packs int
 	Bytes int64
 
-	// Kept is how many channel directories were left alone because a channel
-	// that may still resume a prior Configuration owns them. It is zero on
-	// every node whose event log does not outlive the process, which today is
-	// every node — see cmd/fluxpackr's channelsThatMayResume for why that is a
-	// computed answer rather than a constant.
-	Kept int
+	// Kept and KeptBytes are the previous run's committed packs this sweep left
+	// where they were, under a channel this node still has configured. They are
+	// media, not debris: Spill.Get reads them back at the paths this run
+	// addresses, and KeptBytes has been credited to the tier's quota total by
+	// the time this is returned, so the ceiling counts them from the first
+	// segment this run writes rather than from the first partition it rolls.
+	Kept      int
+	KeptBytes int64
 
 	// Foreign is how many entries did not match the layout and were therefore
 	// left strictly alone. A non-zero count is worth an operator's attention
@@ -88,42 +143,39 @@ type Reclamation struct {
 	Foreign int
 
 	// Adopted reports that the directory carried no marker, so this run wrote
-	// one and deleted nothing at all. See ReclaimPreviousRuns for what that
-	// costs.
+	// one and neither deleted nor counted anything at all. See
+	// ReclaimPreviousRuns for what that costs.
 	Adopted bool
 }
 
-// ReclaimPreviousRuns unlinks the packs on this tier's volume that no channel
-// can claim any more, and does it before this tier has written a byte.
+// ReclaimPreviousRuns settles this tier's account with whatever a previous run
+// of this node left on its volume, and does it before this tier has written a
+// byte. Every committed pack of a configured channel is kept and counted; every
+// footer-less pack, and everything under a channel that is no longer
+// configured, is unlinked.
 //
 // **It deletes, rather than refusing to start or warning and continuing**, and
-// that is the load-bearing choice here because deleting media is the
-// destructive option. The argument is not "these bytes are probably stale". A
-// pack is reachable only through the {channel, ConfigID, track} it was written
-// under, and a ConfigID is projected from the channel's event log
-// (internal/channel/generation.go) — so a run that cannot see a prior
-// Configuration cannot mint the ConfigID that addresses an old pack, and the
-// bytes are garbage with a proof rather than a cache entry with a guess. The
+// that is the load-bearing choice for the two categories above because deleting
+// media is the destructive option. The argument is not "these bytes are
+// probably stale". A pack with no footer is provably unreadable — Get finds no
+// magic and answers ErrNotFound, so no client can ever be served a byte of it
+// (Decision 13) — and a pack under a channel that has left the configuration is
+// provably unclaimable, because no session will ever open that namespace. The
 // two alternatives both fail on something concrete: refusing to start turns a
 // disk condition into lost liveness, which is the one trade Decision 14 forbids
 // outright and which would also make a node unrestartable without a manual rm;
 // warning and continuing leaves the quota understating the volume forever,
 // which is the defect, not a mitigation of it.
 //
-// **The proof is conditional, and the condition is the caller's to supply.**
-// "Every run mints a new ConfigID" is *not* true of this codebase and assuming
-// it would be the dangerous direction to be wrong in: nextConfigID reuses the
-// prior ConfigID when the stream matches what the log already holds, and its
-// own comment says reusing one across a restart "is the point, not an
-// optimization" (ADR-0004: two runs separated by an outage are one
-// Configuration). What makes today's packs provably dead is narrower and it is
-// a property of the node rather than of the tier — the event log does not
-// outlive the process, so the projection finds nothing and every channel starts
-// again at ConfigID 1. resumable is where that reasoning enters: it lists the
-// channels whose log *can* still produce a prior Configuration, and their trees
-// are left untouched. On the day internal/timeline gains a durable backend the
-// list stops being empty and this sweep narrows by itself, rather than
-// silently deleting a resumed channel's DVR window.
+// **It keeps, rather than deleting, the one category a client can still ask
+// for**, and keeping is destructive in the other direction, so it is paid for
+// twice over. The bytes are credited here — under the same lock, in the same
+// call — because a kept pack that the quota did not count would be the
+// untracked-bytes defect wearing this function's own name. And the packs are
+// handed to the tier as evictable (Spill.adoptLocked), because a kept pack that
+// no cursor ever reaches would pin its bytes until the process died, turning a
+// startup guillotine into a slow one. Neither half is optional: keeping without
+// counting understates the volume, and counting without evicting fills it.
 //
 // **What is in scope is what this node can prove it wrote**: a directory
 // holding segDirMarker, entries whose shape is exactly what packPath produces,
@@ -131,16 +183,17 @@ type Reclamation struct {
 // required — the shape alone would let a sweep loose in whatever directory an
 // operator pointed segdir at, and an operator can point it at a shared volume.
 // A directory with no marker is adopted rather than emptied: the marker is
-// written, nothing is deleted, and the next start reclaims. That costs one
-// run's worth of orphans exactly once per volume — on the first start of a
-// build that has this code, and on a volume fluxpackr has used before — and
-// buys the guarantee that this function's first act on an unfamiliar directory
-// is never a delete.
+// written, nothing is deleted and nothing is counted, and the next start
+// reclaims. That costs one run's worth of orphans exactly once per volume — on
+// the first start of a build that has this code, and on a volume fluxpackr has
+// used before — and buys the guarantee that this function's first act on an
+// unfamiliar directory is never a delete.
 //
 // **It must run before the tier writes**, and that is checked here rather than
 // left to the call site's ordering, because a sweep that ran after a channel
-// started would be deleting the media it is serving. The check is that this
-// tier has written nothing at all, which is a stronger statement than "no
+// started would be deleting the media it is serving, and a second sweep would
+// count the same kept bytes twice. The check is that this tier has neither
+// written nor kept anything at all, which is a stronger statement than "no
 // channel is live" and is the one this object can actually make.
 //
 // Failures are collected and returned joined; the Reclamation says what did
@@ -148,11 +201,11 @@ type Reclamation struct {
 // problem costs depth, never liveness — but the caller must be loud, because a
 // silent failure is the quota-understates-forever case arriving by the road
 // this function exists to close.
-func (s *Spill) ReclaimPreviousRuns(resumable []api.ChannelID) (Reclamation, error) {
+func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.total != 0 || len(s.open) != 0 || len(s.resident) != 0 || len(s.contiguous) != 0 {
+	if s.total != 0 || len(s.open) != 0 || len(s.resident) != 0 || len(s.contiguous) != 0 || len(s.kept) != 0 {
 		return Reclamation{}, fmt.Errorf(
 			"store: refusing to reclaim %s: this tier has already written to it, "+
 				"so a sweep here would unlink media a channel is serving", s.dir)
@@ -163,7 +216,7 @@ func (s *Spill) ReclaimPreviousRuns(resumable []api.ChannelID) (Reclamation, err
 	switch {
 	case err == nil:
 	case errors.Is(err, os.ErrNotExist):
-		return s.adoptLocked(marker)
+		return s.adoptUnmarkedLocked(marker)
 	default:
 		return Reclamation{}, fmt.Errorf("store: reading %s: %w", marker, err)
 	}
@@ -173,9 +226,21 @@ func (s *Spill) ReclaimPreviousRuns(resumable []api.ChannelID) (Reclamation, err
 		return Reclamation{}, fmt.Errorf("store: reading %s: %w", s.dir, err)
 	}
 
-	keep := make(map[string]struct{}, len(resumable))
-	for _, id := range resumable {
-		keep[pathComponent(string(id))] = struct{}{}
+	// The channels whose committed media may stay, by the directory name
+	// packPath wrote it under. Configured *and* evictable, which is the same
+	// gridFor gate Put and Get already stand behind rather than a second,
+	// looser reading of "configured": a channel with no window or no d is one
+	// this tier declines to spill for and declines to read back, so keeping its
+	// packs would keep bytes against the quota that Get answers ErrNotFound for
+	// and that no janitor sweep will ever name. Deleting them is the same
+	// answer an operator who removed the channel outright gets, for the same
+	// reason — nothing will run to claim them.
+	live := make(map[string]struct{}, len(configured))
+	for _, id := range configured {
+		if _, spilling := s.gridFor(id); !spilling {
+			continue
+		}
+		live[pathComponent(string(id))] = struct{}{}
 	}
 
 	run := &sweep{}
@@ -187,24 +252,43 @@ func (s *Spill) ReclaimPreviousRuns(resumable []api.ChannelID) (Reclamation, err
 			run.result.Foreign++
 			continue
 		}
-		if _, resumes := keep[entry.Name()]; resumes {
-			run.result.Kept++
-			continue
-		}
+		_, run.keepCommitted = live[entry.Name()]
+		run.channel = entry.Name()
 		child := filepath.Join(s.dir, entry.Name())
 		if run.directory(child, configLevel) {
 			run.removeDir(child)
 		}
 	}
+	s.adoptLocked(run.kept)
 	return run.result, errors.Join(run.failures...)
 }
 
-// adoptLocked writes the marker into a directory that had none and reclaims
-// nothing. Whatever is already there is counted as left alone, so a caller can
-// tell the two adoptions apart: a fresh volume, which is silent, and a
-// directory with content this node has just declined to touch, which is worth
+// adoptLocked takes the previous run's committed packs onto this tier's books:
+// their bytes count against the quota from now on, and EvictPartition can find
+// them when the window moves past them.
+//
+// The bytes go to s.total and not to s.resident, and that split is the honest
+// one rather than a shortcut. s.resident is the SpillResident gauge, keyed by
+// trackKey — the channel, ConfigID and TrackID this process is serving — and it
+// has always meant "what this process wrote and has not unlinked". A sweep
+// knows none of those three: it has directory names, which packPath produced by
+// running each id through pathComponent, and pathComponent is not injective.
+// Reversing it to invent a trackKey would put a guessed identity into the one
+// series an operator reads per track. s.total needs no identity — it is the
+// volume — and the volume is what the quota is a promise about.
+func (s *Spill) adoptLocked(packs []keptPack) {
+	for _, p := range packs {
+		s.kept[p.channel] = append(s.kept[p.channel], p)
+		s.total += p.bytes
+	}
+}
+
+// adoptUnmarkedLocked writes the marker into a directory that had none and
+// reclaims nothing. Whatever is already there is counted as left alone, so a
+// caller can tell the two adoptions apart: a fresh volume, which is silent, and
+// a directory with content this node has just declined to touch, which is worth
 // saying out loud once.
-func (s *Spill) adoptLocked(marker string) (Reclamation, error) {
+func (s *Spill) adoptUnmarkedLocked(marker string) (Reclamation, error) {
 	out := Reclamation{Adopted: true}
 
 	entries, err := os.ReadDir(s.dir)
@@ -230,11 +314,35 @@ const (
 )
 
 // sweep is one ReclaimPreviousRuns in progress: what it has removed, what it
-// has left, and what went wrong on the way. It exists so the walk below can be
-// recursive without threading five return values through every level.
+// has kept, what it has left, and what went wrong on the way. It exists so the
+// walk below can be recursive without threading six return values through every
+// level.
 type sweep struct {
-	result   Reclamation
+	result Reclamation
+	// channel and keepCommitted are the current channel subtree's verdict, set
+	// once per channel directory by the caller rather than recomputed at every
+	// level: whether a pack may be claimed again is a fact about the channel,
+	// and the walk below is about shape.
+	channel       string
+	keepCommitted bool
+
+	kept     []keptPack
 	failures []error
+}
+
+// keptPack is one of the previous run's committed packs, as the tier will hold
+// it until the window moves past it.
+//
+// channel is the segdir directory name rather than an api.ChannelID, and
+// EvictPartition looks it up by running its own TrackRef through the same
+// pathComponent. That keeps the identity on both sides derived from packPath —
+// the one function that decides where a pack lives — instead of from a reverse
+// mapping that pathComponent does not have.
+type keptPack struct {
+	channel   string
+	path      string
+	partition int64
+	bytes     int64
 }
 
 // directory sweeps one directory of the layout and reports whether it is now
@@ -264,7 +372,7 @@ func (w *sweep) directory(path string, level int) bool {
 				emptied = false
 				continue
 			}
-			if !w.removePack(child, entry) {
+			if !w.pack(child, entry) {
 				emptied = false
 			}
 		case !isLayoutDir(entry, level):
@@ -281,20 +389,40 @@ func (w *sweep) directory(path string, level int) bool {
 	return emptied
 }
 
-// removePack unlinks one pack and counts what it freed. The size is measured
-// before the unlink because it is the only moment it can be: these bytes were
+// pack decides one pack's fate and reports whether the file is gone.
+//
+// The size is measured before anything else because it is the only moment it
+// can be measured for a pack that is about to be unlinked: those bytes were
 // never in Spill.resident, which is precisely why the quota did not know about
-// them.
-func (w *sweep) removePack(path string, entry os.DirEntry) bool {
+// them. It is the same number either way — freed, or credited.
+func (w *sweep) pack(path string, entry os.DirEntry) bool {
 	info, err := entry.Info()
 	if err != nil {
-		// A pack that cannot be measured is not removed. Unlinking it anyway
-		// would report a reclamation of zero bytes over a file whose state
-		// nobody could establish, and this walk's whole posture is that it acts
-		// only on what it can see.
+		// A pack that cannot be measured is neither removed nor kept.
+		// Unlinking it anyway would report a reclamation of zero bytes over a
+		// file whose state nobody could establish, and crediting it would put a
+		// zero into the quota over bytes that are really on the volume. This
+		// walk's whole posture is that it acts only on what it can see.
 		w.fail(fmt.Errorf("store: measuring %s before reclaiming it: %w", path, err))
 		return false
 	}
+
+	if w.keepCommitted {
+		committed, commitErr := packCommitted(path)
+		if commitErr != nil {
+			// The footer could not be read at all — not "there is no footer",
+			// which readPackIndex reports without an error, but a volume that
+			// would not answer. Leaving the file alone is the only answer that
+			// cannot destroy media, and it is loud.
+			w.fail(fmt.Errorf("store: reading the footer of %s before reclaiming it: %w", path, commitErr))
+			return false
+		}
+		if committed {
+			w.keep(path, entry, info.Size())
+			return false
+		}
+	}
+
 	if err = os.Remove(path); err != nil {
 		w.fail(fmt.Errorf("store: reclaiming %s: %w", path, err))
 		return false
@@ -302,6 +430,25 @@ func (w *sweep) removePack(path string, entry os.DirEntry) bool {
 	w.result.Packs++
 	w.result.Bytes += info.Size()
 	return true
+}
+
+// keep records one committed pack the tier is taking over. The partition is
+// parsed from the file name rather than carried down the walk, because the name
+// is where packPath put it and isPackFile has already established that it is a
+// number this tier renders.
+func (w *sweep) keep(path string, entry os.DirEntry, size int64) {
+	partition, err := strconv.ParseInt(strings.TrimSuffix(entry.Name(), packSuffix), 10, 64)
+	if err != nil {
+		// Unreachable behind isPackFile, and stated rather than ignored: a pack
+		// whose partition cannot be read is one no cursor could ever evict, so
+		// it is left on the volume and left off the books instead of being
+		// counted against a quota nothing will ever credit back.
+		w.fail(fmt.Errorf("store: reading the partition of %s: %w", path, err))
+		return
+	}
+	w.kept = append(w.kept, keptPack{channel: w.channel, path: path, partition: partition, bytes: size})
+	w.result.Kept++
+	w.result.KeptBytes += size
 }
 
 // removeDir drops a directory the sweep has just emptied. os.Remove and not
@@ -318,6 +465,35 @@ func (w *sweep) removeDir(path string) bool {
 
 func (w *sweep) fail(err error) {
 	w.failures = append(w.failures, err)
+}
+
+// packCommitted reports whether one pack on the volume carries the commit
+// record, using the same reader Get uses rather than a second footer parser —
+// the sweep's answer and a client's answer about the same file must be the same
+// answer, and two parsers is one place for them to differ.
+//
+// A footer whose magic is there and whose index does not check out reports
+// *committed*, which is deliberate and is Decision 13 read the way it was
+// written: once the magic is present the pack claimed to be complete, so this
+// is a broken tier rather than an absent segment, and Get says so with
+// ErrPackCorrupt. Unlinking it here would replace that sentence with a 404 and
+// take the evidence with it — a failing volume reading as a working eviction
+// policy, which is the exact confusion ErrPackCorrupt exists to prevent.
+func packCommitted(path string) (bool, error) {
+	file, err := os.Open(path) //nolint:gosec // the path came from ReadDir under segdir, not from a request
+	if err != nil {
+		return false, err
+	}
+	defer file.Close() //nolint:errcheck // a read-only handle has nothing to report on close
+
+	_, committed, err := readPackIndex(file)
+	switch {
+	case errors.Is(err, ErrPackCorrupt):
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+	return committed, nil
 }
 
 // isLayoutDir reports whether one entry is a directory this tier could have
@@ -346,10 +522,13 @@ func isLayoutDir(entry os.DirEntry, level int) bool {
 // a regular file — not a symlink, not a device, not a directory ending in
 // ".pack" — named for its partition.
 //
-// It deliberately does not require a committed footer. A pack with no footer is
-// a crash mid-partition (Decision 13), which is exactly the debris this sweep
-// exists to remove; requiring the commit record would leave behind the one file
-// a crash reliably produces.
+// It deliberately does not require a committed footer, and that is a statement
+// about *shape* rather than about fate: whether a pack is unlinked or kept is
+// decided by sweep.pack, which reads the footer, and this function's job is only
+// to say whether the file is one packPath could have produced. Folding the
+// footer check in here would leave a crash's half-written pack — the one file a
+// crash reliably produces — classified as a stranger, which means never
+// unlinked and counted as Foreign on every start for the life of the volume.
 func isPackFile(entry os.DirEntry) bool {
 	if !entry.Type().IsRegular() {
 		return false

@@ -116,7 +116,19 @@ func spilling(t *testing.T, window time.Duration, quota int64, reporter Reporter
 func writeSegments(t *testing.T, session api.SegmentWriteSession, count int64) {
 	t.Helper()
 
-	for seg := int64(0); seg < count; seg++ {
+	writeSegmentsFrom(t, session, 0, count)
+}
+
+// writeSegmentsFrom is the same, over a range that does not start at zero —
+// which is what a restart looks like, because a grid position is derived from
+// wall clock and the second run of a node opens wherever the clock has reached.
+// A test that could only write from 0 could not put a previous run's pack
+// *below* this run's first partition, which is the only place one is ever
+// found.
+func writeSegmentsFrom(t *testing.T, session api.SegmentWriteSession, from, to int64) {
+	t.Helper()
+
+	for seg := from; seg < to; seg++ {
 		if err := session.AppendChunk(trackV0, seg, bytesFor(seg)); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}

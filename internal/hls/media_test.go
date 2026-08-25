@@ -416,7 +416,7 @@ func TestAMediaPlaylistRefusesAWholeLadder(t *testing.T) {
 // head-of-outage defect 17-manual-verification-players-phase-4.md recorded, and
 // the arithmetic they turn on is worth stating once. At d = 2 s and a view
 // instant six seconds in, position firstSegment+2 covers [4 s, 6 s): its nominal
-// end has just passed, so liveWindow lists it — while its deadline, d·(N+1) plus
+// end has just passed, so the predictive bound lists it — while its deadline, d·(N+1) plus
 // one d of grace, does not fall until 8 s. Those two seconds are the race, and
 // they are why the third test's view instant is the one it is rather than a round
 // number chosen for looks.

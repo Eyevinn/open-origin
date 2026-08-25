@@ -107,11 +107,17 @@ type Options struct {
 	// timeline, which is what a box-level test with no writer in the loop wants.
 	Missing MissingRecorder
 
-	// Grace is added to a segment's ordinary close instant — d·(N+1) from the
-	// grid's origin — before its deadline fires. Zero means one more of the
-	// track's own segment durations: generous enough that a healthy track,
-	// which closes on its next segment's first unit well before this ever
-	// fires, is never touched by it.
+	// Grace is how much real lateness a track is allowed past its ordinary
+	// close instant before its deadline fires. Zero means one of the track's
+	// own segment durations: generous enough that a healthy track, which closes
+	// on its next segment's first unit well before this ever fires, is never
+	// touched by it.
+	//
+	// It is lateness only. ADR-0002's snap residual is added on top of it and
+	// is not the caller's to configure, because it is a property of how the
+	// Interval was anchored rather than of what this operator will tolerate —
+	// see checkDeadline, where treating the two as one number marked a healthy
+	// channel's whole window missing.
 	Grace time.Duration
 }
 
@@ -309,6 +315,11 @@ type fragmenter struct {
 	// It is noSegment until the first segment this track ever completes —
 	// before that there is nothing established to be overdue about, which is
 	// TrackMissing's fact to report, not this one's.
+	//
+	// Both closeSegment and CheckDeadlines advance it, and needing both is the
+	// point: a position is resolved either by being produced or by being judged
+	// overdue, and a cursor only the judging half moves is one that goes on
+	// judging positions the producing half has already put in the store.
 	expected int64
 
 	// missingFrom is the start of the currently open (unclosed) missing span,
@@ -413,28 +424,122 @@ func (f *fragmenter) close() error {
 	return f.closeMissingSpan()
 }
 
-// closeMissingSpan amends a still-open missing span with the Configuration's
-// own ending as its close — there is no recovery to bound it against, so the
-// last position CheckDeadlines actually resolved is the honest final extent.
-// A Configuration that ends with nothing ever having missed its deadline has
-// no span to close, and this is a no-op for it.
+// closeMissingSpan settles every position this Configuration is leaving
+// unruled, which is more than the ones CheckDeadlines got to.
+//
+// The grace exists so that a *late* segment is not called missing. A
+// Configuration that is ending has no late segments left — nothing more will
+// ever be written under its numbering — so at this instant the grace protects
+// nothing and the honest extent runs all the way to the position the
+// Configuration is ending at, not to the last one the backstop had reached.
+//
+// The difference is two positions and it is not theoretical. A deadline fires
+// at d·(N+1) plus grace plus ADR-0002's snap residual, which is three positions
+// after N begins, so a Configuration that ends mid-outage — the ordinary
+// reconfiguration, where the encoder is killed and restarted at another size —
+// leaves exactly the last two positions of its own run judged by nobody. Both
+// renderers then advertise them: internal/dash's SegmentTimeline positively
+// asserts them in an S run, and internal/hls lists them bare, which on a
+// rendition with no alternate is the 404 hls.js escalates to a fatal error.
+// Before Periods and Configurations accumulated in a document those two
+// positions were simply below the next Configuration's floor and nobody saw
+// them; a document that spans the boundary is what makes them reachable.
+//
+// A span already open is amended, which is the second row that makes it closed
+// with an exact extent. A Configuration that ends with nothing open but with
+// positions its last completion never reached opens one here and records it
+// once — a single row, which every renderer reads as a span still open and
+// extends to its own bound for that Configuration, and for a Configuration that
+// has ended that bound is the handover. Both roads state the same fact; a
+// Configuration that ended with nothing outstanding at all records nothing.
 func (f *fragmenter) closeMissingSpan() error {
+	now := f.packager.clk.Now()
+	through := f.endingAt(now)
 	if f.missingFrom == noSegment {
-		return nil
+		if f.expected == noSegment || through <= f.expected {
+			return nil
+		}
+		f.missingFrom = f.expected
 	}
-	err := f.recordMissingSpan(f.expected, f.packager.clk.Now())
+	if through < f.expected {
+		// The backstop got further than the clock says the Configuration
+		// reached, which a scripted clock in a test can produce and a slow
+		// close can too. The extent never shrinks: a position already recorded
+		// missing stays recorded.
+		through = f.expected
+	}
+	err := f.recordMissingSpan(through, now)
 	f.missingFrom = noSegment
 	return err
+}
+
+// endingAt is the first grid position this Configuration does not own: the one
+// the instant it ends falls in.
+//
+// It is the closing instant's own cell rather than the one before it because
+// the cell the Configuration ends in belongs to whatever takes over — ADR-0002
+// snaps the successor's anchor down to a grid boundary, so a reconfiguration's
+// new Interval opens in this very cell and writes it under its own ConfigID.
+// A track that had that cell open has already had it completed short by the
+// caller, which advances expected past it, so nothing here marks a position the
+// store holds.
+//
+// A fragmenter that has never seen a unit has no grid to ask, and returns
+// noSegment — which is below any expected and so settles nothing, the same
+// answer as a Configuration with nothing outstanding.
+func (f *fragmenter) endingAt(now time.Time) int64 {
+	grid := f.grid.Config()
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		return noSegment
+	}
+	return f.grid.Segment(f.grid.TicksSince(now, grid.Timescale))
 }
 
 // checkDeadline completes this track's open segment short if its deadline has
 // passed, and reports the miss.
 //
-// The deadline is d·(N+1) since the grid's origin, plus grace — the instant
-// the next segment would ordinarily have opened at, with room for the jitter a
-// healthy close already tolerates. A track with nothing open has nothing to
-// check: either it is between segments (the ordinary state) or it never
-// started, which is TrackMissing's fact to report, not this one's.
+// The deadline is d·(N+1) since the grid's origin — the instant the next segment
+// would ordinarily have opened at — plus ADR-0002's snap residual, plus grace. A
+// track with nothing open has nothing to check: either it is between segments
+// (the ordinary state) or it never started, which is TrackMissing's fact to
+// report, not this one's.
+//
+// **The snap residual is not slack, and leaving it out made grace a coin flip.**
+// ADR-0002 pins an anchor to the grid boundary *containing* the anchoring IDR's
+// arrival, snapping down by however far into that cell the IDR happened to land.
+// Every unit of the Interval inherits that offset, uniformly and for the
+// Interval's whole life: a unit whose grid position is d·N arrives at wall clock
+// d·N plus the residual plus whatever the pipeline costs. So a deadline measured
+// from the grid alone gives a track only `grace − residual` of room for real
+// lateness, and the residual is a uniform draw over [0, d) taken once, at start,
+// from wherever an encoder's IDR fell. Half of all channels got less than half
+// the grace they were configured with, and a channel that drew 1.8 s of a 2 s
+// residual had 200 ms.
+//
+// What that looks like when it fires is not a stalled track being caught. It is
+// a healthy one being guillotined: every position completed short at its
+// deadline, every real chunk that follows refused as bytes differing from a key
+// the store already holds, and every position reported missed — so the media
+// playlist marks EXT-X-GAP on the whole window while the origin serves 200 for
+// every one of them. Measured live: 120 of 120 audio positions marked,
+// `segments_missed_deadline_total` at 392 and 351 on the two tracks, `health: ok`,
+// `lifecycle: running`, and hls.js unable to start the channel at all. It
+// reproduced on an unchanged binary and unchanged config, because the draw is a
+// fresh one at every channel start.
+//
+// internal/timing's anomalous already states this argument for its own margin —
+// "the extra segment is not slack" — and reached it the same way, from a live
+// run. This is the second consumer of the grid to have needed it; the first one
+// to need it and not have it silently marked good media bad.
+//
+// The bound is d rather than the residual itself, because the residual is the
+// anchor's and this function has the grid. Using d is exact where it matters:
+// a residual is by construction less than one d, so d covers the worst draw, and
+// what it costs is that a genuinely dead track's span opens one position later
+// than it used to. That is not a correctness cost — internal/hls trims the
+// unaccounted head of the window against the produced-through watermark rather
+// than advertising it — it is one segment of marking latency, which is the
+// cheaper side of a trade whose other side is an unplayable channel.
 func (f *fragmenter) checkDeadline(now time.Time) error {
 	trackGrid, err := f.grid.Track(f.spec.Timescale)
 	if err != nil {
@@ -443,10 +548,13 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 		// there is nothing new to report here.
 		return nil
 	}
+	segment := time.Duration(trackGrid.SegmentDuration) * time.Second / time.Duration(trackGrid.Timescale)
 	grace := f.packager.grace
 	if grace <= 0 {
-		grace = time.Duration(trackGrid.SegmentDuration) * time.Second / time.Duration(trackGrid.Timescale)
+		grace = segment
 	}
+	// ADR-0002's snap residual, bounded by the one number this function has.
+	grace += segment
 
 	// resolvedThrough is the last position this call itself judged overdue, or
 	// noSegment if it found nothing to do. One call may resolve several
@@ -787,6 +895,24 @@ func (f *fragmenter) chunkDuration() uint64 {
 // pre-empt — but a sample that presents outside the segment it was assigned to is an
 // anchoring error, and failing by name beats shipping a segment whose tfdt says it
 // belongs somewhere else (TIME-4).
+//
+// That deferral had exactly one measured instance, and it turned out not to be this
+// function's to answer after all. At an encoder restart the first AAC frame of the
+// resumed stream leads the IDR ADR-0002 snaps the anchor from, so it mapped into the
+// grid cell *below* the new Interval — a cell the outage had already emptied — and
+// this function opened it and wrote 21 ms of media into a two-second position. What
+// a player saw was a 420-byte segment carrying one sample, advertised as
+// #EXTINF:2.000 and unmarked, on the old side of EXT-X-DISCONTINUITY; hls.js fetched
+// it once and never requested that rendition again, permanently, in four runs of
+// four. The bytes were legal and correctly numbered and the playlist was faithful to
+// the grid: the placement was the defect, and internal/timing's place now drops a
+// unit that maps before the instant its own Interval opened.
+//
+// The deferral itself stands, because the other roads to it are still open — a track
+// that loses the head of a cell to datagram loss opens its segment late by however
+// much it lost. Nothing measured has arrived down one, and closing it means opening a
+// missing span from here, which is a recorded row and therefore an error return
+// through seven call sites. It is its own commit and its own live case.
 func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	seg := gu.Segment
 
@@ -862,6 +988,25 @@ func (f *fragmenter) closeSegment() error {
 			return err
 		}
 		f.missingFrom = noSegment
+	}
+
+	// A completed segment resolves its own position, so the backstop must never
+	// judge it again. expected is otherwise advanced only inside CheckDeadlines,
+	// which means one firing — a genuine outage, or a poll that lands in the
+	// instant between one segment closing and the next opening — pins it there
+	// while the live edge walks away. Every later poll then finds a position
+	// whose deadline passed long ago, marks it missing, and advances by one:
+	// a latch, not a transient, and one that marks segments the store holds
+	// complete and the origin serves 200. Measured live on a healthy channel:
+	// 82 spans in five minutes, each exactly one position wide and each exactly
+	// two positions behind the live edge, over an audio track whose every marked
+	// position returned a full segment.
+	//
+	// Only forward: a completion resolves its own position and must not
+	// un-resolve a later one the backstop has already judged, which is what
+	// keeps closeMissingSpan's final extent honest.
+	if f.openSeg+1 > f.expected {
+		f.expected = f.openSeg + 1
 	}
 
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false

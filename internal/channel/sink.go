@@ -204,6 +204,14 @@ type Sink struct {
 	held     []timing.GridUnit
 	current  *generation
 
+	// pending is a ladder-wide reconfiguration being coalesced: one or more
+	// declared tracks have already stated a new parameter-set epoch and the sink
+	// is holding the boundary open, bounded by grid position, for the sibling
+	// legs of the same change to state theirs too — see reconfigureIfChanged.
+	// Nil whenever no reconfiguration is being assembled, which is most of the
+	// time.
+	pending *pendingReconfigure
+
 	// presence is which declared tracks are producing, and the channel state that
 	// follows. It exists from the moment a generation opens, because the declared
 	// track set is what it compares against.
@@ -245,6 +253,15 @@ type Sink struct {
 	segmentOpened map[api.TrackID]int64
 	sapChecked    map[api.TrackID]bool
 
+	// occupied is the handover of the newest Configuration this sink has written
+	// a unit under, and unoccupied before it has written any. It outlives the
+	// generation for the same reason configID does — the question it answers is
+	// asked while the next generation is being opened, which is after the one
+	// that answered it has been closed — and it is the floor the next
+	// Configuration's handover is pushed past. See handoverFloor for why it moves
+	// on the first unit written rather than on the Configuration opening.
+	occupied int64
+
 	// configID is the Configuration the sink last wrote under. It outlives the
 	// generation on purpose: after a run ends, "which namespace did this write
 	// into" is still the question an operator and a test both ask, and the answer
@@ -258,6 +275,7 @@ func NewSink(o SinkOptions) *Sink {
 		options:  o,
 		observed: observation{sets: map[api.TrackID]api.ParamSets{}},
 		absent:   map[api.TrackID]bool{},
+		occupied: unoccupied,
 	}
 }
 
@@ -729,22 +747,58 @@ func (s *Sink) presentTracks() []trackSpec {
 // the generation's: a ConfigID is projected from the log, and the stage that
 // places a unit on the grid has no log to project.
 //
-// A unit carrying a paramset epoch is checked against the open generation's
-// description first, because a genuine change has to be reconfigured into a
-// new Configuration before it is pushed anywhere — ADR-0008's "boundaries
-// truncate at the change" is what makes the order matter: the trailing
-// segment of the old generation has to close short before this unit's own
-// segment can open in the new one.
+// A unit carrying a paramset epoch is folded into any reconfiguration already
+// being assembled, or starts one, before anything else happens to it — a
+// genuine change has to be reconfigured into a new Configuration before it is
+// pushed anywhere, ADR-0008's "boundaries truncate at the change". While that
+// reconfiguration is still being assembled every unit, whichever track it
+// belongs to, is held rather than pushed: see reconfigureIfChanged and
+// commitReconfigure for why, and holdPending for where they land.
+//
+// A unit below the open Configuration's handover is dropped, which is the one
+// unit this function refuses. It is the write side of the rule open states: a
+// Configuration whose handover had to be pushed past its predecessor's does not
+// own the positions it was pushed over, so it must not write into them either.
 func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	if placed.Unit.ParamSets != nil {
-		if err := s.reconfigureIfChanged(ctx, placed); err != nil {
-			return err
-		}
+		s.reconfigureIfChanged(placed)
 	}
+	if s.pending != nil {
+		return s.holdPending(ctx, placed)
+	}
+
 	if placed.Boundary != timing.BoundaryNone {
 		if err := s.reanchor(placed); err != nil {
 			return err
 		}
+	}
+
+	if placed.Segment < s.current.handover {
+		// Below this Configuration's handover, which means the Configuration
+		// before it owns this position and has very likely already published it.
+		// The unit is dropped, on whichever track it arrived, for the same reason
+		// internal/timing's place drops a unit that maps before its own Interval
+		// opened: media from before a boundary was never the far side's to
+		// produce. Writing it anyway would put a segment in a namespace whose own
+		// document can never advertise it — internal/dash/period.go bounds a
+		// Period below by the handover and internal/hls/media.go floors a playlist
+		// at it — and would leave two Configurations holding real content for one
+		// wall-clock cell, which is an overlap the archive has no way to resolve
+		// at harvest (ADR-0004: a Configuration's content is [handover, next
+		// handover)).
+		//
+		// It is only ever reachable on a Configuration whose handover was pushed
+		// (see open), so it is bounded by that push: one whole cell of that
+		// Configuration's own media per cell it was pushed by, at a boundary where
+		// the encoder had already restarted. The alternative — leaving the
+		// handover where it collided — costs a Period that a playing client is
+		// holding, measured as a permanent dash.js freeze (internal/dash/period.go's
+		// header), which is not a trade between equals.
+		//
+		// Silent, like place's own drop and for the same reading: a frame of
+		// media from before a boundary is not an SLI. What is visible is the
+		// boundary itself, which is a ConfigurationOpened row.
+		return nil
 	}
 
 	placed.ConfigID = s.current.configID
@@ -755,39 +809,224 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 
 	// After the push, not before: a unit the packager refused has not been
 	// produced, and counting it as presence would report a track that is losing
-	// every span as healthy.
+	// every span as healthy. The Configuration's claim on its own handover is
+	// recorded on the same terms and for the same reason — it is a claim about
+	// content that exists, and it is not made until every track this
+	// Configuration describes has made it (see generation.wrote).
 	s.presence.saw(placed.Unit.TrackID, placed.Segment)
+	s.current.wrote[placed.Unit.TrackID] = true
+	if len(s.current.wrote) == s.current.tracks &&
+		(s.occupied == unoccupied || s.current.handover > s.occupied) {
+		s.occupied = s.current.handover
+	}
 	return s.publishState()
 }
 
-// reconfigureIfChanged mints a new Configuration when a unit's paramset epoch
-// is not what the open generation already describes for that track —
-// including a track this Configuration opened without, under the degraded
-// start policy: adopting an input that was absent is a new Configuration
-// rather than an adjustment to this one, exactly as declaredTracks'
-// stageTracks comment already promises.
+// pendingReconfigure is a Configuration change being assembled from one or more
+// tracks' paramset epochs, before it is minted.
+//
+// It exists because a Configuration is {framerate, GOP/d, track set, codec,
+// init} for the *whole* channel (ADR-0004), and a pre-encoded ABR ladder is N
+// independently muxed legs: a ladder-wide resolution change reaches this sink
+// as N separate units, each on its own track, arriving within the same GOP of
+// each other but never in the same call. Minting a Configuration off the first
+// one alone — the shape this file had until it was measured on a live
+// ladder — describes a ladder whose legs disagree with each other for as long
+// as the remaining legs take to catch up: two renditions correctly described
+// and a third still carrying the epoch it is about to leave, in *some*
+// intermediate Configuration that is wrong the instant it is opened and stays
+// open for microseconds before the next leg reconfigures it again. Three legs
+// produced six Configurations on the run this was found on (node.log,
+// TestAResolutionChangeKeepsBothProtocolsContinuous's cycle-2 evidence): every
+// intermediate one owned no real content, and internal/dash/period.go
+// correctly truncates a Configuration that ends up owning nothing — which is
+// how a *previously rendered* Period disappeared from a dynamic MPD, the exact
+// in-place mutation that file's header exists to prevent.
+type pendingReconfigure struct {
+	// opened is the grid position (GridUnit.Segment) the first track's new
+	// epoch arrived at. It bounds the wait: PKG-6 already requires every
+	// track's GOP to divide d, so a ladder-wide change that is going to signal
+	// every leg has done so well within one more segment of the leg that
+	// signalled first. A unit whose own Segment has moved past this one is
+	// evidence that no further sibling is coming — not a reason to keep
+	// waiting — which is what keeps a leg that changes alone, or a leg that
+	// has stopped producing altogether, from wedging every other leg's
+	// reconfiguration behind it forever.
+	opened int64
+
+	// sets accumulates the new epoch stated by every track that has spoken
+	// since opened, keyed by track. commitReconfigure seeds the new
+	// Configuration's observation from this merged with whatever the old one
+	// still describes for the tracks that never changed — exactly the
+	// resolution the audio track's unchanged ASC already needed before this
+	// change existed.
+	sets map[api.TrackID]api.ParamSets
+
+	// expectedVideo is the video tracks present when this pendingReconfigure
+	// opened. It is the wait's other half: with it empty of anything but
+	// audio, or once every entry in it has an epoch in sets, there is nothing
+	// further this reconfiguration could still be assembling and it commits
+	// immediately rather than idling out the bound for no reason. Snapshotted
+	// at open rather than read live, so a track adopted mid-wait under the
+	// degraded start policy cannot retroactively make an otherwise-complete
+	// wait look unfinished.
+	expectedVideo []api.TrackID
+
+	// held is every unit seen since opened, across every track, in arrival
+	// order. None of them can be pushed anywhere yet: the old generation's
+	// description is no longer correct for the track that triggered this
+	// wait, and the new generation does not exist until commitReconfigure
+	// opens it — so they wait here and are replayed once it does, the same
+	// pattern openWithHeld already uses for the units seen before the very
+	// first generation opens.
+	held []timing.GridUnit
+
+	// grid and anchor are the triggering unit's — the first evidence of the
+	// change, not whichever unit ends up completing the wait — because the
+	// boundary belongs where the change was first seen (ADR-0008), not where
+	// the last sibling happened to catch up.
+	grid   timing.Grid
+	anchor timing.Anchor
+}
+
+// reconfigureIfChanged folds a unit's paramset epoch into the reconfiguration
+// being assembled, starting one if none is open, when the epoch is not what
+// the open generation already describes for that track — including a track
+// this Configuration opened without, under the degraded start policy:
+// adopting an input that was absent is a new Configuration rather than an
+// adjustment to this one, exactly as declaredTracks' stageTracks comment
+// already promises.
 //
 // It never runs the classifier: M1 never absorbs an inband paramset change,
-// so ADR-0008 decides this one the moment it is seen rather than after
-// policy.Debounce agrees about it.
-func (s *Sink) reconfigureIfChanged(ctx context.Context, placed timing.GridUnit) error {
+// so ADR-0008 decides that this unit's track is reconfiguring the moment it is
+// seen, rather than after policy.Debounce agrees about it. What is decided
+// separately, and only once every track that is going to speak has had the
+// chance to, is *when the Configuration those epochs describe actually opens*
+// — see pendingReconfigure and holdPending.
+func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) {
 	track := placed.Unit.TrackID
 	incoming := *placed.Unit.ParamSets
 
 	if current, described := s.observed.sets[track]; described && sameParamSets(current, incoming) {
-		return nil
+		return
+	}
+	if s.pending != nil {
+		if already, waiting := s.pending.sets[track]; waiting && sameParamSets(already, incoming) {
+			return
+		}
 	}
 
+	if s.pending == nil {
+		s.pending = &pendingReconfigure{
+			opened:        placed.Segment,
+			sets:          map[api.TrackID]api.ParamSets{},
+			expectedVideo: s.videoTrackNames(s.presentTracks()),
+			grid:          placed.Grid,
+			anchor:        placed.Anchor,
+		}
+	}
+	s.pending.sets[track] = incoming
+	delete(s.absent, track)
+}
+
+// videoTrackNames narrows a track set to the video tracks' names, in the order
+// they were declared.
+func (s *Sink) videoTrackNames(tracks []trackSpec) []api.TrackID {
+	var video []api.TrackID
+	for _, track := range tracks {
+		if track.kind == packager.KindVideo {
+			video = append(video, track.id)
+		}
+	}
+	return video
+}
+
+// holdPending buffers one unit against the reconfiguration being assembled
+// and commits it once every track that is going to speak has, or the bound
+// expires.
+//
+// Every unit is held here while a reconfiguration is pending, not only the
+// ones that carry a new epoch. A Configuration boundary is one atomic instant
+// for the whole channel — one new init, one new DASH Period, one HLS
+// discontinuity — so a track that has not itself changed still has to move to
+// the new Configuration at the same instant its siblings do, rather than a
+// segment early under the old one and the next under the new. The cost is
+// bounded by the same wait that bounds everything else here: at most the
+// span between the first leg's evidence and the last one this reconfiguration
+// waits for.
+func (s *Sink) holdPending(ctx context.Context, placed timing.GridUnit) error {
+	if !s.pendingReady(placed) {
+		s.pending.held = append(s.pending.held, placed)
+		return nil
+	}
+	return s.commitReconfigure(ctx, placed)
+}
+
+// pendingReady reports whether the reconfiguration being assembled is
+// complete: nothing further video-side is expected, or nothing further is
+// coming.
+//
+// A pending reconfiguration touching no video track — an audio-only ASC
+// restatement, TestAParamsetChangeMintsANewConfiguration's own shape run on a
+// single-video channel where that video track is the only entry
+// expectedVideo could ever hold — commits on the unit that opened it, exactly
+// as before this file coalesced anything: there is no sibling leg to wait for,
+// so waiting would only add latency ADR-0008 never asked for.
+func (s *Sink) pendingReady(placed timing.GridUnit) bool {
+	pending := s.pending
+
+	touchesVideo := false
+	for track := range pending.sets {
+		if s.isVideo(track) {
+			touchesVideo = true
+			break
+		}
+	}
+	if !touchesVideo {
+		return true
+	}
+	if placed.Segment > pending.opened {
+		// The bound: see pendingReconfigure.opened.
+		return true
+	}
+	for _, track := range pending.expectedVideo {
+		if _, spoken := pending.sets[track]; !spoken {
+			return false
+		}
+	}
+	return true
+}
+
+// commitReconfigure mints the Configuration the pending reconfiguration
+// describes: the old generation closes short at the boundary it holds
+// (ADR-0008), the new one opens over every track's epoch — changed or
+// carried forward unchanged — and every unit held while the wait ran,
+// including the one that just completed it, is replayed into whichever
+// generation is current once that is done.
+//
+// The replay goes through push and not the packager directly, which is what
+// lets it be the ordinary path rather than a second one: a held unit that
+// itself carries a now-stale epoch (the very units that assembled this
+// reconfiguration) compares equal to what commitReconfigure just wrote into
+// s.observed and folds into nothing, and a held unit whose track never
+// changed proceeds straight to the packager under the Configuration that is
+// current by the time its turn comes — which, for every held unit, is the new
+// one.
+func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) error {
+	pending := s.pending
+	s.pending = nil
+
 	next := observation{
-		grid:   placed.Grid,
-		anchor: placed.Anchor,
-		sets:   make(map[api.TrackID]api.ParamSets, len(s.observed.sets)+1),
+		grid:   pending.grid,
+		anchor: pending.anchor,
+		sets:   make(map[api.TrackID]api.ParamSets, len(s.observed.sets)+len(pending.sets)),
 	}
 	for id, sets := range s.observed.sets {
 		next.sets[id] = sets
 	}
-	next.sets[track] = incoming
-	delete(s.absent, track)
+	for id, sets := range pending.sets {
+		next.sets[id] = sets
+	}
 
 	if err := s.closeForReconfigure(); err != nil {
 		return err
@@ -797,6 +1036,13 @@ func (s *Sink) reconfigureIfChanged(ctx context.Context, placed timing.GridUnit)
 		return err
 	}
 	s.current, s.configID, s.observed = generation, generation.configID, next
+
+	held := append(pending.held, placed)
+	for _, unit := range held {
+		if err := s.push(ctx, unit); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

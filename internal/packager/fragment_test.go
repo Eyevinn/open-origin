@@ -1124,7 +1124,9 @@ func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt(t *testing.T) {
 		t.Fatalf("CheckDeadlines reported a miss before the deadline: %v", reported.missed)
 	}
 
-	past := ordinaryClose.Add(3 * time.Second)
+	// Past the deadline: d·(N+1) plus ADR-0002's snap residual plus grace, which
+	// is two segment durations past the ordinary close at the defaults.
+	past := ordinaryClose.Add(5 * time.Second)
 	if err := media.CheckDeadlines(past); err != nil {
 		t.Fatalf("CheckDeadlines past the deadline: %v", err)
 	}
@@ -1236,10 +1238,11 @@ func TestCheckDeadlinesFiresOnlyForTheStalledTrack(t *testing.T) {
 			len(videoBefore), wholeSegments)
 	}
 
-	// Comfortably past audio's one-frame segment's deadline (packagerEpoch+4s
-	// at the default grace) and comfortably before video's final open
-	// segment's (packagerEpoch+12s) — the window this test exists to find.
-	at := packagerEpoch.Add(5 * time.Second)
+	// Comfortably past audio's one-frame segment's deadline (packagerEpoch+6s at
+	// the default grace, once ADR-0002's snap residual is allowed for) and
+	// comfortably before video's final open segment's (packagerEpoch+14s) — the
+	// window this test exists to find.
+	at := packagerEpoch.Add(7 * time.Second)
 
 	if err := media.CheckDeadlines(at); err != nil {
 		t.Fatalf("CheckDeadlines: %v", err)
@@ -1694,11 +1697,12 @@ func TestARefusedSegmentStaysInsideTheMissingSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
-	// One position's deadline is d·(N+1) plus grace, and the default grace is
-	// one d. Poll just past the deadline of the segment before the refused one,
-	// so exactly that one position is judged overdue and the span opens there.
+	// One position's deadline is d·(N+1) plus ADR-0002's snap residual plus
+	// grace, both of which are one d at the defaults. Poll just past the deadline
+	// of the segment before the refused one, so exactly that one position is
+	// judged overdue and the span opens there.
 	openSpanAt := grid.InstantOf(videoGrid.PresentationStart(refusedSeg), timing.VideoTimescale).
-		Add(segmentDuration).Add(time.Millisecond)
+		Add(2 * segmentDuration).Add(time.Millisecond)
 
 	polled := false
 	for _, unit := range fixtureUnits() {
@@ -1750,3 +1754,412 @@ func TestARefusedSegmentStaysInsideTheMissingSpan(t *testing.T) {
 			"v720's recorded spans: %v", refusedSeg, rows)
 	}
 }
+
+// TestTheBackstopDoesNotRejudgeProducedPositions pins the cursor the deadline
+// backstop walks. It advances on an ordinary completion, not only inside
+// CheckDeadlines — and the difference is the whole of a live defect.
+//
+// Before this, expected was written in exactly one place: CheckDeadlines' own
+// loop. So the first firing pinned it, ordinary production never moved it, and
+// every later poll that found nothing open — the instant between one segment
+// closing and the next opening, or the rest of a segment the archive refused —
+// judged a position whose deadline had passed minutes ago. Each such poll
+// marked one more position missing and advanced by one, so the cursor stayed
+// exactly two behind the live edge and re-fired every d, for the life of the
+// Configuration.
+//
+// Measured on a healthy channel with a real feed: 82 recorded spans in five
+// minutes, every one exactly one position wide, every one exactly two positions
+// behind the live edge, over an audio track whose every marked position
+// returned a complete segment. EXT-X-GAP on segments a client can fetch is
+// worse than a plain absence: HLS says a client MUST NOT load one.
+//
+// The drive here is the same shape in miniature. One firing plants the cursor,
+// three positions then complete the ordinary way, and a second refusal makes
+// the track judgeable again with nothing open. The span that opens must be the
+// refused position, not the first of the three the store is holding.
+func TestTheBackstopDoesNotRejudgeProducedPositions(t *testing.T) {
+	t.Parallel()
+
+	// The last position the fixture completes. Refusing it leaves nothing open
+	// for the rest of its units, which is the live state a poll lands in — and
+	// the two positions between the two events complete the ordinary way, so
+	// the store is holding them when the second poll runs.
+	refusedSeg := firstSegment + wholeSegments - 1
+
+	written := newRecordingWriter()
+	written.refuse = func(track api.TrackID, seg int64, op string) error {
+		if track == "v720" && seg == refusedSeg && op == "append" {
+			return fmt.Errorf(
+				"store: replayed bytes differ from the completed segment at offset 0: %w", api.ErrUnwritable)
+		}
+		return nil
+	}
+	reported := &recordingReporter{}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   frozenClock{at: packagerEpoch},
+		Report:  reported,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+	deadlineOf := func(seg int64) time.Time {
+		return grid.InstantOf(videoGrid.PresentationStart(seg+1), timing.VideoTimescale).
+			Add(2 * segmentDuration).Add(time.Millisecond)
+	}
+
+	// The planting firing: a poll immediately before the second segment's first
+	// unit, past the first segment's deadline. It completes that one short and
+	// writes the cursor — which is the only way the cursor was ever written.
+	planted, judged := false, false
+	for _, unit := range fixtureUnits() {
+		if !planted && unit.Unit.TrackID == "v720" && unit.Segment == firstSegment+1 {
+			if err := media.CheckDeadlines(deadlineOf(firstSegment)); err != nil {
+				t.Fatalf("CheckDeadlines (planting): %v", err)
+			}
+			planted = true
+		}
+		// The second poll goes in the moment the refusal has landed and before
+		// the next segment's first unit reopens anything — the window in which
+		// the cursor, and only the cursor, decides what is overdue.
+		if planted && !judged && len(reported.refused) > 0 {
+			if err := media.CheckDeadlines(deadlineOf(refusedSeg)); err != nil {
+				t.Fatalf("CheckDeadlines (after the refusal): %v", err)
+			}
+			judged = true
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if !planted || !judged {
+		t.Fatalf("the drive never reached both events (planted=%v judged=%v)", planted, judged)
+	}
+
+	// The premise, twice over: the three positions between the two events are
+	// in the store, complete, and the refused one is not.
+	for seg := firstSegment + 1; seg < refusedSeg; seg++ {
+		if _, complete := written.segment("v720", seg); !complete {
+			t.Fatalf("segment %d did not complete the ordinary way — the test's own premise", seg)
+		}
+	}
+	if got := reported.refused; len(got) != 1 || got[0] != fmt.Sprintf("v720/%d", refusedSeg) {
+		t.Fatalf("reported refusals %v, want exactly [v720/%d] — the test's own premise", got, refusedSeg)
+	}
+
+	var opens []int64
+	for _, row := range written.missing {
+		if row.Track != "v720" {
+			continue
+		}
+		if len(opens) == 0 || opens[len(opens)-1] != row.From {
+			opens = append(opens, row.From)
+		}
+	}
+	if len(opens) != 2 {
+		t.Fatalf("v720 opened %d spans (%v), want two — one per event", len(opens), opens)
+	}
+	if opens[0] != firstSegment {
+		t.Errorf("the first span opened at %d, want the position the backstop completed short, %d",
+			opens[0], firstSegment)
+	}
+	if opens[1] != refusedSeg {
+		t.Errorf("the second span opened at %d, want the refused position %d: positions %d..%d completed "+
+			"the ordinary way and the store is holding them, so nothing may call them missing",
+			opens[1], refusedSeg, firstSegment+1, refusedSeg-1)
+	}
+	for _, missed := range reported.missed {
+		for seg := firstSegment + 1; seg < refusedSeg; seg++ {
+			if missed == fmt.Sprintf("v720/%d", seg) {
+				t.Errorf("segment %d was reported missed while the store holds it complete", seg)
+			}
+		}
+	}
+}
+
+// TestTheBackstopAllowsForTheAnchorsSnapResidual is the case every other fixture
+// in this file is blind to by construction: an anchor that snapped down.
+//
+// ADR-0002 pins an Interval to the grid boundary *containing* its anchoring IDR's
+// arrival, so the offset between a unit's grid position and the wall clock it
+// arrives on is a uniform draw over [0, d), taken once at channel start and fixed
+// for the Interval's whole life. fixtureUnits builds Anchor.At equal to the epoch
+// its arrival stamps count from, so it draws zero — and a deadline measured from
+// the grid alone therefore looked exact in this suite while giving a real channel
+// only `grace − residual` of room for actual lateness.
+//
+// What the losing side of that draw looks like was measured live, on an unchanged
+// binary and an unchanged config: 120 of 120 audio positions marked EXT-X-GAP,
+// every one of them serving a complete segment, segments_missed_deadline_total at
+// 392 and 351 on the two tracks, `health: ok`, `lifecycle: running` — and hls.js
+// unable to start the channel at all.
+//
+// The feed here is healthy: every unit present, arriving 300 ms after its own grid
+// instant, on an anchor that snapped down nine tenths of a segment. It is polled
+// on the sink's own cadence, twice a segment. Nothing may be reported missed and
+// nothing may be refused.
+func TestTheBackstopAllowsForTheAnchorsSnapResidual(t *testing.T) {
+	t.Parallel()
+
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+
+	// Nine tenths of a segment of snap residual, and 300 ms of ordinary pipeline
+	// latency on top of it. The residual is what an encoder whose IDR landed late
+	// in a grid cell hands every channel that starts on it; the latency is a
+	// loaded box.
+	residual := segmentDuration * 9 / 10
+	const latency = 300 * time.Millisecond
+
+	written := newRecordingWriter()
+	reported := &recordingReporter{}
+	clk := &steppedClock{at: packagerEpoch}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   clk,
+		Report:  reported,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// The sink polls the backstop every half segment duration, and the poll is
+	// what makes this a test of the deadline rather than of the push path.
+	poll := packagerEpoch.Add(segmentDuration / 2)
+	for _, unit := range fixtureUnits() {
+		arrival := unit.Unit.ArrivalTS.Add(residual).Add(latency)
+		unit.Unit.ArrivalTS = arrival
+		for !poll.After(arrival) {
+			clk.at = poll
+			if err := media.CheckDeadlines(poll); err != nil {
+				t.Fatalf("CheckDeadlines at %s: %v", poll, err)
+			}
+			poll = poll.Add(segmentDuration / 2)
+		}
+		clk.at = arrival
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	// The premise: the feed really did produce, so an empty miss list is not an
+	// empty run.
+	if got := len(written.completed("v720")); got < wholeSegments {
+		t.Fatalf("the fixture completed %d video segments, want at least %d — the test's own premise",
+			got, wholeSegments)
+	}
+
+	if len(reported.missed) != 0 {
+		t.Errorf("a healthy feed on an anchor that snapped down %v was reported missing %d positions: %v",
+			residual, len(reported.missed), reported.missed)
+	}
+	if len(reported.refused) != 0 {
+		t.Errorf("a healthy feed had %d segments refused: %v — the backstop completed them short and "+
+			"the real bytes then contradicted what the store already held",
+			len(reported.refused), reported.refused)
+	}
+	if len(written.missing) != 0 {
+		t.Errorf("a healthy feed recorded %d missing spans: %+v", len(written.missing), written.missing)
+	}
+}
+
+// TestAConfigurationEndingMidOutageSettlesThePositionsTheGraceWithheld is the
+// tail of a reconfiguration, and it is a defect that could not be seen until a
+// manifest spanned two Configurations.
+//
+// The grace exists so that a *late* segment is not called missing, and it costs
+// two positions: a deadline fires at d·(N+1) plus grace plus ADR-0002's snap
+// residual, which is three positions after N begins. On a live channel that
+// lag is invisible, because internal/hls trims the unadjudicated head of the
+// window against the produced-through watermark and internal/dash's timeline
+// stops at the same place.
+//
+// A Configuration that ends mid-outage has no such trim: its run is bounded
+// above by the handover, which is where the next Configuration's numbering
+// takes over, and every renderer now lists all of it. So the last two positions
+// of the ending Configuration are advertised with nobody having ruled on them —
+// a positive claim in an S run, and a bare 404 in a media playlist, which is
+// what hls.js escalates to a fatal error on a rendition with no alternate.
+//
+// The rule that closes it is that a Configuration which is ending has no late
+// segments left, so at that instant the grace is protecting nothing.
+func TestAConfigurationEndingMidOutageSettlesThePositionsTheGraceWithheld(t *testing.T) {
+	t.Parallel()
+
+	written := newRecordingWriter()
+	reported := &recordingReporter{}
+	clk := &steppedClock{at: packagerEpoch}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   clk,
+		Report:  reported,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segmentDuration := time.Duration(videoGrid.SegmentDuration) * time.Second / time.Duration(videoGrid.Timescale)
+
+	for _, unit := range fixtureUnits() {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	// The feed stops here and nothing else ever arrives, which is what killing
+	// an encoder to restart it at another size looks like from inside. The sink
+	// goes on polling the backstop on its own cadence right up to the instant
+	// the Configuration is replaced.
+	openSeg := firstSegment + wholeSegments
+	endsAt := grid.InstantOf(videoGrid.PresentationStart(openSeg+5), timing.VideoTimescale)
+	for poll := packagerEpoch; !poll.After(endsAt); poll = poll.Add(segmentDuration / 2) {
+		clk.at = poll
+		if err := media.CheckDeadlines(poll); err != nil {
+			t.Fatalf("CheckDeadlines at %s: %v", poll, err)
+		}
+	}
+
+	// What the backstop reached, measured rather than assumed. It is read off
+	// the reporter and not off the recorded rows, because the rows deliberately
+	// do not grow with the span (ADR-0004's budget) — the opening row states
+	// where it began and nothing restates it while it widens.
+	judged := int64(-1)
+	for _, m := range reported.missed {
+		track, segText, found := strings.Cut(m, "/")
+		if !found || track != "v720" {
+			continue
+		}
+		seg, parseErr := strconv.ParseInt(segText, 10, 64)
+		if parseErr != nil {
+			t.Fatalf("the reporter recorded %q, which is not a position", m)
+		}
+		if seg > judged {
+			judged = seg
+		}
+	}
+	if judged < openSeg {
+		t.Fatalf("the backstop judged nothing past %d on v720 — the test's own premise", judged)
+	}
+	handover := openSeg + 5
+	if got, want := handover-1-judged, int64(2); got != want {
+		t.Fatalf("the grace withheld %d positions at the end of the Configuration, want %d — "+
+			"the arithmetic this test is about has moved", got, want)
+	}
+
+	clk.at = endsAt
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Every position the Configuration owns and did not produce is inside a
+	// recorded span. The union over the recorded rows is what a renderer
+	// computes for a closed span, so this is the same set a playlist marks.
+	covered := map[int64]bool{}
+	var rows []string
+	for _, event := range written.missing {
+		if event.Track != "v720" {
+			continue
+		}
+		rows = append(rows, fmt.Sprintf("[%d,%d)", event.From, event.To))
+		for seg := event.From; seg < event.To; seg++ {
+			covered[seg] = true
+		}
+	}
+	for seg := openSeg; seg < handover; seg++ {
+		if !covered[seg] {
+			t.Errorf("position %d is inside the ending Configuration's run, was never produced, and no "+
+				"recorded span covers it — a playlist lists it bare, which is fatal to hls.js on a "+
+				"rendition with no alternate.\nv720's recorded spans: %v", seg, rows)
+		}
+	}
+
+	// And not one position further. The cell the Configuration ends in belongs
+	// to whatever takes over: ADR-0002 snaps the successor's anchor down to a
+	// grid boundary, so its first Interval opens in that very cell and writes it
+	// under its own ConfigID.
+	if covered[handover] {
+		t.Errorf("the ending Configuration claimed position %d missing, which its successor owns:\n%v",
+			handover, rows)
+	}
+}
+
+// TestAConfigurationEndingWithNothingOutstandingRecordsNothing is the other side
+// of the rule, and the one that keeps it from becoming a per-close row.
+//
+// A Configuration whose last cell is the cell it ends in produced right up to
+// its own handover — the ordinary case, and the one every golden in this tree
+// is. Its open segment is completed short by Close, which resolves it, so there
+// is no position left for anybody to rule on and nothing to record.
+func TestAConfigurationEndingWithNothingOutstandingRecordsNothing(t *testing.T) {
+	t.Parallel()
+
+	written := newRecordingWriter()
+	clk := &steppedClock{at: packagerEpoch}
+	media, err := New(Options{
+		Writer:  written,
+		Tracks:  []TrackSpec{videoSpec(), audioSpec()},
+		Clock:   clk,
+		Missing: written,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	for _, unit := range fixtureUnits() {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	grid := fixtureGrid(t)
+	videoGrid, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inside the cell the fixture left open, which is where a live
+	// reconfiguration lands: the successor's anchor snaps down into it.
+	clk.at = grid.InstantOf(videoGrid.PresentationStart(firstSegment+wholeSegments), timing.VideoTimescale).
+		Add(time.Second)
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if len(written.missing) != 0 {
+		t.Errorf("a Configuration that produced up to its own end recorded %d missing spans: %+v",
+			len(written.missing), written.missing)
+	}
+}
+
+// steppedClock is a clock a test moves by hand, for the one test that needs the
+// backstop's own "now" to advance while units arrive. Every other test in this
+// file wants frozenClock, which is why this is a second double rather than a
+// setter on the first.
+type steppedClock struct{ at time.Time }
+
+func (c *steppedClock) Now() time.Time                  { return c.at }
+func (c *steppedClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
+
+var _ timing.Clock = (*steppedClock)(nil)

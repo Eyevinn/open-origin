@@ -73,6 +73,66 @@ func ladderTracks() StageOptions {
 // trunk delivers them, so a stage holding one run for the whole stage would see
 // them interleaved exactly as a live ladder interleaves them.
 func restartLadder(restartAt, frames int, restarted ...api.TrackID) []api.MediaUnit {
+	return restartLadderLeadingAudio(restartAt, frames, 0, restarted...)
+}
+
+// skewedLadder is the same three legs and audio, never restarting, with each leg's
+// timestamps offset by its own mux's start phase.
+//
+// A pre-encoded ladder is N transport streams and not one (ADR-0012), and each of
+// them was numbered by its own muxer: the same source picture therefore carries a
+// *different* timestamp on each leg, differing by whatever sub-frame offset each
+// mux happened to start on. Nothing about that is a fault — every leg's own
+// timeline advances by exactly one frame duration per frame — and it is what the
+// committed ffmpeg command produces. Measured against it, with three `-f mpegts`
+// outputs from one process over one source: the leg carrying the audio numbered its
+// video 1920 ticks off its two siblings', which is one AAC frame at 48 kHz on the
+// 90 kHz transport clock.
+//
+// It is a separate constructor rather than a parameter on restartLadder because the
+// two fixtures answer different questions and share only their shape: a restart is
+// about the anchor moving, and this is about what one leg's timestamps are worth as
+// a measurement of another leg's.
+func skewedLadder(frames int, skew map[api.TrackID]int64) []api.MediaUnit {
+	return ladderUnits(ladderShape{frames: frames, skew: skew})
+}
+
+// restartLadderLeadingAudio is restartLadder with the resumed video starting lead
+// source ticks after its own zero, so the audio track comes back that far *ahead*
+// of the IDR the anchor is snapped from.
+//
+// That is TIME-4's interleaving as a mux performs it: units go on the wire in
+// presentation order across tracks, so the AAC frame whose time falls between the
+// last picture of the old run and the first of the new one is emitted first, and
+// its timestamp sits below the one ADR-0002 pins the new Interval to. A lead of
+// zero is the ordinary fixture, where every track resumes on the same instant and
+// the question never comes up.
+//
+// The lead is put on the video rather than expressed as a negative audio
+// timestamp because that is what is on the wire, and because a negative PTS is a
+// second thing for a reader of this fixture to keep in their head for no gain.
+func restartLadderLeadingAudio(restartAt, frames int, lead int64, restarted ...api.TrackID) []api.MediaUnit {
+	return ladderUnits(ladderShape{restartAt: restartAt, frames: frames, lead: lead}, restarted...)
+}
+
+// ladderShape is what the three constructors above vary. It is a struct rather than
+// three more positional arguments because a call site reading
+// (100, 150, 0, nil, legLo) says nothing about which number is which.
+type ladderShape struct {
+	restartAt int
+	frames    int
+
+	// lead is how far the resumed video starts after its own zero. See
+	// restartLadderLeadingAudio.
+	lead int64
+
+	// skew is each leg's own mux start phase, in source ticks. See skewedLadder.
+	skew map[api.TrackID]int64
+}
+
+func ladderUnits(shape ladderShape, restarted ...api.TrackID) []api.MediaUnit {
+	restartAt, frames, lead := shape.restartAt, shape.frames, shape.lead
+
 	restarting := map[api.TrackID]bool{}
 	for _, track := range restarted {
 		restarting[track] = true
@@ -80,11 +140,12 @@ func restartLadder(restartAt, frames int, restarted ...api.TrackID) []api.MediaU
 
 	// PTS as a function of the frame index, per track: continuous before the
 	// restart, and counted from zero again after it for the tracks that restarted.
+	// The leg's own mux phase rides on both, because a restart re-uses the mux.
 	videoPTS := func(track api.TrackID, frame int) int64 {
 		if restarting[track] && frame >= restartAt {
-			return int64(frame-restartAt) * videoStep
+			return int64(frame-restartAt)*videoStep + lead + shape.skew[track]
 		}
-		return int64(frame) * videoStep
+		return int64(frame)*videoStep + shape.skew[track]
 	}
 
 	var units []api.MediaUnit
@@ -641,6 +702,85 @@ func TestABurstDeliveredFeedIsNotADiscontinuity(t *testing.T) {
 	}
 	if len(report.implausible) != 0 {
 		t.Errorf("the stage refused %d units of an intact timeline, want 0", len(report.implausible))
+	}
+}
+
+// TestNothingIsPlacedBeforeTheIntervalItBelongsTo is the rule the runt segment
+// at a re-anchor turned out to be a missing case of.
+//
+// An Interval opens at its anchor's grid boundary, and the Interval before it
+// closes at exactly that instant — api.IntervalClosed.Closed and the next
+// api.IntervalOpened.Opened are asserted equal in internal/channel — so the two
+// partition the timeline. ADR-0002 snaps that boundary *down* from the anchoring
+// IDR's arrival, so a unit whose own timestamp precedes that IDR's maps below it,
+// into an Interval that has closed and whose anchor this stage has abandoned.
+// Nothing can place such a unit, so nothing does.
+//
+// Measured, before the guard existed: the first AAC frame of a restart landed one
+// grid cell below the new Interval's first position, the packager wrote it there
+// as a one-sample segment, and the playlist advertised 21 ms as two seconds on
+// the old side of the discontinuity. hls.js fetched it once and never asked for
+// that rendition again.
+//
+// Audio is the track that reaches it in practice, because a mux interleaves by
+// presentation time and audio frames are shorter than pictures. The guard is not
+// about audio: it is applied to every unit place handles, so a rendition of a
+// multi-encoder ladder that resumed a frame behind the leg that anchored reaches
+// it by the same path.
+func TestNothingIsPlacedBeforeTheIntervalItBelongsTo(t *testing.T) {
+	const restartAt = 100
+
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+
+	// One AAC frame of lead, on the 90 kHz transport clock: the measured case.
+	units := restartLadderLeadingAudio(restartAt, 150, audioStep, legLo, legMid, legHi, legAud)
+	placed := runStage(t, units, options)
+
+	boundaries := boundaryUnits(placed)
+	if len(boundaries) != 1 {
+		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v", len(boundaries), describe(boundaries))
+	}
+	opened := boundaries[0]
+
+	for _, unit := range placed {
+		if !unit.Anchor.At.Equal(opened.Anchor.At) {
+			// A unit of the Interval before the restart, placed on the anchor that
+			// was in force then.
+			continue
+		}
+		trackGrid, err := unit.Grid.Track(options.Tracks[unit.Unit.TrackID].Timescale)
+		if err != nil {
+			t.Fatalf("Track(%s): %v", unit.Unit.TrackID, err)
+		}
+		first := trackGrid.Segment(unit.Grid.TicksSince(unit.Anchor.At, trackGrid.Timescale))
+		if unit.Segment < first {
+			t.Errorf("%s placed a unit at pts %d in segment %d, below segment %d — "+
+				"the position the Interval it was placed by opened at",
+				unit.Unit.TrackID, unit.Unit.PTS, unit.Segment, first)
+		}
+	}
+
+	// The dropped frame is not counted as an implausible one. It is media from
+	// before the Interval opened, which is the same thing replay drops at a
+	// channel start and reanchor drops ahead of its own IDR — and a track that is
+	// producing normally must not be made to look like one whose timestamps cannot
+	// be trusted.
+	if len(report.implausible) != 0 {
+		t.Errorf("the stage reported %d implausible units across a re-anchor it accepted, want 0",
+			len(report.implausible))
+	}
+
+	// And every track goes on producing. A guard that dropped more than the frames
+	// below the boundary would show up here first.
+	for _, track := range []api.TrackID{legLo, legMid, legHi} {
+		if got := placedOn(placed, track); got != 150 {
+			t.Errorf("%s placed %d units, want all %d — only the audio track leads the anchor", track, got, 150)
+		}
+	}
+	if got := placedOn(placed, legAud); got < 280 {
+		t.Errorf("a-main placed %d units, want all but the frames that lead the new anchor", got)
 	}
 }
 

@@ -1,6 +1,7 @@
 package demux
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -10,6 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/mp4ff/aac"
+	"github.com/Eyevinn/mp4ff/mp4"
+
+	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -30,8 +36,10 @@ import (
 // and the whole value of this test is that there is exactly one expectation.
 
 const (
-	capturePath = "../channel/testdata/capture.ts"
-	goldenPath  = "../channel/testdata/units.golden"
+	capturePath     = "../channel/testdata/capture.ts"
+	goldenPath      = "../channel/testdata/units.golden"
+	monoCapturePath = "../channel/testdata/capture-mono.ts"
+	monoGoldenPath  = "../channel/testdata/units-mono.golden"
 
 	// sourceTimescale is the 90 kHz clock the golden states its timestamps in,
 	// which is the clock every MPEG-2 TS timestamp is counted in.
@@ -42,16 +50,68 @@ const (
 )
 
 func TestTheDemuxReproducesThePhaseOneGoldenUnitStream(t *testing.T) {
-	units := demuxCapture(t, readCapture(t))
+	assertCaptureMatchesGolden(t, capturePath, goldenPath)
+}
 
-	got := renderGolden(t, units)
-	want, err := os.ReadFile(goldenPath)
+// Fixture claim: mono-aac.
+func TestTheMonoCaptureKeepsOneChannelThroughThePipeline(t *testing.T) {
+	units := assertCaptureMatchesGolden(t, monoCapturePath, monoGoldenPath)
+	var audioSets *api.ParamSets
+	for _, unit := range units {
+		if unit.TrackID == audioTrack && unit.ParamSets != nil {
+			audioSets = unit.ParamSets
+			break
+		}
+	}
+	if audioSets == nil || len(audioSets.Records) == 0 {
+		t.Fatal("the mono capture produced no AAC AudioSpecificConfig")
+	}
+	config, err := aac.DecodeAudioSpecificConfig(bytes.NewReader(audioSets.Records[0]))
 	if err != nil {
-		t.Fatalf("reading %s: %v", goldenPath, err)
+		t.Fatalf("decoding the capture's AudioSpecificConfig: %v", err)
+	}
+	if got := config.ChannelConfiguration; got != 1 {
+		t.Fatalf("the demuxed AudioSpecificConfig declares %d channels, want 1", got)
+	}
+
+	initBytes, err := packager.InitSegment(packager.TrackSpec{
+		ID: audioTrack, Kind: packager.KindAudio, Timescale: timing.AudioTimescale, ParamSets: *audioSets,
+	})
+	if err != nil {
+		t.Fatalf("packaging the mono init: %v", err)
+	}
+	parsed, err := mp4.DecodeFile(bytes.NewReader(initBytes))
+	if err != nil {
+		t.Fatalf("reading the packaged mono init: %v", err)
+	}
+	stsd := parsed.Init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd
+	if stsd.Mp4a == nil || stsd.Mp4a.Esds == nil {
+		t.Fatal("the packaged mono init has no mp4a/esds description")
+	}
+	if got := stsd.Mp4a.ChannelCount; got != 1 {
+		t.Errorf("the packaged mp4a declares %d channels, want 1", got)
+	}
+	esdsConfig, err := aac.DecodeAudioSpecificConfig(bytes.NewReader(stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo.DecConfig))
+	if err != nil {
+		t.Fatalf("decoding the packaged esds AudioSpecificConfig: %v", err)
+	}
+	if got := esdsConfig.ChannelConfiguration; got != 1 {
+		t.Errorf("the packaged esds declares %d channels, want 1", got)
+	}
+}
+
+func assertCaptureMatchesGolden(t *testing.T, capture, golden string) []api.MediaUnit {
+	t.Helper()
+	units := demuxCapture(t, readCaptureAt(t, capture))
+
+	got := renderGolden(t, capture, units)
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("reading %s: %v", golden, err)
 	}
 
 	if string(got) == string(want) {
-		return
+		return units
 	}
 
 	// The golden is 400-odd lines, so the report is the first divergence rather
@@ -67,6 +127,7 @@ func TestTheDemuxReproducesThePhaseOneGoldenUnitStream(t *testing.T) {
 			" demux:  %s\n golden: %s",
 			i+1, len(gotLines), len(wantLines), gotLine, wantLine)
 	}
+	return units
 }
 
 // TestAMidStreamJoinLocksOnTheRepeatedProgramInformation starts reading in the
@@ -75,7 +136,7 @@ func TestTheDemuxReproducesThePhaseOneGoldenUnitStream(t *testing.T) {
 // works, and the assertion is that it does: both declared tracks produce access
 // units, and the first one produced carries its parameter sets.
 func TestAMidStreamJoinLocksOnTheRepeatedProgramInformation(t *testing.T) {
-	packets := readCapture(t)
+	packets := readCaptureAt(t, capturePath)
 	if len(packets) < 2000 {
 		t.Fatalf("the capture has only %d packets; a mid-stream join needs more", len(packets))
 	}
@@ -181,12 +242,12 @@ func normalize(units []api.MediaUnit) []api.MediaUnit {
 // under test — and the duplication is what a reviewer diffing the two files can
 // see. The digest is what makes the comparison worth anything: the payload bytes
 // are compared without either file having to carry a megabyte of them.
-func renderGolden(t *testing.T, units []api.MediaUnit) []byte {
+func renderGolden(t *testing.T, capture string, units []api.MediaUnit) []byte {
 	t.Helper()
 
 	var out strings.Builder
 	fmt.Fprintf(&out, "# derived from %s by gen.go — %d units, timestamps in %d Hz\n",
-		filepath.Base(capturePath), len(units), sourceTimescale)
+		filepath.Base(capture), len(units), sourceTimescale)
 	out.WriteString("# n track pts dts arrival randomAccess paramsets payload\n")
 
 	for i, unit := range units {
@@ -206,15 +267,15 @@ func renderGolden(t *testing.T, units []api.MediaUnit) []byte {
 	return []byte(out.String())
 }
 
-func readCapture(t *testing.T) [][]byte {
+func readCaptureAt(t *testing.T, path string) [][]byte {
 	t.Helper()
 
-	raw, err := os.ReadFile(capturePath)
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("reading %s: %v (it is committed; see docs/ffmpeg-references.md)", capturePath, err)
+		t.Fatalf("reading %s: %v (it is committed; see docs/ffmpeg-references.md)", path, err)
 	}
 	if len(raw)%PacketSize != 0 {
-		t.Fatalf("%s is %d bytes, not a whole number of %d-byte packets", capturePath, len(raw), PacketSize)
+		t.Fatalf("%s is %d bytes, not a whole number of %d-byte packets", path, len(raw), PacketSize)
 	}
 
 	packets := make([][]byte, 0, len(raw)/PacketSize)
