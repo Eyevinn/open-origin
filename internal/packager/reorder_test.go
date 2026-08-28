@@ -33,6 +33,12 @@ import (
 // than being one constant a fixture could accidentally satisfy. What it feeds is
 // one more golden — which is also one more input to `make oracle-check`, because
 // that lane finds its inputs by walking testdata rather than by being told.
+//
+// internal/ingest's reorder_test.go (same basename) is a false friend: it drives
+// the UDP jitter-window that reorders datagrams arriving out of sequence, a
+// network-layer concern with no encoder GOP and no composition offset. This file
+// is entirely about the encoder side — B-frames reordering presentation relative
+// to decode within one already-in-order stream.
 
 // bframeFixture is internal/channel's second derivation, read from where it lives
 // rather than copied here. internal/demux/capture_test.go reads the same directory

@@ -1,9 +1,9 @@
 package hub
 
 import (
-	"runtime"
 	"testing"
-	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // OPS-3 asks for a multi-day soak with zero goroutine growth, and a leak that
@@ -11,11 +11,24 @@ import (
 // gate is this: take a count before, take it after, and require the second to
 // come back to the first.
 //
-// The helper is written here rather than taken from go.uber.org/goleak on the
-// same reasoning that keeps a third-party snapshot library out of the golden
-// harness — a test-path dependency for twenty lines, and less control over what
-// the failure says. If a soak gate later needs per-goroutine stacks rather than
-// a count, that is the moment to reconsider.
+// The settling and comparing itself now lives in internal/testsupport, not
+// here: internal/ingest needs the identical check and this package imports
+// internal/ingest, so a helper declared in either package's test files would
+// make the other's use of it an import cycle in the test binary the moment it
+// tried to reuse it. internal/testsupport imports nothing from this module, so
+// it can sit above both. This file's own share of the concern is the pair of
+// thin wrappers below — goroutineBaseline and assertNoGoroutineGrowth — kept
+// local so this package's roughly twenty call sites (trace_test.go,
+// admission_test.go, supervise_test.go, drain_test.go, restart_test.go,
+// reconcile_test.go) are untouched, and so this package's own settle window,
+// poll interval, and failure sentence are declared once, beside the tests they
+// describe, rather than threaded through every call site.
+//
+// internal/testsupport is written rather than taken from go.uber.org/goleak on
+// the same reasoning that keeps a third-party snapshot library out of the
+// golden harness — a test-path dependency for twenty lines, and less control
+// over what the failure says. If a soak gate later needs per-goroutine stacks
+// rather than a count, that is the moment to reconsider.
 //
 // It polls rather than sampling once. A stage's last act is to close the channel
 // it owns, and the goroutine is still unwinding for a moment after the close its
@@ -26,44 +39,35 @@ import (
 const (
 	// goroutineSettleWindow bounds how long a leak check waits for stages to
 	// finish unwinding.
-	goroutineSettleWindow = 2 * time.Second
+	goroutineSettleWindow = testsupport.DefaultSettleWindow
 
 	// goroutineSettleInterval is how often it looks.
-	goroutineSettleInterval = time.Millisecond
+	goroutineSettleInterval = testsupport.DefaultPollInterval
+
+	// goroutineLeakMessage is this package's own sentence naming what a
+	// goroutine still running past baseline means in this package's topology.
+	goroutineLeakMessage = "a stage outliving its channel is what OPS-3's soak gate eventually catches, expensively"
 )
+
+// goroutineOptions is this package's configuration of the shared checker: the
+// default non-increase settle rule (StableSamples left at zero), this
+// package's settle window and poll interval, and this package's failure
+// sentence.
+var goroutineOptions = testsupport.GoroutineOptions{
+	SettleWindow: goroutineSettleWindow,
+	PollInterval: goroutineSettleInterval,
+	LeakMessage:  goroutineLeakMessage,
+}
 
 // goroutineBaseline records the count to come back to, after letting anything
 // left over from an earlier test settle.
 func goroutineBaseline(t *testing.T) int {
 	t.Helper()
-
-	settled := runtime.NumGoroutine()
-	deadline := time.Now().Add(goroutineSettleWindow)
-	for time.Now().Before(deadline) {
-		time.Sleep(goroutineSettleInterval)
-		if current := runtime.NumGoroutine(); current <= settled {
-			return current
-		}
-		settled = runtime.NumGoroutine()
-	}
-	return settled
+	return testsupport.GoroutineBaseline(t, goroutineOptions)
 }
 
 // assertNoGoroutineGrowth fails when the count has not returned to baseline.
 func assertNoGoroutineGrowth(t *testing.T, baseline int) {
 	t.Helper()
-
-	deadline := time.Now().Add(goroutineSettleWindow)
-	current := runtime.NumGoroutine()
-	for current > baseline && time.Now().Before(deadline) {
-		time.Sleep(goroutineSettleInterval)
-		current = runtime.NumGoroutine()
-	}
-	if current > baseline {
-		buffer := make([]byte, 1<<16)
-		buffer = buffer[:runtime.Stack(buffer, true)]
-		t.Errorf("%d goroutines are still running against a baseline of %d after %v;\n"+
-			"a stage outliving its channel is what OPS-3's soak gate eventually catches, expensively\n\n%s",
-			current, baseline, goroutineSettleWindow, buffer)
-	}
+	testsupport.AssertNoGoroutineGrowth(t, baseline, goroutineOptions)
 }

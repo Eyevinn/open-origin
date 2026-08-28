@@ -16,7 +16,33 @@ import (
 	"time"
 )
 
+// This file is the spill tier's three live scenarios, each asserting a
+// filesystem fact directly rather than treating a clean process exit or a
+// counted metric alone as evidence: TestSpillReadThroughRestoresIdenticalBytes
+// waits for a real RAM-to-disk eviction (a 120 s deadline derived from the
+// partition grid's own arithmetic, not tuned by feel — see the comment at its
+// call site for the measured runs that set it), hashes the served bytes, renames
+// the committed pack away to force a 404, then restores it and requires the
+// identical digest back. TestQuotaBelowWindowReportsReducedDepth runs a quota
+// deliberately under the configured window long enough to mature 30
+// post-baseline segments, and requires the startup warning, a nonzero refusal
+// counter, and three samples of visibly reduced advertised depth together — any
+// one alone could be a coincidence. TestSIGKILLMidRollDiscardsFooterlessBytes
+// AndKeepsCommittedPacks kills the node mid-partition and restarts it against the
+// same segdir, then reads pack/footer/segment-range facts back off disk to prove
+// the footer-less bytes were discarded and the committed pack survived — this is
+// the scenario that found the crash-recovery premise error the Phase 4 closing
+// assessment describes (reclaimSegDir deleting every previous run's packs
+// because resumability was projected from an in-process log that a restart
+// empties).
+
 const livePackMagic uint64 = 0x31_4b_43_41_50_58_4c_46
+
+// livePartitionPositions is the grid's K at these templates' d = 2 s:
+// partitionDuration is max(10s, 5·d) (internal/store/partition.go), so a
+// partition holds 5 positions and spans 10 s. The deadline arithmetic below
+// leans on this number, so it is named once rather than divided inline.
+const livePartitionPositions = 5
 
 type packFact struct {
 	Path        string  `json:"path"`
@@ -71,39 +97,35 @@ func packFiles(root string) ([]string, error) {
 }
 
 func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "spill")
 	waitForLive(t, h, "v1080", "a-main")
 	var pack string
 	var selected Position
-	// 120 s, and the figure is arithmetic rather than taste. The fact this waits
+	// 45 s, and the figure is arithmetic rather than taste. The fact this waits
 	// on is a RAM eviction, and with a durable tier the ring keeps a two-partition
 	// hot tail (internal/store/partition.go, hotTailPartitions), so the first
 	// eviction is not the first partition roll — it is the second. Partitions are
-	// K=15 segments of 2 s, a 30 s span, and they are cut on absolute grid
+	// K=5 segments of 2 s, a 10 s span, and they are cut on absolute grid
 	// positions, so their boundaries are wall-clock instants the channel does not
 	// get to choose: a channel that comes up just after a boundary waits the full
-	// 30 s for its first roll and 60 s for its second. The scenario then needs an
-	// advertised position two partitions behind the live one, which needs the 60 s
-	// window this template configures to be full. 60 + 30 + margin is the honest
-	// bound; anything under it is a deadline shorter than the earliest moment the
-	// fact can exist, which is a coin flip on the phase and not a test.
+	// 10 s for its first roll and 20 s for its second. The scenario then needs an
+	// advertised position two partitions behind the live one, which the 60 s
+	// window this template configures still holds by then. 20 s of worst-case
+	// phase, one segment duration for the position to complete, and margin is the
+	// honest bound; anything under it is a deadline shorter than the earliest
+	// moment the fact can exist, which is a coin flip on the phase and not a test.
 	//
-	// It was measured, because 55 s was the previous figure and it looked
-	// sufficient. Five consecutive `make live RUN=^TestSpillReadThroughRestoresIdenticalBytes$`
-	// runs failed identically at the 55 s deadline (57.0-57.2 s wall each), every
-	// one of them with fluxpackr_spill_packs_total{track="v1080"} 1 and
-	// fluxpackr_partition_evictions_total absent entirely — the second roll simply
-	// had not happened yet. The same five runs with the deadline raised passed at
-	// 46.7, 54.9, 56.3, 56.3 and 56.4 s wall, which is the same fact arriving in
-	// the same place with room to arrive in. Consecutive runs cluster because each
-	// run costs ~62 s and the partition grid repeats every 30 s, so the phase
-	// drifts only ~2 s per run: an unlucky phase is not one flaky run, it is a
-	// streak, which is exactly how this presented in `make live`.
-	//
-	// The deadline is the only thing that moved. The condition still requires a
-	// counted eviction, a committed pack on disk, and an advertised position that
-	// resolves into it; a longer deadline cannot make any of those true.
-	h.WaitFor(120*time.Second, "an advertised segment evicted from RAM into a committed spill pack", func() (bool, string, error) {
+	// The 30 s-partition era of this deadline was 120 s, derived the same way
+	// (60 + 30 + margin), and it was measured there because its predecessor, a
+	// 55 s figure that looked sufficient, failed five consecutive runs on an
+	// unlucky phase — the streak, not one flake, is how a phase-dependent
+	// deadline presents, because consecutive runs drift only a couple of seconds
+	// against the grid. See git history for those numbers. The condition is
+	// unchanged: a counted eviction, a committed pack on disk, and an advertised
+	// position that resolves into it; a longer deadline cannot make any of those
+	// true.
+	h.WaitFor(45*time.Second, "an advertised segment evicted from RAM into a committed spill pack", func() (bool, string, error) {
 		packs, err := packFiles(h.tmp)
 		positions, playlist, listErr := mediaPositions(h, "v1080")
 		if listErr != nil {
@@ -116,9 +138,9 @@ func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
 		if len(positions) == 0 {
 			return false, playlist, nil
 		}
-		livePartition := positions[len(positions)-1].Number / 15
+		livePartition := positions[len(positions)-1].Number / livePartitionPositions
 		for _, position := range positions {
-			if position.Number/15 > livePartition-2 {
+			if position.Number/livePartitionPositions > livePartition-2 {
 				continue
 			}
 			for _, candidate := range packs {
@@ -129,7 +151,7 @@ func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
 				if parseErr != nil {
 					continue
 				}
-				if position.Number/15 == partition {
+				if position.Number/livePartitionPositions == partition {
 					pack = candidate
 					selected = position
 					return true, candidate, nil
@@ -163,6 +185,7 @@ func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
 }
 
 func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "quota")
 	waitForLive(t, h, "v1080", "a-main")
 	key := `fluxpackr_spill_packs_refused_total{channel="ladder",track="v1080"}`
@@ -217,6 +240,7 @@ func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
 }
 
 func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "spill")
 	waitForLive(t, h, "v1080", "a-main")
 	var before []packFact

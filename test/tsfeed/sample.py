@@ -38,13 +38,26 @@ def main():
 
     t0 = time.monotonic()
     header = "/".join(tracks)
+    # "goroutines" reads the standard go_goroutines series -- no labels, so
+    # it is not filtered by `mine` (channel="...") the way every other
+    # series here is. internal/monitor/prometheus.go registers the Go
+    # runtime collector specifically so a soak can watch this (OPS-3): a
+    # released fixed sample interval that leaks a goroutine per iteration
+    # shows up here as a slope, not just a single end-of-run number.
     print(f"{'t':>6} {'state':>9} {'restarts':>8} {'fresh(' + header + ')':>26} "
-          f"{'dropped':>8} {'refused':>8} {'rssMB':>6}  streams", flush=True)
+          f"{'dropped':>8} {'refused':>8} {'rssMB':>6} {'goroutines':>10}  streams", flush=True)
     while time.monotonic() - t0 < args.duration:
         t = time.monotonic() - t0
         body = scrape(args.control + "/metrics")
-        state, restarts, fresh, dropped, refused = "?", "?", {}, 0, 0
+        state, restarts, fresh, dropped, refused, goroutines = "?", "?", {}, 0, 0, -1
         for line in body.splitlines():
+            if line.startswith("go_goroutines"):
+                value = line.rsplit(" ", 1)[1]
+                try:
+                    goroutines = int(float(value))
+                except ValueError:
+                    pass
+                continue
             if line.startswith("#") or not mine.search(line):
                 continue
             value = line.rsplit(" ", 1)[1]
@@ -67,7 +80,7 @@ def main():
         lifecycle = ",".join(sorted(set(re.findall(r'"lifecycle":\s*"([^"]+)"', streams)))) or "-"
         f = "/".join(f"{fresh.get(k, float('nan')):.1f}" for k in tracks)
         print(f"{t:6.1f} {state:>9} {restarts:>8} {f:>26} {dropped:8.0f} {refused:8.0f} "
-              f"{rss_kb(args.pid)/1024:6.1f}  {lifecycle}/{health}", flush=True)
+              f"{rss_kb(args.pid)/1024:6.1f} {goroutines:10d}  {lifecycle}/{health}", flush=True)
         time.sleep(1)
 
 

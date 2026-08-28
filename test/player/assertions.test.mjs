@@ -1,0 +1,950 @@
+// hack/player/assertions.test.mjs — node --test over assertions.mjs's pure
+// state machine, with no browser launched. This file imports nothing from
+// playwright and never calls chromium.launch; `make player-driver-check`
+// depends on that being true (see README.md).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  SCENARIOS,
+  VERDICTS,
+  CONTROL_SCENARIOS,
+  needsControl,
+  SEGMENT_DURATION_SECONDS,
+  SWITCH_DRAIN_SEGMENTS,
+  SWITCH_SETTLE_TIMEOUT_SECONDS,
+  fatalSinceBaseline,
+  newStallSinceBaseline,
+  stallsUnchangedSinceBaseline,
+  timeAdvanced,
+  stallSecondsAtEnd,
+  STALL_GRACE_SECONDS,
+  unfailableWindowVerdict,
+  switchStatus,
+  evaluateForcedSwitch,
+  evaluateAbrSettle,
+  evaluateDvrSeek,
+  evaluateRecoveryAfterMutation,
+  evaluateStablePlayback,
+  evaluateRungStable,
+  classifyPageError,
+  startupBlockCheck,
+  deriveCapBps,
+  heightsFromSizes,
+  evaluateReconfigurationRecovery,
+  killRenditionPreconditionVerdict,
+  blockedNotFailedVerdict,
+  combineVerdicts,
+  outcomeForExpectation,
+} from "./assertions.mjs";
+
+function snap(overrides = {}) {
+  return {
+    level: 0,
+    levelHeight: 1080,
+    levels: [{ height: 360 }, { height: 720 }, { height: 1080 }],
+    quality: 0,
+    qualityHeight: 1080,
+    qualities: [{ height: 360 }, { height: 720 }, { height: 1080 }],
+    auto: true,
+    currentTime: 0,
+    playbackRate: 1,
+    bufferAhead: 6,
+    readyState: 4,
+    networkState: 1,
+    waiting: 0,
+    stalled: 0,
+    error: 0,
+    fatalErrors: 0,
+    fragmentRequests: 0,
+    lastFragmentRequestAt: 0,
+    seekable: { start: 0, end: 100 },
+    at: 0,
+    ...overrides,
+  };
+}
+
+test("SCENARIOS lists exactly the six committed scenarios", () => {
+  assert.deepEqual(
+    [...SCENARIOS].sort(),
+    [
+      "abr-settle",
+      "dvr-seek",
+      "encoder-restart",
+      "forced-switch",
+      "kill-rendition",
+      "reconfiguration",
+    ].sort(),
+  );
+});
+
+test("VERDICTS carries the plan's exact ledger vocabulary", () => {
+  assert.deepEqual(VERDICTS, [
+    "passed",
+    "measured-not-passed",
+    "blocked-not-failed",
+    "inconclusive-harness",
+    "owed",
+    "withdrawn",
+    "closed-regression-guarded",
+  ]);
+});
+
+test("only the three origin-mutating scenarios need --control", () => {
+  for (const s of SCENARIOS) {
+    assert.equal(needsControl(s), CONTROL_SCENARIOS.includes(s), s);
+  }
+  assert.equal(needsControl("kill-rendition"), true);
+  assert.equal(needsControl("encoder-restart"), true);
+  assert.equal(needsControl("reconfiguration"), true);
+  assert.equal(needsControl("abr-settle"), false);
+  assert.equal(needsControl("forced-switch"), false);
+  assert.equal(needsControl("dvr-seek"), false);
+});
+
+test("the switch-settle timeout budgets buffer depth, not one segment duration", () => {
+  assert.ok(SWITCH_SETTLE_TIMEOUT_SECONDS > SEGMENT_DURATION_SECONDS);
+  assert.ok(SWITCH_SETTLE_TIMEOUT_SECONDS >= SWITCH_DRAIN_SEGMENTS * SEGMENT_DURATION_SECONDS);
+});
+
+// --- trap 1: dash.js's one-time startup `waiting` must not be
+// misclassified as a switch stall once it is already inside the baseline.
+test("trap 1: a dash.js startup waiting already in the baseline is not a new stall", () => {
+  const baseline = snap({ waiting: 1, at: 0 }); // dash's one-time initial buffering wait
+  const sameCount = snap({ waiting: 1, at: 5000 });
+  assert.equal(newStallSinceBaseline(baseline, sameCount), false);
+  assert.equal(stallsUnchangedSinceBaseline(baseline, sameCount), true);
+
+  const genuineNewStall = snap({ waiting: 2, at: 9000 });
+  assert.equal(newStallSinceBaseline(baseline, genuineNewStall), true);
+  assert.equal(stallsUnchangedSinceBaseline(baseline, genuineNewStall), false);
+});
+
+test("fatalSinceBaseline only fires on growth past the baseline", () => {
+  const baseline = snap({ fatalErrors: 0 });
+  assert.equal(fatalSinceBaseline(baseline, snap({ fatalErrors: 0 })), false);
+  assert.equal(fatalSinceBaseline(baseline, snap({ fatalErrors: 1 })), true);
+});
+
+// --- trap 2: a forced switch that has not yet drained the buffer is
+// pending, not failed.
+test("trap 2: switchStatus reports pending, not failed, before the level catches up", () => {
+  const baseline = snap({ fatalErrors: 0 });
+  const stillOldLevel = snap({ level: 0, fatalErrors: 0 });
+  const result = switchStatus(baseline, stillOldLevel, "hls", 2);
+  assert.equal(result.status, "pending");
+});
+
+test("trap 2: evaluateForcedSwitch stays pending inside the drain budget and settles after", () => {
+  const baseline = snap({ level: 0, waiting: 0, fatalErrors: 0, at: 0 });
+  const callSnapshot = snap({ level: 0, currentTime: 10, at: 1000 });
+
+  // 2s after the call: buffer has not drained yet (default is 2-3 segments,
+  // i.e. 4-6s at the 2s segment duration this repo's live templates pin).
+  const stillDraining = evaluateForcedSwitch({
+    player: "hls",
+    targetLevel: 2,
+    baseline,
+    callSnapshot,
+    samples: [snap({ level: 0, currentTime: 10.5, at: 3000 })],
+  });
+  assert.equal(stillDraining.verdict, null);
+  assert.equal(stillDraining.status, "pending");
+
+  // Past the drain budget, level matches, time advanced, counters unchanged.
+  const settled = evaluateForcedSwitch({
+    player: "hls",
+    targetLevel: 2,
+    baseline,
+    callSnapshot,
+    samples: [
+      snap({ level: 0, currentTime: 10.5, at: 3000 }),
+      snap({ level: 2, currentTime: 14, at: 8000 }),
+    ],
+  });
+  assert.equal(settled.verdict, "passed");
+});
+
+// --- trap 3: a fatal error is a failure even if currentTime later
+// advances.
+test("trap 3: a fatal error mid-switch fails the scenario even after currentTime recovers", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const callSnapshot = snap({ level: 0, currentTime: 10, at: 1000 });
+  const outcome = evaluateForcedSwitch({
+    player: "hls",
+    targetLevel: 2,
+    baseline,
+    callSnapshot,
+    samples: [
+      snap({ level: 0, currentTime: 10.2, fatalErrors: 1, at: 2000 }), // fatal here
+      snap({ level: 2, currentTime: 40, fatalErrors: 1, at: 20000 }), // "recovers" later
+    ],
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /fatal error/);
+});
+
+test("evaluateForcedSwitch fails after the timeout without a fatal error", () => {
+  const baseline = snap({ at: 0 });
+  const callSnapshot = snap({ level: 0, currentTime: 0, at: 0 });
+  const outcome = evaluateForcedSwitch({
+    player: "hls",
+    targetLevel: 2,
+    baseline,
+    callSnapshot,
+    samples: [snap({ level: 0, currentTime: 0.1, at: (SWITCH_SETTLE_TIMEOUT_SECONDS + 1) * 1000 })],
+    timeoutSeconds: SWITCH_SETTLE_TIMEOUT_SECONDS,
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /not settled within/);
+});
+
+// --- abr-settle -----------------------------------------------------------
+
+test("evaluateAbrSettle passes once the auto height drops below the cap and holds", () => {
+  const baseline = snap({ levelHeight: 1080, qualityHeight: 1080, at: 0 });
+  const samples = [
+    snap({ qualityHeight: 1080, currentTime: 1, at: 1000 }),
+    snap({ qualityHeight: 540, currentTime: 4, at: 4000 }),
+    snap({ qualityHeight: 540, currentTime: 8, at: 8000 }),
+    snap({ qualityHeight: 540, currentTime: 12, at: 12000 }),
+  ];
+  const outcome = evaluateAbrSettle({ player: "dash", baseline, samples, stabilizeSeconds: 6, timeoutSeconds: 30 });
+  assert.equal(outcome.verdict, "passed");
+  assert.equal(outcome.evidence.settledHeight, 540);
+});
+
+test("evaluateAbrSettle is measured-not-passed if it never leaves the top rendition", () => {
+  const baseline = snap({ at: 0 });
+  const samples = [snap({ at: 31000 })]; // still at top height (1080) after the timeout
+  const outcome = evaluateAbrSettle({ player: "dash", baseline, samples, timeoutSeconds: 30 });
+  assert.equal(outcome.verdict, "measured-not-passed");
+});
+
+test("evaluateAbrSettle fails immediately on a fatal error regardless of height", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const samples = [snap({ qualityHeight: 540, fatalErrors: 1, at: 5000 })];
+  const outcome = evaluateAbrSettle({ player: "dash", baseline, samples });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /fatal/);
+});
+
+// --- dvr-seek: must always resolve to passed or measured-not-passed,
+// never inconclusive-harness (29-plan-test-improvements.md Phase 5 §5.2).
+
+test("evaluateDvrSeek passes when the seek lands on target and playback then resumes", () => {
+  const before = snap({ fatalErrors: 0 });
+  // atSeek is the sample taken right after the seek call: it already carries
+  // the target time (the seek landed) and one fragment fetched for it.
+  const atSeek = snap({ currentTime: 120, fragmentRequests: 4, at: 0 });
+  // after is a settle-window later: playback has kept advancing from there.
+  const after = snap({ currentTime: 126, fragmentRequests: 7, at: 6000 });
+  const outcome = evaluateDvrSeek({ player: "dash", before, atSeek, after, targetTime: 120 });
+  assert.equal(outcome.verdict, "passed");
+});
+
+// Regression: measured directly against real Chrome (dvr-seek on
+// examples/abr-ladder.cue), a working seek reports currentTime == target at
+// atSeek and further along at `after` -- comparing `after` to the target
+// instead of `atSeek` misjudged a working seek as never having reached it.
+test("evaluateDvrSeek judges reached-target against atSeek, not the later settle-window sample", () => {
+  const before = snap({ fatalErrors: 0 });
+  const atSeek = snap({ currentTime: 18.0008622, fragmentRequests: 11, at: 0 });
+  const after = snap({ currentTime: 23.944876, fragmentRequests: 51, at: 6000 });
+  const outcome = evaluateDvrSeek({ player: "hls", before, atSeek, after, targetTime: 18.0008622 });
+  assert.equal(outcome.verdict, "passed");
+});
+
+test("evaluateDvrSeek resolves to measured-not-passed, never inconclusive-harness, when no fragment request follows", () => {
+  const before = snap({ fatalErrors: 0 });
+  const atSeek = snap({ currentTime: 120, fragmentRequests: 3, at: 0 });
+  const after = snap({ currentTime: 120, fragmentRequests: 3, at: 6000 }); // stuck, exactly the doc-23 shape
+  const outcome = evaluateDvrSeek({ player: "dash", before, atSeek, after, targetTime: 120 });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.ok(VERDICTS.includes(outcome.verdict));
+  assert.notEqual(outcome.verdict, "inconclusive-harness");
+  assert.match(outcome.reason, /no fragment request/);
+});
+
+test("evaluateDvrSeek reports a fatal error even if currentTime reached the target", () => {
+  const before = snap({ fatalErrors: 0 });
+  const atSeek = snap({ currentTime: 120, fragmentRequests: 3, at: 0 });
+  const after = snap({ currentTime: 126, fragmentRequests: 4, fatalErrors: 1, at: 6000 });
+  const outcome = evaluateDvrSeek({ player: "dash", before, atSeek, after, targetTime: 120 });
+  assert.equal(outcome.verdict, "measured-not-passed");
+});
+
+// --- recovery after an origin-side mutation --------------------------
+
+test("evaluateRecoveryAfterMutation passes once currentTime resumes advancing", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 40, at: 1000 });
+  const samples = [
+    snap({ currentTime: 40.1, at: 2000 }),
+    snap({ currentTime: 40.1, at: 9000 }), // frozen through the outage
+    snap({ currentTime: 50, at: 20000 }), // recovered
+  ];
+  const outcome = evaluateRecoveryAfterMutation({ player: "hls", baseline, mutateSnapshot, samples, freezeSeconds: 8, timeoutSeconds: 40 });
+  assert.equal(outcome.verdict, "passed");
+});
+
+// Regression: measured directly against real Chrome (kill-rendition on
+// examples/abr-ladder.cue) -- a run that stopped polling the moment
+// currentTime had advanced 2s past the cut reported "passed" while the
+// player was still coasting on already-buffered content, before the
+// doc-17/23 freeze shape had any chance to onset.
+test("evaluateRecoveryAfterMutation withholds passed until the minimum observation window elapses", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 40, at: 1000 });
+  const stillEarly = evaluateRecoveryAfterMutation({
+    player: "hls",
+    baseline,
+    mutateSnapshot,
+    samples: [snap({ currentTime: 42, at: 3000 })], // only 2s observed since the mutation
+    freezeSeconds: 8,
+    timeoutSeconds: 40,
+  });
+  assert.equal(stillEarly.verdict, null, "must keep polling rather than pass on 2s of evidence");
+
+  const afterTheWindow = evaluateRecoveryAfterMutation({
+    player: "hls",
+    baseline,
+    mutateSnapshot,
+    samples: [
+      snap({ currentTime: 42, at: 3000 }),
+      snap({ currentTime: 46, at: 7000 }),
+      snap({ currentTime: 55, at: 16000 }), // 15s observed, past the default 12s minimum
+    ],
+    freezeSeconds: 8,
+    timeoutSeconds: 40,
+  });
+  assert.equal(afterTheWindow.verdict, "passed");
+});
+
+test("evaluateRecoveryAfterMutation is measured-not-passed for a permanent freeze past the timeout", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 40, at: 1000 });
+  const samples = [
+    snap({ currentTime: 40.1, at: 2000 }),
+    snap({ currentTime: 40.1, at: 30000 }),
+    snap({ currentTime: 40.1, at: 41000 }), // still frozen past the timeout -- the doc-17/23 stall shape
+  ];
+  const outcome = evaluateRecoveryAfterMutation({ player: "hls", baseline, mutateSnapshot, samples, freezeSeconds: 8, timeoutSeconds: 40 });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /frozen/);
+});
+
+// --- the kill-rendition freeze that could not fail ----------------------
+//
+// Everything above this line runs at freezeSeconds 8 against timeoutSeconds
+// 40, where the onset allowance is 32 seconds wide and no arithmetic in the
+// evaluator can bite. kill-rendition runs at freezeSeconds 30 against
+// timeoutSeconds 40, and that is the only place the defect these tests guard
+// existed. A regression test written at the comfortable values would have
+// passed against the broken code.
+
+const KILL_RENDITION = { freezeSeconds: 30, timeoutSeconds: 40, maxOnsetSeconds: 10 };
+
+// firstVerdict is what pollAllPlayers (drive.mjs) actually does: evaluate every
+// prefix of the samples as they arrive and latch the *first* non-null verdict,
+// after which that player stops being sampled. Evaluating only the complete
+// sample list would test a loop the driver does not run, and would have missed
+// this defect entirely -- the full list does contain a detectable freeze; the
+// point is that a pass latched 4 seconds before it became detectable.
+function firstVerdict(samples, evaluate) {
+  for (let i = 1; i <= samples.length; i++) {
+    const outcome = evaluate(samples.slice(0, i));
+    if (outcome && outcome.verdict) return { outcome, atSeconds: samples[i - 1].at / 1000 };
+  }
+  return { outcome: null, atSeconds: null };
+}
+
+// coastThenFreezeSamples reproduces the measured shape: dash.js advanced for
+// ~8.3s past a kill-rendition cut and then held currentTime for 52 consecutive
+// samples, readyState 2, never recovering. Detection needed 38.3s. The pass
+// landed at 34.26s.
+function coastThenFreezeSamples({ onsetSeconds = 8.3, untilSeconds = 45, intervalMs = 500 } = {}) {
+  const samples = [];
+  for (let ms = intervalMs; ms <= untilSeconds * 1000; ms += intervalMs) {
+    const advanced = Math.min(ms / 1000, onsetSeconds);
+    samples.push(snap({ currentTime: 1000 + advanced, readyState: 2, at: ms }));
+  }
+  return samples;
+}
+
+test("evaluateRecoveryAfterMutation does not pass a freeze that onsets past the onset allowance", () => {
+  const baseline = snap({ fatalErrors: 0, at: -1000 });
+  const mutateSnapshot = snap({ currentTime: 1000, at: 0 });
+  const samples = coastThenFreezeSamples();
+  const { outcome, atSeconds } = firstVerdict(samples, (prefix) =>
+    evaluateRecoveryAfterMutation({ player: "dash", baseline, mutateSnapshot, samples: prefix, ...KILL_RENDITION }));
+  assert.equal(outcome.verdict, "measured-not-passed", `latched ${outcome && outcome.verdict} at ${atSeconds}s`);
+  assert.ok(atSeconds >= 34, "the verdict must not be reachable before the pass floor it replaced");
+});
+
+// The stall gate is the part that does the work, and this pins that it is: the
+// same shape, evaluated with the *old* four-second onset allowance, still must
+// not pass. If someone later removes the gate and keeps the wider floor, this
+// fails and the one above does not.
+test("evaluateRecoveryAfterMutation withholds a pass mid-stall even at the old onset allowance", () => {
+  const baseline = snap({ fatalErrors: 0, at: -1000 });
+  const mutateSnapshot = snap({ currentTime: 1000, at: 0 });
+  const samples = coastThenFreezeSamples();
+  const { outcome } = firstVerdict(samples, (prefix) =>
+    evaluateRecoveryAfterMutation({
+      player: "dash", baseline, mutateSnapshot, samples: prefix,
+      freezeSeconds: 30, timeoutSeconds: 40, maxOnsetSeconds: 4, // minObservationSeconds 34, the shipped value
+    }));
+  assert.notEqual(outcome.verdict, "passed");
+
+  // And the pending reason at the moment the old code passed says what is
+  // actually happening, rather than nothing.
+  const atThirtyFour = samples.filter((s) => s.at <= 34000);
+  const held = evaluateRecoveryAfterMutation({
+    player: "dash", baseline, mutateSnapshot, samples: atThirtyFour,
+    freezeSeconds: 30, timeoutSeconds: 40, maxOnsetSeconds: 4,
+  });
+  assert.equal(held.verdict, null);
+  assert.match(held.reason, /standing still/);
+});
+
+test("evaluateRecoveryAfterMutation still passes a player that is genuinely advancing at kill-rendition's values", () => {
+  const baseline = snap({ fatalErrors: 0, at: -1000 });
+  const mutateSnapshot = snap({ currentTime: 1000, at: 0 });
+  const samples = coastThenFreezeSamples({ onsetSeconds: 1e9 }); // never freezes
+  const { outcome, atSeconds } = firstVerdict(samples, (prefix) =>
+    evaluateRecoveryAfterMutation({ player: "hls", baseline, mutateSnapshot, samples: prefix, ...KILL_RENDITION }));
+  assert.equal(outcome.verdict, "passed");
+  assert.equal(atSeconds, 40, "the floor is freezeSeconds + maxOnsetSeconds, and it is reached rather than overshot");
+});
+
+test("stallSecondsAtEnd measures the stall in progress, not the fixed freeze window", () => {
+  assert.equal(stallSecondsAtEnd([]), 0);
+  assert.equal(stallSecondsAtEnd([snap({ currentTime: 5, at: 0 })]), 0);
+  const advancing = [
+    snap({ currentTime: 1, at: 0 }),
+    snap({ currentTime: 2, at: 1000 }),
+    snap({ currentTime: 3, at: 2000 }),
+  ];
+  assert.equal(stallSecondsAtEnd(advancing), 0);
+  const stalled = [
+    snap({ currentTime: 1, at: 0 }),
+    snap({ currentTime: 9, at: 1000 }),
+    snap({ currentTime: 9, at: 5000 }),
+    snap({ currentTime: 9, at: 9000 }),
+  ];
+  assert.equal(stallSecondsAtEnd(stalled), 8, "the stall began at the sample currentTime last moved to 9");
+  assert.ok(stallSecondsAtEnd(stalled) < 30, "and it is well short of kill-rendition's freeze window, which is the point");
+  assert.ok(stallSecondsAtEnd(stalled) >= STALL_GRACE_SECONDS);
+});
+
+// A parameter set whose pass floor sits above its own polling budget cannot
+// produce a pass at all: a healthy player runs out the clock and is recorded as
+// "driver timed out", measured-not-passed for a harness reason and attributed
+// to the player. That is the same failure mode as the freeze that could not
+// fail -- arithmetic deciding the answer ahead of the measurement -- so it is
+// refused by name.
+test("unfailableWindowVerdict refuses a floor above the polling budget and passes everything else", () => {
+  assert.equal(unfailableWindowVerdict({ freezeSeconds: 30, minObservationSeconds: 40, timeoutSeconds: 40 }), null);
+  assert.equal(unfailableWindowVerdict({ freezeSeconds: 8, minObservationSeconds: 12, timeoutSeconds: 40 }), null);
+  const refused = unfailableWindowVerdict({ freezeSeconds: 30, minObservationSeconds: 45, timeoutSeconds: 40 });
+  assert.equal(refused.verdict, "inconclusive-harness");
+  assert.ok(VERDICTS.includes(refused.verdict));
+  assert.notEqual(refused.verdict, "passed");
+});
+
+test("evaluateRecoveryAfterMutation reports the harness refusal rather than a verdict about the player", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 40, at: 1000 });
+  const outcome = evaluateRecoveryAfterMutation({
+    player: "hls", baseline, mutateSnapshot,
+    samples: [snap({ currentTime: 60, at: 41000 })],
+    freezeSeconds: 30, maxOnsetSeconds: 30, timeoutSeconds: 40, // floor 60 against a 40s budget
+  });
+  assert.equal(outcome.verdict, "inconclusive-harness");
+});
+
+// A3: the pass reason used to read "playback advanced for 34.3s", built from
+// elapsedSeconds, which is the difference between two performance.now()
+// readings. The tell that it was wall clock was both engines reporting
+// 34.256200000047684 -- identical to twelve decimals. Two players do not
+// advance playback identically to twelve decimals; they do share a clock.
+test("evaluateRecoveryAfterMutation's pass reason distinguishes wall clock from playback advance", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 40, at: 1000 });
+  const samples = [
+    snap({ currentTime: 42, at: 3000 }),
+    snap({ currentTime: 46, at: 7000 }),
+    snap({ currentTime: 49, at: 16000 }), // 15s of wall clock, 9s of advance
+  ];
+  const outcome = evaluateRecoveryAfterMutation({ player: "hls", baseline, mutateSnapshot, samples, freezeSeconds: 8, timeoutSeconds: 40 });
+  assert.equal(outcome.verdict, "passed");
+  assert.match(outcome.reason, /observed for 15\.0s/);
+  assert.match(outcome.reason, /currentTime advanced 9\.0s/);
+  assert.doesNotMatch(outcome.reason, /playback advanced for 15\.0s/);
+  assert.equal(outcome.evidence.elapsedTotal, 15);
+  assert.equal(outcome.evidence.advancedTotal, 9);
+});
+
+test("evaluateRecoveryAfterMutation requires the reconfigured height when one is expected", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 40, levelHeight: 720, at: 1000 });
+  const samples = [snap({ currentTime: 55, levelHeight: 720, at: 41000 })];
+  const outcome = evaluateRecoveryAfterMutation({
+    player: "hls",
+    baseline,
+    mutateSnapshot,
+    samples,
+    expectedHeight: 360,
+    timeoutSeconds: 40,
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /decoder height/);
+});
+
+// --- control refusal / blocked-not-failed ------------------------------
+
+test("blockedNotFailedVerdict never returns passed", () => {
+  const outcome = blockedNotFailedVerdict("no --control endpoint supplied; mutation cannot be performed");
+  assert.equal(outcome.verdict, "blocked-not-failed");
+});
+
+// --- combining verdicts -------------------------------------------------
+
+test("combineVerdicts picks the most severe verdict present", () => {
+  assert.equal(combineVerdicts(["passed", "passed"]), "passed");
+  assert.equal(combineVerdicts(["passed", "measured-not-passed"]), "measured-not-passed");
+  assert.equal(combineVerdicts(["passed", "blocked-not-failed"]), "blocked-not-failed");
+  assert.equal(combineVerdicts(["blocked-not-failed", "measured-not-passed"]), "measured-not-passed");
+  assert.equal(combineVerdicts([]), "blocked-not-failed");
+});
+
+// --- --expect-verdict -----------------------------------------------
+
+test("outcomeForExpectation requires passed when no expectation is given", () => {
+  assert.equal(outcomeForExpectation("passed", undefined).ok, true);
+  assert.equal(outcomeForExpectation("measured-not-passed", undefined).ok, false);
+});
+
+test("outcomeForExpectation makes the expected verdict the success condition", () => {
+  assert.equal(outcomeForExpectation("measured-not-passed", "measured-not-passed").ok, true);
+  // An unexpected pass on a known-failing scenario must fail loudly, not
+  // silently swallow the superseded finding.
+  const surprised = outcomeForExpectation("passed", "measured-not-passed");
+  assert.equal(surprised.ok, false);
+  assert.match(surprised.message, /superseded finding is news/);
+});
+
+test("timeAdvanced respects the minimum-advance threshold", () => {
+  assert.equal(timeAdvanced(snap({ currentTime: 10 }), snap({ currentTime: 10.9 }), 1), false);
+  assert.equal(timeAdvanced(snap({ currentTime: 10 }), snap({ currentTime: 11 }), 1), true);
+});
+
+// --- evaluateAbrSettle with an explicit expectedHeight (the kill-rendition
+// precondition reuse) -----------------------------------------------------
+
+test("evaluateAbrSettle with expectedHeight passes only when the settled rung matches exactly", () => {
+  const baseline = snap({ qualityHeight: 1080, at: 0 });
+  const settledAtWrongRung = [
+    snap({ qualityHeight: 720, currentTime: 1, at: 1000 }),
+    snap({ qualityHeight: 720, currentTime: 8, at: 8000 }),
+  ];
+  const wrongRung = evaluateAbrSettle({
+    player: "dash",
+    baseline,
+    samples: settledAtWrongRung,
+    expectedHeight: 540,
+    timeoutSeconds: 5, // already past timeout at the last sample (8s elapsed)
+  });
+  assert.notEqual(wrongRung.verdict, "passed");
+
+  const settledAtRightRung = [
+    snap({ qualityHeight: 540, currentTime: 1, at: 1000 }),
+    snap({ qualityHeight: 540, currentTime: 4, at: 4000 }),
+    snap({ qualityHeight: 540, currentTime: 8, at: 8000 }),
+    snap({ qualityHeight: 540, currentTime: 12, at: 12000 }),
+  ];
+  const rightRung = evaluateAbrSettle({
+    player: "dash",
+    baseline,
+    samples: settledAtRightRung,
+    expectedHeight: 540,
+    stabilizeSeconds: 6,
+    timeoutSeconds: 30,
+  });
+  assert.equal(rightRung.verdict, "passed");
+  assert.equal(rightRung.evidence.settledHeight, 540);
+});
+
+test("evaluateAbrSettle without expectedHeight keeps its original any-rung-below-cap behavior", () => {
+  const baseline = snap({ qualityHeight: 1080, at: 0 });
+  const samples = [
+    snap({ qualityHeight: 720, currentTime: 1, at: 1000 }),
+    snap({ qualityHeight: 720, currentTime: 8, at: 8000 }),
+  ];
+  const outcome = evaluateAbrSettle({ player: "dash", baseline, samples, timeoutSeconds: 30 });
+  // Still pending -- 7s elapsed is short of the default 6s *stabilization*
+  // window measured from when it first arrived at 720p, but nothing here
+  // rejects 720p just because it is not some other specific rung.
+  assert.notEqual(outcome.reason, "has not settled on the 540p rendition yet");
+});
+
+// --- deriveCapBps ----------------------------------------------------------
+
+test("deriveCapBps picks a value strictly between the target rung and the next one up", () => {
+  // examples/abr-ladder.cue's declared bitrates (23-manual-verification-
+  // players-phase-6.md): 540p@1412k 720p@3274k 1080p@6310k.
+  const levels = [
+    { height: 540, bitrate: 1412000 },
+    { height: 720, bitrate: 3274000 },
+    { height: 1080, bitrate: 6310000 },
+  ];
+  const cap = deriveCapBps(levels, 540);
+  assert.ok(cap > 1412000 && cap < 3274000, `cap ${cap} must sit between the 540p and 720p rungs`);
+});
+
+test("deriveCapBps on a differently-shaped ladder lands between the correct rungs, not a fixed figure", () => {
+  // hack/live/ladder.cue.tmpl's declared bandwidths: v1080=3000000,
+  // v720=1800000, v540=900000 -- a fixed 2.2 Mbit/s cap sits between mid and
+  // hi here, not between lo and mid, which is why it cannot be hardcoded.
+  const levels = [
+    { height: 540, bitrate: 900000 },
+    { height: 720, bitrate: 1800000 },
+    { height: 1080, bitrate: 3000000 },
+  ];
+  const cap = deriveCapBps(levels, 540);
+  assert.ok(cap > 900000 && cap < 1800000, `cap ${cap} must sit between the 540p and 720p rungs on this ladder`);
+  assert.notEqual(cap, 2200000, "must not be the fixed figure tuned to a different config");
+});
+
+test("deriveCapBps returns null when the target is already the top rung", () => {
+  const levels = [
+    { height: 540, bitrate: 900000 },
+    { height: 720, bitrate: 1800000 },
+    { height: 1080, bitrate: 3000000 },
+  ];
+  assert.equal(deriveCapBps(levels, 1080), null);
+});
+
+test("deriveCapBps returns null when the target height is not in the served ladder", () => {
+  const levels = [{ height: 540, bitrate: 900000 }, { height: 1080, bitrate: 3000000 }];
+  assert.equal(deriveCapBps(levels, 720), null);
+});
+
+// --- evaluateStablePlayback --------------------------------------------
+
+test("evaluateStablePlayback passes once currentTime has advanced continuously before any mutation", () => {
+  const baseline = snap({ fatalErrors: 0, currentTime: 10, at: 0 });
+  const samples = [
+    snap({ currentTime: 12, at: 2000 }),
+    snap({ currentTime: 14, at: 4000 }),
+  ];
+  const outcome = evaluateStablePlayback({ baseline, samples, stabilizeSeconds: 4, timeoutSeconds: 20 });
+  assert.equal(outcome.verdict, "passed");
+});
+
+test("evaluateStablePlayback reports blocked-not-failed, never measured-not-passed, on a fatal error before the mutation", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const samples = [snap({ fatalErrors: 1, at: 500 })];
+  const outcome = evaluateStablePlayback({ baseline, samples });
+  assert.equal(outcome.verdict, "blocked-not-failed");
+});
+
+test("evaluateStablePlayback reports blocked-not-failed, not passed, if it never stabilizes within the timeout", () => {
+  const baseline = snap({ currentTime: 10, at: 0 });
+  const samples = [snap({ currentTime: 10.1, at: 21000 })]; // barely moved, past the 20s timeout
+  const outcome = evaluateStablePlayback({ baseline, samples, stabilizeSeconds: 4, timeoutSeconds: 20 });
+  assert.equal(outcome.verdict, "blocked-not-failed");
+});
+
+// --- evaluateRungStable ---------------------------------------------------
+//
+// Coordinator-requested regression: reconfiguration's real, evidenced false
+// negative was an uncapped hls.js still climbing off its cold-start rung
+// when evaluateStablePlayback -- which only checks currentTime continuity --
+// called the precondition met. These tests pin the fix: the rung itself, not
+// just currentTime, must have held steady.
+
+test("evaluateRungStable passes once the rung has held one height for the stabilization window", () => {
+  const baseline = snap({ levelHeight: 720, currentTime: 10, at: 0 });
+  const samples = [
+    snap({ levelHeight: 720, currentTime: 10, at: 0 }),
+    snap({ levelHeight: 720, currentTime: 12, at: 2000 }),
+    snap({ levelHeight: 720, currentTime: 14, at: 4000 }),
+  ];
+  const outcome = evaluateRungStable({ baseline, samples, player: "hls", stabilizeSeconds: 4, timeoutSeconds: 20 });
+  assert.equal(outcome.verdict, "passed");
+  assert.equal(outcome.evidence.settledHeight, 720);
+});
+
+test("evaluateRungStable does not report passed while the rung is still climbing, even though currentTime advances continuously (the false negative this closes)", () => {
+  const baseline = snap({ levelHeight: 180, currentTime: 0, at: 0 });
+  const samples = [
+    snap({ levelHeight: 180, currentTime: 2, at: 2000 }),
+    snap({ levelHeight: 270, currentTime: 4, at: 4000 }),
+    snap({ levelHeight: 360, currentTime: 6, at: 6000 }),
+  ];
+  // The exact samples reconfiguration measured: currentTime advances the
+  // whole time, so the weaker check evaluateStablePlayback still passes --
+  // that pass is the false negative's root cause, reproduced here as a
+  // fact about the weaker check rather than asserted away.
+  const weaker = evaluateStablePlayback({ baseline, samples, stabilizeSeconds: 4, timeoutSeconds: 20 });
+  assert.equal(weaker.verdict, "passed");
+  const outcome = evaluateRungStable({ baseline, samples, player: "hls", stabilizeSeconds: 4, timeoutSeconds: 20 });
+  assert.notEqual(outcome.verdict, "passed");
+  assert.equal(outcome.verdict, null);
+  assert.equal(outcome.status, "pending");
+});
+
+test("evaluateRungStable reports blocked-not-failed, never a rank mismatch reported as a failure, if the rung never holds steady within the timeout", () => {
+  const baseline = snap({ levelHeight: 180, currentTime: 0, at: 0 });
+  const samples = [
+    snap({ levelHeight: 180, currentTime: 2, at: 2000 }),
+    snap({ levelHeight: 270, currentTime: 22, at: 22000 }), // still changing past the 20s timeout
+  ];
+  const outcome = evaluateRungStable({ baseline, samples, player: "hls", stabilizeSeconds: 4, timeoutSeconds: 20 });
+  assert.equal(outcome.verdict, "blocked-not-failed");
+  assert.notEqual(outcome.verdict, "measured-not-passed");
+  assert.notEqual(outcome.verdict, "passed");
+});
+
+// requireHeldSeconds: 0 -- the oscillating-subject case. dash.js does not
+// hold one rung for 8s on an uncapped connection at any timeout, so
+// reconfiguration records the rung instead of requiring it to be flat.
+// These pin that the relaxation is exactly that and nothing more.
+
+test("evaluateRungStable with requireHeldSeconds 0 passes on an oscillating rung, as long as it is known and playing", () => {
+  const baseline = snap({ levelHeight: 180, currentTime: 0, at: 0 });
+  // The same never-settling samples the test above proves are blocked when a
+  // flat rung is demanded.
+  const samples = [
+    snap({ levelHeight: 180, currentTime: 2, at: 2000 }),
+    snap({ levelHeight: 360, currentTime: 4, at: 4000 }),
+    snap({ levelHeight: 270, currentTime: 6, at: 6000 }),
+  ];
+  assert.notEqual(
+    evaluateRungStable({ baseline, samples, player: "hls", stabilizeSeconds: 8, timeoutSeconds: 40 }).verdict,
+    "passed",
+  );
+  const outcome = evaluateRungStable({ baseline, samples, player: "hls", stabilizeSeconds: 8, requireHeldSeconds: 0, timeoutSeconds: 40 });
+  assert.equal(outcome.verdict, "passed");
+  // The rung is still reported, which is the whole point of recording rather
+  // than requiring it.
+  assert.equal(outcome.evidence.settledHeight, 270);
+});
+
+test("evaluateRungStable with requireHeldSeconds 0 still blocks when the rung is unknown", () => {
+  const baseline = snap({ levelHeight: null, currentTime: 0, at: 0 });
+  const samples = [
+    snap({ levelHeight: null, currentTime: 2, at: 2000 }),
+    snap({ levelHeight: null, currentTime: 42, at: 42000 }),
+  ];
+  const outcome = evaluateRungStable({ baseline, samples, player: "hls", stabilizeSeconds: 8, requireHeldSeconds: 0, timeoutSeconds: 40 });
+  assert.equal(outcome.verdict, "blocked-not-failed");
+  assert.match(outcome.reason, /no known rung/);
+});
+
+test("evaluateRungStable with requireHeldSeconds 0 still blocks when playback is not advancing at all", () => {
+  const baseline = snap({ levelHeight: 360, currentTime: 5, at: 0 });
+  // A known rung, frozen: this is the case the precondition exists to catch,
+  // and relaxing the flat-rung requirement must not let it through.
+  const samples = [
+    snap({ levelHeight: 360, currentTime: 5, at: 2000 }),
+    snap({ levelHeight: 360, currentTime: 5, at: 42000 }),
+  ];
+  const outcome = evaluateRungStable({ baseline, samples, player: "hls", stabilizeSeconds: 8, requireHeldSeconds: 0, timeoutSeconds: 40 });
+  assert.equal(outcome.verdict, "blocked-not-failed");
+  assert.notEqual(outcome.verdict, "passed");
+});
+
+test("evaluateRungStable reports blocked-not-failed, never measured-not-passed, on a fatal error before the mutation", () => {
+  const baseline = snap({ fatalErrors: 0, levelHeight: 720, at: 0 });
+  const samples = [snap({ fatalErrors: 1, levelHeight: 720, at: 500 })];
+  const outcome = evaluateRungStable({ baseline, samples, player: "hls" });
+  assert.equal(outcome.verdict, "blocked-not-failed");
+});
+
+// --- classifyPageError / startupBlockCheck ---------------------------------
+//
+// Coordinator-requested regression: dash.js 4.7.4's own startup null-
+// dereference must become a per-player blocked-not-failed verdict naming the
+// library and the specific error, not an uncaught exception with no JSON,
+// and it must never withhold the *other* player's own measurement.
+
+test("classifyPageError attributes a dash.js stack to dash", () => {
+  const err = { message: "Cannot read properties of null (reading 'range')", stack: "TypeError: ...\n    at de (http://127.0.0.1:8000/vendor/dashjs/dist/dash.all.min.js:2:222954)" };
+  assert.equal(classifyPageError(err), "dash");
+});
+
+test("classifyPageError attributes an hls.js stack to hls", () => {
+  const err = { message: "boom", stack: "Error: boom\n    at http://127.0.0.1:8000/vendor/hls.js/dist/hls.min.js:1:2345" };
+  assert.equal(classifyPageError(err), "hls");
+});
+
+test("classifyPageError attributes an unrecognized stack to other rather than guessing", () => {
+  const err = { message: "boom", stack: "Error: boom\n    at http://127.0.0.1:8000/index.html:10:1" };
+  assert.equal(classifyPageError(err), "other");
+});
+
+test("startupBlockCheck reports blocked-not-failed by library name when a player's own bundle threw during startup", () => {
+  const base = snap({ readyState: 0, currentTime: 0, _startupBlocked: "dashjs failed to initialize: Cannot read properties of null (reading 'range')" });
+  const outcome = startupBlockCheck(base, "dash");
+  assert.equal(outcome.verdict, "blocked-not-failed");
+  assert.match(outcome.reason, /dashjs failed to initialize/);
+});
+
+test("startupBlockCheck reports blocked-not-failed when the library never loaded at all", () => {
+  const base = { unsupported: true };
+  const outcome = startupBlockCheck(base, "hls");
+  assert.equal(outcome.verdict, "blocked-not-failed");
+  assert.match(outcome.reason, /hls player did not load/);
+});
+
+test("startupBlockCheck returns null -- not blocked -- for a player with neither failure shape, so the other player's crash cannot erase it", () => {
+  const base = snap({ readyState: 4, currentTime: 5 });
+  assert.equal(startupBlockCheck(base, "hls"), null);
+});
+
+// --- heightsFromSizes / evaluateReconfigurationRecovery -------------------
+//
+// Coordinator-requested regression: expectedHeightAfterReconfiguration's
+// rank-preservation model was retired after direct measurement --
+// evaluateRungStable confirmed hls.js genuinely flat at 180p for 8.1s
+// straight, and it still recovered on 360p once the mutation landed, on the
+// uncapped connection reconfiguration/encoder-restart both run over.
+// reconfigure-encoder is a full stop+restart, which resets ABR's own
+// estimate, so rank is not preserved across that boundary by construction.
+// These tests pin the replacement claim instead: advancing currentTime,
+// unchanged fatal/stall counters, a height that belongs to the *new*
+// ladder, and a fragment request after the boundary.
+
+test("heightsFromSizes parses a leg->WxH map into the heights the new ladder encodes", () => {
+  assert.deepEqual(heightsFromSizes({ hi: "640x360", mid: "480x270", lo: "320x180" }), [360, 270, 180]);
+});
+
+test("heightsFromSizes ignores a malformed size rather than throwing", () => {
+  assert.deepEqual(heightsFromSizes({ hi: "640x360", mid: "not-a-size" }), [360]);
+});
+
+test("heightsFromSizes returns an empty array for no sizes at all", () => {
+  assert.deepEqual(heightsFromSizes(undefined), []);
+  assert.deepEqual(heightsFromSizes({}), []);
+});
+
+test("evaluateReconfigurationRecovery passes once currentTime advances past the boundary onto a new-ladder height with a fresh fragment request", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 1000 });
+  const samples = [
+    snap({ currentTime: 11, levelHeight: 360, fragmentRequests: 6, at: 2000 }),
+    snap({ currentTime: 22, levelHeight: 360, fragmentRequests: 9, at: 13000 }),
+  ];
+  const outcome = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples, newHeights: [360, 270, 180], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  assert.equal(outcome.verdict, "passed");
+  assert.equal(outcome.evidence.height, 360);
+});
+
+// Mutation check: a boundary freeze -- currentTime not advancing for at
+// least freezeSeconds -- must still fail this replacement claim exactly the
+// way it failed the retired one. This is the shape
+// 23-manual-verification-players-phase-6.md records at a reconfiguration
+// boundary (a 10-20s freeze) and is exactly what a weaker claim must not
+// paper over.
+test("evaluateReconfigurationRecovery is measured-not-passed for a boundary freeze that never recovers within the timeout", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 0 });
+  // currentTime pinned at 10 for the whole window -- a frozen player, not a
+  // slow one -- past both freezeSeconds and timeoutSeconds.
+  const samples = [
+    snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 9000 }),
+    snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 41000 }),
+  ];
+  const outcome = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples, newHeights: [360, 270, 180], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /frozen/);
+});
+
+test("evaluateReconfigurationRecovery is measured-not-passed when the height never belongs to the new ladder, even with currentTime advancing", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 540, fragmentRequests: 5, at: 0 });
+  // currentTime keeps advancing (not frozen), but the height (540p) is a
+  // stale rendition from the *old* ladder -- newHeights below never
+  // includes it.
+  const samples = [
+    snap({ currentTime: 15, levelHeight: 540, fragmentRequests: 8, at: 5000 }),
+    snap({ currentTime: 51, levelHeight: 540, fragmentRequests: 20, at: 41000 }),
+  ];
+  const outcome = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples, newHeights: [360, 270, 180], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /newly encoded ladder/);
+});
+
+test("evaluateReconfigurationRecovery is measured-not-passed when no fragment request follows the boundary, even on a new-ladder height", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 0 });
+  // currentTime advances and the height already reads as a new-ladder
+  // value, but fragmentRequests never grows past the mutation snapshot --
+  // coasting on an already-buffered segment that happens to report the new
+  // height, not evidence of having fetched anything new.
+  const samples = [
+    snap({ currentTime: 15, levelHeight: 180, fragmentRequests: 5, at: 5000 }),
+    snap({ currentTime: 51, levelHeight: 180, fragmentRequests: 5, at: 41000 }),
+  ];
+  const outcome = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples, newHeights: [360, 270, 180], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /fragment request/);
+});
+
+test("evaluateReconfigurationRecovery fails immediately on a fatal error regardless of height or fragment requests", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 0 });
+  const samples = [snap({ currentTime: 11, levelHeight: 360, fragmentRequests: 6, fatalErrors: 1, at: 1000 })];
+  const outcome = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples, newHeights: [360, 270, 180],
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+});
+
+// --- killRenditionPreconditionVerdict ------------------------------------
+//
+// Coordinator-requested regression: a kill-rendition outcome whose pre-cut
+// rendition is not the cut leg must never come out "passed". This is the
+// gate 23-manual-verification-players-phase-6.md's own control case names:
+// cutting a leg nobody was using measures nothing.
+
+test("killRenditionPreconditionVerdict never reports passed when the settle outcome itself is not passed", () => {
+  const wrongRung = {
+    verdict: "measured-not-passed",
+    status: "failed",
+    reason: "did not settle on the 540p rendition within 30s",
+    evidence: { settledHeight: 720 },
+  };
+  const gate = killRenditionPreconditionVerdict(wrongRung, { leg: "lo", targetHeight: 540 });
+  assert.equal(gate.met, false);
+  assert.equal(gate.verdict, "blocked-not-failed");
+  assert.notEqual(gate.verdict, "passed");
+});
+
+test("killRenditionPreconditionVerdict never reports passed when no settle outcome was collected at all", () => {
+  const gate = killRenditionPreconditionVerdict(null, { leg: "lo", targetHeight: 540 });
+  assert.equal(gate.met, false);
+  assert.equal(gate.verdict, "blocked-not-failed");
+});
+
+test("killRenditionPreconditionVerdict passes through only a genuinely settled precondition", () => {
+  const settled = {
+    verdict: "passed",
+    status: "settled",
+    reason: "auto settled at 540p (cap 720p) and held for 6.0s",
+    evidence: { settledHeight: 540 },
+  };
+  const gate = killRenditionPreconditionVerdict(settled, { leg: "lo", targetHeight: 540 });
+  assert.equal(gate.met, true);
+  assert.equal(gate.verdict, "passed");
+});

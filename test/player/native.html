@@ -53,12 +53,49 @@ for (const kind of ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'waitin
 
 video.src = `/channels/${channel}/hls/index.m3u8`;
 
-setInterval(() => {
+function bufferAhead(video) {
   const b = video.buffered;
-  const ahead = b.length ? (b.end(b.length - 1) - video.currentTime).toFixed(1) : '0.0';
+  return b.length ? (b.end(b.length - 1) - video.currentTime) : 0;
+}
+
+setInterval(() => {
+  // The fatal signal, named for what Safari actually reports. hls.js has a
+  // `fatal` flag on its own errors and index.html counts it; the native
+  // engine has no such flag and tells a page only MEDIA_ERR_*, so printing
+  // "fatal" here would name a fact this engine never states. `mediaError` is
+  // the same signal under its true name, and it is what drive-safari.py's
+  // mechanical claim already asserts is null.
+  const err = video.error;
+  const mediaError = err ? (ERRORS[err.code] || String(err.code)) : 'none';
   document.getElementById('stat').textContent =
-    `t=${video.currentTime.toFixed(1)}s  buffer ${ahead}s  readyState ${video.readyState}`
+    `t=${video.currentTime.toFixed(1)}s  buffer ${bufferAhead(video).toFixed(1)}s  readyState ${video.readyState}`
     + `  networkState ${video.networkState}  paused ${video.paused}`
-    + `  waiting ${counts.waiting || 0} stalled ${counts.stalled || 0} error ${counts.error || 0}`;
+    + `  waiting ${counts.waiting || 0} stalled ${counts.stalled || 0} error ${counts.error || 0}`
+    + `  mediaError ${mediaError}`;
 }, 1000);
+
+// A structured surface next to the DOM stats above, reading the same
+// `counts` and `video.error` so a driven run and a hand-read screen agree.
+// Safari's native engine tells a page only MEDIA_ERR_*, so the name is
+// carried rather than just the numeric code — a stdlib WebDriver client has
+// no console access to decode it itself.
+window.fluxpackrNative = {
+  snapshot() {
+    const err = video.error;
+    return {
+      currentTime: video.currentTime,
+      playbackRate: video.playbackRate,
+      paused: video.paused,
+      bufferAhead: bufferAhead(video),
+      readyState: video.readyState,
+      networkState: video.networkState,
+      waiting: counts.waiting || 0,
+      stalled: counts.stalled || 0,
+      error: counts.error || 0,
+      mediaError: err ? (ERRORS[err.code] || String(err.code)) : null,
+      mediaErrorMessage: err ? err.message : null,
+      at: performance.now(),
+    };
+  },
+};
 </script>

@@ -19,6 +19,24 @@ import (
 	"time"
 )
 
+// This file is the reusable harness every `//go:build live` scenario builds
+// on; it owns no test of its own. Harness owns the temporary runtime
+// directory, an isolated set of ports allocated through kernel `:0` binds and
+// released just before the owning process starts (retried with freshly
+// reserved ports and a freshly rendered config on a startup collision —
+// whether the node's bind or a PTS tap's lost the race — never worked around
+// by editing a committed port), the feed/node/relay child processes and their captured
+// logs, and cleanup: Close terminates every owned process, waits for it, and
+// persistReport copies evidence to LIVE_REPORT_DIR/<test>-<timestamp>/ before
+// the temporary directory is removed, so a failed or diagnostic run stays
+// inspectable after the test process exits.
+//
+// WaitFor is the harness's central contract: every readiness or mutation wait
+// is a poll against an observed product fact (a parsed metric, an HTTP
+// response, a log line) on a deadline, never a blind time.Sleep standing in
+// for readiness. A caller that cannot express its wait as an observe function
+// is missing evidence, not missing a longer sleep.
+
 type Ports struct{ Control, Public, Hi, Mid, Lo, RelayHi, RelayMid, RelayLo int }
 
 type Process struct {
@@ -128,7 +146,13 @@ func newHarness(t *testing.T, template string) *Harness {
 			t.Fatal(err)
 		}
 		if template != "multicast" {
-			h.startTaps()
+			if err := h.startTaps(); err != nil {
+				if attempt == 3 {
+					t.Fatalf("PTS taps did not bind on attempt %d: %v", attempt, err)
+				}
+				h.stopTaps()
+				continue
+			}
 		}
 		h.startFeed()
 		h.WaitFor(15*time.Second, "ffmpeg frame progress", func() (bool, string, error) {
@@ -263,32 +287,85 @@ func (h *Harness) stopNode(signal os.Signal) {
 	h.node = nil
 }
 
-func (h *Harness) startRelay() {
-	h.startTap("lo", h.ports.RelayLo, h.ports.Lo)
+// legPorts is the port pair one leg's PTS tap bridges: the port ffmpeg sends
+// to, and the port the rendered configuration tells the node to read.
+func (h *Harness) legPorts(leg string) (relay, input int) {
+	switch leg {
+	case "hi":
+		return h.ports.RelayHi, h.ports.Hi
+	case "mid":
+		return h.ports.RelayMid, h.ports.Mid
+	case "lo":
+		return h.ports.RelayLo, h.ports.Lo
+	}
+	h.t.Fatalf("no such leg %q: the harness bridges hi, mid and lo", leg)
+	return 0, 0
 }
 
-func (h *Harness) stopRelay() {
-	if tap := h.taps["lo"]; tap != nil {
+// cutLeg and restoreLeg interrupt one named leg, which startRelay/stopRelay
+// below did for "lo" alone.
+//
+// The lo-only shape was not a decision so much as the only leg anything had
+// needed to cut, and it quietly bounded what the harness could measure: on
+// hack/live/ladder.cue.tmpl the audio track `a-main` rides the *hi* leg beside
+// v1080, so for as long as "lo" was the only interruptible leg, **no test could
+// interrupt the audio path at all**. A reproducer that expected missing audio
+// positions therefore could not produce one, and read the healthy feed it was
+// actually watching as a changed signature.
+func (h *Harness) cutLeg(leg string) {
+	if tap := h.taps[leg]; tap != nil {
 		tap.Close()
-		delete(h.taps, "lo")
+		delete(h.taps, leg)
 	}
 }
+
+func (h *Harness) restoreLeg(leg string) {
+	// The listen port was owned by this harness and released by cutLeg, so
+	// a bind failure here is a transient thief: under t.Parallel() another
+	// harness's reservePorts can hold this number for the moment between its
+	// kernel `:0` bind and the Close right after. That socket is gone within
+	// milliseconds, so a brief retry is the honest response; a port still
+	// taken after two seconds is a real defect and fails by name.
+	relay, input := h.legPorts(leg)
+	var err error
+	for attempt := 0; attempt < 20; attempt++ {
+		if err = h.startTap(leg, relay, input); err == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	h.t.Fatalf("%v", err)
+}
+
+func (h *Harness) startRelay() { h.restoreLeg("lo") }
+
+func (h *Harness) stopRelay() { h.cutLeg("lo") }
 
 func (h *Harness) restartRelay() { h.startRelay() }
 
-func (h *Harness) startTaps() {
+// startTaps binds the three PTS taps and reports the first failure instead of
+// ending the test: a tap bind lost the same release-then-bind race the node's
+// "address already in use" retry in newHarness already covers, and the caller
+// there retries with freshly reserved ports rather than treating one loser of
+// that race differently from the other.
+func (h *Harness) startTaps() error {
 	h.taps = make(map[string]*udpPTSTap)
-	h.startTap("hi", h.ports.RelayHi, h.ports.Hi)
-	h.startTap("mid", h.ports.RelayMid, h.ports.Mid)
-	h.startTap("lo", h.ports.RelayLo, h.ports.Lo)
+	if err := h.startTap("hi", h.ports.RelayHi, h.ports.Hi); err != nil {
+		return err
+	}
+	if err := h.startTap("mid", h.ports.RelayMid, h.ports.Mid); err != nil {
+		return err
+	}
+	return h.startTap("lo", h.ports.RelayLo, h.ports.Lo)
 }
 
-func (h *Harness) startTap(name string, listen, target int) {
+func (h *Harness) startTap(name string, listen, target int) error {
 	tap, err := newUDPPTSTap(listen, target)
 	if err != nil {
-		h.t.Fatalf("start %s PTS tap: %v", name, err)
+		return fmt.Errorf("start %s PTS tap: %w", name, err)
 	}
 	h.taps[name] = tap
+	return nil
 }
 
 func (h *Harness) stopTaps() {

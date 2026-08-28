@@ -18,6 +18,11 @@ import (
 // declaration it raises — weighing a fraction of a segment, weighing a segment
 // the store refused, and weighing nothing at all as if it were zero bits per
 // second.
+//
+// internal/timeline's bitrate_test.go (same basename) proves what happens to the
+// number once it is published: that the measured peak is monotonic and the
+// average is not. This file proves the number itself is correctly measured in
+// the first place.
 
 // recordingCheckpoints is a hand-written CheckpointPublisher that keeps every
 // call. It implements both verbs on purpose even though these tests only assert

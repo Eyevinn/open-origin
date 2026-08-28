@@ -10,3 +10,7 @@ coverage.out
 
 # The corruption harness generates its feed rather than committing it.
 /hack/tsfeed/*.ts
+
+# hack/player's browser-side dependencies are pinned by package-lock.json and
+# restored with `npm ci --prefix hack/player`; the installed tree is not committed.
+/hack/player/node_modules/

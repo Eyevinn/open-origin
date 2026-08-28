@@ -164,6 +164,11 @@ type SinkOptions struct {
 	// internal/config's.
 	DeterministicAnchor bool
 
+	// Live says this channel's media comes off a live source rather than out of a
+	// replay. It is stated by whatever built the ingest — see channel.Options —
+	// and it is what turns on the anchoring stage's pacing.
+	Live bool
+
 	// Report receives the MON-11 SLIs. Nil reports nothing.
 	Report monitor.Reporter
 }
@@ -318,7 +323,12 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
 		// follower replaying the log reach this stage's verdicts rather than
 		// recompute them from a threshold of its own (HA-4).
 		Classification: s.options.Classification,
-		Report:         s.options.Report,
+		// A live ingest's grid may not run ahead of the wall clock: media placed
+		// at positions the clock has not reached is media a restart's
+		// arrival-snapped anchor lands behind. A replay is ahead by design and is
+		// not paced.
+		PaceToArrival: s.options.Live,
+		Report:        s.options.Report,
 	})
 	if err != nil {
 		return fmt.Errorf("channel: starting %s's anchoring stage: %w", s.options.Channel, err)

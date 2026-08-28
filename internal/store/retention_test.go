@@ -12,12 +12,18 @@ import (
 // position below it, rather than by comparing the number against arithmetic this
 // file would have to restate. A floor that agreed with a formula and disagreed
 // with the bytes would be exactly the defect it exists to close.
+//
+// internal/output's retention_test.go (same basename) proves the origin wires
+// this floor through against a real disk tier; internal/dash's and
+// internal/hls's prove the same field in the MPD and media playlist renderers.
+// This file is the floor's own source of truth: what RetainedFrom actually
+// reports against what the store actually evicted.
 
 // packQuota is two committed packs and not a byte more. A segment here is 4
-// bytes and a partition is 15 of them, so a committed pack is 60 bytes of media,
-// a 360-byte index and a 24-byte footer: 444. Two of those are 888, and 890
+// bytes and a partition is 5 of them, so a committed pack is 20 bytes of media,
+// a 120-byte index and a 24-byte footer: 164. Two of those are 328, and 330
 // leaves no room for the first segment of the third partition.
-const packQuota = 890
+const packQuota = 330
 
 // retainedFrom is RetainedFrom for the one track these tests write, with the
 // "no entry" case spelled out rather than folded into a zero — the distinction
@@ -63,7 +69,7 @@ func TestTheRetentionFloorIsTheRingsOwnFloorWithNoDisk(t *testing.T) {
 	// keeps all of it. Four partitions written, so the ring holds 2 and 3.
 	const written = 4 * testPartition
 	memStore := NewMemory(Options{
-		Retention: fixedRetention(Retention{Window: 30 * time.Second, SegmentDuration: testD}),
+		Retention: fixedRetention(Retention{Window: 10 * time.Second, SegmentDuration: testD}),
 	})
 	writeSegments(t, openSession(t, memStore, 0), written)
 
@@ -107,11 +113,11 @@ func TestAChannelThatEvictsNothingClaimsNoFloor(t *testing.T) {
 // A floor that only ever overstates satisfies every "is what I listed there"
 // assertion in this package and quietly throws the whole disk tier away.
 func TestTheFloorIsTheNodesDepthAndNotTheRings(t *testing.T) {
-	// window = 150s: resident is 6 partitions, the ring keeps 2, and ten
+	// window = 50s: resident is 6 partitions, the ring keeps 2, and ten
 	// partitions written puts four of them behind the unlink cursor. So the
 	// node's depth is partitions 4..9 and the ring's is 8..9.
 	const written = 10 * testPartition
-	memStore, _, _ := spilling(t, 150*time.Second, 0, nil)
+	memStore, _, _ := spilling(t, 50*time.Second, 0, nil)
 	writeSegments(t, openSession(t, memStore, 0), written)
 
 	floor, claimed := retainedFrom(t, memStore)
@@ -135,13 +141,13 @@ func TestTheFloorIsTheNodesDepthAndNotTheRings(t *testing.T) {
 // one: the packs below the hole are read straight out of the tier and are
 // perfectly good bytes, and the floor is still above them. A floor built from
 // "the lowest pack I have" would pass every other assertion here and advertise a
-// window with a thirty-second crater in the middle of it.
+// window with a ten-second crater in the middle of it.
 func TestARefusedPackRaisesTheFloorAboveThePacksBelowIt(t *testing.T) {
-	// window = 300s: resident is 11 partitions, so nothing is unlinked and the
+	// window = 100s: resident is 11 partitions, so nothing is unlinked and the
 	// only thing that moves the floor is the refusal.
 	const written = 6 * testPartition
 	reporter := newRecordingReporter()
-	memStore, spill, _ := spilling(t, 300*time.Second, packQuota, reporter)
+	memStore, spill, _ := spilling(t, 100*time.Second, packQuota, reporter)
 	writeSegments(t, openSession(t, memStore, 0), written)
 
 	if refused := reporter.packsRefused(); len(refused) == 0 {
@@ -182,7 +188,7 @@ func TestARefusedPackRaisesTheFloorAboveThePacksBelowIt(t *testing.T) {
 // at that instant every position in it is in the hot tail and a client can fetch
 // all of them. A floor that moved then would withdraw positions that are there.
 func TestARefusalCostsDepthWhenTheRingLetsGoAndNotBefore(t *testing.T) {
-	memStore, _, _ := spilling(t, 300*time.Second, packQuota, nil)
+	memStore, _, _ := spilling(t, 100*time.Second, packQuota, nil)
 	session := openSession(t, memStore, 0)
 
 	// Three partitions: 0 and 1 committed, 2 refused and still the open one.
@@ -222,7 +228,7 @@ func TestAnUnlinkedPartitionRaisesTheFloorToo(t *testing.T) {
 	// window = one partition: resident = 2, so at partition 5 everything below
 	// partition 4 has been unlinked from disk as well as dropped from the ring.
 	const written = 6 * testPartition
-	memStore, spill, _ := spilling(t, 30*time.Second, 0, nil)
+	memStore, spill, _ := spilling(t, 10*time.Second, 0, nil)
 	writeSegments(t, openSession(t, memStore, 0), written)
 
 	if got, want := spill.ContiguousFrom(refFor(trackV0, 1)), int64(4); got != want {
@@ -247,7 +253,7 @@ func TestTheFloorIsPerTrackAndPerConfiguration(t *testing.T) {
 	const other = api.TrackID("a-main")
 	// window = one partition, so both namespaces really do unlink and neither
 	// floor is the "nothing has been lost yet" zero.
-	memStore, _, _ := spilling(t, 30*time.Second, 0, nil)
+	memStore, _, _ := spilling(t, 10*time.Second, 0, nil)
 	session := openSession(t, memStore, 0)
 
 	writeSegments(t, session, 4*testPartition)

@@ -13,6 +13,11 @@ import (
 // for a reason of its own, and the average deliberately is not. Each test below
 // is a way a renderer could be handed a number worse than the declaration it
 // replaces.
+//
+// internal/output's bitrate_test.go (same basename) proves the number is
+// correctly measured at write time before it ever reaches this log. This file
+// proves what the log does with it once published: monotonic peak, non-monotonic
+// average.
 
 // TestAMeasuredPeakNeverFalls. A multivariant playlist is fetched once by most
 // clients and cached, so a peak that could fall later is one nobody re-reads,

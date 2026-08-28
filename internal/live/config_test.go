@@ -13,6 +13,19 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/config"
 )
 
+// This file is the other untagged half of internal/live, alongside
+// probe_test.go: it checks the committed hack/live/*.cue.tmpl scenario
+// templates and the multicast interface-resolution helper, both without
+// starting a process or opening a socket. TestEveryLiveTemplateRendersToA
+// ValidConfiguration replaces every declared @TOKEN@, rejects any token a
+// template declares that the test has no replacement for, rejects any token
+// left unreplaced after substitution, and validates the rendered document
+// through the real config.Load — the same two-directional discipline
+// fixtureclaims_test.go and fuzztargets_test.go use for their own
+// enumerations, applied here to scenario config rather than test source.
+// resolveInterfaceName is tested directly because interfaceNameForIP's own
+// net.Interfaces() call cannot be driven from a table.
+
 type namedInterfaceAddress struct{ name, address string }
 
 func resolveInterfaceName(ip string, addresses []namedInterfaceAddress) (string, error) {

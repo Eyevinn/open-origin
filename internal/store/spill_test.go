@@ -12,13 +12,21 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// The d these tests are written against: K = 15, so a partition is 30s wide and
-// holds positions [15n, 15n+15). Every window below is expressed in partitions
+// This file is the runtime half of the spill tier: pack write/read round
+// trips, the ring-to-durable handover once a spill tier is attached,
+// partition eviction at the window boundary, footer-less truncated packs
+// discarded on read, quota refusal that still keeps the channel packaging,
+// and deep reads that skip the live edge. internal/config's spill_test.go
+// (same basename) is the control-plane half, proving the quota scalar a
+// document declares is the one this file's arithmetic actually enforces.
+
+// The d these tests are written against: K = 5, so a partition is 10s wide and
+// holds positions [5n, 5n+5). Every window below is expressed in partitions
 // via this, because a window in seconds that had to be divided in the reader's
 // head is a test whose arithmetic nobody checks.
 const testD = 2 * time.Second
 
-const testPartition = 15 // partitionSize(testD)
+const testPartition = 5 // partitionSize(testD)
 
 // recordingReporter is the store's Reporter, hand-written (no mocking
 // framework) and recording only what an assertion reads. The six methods are
@@ -163,7 +171,7 @@ func packPathIn(dir string, partition int64) string {
 func TestAPackRoundTripsThroughTheSameReadAPI(t *testing.T) {
 	// window = 4 partitions of depth, so nothing is unlinked; the ring keeps
 	// the hot tail of 2 and partition 0 lives only on disk.
-	memStore, _, dir := spilling(t, 120*time.Second, 0, nil)
+	memStore, _, dir := spilling(t, 40*time.Second, 0, nil)
 	session := openSession(t, memStore, 0)
 
 	writeSegments(t, session, 3*testPartition)
@@ -195,7 +203,7 @@ func TestAPackRoundTripsThroughTheSameReadAPI(t *testing.T) {
 // what an operator cares about is which tier answers — and the observable for
 // that is "does this position survive the pack being unlinked".
 func TestTheRingKeepsOnlyTheHotTailOnceADurableTierIsAttached(t *testing.T) {
-	const window = 120 * time.Second // 4 partitions of depth: resident = 5
+	const window = 40 * time.Second // 4 partitions of depth: resident = 5
 
 	ramOnly := NewMemory(Options{Retention: fixedRetention(Retention{Window: window, SegmentDuration: testD})})
 	writeSegments(t, openSession(t, ramOnly, 0), 3*testPartition)
@@ -233,7 +241,7 @@ func TestTheRingKeepsOnlyTheHotTailOnceADurableTierIsAttached(t *testing.T) {
 func TestAPartitionThatLeavesTheWindowIsUnlinked(t *testing.T) {
 	// window = one partition: resident = 2, so at partition 3 everything below
 	// partition 2 has left the window.
-	memStore, _, dir := spilling(t, 30*time.Second, 0, nil)
+	memStore, _, dir := spilling(t, 10*time.Second, 0, nil)
 	session := openSession(t, memStore, 0)
 
 	writeSegments(t, session, 4*testPartition)
@@ -259,7 +267,7 @@ func TestAPartitionThatLeavesTheWindowIsUnlinked(t *testing.T) {
 // absent segment — not as an error an operator has to triage — because that is
 // what it is: bytes nothing ever committed to.
 func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
-	memStore, _, dir := spilling(t, 120*time.Second, 0, nil)
+	memStore, _, dir := spilling(t, 40*time.Second, 0, nil)
 	// Three partitions, not two: with the hot tail two deep, partition 0 has to
 	// have left the ring or Read never reaches the pack at all.
 	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
@@ -288,7 +296,7 @@ func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
 // broken volume. Reporting it as ErrNotFound would let a failing disk read as a
 // working eviction policy.
 func TestACommittedPackThatDoesNotReadBackIsNotAMiss(t *testing.T) {
-	memStore, _, dir := spilling(t, 120*time.Second, 0, nil)
+	memStore, _, dir := spilling(t, 40*time.Second, 0, nil)
 	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
 
 	// Corrupt one byte of the index, leaving the footer — and therefore the
@@ -318,10 +326,10 @@ func TestACommittedPackThatDoesNotReadBackIsNotAMiss(t *testing.T) {
 // things that must not happen are a failed CompleteSegment and a silent one.
 func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
 	reporter := newRecordingReporter()
-	// One segment is 4 bytes; a partition is 15 of them. A 20-byte quota fills
+	// One segment is 4 bytes; a partition is 5 of them. A 12-byte quota fills
 	// partway through the first partition, which is the mid-partition refusal
 	// PackRefused's own doc comment describes.
-	memStore, _, dir := spilling(t, 120*time.Second, 20, reporter)
+	memStore, _, dir := spilling(t, 40*time.Second, 12, reporter)
 	session := openSession(t, memStore, 0)
 
 	// Deliberately not writeSegments: a completion failing here is the failure
@@ -342,7 +350,7 @@ func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
 	}
 	// One report per refused partition, not one per segment that hit the
 	// ceiling: the refusal is a property of the partition, and a counter that
-	// ticked per segment would read as fifteen failures where there was one.
+	// ticked per segment would read as five failures where there was one.
 	if len(refused) > 2 {
 		t.Errorf("PackRefused fired %d times over two partitions: %v", len(refused), refused)
 	}
@@ -371,7 +379,7 @@ func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
 // between them — no per-segment header, because the index is the header.
 func TestAPackIsSegmentsConcatenatedInGridOrder(t *testing.T) {
 	reporter := newRecordingReporter()
-	memStore, _, dir := spilling(t, 120*time.Second, 0, reporter)
+	memStore, _, dir := spilling(t, 40*time.Second, 0, reporter)
 	writeSegments(t, openSession(t, memStore, 0), 2*testPartition)
 
 	pack := packPathIn(dir, 0)
@@ -474,7 +482,7 @@ func TestPathComponentKeepsANameAName(t *testing.T) {
 // path touches no state the write path mutates, and the race detector is what
 // says so.
 func TestADeepReadDoesNotWaitForTheLiveEdge(t *testing.T) {
-	memStore, spill, _ := spilling(t, 120*time.Second, 0, nil)
+	memStore, spill, _ := spilling(t, 40*time.Second, 0, nil)
 	session := openSession(t, memStore, 0)
 	ref := refFor(trackV0, 1)
 

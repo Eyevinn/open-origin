@@ -11,6 +11,10 @@ import (
 // The same two properties internal/demux asserts, kept here rather than shared:
 // these are two packages that will diverge completely in M1, and a shared helper
 // would tie the CMAF fragmenter's contract to the TS demuxer's.
+//
+// internal/ingest's null_test.go (same basename) asserts the equivalent contract
+// for a Source rather than a Transform — heartbeat rate rather than
+// close-on-input-close, since a Source has no input channel to close on.
 
 func TestTheNullPackagerClosesItsOutputWhenItsInputCloses(t *testing.T) {
 	in := make(chan api.MediaUnit)

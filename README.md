@@ -3,17 +3,21 @@
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 
-> **Status: Milestone 0 — the skeleton runs, the pipeline does not.** The service builds, loads a
-> CUE-validated configuration, binds both listeners, and supervises one channel per configured
-> `ChannelConfig` — but every pipeline stage is a null implementation, so no media moves yet. What is
-> real at M0 is the frozen contract set in [`pkg/api`](pkg/api/), the config machinery, supervision
-> and restart, the control API and metrics, and the golden-test harness. M1 replaces the null stages
-> with transports and a packager, in slots that are already supervised.
+> **Status: Milestone 1 — the end-to-end pipe is real and validated.** A UDP/RTP MPEG-TS feed goes
+> in and standards-clean DASH and HLS come out of one shared segment set: pre-encoded ABR ladders
+> with no transcode, encoder restarts and resolution changes survived mid-stream by real players, a
+> DVR window that spills to disk and survives `SIGKILL`, fuzzed hostile-input demux, and the
+> packager-level SLIs that say a channel is dead while request counts stay green. Validated against
+> GPAC as a byte-level oracle, Apple's `mediastreamvalidator` (zero must-fix findings), hls.js,
+> dash.js and Safari in real browsers, and a two-hour soak with flat memory.
+> Not yet built: slate/filler (M2), SRT/eRTMP/CMAF-Ingest (M3), DRM (M4), ads, subtitles,
+> low latency, FAST, multi-node HA, MoQ. [`docs/user-guide.md`](docs/user-guide.md) states the exact
+> scope, including the known rough edges.
 >
 > The design that governs it: [`REQUIREMENTS.md`](REQUIREMENTS.md) (the specification),
 > [`CONTEXT.md`](CONTEXT.md) (the ubiquitous language),
 > [`docs/system-architecture.md`](docs/system-architecture.md) (the architecture study) and 14 accepted
-> ADRs ([`docs/adr/`](docs/adr/)).
+> ADRs ([`docs/adr/`](docs/adr/)). The full document map is [at the end of this page](#the-documents).
 
 ---
 
@@ -21,24 +25,38 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 
 A clean clone needs the Go toolchain and nothing else — linters and the CUE binary are pinned as tool
 dependencies in `go.mod`, and `make check` is the only build path (so a release build is reproducible
-locally by definition).
+locally by definition). For a live channel you also want `ffmpeg` for the test feed.
+
+**Start the feed first.** A channel has a 10-second start deadline, and a node started before media
+arrives fails the channel by name rather than going on air with a ladder nobody knows is thin:
 
 ```sh
-make check                                   # build · test · lint · the two pkg/api gates
+ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
+  -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
+  -c:v libx264 -g 50 -keyint_min 50 -sc_threshold 0 -c:a aac -b:a 128k \
+  -f mpegts "udp://127.0.0.1:5000?pkt_size=1316"
+```
+
+Then, in a second terminal:
+
+```sh
+make check                                   # build · test · lint · the pkg/api gates
 ./fluxpackr version                          # ldflags-stamped version, commit, build date
-./fluxpackr serve -config examples/minimal.cue
+./fluxpackr serve -config examples/single-track.cue
+ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 ```
 
 A node binds **two** listeners, and the split is structural rather than conventional (SEC-1):
 
 | | Port | Serves |
 |---|---|---|
-| **control** | `:8080` | `/healthz`, `/readyz`, `/metrics`, `/api/config`, `POST /api/config/validate`, `/api/streams` |
-| **public delivery** | `:8081` | nothing at M0 — it binds with no routes, and that emptiness is a test |
+| **control** | `:8080` | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate` |
+| **public delivery** | `:8081` | `/channels/{ch}/dash/manifest.mpd` · `…/dash/timeline.mpd` · `…/hls/index.m3u8` · `…/hls/{track}.m3u8` · `…/{configID}/{track}/init-{v}.mp4` · `…/{number}.m4s` · `…/time/{time}.m4s` |
 
 ```sh
 curl localhost:8080/readyz
 curl -s localhost:8080/api/streams | jq
+curl -s localhost:8081/channels/demo/dash/manifest.mpd
 curl -i localhost:8081/metrics      # 404 — /metrics is never on the public port
 ```
 
@@ -52,11 +70,19 @@ of them are loaded by the test suite so a schema change that breaks one breaks t
 | File | Shows |
 |---|---|
 | [`minimal.cue`](examples/minimal.cue) | the standalone profile — every field is also a default |
+| [`single-track.cue`](examples/single-track.cue) | one channel, one input, video + audio — the quickstart above |
+| [`abr-ladder.cue`](examples/abr-ladder.cue) | three pre-encoded inputs packaged into one ABR ladder |
+| [`multicast.cue`](examples/multicast.cue) | the same channel contributed over UDP multicast (group address + `interface`) |
+| [`dvr-spill.cue`](examples/dvr-spill.cue) | a ten-minute DVR window with the disk spill tier |
 | [`two-channels.cue`](examples/two-channels.cue) | supervised channels and template unification |
 | [`three-channels.cue`](examples/three-channels.cue) | `SIGHUP` reconfiguring one channel in isolation |
 | [`capacity-limited.cue`](examples/capacity-limited.cue) | admission refusing the excess at capacity |
 | [`view-node.cue`](examples/view-node.cue) | a `view`-role node that admits no channels (ADR-0013) |
 | [`ha-profile.cue`](examples/ha-profile.cue) | the HA profile: accepted, inert, and warned about (HA-1) |
+
+[`docs/user-guide.md`](docs/user-guide.md) is the long form: configuration, watching the stream in a
+real browser, and the eight-scenario cookbook (ABR, restarts, resolution change, DVR seek, input
+loss, corruption, multicast) with what each scenario should look like by hand.
 
 ## The idea
 
@@ -151,7 +177,11 @@ consequences: **stateless restart**, **byte-identical multi-node output**, **ide
 writes**, **EPG-addressed catch-up and start-over**, **live-to-VOD harvest**, **common-copy nPVR**,
 and **FAST channels that consume zero media-plane resources**.
 
-## What it does
+## What it's built to do
+
+The capability set the architecture is designed around, across all milestones — the
+[user guide](docs/user-guide.md) states exactly what is delivered today, and the
+[roadmap below](#where-its-going) says when the rest lands.
 
 **Ingest, assumed hostile.** MPEG-2 TS over UDP/multicast and RTP, SRT, Enhanced RTMP v2,
 DASH-IF CMAF-Ingest; MoQT later. Every length field bounds-checked, per-source rate limits,
@@ -280,33 +310,68 @@ and a single supervised multi-channel operational shell.
 
 | | Milestone | Delivers |
 |---|---|---|
-| **M0** | Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
-| **M1** | End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs |
-| **M2** | Resilience & operability | seamless live↔filler, input-loss detection, hardened thumbnails, UI behind auth, graceful drain |
-| **M3** | More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC/AV1 slate, HDR signaling, multi-channel hub |
-| **M4** | DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
-| **HA** | Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
-| **M5–M7** | Ads, subtitles, LL, FAST | SGAI for DASH+HLS, teletext/DVB-sub/CTA-608, LL-DASH/LL-HLS, FAST virtual channels |
-| **M8–M10** | Closeout & future | supply chain & SBOM, transcoding plugin, MoQ I/O |
+| ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
+| ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/m1-conformance-record.md`](docs/m1-conformance-record.md) |
+| | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, hardened thumbnails, UI behind auth, graceful drain |
+| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC/AV1 slate, HDR signaling, multi-channel hub |
+| | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
+| | **HA** — Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
+| | **M5–M7** — Ads, subtitles, LL, FAST | SGAI for DASH+HLS, teletext/DVB-sub/CTA-608, LL-DASH/LL-HLS, FAST virtual channels |
+| | **M8–M10** — Closeout & future | supply chain & SBOM, transcoding plugin, MoQ I/O |
 
 Deliberate non-goals: transcoding as the path to ABR, per-user private media copies, one process per
 input, and per-segment database rows.
 
 ## The documents
 
+Start with [`CONTEXT.md`](CONTEXT.md) for the vocabulary, the [user guide](docs/user-guide.md) to
+run it, and the [developer guide](docs/developer-guide.md) to change it — then
+[ADR-0001](docs/adr/0001-architecture-b-target.md) and
+[ADR-0004](docs/adr/0004-channel-intervals.md) for the two decisions everything else hangs off.
+
+**Guides**
+
+| File | What it is |
+|---|---|
+| [`docs/user-guide.md`](docs/user-guide.md) | running and operating the binary: quickstart, configuration, the eight-scenario cookbook, the metrics to alert on, the test lanes |
+| [`docs/developer-guide.md`](docs/developer-guide.md) | contributing: a code-level walk of the pipeline, where the rules come from, the `pkg/api` contract layer, which gate to run when, a debugging playbook |
+
+**Design authority**
+
 | File | What it is |
 |---|---|
 | [`REQUIREMENTS.md`](REQUIREMENTS.md) | the full specification — ~200 numbered, prioritized requirements with reuse mapping, NFRs, module layout and roadmap |
 | [`CONTEXT.md`](CONTEXT.md) | the ubiquitous language: Conditioned CMAF, wall-clock grid, Configuration, Interval, filler span, timing anchor/lock |
 | [`docs/system-architecture.md`](docs/system-architecture.md) | the four-architecture study — 24/7 + events + retrieval + VOD/FAST, storage that does not choke on deletion, DRM placement, what MoQ changes |
+| [`docs/adr/`](docs/adr/) | 14 accepted decisions — target architecture, anchoring & active/active, HA, Configurations/Intervals, at-rest keys, FAST, recordings, discontinuities, storage tiers, thumbnails, config management, multi-input, topology, AV1 |
 | [`docs/landscape.md`](docs/landscape.md) | build-vs-reuse: Shaka, GPAC, ffmpeg, GStreamer, MediaMTX, the Eyevinn stack |
 | [`docs/reuse-risks.md`](docs/reuse-risks.md) | the three cited sources that cannot be obtained, what each costs, and what would close it |
-| [`docs/interface-freeze.md`](docs/interface-freeze.md) | generated: every `pkg/api` type, its stability, and what it was designed against |
-| [`docs/adr/`](docs/adr/) | 14 accepted decisions — target architecture, anchoring & active/active, HA, Configurations/Intervals, at-rest keys, FAST, recordings, discontinuities, storage tiers, thumbnails, config management, multi-input, topology, AV1 |
 
-Start with `CONTEXT.md` for the vocabulary, then
-[ADR-0001](docs/adr/0001-architecture-b-target.md) and
-[ADR-0004](docs/adr/0004-channel-intervals.md) for the two decisions everything else hangs off.
+**Contracts — generated, never hand-edited**
+
+| File | What it is |
+|---|---|
+| [`docs/interface-freeze.md`](docs/interface-freeze.md) | every `pkg/api` type, its stability posture, and the requirements it was designed against (`make generate`; `make api-freeze` fails when stale) |
+| [`docs/test-inventory.md`](docs/test-inventory.md) | every test file, its tier, header, and functions, read from the suite's own AST (`make test-inventory`) |
+
+**Testing & verification**
+
+| File | What it is |
+|---|---|
+| [`docs/testing.md`](docs/testing.md) | the test conventions: fixture adversity, mirror/concern/helper tiers, sentence-style names, golden files, fixture claims, the pure-vs-live boundary |
+| [`docs/ffmpeg-references.md`](docs/ffmpeg-references.md) | every feed command, the committed captures' derivations, and the fixture diversity matrix |
+| [`docs/verification-runbook.md`](docs/verification-runbook.md) | how to run every live/player/macOS lane, and the ledger of every open and closed finding with evidence |
+| [`docs/verification-methods.md`](docs/verification-methods.md) | fifteen verification methods M1 paid for, each with the incident behind it and the test that carries the lesson |
+| [`docs/m1-conformance-record.md`](docs/m1-conformance-record.md) | what M1 was validated against — tools, versions, frozen instants, closed findings, known gaps |
+| [`docs/scenario-walkthrough-record.md`](docs/scenario-walkthrough-record.md) | the by-hand walkthrough of the eight-scenario cookbook, with measured outcomes, findings, and coverage gaps |
+
+**Tool docs** live beside the tools: [`hack/tsfeed/`](hack/tsfeed/README.md) (the corruption
+feeder), [`hack/player/`](hack/player/README.md) (the browser player harness),
+[`hack/macos/`](hack/macos/README.md) (the composed macOS verification lane),
+[`hack/live/`](hack/live/README.md) (live-scenario templates),
+[`hack/inspect/`](hack/inspect/README.md) (MP4 box dumps), and
+[`internal/channel/testdata/`](internal/channel/testdata/README.md) (the committed captures' two
+layouts).
 
 ---
 

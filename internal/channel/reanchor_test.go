@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,12 @@ import (
 // These run through the real Sink over a hand-built stream, for the same reason
 // reconfigure_test.go does: the committed capture carries one continuous timeline
 // by construction, and a PTS reset needs a second one nobody recorded.
+//
+// internal/timing's reanchor_test.go (same basename) proves the same event one
+// layer down: that the evidence buffer classifies a restart as a channel-level
+// re-anchor only when every rendition restarts together, and as one leg's own
+// problem otherwise. This file proves the Sink carries that classification through
+// to stored segments and their Configuration.
 
 // restartUnits builds an eight-second stream on the fixture's declared track set
 // and restarts the encoder halfway through it: at frame restartAt both tracks'
@@ -648,4 +655,287 @@ func segmentShape(t *testing.T, run trunkRun, track api.TrackID, seg int64) stri
 	return fmt.Sprintf("bytes=%d moofs=%d trun0_samples=%d tfdt=%d",
 		size, len(fragments), len(fragments[0].Moof.Traf.Trun.Samples),
 		fragments[0].Moof.Traf.Tfdt.BaseMediaDecodeTime())
+}
+
+// --- a restart that re-anchors behind what was already published -------------
+
+// The restart this needs is the one the live lane hit: a feed delivered faster
+// than real time, killed while its media is still ahead of the wall clock, and
+// resumed at real-time pace.
+//
+// The numbers are chosen so the restart re-anchors for real, which the stage
+// makes a stricter demand than it first looks. anomalous() holds a unit only when
+// its step broke *and* the anchor in force can no longer place it within one d
+// plus DriftTolerance of its arrival — three seconds here. A burst gains on the
+// clock and a PTS reset gives that gain back, so the two partly cancel: at four
+// seconds of media per second of arrival, the resumed IDR's drift from its own
+// arrival is a quarter of the media the burst delivered. Sixteen seconds of media
+// in four therefore leaves a four-second drift, past the threshold, while a
+// shorter burst leaves the restart looking like ordinary jitter and the stage
+// places the resumed feed straight onto the old anchor without opening anything.
+//
+// That shorter case is a real second path to the same collision and it is not
+// what this test is about: the live evidence has IntervalID 2 on the log.
+const (
+	burstFactor  = 4   // 4 s of media per second of arrival
+	burstRestart = 400 // 16 s at 25 fps, and a grid boundary
+	burstFrames  = 550 // 6 s of resumed feed after the restart
+)
+
+// burstThenRestart is restartUnits with the one fact that fixture cannot express:
+// arrival running slower than media.
+//
+// Every other restart fixture in this file stamps ArrivalTS from the same
+// continuous timeline it derives PTS from, so media and wall clock advance
+// together by construction and a resumed encoder always re-anchors *ahead* of
+// what its predecessor wrote. That is one of the two cases. The other is what
+// `ffmpeg` actually does on the first seconds of a feed — `speed=2.37x` in
+// retired-00-ffmpeg.log, before -re pacing settles — and what any receiver
+// catching up after a stall does: media arrives in a burst, the anchor maps it
+// forward at its own rate (TestABurstDeliveredFeedIsNotADiscontinuity: nothing
+// about a burst is a break), and the grid runs ahead of arrival by however much
+// the burst gained.
+//
+// Kill the encoder there and ADR-0002 snaps the new anchor from the resumed IDR's
+// *arrival*, which is behind the positions the burst already published. The two
+// Intervals then both claim those positions, and the store is the thing that
+// finds out: segment numbers are strictly monotonic per configuration and track.
+//
+// The resumed feed arrives at real-time pace rather than bursting again, because
+// a second burst would close the gap and the fixture would stop asking the
+// question. Live, that is a restarted ffmpeg still ahead of the clock but by less
+// than the feed it replaced.
+func burstThenRestart(base time.Time, restartAt int, burst int64) []api.MediaUnit {
+	videoSets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf720SPS, reconfPPS}}
+	audioSets := &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{reconfASC}}
+
+	restartPTS := int64(restartAt) * reconfVideoStep
+
+	// arrivalOf is the whole of the fixture's claim: media ticks below the
+	// restart are delivered burst times faster than they play, and media ticks
+	// above it are delivered as they play, starting from wherever the burst had
+	// got to.
+	burstEnd := time.Duration(restartPTS) * time.Second / (90000 * time.Duration(burst))
+	arrivalOf := func(elapsed int64) time.Time {
+		if elapsed < restartPTS {
+			return base.Add(time.Duration(elapsed) * time.Second / (90000 * time.Duration(burst)))
+		}
+		return base.Add(burstEnd + time.Duration(elapsed-restartPTS)*time.Second/90000)
+	}
+
+	var units []api.MediaUnit
+	for frame := range burstFrames {
+		elapsed := int64(frame) * reconfVideoStep
+		pts := elapsed
+		randomAccess := frame%reconfGOP == 0
+		if frame >= restartAt {
+			// The resumed encoder counts from zero again, and its first picture is
+			// an IDR whatever the cadence would have put there.
+			pts = elapsed - restartPTS
+			randomAccess = frame == restartAt || (frame-restartAt)%reconfGOP == 0
+		}
+
+		unit := api.MediaUnit{
+			TrackID:      "v720",
+			Payload:      []byte{0x00, 0x00, 0x00, 0x01, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    arrivalOf(elapsed),
+			RandomAccess: randomAccess,
+		}
+		if frame == 0 || frame == restartAt {
+			unit.ParamSets = videoSets
+		}
+		units = append(units, unit)
+	}
+
+	// Audio at 48 kHz, restarting with the video: one mux, one restart, one burst.
+	for frame := 0; int64(frame)*reconfAudioStep < int64(burstFrames)*reconfVideoStep; frame++ {
+		elapsed := int64(frame) * reconfAudioStep
+		pts := elapsed
+		if elapsed >= restartPTS {
+			pts = elapsed - restartPTS
+		}
+
+		unit := api.MediaUnit{
+			TrackID:      "a-main",
+			Payload:      []byte{0x21, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    arrivalOf(elapsed),
+			RandomAccess: true,
+		}
+		if frame == 0 {
+			unit.ParamSets = audioSets
+		}
+		units = append(units, unit)
+	}
+
+	sort.SliceStable(units, func(i, j int) bool { return units[i].ArrivalTS.Before(units[j].ArrivalTS) })
+	return units
+}
+
+// refusal is one SegmentRefused call, kept whole because which track lost which
+// position is the difference between "one straddling segment was rewritten" and
+// "a span of audio is gone".
+type refusal struct {
+	track api.TrackID
+	seg   int64
+	cause error
+}
+
+// refusalRecorder is recordingStates with the one method those tests stub out.
+//
+// The mutex is not decoration: the packager reports a refusal on its own
+// goroutine while Drain is still running, and every assertion here reads the
+// slice after Drain returns.
+type refusalRecorder struct {
+	*recordingStates
+
+	mu      sync.Mutex
+	refused []refusal
+}
+
+func newRefusalRecorder() *refusalRecorder {
+	return &refusalRecorder{recordingStates: &recordingStates{}}
+}
+
+func (r *refusalRecorder) SegmentRefused(track api.TrackID, seg int64, cause error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused = append(r.refused, refusal{track: track, seg: seg, cause: cause})
+}
+
+func (r *refusalRecorder) refusals() []refusal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]refusal(nil), r.refused...)
+}
+
+// TestARestartBehindWhatWasPublishedRefusesNoSegment is the live lane's
+// reconfiguration failure, reproduced without a browser.
+//
+// Measured, 2026-08-26T20:39:30Z, one attempt in twenty-four:
+//
+//	the archive refused this track's segment; the span is dropped and the track
+//	continues  track=a-main segment=893888384
+//	error="store: ladder/1/a-main segment 893888384 follows 893888387: store:
+//	       segment numbers are strictly monotonic per configuration and track"
+//
+// Both players wedged on it: hls.js raised a fatal error and dash.js froze its
+// currentTime for the whole 40 s recovery window while seekable.end kept
+// advancing, which is the shape of an origin that is publishing and a client that
+// cannot get past a position.
+//
+// The assertion is that nothing was refused, rather than that some particular
+// number was written. A refusal at a re-anchor is not a corrupt span and not
+// hostile input — it is this writer's own two Intervals disagreeing about which
+// positions belong to which, and the store is the last place that disagreement
+// can be discovered rather than the right one.
+//
+// # What makes it pass
+//
+// The channel is paced (SinkOptions.Live, timing.StageOptions.PaceToArrival): a
+// live ingest's placed unit waits until the wall clock — the newest arrival the
+// stage has seen — has passed the grid instant it landed on. The burst still
+// places every frame exactly where its PTS says, and none of it is dropped or
+// held as evidence; it is only handed downstream as the clock reaches it. So the
+// positions this Configuration has *published* never run past real time, and a
+// restart's anchor, snapped down from the resumed IDR's arrival, cannot land
+// behind them. The media the pacer is still holding when the anchor breaks
+// belongs to an Interval that has closed at that same boundary, so it is dropped
+// there — the mirror of the rule that drops a unit arriving below the Interval it
+// belongs to.
+//
+// The fix ADR-0004 appears to call for was implemented first and measured wrong,
+// which is why it is named here rather than left to be rediscovered: push the
+// resuming Interval past the last position published, as PushPast already does
+// for a Configuration handover. It turns this test green, leaves the tree green,
+// and makes the live lane worse. Measured, `make live-player`, 2026-08-26T21:15Z,
+// the re-anchors of one three-repeat run as `at=` against the instant the row was
+// written:
+//
+//	int1  at=21:17:38  logged 21:17:39   1 s behind the clock
+//	int2  at=21:17:58  logged 21:17:57   1 s ahead
+//	int3  at=21:18:14  logged 21:18:12   2 s ahead
+//	int4  at=21:18:30  logged 21:18:26   4 s ahead
+//
+// The push ratchets: it places the resumed feed at future positions, those become
+// the high-water the *next* restart has to clear, and each ffmpeg restart's
+// opening burst adds its own lead on top. By the third restart the live edge was
+// four seconds into the future and dash.js froze for a whole 40 s window waiting
+// for it. Evidence:
+// /tmp/fluxpackr-live/TestPlayersSurviveEncoderRestartAndReconfiguration-reconfiguration-20260826T211918.794155000Z/
+//
+// Pacing removes the cause instead of absorbing the consequence, and it cannot
+// ratchet for the same reason: nothing is ever published above the clock, so
+// there is no high-water in the future for the next restart to inherit.
+func TestARestartBehindWhatWasPublishedRefusesNoSegment(t *testing.T) {
+	report := newRefusalRecorder()
+
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	options := sinkOptions(segments, events, sinkEpoch)
+	options.Report = report
+	options.Live = true
+	sink := NewSink(options)
+
+	in := make(chan api.MediaUnit)
+	go func() {
+		defer close(in)
+		for _, unit := range burstThenRestart(sinkEpoch, burstRestart, burstFactor) {
+			in <- unit
+		}
+	}()
+	if err := sink.Drain(t.Context(), in); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	run := trunkRun{sink: sink, segments: segments, events: events}
+
+	// The fixture is only asking the question if the restart really did re-anchor
+	// behind published positions. Asserted rather than assumed: a fixture whose
+	// burst stopped gaining, or whose snap happened to land clear, would pass the
+	// refusal check below while testing nothing.
+	opened := reanchoredInterval(t, run)
+	grid := run.grid(t)
+	at := segmentAt(t, grid, opened.Anchor.At)
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		stored := storedSegmentsUnderConfig(t, run.segments, 1, track)
+		if len(stored) == 0 {
+			t.Fatalf("%s stored nothing, so the fixture never ran", track)
+		}
+		if highest := stored[len(stored)-1]; highest < at {
+			t.Fatalf("the restart re-anchored at position %d, above %s's highest published "+
+				"position %d — the fixture's burst gained nothing and the collision "+
+				"it exists to reproduce cannot happen", at, track, highest)
+		}
+	}
+
+	for _, refused := range report.refusals() {
+		t.Errorf("the archive refused %s segment %d at a re-anchor: %v",
+			refused.track, refused.seg, refused.cause)
+	}
+
+	// Refusing nothing is half the claim, and on its own it is satisfied by a
+	// resuming Interval that writes nothing at all — which is what dropping the
+	// overlap instead of pushing past it would produce, and which would be a
+	// worse channel than the one this started from. So the other half: the run is
+	// one unbroken row of positions, and it reaches past where the feed was when
+	// the encoder died.
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		stored := storedSegmentsUnderConfig(t, run.segments, 1, track)
+		for i := 1; i < len(stored); i++ {
+			if stored[i] != stored[i-1]+1 {
+				t.Errorf("%s jumps from segment %d to %d: the resumed feed left a hole "+
+					"where it should have carried on", track, stored[i-1], stored[i])
+			}
+		}
+		if highest, at := stored[len(stored)-1], segmentAt(t, grid, opened.Anchor.At); highest <= at {
+			t.Errorf("%s published nothing above position %d, where the restart re-anchored: "+
+				"the resumed feed was dropped rather than placed after what it found",
+				track, at)
+		}
+	}
 }

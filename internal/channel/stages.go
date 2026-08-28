@@ -64,6 +64,18 @@ type Options struct {
 	// Logger is where a channel's transport and demux observations go. Nil
 	// discards, which is what a box-level test wants.
 	Logger *slog.Logger
+
+	// Live says this node's channels read live sources rather than a replay, and
+	// it is the composition root's to state because nothing below it can tell the
+	// two apart: internal/channel's own socket test binds a real UDP socket and
+	// blasts a committed capture through it as fast as loopback will go, so the
+	// transport is not the evidence and neither is any tolerance a replay would
+	// not exceed (TestABurstDeliveredFeedIsNotADiscontinuity).
+	//
+	// What it buys is that a live channel's grid may not run ahead of the wall
+	// clock. See timing.StageOptions.PaceToArrival and
+	// TestOnlyALiveNodesChannelsArePaced.
+	Live bool
 }
 
 // Stages returns the hub.Stages a node builds its channels with.
@@ -127,6 +139,7 @@ func Stages(o Options) hub.Stages {
 			// because the series exists to say which channels stop carrying
 			// the ±1-segment risk as the in-stream sources land.
 			DeterministicAnchor: config.DeterministicAnchor(anchorSource),
+			Live:                o.Live,
 			Report:              announceRefusals(report, o.Logger, stage.ID),
 		})
 		return source, nil, sink.Drain

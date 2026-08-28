@@ -9,6 +9,14 @@ import (
 	"cuelang.org/go/cue/cuecontext"
 )
 
+// This file closes two ways a node config can compile clean and still be
+// silently wrong at runtime: a role the schema permits but ADR-0013's
+// NodeRoles() list has not caught up to (internal/hub then admits nothing for
+// it, with no reason anyone can read), and a restart/sizing field an operator
+// never set that resolves to a zero value instead of a built-in default. Both
+// are "the document is valid CUE, the node just doesn't do anything" gaps,
+// which is why they are grouped here rather than left to `Load` succeeding.
+
 // TestNodeRolesMatchTheSchema closes the one drift this package can create for
 // internal/hub. The admission gate turns a role into behavior — a view node
 // admits no channels — and it does that by matching on the role it was given. A

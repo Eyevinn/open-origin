@@ -12,6 +12,13 @@ import (
 // these are its four cases in this renderer: it raises the bottom, it never
 // lowers it, one track's floor is not another's, and an unclaimed track renders
 // exactly as it did before the field existed.
+//
+// internal/store's retention_test.go (same basename) proves the floor itself —
+// that RetainedFrom agrees with which bytes the store actually evicted;
+// internal/output's proves the origin wires that floor through against a real
+// disk tier rather than falling back to the configured window; internal/dash's
+// proves the same field in the MPD's two renderers. This file is the media
+// playlist's share of it.
 
 // viewInstant20s is ten segments past the anchor, which is long enough for a
 // floor to have somewhere to move to.

@@ -2,11 +2,11 @@
 //
 //	fluxpackr serve -config examples/two-channels.cue
 //
-// Both channels come up as supervised null pipelines: the real stage topology
-// (ingest -> demux -> packager -> sink, connected by chan MediaUnit) with a null
-// implementation in every slot. They carry no media — M1 puts transports in the
-// slots — but the supervision, the lifecycle, and the observability around them
-// are the real ones.
+// Both channels come up supervised with the real stage topology
+// (ingest -> demux -> packager -> sink, connected by chan MediaUnit) but declare
+// no inputs, so their sources carry nothing — the honest state of a node being
+// set up. The supervision, the lifecycle, and the observability around them are
+// the real ones; add an `inputs` block (see single-track.cue) to carry media.
 //
 // Once it is running, on the control listener:
 //

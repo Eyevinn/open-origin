@@ -16,6 +16,10 @@ the origin. The JS players cannot.
   ./hack/player/serve.py --origin http://127.0.0.1:8081 --port 8000
   open 'http://127.0.0.1:8000/?channel=ladder'
 
+hls.js and dash.js themselves come from /vendor/..., served straight out of
+`npm ci --prefix hack/player`'s node_modules rather than a CDN — see
+README.md for why a pinned local copy replaced jsDelivr.
+
 Python 3 only — no packages, no virtualenv.
 """
 import argparse
@@ -26,11 +30,26 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+VENDOR_ROOT = os.path.join(HERE, "node_modules")
+VENDOR_INSTALL_HINT = (
+    "hack/player/node_modules is missing. hls.js and dash.js are pinned "
+    "there, not on a CDN. Run: npm ci --prefix hack/player"
+)
 CHUNK = 64 * 1024
 
 # Hop-by-hop headers plus the two that describe a body this proxy re-frames.
 SKIP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer",
         "proxy-authorization", "proxy-authenticate", "upgrade", "content-length"}
+
+# Enough of a MIME map for what node_modules actually holds under /vendor;
+# anything else falls back to octet-stream rather than guessing.
+VENDOR_MIME = {
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".map": "application/json",
+    ".css": "text/css; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -40,6 +59,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/channels/"):
             self.proxy()
+        elif self.path.startswith("/vendor/"):
+            self.vendor()
         else:
             self.page()
 
@@ -92,6 +113,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "no such file")
             return
         kind = "text/html; charset=utf-8" if full.endswith(".html") else "application/octet-stream"
+        with open(full, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def vendor(self):
+        # A missing node_modules is not "the file is not here" — it is "the
+        # dependency was never installed", and a bare 404 would read to
+        # whoever is watching the page as a player/product failure rather
+        # than a setup step nobody ran yet.
+        if not os.path.isdir(VENDOR_ROOT):
+            self.send_error(503, VENDOR_INSTALL_HINT)
+            return
+        rel = self.path[len("/vendor/"):].split("?")[0]
+        full = os.path.normpath(os.path.join(VENDOR_ROOT, rel))
+        if not full.startswith(VENDOR_ROOT) or not os.path.isfile(full):
+            self.send_error(404, "no such vendor file")
+            return
+        ext = os.path.splitext(full)[1]
+        kind = VENDOR_MIME.get(ext, "application/octet-stream")
         with open(full, "rb") as f:
             body = f.read()
         self.send_response(200)

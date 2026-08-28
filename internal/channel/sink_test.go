@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -519,6 +519,25 @@ func decimal(v int64) string { return strconv.FormatInt(v, 10) }
 // goroutineBaseline and assertNoGoroutineGrowth bracket the scenario tests, so the
 // stages the sink composes — the anchoring goroutine above all — are held to
 // account for exiting when their input closes.
+//
+// Both now delegate to internal/testsupport, which holds this same settle
+// logic once for this package, internal/hub and internal/ingest — internal/hub
+// imports internal/ingest, so a helper declared in either package's test
+// files could not travel to the other without an import cycle in the test
+// binary, and internal/testsupport imports nothing from this module so it can
+// sit above all three. This package sets StableSamples above 1, selecting the
+// stricter "N consecutive equal readings" settle rule rather than the default
+// non-increase one: the sink composes the most stages of any package here —
+// the anchor plus every renderer plus the origin — which is the concrete case
+// where a single non-increasing reading could land on a plateau mid-unwind
+// rather than at the true resting count.
+var goroutineOptions = testsupport.GoroutineOptions{
+	SettleWindow:  2 * time.Second,
+	PollInterval:  10 * time.Millisecond,
+	StableSamples: 3,
+	LeakMessage:   "a sink stage outliving the scenario that composed it — the anchoring goroutine above all — is the leak this check exists to catch",
+}
+
 func goroutineBaseline(t *testing.T) int {
 	t.Helper()
 	return settledGoroutines(t)
@@ -526,34 +545,12 @@ func goroutineBaseline(t *testing.T) int {
 
 func assertNoGoroutineGrowth(t *testing.T, baseline int) {
 	t.Helper()
-
-	if got := settledGoroutines(t); got > baseline {
-		buffer := make([]byte, 1<<16)
-		buffer = buffer[:runtime.Stack(buffer, true)]
-		t.Errorf("goroutines went from %d to %d and stayed there:\n%s", baseline, got, buffer)
-	}
+	testsupport.AssertNoGoroutineGrowth(t, baseline, goroutineOptions)
 }
 
 // settledGoroutines polls until the count stops moving, so a goroutine that is on
 // its way out is not counted as a leak.
 func settledGoroutines(t *testing.T) int {
 	t.Helper()
-
-	last := runtime.NumGoroutine()
-	stable := 0
-	for range 200 {
-		runtime.Gosched()
-		time.Sleep(10 * time.Millisecond)
-
-		count := runtime.NumGoroutine()
-		if count == last {
-			stable++
-			if stable == 3 {
-				return count
-			}
-			continue
-		}
-		last, stable = count, 0
-	}
-	return last
+	return testsupport.SettledGoroutineCount(t, goroutineOptions)
 }

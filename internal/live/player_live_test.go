@@ -1,0 +1,704 @@
+//go:build live
+
+package live
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// player_live_test.go composes the Phase 4 live harness with hack/player's
+// pinned Chrome driver (drive.mjs, see hack/player/README.md): it starts a
+// real "ladder" channel with newHarness, serves it and hack/player's page
+// through serve.py on one loopback origin ("Why a proxy" in README.md),
+// answers drive.mjs's --control protocol against this harness's own
+// stopRelay/restartRelay, stopFeed/restartFeed and startFeedWithSizes, runs
+// drive.mjs as a child process, and persists its JSON result next to origin
+// metrics and serve.py's proxied-request log through h.persistReport.
+//
+// Not part of default `make live`. Two reasons, both deliberate:
+//
+//  1. `make live`'s default set is the ~250s Phase 4 phase gate. A
+//     race-shaped browser scenario repeats 3x, each attempt polling both
+//     players against per-attempt timeouts of 20-45s (assertions.mjs), so
+//     the two scenarios below alone cost several more minutes -- real
+//     evidence, but not evidence the phase gate needs on every run.
+//  2. The plan gives player runs their own cadence and target (`make
+//     live-player`, PLAYER_REPEAT etc.) -- the same separation
+//     `live-diagnose` already draws between a known-finding reproduction and
+//     the green default set.
+//
+// So every TestPlayers* test below skips unless LIVE_PLAYER=1, which `make
+// live-player` sets, and, defensively, skips with the exact install command
+// whenever Node or hack/player/node_modules is absent -- the same shape as
+// multicast_live_test.go:18 and smoke_live_test.go:245, the two explicit
+// skips a green `make live` already reports.
+
+// requirePlayerDriver is the shared skip gate every TestPlayers* test calls
+// first, for the two reasons above.
+func requirePlayerDriver(t *testing.T) {
+	t.Helper()
+	if os.Getenv("LIVE_PLAYER") != "1" {
+		t.Skip("player-driven scenarios run only through make live-player")
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("make live-player needs Node; see hack/player/README.md")
+	}
+	if info, err := os.Stat(playerNodeModules(t)); err != nil || !info.IsDir() {
+		t.Skip("hack/player/node_modules is missing; run: npm ci --prefix hack/player")
+	}
+}
+
+func playerDir(t *testing.T) string {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join("..", "..", "hack", "player"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+func playerNodeModules(t *testing.T) string { return filepath.Join(playerDir(t), "node_modules") }
+
+// --- the --control server ---------------------------------------------
+//
+// This is the Go-side implementation of hack/player/README.md's "Driving an
+// origin mutation" protocol, the exact, complete specification drive.mjs was
+// written against. Every action either mutates the harness and confirms the
+// product fact that mutation is supposed to produce (never a sleep) before
+// answering 200, or answers a refusal in the documented shape -- a
+// non-2xx JSON body with an "error" field -- which drive.mjs always reads as
+// blocked-not-failed, never a false pass.
+
+// legTrackNames maps a --control leg name to the track name
+// hack/live/ladder.cue.tmpl declares for it. Only "lo" is actually cuttable:
+// Harness.stopRelay/restartRelay relay only the lo leg (see
+// harness_live_test.go), a pre-existing harness limitation this control
+// server reports as 501 (not implemented) rather than papering over.
+var legTrackNames = map[string]string{"hi": "v1080", "mid": "v720", "lo": "v540"}
+
+var wxhPattern = regexp.MustCompile(`^\d+x\d+$`)
+
+type playerControl struct {
+	h                       *Harness
+	mu                      sync.RWMutex
+	hiSize, midSize, loSize string
+	listener                net.Listener
+	server                  *http.Server
+	base                    string
+}
+
+// startPlayerControl starts the control HTTP server in-process (no
+// subprocess: unlike serve.py, this protocol only this test package
+// implements, and only this harness's own unexported verbs can perform it).
+// The initial sizes match Harness.startFeed's own default
+// startFeedWithSizes("640x360", "480x270", "320x180") -- hack/live's ladder
+// hi/mid/lo legs are declared v1080/v720/v540 but, under this template,
+// actually encode 360p/270p/180p (README.md, "GET /leg-map exists because a
+// leg name is nominal").
+func startPlayerControl(t *testing.T, h *Harness) *playerControl {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := &playerControl{h: h, hiSize: "640x360", midSize: "480x270", loSize: "320x180", listener: listener}
+	pc.base = fmt.Sprintf("http://127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/actions/cut-rendition", pc.handleCutRendition)
+	mux.HandleFunc("/actions/restore-rendition", pc.handleRestoreRendition)
+	mux.HandleFunc("/actions/stop-encoder", pc.handleStopEncoder)
+	mux.HandleFunc("/actions/restart-encoder", pc.handleRestartEncoder)
+	mux.HandleFunc("/actions/reconfigure-encoder", pc.handleReconfigureEncoder)
+	mux.HandleFunc("/leg-map", pc.handleLegMap)
+	pc.server = &http.Server{Handler: mux}
+	go func() { _ = pc.server.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = pc.server.Shutdown(ctx)
+	})
+	return pc
+}
+
+type controlResponse struct {
+	OK        bool              `json:"ok"`
+	Action    string            `json:"action"`
+	Error     string            `json:"error,omitempty"`
+	Rendition string            `json:"rendition,omitempty"`
+	Sizes     map[string]string `json:"sizes,omitempty"`
+}
+
+func writeControlJSON(w http.ResponseWriter, status int, resp controlResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func refuse(w http.ResponseWriter, status int, action, reason string) {
+	writeControlJSON(w, status, controlResponse{OK: false, Action: action, Error: reason})
+}
+
+type renditionRequest struct {
+	Rendition string `json:"rendition"`
+}
+
+func (pc *playerControl) handleCutRendition(w http.ResponseWriter, r *http.Request) {
+	var req renditionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		refuse(w, http.StatusUnprocessableEntity, "cut-rendition", "malformed JSON body: "+err.Error())
+		return
+	}
+	track, known := legTrackNames[req.Rendition]
+	if !known {
+		refuse(w, http.StatusUnprocessableEntity, "cut-rendition", "unknown rendition "+req.Rendition)
+		return
+	}
+	if req.Rendition != "lo" {
+		refuse(w, http.StatusNotImplemented, "cut-rendition", fmt.Sprintf("this control server only relays the lo leg (Harness.stopRelay); %q is not implemented", req.Rendition))
+		return
+	}
+	pc.mu.Lock()
+	pc.h.stopRelay()
+	err := waitForTrackMissingNonFatal(pc.h, 10*time.Second, track, true)
+	pc.mu.Unlock()
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "cut-rendition", err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, controlResponse{OK: true, Action: "cut-rendition", Rendition: req.Rendition})
+}
+
+func (pc *playerControl) handleRestoreRendition(w http.ResponseWriter, r *http.Request) {
+	var req renditionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		refuse(w, http.StatusUnprocessableEntity, "restore-rendition", "malformed JSON body: "+err.Error())
+		return
+	}
+	if _, known := legTrackNames[req.Rendition]; !known {
+		refuse(w, http.StatusUnprocessableEntity, "restore-rendition", "unknown rendition "+req.Rendition)
+		return
+	}
+	if req.Rendition != "lo" {
+		refuse(w, http.StatusNotImplemented, "restore-rendition", fmt.Sprintf("this control server only relays the lo leg (Harness.restartRelay); %q is not implemented", req.Rendition))
+		return
+	}
+	pc.mu.Lock()
+	pc.h.restartRelay()
+	err := waitForLiveNonFatal(pc.h, 15*time.Second, "v1080", "v720", "v540", "a-main")
+	pc.mu.Unlock()
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "restore-rendition", err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, controlResponse{OK: true, Action: "restore-rendition", Rendition: req.Rendition})
+}
+
+func (pc *playerControl) handleStopEncoder(w http.ResponseWriter, r *http.Request) {
+	pc.mu.Lock()
+	pc.h.stopFeed()
+	pc.mu.Unlock()
+	writeControlJSON(w, http.StatusOK, controlResponse{OK: true, Action: "stop-encoder"})
+}
+
+// handleRestartEncoder answers README.md's table entry "Maps to
+// h.restartFeed()" with startFeedWithSizes(pc.hiSize, pc.midSize, pc.loSize)
+// rather than a literal restartFeed() call. restartFeed() -> startFeed()
+// hardcodes the harness's original default sizes (see harness_live_test.go),
+// which is indistinguishable from this for every scenario that never calls
+// reconfigure-encoder first -- both of Phase 5's committed encoder-restart
+// runs do -- but would silently discard a prior reconfigure-encoder's sizes
+// for any scenario that combines the two. Using the sizes this control
+// server itself last set is correct in both cases and is what makes GET
+// /leg-map's answer stay true after a reconfigure-encoder call, which
+// README.md's own "GET /leg-map exists because..." section requires.
+func (pc *playerControl) handleRestartEncoder(w http.ResponseWriter, r *http.Request) {
+	pc.mu.Lock()
+	pc.h.startFeedWithSizes(pc.hiSize, pc.midSize, pc.loSize)
+	err := waitForProcessLog(pc.h.feed, 15*time.Second, "frame=")
+	if err == nil {
+		err = waitForLiveNonFatal(pc.h, 20*time.Second, "v1080", "v720", "v540", "a-main")
+	}
+	pc.mu.Unlock()
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "restart-encoder", err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, controlResponse{OK: true, Action: "restart-encoder"})
+}
+
+type reconfigureRequest struct {
+	Sizes map[string]string `json:"sizes"`
+}
+
+func (pc *playerControl) handleReconfigureEncoder(w http.ResponseWriter, r *http.Request) {
+	var req reconfigureRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		refuse(w, http.StatusUnprocessableEntity, "reconfigure-encoder", "malformed JSON body: "+err.Error())
+		return
+	}
+	hi, mid, lo := req.Sizes["hi"], req.Sizes["mid"], req.Sizes["lo"]
+	for name, size := range map[string]string{"hi": hi, "mid": mid, "lo": lo} {
+		if !wxhPattern.MatchString(size) {
+			refuse(w, http.StatusUnprocessableEntity, "reconfigure-encoder", fmt.Sprintf("sizes.%s must be WxH, got %q", name, size))
+			return
+		}
+	}
+	pc.mu.Lock()
+	pc.h.stopFeed()
+	pc.h.startFeedWithSizes(hi, mid, lo)
+	err := waitForProcessLog(pc.h.feed, 15*time.Second, "frame=")
+	if err == nil {
+		err = waitForLiveNonFatal(pc.h, 20*time.Second, "v1080", "v720", "v540", "a-main")
+	}
+	if err == nil {
+		pc.hiSize, pc.midSize, pc.loSize = hi, mid, lo
+	}
+	pc.mu.Unlock()
+	if err != nil {
+		refuse(w, http.StatusInternalServerError, "reconfigure-encoder", err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, controlResponse{OK: true, Action: "reconfigure-encoder", Sizes: map[string]string{"hi": hi, "mid": mid, "lo": lo}})
+}
+
+// handleLegMap is metadata, not a mutation (README.md, "GET /leg-map is
+// metadata, not a mutation"), and reports the height the feed is *currently*
+// encoding -- including after a reconfigure-encoder call moved it -- by
+// reading the sizes this control server itself last set rather than a
+// constant. A stale answer here would silently turn kill-rendition into its
+// own control case.
+func (pc *playerControl) handleLegMap(w http.ResponseWriter, r *http.Request) {
+	pc.mu.RLock()
+	hi, mid, lo := pc.hiSize, pc.midSize, pc.loSize
+	pc.mu.RUnlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]int{"hi": heightOfSize(hi), "mid": heightOfSize(mid), "lo": heightOfSize(lo)})
+}
+
+func heightOfSize(size string) int {
+	parts := strings.SplitN(size, "x", 2)
+	if len(parts) != 2 {
+		return 0
+	}
+	height, _ := strconv.Atoi(parts[1])
+	return height
+}
+
+// waitForProcessLog and waitFor*NonFatal poll a product fact and return an
+// error rather than calling (*testing.T).Fatal like Harness.WaitFor does.
+// They run from an HTTP handler goroutine answering drive.mjs's --control
+// request, not the goroutine running the test function -- and
+// (*testing.T)'s own contract is that FailNow (which Fatal calls) must only
+// ever be called from that one goroutine. A timeout here becomes a control
+// refusal (a non-2xx response with the polling evidence as its reason),
+// which is exactly what a mutation the harness could not confirm should be.
+func waitForProcessLog(p *Process, timeout time.Duration, substr string) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(processText(p), substr) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("timed out after %s waiting for %q in process output:\n%s", timeout, substr, processText(p))
+}
+
+func waitForMetricTextNonFatal(h *Harness, timeout time.Duration, description string, want func(text string) bool) error {
+	deadline := time.Now().Add(timeout)
+	var last string
+	for time.Now().Before(deadline) {
+		body, err := h.metrics()
+		last = string(body)
+		if err == nil && want(last) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("timed out after %s waiting for %s\n%s", timeout, description, last)
+}
+
+// playableWindowPositions is how much DVR every declared track owes a player
+// before this lane will start one against it.
+//
+// It is a lookback budget and not a round number. Both players join a live
+// stream some distance *behind* the live edge and then need that distance to
+// still be inside the window: hls.js starts three target durations back, and
+// dash.js starts at the MPD's suggestedPresentationDelay, which for a
+// two-second grid lands within about four. Eight is double the deeper of the
+// two, which leaves a player room to be wrong about the edge without falling
+// off the start of the window.
+const playableWindowPositions = 8
+
+// waitForPlayableWindow polls until every declared track advertises at least
+// playableWindowPositions, and it is the precondition this lane owes a player
+// before it asks one to start.
+//
+// waitForLive is not that precondition and waitForPublishedHLSPlaylists is not
+// either. The first reads metrics — channel_state LIVE plus track_missing 0 —
+// and the second waits for one advertised position per playlist. Both are true
+// within a second or so of a channel starting, and a channel that has been live
+// for one second has a two-second DVR window: a player joining it is asked to
+// find a start position inside a window that holds barely one segment, which is
+// not a thing any deployment does and not what these scenarios are testing.
+//
+// It was measured, across the twenty-four retained reconfiguration bundles in
+// /tmp/fluxpackr-live. Every attempt this lane runs is repeat 1, 2 or 3 of one
+// driver run against one harness, and repeats 2 and 3 begin some twenty seconds
+// after the channel started while repeat 1 begins three or four seconds after —
+// so repeat 1 sees a two-second window and its siblings see twenty. Every
+// failure in the corpus is on repeat 1 and no failure is on repeat 2 or 3.
+// Under the driver as it stands today the split is:
+//
+//   - "dashjs failed to initialize: Cannot read properties of null (reading
+//     'range')", five bundles, always repeat 1, always against a 2.0 s window —
+//     dash.js resolving a start position that is not in the window it was given.
+//   - the origin's own re-anchor overlap, one bundle
+//     (…-reconfiguration-20260826T204043.306161000Z), where the archive refused
+//     a span of a-main because a resuming Interval landed on positions already
+//     published. That one was never a harness defect and this precondition does
+//     not cover it: a restart can put a resuming Interval behind the high-water
+//     at any age, and waiting for a deeper window only makes the arrival that
+//     triggers it less likely on repeat 1. It is fixed in the origin instead, by
+//     pacing a live ingest so its grid cannot run ahead of the wall clock — see
+//     internal/channel's TestARestartBehindWhatWasPublishedRefusesNoSegment,
+//     which reproduces it deterministically. What this removes is the *harness*
+//     half of the corpus's failures, which is the other five bundles.
+//
+// The wait is per declared track rather than channel-wide because a player
+// stalls on whichever track is thinnest, and audio publishes its first position
+// later than video does on this tree (see waitForPublishedHLSPlaylists).
+func waitForPlayableWindow(t *testing.T, h *Harness, tracks ...string) {
+	t.Helper()
+	h.WaitFor(60*time.Second, fmt.Sprintf("%d advertised positions in every declared track", playableWindowPositions),
+		func() (bool, string, error) {
+			ready := true
+			observed := make([]string, 0, len(tracks))
+			for _, track := range tracks {
+				positions, body, err := mediaPositions(h, track)
+				if err != nil {
+					return false, body, nil
+				}
+				ready = ready && len(positions) >= playableWindowPositions
+				observed = append(observed, fmt.Sprintf("%s=%d", track, len(positions)))
+			}
+			return ready, strings.Join(observed, " "), nil
+		})
+}
+
+func waitForLiveNonFatal(h *Harness, timeout time.Duration, tracks ...string) error {
+	return waitForMetricTextNonFatal(h, timeout, "channel LIVE with tracks "+strings.Join(tracks, ","), func(text string) bool {
+		if !strings.Contains(text, `fluxpackr_channel_state{channel="ladder",state="LIVE"} 1`) {
+			return false
+		}
+		for _, track := range tracks {
+			if !strings.Contains(text, `fluxpackr_track_missing{channel="ladder",track="`+track+`"} 0`) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func waitForTrackMissingNonFatal(h *Harness, timeout time.Duration, track string, missing bool) error {
+	want := "0"
+	if missing {
+		want = "1"
+	}
+	return waitForMetricTextNonFatal(h, timeout, fmt.Sprintf("track_missing{track=%q}=%s", track, want), func(text string) bool {
+		return strings.Contains(text, fmt.Sprintf(`fluxpackr_track_missing{channel="ladder",track="%s"} %s`, track, want))
+	})
+}
+
+// --- serve.py: the player page and proxy --------------------------------
+
+// startPlayerProxy starts hack/player/serve.py as a child process (the same
+// startProcess/stopProcess/processText plumbing the harness itself uses for
+// ffmpeg and fluxpackr) pointed at the harness's public listener, on a port
+// reserved the same way reservePorts reserves the harness's own ports:
+// probe-then-close, then hand the number to the child. It is ready when it
+// actually answers an HTTP request -- never after a fixed sleep.
+func startPlayerProxy(t *testing.T, h *Harness) (string, *Process) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatalf("python3 not found: %v", err)
+	}
+	probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	servePy := filepath.Join(playerDir(t), "serve.py")
+	proc := startProcess(t, "serve.py", python, servePy, "--origin", h.publicBase, "--port", strconv.Itoa(port), "--verbose")
+	t.Cleanup(func() { stopProcess(proc) })
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	client := &http.Client{Timeout: 2 * time.Second}
+	h.WaitFor(10*time.Second, "serve.py answering at "+base, func() (bool, string, error) {
+		resp, getErr := client.Get(base + "/?channel=ladder")
+		if getErr != nil {
+			return false, processText(proc), getErr
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return true, fmt.Sprintf("status=%d", resp.StatusCode), nil
+	})
+	return base, proc
+}
+
+// --- drive.mjs as a child process ----------------------------------------
+
+type driverRun struct {
+	Args     []string        `json:"args"`
+	ExitCode int             `json:"exitCode"`
+	Report   json.RawMessage `json:"report"`
+	Stderr   string          `json:"stderr"`
+	Overall  string          `json:"overall"`
+}
+
+// runDriver runs hack/player/drive.mjs to completion and parses its one
+// JSON object off stdout. drive.mjs's own contract (see its header comment)
+// is that a run always prints that JSON before deciding its exit code, so a
+// missing or unparsable stdout is a driver plumbing failure and fails the Go
+// test outright with both streams attached -- everything else (an
+// unexpected verdict) is left to the caller, which has the parsed report to
+// act on.
+func runDriver(t *testing.T, timeout time.Duration, args []string) driverRun {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("node not found: %v", err)
+	}
+	driveMjs := filepath.Join(playerDir(t), "drive.mjs")
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, append([]string{driveMjs}, args...)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	run := driverRun{Args: args, Stderr: stderr.String()}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		run.ExitCode = exitErr.ExitCode()
+	} else if runErr != nil {
+		t.Fatalf("running drive.mjs: %v\nargs=%v\nstderr:\n%s", runErr, args, stderr.String())
+	}
+	trimmed := bytes.TrimSpace(stdout.Bytes())
+	if len(trimmed) == 0 {
+		t.Fatalf("drive.mjs produced no stdout JSON (exitCode=%d)\nargs=%v\nstderr:\n%s", run.ExitCode, args, stderr.String())
+	}
+	run.Report = json.RawMessage(trimmed)
+	var parsed struct {
+		Overall string `json:"overall"`
+	}
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		t.Fatalf("drive.mjs stdout was not valid JSON: %v\nargs=%v\nstdout:\n%s\nstderr:\n%s", err, args, stdout.String(), stderr.String())
+	}
+	run.Overall = parsed.Overall
+	return run
+}
+
+func driveArgs(baseURL, scenario string, extra ...string) []string {
+	args := []string{"--base-url", baseURL, "--channel", "ladder", "--scenario", scenario, "--repeat", "3"}
+	return append(args, extra...)
+}
+
+// --- the two committed scenarios ------------------------------------------
+
+// TestPlayersSettleAndSwitchWithoutNewStalls drives real Chrome (hls.js and
+// dash.js both, via drive.mjs -- see hack/player/README.md, "Pinned
+// dependencies") through abr-settle (auto ABR settles below the top
+// rendition and holds) and forced-switch (hls.nextLevel/setQualityFor switch
+// without a new stall), each repeated three times. Neither scenario needs
+// --control -- both drive the players' own APIs against a channel that is
+// simply running.
+func TestPlayersSettleAndSwitchWithoutNewStalls(t *testing.T) {
+	t.Parallel()
+	requirePlayerDriver(t)
+	h := newHarness(t, "ladder")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
+	proxyBase, proxy := startPlayerProxy(t, h)
+
+	evidence := map[string]driverRun{}
+	for _, scenario := range []string{"abr-settle", "forced-switch"} {
+		run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, scenario))
+		evidence[scenario] = run
+		if run.Overall != "passed" {
+			dir := h.persistReport("player-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+			t.Fatalf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
+		}
+	}
+	dir := h.persistReport("players-settle-and-switch", map[string]any{"scenarios": evidence, "proxyLog": processText(proxy)})
+	t.Logf("abr-settle and forced-switch both passed x3; evidence in %s", dir)
+	h.Close()
+}
+
+// TestPlayersDvrSeekRetiresInconclusiveHarness drives dvr-seek through the
+// composed lane -- the plan's own words for what this scenario owes:
+// "using player.seek() plus observed requests must retire the
+// inconclusive-harness state one way or the other." dvr-seek needs no
+// --control (it is not in assertions.mjs's CONTROL_SCENARIOS), so this only
+// needs the harness and the proxy, matching
+// TestPlayersSettleAndSwitchWithoutNewStalls's shape.
+func TestPlayersDvrSeekRetiresInconclusiveHarness(t *testing.T) {
+	t.Parallel()
+	requirePlayerDriver(t)
+	h := newHarness(t, "ladder")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
+	proxyBase, proxy := startPlayerProxy(t, h)
+
+	run := runDriver(t, 6*time.Minute, driveArgs(proxyBase, "dvr-seek"))
+	dir := h.persistReport("player-dvr-seek", map[string]any{"driver": run, "proxyLog": processText(proxy)})
+	if run.Overall != "passed" {
+		t.Fatalf("dvr-seek: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
+	}
+	t.Logf("dvr-seek: overall passed x3; evidence in %s", dir)
+	h.Close()
+}
+
+// TestPlayersSurviveEncoderRestartAndReconfiguration drives encoder-restart
+// (stop-encoder, a pause, restart-encoder) and reconfiguration
+// (reconfigure-encoder to a new ladder), each on its own fresh harness and
+// its own --control server so one scenario's mutation can never leak into
+// the other's baseline, each repeated three times. Every mutation the
+// --control server performs is confirmed against a harness metric before it
+// answers 2xx (waitForProcessLog / waitFor*NonFatal above) -- the driver
+// never has to guess whether stop-encoder or reconfigure-encoder actually
+// happened.
+func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
+	t.Parallel()
+	requirePlayerDriver(t)
+	for _, scenario := range []string{"encoder-restart", "reconfiguration"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newHarness(t, "ladder")
+			waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+			waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
+			pc := startPlayerControl(t, h)
+			proxyBase, proxy := startPlayerProxy(t, h)
+
+			run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, scenario, "--control", pc.base))
+			dir := h.persistReport("player-"+scenario, map[string]any{"driver": run, "proxyLog": processText(proxy)})
+			if run.Overall != "passed" {
+				t.Fatalf("%s: overall verdict %q, want passed; evidence in %s\nstderr:\n%s", scenario, run.Overall, dir, run.Stderr)
+			}
+			t.Logf("%s: overall passed x3; evidence in %s", scenario, dir)
+			h.Close()
+		})
+	}
+}
+
+// TestPlayersKillRenditionAgainstTheKnownFinding is a diagnostic, not a
+// committed pass/fail gate: 23-manual-verification-players-phase-6.md
+// records FAIL for kill-rendition on both players (the ladder's lo leg
+// stayed dead and both players froze), which is why the plan's ledger
+// expects kill-rendition's verdict to still be measured-not-passed. It
+// skips unless LIVE_PLAYER_DIAGNOSE=1 -- the same shape as
+// TestReproducesOpenEveryPositionMarkedFinding above -- specifically
+// because, run against this session's harness and ladder, the precondition
+// settles and the recovery evaluator now reports passed instead, which
+// --expect-verdict makes this test fail loudly on rather than silently
+// accept: a superseded finding is news, and Phase 7 §7.1 owns updating the
+// ledger, not this test quietly agreeing with it.
+// trackMissingSample is one timestamped read of a track's own
+// fluxpackr_track_missing series, taken from the same /metrics text every
+// other harness scenario already reads (see waitForLive).
+type trackMissingSample struct {
+	At      time.Time `json:"at"`
+	Missing string    `json:"missing"` // "0", "1", or "" if the series was absent
+}
+
+// startTrackMissingSampler polls the origin's own /metrics for one track's
+// track_missing series at 500ms, independent of and concurrent with
+// whatever the --control server or the driver are doing -- this is the
+// origin's own account of the cut and the restore, not the driver's, so a
+// diagnostic evidence bundle can show both without one being read off the
+// other.
+func startTrackMissingSampler(t *testing.T, h *Harness, track string) (stop func() []trackMissingSample) {
+	t.Helper()
+	pattern := regexp.MustCompile(fmt.Sprintf(`fluxpackr_track_missing\{channel="ladder",track="%s"\} (\d)`, regexp.QuoteMeta(track)))
+	var mu sync.Mutex
+	var samples []trackMissingSample
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			body, err := h.metrics()
+			sample := trackMissingSample{At: time.Now().UTC()}
+			if err == nil {
+				if match := pattern.FindSubmatch(body); len(match) == 2 {
+					sample.Missing = string(match[1])
+				}
+			}
+			mu.Lock()
+			samples = append(samples, sample)
+			mu.Unlock()
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() []trackMissingSample {
+		close(done)
+		<-stopped
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]trackMissingSample(nil), samples...)
+	}
+}
+
+func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("LIVE_PLAYER_DIAGNOSE") != "1" {
+		t.Skip("known-finding diagnostic runs only through make live-player-diagnose")
+	}
+	requirePlayerDriver(t)
+	h := newHarness(t, "ladder")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
+	pc := startPlayerControl(t, h)
+	proxyBase, proxy := startPlayerProxy(t, h)
+
+	// "lo" is hard-coded here, not read off --target-leg, because
+	// runKillRendition's own default target-leg is "lo" and this
+	// diagnostic does not override it.
+	stopSampler := startTrackMissingSampler(t, h, "v540")
+	// 8 minutes rather than 6, matching the other control-scenario driver
+	// above, because each of the three repeats got longer for two deliberate
+	// reasons: a pin step between the settle and the cut, and a pass floor
+	// that moved from 34s to 40s when the onset allowance was named
+	// (drive.mjs's maxOnsetSeconds). A window long enough to outlast a
+	// player coasting on buffer costs wall clock; that is the price of it
+	// meaning anything.
+	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "kill-rendition", "--control", pc.base, "--expect-verdict", "measured-not-passed"))
+	trackMissingEvidence := stopSampler()
+
+	dir := h.persistReport("player-kill-rendition-diagnostic", map[string]any{"driver": run, "proxyLog": processText(proxy), "trackMissingV540": trackMissingEvidence})
+	if run.Overall == "measured-not-passed" {
+		t.Logf("kill-rendition measured measured-not-passed, matching the ledger; evidence in %s", dir)
+		h.Close()
+		return
+	}
+	t.Fatalf("kill-rendition measured %q, not the ledger's measured-not-passed -- this is the live contradiction Phase 7 §7.1 owns to resolve, not a mystery failure; evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
+}

@@ -9,6 +9,15 @@
 // a context.Context, and nothing below cmd/ constructs a SystemClock — that
 // combination is what keeps a caller from moving a channel's grid.
 //
+// Pacing is not an exception to that, and it is the one thing here that looks
+// like one. A paced stage will not hand a unit downstream until the wall clock
+// has passed the grid position it landed on (StageOptions.PaceToArrival), and the
+// clock it reads is api.MediaUnit.ArrivalTS: internal/ingest stamps it from the
+// node's one clock as it reads the socket, so the newest arrival this package has
+// seen is that clock, measured where it belongs and carried in the stream. No
+// second reading, no Clock field, and no dependence on how promptly a goroutine
+// woke up.
+//
 // Governed by: TIME-1..4, TIME-8, TIME-10, NFR-5, NFR-11; ADR-0002, ADR-0004.
 //
 // Vocabulary (CONTEXT.md): "Wall-clock grid" — never "segment index" or

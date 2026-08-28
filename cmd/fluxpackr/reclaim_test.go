@@ -12,6 +12,16 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// This file is the composition root's half of crash recovery: the exact
+// startup log sentence `reclaimSegDir` produces for each outcome the sweep
+// can report — silent on a RAM-only node or a clean volume, an ERROR that
+// names both the cost and the errno on failure, "kept" versus "reclaimed"
+// never sharing a line even when a crash restart produces both in one pass,
+// a stray or unmarked directory called out rather than folded into a false
+// "reclaimed" count, and the configured-channel list the root hands the
+// sweep. internal/store's reclaim_test.go (same basename) is the sweep
+// engine itself: what actually gets unlinked, kept, or adopted on disk.
+
 // stubSweeper records what the composition root asked for and answers with what
 // a test wants it to have found. Hand-written, no mocking framework: the two
 // things worth asserting are which channels the root named and which sentence

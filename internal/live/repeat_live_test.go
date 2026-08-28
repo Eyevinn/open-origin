@@ -13,9 +13,20 @@ import (
 	"time"
 )
 
+// This file's one scenario is the repeat-the-start regression: it keeps one
+// continuous three-muxer feed running and restarts only the origin
+// LIVE_REPEAT times (default 12), which is the shape 1bbc46c actually
+// recurred in — a fresh origin process re-deriving a frame rate from PES
+// timing that a live feed does not hand it identically every time.
+
 var hlsFrameRate = regexp.MustCompile(`FRAME-RATE=([^,\r\n]+)`)
 
+// TestTwelveStartsDeclareOneFrameRate requires byte-identical FRAME-RATE
+// declarations across every start and persists per-leg first-video-PES PTS and
+// cross-leg timestamp offsets on any mismatch, so a recurrence is immediately
+// diagnosable from the evidence rather than only from a failing assertion.
 func TestTwelveStartsDeclareOneFrameRate(t *testing.T) {
+	t.Parallel()
 	repeat := 12
 	if raw := os.Getenv("LIVE_REPEAT"); raw != "" {
 		parsed, err := strconv.Atoi(raw)

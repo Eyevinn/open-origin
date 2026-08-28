@@ -26,6 +26,10 @@ import (
 // that are still numbering correctly (ADR-0012). The two cases differ only in that
 // argument, which is what makes the second one a real test rather than a
 // restatement of the first.
+//
+// internal/channel's reanchor_test.go (same basename) carries this classification
+// forward through the real Sink over a hand-built stream, proving stored segments
+// and their Configuration agree with what the evidence buffer decided here.
 
 // The ladder's three video legs and its audio track. The names are the ones
 // examples/abr-ladder.cue declares, so a reader comparing a failure here against a

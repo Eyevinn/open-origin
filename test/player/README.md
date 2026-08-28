@@ -1,16 +1,43 @@
 # The player harness
 
-Three files for the manual verification steps that need a real player rather than `curl`:
+Files for the manual and driven verification steps that need a real player rather than `curl`:
 `serve.py` puts the player page and the delivery origin on one HTTP origin, `index.html` runs
 hls.js and dash.js side by side against it, and `native.html` runs Safari's own HLS engine
-through the same proxy so its requests show up in the same log.
+through the same proxy so its requests show up in the same log. `package.json` and
+`package-lock.json` pin the two JS libraries (and Playwright, for driving Chrome — see below).
 
 They are here rather than in a shell history for the same reason `hack/tsfeed` and
 `docs/ffmpeg-references.md` are: a verification run nobody else can repeat is a verification run
 that proves nothing.
 
-Python 3 only for the server — no packages, no virtualenv. The pages load hls.js 1.5.20 and
-dash.js 4.7.4 from jsDelivr, so the browser needs network access once.
+Python 3 only for the server — no packages, no virtualenv.
+
+## Pinned dependencies, served locally
+
+```bash
+npm ci --prefix hack/player
+```
+
+installs exactly `hls.js@1.5.20`, `dashjs@4.7.4`, and `playwright@1.61.0` from
+`package-lock.json`. `serve.py` serves the first two out of `node_modules` under `/vendor/...`
+(`/vendor/hls.js/dist/hls.min.js`, `/vendor/dashjs/dist/dash.all.min.js`), and `index.html` loads
+them from there rather than jsDelivr — a player run no longer needs network access beyond the
+origin under test, and the exact bytes under test are the ones the lockfile names, not whatever a
+CDN is currently serving.
+
+If `node_modules` is missing, `serve.py` refuses `/vendor/*` with a `503` naming this command
+rather than a bare `404` — a missing pinned library should never look like a player or product
+failure.
+
+**Playwright is pinned but its bundled browsers are never installed.** The only browser this
+harness drives is `{channel: 'chrome'}` — the system-installed Google Chrome — never Playwright's
+bundled Chromium, so downloading it would be pure weight. `hack/player/.npmrc` sets
+`playwright_skip_browser_download=true`, which `npm` forwards to Playwright's own installer as
+`npm_config_playwright_skip_browser_download` (Playwright also honors
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` in the environment directly, if the `.npmrc` setting is ever
+overridden). Either way, `npm ci --prefix hack/player` installs in well under the time a ~200 MB
+Chromium download would take, and `node_modules` holds only `playwright`/`playwright-core` and
+their own small dependencies.
 
 ## Why a proxy
 
@@ -52,6 +79,56 @@ Because the switch does not flush, it becomes visible only after the already-buf
 drain. Expect a forced switch to render within the buffer depth — two to three segments at the
 default — rather than within one segment duration.
 
+## The precondition all three driven lanes share
+
+`make conformance`, `make player-check`/`make player-diagnose` and `make safari-check` measure an
+origin somebody already started, and start none of it themselves. That is deliberate — a lane that
+brings up its own subject cannot also be the lane that reports honestly on a subject somebody else
+configured; `make live`, `make live-player` and `make macos-check` are the lanes that own their own
+feed and node. It also makes "nothing is serving it" an ordinary way to run all three, so all three
+answer it the same way:
+
+| Lane | Checks | Tool not launched |
+|---|---|---|
+| `make conformance` | `$ORIGIN/channels/$CHANNEL/hls/index.m3u8` | `mediastreamvalidator` |
+| `make player-check`, `make player-diagnose` | `$BASE_URL/?channel=$CHANNEL` | Chrome |
+| `make safari-check` | `$BASE_URL/native.html?channel=$CHANNEL` | Safari |
+
+Each prints one named line — `the channel is not loadable: …` / `the player page is not loadable: …`,
+carrying the URL and the actual reason (unreachable, an HTTP status, a timeout, or a page that does
+not define the harness surface it needs) — then `hack/origin-down.txt`, then exits non-zero. Nothing
+is launched.
+
+**The hint is one committed file, not three copies.** `hack/origin-down.txt` is read at run time by
+`drive-safari.py` (`origin_down_hint`) and `preflight.mjs` (`originDownHint`), and `cat`'d by the
+Makefile's `conformance` guard. Three copies of an operator instruction in three languages is the
+shape that drifts until they disagree about which port `serve.py` listens on; `preflight.test.mjs`
+and `test_drive_safari.py` each assert their side prints the committed file rather than a copy of
+its words.
+
+Both browser lanes also check the page for the surface their driver depends on —
+`window.fluxpackrHarness` for `index.html`, `window.fluxpackrNative` for `native.html` — so a
+different server answering `200` on the same port is named as what it is rather than failing later
+inside the driver. Each driver builds that check and its own script from one constant, and a test
+asserts the committed page satisfies it: rename the surface in only one of the two files and a test
+fails here, rather than a browser run failing later.
+
+What this replaces, measured before the change:
+
+```
+# make safari-check
+Safari WebDriver session failed: WebDriver error (status 500): {"value":{"error":"javascript error",
+"message":"A JavaScript exception occured: undefined is not an object
+(evaluating 'window.fluxpackrNative.snapshot')"}}
+
+# make player-check   (after launching Chrome for nothing)
+page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:8000/?channel=demo
+    at runOneAttempt (.../hack/player/drive.mjs:936:14)
+```
+
+Both name this repository's own source for a condition that has nothing to do with it.
+`make conformance` already had a `curl` guard and is the shape the other two were brought to.
+
 ## Driving it without a human
 
 The stat and log lines are DOM text on purpose, so the same pages answer the same questions under
@@ -66,11 +143,332 @@ await page.goto('http://127.0.0.1:8000/?channel=ladder');
 // #log-hls / #log-dash carry every switch and every error.
 ```
 
+`index.html` also exposes `window.fluxpackrHarness`, a structured surface next to those DOM
+lines — not instead of them, both read the same counters so a driven run and a hand-read screen
+cannot disagree:
+
+```js
+await page.evaluate(() => window.fluxpackrHarness.snapshot());
+// { hls: { level, levelHeight, levels, auto, currentTime, playbackRate, bufferAhead,
+//          readyState, networkState, waiting, stalled, error, fatalErrors,
+//          fragmentRequests, lastFragmentRequestAt, seekable },
+//   dash: { quality, qualityHeight, qualities, auto, currentTime, playbackRate, bufferAhead,
+//           readyState, networkState, waiting, stalled, error, fatalErrors,
+//           fragmentRequests, lastFragmentRequestAt, seekable },
+//   at }
+```
+
+`fragmentRequests`/`lastFragmentRequestAt` exist to answer one question a stat line cannot: after
+calling `dash.seek()`, did the player actually ask the network for a segment, or did the harness
+merely ask the player to? A snapshot taken right after startup is also the baseline a scenario
+diffs against — dash.js fires its own `waiting` once during initial buffering, and reading that as
+a switch stall would misjudge a healthy player.
+
+`window.fluxpackrHarness.hls`/`.dash` switch and seek through the players' own APIs, never the
+video element:
+
+```js
+fluxpackrHarness.hls.nextLevel(1);   // switches at the next segment boundary, no flush
+fluxpackrHarness.hls.auto();         // hls.nextLevel = -1
+fluxpackrHarness.dash.quality(1);    // ABR must be off first, or the ABR rule fights it
+fluxpackrHarness.dash.auto(true);
+fluxpackrHarness.dash.seek(120);     // player.seek(), not video.currentTime — resolves against
+                                      // the manifest's timeline, not the element's own seekable
+```
+
+`native.html` exposes the equivalent for Safari's native engine:
+
+```js
+window.fluxpackrNative.snapshot();
+// { currentTime, playbackRate, paused, bufferAhead, readyState, networkState,
+//   waiting, stalled, error, mediaError, mediaErrorMessage, at }
+```
+
+`mediaError` is the named `MEDIA_ERR_*` constant (or `null`), not the bare numeric code — Safari's
+native engine tells a page nothing else about a playback failure, and a WebDriver client with no
+console access needs the name spelled out rather than decoding it itself.
+
 Two things that decide whether such a run measures anything:
 
 - **Leave ABR on `auto`.** A player pinned to a rendition is a player told never to leave it, which
   is not what a degradation item asks about.
-- **Cap the bandwidth, or the ladder never gets used.** On loopback both players sit on the top
-  rendition, so killing a lower one is invisible. `Network.emulateNetworkConditions` over CDP at
-  ~2.2 Mbit/s is what makes `auto` settle on 540p, and only then does killing the 540p input
-  measure a player's response to a rendition it is relying on.
+- **Cap the bandwidth to the *specific rung being tested*, or the cut measures nothing.** On
+  loopback both players sit on the top rendition, so killing a lower one is invisible.
+  `Network.emulateNetworkConditions` over CDP at a cap strictly between the target rung's bitrate
+  and the next one up is what makes `auto` settle there — and *only* once it has actually settled
+  there does killing that rendition measure a player's response to a rendition it is relying on
+  rather than to one it was never using (`drive.mjs`'s `kill-rendition` scenario enforces this as an
+  explicit precondition; see below).
+
+  **The figure is config-specific, not a universal constant.** An earlier revision of this
+  document recorded "~2.2 Mbit/s" as *the* cap, tuned to `examples/abr-ladder.cue`'s declared
+  bitrates (`540p@1412k 720p@3274k 1080p@6310k`), where it happens to sit between the bottom two
+  rungs. Measured directly: against `hack/live/ladder.cue.tmpl`'s declared bandwidths
+  (`v1080=3000000 v720=1800000 v540=900000`), that same 2.2 Mbit/s sits between *mid* and *hi*
+  instead, so `auto` settles on the *mid* leg and cutting *lo* under that cap measures the control
+  case, not the scenario — exactly the class of vacuous gate this driver exists to avoid. `2200000`
+  (`DEFAULT_CAP_BPS` in `drive.mjs`) remains `abr-settle`'s default only, because that scenario just
+  needs *some* rendition below the top and a too-high cap for it fails loudly (never settles below
+  top) rather than silently. `kill-rendition` never uses that constant: it derives a cap from the
+  ladder actually being served (`deriveCapBps` in `assertions.mjs`), or accepts one explicitly via
+  `--cap-bps` if you supply it alongside `--target-height`.
+
+## `drive.mjs` — a pinned Chrome driver with six committed scenarios
+
+```bash
+node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
+  --scenario abr-settle [--repeat 3] [--player hls|dash|both] \
+  [--cap-bps 2200000] [--control http://127.0.0.1:9100] \
+  [--expect-verdict measured-not-passed] [--timeout-seconds 45] [--headed]
+
+# kill-rendition: resolves --target-leg's encoded height from GET /leg-map,
+# --rendition-map, or --target-height (in that priority), then derives the
+# cap that puts it in play.
+node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
+  --scenario kill-rendition --control http://127.0.0.1:9100 \
+  [--target-leg lo] [--target-height 540] \
+  [--rendition-map '{"hi":1080,"mid":720,"lo":540}']
+
+node hack/player/drive.mjs --help
+```
+
+Launches `{channel: 'chrome'}` — the system-installed Google Chrome, never Playwright's bundled
+Chromium (see "Pinned dependencies" above) — with `--autoplay-policy=no-user-gesture-required
+--mute-audio`, navigates to the page, and drives one of six scenarios:
+`abr-settle`, `forced-switch`, `kill-rendition`, `encoder-restart`, `reconfiguration`, `dvr-seek`.
+An unknown `--scenario` fails immediately, printing that exact list rather than a stack trace.
+
+All switch/seek control goes through `window.fluxpackrHarness`'s own APIs, exactly as documented
+above — `drive.mjs` never sets `video.currentTime` to force a rendition, and its DVR-seek scenario
+uses `dash.seek()` for dash.js. (hls.js has no separate seek call of its own: the native element's
+`currentTime` *is* its seek mechanism, resolved against hls.js's own `seekable` range — the
+"never mutate the video element" rule is about switching renditions, which is what has dedicated
+player APIs; ordinary seeking does not.)
+
+**A baseline snapshot is taken once, right after playback visibly starts** (`readyState >= 2` and
+`currentTime > 0` for whichever players loaded), before any scenario mutates anything. Every later
+"did a stall/fatal counter change" check diffs against that one baseline, on purpose: dash.js fires
+exactly one `waiting` event while it buffers its first segment, and diffing against a baseline that
+already contains it is what keeps that startup wait from being misread as a switch stall on the
+first scenario that runs. `assertions.mjs` carries this rule as `stallsUnchangedSinceBaseline` /
+`newStallSinceBaseline`, tested directly in `assertions.test.mjs`.
+
+**A forced switch does not flush the buffer**, so the level actually rendered lags the call by
+however much was already buffered — two to three segments at the default. `drive.mjs` polls for up
+to `SWITCH_SETTLE_TIMEOUT_SECONDS` (`assertions.mjs`, currently 10s: three segments at 2s plus a
+4s margin) before calling a still-old level a failure rather than merely draining.
+
+**Race-shaped scenarios repeat.** `--repeat` (default 3) runs the whole scenario that many times,
+each on a fresh page/context with a fresh baseline, and the reported verdict is the *worst* one seen
+across every player and every repeat (`combineVerdicts` in `assertions.mjs`) — an intermittent
+failure on one of three runs is real evidence and is not averaged away by the other two passing.
+Every attempt's structured snapshots are included in the JSON result printed on stdout, not just the
+final verdict.
+
+**`--expect-verdict` makes that verdict the success condition, not a label.** Without it, `drive.mjs`
+exits 0 only when the combined verdict is `passed`. With `--expect-verdict measured-not-passed`, it
+exits 0 only when the combined verdict *is* `measured-not-passed` — so a known-failing scenario that
+starts passing again fails the invocation loudly (a superseded finding is news, and must not be
+silently swallowed by a green run), and a scenario that produces a *different* failure than the one
+expected also fails loudly rather than being treated as an equivalent "still red".
+
+### Driving an origin mutation: the `--control` protocol
+
+`kill-rendition`, `encoder-restart` and `reconfiguration` need something only the origin side can do
+— cut a leg, stop/restart ffmpeg, restart the feed at new sizes — which `drive.mjs` cannot do itself.
+It calls a small HTTP control endpoint instead, supplied with `--control <url>`. This section is the
+exact, complete specification; the composed live-player test (`internal/live/player_live_test.go`)
+implements the server side of it against `internal/live/harness_live_test.go`'s
+`stopRelay`/`restartRelay`, `stopFeed`/`restartFeed`, and `startFeedWithSizes(hi, mid, lo)`.
+
+Transport: HTTP/1.1, JSON request and response bodies, `Content-Type: application/json` on both
+sides. Every action is `POST <control>/actions/<action>`.
+
+**Every one of these three scenarios establishes a precondition before it mutates anything, and
+records the precondition in the JSON result.** `kill-rendition` waits for `auto` to settle exactly
+on the target rung (`evaluateAbrSettle` with `expectedHeight`, reused rather than a sleep) before
+cutting it; a player that never gets there is `blocked-not-failed` and is never handed to the
+recovery evaluator, so it cannot come out `passed` by accident
+(`killRenditionPreconditionVerdict`). `encoder-restart` and `reconfiguration` mutate the whole feed.
+`encoder-restart`'s precondition is lighter — only that the player was genuinely playing, not still
+mid-startup (`evaluateStablePlayback`). `reconfiguration` asks for more: the rung itself, not just
+`currentTime`, must have held steady (`evaluateRungStable`, reusing `evaluateAbrSettle`'s own
+settle-window computation) — not to predict a post-mutation rank (that model was tried and retired;
+see `evaluateReconfigurationRecovery`'s doc comment in `assertions.mjs` for the 8.1s measurement that
+retired it), but so the "was this player already stable before the boundary" evidence recorded per
+attempt is honest rather than caught mid-startup. Either way the precondition is checked and recorded,
+never assumed.
+
+| Action | Method + path | Request body | Success response | Maps to |
+|---|---|---|---|---|
+| `cut-rendition` | `POST /actions/cut-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "cut-rendition", "rendition": "lo"}` | `h.stopRelay()` |
+| `restore-rendition` | `POST /actions/restore-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "restore-rendition", "rendition": "lo"}` | `h.restartRelay()` |
+| `stop-encoder` | `POST /actions/stop-encoder` | `{}` | `200 {"ok": true, "action": "stop-encoder"}` | `h.stopFeed()` |
+| `restart-encoder` | `POST /actions/restart-encoder` | `{}` | `200 {"ok": true, "action": "restart-encoder"}` | `h.restartFeed()` |
+| `reconfigure-encoder` | `POST /actions/reconfigure-encoder` | `{"sizes": {"hi": "640x360", "mid": "480x270", "lo": "320x180"}}` | `200 {"ok": true, "action": "reconfigure-encoder", "sizes": {...}}` | `h.startFeedWithSizes(hi, mid, lo)` |
+| `leg-map` (optional) | `GET /leg-map` | — | `200 {"hi": 1080, "mid": 720, "lo": 540}` | reports the *encoded height* each leg name actually feeds |
+
+`kill-rendition` names `--target-leg` (default `"lo"`) — one of the legs `stopRelay`/`restartRelay`
+knows how to relay. `reconfigure-encoder`'s `sizes` are three `WxH` strings, one per leg, in
+`startFeedWithSizes`'s own argument order.
+
+**`GET /leg-map` exists because a leg name is nominal and the encoded height is not, and that
+mapping is config-specific.** `examples/abr-ladder.cue` names `hi`/`mid`/`lo` `v1080`/`v720`/`v540`
+and genuinely encodes them at those sizes. `hack/live/ladder.cue.tmpl` names the same three legs the
+same way but feeds them through `internal/live/harness_live_test.go`'s
+`startFeedWithSizes("640x360", "480x270", "320x180")` — so under that template `lo` is actually
+**180p**, not 540p, and its declared bandwidth is `900000`, not `1412000`. `kill-rendition` needs to
+know which rung `--target-leg` actually feeds before it can derive a cap or wait for a settle, and
+the control endpoint — which started the encoder — is the authority on that mapping. A control
+server that predates this endpoint (or a run with no `--control` at all) is not an error: `drive.mjs`
+falls back to an explicit `--rendition-map` or `--target-height`, and only reports
+`blocked-not-failed` if none of the three resolve.
+
+**Refusal, defined once and read the same way everywhere.** Any action the driver cannot get a `2xx`
+response for — a non-2xx status with `{"ok": false, "action": "...", "error": "<reason>"}` (e.g.
+`422` for a malformed/unknown rendition or size, `409` for a conflicting in-flight mutation, `501`
+for an action a given control-server build does not implement yet), a connection refused or timed
+out, or `--control` never having been supplied at all — is read identically: the driver cannot
+perform this scenario's mutation, so **the scenario's verdict is `blocked-not-failed`, never
+`passed`**, and the refusal's reason (the JSON body's `error` field, or the network error text when
+the endpoint is unreachable/absent) is carried into the JSON result as evidence. This is what
+`assertions.mjs`'s `blockedNotFailedVerdict` encodes, and it is why running any control-dependent
+scenario without `--control` is safe to do by accident — it can only ever report blocked, never a
+false pass.
+
+**Ordering.** The driver calls exactly the sequence a scenario names — `cut-rendition` then, once the
+outcome is decided, `restore-rendition`; `stop-encoder` then, after a short pause to let the outage
+register, `restart-encoder`; one `reconfigure-encoder` — and never calls an action twice without an
+intervening opposite action. A control server is not required to reject a duplicate or out-of-order
+call specially; refusing it in the general shape above is enough.
+
+**`GET /leg-map` is metadata, not a mutation, and is read differently.** A non-2xx status, an
+unreachable endpoint, or a `--control` server that simply does not implement it are all treated the
+same way — "this mapping is unresolved, fall back to `--rendition-map` or `--target-height`" — never
+as a scenario-level refusal by themselves. Only when *none* of `--target-height`,
+`--rendition-map`, and `GET /leg-map` resolve a height does `kill-rendition` report
+`blocked-not-failed`.
+
+## Known library defect: dash.js startup null-dereference
+
+dash.js 4.7.4 (the version `package-lock.json` pins) can throw an uncaught exception during its own
+startup, before it has parsed a manifest or fetched a single segment:
+
+```
+TypeError: Cannot read properties of null (reading 'range')
+    at de (dash.all.min.js:2:222954)
+```
+
+Traced against the shipped, unmodified `node_modules/dashjs/dist/dash.all.min.js` (source-mapped by hand
+against `dash.all.debug.js`, since this file is served exactly as npm installs it — never patched): the
+throwing line is
+
+```js
+function de(e,n,r){try{Ae();var i=h.getCurrentDVRInfo().range;if(i.end<i.start){...
+```
+
+`h.getCurrentDVRInfo()` returns `null`, and `.range` is read off it unconditionally. `de` is dash.js's
+own "is the stream's `availabilityStartTime` still in the future?" check — the same function that would
+otherwise log `"Waiting for … ms before playback can start"` and schedule a retry via
+`AST_IN_FUTURE` — so this is a genuine dash.js robustness gap: `getCurrentDVRInfo()` can legitimately be
+unpopulated the first few times `de` runs (before dash.js has processed enough of the manifest/UTCTiming
+sequence to compute it), and `de` does not guard for that case. It is external to this repository —
+dash.js's own code, pinned exactly, never modified — not a fluxpackr defect and not a driver bug in the
+sense of something this repository's own logic got wrong.
+
+**Contention conditions it was observed under.** It did not reproduce against a lightly loaded standalone
+origin (`fluxpackr serve` + `ffmpeg` + `serve.py`, nothing else) across eight consecutive attempts. It
+reproduced repeatedly against `internal/live/player_live_test.go`'s composed harness — the same origin
+plus three additional UDP PTS-tap relay goroutines (`Harness.startTaps`) and the `--control` server, all
+running concurrently with headless Chrome on the same machine. The working theory is real resource
+contention slowing dash.js's own startup sequence (manifest fetch, UTCTiming resolution, internal state
+population) enough to widen the window in which `de` can run before `getCurrentDVRInfo()` is ready — not
+a deterministic reproduction, an intermittent one that got measurably more frequent under load.
+
+**How this driver handles it.** A `pageerror` listener installed before navigation
+(`runOneAttempt` in `drive.mjs`) captures every uncaught exception on the page for the whole attempt.
+`classifyPageError` (`assertions.mjs`) attributes each one to the player library whose own bundle URL the
+stack trace names — `dash.all` for this defect — and `waitForPlaybackStarted` waits for each player
+*independently* rather than requiring both `hls` and `dash` ready together: a player whose library has
+already thrown is marked blocked the moment that happens, rather than the whole attempt waiting out a
+20 s timeout and then throwing itself. `startupBlockCheck` (`assertions.mjs`) is what every scenario
+runner asks first, and it turns this into `blocked-not-failed` naming the library and the exact error —
+never `measured-not-passed`, since an already-crashed library produces no evidence about the scenario
+under test — and, the property this exists for, it never withholds the *other* player's own result: `hls`
+proceeds and is evaluated on its own merits in the same attempt. Before this, an uncaught exception here
+crashed the whole attempt with no JSON printed at all, which could not distinguish "dash.js broke" from
+"hls.js broke" from "the harness itself broke" — the JSON is now emitted either way.
+
+If a future dash.js release fixes `de`'s own null check, this defect stops reproducing and
+`startupBlockCheck` simply never fires for it again — nothing here needs to change for that day to
+arrive; `classifyPageError`/`startupBlockCheck` are general-purpose, not specific to this one error
+string.
+
+## `drive-safari.py` — Safari's native engine, via Apple's own WebDriver
+
+```bash
+./hack/player/drive-safari.py --base-url http://127.0.0.1:8000 --channel ladder
+```
+
+Python stdlib only — no Selenium, no third-party HTTP client, no virtualenv, matching
+`hack/conformance/msvverdict.py`'s convention. It resolves `safaridriver` (checking `PATH` first,
+then the two locations verified on this machine — `/System/Cryptexes/App/usr/bin/safaridriver`, of
+which `/usr/bin/safaridriver` is a symlink — since a minimal PATH, such as a launchd job's, will not
+reliably carry either), starts it on an allocated loopback port, creates a Safari session over the
+W3C WebDriver protocol, navigates to `native.html`, polls
+`window.fluxpackrNative.snapshot()` until playback actually starts, samples again after a settle
+wait, and requires playback at 1.0×, advancing, unpaused, with no named `MEDIA_ERR_*`.
+
+**Safari has no rendition-switch API**, so this script's claim is deliberately narrow: native HLS
+starts and keeps playing through whatever origin scenario is already running. It says nothing about
+ABR switch behavior — that evidence is `drive.mjs` against hls.js/dash.js, not this. Do not read a
+Safari pass here as a ladder pass.
+
+Every session is torn down on every exit path — a clean run, a WebDriver error, or a `SIGTERM`/
+`SIGINT` (a custom `SIGTERM` handler exists specifically because Python's default action for it skips
+`finally` blocks entirely) — because a leaked Safari Automation session leaves a Safari window owning
+the machine. If the one-time system permission has not been granted, both the "process never opens
+its port" and the "session creation is refused" shapes are recognized and answered with the same
+direct instruction: run `safaridriver --enable` once.
+
+`preflight_reason` checks the page before `safaridriver` is started — see "The precondition all three
+driven lanes share" above. Because that check runs before the browser exists, it cannot see a
+redirect or `native.html`'s own script throwing, so `run_check` additionally asks the loaded page
+once, through `PROBE_SCRIPT` (which cannot itself throw, since `window.x` is a plain property read),
+and reports a missing `window.fluxpackrNative` as a named verdict carrying where Safari actually
+ended up.
+
+**This side bypasses the system proxy for a loopback `--base-url`.** Measured on a machine with a
+macOS system proxy configured: Python routes even `127.0.0.1` through it —
+`urllib.request.proxy_bypass('127.0.0.1:8000')` is `False` — so a preflight made the ordinary way
+answers with what the proxy thinks of the origin rather than whether the origin is up, and a machine
+whose proxy is down would fail a run whose player page is fine. A false negative is worse than the
+vague error being removed here, so loopback goes direct; a non-loopback `--base-url` keeps the
+system's proxy settings, the way the browser being driven would. `drive.mjs` needs no equivalent:
+Node's `fetch` (undici) ignores the system proxy unless a dispatcher is set explicitly.
+
+## Testing the drivers without a browser
+
+```bash
+node --test 'hack/player/*.test.mjs'
+python3 -m unittest discover -s hack/player -p 'test_*.py'
+```
+
+`assertions.mjs` holds every pass/fail decision `drive.mjs` makes, as pure functions over
+`window.fluxpackrHarness.snapshot()` shapes — no import from `playwright`, so
+`assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
+`preflight.mjs` follows the same rule for the same reason, so `preflight.test.mjs` covers every
+branch of the shared precondition check — including that the committed `index.html` satisfies it —
+with no Chrome and no network. The Node glob stays quoted so `node` expands it: `node --test <dir>`
+treats its argument as a module to run, not a directory to search.
+`test_drive_safari.py` proves `drive-safari.py`'s WebDriver request/response encoding, its snapshot
+verdict logic, session-teardown-on-error, the not-enabled error path, and every branch of the
+preflight and missing-surface reporting above — including that the committed `native.html` satisfies
+the check, so renaming `window.fluxpackrNative` in only one of the two files fails a test here
+rather than a Safari run later. Against fabricated responses: no Safari, no `safaridriver`, no
+network beyond one loopback server the proxy-bypass regression starts for itself.
+
+`hack/` has no `__init__.py` anywhere, so a dotted `python3 -m unittest hack.player.test_drive_safari`
+does not import; `python3 -m unittest discover -s hack/player -p 'test_*.py'` is the form that
+actually works, matching `conformance-verdict-check`'s own convention
+(`hack/conformance`'s target in the `Makefile`) rather than a second one.

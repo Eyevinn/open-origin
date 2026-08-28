@@ -11,7 +11,20 @@ import (
 	"time"
 )
 
+// This file's one scenario shells out to the committed, seeded
+// hack/tsfeed/corruption-plan.txt over hack/tsfeed/tsfeed.py, replaying a
+// deliberately malformed transport stream against a running channel.
+
+// TestACommittedCorruptionPlanNeverRestartsTheChannel proves the channel
+// survives every phase the plan declares: the feeder must complete through a
+// final clean phase while production, freshness, and track-missing all recover
+// with the feeder still active (not merely absent), the node process must not
+// exit or log a panic, the restart counter must not move, and refusal/drop/PTS-
+// implausibility accounting must actually have moved — a plan that corrupted
+// nothing and passed anyway would prove nothing about the channel's tolerance
+// for it.
 func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "spill")
 	waitForLive(t, h, "v1080", "a-main")
 	key := `fluxpackr_channel_restarts_total{channel="ladder"}`

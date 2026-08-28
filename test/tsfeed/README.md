@@ -6,8 +6,8 @@ Three scripts for the manual verification steps that need something other than o
 of a ladder so that leg's input can be cut without restarting the encoder behind it.
 
 They are here rather than in a shell history for the same reason `docs/ffmpeg-references.md` is:
-a verification run nobody else can repeat is a verification run that proves nothing. Test 4 of
-Phase 2's manual verification found two real defects with them, and the record of that run
+a verification run nobody else can repeat is a verification run that proves nothing. An early M1
+manual-verification run found two real defects with them, and the record of that run
 (`fix(m1): an archive refusal drops the span, not the channel`,
 `fix(m1): a section whose CRC does not match is not a PMT`) cites the exact invocation below.
 
@@ -82,7 +82,7 @@ than the corruption or something is amplifying.
 
 ## Cutting one leg of a ladder
 
-Phase 3's item 3 kills one rendition's input while the others keep producing. The ladder's legs
+The degradation scenario kills one rendition's input while the others keep producing. The ladder's legs
 share one ffmpeg process, because that is what aligns their IDRs and the channel's alignment check
 polices it — so killing a leg means killing every leg, and the restart re-anchors all four tracks
 at once. Three separate encoders avoid that and introduce three independent IDR phases instead,

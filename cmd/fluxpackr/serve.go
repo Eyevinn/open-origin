@@ -167,6 +167,13 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Timeline: events,
 			Health:   health,
 			Logger:   logger,
+			// A served node reads live sources: it binds the sockets an encoder
+			// is sending to, in real time, on the one SystemClock above. Nothing
+			// below here can derive that — a replay harness binds the same kind
+			// of socket — so it is stated where the ingest is constructed, and it
+			// is what keeps a channel's grid from running ahead of the wall clock
+			// when a feed arrives faster than it plays (ADR-0002, TIME-8).
+			Live: true,
 		}),
 		Trace: func(event hub.TraceEvent) {
 			logger.Info("channel trace",

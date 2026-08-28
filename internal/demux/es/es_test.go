@@ -9,6 +9,21 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// This file drives the two elementary-stream parsers directly, below the PES
+// layer: AVC's annex-B access-unit splitter and parameter-set epoch tracker,
+// and ADTS's audio frame splitter. The epoch cases are the load-bearing
+// group — a repeated SPS/PPS must not reopen an epoch, a changed one must —
+// because a spurious epoch is a spurious Configuration all the way out to
+// the manifest. Both parsers also assert their allocation bound is refused
+// rather than honored:
+// TestASequenceParameterSetCannotAskForAHundredTerabytes regresses a crafted
+// SPS that makes mp4ff v0.55.0's unbounded
+// num_ref_frames_in_pic_order_cnt_cycle read allocate ~105 TB, reachable from
+// any multicast group on the segment. The two Fuzz targets exist because
+// this build registers no AC-3 parser to fuzz instead; they cover the
+// in-house splitter and framer the technical design's fuzz-target list
+// otherwise points at.
+
 // The parameter sets are the capture's own, so an init segment built from them is
 // one mp4ff will accept — which is what makes the epoch assertions below about
 // this parser rather than about a hand-typed SPS.

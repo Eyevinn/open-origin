@@ -22,6 +22,10 @@ import (
 // that four independently fragmented tracks agree about what a segment number
 // means, that a channel refuses to start when a declared input never arrives, and
 // that losing one rendition mid-stream is a state rather than a failure.
+//
+// internal/dash's ladder_test.go (same basename) asks the same cross-rendition
+// question one layer up: not that the trunk's stored segments agree, but that
+// the manifest built from them advertises the agreement to a player.
 
 // TestTheSameSegmentNumberIsTheSameInstantOnEveryRendition is PKG-6 through the
 // whole trunk rather than as arithmetic. The renditions carry the same timestamps —

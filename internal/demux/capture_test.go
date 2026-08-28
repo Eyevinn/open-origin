@@ -34,6 +34,13 @@ import (
 // The capture and the golden are read from internal/channel/testdata rather than
 // copied here. A second copy of a 1 MB fixture is a second thing to keep in step,
 // and the whole value of this test is that there is exactly one expectation.
+//
+// assertCaptureMatchesGolden reads and compares the golden's bytes itself rather
+// than calling internal/testgolden.Assert, and reports the first line that
+// differs instead of a whole-file diff — this golden is 400-odd lines, so the
+// first divergence is the one that says what went wrong, and everything after it
+// is a consequence. This is the one sanctioned internal/testgolden bypass in the
+// tree, made for that reporting shape rather than to avoid the package.
 
 const (
 	capturePath     = "../channel/testdata/capture.ts"

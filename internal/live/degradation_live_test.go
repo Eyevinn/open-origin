@@ -9,7 +9,23 @@ import (
 	"time"
 )
 
+// This file's one scenario proves a rendition can fail and come back without
+// the channel itself restarting — Phase 4's degradation scenario over
+// hack/tsfeed/legrelay.py, which cuts one leg's relay while the shared
+// encoder's timeline keeps running underneath it.
+
+// TestKillingOneRenditionDegradesAndRecoversWithoutRestart asserts the full
+// LIVE -> DEGRADED -> LIVE cycle as product facts rather than a process exit
+// code: DEGRADED names only the cut leg, the healthy legs keep advancing
+// production with bounded freshness while the cut leg is down, the restart and
+// Configuration-opened counters do not move across the whole cycle, and the
+// restored leg's first new unmarked position is fully available rather than
+// merely present in a metric. The counters are asserted by baseline-then-recheck
+// rather than by absence, because "the metric never appeared" and "the metric
+// held steady" are different claims and only the second one is the one this
+// test makes.
 func TestKillingOneRenditionDegradesAndRecoversWithoutRestart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
@@ -76,20 +92,28 @@ func TestKillingOneRenditionDegradesAndRecoversWithoutRestart(t *testing.T) {
 		dir := h.persistReport("degradation-recovery-mismatch", map[string]any{"restartBefore": before, "restartAfter": after, "configurationsBefore": configurationsBefore, "configurationsAfter": configurationsAfter, "producedBefore": producedBefore, "producedWhileStopped": producedDuring, "freshnessBefore": freshnessBefore, "freshnessWhileStopped": freshnessDuring, "metrics": metrics})
 		t.Fatalf("channel restarts changed %.0f -> %.0f (present=%t err=%v); evidence in %s", before, after, ok, err, dir)
 	}
-	positions, playlist, err := mediaPositions(h, "v540")
-	if err != nil || len(positions) == 0 {
-		t.Fatalf("restored rendition has no positions: %v\n%s", err, playlist)
-	}
+	// The restored leg's first new unmarked position is waited for rather than
+	// read once. Every wait above this point asserts v1080 facts and can pass
+	// the instant the channel is LIVE again, but v540's first post-restart
+	// segment does not complete until up to a segment duration after the leg
+	// comes back — so one fetch here was this test's own 1-in-4 flake, and it
+	// was exactly the "single fetch standing in for readiness" the harness
+	// header forbids.
 	var restored []Position
-	for _, position := range positions {
-		if position.Number > lastBefore && !position.Gap {
-			restored = append(restored, position)
-			break
+	h.WaitFor(15*time.Second, fmt.Sprintf("a new unmarked v540 position above %d", lastBefore), func() (bool, string, error) {
+		positions, playlist, err := mediaPositions(h, "v540")
+		if err != nil {
+			return false, playlist, err
 		}
-	}
-	if len(restored) != 1 {
-		t.Fatalf("restored rendition advertised no new unmarked position above %d: %v", lastBefore, positionNumbers(positions))
-	}
+		restored = restored[:0]
+		for _, position := range positions {
+			if position.Number > lastBefore && !position.Gap {
+				restored = append(restored, position)
+				break
+			}
+		}
+		return len(restored) == 1, fmt.Sprintf("positions=%v", positionNumbers(positions)), nil
+	})
 	report, err := ProbeAvailability(t.Context(), h.public, restored)
 	requireCompleteAvailability(t, "restored v540", restored, report, err)
 	h.Close()

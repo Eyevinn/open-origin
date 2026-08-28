@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+// This file is a transparent relay-and-tap: it sits between the feed and the
+// node, forwarding every UDP packet unmodified while parsing each transport
+// packet's PES header for the first PTS on each track. It exists so
+// repeat_live_test.go can measure real cross-leg PTS offsets across a node
+// restart without the node ever seeing anything other than the same feed it
+// would see directly — a passive sniffer on the wire could not sit inline with
+// a restarted process reconnecting to a fixed port. mark/firstVideoAfter give a
+// caller a "since I last checked" cursor rather than requiring it to replay the
+// whole capture. TestFirstVideoAfterSkipsEarlierAudio and
+// TestMediaPESPTSClassifiesVideoAndAudio are untagged-shaped unit tests kept in
+// this `//go:build live` file because the tap type itself has no use outside a
+// live scenario.
+
 type udpPTSTap struct {
 	conn   *net.UDPConn
 	target *net.UDPAddr
@@ -113,6 +126,7 @@ func (t *udpPTSTap) Close() {
 }
 
 func TestFirstVideoAfterSkipsEarlierAudio(t *testing.T) {
+	t.Parallel()
 	tap := &udpPTSTap{media: []mediaPESObservation{
 		{Kind: "video", StreamID: 0xe0, PTS90k: 90},
 		{Kind: "audio", StreamID: 0xc0, PTS90k: 180},
@@ -132,6 +146,7 @@ func TestFirstVideoAfterSkipsEarlierAudio(t *testing.T) {
 }
 
 func TestMediaPESPTSClassifiesVideoAndAudio(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		streamID byte
 		kind     string

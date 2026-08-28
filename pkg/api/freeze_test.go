@@ -40,10 +40,12 @@ const (
 // prose: "SCTE-35 signalled on the single-period grid" is context, not a load.
 //
 // gen.go applies the same list, because the gate and the table it publishes
-// cannot disagree about what counts as evidence.
+// cannot disagree about what counts as evidence; internal/requirementids_test.go
+// checks that agreement by AST, along with internal/charter_test.go's identical
+// split, rather than leaving it to this comment.
 var (
 	requirementID   = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,7})-\d{1,4}\b`)
-	notRequirements = []string{"ADR", "SCTE", "RFC", "CTA", "ISO", "EN"}
+	notRequirements = []string{"ADR", "AES", "CEA", "CTA", "EN", "ISO", "RFC", "SCTE"}
 )
 
 // milestoneRef matches the ways a refactor budget can name the milestone that

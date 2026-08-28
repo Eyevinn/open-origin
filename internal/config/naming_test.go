@@ -15,6 +15,16 @@ import (
 	cuetoken "cuelang.org/go/cue/token"
 )
 
+// This file holds two naming guards a reviewer cannot enforce by reading.
+// ADR-0011's Configuration/ChannelConfig split is checked on both sides —
+// this package's Go identifiers and the embedded CUE schema — because a
+// reservation on only one side leaves the other free to drift back. The
+// `_<field>Positive` convention below is the loader's own error-reporting
+// contract: a positivity failure is rendered using the field name embedded
+// in the assertion's identifier, so a copy-pasted assertion that names the
+// wrong field silently sends the operator to fix a field that was already
+// correct.
+
 // ADR-0011's collision guard is the one naming rule in this codebase that a
 // reviewer cannot reliably enforce by reading, because both words are correct
 // English for what the thing is. "Configuration" names the media-plane packaging

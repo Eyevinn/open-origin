@@ -5,6 +5,17 @@ import (
 	"testing"
 )
 
+// This file drives the UDP jitter window: a datagram out of sequence is held
+// until its gap closes rather than passed through or dropped, a gap that never
+// closes is eventually declared lost rather than waited on forever, a late or
+// duplicate arrival is dropped and counted rather than re-released, the sequence
+// number wraps without the window mistaking wraparound for loss, and a flush or
+// reset accounts for what it held rather than reporting either silently or as a
+// window of loss it did not observe. internal/packager's reorder_test.go (same
+// basename) is a false friend — it drives B-frame reordering inside an
+// already-in-order encoder stream, an unrelated concern that happens to share
+// the word "reorder".
+
 func payloadFor(sequence uint16) []byte { return []byte{byte(sequence >> 8), byte(sequence)} }
 
 // release drains a window over a sequence of arrivals and reports what came out in

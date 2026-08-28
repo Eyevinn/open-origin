@@ -6,6 +6,13 @@ import (
 	"testing"
 )
 
+// This file owns spilling's control-plane half: parsing and rendering the
+// Bytes quota scalar, keeping it agreed with the schema's regexp, and
+// refusing a segdir/segdirQuota document where an operator declared only one
+// half of the decision. None of it touches disk — internal/store's
+// spill_test.go (same basename) is the runtime half, proving the parsed
+// quota is actually enforced against bytes written to a real spill tier.
+
 // TestBytesRoundTripsEveryUnit is the scalar's own table. The round trip is the
 // property that matters rather than the parse: config.Bytes is written back into
 // the effective rendering, so a size that parsed correctly and rendered in a

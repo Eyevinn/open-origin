@@ -23,6 +23,14 @@ import (
 // "Already true" and "true because a test says so" read the same until one of
 // them is asserted, and this is the assertion: the same defect would come back
 // the day somebody bounds that query by the window it renders.
+//
+// internal/channel's reconfigure_test.go (same basename) proves the Sink itself
+// opens a new Configuration on a paramset change; internal/dash's proves the
+// MPD appends a Period rather than replacing one; internal/hls's proves the
+// media playlist carries the boundary as a discontinuity and second EXT-X-MAP.
+// This file closes the loop over HTTP: that a real writer, store, and timeline
+// together leave both Configurations' segments actually fetchable, not just
+// correctly described.
 
 // TestAReconfigurationIsTwoPeriodsAndBothAreFetchable drives a real
 // reconfiguration through the real writer, the real store and the real timeline,

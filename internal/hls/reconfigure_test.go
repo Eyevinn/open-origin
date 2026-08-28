@@ -23,6 +23,14 @@ import (
 // at 1 of 2 boundaries before internal/dash's Period fix and 1 of 3 after it
 // (24-manual-verification-dash-periods.md). The emptiness was honest about the
 // new Configuration and wrong about the channel.
+//
+// internal/channel's reconfigure_test.go (same basename) proves the layer under
+// this one: that the Sink itself opens a new Configuration on a paramset
+// change. internal/dash's proves the MPD's equivalent claim — that a
+// reconfiguration appends a Period rather than replacing one — and
+// internal/output's proves the origin actually serves both Configurations'
+// segments over HTTP. This file is the media playlist's own claim: that the
+// previous Configuration's tail stays listed across the boundary.
 
 // TestAReconfigurationCarriesThePreviousConfigurationsTail is the headline, and
 // it is a golden because the defect is a whole-document property: what matters

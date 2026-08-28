@@ -1,0 +1,32 @@
+Nothing is serving the URL this lane drives.
+
+`make conformance`, `make player-check`, `make player-diagnose` and
+`make safari-check` all measure an origin somebody already started. None of
+them starts one, and none of them ever will: a lane that brings up its own
+subject cannot also be the lane that reports honestly on a subject somebody
+else configured. `make live`, `make live-player` and `make macos-check` are
+the lanes that own their own feed and node.
+
+Bring the pieces up in this order. The feed goes first because a channel has a
+10 s start deadline, and a node started before any media arrives can fail that
+deadline before the encoder has produced a single frame:
+
+    # 1. the feed -- docs/ffmpeg-references.md carries every shape
+    ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
+      -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
+      -c:v libx264 -g 50 -keyint_min 50 -sc_threshold 0 -c:a aac -b:a 128k \
+      -f mpegts "udp://127.0.0.1:5000?pkt_size=1316"
+
+    # 2. the origin, :8081
+    fluxpackr serve -config examples/single-track.cue
+
+    # 3. the player-page proxy, :8000 -- browser lanes only.
+    #    `make conformance` reads the origin directly and does not need it.
+    ./hack/player/serve.py --origin http://127.0.0.1:8081 --port 8000
+
+The channel name comes from the config, and the lane has to be told the same
+one: examples/single-track.cue declares `demo`, examples/abr-ladder.cue
+declares `ladder`. Pass a matching CHANNEL= if you started the other.
+
+hack/player/README.md's "Running it" and docs/verification-runbook.md are the
+longer form.

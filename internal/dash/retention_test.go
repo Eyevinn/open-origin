@@ -15,6 +15,13 @@ import (
 // availabilityStartTime and d — so the only thing that bounds how far back it
 // seeks is @timeShiftBufferDepth, which is an MPD-level attribute and therefore
 // has one number to spend across every Representation in the document.
+//
+// internal/store's retention_test.go (same basename) proves the floor itself —
+// that RetainedFrom agrees with which bytes the store actually evicted;
+// internal/output's proves the origin wires that floor through against a real
+// disk tier rather than falling back to the configured window; internal/hls's
+// proves the same field's four cases in the media-playlist renderer. This file
+// is the MPD's two renderers' share of it.
 
 // dashViewInstant20s is ten segments past the anchor, so a floor has somewhere
 // to move to.

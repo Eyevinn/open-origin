@@ -9,6 +9,15 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// This file asserts the null Source's contract: it beats on the injected clock
+// rather than a wall clock, it names its own transport in every event, it closes
+// both channels it owns on cancellation (the shape the pipeline join depends on
+// to avoid hanging), and it stops its ticker so a cancelled source cannot leak a
+// goroutine that wakes for days (OPS-3). internal/demux's and internal/packager's
+// null_test.go (same basename) assert the equivalent contract for a Transform
+// instead of a Source — close-on-input-close rather than heartbeat rate, since a
+// Transform has an input channel to close on and a Source does not.
+
 var epoch = time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
 
 func TestTheNullSourceBeatsOncePerInterval(t *testing.T) {

@@ -24,6 +24,13 @@ import (
 // projected window produced 30 of 59 advertised positions returning 404, in
 // steady state, with the channel running, health ok, the quota honoured to the
 // byte, every refusal counted, and zero WARN and zero ERROR in the whole run.
+//
+// internal/store's retention_test.go (same basename) proves the floor itself —
+// that RetainedFrom agrees with which bytes the store actually evicted;
+// internal/dash's and internal/hls's prove the same field in the MPD and media
+// playlist renderers. This file is the wiring between them: that the origin
+// actually reads RetentionFloor off the store it was handed rather than
+// silently falling back to the configured window.
 
 // The origin finds the floor by asserting RetentionFloor on the store it was
 // handed, so a drift between the two would come out as a silent fallback to the
@@ -33,16 +40,16 @@ import (
 var _ RetentionFloor = (*store.Memory)(nil)
 
 // spillWindow is four partitions of depth plus the janitor's margin: resident is
-// ceil(120s/30s)+1 = 5 partitions, and the ring keeps the hot tail of 2, so three
+// ceil(40s/10s)+1 = 5 partitions, and the ring keeps the hot tail of 2, so three
 // partitions of the advertised window live only on disk. That gap is what a
 // refusal takes away.
-const spillWindow = 120 * time.Second
+const spillWindow = 40 * time.Second
 
 // spillQuota is deliberately below what spillWindow needs, which is the
 // misconfiguration the live run made by hand. One segment is 24 bytes here and a
-// committed pack is 744 (15 segments, a fixed-width index and the footer), so
+// committed pack is 264 (5 segments, a fixed-width index and the footer), so
 // this holds two packs where the window asks for five.
-const spillQuota = 1500
+const spillQuota = 530
 
 // countingReporter is store.Reporter, hand-written, recording only the one
 // series an assertion here reads. All six methods are implemented because the
@@ -162,10 +169,10 @@ func spillingFixture(t *testing.T, segments int64) (*Origin, *countingReporter) 
 // pass just as happily over a node whose tier never refused anything, which is
 // precisely the node the live run was not.
 func TestEverySegmentTheWindowListsSurvivesARefusedPack(t *testing.T) {
-	// 120 segments is 240s of media over eight 30s partitions — long enough for
+	// 40 segments is 80s of media over eight 10s partitions — long enough for
 	// the quota to fill, for the janitor to start unlinking behind it, and for
 	// the hot tail to move well past whatever the quota refused.
-	const written = 120
+	const written = 40
 	origin, reporter := spillingFixture(t, written)
 	viewAt := originEpoch.Add(written * 2 * time.Second)
 
@@ -221,18 +228,18 @@ func TestEverySegmentTheWindowListsSurvivesARefusedPack(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET manifest.mpd = %d: %s", response.Code, mpd)
 	}
-	if strings.Contains(string(mpd), `timeShiftBufferDepth="PT2M"`) {
-		t.Errorf("the MPD still advertises the configured PT2M over a node holding less:\n%s", mpd)
+	if strings.Contains(string(mpd), `timeShiftBufferDepth="PT40S"`) {
+		t.Errorf("the MPD still advertises the configured PT40S over a node holding less:\n%s", mpd)
 	}
-	// PT1M30S is 90s in the one spelling the renderer produces; asserting the
+	// PT30S is 30s in the one spelling the renderer produces; asserting the
 	// literal rather than reformatting a duration keeps this a statement about
 	// the document a client parses, which is eviction_test.go's rule. The
 	// playlist length is asserted beside it so the two documents cannot drift
-	// apart silently: 45 positions at d = 2s is the same 90 seconds.
-	if want := `timeShiftBufferDepth="PT1M30S"`; !strings.Contains(string(mpd), want) {
+	// apart silently: 15 positions at d = 2s is the same 30 seconds.
+	if want := `timeShiftBufferDepth="PT30S"`; !strings.Contains(string(mpd), want) {
 		t.Errorf("the MPD does not carry %s:\n%s", want, mpd)
 	}
-	if got, want := len(listed), 45; got != want {
+	if got, want := len(listed), 15; got != want {
 		t.Errorf("the playlist lists %d positions where the MPD advertises %d — the two documents "+
 			"describe one node and disagree about it", got, want)
 	}

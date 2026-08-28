@@ -18,6 +18,15 @@ import (
 // hand-built unit stream rather than the committed capture — the capture
 // carries one Configuration by construction, and a resolution change needs a
 // second one nobody recorded.
+//
+// internal/dash, internal/hls, and internal/output's reconfigure_test.go (same
+// basename) test the same boundary further downstream: internal/dash proves the
+// MPD appends a Period rather than replacing one, internal/hls proves the media
+// playlist carries the previous Configuration's tail across a discontinuity and
+// second EXT-X-MAP, and internal/output proves the origin actually serves both
+// Configurations' segments over HTTP. This file is the layer under all three:
+// that the Sink itself opens a new Configuration on a paramset change and
+// nothing weaker.
 
 const (
 	reconfVideoStep = 3600 // 25 fps on a 90 kHz clock

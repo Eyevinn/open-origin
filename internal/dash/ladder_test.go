@@ -18,6 +18,10 @@ import (
 // TrackID and looping the group were written in Phase 1 — which is exactly why the
 // tests belong here. A property that holds by accident and a property that holds by
 // design read the same until something is asserted about it.
+//
+// internal/channel's ladder_test.go (same basename) asks the layer below: that
+// the trunk's independently fragmented renditions agree on what a segment number
+// means before any of it reaches a manifest.
 
 // TestTheLadderIsAGoldenAtAFrozenViewInstant pins the whole document for
 // examples/abr-ladder.cue's channel: three video renditions at the bitrates that

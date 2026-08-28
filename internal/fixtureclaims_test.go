@@ -15,6 +15,18 @@ import (
 	"testing"
 )
 
+// This file is the two-directional gate over fixture-claims.txt, the
+// committed enumeration of which adversarial fixture property each test
+// proves (mirroring fuzztargets_test.go's pattern for the fuzz-target list):
+// every listed claim must resolve to exactly one `Fixture claim: <id>` doc
+// comment in the source, and every such marker in the source must appear in
+// the list exactly once. Either direction alone would let the corpus rot —
+// a deleted test leaves a claim nobody proves, a deleted marker leaves a
+// test nobody can trace back to the incident it exists for. The walk itself
+// is checked against lookalikes under testdata/fixtureclaims/ (a method, a
+// non-test function, a mismatched marker, a duplicated claim) so the AST
+// matcher's own precision does not go untested.
+
 const fixtureClaimsFile = "fixture-claims.txt"
 
 type fixtureClaim struct {

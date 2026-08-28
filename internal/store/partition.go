@@ -15,9 +15,9 @@ import (
 // is derived (Decision 4).
 //
 // The primitive is K — partitions per grid, in positions — not a duration.
-// partitionDuration(d) = max(30s, 15·d) is the nominal size, but a duration
+// partitionDuration(d) = max(10s, 5·d) is the nominal size, but a duration
 // cannot be the primitive a partition boundary is drawn from: at d = 1.001s,
-// 15·d is 15.015s, so the 30s floor binds, and 30s does not divide 1.001s. A
+// 5·d is 5.005s, so the 10s floor binds, and 10s does not divide 1.001s. A
 // duration-first scheme would have to choose between a partition that is not
 // grid-aligned (segment N sometimes on one side of a boundary and sometimes
 // the other, depending on where the grid happened to be when the pack rolled)
@@ -25,8 +25,8 @@ import (
 // knob Decision 4 refuses to add. Rounding K up instead keeps every partition
 // grid-aligned by construction, at the cost of the effective size (K·d) being
 // slightly larger than the nominal one wherever the floor binds and d does not
-// divide 30s evenly. At d = 1.001s, K = 30 and the effective size is 30.03s —
-// not 30s, and a comment or a metric that said otherwise would be lying by one
+// divide 10s evenly. At d = 1.001s, K = 10 and the effective size is 10.01s —
+// not 10s, and a comment or a metric that said otherwise would be lying by one
 // rounding.
 //
 // resident is the ring's safety margin (Decision 4): the +1 guarantees the
@@ -68,17 +68,20 @@ import (
 // would be woken by a goroutine that has no reason to wait on it either way, so
 // there is nothing to gain by being the one path that does it differently.
 
-// minPartitionDuration is the 30s floor in partitionDuration. At the default
+// minPartitionDuration is the 10s floor in partitionDuration. At the default
 // d = 2s this already satisfies ADR-0009's "audio must not use a long pack"
 // for every track class, which is what lets M1 ship one number and no
-// per-track-class knob.
-const minPartitionDuration = 30 * time.Second
+// per-track-class knob. It was 30s (with a 15·d multiplier) until 2026-08-26;
+// nothing in ADR-0009 pins the larger figure — its ceiling is "not an hour" —
+// and the smaller one costs three times the pack count for a crash-loss and
+// eviction cadence a third as long.
+const minPartitionDuration = 10 * time.Second
 
 // partitionDuration is the nominal partition size an operator never sets —
-// max(30s, 15·d). It is nominal rather than actual: see partitionSize for why
+// max(10s, 5·d). It is nominal rather than actual: see partitionSize for why
 // the real, grid-aligned size is K·d and not this value.
 func partitionDuration(d time.Duration) time.Duration {
-	if nominal := 15 * d; nominal > minPartitionDuration {
+	if nominal := 5 * d; nominal > minPartitionDuration {
 		return nominal
 	}
 	return minPartitionDuration
@@ -435,7 +438,7 @@ func (m *Memory) RetainedFrom(channel api.ChannelID, configID api.ConfigID) map[
 // time-partitioned units, never per-segment deletes, never refcounting". It
 // never consults a reader and never asks whether a segment is still open: a
 // partition rolling out of window takes everything in it, which is the
-// property that keeps this a fixed two-creates-two-unlinks-a-minute operation
+// property that keeps this a fixed six-creates-six-unlinks-a-minute operation
 // at the default d rather than a per-segment one.
 func (m *Memory) evictPartitionLocked(ref api.TrackRef, state *trackState, partition, k int64) []*segment {
 	lo := partition * k

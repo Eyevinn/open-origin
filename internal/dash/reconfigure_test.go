@@ -24,6 +24,14 @@ import (
 // availabilityStartTime unmoved, which is not a legal update of a dynamic MPD.
 // hls.js passed the same boundary 3 of 3 on the same channel
 // (23-manual-verification-players-phase-6.md).
+//
+// internal/channel's reconfigure_test.go (same basename) proves the layer under
+// this one: that the Sink itself opens a new Configuration on a paramset change.
+// internal/hls's proves the media playlist's equivalent claim — the previous
+// Configuration's tail stays listed across a discontinuity and second
+// EXT-X-MAP — and internal/output's proves the origin actually serves both
+// Configurations' segments over HTTP. This file is the MPD's own claim: that the
+// older Period stays and the newer one starts where its numbering takes over.
 
 // TestAReconfigurationAppendsAPeriodRatherThanReplacingOne is the headline, and
 // it is a golden because the defect is a whole-document property: what matters

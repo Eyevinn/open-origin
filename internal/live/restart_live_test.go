@@ -9,7 +9,20 @@ import (
 	"time"
 )
 
+// This file's one scenario stops and restarts the shared feed process — the
+// same PTS-reset shape internal/channel and internal/timing's reanchor_test.go
+// exercise with a hand-built stream — but through the real product over real
+// sockets.
+
+// TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity requires the
+// re-anchor counter to move exactly once (not zero, not more than once), the
+// HLS projection to carry exactly one EXT-X-DISCONTINUITY across the boundary,
+// the DASH projection to remain addressable, and the post-restart positions to
+// be fully available — closing the loop the hand-built unit tests cannot: that
+// the classification those tests pin actually reaches a live playlist a client
+// can fetch.
 func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	key := `fluxpackr_reanchors_total{channel="ladder"}`

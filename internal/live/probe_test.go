@@ -15,10 +15,50 @@ import (
 	"time"
 )
 
+// This file is the untagged half of internal/live: playlist parsing, HTTP
+// availability probing, Prometheus metric parsing, and the diagnostic health/
+// verdict arithmetic, all runnable under ordinary `go test` with no ffmpeg,
+// process, or socket. It exists separately from the `//go:build live` files so
+// this logic is checked on every `make check` run rather than only when a live
+// scenario happens to exercise it.
+//
+// The two regression cases are historical probe failures, not made-up edge
+// cases: TestAGapMarkerAppliesToTheNextURI pins that #EXT-X-GAP applies to the
+// *next* URI rather than accumulating, and
+// TestACleanPlaylistReportsItsRowsRatherThanThousandsOfDefects pins that a
+// position ending "...4.m4s" keeps its digit 4 rather than being mangled by a
+// naive `tr -d` cleanup that once turned a clean playlist into thousands of
+// false defects. diagnosticHealthEvidence and diagnosticVerdict are the
+// evidence gate TestReproducesOpenEveryPositionMarkedFinding depends on in
+// smoke_live_test.go: a run is never called healthy on counts alone, and an
+// unhealthy run reports inconclusive rather than a false reproduction or a
+// false fix.
+
+// The four verdicts TestReproducesOpenEveryPositionMarkedFinding can reach.
+//
+// The signature they replace was `exact-reproduction-120-of-120-audio-positions
+// -marked-gap`, and it could not be met by any correct build. It asked for
+// every one of 120 audio positions on a *healthy* feed to be marked
+// EXT-X-GAP -- coherent only if audio positions were once routinely absent
+// while nothing was wrong, which they are not. The reproducer never
+// interrupted anything, so there was nothing to mark, and it measured
+// `gap200=0 gap404=0 plain200=120 plain404=0` -- every position serving real
+// content -- byte-for-byte identically on two runs two days apart. A stable
+// measurement of a healthy channel, reported as a changed signature.
+//
+// What replaces it is a claim about an interruption rather than about a count:
+// **a position the channel could not fill is advertised as EXT-X-GAP, and no
+// position it could not fill is advertised without one.** Plain404 -- a
+// position offered with no marker that does not serve -- is the defect, and it
+// is the exact inverse of what TestNewlyAdvertisedPositionIsImmediatelyAvailable
+// asserts on the happy path. Gap404 is the correct handling of a real miss, and
+// its absence means the run never produced one, which is a statement about the
+// harness and not about the build.
 const (
-	diagnosticReproduced   = "exact-reproduction-120-of-120-audio-positions-marked-gap"
-	diagnosticChanged      = "changed-measured-signature"
-	diagnosticInconclusive = "inconclusive-unhealthy"
+	diagnosticEveryMissMarked = "every-missed-audio-position-marked-gap"
+	diagnosticUnmarkedMiss    = "unmarked-missed-audio-position"
+	diagnosticNoMissProduced  = "inconclusive-no-missed-position-produced"
+	diagnosticInconclusive    = "inconclusive-unhealthy"
 )
 
 type Position struct {
@@ -88,22 +128,65 @@ func ProbeAvailability(ctx context.Context, client *http.Client, positions []Pos
 		}
 		_, _ = io.Copy(io.Discard, response.Body)
 		_ = response.Body.Close()
-		result := PositionResult{Position: position, Status: response.StatusCode}
-		report.Positions = append(report.Positions, result)
-		switch {
-		case position.Gap && response.StatusCode == http.StatusOK:
-			report.Gap200++
-		case position.Gap && response.StatusCode == http.StatusNotFound:
-			report.Gap404++
-		case !position.Gap && response.StatusCode == http.StatusOK:
-			report.Plain200++
-		case !position.Gap && response.StatusCode == http.StatusNotFound:
-			report.Plain404++
-		default:
-			report.Unexpected[fmt.Sprintf("gap=%t status=%d", position.Gap, response.StatusCode)]++
-		}
+		classifyProbe(&report, position, response.StatusCode)
 	}
 	return report, nil
+}
+
+func classifyProbe(report *AvailabilityReport, position Position, status int) {
+	report.Positions = append(report.Positions, PositionResult{Position: position, Status: status})
+	switch {
+	case position.Gap && status == http.StatusOK:
+		report.Gap200++
+	case position.Gap && status == http.StatusNotFound:
+		report.Gap404++
+	case !position.Gap && status == http.StatusOK:
+		report.Plain200++
+	case !position.Gap && status == http.StatusNotFound:
+		report.Plain404++
+	default:
+		report.Unexpected[fmt.Sprintf("gap=%t status=%d", position.Gap, status)]++
+	}
+}
+
+// probeToleratingHangs is ProbeAvailability for a run that deliberately breaks
+// the feed it is probing, where a fetch that never answers is a measurement
+// rather than a reason to stop.
+//
+// It exists because of what the first interrupted run measured. The origin
+// streams a segment as it grows and writes no Content-Length, so the response
+// headers do not reach the client until the first chunk does (origin.go's
+// serveMedia and stream, and OUT-3/OUT-7 behind them). Cut the leg and the
+// position at the live edge is open with nothing in it: the fetch holds until
+// the writer abandons the segment at its deadline, which is longer than this
+// harness's two-second client timeout. ProbeAvailability turns that into an
+// error and the run aborts three seconds after the cut, having measured
+// nothing.
+//
+// A no-response is recorded under Unexpected with Status 0 and is deliberately
+// *not* folded into the marked/unmarked verdict. An unmarked position that has
+// not answered yet is a position the packager still expects to fill -- it has
+// not missed its deadline -- so calling it an unmarked miss would invent a
+// finding out of the harness's own impatience.
+func probeToleratingHangs(ctx context.Context, client *http.Client, positions []Position) AvailabilityReport {
+	report := AvailabilityReport{Unexpected: map[string]int{}}
+	for _, position := range positions {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, position.URI, nil)
+		if err != nil {
+			report.Unexpected[fmt.Sprintf("gap=%t status=unrequestable", position.Gap)]++
+			continue
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			report.Positions = append(report.Positions, PositionResult{Position: position, Status: 0})
+			report.Unexpected[fmt.Sprintf("gap=%t status=no-response", position.Gap)]++
+			continue
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		classifyProbe(&report, position, response.StatusCode)
+	}
+	return report
 }
 
 func ParseMetrics(body []byte) map[string]float64 {
@@ -210,14 +293,21 @@ func diagnosticHealthEvidence(samples []string, configuredDeadline time.Duration
 	return evidence
 }
 
-func diagnosticVerdict(report AvailabilityReport, wanted int, health diagnosticHealth) string {
+// diagnosticVerdict reads the availability counts in the order of what each one
+// would mean. Health comes first because an unhealthy run's counts are not
+// evidence about marking: a channel that restarted mid-run produced its missed
+// positions for a reason the interruption cannot be credited with.
+func diagnosticVerdict(report AvailabilityReport, health diagnosticHealth) string {
 	if !health.Healthy {
 		return diagnosticInconclusive
 	}
-	if len(report.Positions) == wanted && report.Gap200+report.Gap404 == wanted {
-		return diagnosticReproduced
+	if report.Plain404 > 0 {
+		return diagnosticUnmarkedMiss
 	}
-	return diagnosticChanged
+	if report.Gap404 == 0 {
+		return diagnosticNoMissProduced
+	}
+	return diagnosticEveryMissMarked
 }
 
 func TestAGapMarkerAppliesToTheNextURI(t *testing.T) {
@@ -298,17 +388,69 @@ func TestDiagnosticHealthRejectsFreshnessPastConfiguredDeadlineAndRestarts(t *te
 	}
 }
 
-func TestDiagnosticVerdictSeparatesChangedEvidenceFromAnUnhealthyRun(t *testing.T) {
-	health := diagnosticHealth{Healthy: true}
-	reproduced := AvailabilityReport{Gap200: 1, Positions: []PositionResult{{Position: Position{Gap: true}, Status: http.StatusOK}}}
-	if got := diagnosticVerdict(reproduced, 1, health); got != diagnosticReproduced {
-		t.Fatalf("reproduced verdict = %q", got)
+// The hang this pins is the origin's documented live-edge behaviour, not a
+// contrivance: serveMedia writes no Content-Length and the headers do not reach
+// the client until the first chunk does, so a position that is open with
+// nothing in it holds the connection. The first interrupted run of
+// TestReproducesOpenEveryPositionMarkedFinding aborted three seconds after the
+// cut for exactly this reason, having measured nothing.
+func TestProbeToleratingHangsRecordsANonAnsweringPositionInsteadOfAbandoningTheRun(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/hangs.m4s") {
+			<-release
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	// Order matters and is easy to get wrong: httptest.Server.Close waits for
+	// its outstanding handlers, so the handler has to be let go before the
+	// server is closed, which means this defer has to be registered after it.
+	defer server.Close()
+	defer close(release)
+	base, _ := url.Parse(server.URL + "/media.m3u8")
+	positions, err := ParseMediaPlaylist(base, []byte("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:4\nhangs.m4s\nanswers.m4s\n"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := diagnosticVerdict(AvailabilityReport{}, 1, health); got != diagnosticChanged {
-		t.Fatalf("changed verdict = %q", got)
+	client := &http.Client{Timeout: 250 * time.Millisecond}
+	report := probeToleratingHangs(t.Context(), client, positions)
+	if report.Plain200 != 1 {
+		t.Fatalf("the answering position was not counted: %#v", report)
+	}
+	if report.Plain404 != 0 {
+		t.Fatalf("a position that never answered was counted as an unmarked miss, which is a finding it does not support: %#v", report)
+	}
+	if report.Unexpected["gap=false status=no-response"] != 1 {
+		t.Fatalf("the hang was not recorded: %#v", report.Unexpected)
+	}
+	if len(report.Positions) != 2 || report.Positions[0].Status != 0 {
+		t.Fatalf("the hung position must still appear in the rows, with no status: %#v", report.Positions)
+	}
+}
+
+func TestDiagnosticVerdictSeparatesAnUnmarkedMissFromAnUninterruptedRun(t *testing.T) {
+	health := diagnosticHealth{Healthy: true}
+	// An interruption happened and every position it cost was marked. This is
+	// the outcome a correct build produces, and the old signature had no way to
+	// say it.
+	clean := AvailabilityReport{Gap404: 6, Plain200: 40}
+	if got := diagnosticVerdict(clean, health); got != diagnosticEveryMissMarked {
+		t.Fatalf("clean verdict = %q", got)
+	}
+	// One position offered with no marker that does not serve. One is enough:
+	// this is a player fetching a segment the playlist promised.
+	if got := diagnosticVerdict(AvailabilityReport{Gap404: 6, Plain200: 40, Plain404: 1}, health); got != diagnosticUnmarkedMiss {
+		t.Fatalf("unmarked-miss verdict = %q", got)
+	}
+	// The shape the old reproducer measured for two runs running: a healthy
+	// feed, nothing missed, nothing to mark. It is not a finding about marking
+	// and must not be reported as one.
+	if got := diagnosticVerdict(AvailabilityReport{Plain200: 120}, health); got != diagnosticNoMissProduced {
+		t.Fatalf("uninterrupted verdict = %q", got)
 	}
 	health.Healthy = false
-	if got := diagnosticVerdict(reproduced, 1, health); got != diagnosticInconclusive {
+	if got := diagnosticVerdict(clean, health); got != diagnosticInconclusive {
 		t.Fatalf("unhealthy verdict = %q", got)
 	}
 }

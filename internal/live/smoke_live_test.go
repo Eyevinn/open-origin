@@ -4,6 +4,7 @@ package live
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -11,6 +12,23 @@ import (
 	"testing"
 	"time"
 )
+
+// This file is the harness's first proof and the open-finding diagnostic:
+// TestALiveLadderServesConsistentPlaylists is the ladder smoke scenario —
+// three legs reach LIVE, every declared track appears, media sequences agree,
+// and every unmarked advertised position returns 200 — that proves the
+// harness in internal/live/harness_live_test.go can replace manual sleeps and
+// ad hoc shell probes. TestWatermarkTracksCompletedPositions owns the
+// noninstant-completion-phase fixture claim: it samples the media playlist
+// while segments are in progress and requires completion evidence rather than
+// the grid's predicted edge, because waitForLive's own readiness signal (LIVE
+// plus track_missing 0) is measurably earlier than a track's first published
+// position — see waitForPublishedHLSPlaylists below for the harness defect
+// that gap caused before it was named. TestReproducesOpenEveryPositionMarked
+// Finding runs the five-minute healthy scenario and requires either the named
+// 120-of-120 signature or a raw, evidenced changed-signature verdict; it never
+// prints a bare "not reproduced" success, and it runs only through
+// `make live-diagnose`, never under default `make live`.
 
 func waitForLive(t *testing.T, h *Harness, tracks ...string) {
 	t.Helper()
@@ -111,6 +129,59 @@ func waitForPublishedHLSPlaylists(t *testing.T, h *Harness) {
 	})
 }
 
+// waitForMeasuredAverageBandwidth waits until every variant in the multivariant
+// playlist declares AVERAGE-BANDWIDTH, which is the packager saying every
+// rendition in that variant now has a measured average
+// (`internal/timeline/bitrate.go`).
+//
+// It is waitForPublishedHLSPlaylists' sibling and it is here for the same
+// reason: a stronger fact to wait on rather than a weaker assertion. The race it
+// removes was measured rather than guessed, and it had been read as a product
+// finding for two months.
+//
+// `mediastreamvalidator` reads the multivariant playlist **once, at the start**,
+// and the composed macOS lane started it 0.6 s after `configuration.opened` —
+// validator start 14:54:30 against 14:54:29.845 in the 20260827T145427 report.
+// At that instant no rendition has a measured average, so no variant carries the
+// attribute, `ladder.json` records `playlistMeanBitrate: null` on all four
+// variants, and `hlsreport` raises "You MUST include the AVERAGE-BANDWIDTH
+// attribute" for the whole run. **A longer run does not help**, because nothing
+// re-reads that playlist: the 7200 s soak of 2026-08-26 held one first-second
+// capture for two hours and was recorded as evidence that the absence was *not*
+// a short-window artifact. It was the same capture.
+//
+// Measured against a hand-started ladder: absent at t+1 s and t+2 s, present on
+// every variant from t+3 s. All-or-nothing, not one rendition lagging.
+//
+// A build that genuinely never emitted the attribute would time out here and
+// fail the step by name, which is the outcome the old arrangement could not
+// distinguish from this one.
+func waitForMeasuredAverageBandwidth(t *testing.T, h *Harness) {
+	t.Helper()
+	masterURI := h.publicBase + "/channels/ladder/hls/index.m3u8"
+	h.WaitFor(30*time.Second, "AVERAGE-BANDWIDTH on every variant of the multivariant playlist", func() (bool, string, error) {
+		master, status, err := h.get(h.public, masterURI)
+		if err != nil {
+			return false, string(master), err
+		}
+		if status != 200 {
+			return false, fmt.Sprintf("master status=%d\n%s", status, master), nil
+		}
+		variants, withAverage := 0, 0
+		for _, line := range strings.Split(string(master), "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#EXT-X-STREAM-INF") {
+				continue
+			}
+			variants++
+			if strings.Contains(line, "AVERAGE-BANDWIDTH=") {
+				withAverage++
+			}
+		}
+		return variants > 0 && withAverage == variants,
+			fmt.Sprintf("variants=%d withAverage=%d\n%s", variants, withAverage, master), nil
+	})
+}
+
 func mediaPositions(h *Harness, track string) ([]Position, string, error) {
 	target := h.publicBase + "/channels/ladder/hls/" + track + ".m3u8"
 	body, status, err := h.get(h.public, target)
@@ -126,6 +197,7 @@ func mediaPositions(h *Harness, track string) ([]Position, string, error) {
 }
 
 func TestALiveLadderServesConsistentPlaylists(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "ladder")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	tracks := []string{"v1080", "v720", "v540", "a-main"}
@@ -182,6 +254,7 @@ func requireCompleteAvailability(t *testing.T, label string, positions []Positio
 // A live feed is required to observe publication moving from one completed
 // position to the next; an offline capture cannot express completion phase.
 func TestWatermarkTracksCompletedPositions(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "watermark")
 	waitForLive(t, h, "v1080", "a-main")
 	var before []Position
@@ -240,27 +313,83 @@ func TestWatermarkTracksCompletedPositions(t *testing.T) {
 	h.Close()
 }
 
+// TestReproducesOpenEveryPositionMarkedFinding measures whether an audio
+// position the channel could not fill is advertised as EXT-X-GAP, and whether
+// any position it could not fill is advertised without one.
+//
+// **It used to measure neither.** It built the single-input `watermark`
+// template, never interrupted anything -- no stopRelay, no stopFeed, no signal
+// anywhere in it -- sampled `a-main` for five minutes on a healthy feed, and
+// expected 120-of-120 unique audio positions marked EXT-X-GAP. It measured
+// `gap200=0 gap404=0 plain200=120 plain404=0`, every position serving real
+// content, byte-for-byte identically on two runs two days apart. There was
+// nothing to mark, so no correct build could meet that signature; the expected
+// one is only coherent if audio positions were once routinely absent on a
+// healthy channel, and that sparsity is gone. The stability of the measurement
+// was the tell: a defect that reproduces to the byte is usually not the
+// product's.
+//
+// Underneath it was a harness bound rather than a test oversight. `a-main`
+// rides the `hi` leg on both templates, and until cutLeg the only interruptible
+// leg was `lo` -- so the audio path could not be interrupted at all, whichever
+// template was chosen. The `watermark` template made it worse by having no
+// second leg: its one input carries everything, so interrupting it stops the
+// channel rather than one of its tracks.
+//
+// So this now builds `ladder` and cuts `hi`. `mid` and `lo` keep producing
+// v720 and v540 throughout, which is what makes the outage observable as
+// missed *audio* positions on a channel that is otherwise alive, rather than
+// as a channel that stopped. v1080 rides `hi` too and goes missing with the
+// audio; that is a side effect of where the tracks sit and not part of the
+// claim.
+//
+// Counter-evidence worth keeping attached, because the fix here must not read
+// as a product fix: the same finding was cross-checked by hand against
+// genuinely-missed positions on 2026-08-27, cutting the `lo` leg of
+// examples/abr-ladder.cue for 72s against a 60s window, and produced 30 of 30
+// EXT-X-GAP markers on v540 with zero unmarked and no spurious
+// EXT-X-DISCONTINUITY. **This was a test defect. The packager was marking gaps
+// correctly the whole time.**
 func TestReproducesOpenEveryPositionMarkedFinding(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("LIVE_DIAGNOSE") != "1" {
 		t.Skip("known-finding diagnostic runs only through make live-diagnose")
 	}
-	h := newHarness(t, "watermark")
-	waitForLive(t, h, "v1080", "a-main")
-	const (
-		wanted                      = 120
-		configuredFreshnessDeadline = 4 * time.Second
-	)
-	duration := 5 * time.Minute
+	// The leg `a-main` rides on hack/live/ladder.cue.tmpl, beside v1080.
+	const audioLeg = "hi"
+	// hack/live/ladder.cue.tmpl's own window. The recovery phase has to outlast
+	// it or the outage's positions never age out where anything can see them.
+	const channelWindow = 20 * time.Second
+	const configuredFreshnessDeadline = 4 * time.Second
+
+	h := newHarness(t, "ladder")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+
+	total := 3 * time.Minute
 	if value := os.Getenv("LIVE_DIAG_DURATION"); value != "" {
 		parsed, err := time.ParseDuration(value)
 		if err != nil {
 			t.Fatalf("LIVE_DIAG_DURATION: %v", err)
 		}
-		duration = parsed
+		total = parsed
 	}
-	if duration <= 0 {
+	if total <= 0 {
 		t.Fatal("LIVE_DIAG_DURATION must be positive")
 	}
+	// Four phases out of one budget. `settle` exists because freshness for a
+	// track that has just come back is legitimately stale for a few seconds,
+	// and grading those samples against the 4s deadline would report the
+	// harness's own outage as an unhealthy channel.
+	warmup := min(30*time.Second, total/4)
+	outage := min(12*time.Second, total/4)
+	settle := min(10*time.Second, total/6)
+	recovery := total - warmup - outage - settle
+	if recovery < channelWindow {
+		t.Fatalf("LIVE_DIAG_DURATION=%s leaves %s after the outage and its settle, and the channel's window is %s: "+
+			"the outage's positions would never be seen ageing out. Give it at least %s.",
+			total, recovery, channelWindow, warmup+outage+settle+channelWindow)
+	}
+
 	type baselineEvidence struct {
 		At        time.Time         `json:"at"`
 		Playlist  string            `json:"playlist"`
@@ -283,70 +412,166 @@ func TestReproducesOpenEveryPositionMarkedFinding(t *testing.T) {
 		ready := len(positions) > 0 && facts.Live && facts.AudioFreshnessPresent && facts.AudioProducedPresent && facts.RestartCounterPresent
 		return ready, fmt.Sprintf("positions=%d health=%+v\nplaylist:\n%s\nmetrics:\n%s", len(positions), facts, playlist, metrics), nil
 	})
-	deadline := time.Now().Add(duration)
-	seen := make(map[int64]bool, wanted)
+
+	// Phase boundaries as absolute instants, so one loop can own the sampling
+	// and the phase transitions cannot drift apart from it.
+	start := time.Now()
+	cutAt := start.Add(warmup)
+	restoreAt := cutAt.Add(outage)
+	gradeAgainAt := restoreAt.Add(settle)
+	deadline := gradeAgainAt.Add(recovery)
+
+	seen := make(map[int64]bool)
 	report := AvailabilityReport{Unexpected: map[string]int{}}
 	type sample struct {
 		At        time.Time        `json:"at"`
+		Phase     string           `json:"phase"`
 		Playlist  string           `json:"playlist"`
 		Positions []PositionResult `json:"positions"`
 		Metrics   string           `json:"metrics"`
 	}
 	var samples []sample
+	cut, restored := false, false
 	for {
+		now := time.Now()
+		if !cut && !now.Before(cutAt) {
+			h.cutLeg(audioLeg)
+			cut = true
+			t.Logf("cut the %q leg at %s, %s into the run", audioLeg, now.UTC().Format(time.RFC3339Nano), now.Sub(start).Round(time.Second))
+		}
+		if cut && !restored && !now.Before(restoreAt) {
+			h.restoreLeg(audioLeg)
+			restored = true
+			t.Logf("restored the %q leg at %s, after %s down", audioLeg, now.UTC().Format(time.RFC3339Nano), now.Sub(cutAt).Round(time.Second))
+		}
+		phase := "warmup"
+		switch {
+		case !cut:
+			phase = "warmup"
+		case !restored:
+			phase = "outage"
+		case now.Before(gradeAgainAt):
+			phase = "settle"
+		default:
+			phase = "recovery"
+		}
+
 		positions, body, err := mediaPositions(h, "a-main")
 		if err != nil {
 			t.Fatalf("audio playlist while collecting diagnostic: %v\n%s", err, body)
 		}
 		var fresh []Position
 		for _, position := range positions {
-			if !seen[position.Number] && len(report.Positions)+len(fresh) < wanted {
+			if !seen[position.Number] {
 				seen[position.Number] = true
 				fresh = append(fresh, position)
 			}
 		}
-		measured, probeErr := ProbeAvailability(t.Context(), h.public, positions)
-		if probeErr != nil {
-			t.Fatal(probeErr)
-		}
+		measured := probeToleratingHangs(t.Context(), h.public, positions)
 		if len(fresh) > 0 {
-			freshReport, err := ProbeAvailability(t.Context(), h.public, fresh)
-			if err != nil {
-				t.Fatal(err)
-			}
+			freshReport := probeToleratingHangs(t.Context(), h.public, fresh)
+			confirmUnmarkedMisses(t, h, &freshReport)
 			mergeAvailability(&report, freshReport)
 		}
 		metrics, metricsErr := h.metrics()
 		if metricsErr != nil {
 			t.Fatalf("metrics while collecting diagnostic: %v", metricsErr)
 		}
-		samples = append(samples, sample{At: time.Now().UTC(), Playlist: body, Positions: measured.Positions, Metrics: string(metrics)})
+		samples = append(samples, sample{At: time.Now().UTC(), Phase: phase, Playlist: body, Positions: measured.Positions, Metrics: string(metrics)})
 		if !time.Now().Before(deadline) {
 			break
 		}
 		time.Sleep(min(time.Second, time.Until(deadline)))
 	}
-	metricSamples := make([]string, len(samples))
+
+	// The health gate reads the phases the channel was supposed to be healthy
+	// in. Grading the outage would fail every run by construction -- a track
+	// whose leg is cut is exactly a stale, degraded track, and that is the
+	// harness doing what it was asked. The restart series still spans the whole
+	// run, because a channel that restarted during the outage produced its
+	// missed positions for a reason the cut cannot be credited with.
+	var gradedMetrics []string
 	for i := range samples {
-		metricSamples[i] = samples[i].Metrics
+		if samples[i].Phase == "warmup" || samples[i].Phase == "recovery" {
+			gradedMetrics = append(gradedMetrics, samples[i].Metrics)
+		}
 	}
-	healthEvidence := diagnosticHealthEvidence(metricSamples, configuredFreshnessDeadline)
-	classification := diagnosticVerdict(report, wanted, healthEvidence)
+	healthEvidence := diagnosticHealthEvidence(gradedMetrics, configuredFreshnessDeadline)
+	classification := diagnosticVerdict(report, healthEvidence)
 	numbers := make([]int64, 0, len(seen))
 	for number := range seen {
 		numbers = append(numbers, number)
 	}
 	sort.Slice(numbers, func(i, j int) bool { return numbers[i] < numbers[j] })
-	evidence := map[string]any{"verdict": classification, "configuredDuration": duration.String(), "expectedSignature": "120-of-120 unique audio positions marked EXT-X-GAP", "signature": fmt.Sprintf("gap200=%d gap404=%d plain200=%d plain404=%d", report.Gap200, report.Gap404, report.Plain200, report.Plain404), "baseline": baseline, "availability": report, "rawUniqueRows": report.Positions, "uniquePositions": numbers, "samples": samples, "healthEvidence": healthEvidence, "deadline": deadline.UTC()}
+	evidence := map[string]any{
+		"verdict":            classification,
+		"configuredDuration": total.String(),
+		"phases":             map[string]string{"warmup": warmup.String(), "outage": outage.String(), "settle": settle.String(), "recovery": recovery.String()},
+		"interruptedLeg":     audioLeg,
+		"expectedSignature":  "every audio position missed during the outage advertised EXT-X-GAP, and no missed position advertised without one (plain404=0, gap404>0)",
+		"signature":          fmt.Sprintf("gap200=%d gap404=%d plain200=%d plain404=%d unexpected=%v", report.Gap200, report.Gap404, report.Plain200, report.Plain404, report.Unexpected),
+		"baseline":           baseline,
+		"availability":       report,
+		"rawUniqueRows":      report.Positions,
+		"uniquePositions":    numbers,
+		"samples":            samples,
+		"healthEvidence":     healthEvidence,
+		"gradedSamples":      len(gradedMetrics),
+		"deadline":           deadline.UTC(),
+	}
 	dir := h.persistReport("known-finding-characterization", evidence)
 	if len(report.Positions) == 0 {
 		t.Fatalf("diagnostic was inconclusive: collected no audio positions; evidence in %s", dir)
 	}
-	if classification == diagnosticInconclusive {
-		t.Fatalf("diagnostic was inconclusive: health evidence did not prove continuous LIVE, freshness sampling, and production progress; evidence in %s", dir)
+	switch classification {
+	case diagnosticInconclusive:
+		t.Fatalf("diagnostic was inconclusive: the warmup and recovery phases did not prove continuous LIVE, freshness within %s, production progress and no restart; evidence in %s",
+			configuredFreshnessDeadline, dir)
+	case diagnosticNoMissProduced:
+		t.Fatalf("diagnostic was inconclusive: cutting the %q leg for %s cost the audio track no advertised position, so nothing was there to mark and this run says nothing about marking; evidence in %s",
+			audioLeg, outage, dir)
+	case diagnosticUnmarkedMiss:
+		t.Fatalf("**%d audio position(s) were advertised without EXT-X-GAP and did not serve.** That is a promise the playlist made and the origin did not keep, and it is the inverse of what TestNewlyAdvertisedPositionIsImmediatelyAvailable asserts. signature=%s; evidence in %s",
+			report.Plain404, evidence["signature"], dir)
 	}
-	t.Logf("verdict=%s duration=%s samples=%d unique=%d; diagnostic evidence persisted under %s", classification, duration, len(samples), len(report.Positions), dir)
+	t.Logf("verdict=%s duration=%s samples=%d unique=%d signature=%s; diagnostic evidence persisted under %s",
+		classification, total, len(samples), len(report.Positions), evidence["signature"], dir)
 	h.Close()
+}
+
+// confirmUnmarkedMisses re-checks every plain404 before it is allowed to count
+// as a defect, because there is one way to produce a false one: a position read
+// from the playlist can age out of the window between that read and the probe,
+// and an aged-out position is legitimately gone.
+//
+// The disambiguation is the playlist, not a retry. A position that has aged out
+// is no longer advertised, and a position still advertised without a marker is
+// still a promise. Retrying alone would resolve neither -- both cases 404 twice.
+func confirmUnmarkedMisses(t *testing.T, h *Harness, report *AvailabilityReport) {
+	t.Helper()
+	if report.Plain404 == 0 {
+		return
+	}
+	advertised, _, err := mediaPositions(h, "a-main")
+	if err != nil {
+		return // Leave the count as measured rather than clearing it on a read failure.
+	}
+	stillAdvertised := make(map[int64]bool, len(advertised))
+	for _, position := range advertised {
+		if !position.Gap {
+			stillAdvertised[position.Number] = true
+		}
+	}
+	kept := report.Positions[:0]
+	for _, result := range report.Positions {
+		if !result.Gap && result.Status == http.StatusNotFound && !stillAdvertised[result.Number] {
+			report.Plain404--
+			t.Logf("audio position %d 404ed and is no longer advertised: aged out of the window between the playlist read and the probe, not an unmarked miss", result.Number)
+			continue
+		}
+		kept = append(kept, result)
+	}
+	report.Positions = kept
 }
 
 func mergeAvailability(target *AvailabilityReport, measured AvailabilityReport) {

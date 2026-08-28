@@ -17,7 +17,7 @@ func fixedRetention(ret Retention) func(api.ChannelID) Retention {
 }
 
 // TestPartitionDurationAndK is the d table Decision 4 is pinned against: the
-// 30s floor binds through d = 2s, 15·d takes over beyond it, and K is always
+// 10s floor binds through d = 2s, 5·d takes over beyond it, and K is always
 // an exact integer — the property that keeps partition = floor(N/K)
 // grid-aligned by construction.
 func TestPartitionDurationAndK(t *testing.T) {
@@ -27,12 +27,12 @@ func TestPartitionDurationAndK(t *testing.T) {
 		wantNominal time.Duration
 		wantK       int64
 	}{
-		{"500ms: the 30s floor binds", 500 * time.Millisecond, 30 * time.Second, 60},
-		{"700ms: the floor binds and does not divide evenly", 700 * time.Millisecond, 30 * time.Second, 43},
-		{"1s: the 30s floor binds", time.Second, 30 * time.Second, 30},
-		{"2s default: 15d lands exactly on the floor", 2 * time.Second, 30 * time.Second, 15},
-		{"3s: 15d exceeds the floor", 3 * time.Second, 45 * time.Second, 15},
-		{"10s: 15d exceeds the floor", 10 * time.Second, 150 * time.Second, 15},
+		{"500ms: the 10s floor binds", 500 * time.Millisecond, 10 * time.Second, 20},
+		{"700ms: the floor binds and does not divide evenly", 700 * time.Millisecond, 10 * time.Second, 15},
+		{"1s: the 10s floor binds", time.Second, 10 * time.Second, 10},
+		{"2s default: 5d lands exactly on the floor", 2 * time.Second, 10 * time.Second, 5},
+		{"3s: 5d exceeds the floor", 3 * time.Second, 15 * time.Second, 5},
+		{"10s: 5d exceeds the floor", 10 * time.Second, 50 * time.Second, 5},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,26 +54,26 @@ func TestPartitionDurationAndK(t *testing.T) {
 }
 
 // TestPartitionSizeAtANonDividingDurationPinsTheEffectiveSize is the case the
-// outline calls out by name: at d = 1.001s the 30s floor binds, and 30s does
+// outline calls out by name: at d = 1.001s the 10s floor binds, and 10s does
 // not divide 1.001s, so K rounds up to keep the partition grid-aligned — and
-// the *effective* size, K·d, is 30.03s. Asserting 30s here instead would be
+// the *effective* size, K·d, is 10.01s. Asserting 10s here instead would be
 // pinning the nominal size, not the one the ring actually uses.
 func TestPartitionSizeAtANonDividingDurationPinsTheEffectiveSize(t *testing.T) {
 	d := 1001 * time.Millisecond
 
-	if got, want := partitionDuration(d), 30*time.Second; got != want {
+	if got, want := partitionDuration(d), 10*time.Second; got != want {
 		t.Fatalf("partitionDuration(%s) = %s, want %s — the floor should still bind", d, got, want)
 	}
 
 	k := partitionSize(d)
-	if k != 30 {
-		t.Fatalf("partitionSize(%s) = %d, want 30", d, k)
+	if k != 10 {
+		t.Fatalf("partitionSize(%s) = %d, want 10", d, k)
 	}
 
 	effective := time.Duration(k) * d
-	wantEffective := 30*time.Second + 30*time.Millisecond
+	wantEffective := 10*time.Second + 10*time.Millisecond
 	if effective != wantEffective {
-		t.Errorf("K·d = %s, want %s — the effective size the ring actually keeps, not the nominal 30s",
+		t.Errorf("K·d = %s, want %s — the effective size the ring actually keeps, not the nominal 10s",
 			effective, wantEffective)
 	}
 }
@@ -106,14 +106,14 @@ func TestNilRetentionEvictsNothing(t *testing.T) {
 // evicted partition is gone in full, and a resident one is untouched in full —
 // there is no third state where only some of a partition's segments survive.
 func TestAPartitionRollDropsTheWholeUnitNeverASegment(t *testing.T) {
-	const d = 2 * time.Second                                           // K = 15, effective partition = 30s
-	retained := Retention{Window: 30 * time.Second, SegmentDuration: d} // resident = 2
+	const d = 2 * time.Second                                           // K = 5, effective partition = 10s
+	retained := Retention{Window: 10 * time.Second, SegmentDuration: d} // resident = 2
 
 	memStore := NewMemory(Options{Retention: fixedRetention(retained)})
 	session := openSession(t, memStore, 0)
 
-	// Three partitions: [0,15) [15,30) [30,45).
-	for seg := int64(0); seg < 45; seg++ {
+	// Three partitions: [0,5) [5,10) [10,15).
+	for seg := int64(0); seg < 15; seg++ {
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg)}); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}
@@ -122,12 +122,12 @@ func TestAPartitionRollDropsTheWholeUnitNeverASegment(t *testing.T) {
 		}
 	}
 
-	for seg := int64(0); seg < 15; seg++ {
+	for seg := int64(0); seg < 5; seg++ {
 		if _, _, err := memStore.Read(refFor(trackV0, 1), seg); !errors.Is(err, ErrNotFound) {
 			t.Errorf("segment %d (evicted partition 0) = %v, want %v", seg, err, ErrNotFound)
 		}
 	}
-	for seg := int64(15); seg < 45; seg++ {
+	for seg := int64(5); seg < 15; seg++ {
 		got := readWhole(t, memStore, seg)
 		if len(got) != 1 || got[0] != byte(seg) {
 			t.Errorf("segment %d in a resident partition = %q, want the single byte %d", seg, got, byte(seg))
@@ -147,7 +147,7 @@ func TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs(t *testing.T) {
 	memStore := NewMemory(Options{Retention: fixedRetention(retained)})
 	session := openSession(t, memStore, 0)
 
-	for seg := int64(0); seg < 30; seg++ {
+	for seg := int64(0); seg < 10; seg++ {
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg)}); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}
@@ -156,29 +156,29 @@ func TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs(t *testing.T) {
 		}
 	}
 
-	// Segment 30 opens the third partition and is deliberately left
+	// Segment 10 opens the third partition and is deliberately left
 	// incomplete — the segment "currently being written".
-	if err := session.AppendChunk(trackV0, 30, []byte("partial")); err != nil {
-		t.Fatalf("AppendChunk(30): %v", err)
+	if err := session.AppendChunk(trackV0, 10, []byte("partial")); err != nil {
+		t.Fatalf("AppendChunk(10): %v", err)
 	}
 
 	// Partition 0 is now stale under any window this small and must be gone.
-	for seg := int64(0); seg < 15; seg++ {
+	for seg := int64(0); seg < 5; seg++ {
 		if _, _, err := memStore.Read(refFor(trackV0, 1), seg); !errors.Is(err, ErrNotFound) {
 			t.Errorf("segment %d = %v, want %v — a window this small must still evict what is not in flight",
 				seg, err, ErrNotFound)
 		}
 	}
 	// Partition 1, the resident margin's second slot, survives too.
-	for seg := int64(15); seg < 30; seg++ {
+	for seg := int64(5); seg < 10; seg++ {
 		if _, _, err := memStore.Read(refFor(trackV0, 1), seg); err != nil {
 			t.Errorf("segment %d: %v, want it still resident", seg, err)
 		}
 	}
 
-	// Partition 2 — holding segment 30, still open — must not have been
+	// Partition 2 — holding segment 10, still open — must not have been
 	// dropped out from under its own writer.
-	reader, size, err := memStore.Read(refFor(trackV0, 1), 30)
+	reader, size, err := memStore.Read(refFor(trackV0, 1), 10)
 	if err != nil {
 		t.Fatalf("the in-flight segment was evicted out from under its writer: %v", err)
 	}
@@ -187,11 +187,11 @@ func TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs(t *testing.T) {
 		t.Fatalf("ReadAt: %v", err)
 	}
 	if string(buf) != "partial" {
-		t.Errorf("in-flight segment 30 = %q, want %q", buf, "partial")
+		t.Errorf("in-flight segment 10 = %q, want %q", buf, "partial")
 	}
 
-	if err := session.CompleteSegment(trackV0, 30); err != nil {
-		t.Fatalf("CompleteSegment(30): %v", err)
+	if err := session.CompleteSegment(trackV0, 10); err != nil {
+		t.Fatalf("CompleteSegment(10): %v", err)
 	}
 }
 
@@ -201,7 +201,7 @@ func TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs(t *testing.T) {
 // next one — no new store, no new session, no namespace rebuilt.
 func TestAWindowChangeBetweenTwoRollsTakesEffectOnTheNextRoll(t *testing.T) {
 	const d = 2 * time.Second
-	window := 10 * time.Minute // generous: resident = 21, nothing evicted yet
+	window := 10 * time.Minute // generous: resident = 61, nothing evicted yet
 
 	memStore := NewMemory(Options{Retention: func(api.ChannelID) Retention {
 		return Retention{Window: window, SegmentDuration: d}
@@ -209,7 +209,7 @@ func TestAWindowChangeBetweenTwoRollsTakesEffectOnTheNextRoll(t *testing.T) {
 	session := openSession(t, memStore, 0)
 
 	// Three partitions, none of them stale under the generous window.
-	for seg := int64(0); seg < 45; seg++ {
+	for seg := int64(0); seg < 15; seg++ {
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg)}); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}
@@ -223,9 +223,9 @@ func TestAWindowChangeBetweenTwoRollsTakesEffectOnTheNextRoll(t *testing.T) {
 
 	// The operator turns window down. Nothing about the store is touched —
 	// the next sweep reads this closure again, live.
-	window = 30 * time.Second // resident = 2
+	window = 10 * time.Second // resident = 2
 
-	for seg := int64(45); seg < 60; seg++ { // partition 3
+	for seg := int64(15); seg < 20; seg++ { // partition 3
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg % 256)}); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}
@@ -236,12 +236,12 @@ func TestAWindowChangeBetweenTwoRollsTakesEffectOnTheNextRoll(t *testing.T) {
 
 	// The roll into partition 3 swept under the smaller window: only
 	// partitions 2 and 3 are resident now.
-	for seg := int64(0); seg < 30; seg++ {
+	for seg := int64(0); seg < 10; seg++ {
 		if _, _, err := memStore.Read(refFor(trackV0, 1), seg); !errors.Is(err, ErrNotFound) {
 			t.Errorf("segment %d = %v, want %v after the window shrank", seg, err, ErrNotFound)
 		}
 	}
-	for seg := int64(30); seg < 60; seg++ {
+	for seg := int64(10); seg < 20; seg++ {
 		if _, _, err := memStore.Read(refFor(trackV0, 1), seg); err != nil {
 			t.Errorf("segment %d: %v, want it still resident", seg, err)
 		}
@@ -255,7 +255,7 @@ func TestAWindowChangeBetweenTwoRollsTakesEffectOnTheNextRoll(t *testing.T) {
 // rather than the suite.
 func TestAReaderBlockedOnAnIncompleteSegmentInAnEvictedPartitionIsReleased(t *testing.T) {
 	const d = 2 * time.Second
-	retained := Retention{Window: 30 * time.Second, SegmentDuration: d} // resident = 2
+	retained := Retention{Window: 10 * time.Second, SegmentDuration: d} // resident = 2
 
 	memStore := NewMemory(Options{Retention: fixedRetention(retained)})
 	session := openSession(t, memStore, 0)
@@ -278,7 +278,7 @@ func TestAReaderBlockedOnAnIncompleteSegmentInAnEvictedPartitionIsReleased(t *te
 
 	// Roll forward through partitions 1 and 2, which pushes partition 0 out
 	// of the resident window and evicts it.
-	for seg := int64(1); seg < 31; seg++ {
+	for seg := int64(1); seg < 11; seg++ {
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg)}); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}
@@ -306,12 +306,12 @@ func TestAReaderBlockedOnAnIncompleteSegmentInAnEvictedPartitionIsReleased(t *te
 // even under the same session and Configuration.
 func TestEvictionDoesNotCrossTracks(t *testing.T) {
 	const d = 2 * time.Second
-	retained := Retention{Window: 30 * time.Second, SegmentDuration: d} // resident = 2
+	retained := Retention{Window: 10 * time.Second, SegmentDuration: d} // resident = 2
 
 	memStore := NewMemory(Options{Retention: fixedRetention(retained)})
 	session := openSession(t, memStore, 0)
 
-	for seg := int64(0); seg < 31; seg++ {
+	for seg := int64(0); seg < 11; seg++ {
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg)}); err != nil {
 			t.Fatalf("AppendChunk(v0, %d): %v", seg, err)
 		}
@@ -350,12 +350,12 @@ func TestEvictionDoesNotCrossTracks(t *testing.T) {
 // Configuration must not evict a sibling Configuration's segment 0.
 func TestEvictionDoesNotCrossConfigurations(t *testing.T) {
 	const d = 2 * time.Second
-	retained := Retention{Window: 30 * time.Second, SegmentDuration: d} // resident = 2
+	retained := Retention{Window: 10 * time.Second, SegmentDuration: d} // resident = 2
 
 	memStore := NewMemory(Options{Retention: fixedRetention(retained)})
 	session := openSession(t, memStore, 0)
 
-	for seg := int64(0); seg < 31; seg++ {
+	for seg := int64(0); seg < 11; seg++ {
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg)}); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}
@@ -398,12 +398,12 @@ func TestEvictionDoesNotCrossConfigurations(t *testing.T) {
 // channel's segment 0 (HA-2's per-channel scoping, applied to eviction).
 func TestEvictionDoesNotCrossChannels(t *testing.T) {
 	const d = 2 * time.Second
-	retained := Retention{Window: 30 * time.Second, SegmentDuration: d} // resident = 2
+	retained := Retention{Window: 10 * time.Second, SegmentDuration: d} // resident = 2
 
 	memStore := NewMemory(Options{Retention: fixedRetention(retained)})
 	session := openSession(t, memStore, 0)
 
-	for seg := int64(0); seg < 31; seg++ {
+	for seg := int64(0); seg < 11; seg++ {
 		if err := session.AppendChunk(trackV0, seg, []byte{byte(seg)}); err != nil {
 			t.Fatalf("AppendChunk(%d): %v", seg, err)
 		}

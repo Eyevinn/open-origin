@@ -1,0 +1,1018 @@
+// hack/player/assertions.mjs — pure snapshot logic for the Chrome driver.
+//
+// Everything here is a pure function over `window.fluxpackrHarness.snapshot()`
+// shapes (see index.html) and imports nothing from Playwright, so
+// `assertions.test.mjs` proves the state machine with `node --test` and no
+// browser at all. `drive.mjs` is the only file in this directory that opens a
+// page; it calls these functions on the snapshots it collects rather than
+// deciding pass/fail inline, so the decision logic and the browser plumbing
+// can be reviewed, tested, and mutated separately.
+//
+// Three misclassification traps this file exists to close, each with a
+// dedicated test in assertions.test.mjs:
+//
+//   1. dash.js fires exactly one `waiting` event while it buffers its first
+//      segment. A baseline snapshot taken once, right after playback visibly
+//      starts, already carries that count — every later comparison diffs
+//      against that same baseline, so the one-time startup wait is counted
+//      once and never mistaken for a switch stall.
+//   2. `hls.nextLevel` / dash's `setQualityFor` do not flush the buffer
+//      (README.md, "The buttons use nextLevel, not currentLevel"), so the
+//      level actually rendered lags the call by however much was already
+//      buffered — two to three segments at the default. A sample taken
+//      before that drains reports the *old* level truthfully: it is
+//      `pending`, not `failed`.
+//   3. A fatal error is a failure even if `currentTime` later advances — a
+//      player that resumes playing something does not retract having fatally
+//      errored on the thing it was asked to do.
+
+export const SCENARIOS = Object.freeze([
+  "abr-settle",
+  "forced-switch",
+  "kill-rendition",
+  "encoder-restart",
+  "reconfiguration",
+  "dvr-seek",
+]);
+
+// The plan's ledger vocabulary (29-plan-test-improvements.md Phase 7 §7.1).
+// drive.mjs only ever produces the first four; the last three are recorded by
+// hand in docs/verification-runbook.md, not emitted by this driver, but are
+// listed here so `outcomeForExpectation` can validate `--expect-verdict`
+// against the one true vocabulary rather than a second copy of it.
+export const VERDICTS = Object.freeze([
+  "passed",
+  "measured-not-passed",
+  "blocked-not-failed",
+  "inconclusive-harness",
+  "owed",
+  "withdrawn",
+  "closed-regression-guarded",
+]);
+
+// Scenarios whose mutation only the origin side can perform (cut a leg,
+// stop/restart ffmpeg, restart the feed at new sizes) — see
+// internal/live/harness_live_test.go's stopRelay/restartRelay, stopFeed/
+// restartFeed, startFeedWithSizes. Everything else is player-API-only and
+// needs no --control endpoint.
+export const CONTROL_SCENARIOS = Object.freeze([
+  "kill-rendition",
+  "encoder-restart",
+  "reconfiguration",
+]);
+
+export function needsControl(scenario) {
+  return CONTROL_SCENARIOS.includes(scenario);
+}
+
+// hack/live's committed templates pin segmentDuration to 2s (ladder.cue.tmpl,
+// watermark.cue.tmpl). A forced switch becomes visible only after the buffer
+// that existed at the moment of the call drains — "two to three segments at
+// the default" per README.md — so the wait budget for a forced switch has to
+// cover that many segments, not one segment duration, or a still-draining
+// switch reads as a failure.
+export const SEGMENT_DURATION_SECONDS = 2;
+export const SWITCH_DRAIN_SEGMENTS = 3;
+export const SWITCH_SETTLE_TIMEOUT_SECONDS =
+  SWITCH_DRAIN_SEGMENTS * SEGMENT_DURATION_SECONDS + 4;
+
+// --- snapshot field access, hls.js and dash.js under one name ---------
+
+export function levelOf(snapshot, player) {
+  return player === "hls" ? snapshot.level : snapshot.quality;
+}
+
+export function heightOf(snapshot, player) {
+  return player === "hls" ? snapshot.levelHeight : snapshot.qualityHeight;
+}
+
+export function levelsOf(snapshot, player) {
+  return (player === "hls" ? snapshot.levels : snapshot.qualities) || [];
+}
+
+export function maxHeight(snapshot, player) {
+  return levelsOf(snapshot, player).reduce(
+    (max, l) => Math.max(max, l.height || 0),
+    0,
+  );
+}
+
+export function stallCounters(snapshot) {
+  return {
+    waiting: snapshot.waiting,
+    stalled: snapshot.stalled,
+    error: snapshot.error,
+    fatalErrors: snapshot.fatalErrors,
+  };
+}
+
+// elapsedSeconds reads both snapshots' `at` (performance.now() on the same
+// page), so it is meaningful only between two snapshots of the same page.
+//
+// It is **wall clock, not playback advance**, and no prose built from it may
+// say otherwise. The two are not interchangeable and the difference is the
+// whole of what a recovery scenario measures: a frozen player accumulates
+// elapsed seconds exactly as fast as a healthy one. The tell that this had gone
+// wrong in a reason string was two engines reporting 34.256200000047684 --
+// identical to twelve decimals. Two players do not advance playback identically
+// to twelve decimals; they do share a clock.
+export function elapsedSeconds(fromSnapshot, toSnapshot) {
+  return (toSnapshot.at - fromSnapshot.at) / 1000;
+}
+
+// advancedSeconds is the other half of that pair: how far the media timeline
+// actually moved between two snapshots, which is the quantity a reader means by
+// "playback advanced".
+export function advancedSeconds(fromSnapshot, toSnapshot) {
+  return toSnapshot.currentTime - fromSnapshot.currentTime;
+}
+
+// --- a player library's own startup failure, distinguished from a
+// scenario's own measurement -------------------------------------------
+//
+// classifyPageError attributes an uncaught page-level exception (a
+// Playwright `pageerror` event) to the player library whose own bundle the
+// stack trace names, or "other" when it names neither -- one page carries
+// both hls.js and dash.js, and only one of them may have actually thrown.
+// Traced directly (see hack/player/README.md, "Known library defect: dash.js
+// startup null-dereference"): dash.js 4.7.4 can throw `Cannot read
+// properties of null (reading 'range')` out of its own minified
+// `dash.all.min.js`, from `getCurrentDVRInfo().range` being called before
+// its DVR/AST-in-future state is populated -- a genuine dash.js defect,
+// external to this repository, that surfaces more readily under real
+// resource contention (a loaded composed harness) than a lightly loaded
+// standalone check. Before this, an uncaught exception here crashed the
+// whole attempt with no JSON at all, which could not distinguish "dash.js
+// broke" from "hls.js broke" from "the harness itself broke" -- exactly the
+// property this phase exists to establish. Now it becomes a per-player
+// blocked-not-failed verdict instead: the other player is unaffected and is
+// still evaluated on its own merits.
+export function classifyPageError(err) {
+  const stack = String((err && (err.stack || err.message)) || "");
+  if (/dash\.?all|dashjs|dash\.mediaplayer/i.test(stack)) return "dash";
+  if (/hls\.min|hls\.js/i.test(stack)) return "hls";
+  return "other";
+}
+
+// startupBlockCheck is the one place every scenario runner asks "can this
+// player even be evaluated?" before doing anything scenario-specific.
+// base.unsupported (index.html: the library script itself never loaded, or
+// the browser lacks MSE) and base._startupBlocked (drive.mjs's
+// captureBaseline: the library loaded but threw before playback could
+// start, attributed by classifyPageError) are two different failure shapes
+// with the same consequence -- neither one is evidence about the scenario
+// under test, so both report blocked-not-failed, never measured-not-passed,
+// and never prevent the *other* player's own result.
+export function startupBlockCheck(base, player) {
+  if (base.unsupported) {
+    return { verdict: "blocked-not-failed", status: "blocked", reason: `${player} player did not load` };
+  }
+  if (base._startupBlocked) {
+    return { verdict: "blocked-not-failed", status: "blocked", reason: base._startupBlocked, evidence: { pageErrors: base._startupBlockedErrors || [] } };
+  }
+  return null;
+}
+
+// --- baseline / stall bookkeeping (trap 1) -----------------------------
+
+export function fatalSinceBaseline(baseline, sample) {
+  return sample.fatalErrors > baseline.fatalErrors;
+}
+
+export function newStallSinceBaseline(baseline, sample) {
+  return sample.waiting > baseline.waiting || sample.stalled > baseline.stalled;
+}
+
+export function stallsUnchangedSinceBaseline(baseline, sample) {
+  return (
+    !newStallSinceBaseline(baseline, sample) &&
+    !fatalSinceBaseline(baseline, sample)
+  );
+}
+
+export function timeAdvanced(before, after, minSeconds = 1) {
+  return after.currentTime - before.currentTime >= minSeconds;
+}
+
+// --- how long the playhead has been standing still, right now -----------
+//
+// The freeze detector below is a *fixed* trailing window: it asks whether
+// currentTime moved across the whole of the last freezeSeconds. That question
+// cannot be answered yes-or-no until freezeSeconds after the freeze began, and
+// in the interval between the two it answers "not frozen" -- which is true, and
+// is not the same statement as "advancing".
+//
+// Measured, on the run that made this necessary: dash.js advanced ~8.3s past a
+// kill-rendition cut and then held currentTime for 52 consecutive samples. At
+// 34s of observation the trailing 30s window straddled both the moving part and
+// the stuck part, so "frozen" was false, and every other pass condition was
+// met. The verdict latched. Detection would have needed 38.3s.
+//
+// stallSecondsAtEnd is the question the fixed window cannot ask: how long has
+// the playhead been where it is *as of the last sample*. It walks back while
+// currentTime has not moved 0.5s and returns the wall-clock span it covered, so
+// a freeze in progress shows up from about half a second after it starts rather
+// than only once it is freezeSeconds old. A pass gated on this cannot be issued
+// mid-freeze, whatever the freeze window's arithmetic works out to.
+export function stallSecondsAtEnd(samples) {
+  if (!samples || samples.length === 0) return 0;
+  const last = samples[samples.length - 1];
+  let start = last;
+  for (let i = samples.length - 1; i >= 0; i--) {
+    if (timeAdvanced(samples[i], last, 0.5)) break;
+    start = samples[i];
+  }
+  return elapsedSeconds(start, last);
+}
+
+// STALL_GRACE_SECONDS is how much standing still is ordinary rather than a
+// freeze in progress. It has to clear a live-edge player waiting for its next
+// fetch: at the 2s segment default a healthy player routinely shows a couple of
+// seconds of flat currentTime between segments, and the 500ms poll interval
+// needs two or three samples before it can see 0.5s of movement at all. Five
+// seconds is two segments plus a sample.
+//
+// Being over it is never a failure on its own -- it withholds the pass and
+// keeps polling. It only becomes a verdict if the playhead is still standing
+// still when the observation budget runs out, which is a different and weaker
+// claim than the freeze detector's, and is reported as such.
+export const STALL_GRACE_SECONDS = 5;
+
+// unfailableWindowVerdict refuses a parameter set that cannot produce a
+// trustworthy pass, out loud, instead of producing an untrustworthy one.
+//
+// A pass is withheld until minObservationSeconds have elapsed; the poll loop
+// stops at timeoutSeconds. A floor above the budget means a perfectly healthy
+// player never reaches a verdict and is recorded as "driver timed out" --
+// measured-not-passed for a harness reason, attributed to the player. That is
+// the same class of mistake as the one this whole gate exists to fix: an
+// instrument whose arithmetic decides the answer before the measurement does.
+// The relationship between these three numbers was implicit for as long as it
+// was wrong, so it is checked here rather than left to whoever next edits a
+// default.
+export function unfailableWindowVerdict({ freezeSeconds, minObservationSeconds, timeoutSeconds }) {
+  if (minObservationSeconds <= timeoutSeconds) return null;
+  return {
+    verdict: "inconclusive-harness",
+    status: "failed",
+    reason: `this scenario cannot produce a pass: it withholds one until ${minObservationSeconds}s of observation ` +
+      `(a ${freezeSeconds}s freeze window plus its onset allowance) but stops polling at ${timeoutSeconds}s`,
+    evidence: { freezeSeconds, minObservationSeconds, timeoutSeconds },
+  };
+}
+
+// --- forced switch (trap 2, trap 3) -------------------------------------
+
+// switchStatus classifies one sample against the call that triggered the
+// switch. It never returns "failed" for a level mismatch alone — only a
+// fatal error (since baseline) fails a single sample; everything else that
+// has not yet reached the target level is "pending".
+export function switchStatus(baseline, sample, player, targetLevel) {
+  if (fatalSinceBaseline(baseline, sample)) {
+    return { status: "failed", reason: "fatal error observed" };
+  }
+  if (levelOf(sample, player) !== targetLevel) {
+    return { status: "pending", reason: "level has not switched yet" };
+  }
+  return { status: "settled", reason: "level matches target" };
+}
+
+// evaluateForcedSwitch scans every sample collected so far (oldest to
+// newest) and decides a verdict, or returns verdict: null to mean "keep
+// polling" — drive.mjs stops polling once verdict is non-null or its own
+// timeout elapses. A fatal error at *any* point makes the final verdict
+// measured-not-passed even if a later sample looks healthy (trap 3): once
+// `sawFatal` is set it is never cleared.
+export function evaluateForcedSwitch({
+  player,
+  targetLevel,
+  baseline,
+  callSnapshot,
+  samples,
+  timeoutSeconds = SWITCH_SETTLE_TIMEOUT_SECONDS,
+}) {
+  if (samples.length === 0) {
+    return { verdict: null, status: "pending", reason: "no samples yet" };
+  }
+  let sawFatal = false;
+  for (const sample of samples) {
+    if (fatalSinceBaseline(baseline, sample)) sawFatal = true;
+  }
+  const last = samples[samples.length - 1];
+  if (sawFatal) {
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "fatal error observed during forced switch",
+      evidence: { baselineFatal: baseline.fatalErrors, lastFatal: last.fatalErrors },
+    };
+  }
+  const current = switchStatus(baseline, last, player, targetLevel);
+  if (current.status !== "settled") {
+    const elapsed = elapsedSeconds(callSnapshot, last);
+    if (elapsed < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: current.reason };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: `switch not settled within ${timeoutSeconds}s`,
+      evidence: { elapsed, level: levelOf(last, player), targetLevel },
+    };
+  }
+  if (!timeAdvanced(callSnapshot, last, 1)) {
+    const elapsed = elapsedSeconds(callSnapshot, last);
+    if (elapsed < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "currentTime has not advanced yet" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "currentTime did not advance after the switch settled",
+      evidence: { before: callSnapshot.currentTime, after: last.currentTime },
+    };
+  }
+  if (!stallsUnchangedSinceBaseline(baseline, last)) {
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "stall/fatal counters changed since the post-startup baseline",
+      evidence: { baseline: stallCounters(baseline), last: stallCounters(last) },
+    };
+  }
+  return {
+    verdict: "passed",
+    status: "settled",
+    reason: "level matches target with advancing time and unchanged counters",
+    evidence: { targetLevel, currentTime: last.currentTime },
+  };
+}
+
+// --- ABR settle ----------------------------------------------------------
+
+// evaluateAbrSettle requires the auto-selected height to drop below the top
+// rendition (the bandwidth cap must make that true — see README.md "Cap the
+// bandwidth, or the ladder never gets used") and to hold there for
+// `stabilizeSeconds` before calling it settled. A fatal error fails
+// immediately regardless of height.
+//
+// `expectedHeight`, when given, tightens "settled below the top rendition"
+// to "settled at exactly this rung" — this is the precondition
+// kill-rendition reuses (rather than a sleep) to confirm the leg it is
+// about to cut is actually the rendition in use before cutting it. Without
+// this, a settle that lands one rung above or below the intended target
+// would read as a pass for the wrong reason.
+export function evaluateAbrSettle({
+  player,
+  baseline,
+  samples,
+  stabilizeSeconds = 6,
+  timeoutSeconds = 30,
+  expectedHeight = null,
+}) {
+  if (samples.length === 0) {
+    return { verdict: null, status: "pending", reason: "no samples yet" };
+  }
+  const last = samples[samples.length - 1];
+  if (fatalSinceBaseline(baseline, last)) {
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "fatal error during ABR settle",
+      evidence: { fatalErrors: last.fatalErrors },
+    };
+  }
+  const cap = maxHeight(last, player);
+  const settledHeight = heightOf(last, player);
+  const elapsed = elapsedSeconds(baseline, last);
+  const belowTop = settledHeight && cap && settledHeight < cap;
+  const atExpected = expectedHeight == null || settledHeight === expectedHeight;
+  if (!belowTop || !atExpected) {
+    if (elapsed < timeoutSeconds) {
+      return {
+        verdict: null,
+        status: "pending",
+        reason: expectedHeight != null
+          ? `has not settled on the ${expectedHeight}p rendition yet`
+          : "has not settled below the top rendition yet",
+      };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: expectedHeight != null
+        ? `did not settle on the ${expectedHeight}p rendition within ${timeoutSeconds}s`
+        : `did not settle below the top rendition within ${timeoutSeconds}s`,
+      evidence: { settledHeight, cap, expectedHeight },
+    };
+  }
+  let windowStart = samples.length - 1;
+  while (windowStart > 0 && heightOf(samples[windowStart - 1], player) === settledHeight) {
+    windowStart--;
+  }
+  const windowSpan = elapsedSeconds(samples[windowStart], last);
+  if (windowSpan < stabilizeSeconds) {
+    if (elapsed < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "settled height has not stabilized long enough yet" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "height never stabilized for the required window",
+      evidence: { settledHeight, windowSpan, stabilizeSeconds },
+    };
+  }
+  if (!timeAdvanced(samples[windowStart], last, Math.max(stabilizeSeconds - 2, 1))) {
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "currentTime did not advance through the settle window",
+      evidence: { windowSpan },
+    };
+  }
+  return {
+    verdict: "passed",
+    status: "settled",
+    reason: `auto settled at ${settledHeight}p (cap ${cap}p) and held for ${windowSpan.toFixed(1)}s`,
+    evidence: { settledHeight, cap, windowSpan },
+  };
+}
+
+// --- deriving a bandwidth cap from the served ladder ----------------------
+//
+// 2.2 Mbit/s (README.md's original figure) was tuned to one config's
+// declared bitrates (examples/abr-ladder.cue: 540p@1412k 720p@3274k
+// 1080p@6310k) and sits between the bottom two rungs there. Against a
+// different config's declared bitrates it can sit between different rungs
+// entirely -- measured directly: hack/live/ladder.cue.tmpl's ladder is
+// 900k/1800k/3000k, where 2.2 Mbit/s sits between *mid* and *hi*, so `auto`
+// settles on the mid leg and capping at that fixed figure while trying to
+// test the lo leg measures nothing. deriveCapBps reads the ladder actually
+// being served (from a snapshot's own `levels`/`qualities`, which carry real
+// measured-or-declared bitrates) and picks a cap strictly between the
+// target rendition's rung and the next one up, so it is correct for
+// whichever config produced the snapshot.
+export function deriveCapBps(levels, targetHeight) {
+  if (!levels || levels.length === 0) return null;
+  const sorted = [...levels].sort((a, b) => a.height - b.height);
+  const idx = sorted.findIndex((l) => l.height === targetHeight);
+  if (idx === -1) return null;
+  const above = sorted[idx + 1];
+  if (!above) return null; // the target is already the top rung; no cap selects it over something higher
+  return Math.round((sorted[idx].bitrate + above.bitrate) / 2);
+}
+
+// --- the kill-rendition precondition gate --------------------------------
+//
+// A settle outcome (evaluateAbrSettle with expectedHeight set) is the raw
+// measurement; this is the gate kill-rendition actually applies before
+// cutting anything. The only way it reports `met: true` is a settle outcome
+// whose own verdict was "passed" -- a wrong rung, a fatal error, or an
+// exhausted timeout all become blocked-not-failed here, never "passed",
+// because the mutation this scenario exists to measure has not even started
+// yet (23-manual-verification-players-phase-6.md's own control case: "a
+// dead rendition costs a player nothing unless it is the rendition in
+// use" -- a kill-rendition run that never established that precondition is
+// that control case, not the scenario).
+export function killRenditionPreconditionVerdict(settleOutcome, { leg, targetHeight } = {}) {
+  if (settleOutcome && settleOutcome.verdict === "passed") {
+    return { met: true, ...settleOutcome };
+  }
+  return {
+    met: false,
+    verdict: "blocked-not-failed",
+    status: "blocked",
+    reason: `precondition not met: never settled on the ${targetHeight}p rendition the "${leg}" leg feeds` +
+      (settleOutcome ? ` (${settleOutcome.reason})` : " (no settle outcome collected)"),
+    evidence: (settleOutcome && settleOutcome.evidence) || {},
+  };
+}
+
+// --- a stable-playback precondition for scenarios that mutate the whole
+// feed (encoder-restart, reconfiguration) -------------------------------
+//
+// Unlike kill-rendition, these mutations affect every rendition equally, so
+// there is no specific rung to wait for -- only that the player was
+// genuinely playing, not still mid-startup, when the mutation landed. A
+// fatal error or a lack of continuous advancement before the mutation is a
+// harness/timing problem, not a finding about the mutation itself, so this
+// reports blocked-not-failed rather than measured-not-passed.
+export function evaluateStablePlayback({ baseline, samples, stabilizeSeconds = 4, timeoutSeconds = 20 }) {
+  if (samples.length === 0) {
+    return { verdict: null, status: "pending", reason: "no samples yet" };
+  }
+  const last = samples[samples.length - 1];
+  if (fatalSinceBaseline(baseline, last)) {
+    return {
+      verdict: "blocked-not-failed",
+      status: "blocked",
+      reason: "fatal error before the mutation could be attempted from a stable baseline",
+      evidence: { fatalErrors: last.fatalErrors },
+    };
+  }
+  const elapsed = elapsedSeconds(baseline, last);
+  if (!timeAdvanced(baseline, last, Math.max(stabilizeSeconds - 1, 1))) {
+    if (elapsed < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "has not played continuously for the stabilization window yet" };
+    }
+    return {
+      verdict: "blocked-not-failed",
+      status: "blocked",
+      reason: `playback never stabilized for ${stabilizeSeconds}s within ${timeoutSeconds}s`,
+      evidence: { elapsed },
+    };
+  }
+  return {
+    verdict: "passed",
+    status: "settled",
+    reason: `playback stable for ${elapsed.toFixed(1)}s before the mutation`,
+    evidence: { elapsed },
+  };
+}
+
+// evaluateRungStable is evaluateStablePlayback's stricter sibling: it
+// confirms the rung itself -- not just currentTime -- has held steady for
+// stabilizeSeconds, reusing evaluateAbrSettle's own "walk back while the
+// height is unchanged" window computation, without evaluateAbrSettle's
+// belowTop/expectedHeight requirements (an uncapped recovery scenario has
+// no cap to settle below). reconfiguration uses it as a precondition so the
+// evidence it records ("was this player already stable before the
+// boundary, or still mid-startup noise") is honest -- see
+// evaluateReconfigurationRecovery's own doc comment for why that evidence
+// no longer feeds a *predicted* post-mutation height: measured directly,
+// hls.js held a genuinely flat rung for 8.1s straight by this exact check
+// and still recovered on a different rung after the mutation, which is what
+// retired the rank-prediction model this function used to feed
+// (expectedHeightAfterReconfiguration, since removed) rather than the
+// precondition itself. A rung that never stabilizes within timeoutSeconds
+// is blocked-not-failed, never measured-not-passed and never passed.
+// requireHeldSeconds is how much of a *flat* rung the precondition insists
+// on, and it is separate from stabilizeSeconds -- which now only sets the
+// default -- because demanding a flat rung is itself a claim about the
+// subject, and one player does not make it. Measured over six runs of the
+// reconfiguration scenario: hls.js passed 18 of 18 attempts, while dash.js
+// was blocked in 4 for "rung never held steady for 8s", and raising the
+// budget from 20s to 40s moved that only from 3-in-9 to 1-in-9. More time
+// does not fix it, which is the evidence that dash.js's ABR *oscillates* on
+// an uncapped connection rather than converging and holding. Requiring it to
+// hold flat is the same over-specification as expecting a rank to survive an
+// encoder restart (see evaluateReconfigurationRecovery's comment): the
+// subject never promised it.
+//
+// So requireHeldSeconds: 0 means "record the rung and how long it has held,
+// require only that the rung is *known* and playback is advancing". That is
+// what the precondition's stated purpose actually needs -- a player still
+// mid-startup when the mutation lands is not evidence about surviving a
+// boundary -- and it is all it needs, because nothing downstream reads the
+// pre-mutation rung any more. evaluateReconfigurationRecovery's claim is
+// untouched: currentTime advances through and past the boundary, no new
+// fatal or stall, a fragment request after the boundary, and a final height
+// belonging to the new ladder. None of those depend on the rung having been
+// flat beforehand.
+export function evaluateRungStable({ baseline, samples, player, stabilizeSeconds = 4, requireHeldSeconds = null, timeoutSeconds = 20 }) {
+  const heldTarget = requireHeldSeconds == null ? stabilizeSeconds : requireHeldSeconds;
+  if (samples.length === 0) {
+    return { verdict: null, status: "pending", reason: "no samples yet" };
+  }
+  const last = samples[samples.length - 1];
+  if (fatalSinceBaseline(baseline, last)) {
+    return {
+      verdict: "blocked-not-failed",
+      status: "blocked",
+      reason: "fatal error before the mutation could be attempted from a stable rung",
+      evidence: { fatalErrors: last.fatalErrors },
+    };
+  }
+  const elapsed = elapsedSeconds(baseline, last);
+  const settledHeight = heightOf(last, player);
+  let windowStart = samples.length - 1;
+  while (windowStart > 0 && heightOf(samples[windowStart - 1], player) === settledHeight) {
+    windowStart--;
+  }
+  const windowSpan = elapsedSeconds(samples[windowStart], last);
+  const heightKnown = settledHeight != null;
+  const held = heightKnown && windowSpan >= heldTarget;
+  // When no flat rung is demanded, "is it playing" has to be measured across
+  // the whole observation rather than across the flat window -- that window
+  // is a single sample wide while the rung is still moving, and comparing a
+  // sample against itself would report playback as stalled.
+  const advanceFrom = heldTarget > 0 ? samples[windowStart] : samples[0];
+  const advanceBy = Math.max(heldTarget - 2, 1);
+  if (!held || !timeAdvanced(advanceFrom, last, advanceBy)) {
+    if (elapsed < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "rung has not held steady for the stabilization window yet", evidence: { settledHeight, windowSpan } };
+    }
+    return {
+      verdict: "blocked-not-failed",
+      status: "blocked",
+      reason: heldTarget > 0
+        ? `rung never held steady for ${heldTarget}s within ${timeoutSeconds}s`
+        : `no known rung with advancing playback within ${timeoutSeconds}s`,
+      evidence: { settledHeight, windowSpan },
+    };
+  }
+  return {
+    verdict: "passed",
+    status: "settled",
+    reason: heldTarget > 0
+      ? `rung held at ${settledHeight}p for ${windowSpan.toFixed(1)}s before the mutation`
+      : `playing on a known rung (${settledHeight}p, flat for ${windowSpan.toFixed(1)}s) before the mutation`,
+    evidence: { settledHeight, windowSpan },
+  };
+}
+
+// --- reconfiguration's own recovery claim ---------------------------------
+//
+// A ladder-wide reconfiguration used to be measured against a *rank*
+// prediction: whichever rung (by rank, top/middle/bottom) a player was
+// tracking before the mutation, expectedHeightAfterReconfiguration expected
+// the same rank afterward. That model is over-specified and retired. The
+// evidence: with evaluateRungStable confirming the precondition honestly,
+// hls.js held a genuinely flat 180p rung for 8.1s straight -- not a
+// transient pause mid-climb, a real, measured hold -- and still recovered
+// on 360p once the reconfigure-encoder mutation landed. reconfigure-encoder
+// is a full encoder stop+restart (the same shape
+// TestAResolutionChangeKeepsBothProtocolsContinuous already establishes,
+// and what internal/live/player_live_test.go's own --control server does),
+// which drains the buffer and resets ABR's own bandwidth estimate, so on
+// the uncapped connection every reconfiguration/encoder-restart scenario
+// runs over, ABR re-climbs from a cold start and converges wherever the
+// connection allows -- rank is not preserved across that boundary by
+// construction. A scenario asserting it was asserting something the system
+// never promised, and holding the rung flatter or longer cannot make a
+// false claim true.
+//
+// heightsFromSizes/evaluateReconfigurationRecovery replace it with the
+// claim §5.2 of the plan actually states for scenario completion --
+// "advancing currentTime, expected level/quality, and unchanged
+// fatal/stall counters" -- read for reconfiguration as: currentTime
+// advances through and past the boundary; fatal/stall counters are
+// unchanged against the post-startup baseline; the player ends on a height
+// that belongs to the *newly encoded* ladder, not a stale one; and it
+// issued a fragment request after the boundary, so it demonstrably fetched
+// the new init/segments rather than coasting on what was already buffered.
+// That is still a real gate -- it is exactly the shape
+// 23-manual-verification-players-phase-6.md records failing at a
+// reconfiguration boundary (a 10-20s freeze, buffering ahead while frozen,
+// then a jump across the hole) -- it just no longer asserts a rank the
+// system was never going to preserve.
+
+// heightsFromSizes parses a leg->"WxH" map (reconfigure-encoder's own
+// request shape) into the set of heights the new ladder actually encodes.
+export function heightsFromSizes(sizesByLeg) {
+  return Object.values(sizesByLeg || {})
+    .map((wh) => Number(String(wh).split("x")[1]))
+    .filter((h) => Number.isFinite(h));
+}
+
+export function evaluateReconfigurationRecovery({
+  player,
+  baseline,
+  mutateSnapshot,
+  samples,
+  newHeights,
+  freezeSeconds = 8,
+  timeoutSeconds = 40,
+  // Same two parameters evaluateRecoveryAfterMutation uses and for the same
+  // reason: a kill-rendition run that stopped polling the moment currentTime
+  // had advanced 2s past the mutation reported passed while still coasting on
+  // already-buffered content. See that function for what the onset allowance
+  // is and why the floor is a sum rather than a margin.
+  maxOnsetSeconds = 4,
+  minObservationSeconds = freezeSeconds + maxOnsetSeconds,
+  stallGraceSeconds = STALL_GRACE_SECONDS,
+}) {
+  const unfailable = unfailableWindowVerdict({ freezeSeconds, minObservationSeconds, timeoutSeconds });
+  if (unfailable) return unfailable;
+  if (samples.length === 0) {
+    return { verdict: null, status: "pending", reason: "no samples yet" };
+  }
+  const last = samples[samples.length - 1];
+  if (fatalSinceBaseline(baseline, last)) {
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "fatal error after the reconfiguration boundary",
+      evidence: { fatalErrors: last.fatalErrors },
+    };
+  }
+  const elapsedTotal = elapsedSeconds(mutateSnapshot, last);
+  let windowStart = samples[0];
+  for (let i = samples.length - 1; i >= 0; i--) {
+    if (elapsedSeconds(samples[i], last) >= freezeSeconds) {
+      windowStart = samples[i];
+      break;
+    }
+  }
+  const haveFullWindow = elapsedSeconds(windowStart, last) >= freezeSeconds - 0.5;
+  const frozen = haveFullWindow && !timeAdvanced(windowStart, last, 0.5);
+  if (frozen) {
+    if (elapsedTotal < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "currentTime frozen so far; still inside the timeout" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: `currentTime frozen for at least ${freezeSeconds}s across the reconfiguration boundary and did not recover within ${timeoutSeconds}s`,
+      evidence: { frozenAt: windowStart.currentTime, elapsedTotal },
+    };
+  }
+  if (!timeAdvanced(mutateSnapshot, last, 2)) {
+    if (elapsedTotal < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "currentTime has not yet advanced past the boundary" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "currentTime never advanced past the reconfiguration boundary",
+      evidence: { before: mutateSnapshot.currentTime, after: last.currentTime },
+    };
+  }
+  const currentHeight = heightOf(last, player);
+  const onNewLadder = Array.isArray(newHeights) && newHeights.includes(currentHeight);
+  if (!onNewLadder) {
+    if (elapsedTotal < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "decoder height is not yet one of the newly encoded ladder's heights" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "decoder height never matched any rendition of the newly encoded ladder",
+      evidence: { got: currentHeight, newHeights },
+    };
+  }
+  const fragmentRequestsAtMutation = mutateSnapshot.fragmentRequests;
+  const fragmentRequestsNow = last.fragmentRequests;
+  if (!(fragmentRequestsNow > fragmentRequestsAtMutation)) {
+    if (elapsedTotal < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "no fragment request observed since the boundary yet -- may still be coasting on buffer" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "no fragment request followed the reconfiguration boundary -- playback may be coasting on already-buffered content rather than decoding the new Configuration",
+      evidence: { fragmentRequestsAtMutation, fragmentRequestsNow },
+    };
+  }
+  const stalled = stallSecondsAtEnd(samples);
+  if (stalled >= stallGraceSeconds) {
+    if (elapsedTotal < timeoutSeconds) {
+      return {
+        verdict: null,
+        status: "pending",
+        reason: `currentTime has been standing still for ${stalled.toFixed(1)}s; a freeze may be underway, so nothing is settled yet`,
+      };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: `currentTime had been standing still for ${stalled.toFixed(1)}s when the ${timeoutSeconds}s observation budget ran out — short of the ${freezeSeconds}s freeze window, so this is a stall still in progress rather than a confirmed freeze, and either way it is not recovery`,
+      evidence: { stallSeconds: stalled, freezeSeconds, elapsedTotal, currentTime: last.currentTime },
+    };
+  }
+  if (elapsedTotal < minObservationSeconds) {
+    return { verdict: null, status: "pending", reason: "healthy so far, but the minimum observation window has not elapsed yet" };
+  }
+  const advancedTotal = advancedSeconds(mutateSnapshot, last);
+  return {
+    verdict: "passed",
+    status: "settled",
+    reason: `observed for ${elapsedTotal.toFixed(1)}s after the reconfiguration boundary, over which currentTime advanced ${advancedTotal.toFixed(1)}s, on a rendition from the new ladder (${currentHeight}p), with a fragment request after the boundary, no fatal error or freeze, and the playhead moving at the last sample`,
+    evidence: { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: currentHeight, newHeights, fragmentRequestsAtMutation, fragmentRequestsNow },
+  };
+}
+
+// --- DVR seek --------------------------------------------------------------
+//
+// player.seek() (dash) / setting the native currentTime (hls.js, which has
+// no separate seek call of its own — README.md's control surface only names
+// a seek API for dash) is always reachable through
+// window.fluxpackrHarness, so a DVR seek scenario never reports
+// inconclusive-harness: the call either reaches the network (fragmentRequests
+// grows and playback resumes at the target) or it does not, and both are
+// real findings about the player under test, not about the driver.
+export function evaluateDvrSeek({ player, before, atSeek, after, targetTime, tolerance = 3 }) {
+  if (fatalSinceBaseline(before, after)) {
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "fatal error after DVR seek",
+      evidence: { fatalErrors: after.fatalErrors },
+    };
+  }
+  const fragmentsIssued = after.fragmentRequests > atSeek.fragmentRequests;
+  // Reached-target is judged against `atSeek` -- the sample taken
+  // immediately after the seek call -- not `after`, which is deliberately
+  // taken a settle-window later so resumedPlayback below has something to
+  // measure. Comparing `after.currentTime` to the target instead would fail
+  // a seek that landed exactly on target and then correctly kept playing:
+  // measured directly against real Chrome, a working seek reported
+  // currentTime == targetTime at atSeek and ~6s further at after, which is
+  // resumed playback working as intended, not a missed target.
+  const reachedTarget = Math.abs(atSeek.currentTime - targetTime) <= tolerance;
+  const resumedPlayback = timeAdvanced(atSeek, after, 1);
+  if (reachedTarget && fragmentsIssued && resumedPlayback) {
+    return {
+      verdict: "passed",
+      status: "settled",
+      reason: "seek resolved against the manifest timeline and playback resumed",
+      evidence: {
+        targetTime,
+        currentTime: after.currentTime,
+        fragmentsIssued: after.fragmentRequests - atSeek.fragmentRequests,
+      },
+    };
+  }
+  let reason = "playback did not resume after the seek";
+  if (!fragmentsIssued) reason = "player.seek() issued no fragment request for the new position";
+  else if (!reachedTarget) reason = "currentTime never reached the seek target";
+  return {
+    verdict: "measured-not-passed",
+    status: "failed",
+    reason,
+    evidence: {
+      targetTime,
+      currentTimeAtSeek: atSeek.currentTime,
+      currentTimeAfter: after.currentTime,
+      fragmentRequestsAtSeek: atSeek.fragmentRequests,
+      fragmentRequestsAfter: after.fragmentRequests,
+    },
+  };
+}
+
+// --- recovery after an origin-side mutation (kill-rendition,
+// encoder-restart, reconfiguration) ----------------------------------------
+//
+// The three control-dependent scenarios share one shape: something happens
+// to the origin, and the question is whether playback keeps advancing
+// afterward without a fatal error, optionally at a new decoder height
+// (reconfiguration). A currentTime that has not moved for freezeSeconds is
+// read as frozen, not merely rebuffering.
+export function evaluateRecoveryAfterMutation({
+  player,
+  baseline,
+  mutateSnapshot,
+  samples,
+  freezeSeconds = 8,
+  timeoutSeconds = 40,
+  expectedHeight = null,
+  // How long after the mutation a freeze may still *begin* -- how long a
+  // player can coast on already-buffered content before the loss reaches the
+  // playhead. This is the parameter the observation floor below is built out
+  // of, and naming it is half the point: the floor used to be written
+  // `freezeSeconds + 4`, which reads as "the freeze window plus a margin" and
+  // is not what the 4 was doing. A margin on *elapsed time* is not a margin on
+  // *onset*, and at freezeSeconds = 30 the difference was six seconds of
+  // undetectable freeze.
+  maxOnsetSeconds = 4,
+  // A "passed" verdict is withheld until at least this much time has been
+  // observed since the mutation, even once every other condition already
+  // looks healthy. Measured directly: a kill-rendition run that stopped
+  // polling the moment currentTime had advanced 2s past the cut reported
+  // passed while the player was still coasting on already-buffered content
+  // -- the doc-17/23 freeze shape onsets only once that buffer drains,
+  // which this window exists to wait out before calling anything settled.
+  //
+  // A freeze that begins at onset is detectable no earlier than
+  // onset + freezeSeconds, so that sum is the floor, and it is the only value
+  // of it that makes the sentence above true.
+  minObservationSeconds = freezeSeconds + maxOnsetSeconds,
+  stallGraceSeconds = STALL_GRACE_SECONDS,
+}) {
+  const unfailable = unfailableWindowVerdict({ freezeSeconds, minObservationSeconds, timeoutSeconds });
+  if (unfailable) return unfailable;
+  if (samples.length === 0) {
+    return { verdict: null, status: "pending", reason: "no samples yet" };
+  }
+  const last = samples[samples.length - 1];
+  if (fatalSinceBaseline(baseline, last)) {
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "fatal error after mutation",
+      evidence: { fatalErrors: last.fatalErrors },
+    };
+  }
+  const elapsedTotal = elapsedSeconds(mutateSnapshot, last);
+  let windowStart = samples[0];
+  for (let i = samples.length - 1; i >= 0; i--) {
+    if (elapsedSeconds(samples[i], last) >= freezeSeconds) {
+      windowStart = samples[i];
+      break;
+    }
+  }
+  const haveFullWindow = elapsedSeconds(windowStart, last) >= freezeSeconds - 0.5;
+  const frozen = haveFullWindow && !timeAdvanced(windowStart, last, 0.5);
+  if (frozen) {
+    if (elapsedTotal < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "currentTime frozen so far; still inside the timeout" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: `currentTime frozen for at least ${freezeSeconds}s and did not recover within ${timeoutSeconds}s`,
+      evidence: { frozenAt: windowStart.currentTime, elapsedTotal },
+    };
+  }
+  if (expectedHeight != null && heightOf(last, player) !== expectedHeight) {
+    if (elapsedTotal < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "has not reconfigured to the expected height yet" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "decoder height never matched the reconfigured size",
+      evidence: { got: heightOf(last, player), expectedHeight },
+    };
+  }
+  if (!timeAdvanced(mutateSnapshot, last, 2)) {
+    if (elapsedTotal < timeoutSeconds) {
+      return { verdict: null, status: "pending", reason: "currentTime has not yet advanced past the mutation" };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: "currentTime never advanced past the mutation",
+      evidence: { before: mutateSnapshot.currentTime, after: last.currentTime },
+    };
+  }
+  // A pass may not be issued while the playhead is standing still, however
+  // healthy everything else looks and however much time has elapsed. This is
+  // the gate the 34s-against-a-38.3s-freeze pass went through unimpeded.
+  const stalled = stallSecondsAtEnd(samples);
+  if (stalled >= stallGraceSeconds) {
+    if (elapsedTotal < timeoutSeconds) {
+      return {
+        verdict: null,
+        status: "pending",
+        reason: `currentTime has been standing still for ${stalled.toFixed(1)}s; a freeze may be underway, so nothing is settled yet`,
+      };
+    }
+    return {
+      verdict: "measured-not-passed",
+      status: "failed",
+      reason: `currentTime had been standing still for ${stalled.toFixed(1)}s when the ${timeoutSeconds}s observation budget ran out — short of the ${freezeSeconds}s freeze window, so this is a stall still in progress rather than a confirmed freeze, and either way it is not recovery`,
+      evidence: { stallSeconds: stalled, freezeSeconds, elapsedTotal, currentTime: last.currentTime },
+    };
+  }
+  if (elapsedTotal < minObservationSeconds) {
+    return { verdict: null, status: "pending", reason: "healthy so far, but the minimum observation window has not elapsed yet" };
+  }
+  const advancedTotal = advancedSeconds(mutateSnapshot, last);
+  return {
+    verdict: "passed",
+    status: "settled",
+    reason: `observed for ${elapsedTotal.toFixed(1)}s after the mutation, over which currentTime advanced ${advancedTotal.toFixed(1)}s, with no fatal error, no freeze, and the playhead moving at the last sample`,
+    evidence: { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: heightOf(last, player) },
+  };
+}
+
+// --- control refusal --------------------------------------------------
+
+// A scenario that needs a mutation it cannot perform reports blocked-not-
+// failed, never passed — whether --control was never supplied, the endpoint
+// was unreachable, or the server explicitly refused the action.
+export function blockedNotFailedVerdict(reason, evidence = {}) {
+  return { verdict: "blocked-not-failed", status: "blocked", reason, evidence };
+}
+
+// --- combining verdicts across players and repeats ----------------------
+
+const SEVERITY = {
+  passed: 0,
+  "blocked-not-failed": 1,
+  "inconclusive-harness": 2,
+  "measured-not-passed": 3,
+};
+
+// combineVerdicts picks the most severe verdict present. A single failing
+// player or a single failing repeat makes the whole scenario's reported
+// verdict that failure — race-shaped scenarios repeat specifically to catch
+// a failure that does not show up every time, so an intermittent
+// measured-not-passed must not be averaged away by two passing runs.
+export function combineVerdicts(verdicts) {
+  const present = verdicts.filter(Boolean);
+  if (present.length === 0) return "blocked-not-failed";
+  return present.reduce((worst, v) => (SEVERITY[v] > SEVERITY[worst] ? v : worst), present[0]);
+}
+
+// --- --expect-verdict -------------------------------------------------
+
+// outcomeForExpectation is what makes --expect-verdict the success condition
+// rather than a label: player-diagnose passes only when the actual verdict
+// matches what was expected, in either direction. A kill-rendition run that
+// unexpectedly passes must fail loudly here — a superseded finding is news,
+// not a silent green.
+export function outcomeForExpectation(actualVerdict, expectedVerdict) {
+  if (!expectedVerdict) {
+    const ok = actualVerdict === "passed";
+    return { ok, message: ok ? "passed" : `expected passed, got ${actualVerdict}` };
+  }
+  const ok = actualVerdict === expectedVerdict;
+  return {
+    ok,
+    message: ok
+      ? `verdict matched the expectation (${expectedVerdict})`
+      : `expected verdict ${expectedVerdict}, got ${actualVerdict} -- a superseded finding is news, not a silent pass`,
+  };
+}

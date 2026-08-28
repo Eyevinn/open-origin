@@ -10,6 +10,34 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// This file is the ring tier's own contract, in four groups that correspond to
+// four different ways a caller can be wrong to trust a segment.
+//
+// Session and segment lifecycle: numbers are strictly monotonic within a
+// Configuration (ARC-1's idempotency rests on no two runs sharing a key), a
+// replayed write is idempotent rather than a second segment, a growing segment
+// is readable mid-write (OUT-7) and stays correct under many concurrent readers
+// racing one writer, and completing a segment coalesces its chunks and writes
+// through — itself idempotent, and retried by a second Completing call rather
+// than lost when the tier below fails.
+//
+// Fencing (HA-3): a session opened at a stale term is refused at OpenWrite, and
+// a session already open is fenced at its *next* AppendChunk rather than only at
+// its next session — a leader that loses its lease mid-segment does not get to
+// finish that segment. The standalone profile's term 0 takes the identical code
+// path unfenced, which is what HA-1's "same binary" promise means at the call
+// sites, and one channel's term never fences another's (HA-2).
+//
+// Live-reader release: a reader blocked at the live edge of a segment must fail
+// rather than hang when its writer's session closes or the segment is removed
+// out from under it — a stage panic must not become a stuck delivery request —
+// and a session only holds the segments still actually in flight, not every
+// segment it ever opened.
+//
+// The remaining cases — init versioning, a Configuration change opening a new
+// namespace rather than colliding with the old one's numbers, range reads, and
+// reads of positions never written — round out the tier's read side.
+
 const (
 	channelA = api.ChannelID("ch-a")
 	trackV0  = api.TrackID("v0")

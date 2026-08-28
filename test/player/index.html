@@ -33,8 +33,8 @@
   <div class="log" id="log-dash"></div>
 </section>
 
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js"></script>
+<script src="/vendor/hls.js/dist/hls.min.js"></script>
+<script src="/vendor/dashjs/dist/dash.all.min.js"></script>
 <script>
 const channel = new URLSearchParams(location.search).get('channel') || 'ladder';
 document.getElementById('ch').textContent = channel;
@@ -72,17 +72,31 @@ function buffered(video) {
 }
 
 /* ---------- HLS ---------- */
+// window.fluxpackrHarness reads these two refs after the IIFE returns; a
+// player that never loaded (unsupported browser) leaves hlsState.unsupported
+// true rather than undefined, so a driver can tell "no player" from "not
+// snapshotted yet".
+let hlsState = null;
 (function () {
   const video = document.getElementById('v-hls');
   const log = logger('log-hls');
   const stat = document.getElementById('stat-hls');
   const stalls = instrument(video, log, 'hls');
+  // Counted separately from `stalls.error`: every ERROR is logged, but only a
+  // fatal one means the player gave up, which is the fact a scenario asserts.
+  const fatal = { count: 0 };
+  // A fragment request is evidence a control action (a forced switch, a
+  // seek) actually reached the network, distinct from the harness merely
+  // having asked for one.
+  const fragments = { count: 0, lastAt: 0 };
 
   if (!window.Hls || !Hls.isSupported()) {
     log('hls.js unsupported here — use Safari native against the origin directly', true);
+    hlsState = { unsupported: true };
     return;
   }
   const hls = new Hls();
+  hls.on(Hls.Events.FRAG_LOADING, () => { fragments.count++; fragments.lastAt = performance.now(); });
   hls.on(Hls.Events.MANIFEST_PARSED, (_e, d) => {
     log(`manifest: ${d.levels.length} levels ${d.levels.map(l => l.height + 'p@' + Math.round(l.bitrate / 1000) + 'k').join(' ')}`);
     const box = document.getElementById('btn-hls');
@@ -104,7 +118,10 @@ function buffered(video) {
     const l = hls.levels[d.level];
     log(`level switched -> ${d.level} (${l && l.height}p) stalls so far w=${stalls.waiting}`);
   });
-  hls.on(Hls.Events.ERROR, (_e, d) => log(`error ${d.type}/${d.details} fatal=${d.fatal}`, d.fatal));
+  hls.on(Hls.Events.ERROR, (_e, d) => {
+    log(`error ${d.type}/${d.details} fatal=${d.fatal}`, d.fatal);
+    if (d.fatal) fatal.count++;
+  });
   hls.loadSource(`/channels/${channel}/hls/index.m3u8`);
   hls.attachMedia(video);
 
@@ -112,20 +129,35 @@ function buffered(video) {
     const l = hls.levels && hls.levels[hls.currentLevel];
     stat.textContent = `level ${hls.currentLevel}${hls.autoLevelEnabled ? ' (auto)' : ' (forced)'}`
       + ` ${l ? l.height + 'p' : '—'}  buffer ${buffered(video)}s`
-      + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`;
+      + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`
+      + ` fatal ${fatal.count}`;
   }, 1000);
+
+  hlsState = { video, hls, stalls, fatal, fragments };
 })();
 
 /* ---------- DASH ---------- */
+let dashState = null;
 (function () {
   const video = document.getElementById('v-dash');
   const log = logger('log-dash');
   const stat = document.getElementById('stat-dash');
   const stalls = instrument(video, log, 'dash');
+  // dash.js's ERROR event carries no fatal flag the way hls.js's does;
+  // PLAYBACK_ERROR is the video element actually giving up, so that is what
+  // is counted as fatal here.
+  const fatal = { count: 0 };
+  const fragments = { count: 0, lastAt: 0 };
 
-  if (!window.dashjs) { log('dash.js failed to load', true); return; }
+  if (!window.dashjs) { log('dash.js failed to load', true); dashState = { unsupported: true }; return; }
   const player = dashjs.MediaPlayer().create();
   player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
+  player.on(dashjs.MediaPlayer.events.FRAGMENT_LOADING_STARTED, () => {
+    fragments.count++; fragments.lastAt = performance.now();
+  });
+  player.on(dashjs.MediaPlayer.events.PLAYBACK_ERROR, () => {
+    fatal.count++; log('PLAYBACK_ERROR', true);
+  });
   player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
     const list = player.getBitrateInfoListFor('video') || [];
     log(`manifest: ${list.length} representations ${list.map(r => r.height + 'p@' + Math.round(r.bitrate / 1000) + 'k').join(' ')}`);
@@ -164,7 +196,102 @@ function buffered(video) {
       h = list[q] ? list[q].height + 'p' : '—';
     } catch (_) { /* before init */ }
     stat.textContent = `quality ${q} ${h}  buffer ${buffered(video)}s`
-      + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`;
+      + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`
+      + ` fatal ${fatal.count}`;
   }, 1000);
+
+  dashState = { video, player, stalls, fatal, fragments };
 })();
+
+/* ---------- window.fluxpackrHarness ----------
+ * A structured surface next to the DOM stats above, not instead of them —
+ * both read the same counters (`stalls`, `fatal`, `fragments`) so a driven
+ * run and a hand-read screen cannot disagree. Kept additive: nothing here
+ * changes what #stat-* or #log-* show.
+ */
+function seekableRange(video) {
+  const s = video.seekable;
+  if (!s || !s.length) return null;
+  return { start: s.start(0), end: s.end(s.length - 1) };
+}
+
+function hlsSnapshot() {
+  if (!hlsState || hlsState.unsupported) return { unsupported: true };
+  const { video, hls, stalls, fatal, fragments } = hlsState;
+  const level = hls.levels ? hls.levels[hls.currentLevel] : undefined;
+  return {
+    level: hls.currentLevel,
+    levelHeight: level ? level.height : null,
+    levels: (hls.levels || []).map(l => ({ height: l.height, bitrate: l.bitrate })),
+    auto: hls.autoLevelEnabled,
+    currentTime: video.currentTime,
+    playbackRate: video.playbackRate,
+    bufferAhead: Number(buffered(video)),
+    readyState: video.readyState,
+    networkState: video.networkState,
+    waiting: stalls.waiting,
+    stalled: stalls.stalled,
+    error: stalls.error,
+    fatalErrors: fatal.count,
+    fragmentRequests: fragments.count,
+    lastFragmentRequestAt: fragments.lastAt,
+    seekable: seekableRange(video),
+  };
+}
+
+function dashSnapshot() {
+  if (!dashState || dashState.unsupported) return { unsupported: true };
+  const { video, player, stalls, fatal, fragments } = dashState;
+  let quality = null, height = null, list = [], auto = null;
+  try {
+    quality = player.getQualityFor('video');
+    list = (player.getBitrateInfoListFor('video') || []).map(r => ({ height: r.height, bitrate: r.bitrate }));
+    height = list[quality] ? list[quality].height : null;
+  } catch (_) { /* before STREAM_INITIALIZED */ }
+  try {
+    auto = player.getSettings().streaming.abr.autoSwitchBitrate.video;
+  } catch (_) { /* before init */ }
+  return {
+    quality,
+    qualityHeight: height,
+    qualities: list,
+    auto,
+    currentTime: video.currentTime,
+    playbackRate: video.playbackRate,
+    bufferAhead: Number(buffered(video)),
+    readyState: video.readyState,
+    networkState: video.networkState,
+    waiting: stalls.waiting,
+    stalled: stalls.stalled,
+    error: stalls.error,
+    fatalErrors: fatal.count,
+    fragmentRequests: fragments.count,
+    lastFragmentRequestAt: fragments.lastAt,
+    seekable: seekableRange(video),
+  };
+}
+
+// The players' own switch/seek APIs, never the video element: `hls.nextLevel`
+// switches at the next segment boundary without flushing the buffer;
+// dash.js's equivalent is `setQualityFor` with ABR off, and its DVR seek is
+// `player.seek()`, which resolves against the manifest's timeline rather
+// than the element's (possibly still-empty) `seekable` range.
+window.fluxpackrHarness = {
+  snapshot() {
+    return { hls: hlsSnapshot(), dash: dashSnapshot(), at: performance.now() };
+  },
+  hls: {
+    auto: () => { if (hlsState && hlsState.hls) hlsState.hls.nextLevel = -1; },
+    nextLevel: (level) => { if (hlsState && hlsState.hls) hlsState.hls.nextLevel = level; },
+  },
+  dash: {
+    auto: (enabled) => {
+      if (dashState && dashState.player) {
+        dashState.player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: enabled } } } });
+      }
+    },
+    quality: (level) => { if (dashState && dashState.player) dashState.player.setQualityFor('video', level); },
+    seek: (offset) => { if (dashState && dashState.player) dashState.player.seek(offset); },
+  },
+};
 </script>

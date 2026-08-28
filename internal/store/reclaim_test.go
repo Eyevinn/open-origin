@@ -13,6 +13,17 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
+// This file is the crash-recovery sweep itself: what a footer-less
+// (SIGKILL-truncated) pack under a configured channel gets unlinked, what a
+// committed pack — whether under a configured, unconfigured, or unmarked
+// segdir — gets kept and re-credited against the quota, that a kept pack
+// still ages out under the ordinary window/eviction policy rather than
+// pinning bytes forever, and that a second sweep of the same volume refuses
+// instead of double-counting. cmd/fluxpackr's reclaim_test.go (same
+// basename) is the composition root's half: the startup log sentence each of
+// these outcomes must produce, so an operator reading one line knows which
+// of "reclaimed", "kept", or "left alone" actually happened.
+
 // seedPreviousRun writes what a crash left on the volume: a marked segdir
 // holding one channel's *footer-less* packs under one ConfigID — the file a
 // SIGKILL mid-partition reliably produces, which is also the only kind of pack
@@ -121,7 +132,7 @@ func volumeBytes(t *testing.T, dir string) int64 {
 func newSpillIn(t *testing.T, dir string) *Spill {
 	t.Helper()
 
-	return newSpillWith(t, dir, 120*time.Second, 0, nil)
+	return newSpillWith(t, dir, 40*time.Second, 0, nil)
 }
 
 // newSpillWith is a tier over a directory that already has content, which is
@@ -230,7 +241,7 @@ func TestAPreviousRunsPacksAreReclaimedAndTheVolumeIsSmaller(t *testing.T) {
 // statement order, because an ordering that is only true at one call site is one
 // refactor away from not being true at all.
 func TestReclamationRefusesOnceTheTierHasWritten(t *testing.T) {
-	memStore, spill, dir := spilling(t, 120*time.Second, 0, nil)
+	memStore, spill, dir := spilling(t, 40*time.Second, 0, nil)
 	markSegDir(t, dir)
 	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
 
@@ -404,12 +415,12 @@ func TestKeptBytesCountAgainstTheQuota(t *testing.T) {
 	size := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
 
 	reporter := newRecordingReporter()
-	spill := newSpillWith(t, dir, 120*time.Second, size, reporter)
+	spill := newSpillWith(t, dir, 40*time.Second, size, reporter)
 	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
 		t.Fatalf("ReclaimPreviousRuns: %v", err)
 	}
 
-	memStore := memoryOver(spill, 120*time.Second)
+	memStore := memoryOver(spill, 40*time.Second)
 	writeSegmentsFrom(t, openSession(t, memStore, 0), 5*testPartition, 5*testPartition+2)
 
 	if len(reporter.packsRefused()) == 0 {
@@ -437,7 +448,7 @@ func TestAKeptPartitionLeavesOnTheOrdinaryWindowPolicy(t *testing.T) {
 	// window = one partition, so resident = 2: at partition 8 everything below
 	// partition 7 has left the window, and the kept pack at partition 0 is a
 	// long way below it.
-	const window = 30 * time.Second
+	const window = 10 * time.Second
 	spill := newSpillWith(t, dir, window, 0, nil)
 	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
 		t.Fatalf("ReclaimPreviousRuns: %v", err)
@@ -474,13 +485,13 @@ func TestAKeptPackThisRunOverwritesIsCountedOnce(t *testing.T) {
 	dir := t.TempDir()
 	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
 
-	spill := newSpillWith(t, dir, 120*time.Second, 0, nil)
+	spill := newSpillWith(t, dir, 40*time.Second, 0, nil)
 	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
 		t.Fatalf("ReclaimPreviousRuns: %v", err)
 	}
 
 	// Straight back into partition 0, the partition the previous run had open.
-	memStore := memoryOver(spill, 120*time.Second)
+	memStore := memoryOver(spill, 40*time.Second)
 	writeSegmentsFrom(t, openSession(t, memStore, 0), 0, 2*testPartition)
 
 	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {

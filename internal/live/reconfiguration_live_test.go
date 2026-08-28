@@ -3,6 +3,7 @@
 package live
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -13,9 +14,50 @@ import (
 	"time"
 )
 
+// This file is the live resolution-change boundary scenario, and it is the one
+// that found the Period-truncation defect this codebase's Phase 4 closing
+// assessment describes: a Configuration's Period start snapped down by
+// ADR-0002's grid rule, combined with a 500ms chunk duration, let two
+// reconfigurations inside one 2s cell hand over at the same position and
+// silently drop a Period a dynamic MPD had already published. The pattern is
+// two directions at once: a resolution-change cycle run in both directions,
+// with the DASH Period accumulation, HLS non-emptiness, discontinuity-sequence
+// monotonicity, and Configuration-path routing asserted continuously by
+// hlsContinuityMonitor rather than only at the boundary — a monitor that only
+// sampled at hand-picked instants could miss exactly the window this defect
+// lived in.
+
 var configPathPattern = regexp.MustCompile(`\.\./([0-9]+)/v1080/`)
 var discontinuitySequencePattern = regexp.MustCompile(`#EXT-X-DISCONTINUITY-SEQUENCE:([0-9]+)`)
 var periodIDPattern = regexp.MustCompile(`<Period[^>]+id="([^"]+)"`)
+
+// newestPeriod is the last <Period> in an MPD — the one a reconfiguration just
+// minted — and the only part of the document that can be evidence that *this*
+// cycle's format has landed.
+//
+// The distinction is not pedantic, it is the whole correctness of the settle
+// condition below. An MPD accumulates Periods by design: a resolution the
+// channel carried three cycles ago is still described in the document, so
+// "the MPD mentions 640x360" is a fact about the channel's whole history and
+// not about its present. This test's own cycle 2 asks for exactly the ladder
+// the harness's default feed already produced before cycle 1 — 640x360,
+// 480x270, 320x180 (startFeedWithSizes' defaults) — so the retained first
+// Period matches cycle 2's intended dimensions in full, and a whole-document
+// check reports "settled" in the window after the feed restarted and before
+// the new Configuration exists. Periods then have not accumulated and the
+// boundary assertion below fails on a manifest that was simply read too early.
+//
+// Scoping to the newest Period makes the check say what it means: the ladder
+// the channel is serving *now* has the intended format. Under -parallel that
+// early window is wide enough to hit in an ordinary run; it was always
+// reachable.
+func newestPeriod(mpd []byte) string {
+	last := bytes.LastIndex(mpd, []byte("<Period"))
+	if last < 0 {
+		return ""
+	}
+	return string(mpd[last:])
+}
 
 func mustURL(raw string) *url.URL { parsed, _ := url.Parse(raw); return parsed }
 func firstError(errs ...error) error {
@@ -211,6 +253,7 @@ func (m *hlsContinuityMonitor) snapshot() hlsContinuityEvidence {
 }
 
 func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, "reconfigure")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	var initialMPD []byte
@@ -265,9 +308,12 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 				t.Fatalf("cycle %d observed an empty HLS playlist while polling the boundary\n%s", cycle+1, playlist)
 			}
 			wantDimensions := []string{`width="` + strings.Split(sizes[0], "x")[0] + `" height="` + strings.Split(sizes[0], "x")[1] + `"`, `width="` + strings.Split(sizes[1], "x")[0] + `" height="` + strings.Split(sizes[1], "x")[1] + `"`, `width="` + strings.Split(sizes[2], "x")[0] + `" height="` + strings.Split(sizes[2], "x")[1] + `"`}
+			// Against the newest Period only — see newestPeriod for why the
+			// accumulated document cannot answer this question.
+			current := newestPeriod(mpd)
 			complete := true
 			for _, dimension := range wantDimensions {
-				complete = complete && strings.Contains(string(mpd), dimension)
+				complete = complete && strings.Contains(current, dimension)
 			}
 			observation := fmt.Sprintf("dash=%d periods=%d hls=%d positions=%d\nMPD:\n%s\nHLS:\n%s", dashStatus, periods, hlsStatus, len(positions), mpd, playlist)
 			if complete && dashStatus == 200 && hlsStatus == 200 && len(positions) > 0 {
@@ -358,6 +404,7 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 }
 
 func TestDeclaredHLSMediaPlaylistsIncludesVariantsAndRenditions(t *testing.T) {
+	t.Parallel()
 	master := []byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",URI=\"a-main.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"audio\"\nv1080.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO=\"audio\"\nsub/v720.m3u8\n")
 	playlists, err := declaredHLSMediaPlaylists(mustURL("http://example.test/live/index.m3u8"), master)
 	want := []string{"http://example.test/live/a-main.m3u8", "http://example.test/live/v1080.m3u8", "http://example.test/live/sub/v720.m3u8"}

@@ -11,6 +11,13 @@ import (
 // The two properties below are the whole contract a Transform has, and the two
 // M1's real demuxer must not lose: it closes the channel it owns exactly when it
 // is done with it, on either of the two ways a pipeline ends.
+//
+// internal/packager's null_test.go (same basename) asserts the identical two
+// properties for its own Transform, kept separate rather than shared because the
+// two packages diverge completely in M1. internal/ingest's null_test.go asserts
+// the equivalent contract for a Source instead of a Transform — heartbeat rate
+// rather than close-on-input-close — since a Source has no input channel to
+// close on.
 
 func TestTheNullDemuxClosesItsOutputWhenItsInputCloses(t *testing.T) {
 	in := make(chan api.MediaUnit)

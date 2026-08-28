@@ -52,9 +52,12 @@ const (
 // it survives; the rest are standards a trace legitimately cites in prose. This
 // is the same rule freeze_test.go applies, and the two must agree — a trace that
 // satisfies the gate has to appear in the table it publishes.
+// internal/requirementids_test.go checks that agreement by AST, along with
+// internal/charter_test.go's identical split, rather than leaving it to this
+// comment.
 var (
 	requirementID   = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,7})-\d{1,4}\b`)
-	notRequirements = []string{"ADR", "SCTE", "RFC", "CTA", "ISO", "EN"}
+	notRequirements = []string{"ADR", "AES", "CEA", "CTA", "EN", "ISO", "RFC", "SCTE"}
 )
 
 // loadList is NFR-11's downstream load list: the pressures the frozen seams were

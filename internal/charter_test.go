@@ -37,10 +37,12 @@ const (
 // naming the decision that governs a package is welcome, but a charter that
 // cites only ADRs has not said which requirements it answers to.
 //
-// The same split is made in pkg/api/freeze_test.go, for the same reason.
+// The same split is made in pkg/api/freeze_test.go and pkg/api/gen.go, for the
+// same reason; internal/requirementids_test.go checks by AST that all three
+// agree, so this is a checked property and not just a comment that says so.
 var (
 	requirementID   = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,7})-\d{1,4}\b`)
-	notRequirements = []string{"ADR", "SCTE", "RFC", "CTA", "CEA", "ISO", "EN", "AES"}
+	notRequirements = []string{"ADR", "AES", "CEA", "CTA", "EN", "ISO", "RFC", "SCTE"}
 )
 
 // sketchPackages is the module layout the Architecture Sketch fixed
@@ -48,10 +50,12 @@ var (
 // that a package going missing is a test failure and not a slow discovery: the
 // point of creating all of them in M0 is that the map is complete.
 //
-// internal/config and internal/testgolden are deliberately absent. The sketch
-// puts configuration in cmd/ and knows nothing of a test harness; both are the
-// technical design's additions, and both are covered by the charter walk below
-// like every other package.
+// internal/config, internal/testgolden, internal/testinventory and
+// internal/testsupport are deliberately absent. The sketch puts configuration
+// in cmd/ and knows nothing of a test harness; all four are later additions —
+// the technical design's, and the M1 test-improvements plan's — and all four are
+// covered by the charter walk below like every other package. Absent from this
+// list means "the sketch did not fix it", never "exempt from a charter".
 var sketchPackages = []string{
 	"ads", "crypto", "dash", "demux", "gen", "ha", "hls", "hub", "ingest",
 	"media", "monitor", "moq", "output", "packager", "store", "subs",

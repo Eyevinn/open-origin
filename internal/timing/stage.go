@@ -204,6 +204,38 @@ type StageOptions struct {
 	// discontinuity it might also be evidence of.
 	PlausibilityTolerance time.Duration
 
+	// PaceToArrival holds a placed unit until the wall clock has passed the grid
+	// instant it landed on, so a live ingest's grid can never run ahead of real
+	// time.
+	//
+	// It is false by default, and the default is the one that matters: a capture
+	// replayed as fast as a socket will take it is *meant* to be ahead of the
+	// clock — TestABurstDeliveredFeedIsNotADiscontinuity is that case, and pacing
+	// it would turn a thirty-second replay into a thirty-second test. So this is
+	// stated by whatever built the ingest rather than derived here. internal/ingest
+	// binding a UDP socket cannot stand in for it: internal/channel's socket test
+	// binds one too and blasts a committed capture through it.
+	//
+	// What it is for was measured. `ffmpeg` opens a feed faster than real time —
+	// `speed=2.37x` over the first second, before -re pacing settles — and then
+	// paces at 1x, so the lead it gained never decays. Every unit after it is
+	// placed at a grid position the clock has not reached, and a restart, whose
+	// anchor ADR-0002 snaps from the resumed IDR's *arrival*, then opens its
+	// Interval behind positions the channel already published. Both Intervals
+	// claim those positions and the store refuses the second: "segment numbers
+	// are strictly monotonic per configuration and track", with both browser
+	// players wedged on the result.
+	//
+	// A unit is held, never moved and never dropped for being early: TIME-8
+	// forbids rewriting its PTS, and its grid position is correct — it is only
+	// early. See emit.
+	PaceToArrival bool
+
+	// MaxLead bounds the media a paced stage holds ahead of the clock. Zero means
+	// defaultMaxLead. Past it the oldest unit is handed downstream early, which is
+	// what an unpaced stage does with every unit (ING-12).
+	MaxLead time.Duration
+
 	// Report receives the plausibility clamp's one SLI. Nil reports nothing.
 	Report Reporter
 }
@@ -237,6 +269,14 @@ func (o StageOptions) maxSuspect() int {
 		return o.MaxSuspect
 	}
 	return defaultMaxSuspect
+}
+
+// maxLead is the configured pacing bound, or its default.
+func (o StageOptions) maxLead() time.Duration {
+	if o.MaxLead > 0 {
+		return o.MaxLead
+	}
+	return defaultMaxLead
 }
 
 // defaultPlausibilityTolerance is generous against ordinary encoder buffering,
@@ -273,6 +313,24 @@ const defaultMaxHeld = 512
 // rather than a duration because a duration is not a bound a buffer can hold
 // itself to without a clock it does not have.
 const defaultMaxSuspect = 256
+
+// defaultMaxLead bounds the media a paced stage holds ahead of the wall clock.
+//
+// It is sized against the two feeds that legitimately get ahead and against the
+// one that does it on purpose. A live encoder opening its feed gains a second or
+// two before its pacing settles — 1.4 s at the measured `speed=2.37x` over one
+// second — and a receiver catching up after a stall gains however long the stall
+// lasted, which for the reorder window and the redial backoff beneath this stage
+// is seconds rather than minutes. Thirty seconds clears both by an order of
+// magnitude while leaving the queue's cost a duration times a bitrate: a few tens
+// of megabytes for a channel provisioned at a few Mbps, the same order as the
+// evidence buffer's worst case.
+//
+// The other feed is a sender blasting a file at a hundred times real time, which
+// would ask this stage to hold minutes of frames. Past the bound it is published
+// early instead — the behaviour of every unpaced stage — so the degradation is
+// backwards into what this channel did yesterday rather than into something new.
+const defaultMaxLead = 30 * time.Second
 
 // Stage runs the anchoring stage. It owns and closes the channel it returns, and
 // closes it when its input closes or ctx is cancelled — the same ownership
@@ -432,6 +490,34 @@ type stage struct {
 	built bool
 
 	anchor Anchor
+
+	// arrived is the newest arrival stamp this stage has seen, on any track: the
+	// wall clock as the stream itself reports it.
+	//
+	// Per channel, and it is the one field on this struct that is per channel
+	// *because* it is not about any track. A clock is not a property of an
+	// elementary stream, and taking the newest of all of them is what keeps one
+	// track's silence from stopping the other tracks' pacing — internal/ingest
+	// stamps every unit of every branch from the node's single clock as it reads
+	// the socket, so any track's newest arrival is as good a reading as another's.
+	arrived time.Time
+
+	// paced is the delay line PaceToArrival adds: units placed on grid positions
+	// the clock has not reached, in the order they were placed, released as it
+	// does. Empty on an unpaced stage and on a live feed arriving at its own
+	// rate — see emit.
+	paced []pacedUnit
+}
+
+// pacedUnit is one unit waiting for its own grid position, and the instant it is
+// waiting for. The instant is carried rather than recomputed because GridUnit
+// holds the segment and not the grid time it was derived from, and because the
+// anchor that produced it may be gone by the time this is read.
+type pacedUnit struct {
+	unit GridUnit
+
+	// at is the wall-clock instant this unit's grid position names.
+	at time.Time
 }
 
 // suspicion is one track's held run.
@@ -489,6 +575,19 @@ func newStage(o StageOptions) (*stage, error) {
 // forward places one unit and sends whatever that made emittable. It reports false
 // when the context ended mid-send, which is the only way it stops early.
 func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- GridUnit) bool {
+	// Before the declared-track check, because a datagram that arrived is a
+	// reading of the clock whichever elementary stream it carried.
+	if unit.ArrivalTS.After(s.arrived) {
+		s.arrived = unit.ArrivalTS
+	}
+
+	// The clock moved, so whatever it has now reached goes out — here rather than
+	// only in emit, so a stretch of units this stage drops or holds as evidence
+	// still lets the queue advance behind them.
+	if !s.drainPaced(ctx, out) {
+		return false
+	}
+
 	track, declared := s.options.Tracks[unit.TrackID]
 	if !declared {
 		// An undeclared track is the demux's business to report, not this stage's
@@ -1277,6 +1376,12 @@ func (s *stage) reanchor(ctx context.Context, track api.TrackID, out chan<- Grid
 	// stale fact veto the next legitimate re-anchor.
 	s.lastPlaced, s.lastAgreed = nil, nil
 
+	// And the media the pacer was still holding for the old anchor goes with it.
+	// It maps at or above the boundary the closed Interval ends at, and the clock
+	// never reached it, so it was never published and nothing can place it now —
+	// see discardPaced.
+	s.discardPaced()
+
 	// Reconfigure rather than re-anchor when the run restated a parameter set.
 	// Which of the two it really is depends on whether that epoch is *new*, and
 	// the only thing holding the epoch to compare against is the open
@@ -1438,12 +1543,108 @@ func (s *stage) place(
 		Boundary: boundary,
 	}
 
+	if !s.emit(ctx, placed, s.grid.InstantOf(gridTime, trackGrid.Timescale), out) {
+		return false, false
+	}
+	s.placedOn(unit)
+	return true, true
+}
+
+// emit hands one placed unit downstream, or holds it while the wall clock is
+// still short of the grid position it landed on.
+//
+// **What holding is for.** A feed delivered faster than it plays places media at
+// positions the clock has not reached — sixteen seconds of media in four seconds
+// of arrival puts the newest frame twelve seconds in the future — and every one
+// of those positions is then *published*: written to the store, advertised in a
+// manifest, and counted as this Configuration's. A restart is what turns that
+// into a defect. Its anchor is snapped from the resumed IDR's wall-clock arrival
+// (ADR-0002), which is behind those positions, so the resuming Interval writes
+// into cells the closed one already owns and the store refuses them one at a
+// time. Measured live, 2026-08-26: `a-main segment 893888384 follows 893888387`,
+// hls.js fatal, dash.js frozen for a whole forty-second window.
+//
+// **Why a queue and not a clamp.** The unit's grid position is not wrong — TIME-8
+// forbids rewriting the PTS that produced it, and the position is exactly where
+// this media belongs. It is only early. So it waits, in arrival order, and goes
+// out unchanged. Nothing here reports an SLI: a unit waiting for its own position
+// is content, not a feed whose timestamps disagree with when they arrived.
+//
+// **Why the order is safe.** Grid time rises with PTS and the clock only moves
+// forward, so a unit whose position the clock has reached can never sit behind
+// one whose position it has not: releasing from the front and stopping at the
+// first that is not ready preserves both the arrival order the merge produced and
+// the per-track order the store's monotonic cursor requires.
+//
+// **Why the comparison is strict.** A unit whose grid instant is exactly the
+// clock is the first unit of the position the clock has just entered, and
+// ADR-0002 snaps a re-anchor *down* to that same boundary — so on a feed whose
+// arrivals land on grid boundaries, releasing it is the difference between an
+// Interval about to close opening the very position the next one will anchor at
+// and not. Off a boundary the two do share that one cell, and what makes that
+// safe rather than a refusal is that nothing can have completed it yet: the
+// arithmetic is in internal/timing's pace_test.go, on
+// TestAClosedIntervalPublishesNothingAboveWhereTheResumingOneAnchored.
+func (s *stage) emit(ctx context.Context, placed GridUnit, at time.Time, out chan<- GridUnit) bool {
+	if !s.options.PaceToArrival || placed.Unit.ArrivalTS.IsZero() {
+		// A unit carrying no arrival stamp holds no evidence about the clock, and
+		// deciding on a fact this stage does not have is what drift already
+		// declines to do.
+		return s.deliver(ctx, placed, out)
+	}
+	s.paced = append(s.paced, pacedUnit{unit: placed, at: at})
+	return s.drainPaced(ctx, out)
+}
+
+// drainPaced releases every unit the clock has reached, oldest first, plus
+// whatever the bound will not let the queue keep.
+func (s *stage) drainPaced(ctx context.Context, out chan<- GridUnit) bool {
+	for len(s.paced) > 0 && (s.paced[0].at.Before(s.arrived) || s.overlong()) {
+		head := s.paced[0]
+		s.paced[0] = pacedUnit{}
+		s.paced = s.paced[1:]
+		if !s.deliver(ctx, head.unit, out) {
+			return false
+		}
+	}
+	return true
+}
+
+// overlong reports whether the queue holds more media than MaxLead allows. The
+// span is measured between the oldest and newest positions waiting rather than
+// against the clock, because it is the queue's own cost that is being bounded and
+// releasing the oldest is what reduces it (ING-12).
+func (s *stage) overlong() bool {
+	return s.paced[len(s.paced)-1].at.Sub(s.paced[0].at) > s.options.maxLead()
+}
+
+// discardPaced drops the queue, keeping the parameter sets of every unit in it.
+//
+// It is the answer to a question with no other answer: the units are mapped by an
+// anchor this stage has just abandoned, onto positions at or above the boundary
+// its Interval closed at, and the clock never reached them so nothing published
+// them. There is no Interval left that could place them — the closed one ends at
+// that boundary and the new one begins there — which is the same rule place
+// applies below an Interval's own start, from the other side.
+//
+// Silent, for the reason place's Interval drop is: media that no Interval was
+// open for was never that Interval's to produce, and the sets it carried are
+// what a Configuration is described from, so those go on to the next unit of the
+// track (see drop).
+func (s *stage) discardPaced() {
+	for _, waiting := range s.paced {
+		s.drop(waiting.unit.Unit)
+	}
+	s.paced = nil
+}
+
+// deliver is the send itself, and the one place this stage writes to its output.
+func (s *stage) deliver(ctx context.Context, placed GridUnit, out chan<- GridUnit) bool {
 	select {
 	case <-ctx.Done():
-		return false, false
+		return false
 	case out <- placed:
-		s.placedOn(unit)
-		return true, true
+		return true
 	}
 }
 
@@ -1455,10 +1656,19 @@ func (s *stage) place(
 // judge on its own. Dropping them instead would lose the tail of every channel
 // that stopped mid-anomaly, which is the one moment a reader most wants the
 // record to be complete.
+// A unit the pacer is still holding is dropped rather than released, which is the
+// opposite reading of the same moment and deliberately so. The evidence buffer
+// holds *content whose position is already decided*; the pacer holds content
+// whose position the clock has not reached, and the input has closed, so nothing
+// will ever make it current. Releasing it would leave the channel's last act a
+// span of media published into the future — which is exactly the state a
+// restarting channel must not find, because its own anchor will be snapped from
+// an arrival behind it.
 func (s *stage) flush(ctx context.Context, out chan<- GridUnit) {
 	for _, track := range s.heldTracks() {
 		if !s.release(ctx, s.take(track), BoundaryNone, out) {
 			return
 		}
 	}
+	s.discardPaced()
 }

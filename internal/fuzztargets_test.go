@@ -11,6 +11,17 @@ import (
 	"testing"
 )
 
+// This file is the AST gate that keeps fuzz-targets.txt — the enumeration
+// the nightly fuzzing job iterates — equal to what the source actually
+// declares, in both directions and as a whole-list comparison so order and
+// duplication are covered by the same check as membership. It is the
+// pattern internal/fixtureclaims_test.go's fixture-claim gate and
+// internal/testinventory's own self-tests copy: a hand-maintained
+// enumeration a CI job trusts blindly is a lane that silently stops covering
+// the moment a target is added and the list is not, so the check lives here
+// where a developer finds out before the push rather than in a workflow that
+// holds no knowledge of its own.
+
 // fuzzTargetsFile is the enumeration the nightly fuzzing job iterates, and
 // moduleRoot is where this test looks for the targets it must enumerate. The
 // file lives beside this test because this test is the only reason it can be
