@@ -5,7 +5,7 @@
 <BrandEntry AlternateBrand="dash"/>
 <BrandEntry AlternateBrand="iso6"/>
 </FileTypeBox>
-<MovieBox Size="643" Type="moov" Specification="p12" Container="file" >
+<MovieBox Size="645" Type="moov" Specification="p12" Container="file" >
 <MovieHeaderBox Size="108" Type="mvhd" Version="0" Flags="0" Specification="p12" Container="moov" CreationTime="0" ModificationTime="0" TimeScale="90000" Duration="0" NextTrackID="2">
 </MovieHeaderBox>
 <MovieExtendsBox Size="40" Type="mvex" Specification="p12" Container="moov" >
@@ -13,16 +13,16 @@
 <DefaultSampleFlags IsLeading="0" SampleDependsOn="0" SampleIsDependedOn="0" SampleHasRedundancy="0" SamplePadding="0" SampleSync="1" SampleDegradationPriority="0"/>
 </TrackExtendsBox>
 </MovieExtendsBox>
-<TrackBox Size="487" Type="trak" Specification="p12" Container="moov" >
+<TrackBox Size="489" Type="trak" Specification="p12" Container="moov" >
 <TrackHeaderBox Size="92" Type="tkhd" Version="0" Flags="7" Specification="p12" Container="trak extk" CreationTime="0" ModificationTime="0" TrackID="1" Duration="0" Width="480.00" Height="270.00">
 <Matrix m11="0x00010000" m12="0x00000000" m13="0x00000000" m21="0x00000000" m22="0x00010000" m23="0x00000000" m31="0x00000000" m32="0x00000000" m33="0x40000000"/>
 </TrackHeaderBox>
-<MediaBox Size="387" Type="mdia" Specification="p12" Container="trak" >
+<MediaBox Size="389" Type="mdia" Specification="p12" Container="trak" >
 <MediaHeaderBox Size="32" Type="mdhd" Version="0" Flags="0" Specification="p12" Container="mdia" CreationTime="0" ModificationTime="0" TimeScale="240000" Duration="0" LanguageCode="und">
 </MediaHeaderBox>
 <HandlerBox Size="52" Type="hdlr" Version="0" Flags="0" Specification="p12" Container="mdia meta minf" hdlrType="vide" Name="mp4ff video handler" reserved1="0" reserved2="data:application/octet-string,000000000000000000000000">
 </HandlerBox>
-<MediaInformationBox Size="295" Type="minf" Specification="p12" Container="mdia" >
+<MediaInformationBox Size="297" Type="minf" Specification="p12" Container="mdia" >
 <VideoMediaHeaderBox Size="20" Type="vmhd" Version="0" Flags="1" Specification="p12" Container="minf" >
 </VideoMediaHeaderBox>
 <DataInformationBox Size="36" Type="dinf" Specification="p12" Container="minf meta" >
@@ -32,13 +32,13 @@
 </URLDataEntryBox>
 </DataReferenceBox>
 </DataInformationBox>
-<SampleTableBox Size="231" Type="stbl" Specification="p12" Container="minf" >
-<SampleDescriptionBox Size="155" Type="stsd" Version="0" Flags="0" Specification="p12" Container="stbl" >
-<AVCSampleEntryBox Size="139" Type="avc1" Specification="p15" Container="stsd"  DataReferenceIndex="1" Width="480" Height="270" XDPI="72" YDPI="72" BitDepth="24" CompressorName="mp4ff video packager"
+<SampleTableBox Size="233" Type="stbl" Specification="p12" Container="minf" >
+<SampleDescriptionBox Size="157" Type="stsd" Version="0" Flags="0" Specification="p12" Container="stbl" >
+<AVCSampleEntryBox Size="141" Type="avc1" Specification="p15" Container="stsd"  DataReferenceIndex="1" Width="480" Height="270" XDPI="72" YDPI="72" BitDepth="24" CompressorName="mp4ff video packager"
 >
-<AVCConfigurationBox Size="53" Type="avcC" Specification="p15" Container="avc1 avc2 avc3 avc4 encv resv ipco dva1 dvav" >
-<AVCDecoderConfigurationRecord configurationVersion="1" AVCProfileIndication="100" profile_compatibility="0" AVCLevelIndication="31" nal_unit_size="4" chroma_format="YUV 4:2:0" luma_bit_depth="8" chroma_bit_depth="8">
-<SequenceParameterSet size="24" content="data:application/octet-string,6764001FACD941E08FEB0110000003E90000BB80F1831960"/>
+<AVCConfigurationBox Size="55" Type="avcC" Specification="p15" Container="avc1 avc2 avc3 avc4 encv resv ipco dva1 dvav" >
+<AVCDecoderConfigurationRecord configurationVersion="1" AVCProfileIndication="100" profile_compatibility="0" AVCLevelIndication="21" nal_unit_size="4" chroma_format="YUV 4:2:0" luma_bit_depth="8" chroma_bit_depth="8">
+<SequenceParameterSet size="26" content="data:application/octet-string,67640015ACD941E08FEB011000000300100000030320F162D960"/>
 <PictureParameterSet size="6" content="data:application/octet-string,68EBE3CB22C0"/>
 </AVCDecoderConfigurationRecord>
 </AVCConfigurationBox>

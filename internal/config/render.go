@@ -16,19 +16,12 @@ import (
 // built-in defaults, every layer of the precedence chain, and (from the next
 // milestone) template unification — instead of a second rendering that can
 // disagree with the first.
-
-// redactedPlaceholder is what a secret-bearing field renders as. It is not a
-// value a schema would accept, so a redacted rendering cannot be fed back in and
-// mistaken for the real document.
-const redactedPlaceholder = "<redacted>"
-
-// secretAttribute marks a field whose value must never leave the process
-// (OPS-5). At M0 nothing carries it: a secret enters as a #SecretRef, so the
-// effective rendering shows the reference and there is no value to hide. The
-// marker exists for the first field that cannot be a reference — a DRM or
-// archive credential a later milestone accepts inline — so that redaction is a
-// property of the config boundary rather than a rule each new field remembers.
-const secretAttribute = "secret"
+//
+// There is no redaction pass here, and that is a property of the schema rather
+// than an oversight: a secret can only enter as a #SecretRef (OPS-5), so the
+// effective rendering shows where a secret comes from and never holds a value
+// to hide. The first field a later milestone accepts inline is where a
+// redaction walk comes back.
 
 // syntaxOptions are the options every rendering uses. They are listed in one
 // place because the CUE text and the JSON must describe the same value: a
@@ -44,43 +37,6 @@ func syntaxOptions() []cue.Option {
 		cue.Docs(false),
 		cue.Attributes(false),
 	}
-}
-
-// redact returns v with every @secret()-marked field replaced by a placeholder.
-// The context is passed in rather than taken from v: a value does not reliably
-// know which context it belongs to once values have been combined.
-func redact(ctx *cue.Context, v cue.Value) (cue.Value, error) {
-	options := append(syntaxOptions(), cue.Attributes(true))
-	node := v.Syntax(options...)
-
-	expr, ok := node.(ast.Expr)
-	if !ok {
-		return cue.Value{}, fmt.Errorf("config: rendering: expected an expression, got %T", node)
-	}
-	ast.Walk(expr, redactField, nil)
-
-	redacted := ctx.BuildExpr(expr)
-	if err := redacted.Err(); err != nil {
-		return cue.Value{}, fmt.Errorf("config: rebuilding the redacted configuration: %w", err)
-	}
-	return redacted, nil
-}
-
-// redactField is the ast.Walk callback: it replaces the value of any field
-// carrying @secret() and keeps walking, since a secret may sit at any depth.
-func redactField(n ast.Node) bool {
-	field, ok := n.(*ast.Field)
-	if !ok {
-		return true
-	}
-	for _, attr := range field.Attrs {
-		if key, _ := attr.Split(); key == secretAttribute {
-			field.Value = ast.NewString(redactedPlaceholder)
-			field.Attrs = nil
-			return false
-		}
-	}
-	return true
 }
 
 // format renders a value as CUE text: the operator-facing effective

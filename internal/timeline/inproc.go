@@ -106,41 +106,33 @@ func (t *InProcess) OpenAppend(ctx context.Context, scope api.WriteScope) (api.T
 	if t.closed {
 		return nil, ErrClosed
 	}
-	if highest := t.terms[scope.Channel]; scope.Term < highest {
-		return nil, fmt.Errorf("timeline: channel %s is held at term %d, this writer has term %d: %w",
-			scope.Channel, highest, scope.Term, api.ErrStaleTerm)
+	if err := t.fence(scope); err != nil {
+		return nil, err
 	}
-	t.terms[scope.Channel] = scope.Term
 
 	return &appender{timeline: t, scope: scope}, nil
 }
 
-// Query returns the events in [from, to), ordered by their instant. The order is
-// the event's own time rather than the append order, because an EPG entry is
-// appended when it is learned and belongs where the program is.
-func (t *InProcess) Query(from, to time.Time) ([]api.TimelineEvent, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	matched := make([]api.TimelineEvent, 0, len(t.records))
-	for _, record := range t.records {
-		at := record.Event.At()
-		if at.Before(from) || !at.Before(to) {
-			continue
-		}
-		matched = append(matched, record.Event)
+// fence checks and adopts the channel's term. The caller holds t.mu. It is
+// checked *and* adopted because there is one fence per channel and every fenced
+// write raises it: checking without adopting would fence a write only where an
+// append session had already raised the term — a silent hole the moment a
+// writer publishes before it appends.
+func (t *InProcess) fence(scope api.WriteScope) error {
+	if highest := t.terms[scope.Channel]; scope.Term < highest {
+		return fmt.Errorf("timeline: channel %s is held at term %d, this writer has term %d: %w",
+			scope.Channel, highest, scope.Term, api.ErrStaleTerm)
 	}
-	slices.SortStableFunc(matched, func(a, b api.TimelineEvent) int {
-		return a.At().Compare(b.At())
-	})
-	return matched, nil
+	t.terms[scope.Channel] = scope.Term
+	return nil
 }
 
-// QueryChannel is Query narrowed to one channel. It is not part of api.Timeline
-// and does not need to be: the frozen Query carries no channel scope, and most
-// event variants have no ChannelID field to filter on — but a Record already
-// holds the api.WriteScope the event was appended under, so the scope is here to
-// be read.
+// QueryChannel returns one channel's events in [from, to), ordered by their
+// instant — the event's own time rather than the append order, because an EPG
+// entry is appended when it is learned and belongs where the program is. It is
+// not part of api.Timeline: most event variants have no ChannelID field to
+// filter on, but a Record already holds the api.WriteScope the event was
+// appended under, so the scope is here to be read.
 //
 // The origin is the caller that needs it. A manifest is a pure function of one
 // channel's grid, inits, events and window (ARC-3), and a node runs many
@@ -168,20 +160,6 @@ func (t *InProcess) QueryChannel(channel api.ChannelID, from, to time.Time) ([]a
 	return matched, nil
 }
 
-// All returns the whole log in append order. It is not part of api.Timeline: a
-// projection wants every event regardless of instant, and expressing that
-// through Query would mean inventing sentinel bounds at each call site.
-func (t *InProcess) All() []api.TimelineEvent {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	events := make([]api.TimelineEvent, 0, len(t.records))
-	for _, record := range t.records {
-		events = append(events, record.Event)
-	}
-	return events
-}
-
 // Records returns the whole log with each event's scope, in append order.
 func (t *InProcess) Records() []Record {
 	t.mu.Lock()
@@ -189,36 +167,11 @@ func (t *InProcess) Records() []Record {
 	return slices.Clone(t.records)
 }
 
-// Watch follows the log from now on. The channel is closed when ctx is done,
-// when the timeline closes, or when the watcher falls too far behind — in every
-// case the consumer's recovery is the same: Query for what it missed, then watch
-// again.
-func (t *InProcess) Watch(ctx context.Context) (<-chan api.TimelineEvent, error) {
-	records, err := t.WatchRecords(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	events := make(chan api.TimelineEvent, watcherBuffer)
-	go func() {
-		defer close(events)
-		for record := range records {
-			select {
-			case events <- record.Event:
-			default:
-				// The same policy one level up: a consumer that has stopped
-				// reading is disconnected rather than allowed to hold a
-				// goroutine and a buffer open behind it.
-				return
-			}
-		}
-	}()
-	return events, nil
-}
-
-// WatchRecords follows the log with each event's scope. It is what Watch is
-// built on, and what this node's own surfaces use when they need to say which
-// channel an event belonged to.
+// WatchRecords follows the log from now on, with each event's scope, so a
+// consumer can say which channel an event belonged to. The channel is closed
+// when ctx is done, when the timeline closes, or when the watcher falls too far
+// behind — in every case the consumer's recovery is the same: query for what it
+// missed, then watch again.
 func (t *InProcess) WatchRecords(ctx context.Context) (<-chan Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("timeline: watching: %w", err)

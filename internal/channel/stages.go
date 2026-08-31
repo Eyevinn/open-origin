@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -57,10 +58,6 @@ type Options struct {
 	// on it, so a channel's series appear and disappear with the channel.
 	Health *monitor.Health
 
-	// Term is the fencing term every channel's writer opens under. 0 is the
-	// standalone profile (HA-1).
-	Term api.Term
-
 	// Logger is where a channel's transport and demux observations go. Nil
 	// discards, which is what a box-level test wants.
 	Logger *slog.Logger
@@ -84,7 +81,7 @@ type Options struct {
 // the hub's StageOptions, which is what lets the hub rebuild a channel's whole
 // chain on a restart without learning what any of it is.
 func Stages(o Options) hub.Stages {
-	return func(stage hub.StageOptions) (hub.Source, []hub.Transform, hub.Sink) {
+	return func(stage hub.StageOptions) (hub.Source, hub.Sink) {
 		var report monitor.Reporter
 		if o.Health != nil {
 			report = o.Health.Channel(stage.ID)
@@ -122,7 +119,6 @@ func Stages(o Options) hub.Stages {
 
 		sink := NewSink(SinkOptions{
 			Channel:         stage.ID,
-			Term:            o.Term,
 			Store:           o.Store,
 			Timeline:        o.Timeline,
 			Clock:           stage.Clock,
@@ -134,15 +130,10 @@ func Stages(o Options) hub.Stages {
 			StartPolicy:     stage.Config.StartPolicy,
 			StartGrace:      defaultStartGrace(stage.Config.SegmentDuration.Duration()),
 			AnchorSource:    anchorSource,
-			// Every M1 channel is on arrival-time anchoring, so this is false
-			// for all of them today. It is computed rather than hardcoded
-			// because the series exists to say which channels stop carrying
-			// the ±1-segment risk as the in-stream sources land.
-			DeterministicAnchor: config.DeterministicAnchor(anchorSource),
-			Live:                o.Live,
-			Report:              announceRefusals(report, o.Logger, stage.ID),
+			Live:            o.Live,
+			Report:          announceRefusals(report, o.Logger, stage.ID),
 		})
-		return source, nil, sink.Drain
+		return source, sink.Drain
 	}
 }
 
@@ -235,12 +226,12 @@ func address(a config.Address) string {
 	return a.Transport + "://" + net.JoinHostPort(a.Host, strconv.Itoa(a.Port))
 }
 
-// kindOf maps the declared kind onto the packager's.
-func kindOf(kind string) packager.TrackKind {
-	if kind == string(packager.KindAudio) {
-		return packager.KindAudio
+// kindOf maps the declared kind onto internal/paramsets'.
+func kindOf(kind string) paramsets.TrackKind {
+	if kind == string(paramsets.KindAudio) {
+		return paramsets.KindAudio
 	}
-	return packager.KindVideo
+	return paramsets.KindVideo
 }
 
 // classificationPolicy is ADR-0008's threshold set for a channel.
@@ -268,8 +259,8 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 // Timescales is the track timescale table a Configuration uses: the grid's own for
 // video, 48000 for audio (TIME-2). It is exported so the composition root and the
 // tests describe tracks the same way.
-func Timescales(kind packager.TrackKind) int64 {
-	if kind == packager.KindAudio {
+func Timescales(kind paramsets.TrackKind) int64 {
+	if kind == paramsets.KindAudio {
 		return timing.AudioTimescale
 	}
 	return timing.VideoTimescale

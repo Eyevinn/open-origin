@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   SCENARIOS,
   VERDICTS,
+  validateExpectedVerdict,
   CONTROL_SCENARIOS,
   needsControl,
   SEGMENT_DURATION_SECONDS,
@@ -32,9 +33,13 @@ import {
   heightsFromSizes,
   evaluateReconfigurationRecovery,
   killRenditionPreconditionVerdict,
+  killRenditionOutcome,
   blockedNotFailedVerdict,
+  inconclusiveHarnessVerdict,
   combineVerdicts,
   outcomeForExpectation,
+  soakCompletion,
+  outcomeForRun,
 } from "./assertions.mjs";
 
 function snap(overrides = {}) {
@@ -87,6 +92,12 @@ test("VERDICTS carries the plan's exact ledger vocabulary", () => {
     "withdrawn",
     "closed-regression-guarded",
   ]);
+});
+
+test("validateExpectedVerdict accepts only the shared verdict vocabulary", () => {
+  assert.equal(validateExpectedVerdict(null), null);
+  assert.equal(validateExpectedVerdict("blocked-not-failed"), "blocked-not-failed");
+  assert.throws(() => validateExpectedVerdict("failed"), /--expect-verdict.*passed.*blocked-not-failed/);
 });
 
 test("only the three origin-mutating scenarios need --control", () => {
@@ -255,7 +266,7 @@ test("evaluateDvrSeek judges reached-target against atSeek, not the later settle
 });
 
 test("evaluateDvrSeek resolves to measured-not-passed, never inconclusive-harness, when no fragment request follows", () => {
-  const before = snap({ fatalErrors: 0 });
+  const before = snap({ fatalErrors: 0, fragmentRequests: 3 });
   const atSeek = snap({ currentTime: 120, fragmentRequests: 3, at: 0 });
   const after = snap({ currentTime: 120, fragmentRequests: 3, at: 6000 }); // stuck, exactly the doc-23 shape
   const outcome = evaluateDvrSeek({ player: "dash", before, atSeek, after, targetTime: 120 });
@@ -271,6 +282,49 @@ test("evaluateDvrSeek reports a fatal error even if currentTime reached the targ
   const after = snap({ currentTime: 126, fragmentRequests: 4, fatalErrors: 1, at: 6000 });
   const outcome = evaluateDvrSeek({ player: "dash", before, atSeek, after, targetTime: 120 });
   assert.equal(outcome.verdict, "measured-not-passed");
+});
+
+test("evaluateDvrSeek polls until an asynchronous seek reaches the target and resumes", () => {
+  const before = snap({ currentTime: 180, fragmentRequests: 10, at: 0 });
+  const atSeek = snap({ currentTime: 180, fragmentRequests: 10, at: 10 });
+  const pending = evaluateDvrSeek({
+    player: "dash",
+    before,
+    atSeek,
+    samples: [snap({ currentTime: 179, fragmentRequests: 10, at: 1000 })],
+    targetTime: 120,
+    timeoutSeconds: 10,
+  });
+  assert.equal(pending.verdict, null);
+
+  const settled = evaluateDvrSeek({
+    player: "dash",
+    before,
+    atSeek,
+    samples: [
+      snap({ currentTime: 120, fragmentRequests: 11, at: 1500 }),
+      snap({ currentTime: 122, fragmentRequests: 12, at: 3500 }),
+    ],
+    targetTime: 120,
+    timeoutSeconds: 10,
+  });
+  assert.equal(settled.verdict, "passed");
+  assert.equal(settled.evidence.reachedAt, 120);
+});
+
+test("evaluateDvrSeek counts a fragment request already visible immediately after seek", () => {
+  const before = snap({ currentTime: 180, fragmentRequests: 10, at: 0 });
+  const atSeek = snap({ currentTime: 120, fragmentRequests: 11, at: 10 });
+  const outcome = evaluateDvrSeek({
+    player: "hls",
+    before,
+    atSeek,
+    samples: [snap({ currentTime: 122, fragmentRequests: 11, at: 2010 })],
+    targetTime: 120,
+    timeoutSeconds: 10,
+  });
+  assert.equal(outcome.verdict, "passed");
+  assert.equal(outcome.evidence.fragmentsIssued, 1);
 });
 
 // --- recovery after an origin-side mutation --------------------------
@@ -508,6 +562,13 @@ test("blockedNotFailedVerdict never returns passed", () => {
   assert.equal(outcome.verdict, "blocked-not-failed");
 });
 
+test("inconclusiveHarnessVerdict names an attempt the harness could not measure", () => {
+  const outcome = inconclusiveHarnessVerdict("browser context crashed");
+  assert.equal(outcome.verdict, "inconclusive-harness");
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /browser context crashed/);
+});
+
 // --- combining verdicts -------------------------------------------------
 
 test("combineVerdicts picks the most severe verdict present", () => {
@@ -532,6 +593,52 @@ test("outcomeForExpectation makes the expected verdict the success condition", (
   const surprised = outcomeForExpectation("passed", "measured-not-passed");
   assert.equal(surprised.ok, false);
   assert.match(surprised.message, /superseded finding is news/);
+});
+
+test("soakCompletion marks an early control harness error incomplete until the requested deadline", () => {
+  const completion = soakCompletion({
+    soakSeconds: 120,
+    startedAtMs: 1000,
+    finishedAtMs: 31000,
+    harnessError: "control scenario stopped after attempt 2 raised",
+  });
+  assert.equal(completion.required, true);
+  assert.equal(completion.complete, false);
+  assert.equal(completion.elapsedSeconds, 30);
+  assert.equal(completion.remainingSeconds, 90);
+  assert.match(completion.reason, /control scenario.*90\.0s short/);
+});
+
+test("outcomeForRun cannot accept an expected harness verdict for an incomplete soak", () => {
+  const completion = soakCompletion({
+    soakSeconds: 120,
+    startedAtMs: 0,
+    finishedAtMs: 30000,
+    harnessError: "control mutation raised",
+  });
+  const outcome = outcomeForRun("inconclusive-harness", "inconclusive-harness", completion);
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.message, /soak incomplete/);
+});
+
+test("soakCompletion records full-duration evidence only at or after the deadline", () => {
+  const before = soakCompletion({ soakSeconds: 120, startedAtMs: 1000, finishedAtMs: 120999 });
+  const atDeadline = soakCompletion({ soakSeconds: 120, startedAtMs: 1000, finishedAtMs: 121000 });
+  assert.equal(before.complete, false);
+  assert.equal(atDeadline.complete, true);
+  assert.equal(atDeadline.remainingSeconds, 0);
+  assert.equal(outcomeForRun("passed", null, atDeadline).ok, true);
+});
+
+test("ordinary repeat runs do not acquire a soak completion requirement", () => {
+  const completion = soakCompletion({
+    soakSeconds: 0,
+    startedAtMs: 1000,
+    finishedAtMs: 1001,
+    harnessError: "ordinary repeat still uses its existing exception path",
+  });
+  assert.deepEqual(completion, { required: false, complete: true });
+  assert.equal(outcomeForRun("passed", null, completion).ok, true);
 });
 
 test("timeAdvanced respects the minimum-advance threshold", () => {
@@ -947,4 +1054,26 @@ test("killRenditionPreconditionVerdict passes through only a genuinely settled p
   const gate = killRenditionPreconditionVerdict(settled, { leg: "lo", targetHeight: 540 });
   assert.equal(gate.met, true);
   assert.equal(gate.verdict, "passed");
+});
+
+test("killRenditionOutcome cannot pass when the player escaped the dead pinned rendition", () => {
+  const recovery = { verdict: "passed", status: "settled", reason: "playback advanced", evidence: {} };
+  const outcome = killRenditionOutcome(recovery, {
+    targetHeight: 180,
+    atCut: { level: 0, auto: false, height: 180 },
+    atEnd: { auto: true, height: 360, held: false },
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /escaped.*dead rendition/);
+});
+
+test("killRenditionOutcome preserves a recovery failure when the pin escaped", () => {
+  const recovery = { verdict: "measured-not-passed", status: "failed", reason: "fatal error", evidence: {} };
+  const outcome = killRenditionOutcome(recovery, {
+    targetHeight: 180,
+    atCut: { level: 0, auto: false, height: 180 },
+    atEnd: { auto: true, height: 360, held: false },
+  });
+  assert.equal(outcome.verdict, "measured-not-passed");
+  assert.match(outcome.reason, /fatal error/);
 });

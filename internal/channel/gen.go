@@ -14,13 +14,13 @@
 // whole trunk — grid arithmetic, anchoring, packaging, the writer, the store, the
 // timeline — so a hand-written stream would make every one of those tests a test
 // against a stream whose only authority is that someone typed it. Deriving from a
-// capture produced by the baseline command in docs/ffmpeg-references.md buys a
+// capture produced by the baseline command in docs/internal/ffmpeg-references.md buys a
 // cross-phase check instead: this golden is the expectation the real demux must
 // reproduce from the same capture, so "the demux is correct" and "the trunk is
 // correct" are never judged by the same test.
 //
 // The capture itself is committed, and the command that made it is in
-// docs/ffmpeg-references.md. A test fixture derived from a command nobody else has
+// docs/internal/ffmpeg-references.md. A test fixture derived from a command nobody else has
 // is not reproducible.
 //
 // There are three captures. The second exists because of what the first one
@@ -39,14 +39,16 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
-	"encoding/binary"
+	"encoding/gob"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,7 +58,7 @@ import (
 
 // captures are the committed transport streams and the files each one derives.
 // A capture joins the lane by being listed here and by having its command in
-// docs/ffmpeg-references.md; nothing else knows there are three.
+// docs/internal/ffmpeg-references.md; nothing else knows there are three.
 var captures = []capture{
 	{ts: "testdata/capture.ts", fixture: "testdata/units.fixture", golden: "testdata/units.golden"},
 	{
@@ -121,7 +123,10 @@ func (c capture) run(check bool) error {
 		return err
 	}
 
-	fixture := encodeFixture(units)
+	fixture, err := encodeFixture(units)
+	if err != nil {
+		return err
+	}
 	golden := renderGolden(c.ts, units)
 
 	if check {
@@ -210,11 +215,11 @@ func derive(captureFile string) ([]unit, error) {
 	// Interleave by decode time, then by track name, so the fixture is one stream
 	// in the order a transport would have delivered it and a tie is broken by a
 	// name rather than by a map walk.
-	sort.SliceStable(units, func(i, j int) bool {
-		if units[i].DTS != units[j].DTS {
-			return units[i].DTS < units[j].DTS
+	slices.SortStableFunc(units, func(a, b unit) int {
+		if a.DTS != b.DTS {
+			return cmp.Compare(a.DTS, b.DTS)
 		}
-		return units[i].Track < units[j].Track
+		return cmp.Compare(a.Track, b.Track)
 	})
 
 	// Each stream is remuxed on its own, so each one's timestamps are normalized to
@@ -417,38 +422,16 @@ func rescale(ticks, from int64) int64 {
 	return ticks * sourceTimescale / from
 }
 
-// fixtureMagic opens the binary fixture. A version byte is in it because the
-// reader is committed beside the writer and a mismatch has to be a message rather
-// than a garbled parse.
-var fixtureMagic = []byte("FLUXUNIT1")
-
-// encodeFixture writes the replay input: fixed-width fields and length-prefixed
-// bytes, in the order the units arrive.
-func encodeFixture(units []unit) []byte {
+// encodeFixture writes the replay input as one gob stream of the units, in the
+// order they arrive. gob matches fields by name, so the committed readers state
+// the same record shape and a format change is a decode error naming the field
+// rather than a garbled parse.
+func encodeFixture(units []unit) ([]byte, error) {
 	var out bytes.Buffer
-	out.Write(fixtureMagic)
-	writeUint(&out, uint64(len(units)))
-
-	for _, u := range units {
-		writeString(&out, u.Track)
-		writeInt(&out, u.PTS)
-		writeInt(&out, u.DTS)
-		writeInt(&out, int64(u.ArrivalOffset))
-
-		var flags byte
-		if u.RandomAccess {
-			flags |= 1
-		}
-		out.WriteByte(flags)
-
-		writeString(&out, u.Codec)
-		writeUint(&out, uint64(len(u.ParamSets)))
-		for _, record := range u.ParamSets {
-			writeBytes(&out, record)
-		}
-		writeBytes(&out, u.Payload)
+	if err := gob.NewEncoder(&out).Encode(units); err != nil {
+		return nil, fmt.Errorf("encoding the unit fixture: %w", err)
 	}
-	return out.Bytes()
+	return out.Bytes(), nil
 }
 
 // renderGolden writes the reviewable half: one line per unit, with the payload as
@@ -470,13 +453,15 @@ func renderGolden(captureFile string, units []unit) []byte {
 		if len(u.ParamSets) > 0 {
 			digests := make([]string, 0, len(u.ParamSets))
 			for _, record := range u.ParamSets {
-				digests = append(digests, fmt.Sprintf("%x", sha256.Sum256(record))[:12])
+				digest := sha256.Sum256(record)
+				digests = append(digests, hex.EncodeToString(digest[:])[:12])
 			}
 			sets = u.Codec + ":" + strings.Join(digests, ",")
 		}
+		payload := sha256.Sum256(u.Payload)
 		fmt.Fprintf(&out, "%4d %-8s %9d %9d %12s %-5t %s %6d %s\n",
 			i, u.Track, u.PTS, u.DTS, u.ArrivalOffset, u.RandomAccess,
-			sets, len(u.Payload), fmt.Sprintf("%x", sha256.Sum256(u.Payload))[:16])
+			sets, len(u.Payload), hex.EncodeToString(payload[:])[:16])
 	}
 	return []byte(out.String())
 }
@@ -492,18 +477,3 @@ func verify(path string, want []byte) error {
 	}
 	return nil
 }
-
-func writeUint(out *bytes.Buffer, v uint64) {
-	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], v)
-	out.Write(buf[:])
-}
-
-func writeInt(out *bytes.Buffer, v int64) { writeUint(out, uint64(v)) }
-
-func writeBytes(out *bytes.Buffer, b []byte) {
-	writeUint(out, uint64(len(b)))
-	out.Write(b)
-}
-
-func writeString(out *bytes.Buffer, s string) { writeBytes(out, []byte(s)) }

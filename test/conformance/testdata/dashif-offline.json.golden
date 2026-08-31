@@ -1,0 +1,152 @@
+{
+  "results": [
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/manifest.mpd.golden",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/timeline.mpd.golden",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestTheLadderIsAGoldenAtAFrozenViewInstant/manifest.mpd.golden",
+      "verdict": "PASS"
+    }
+  ],
+  "schema": 1,
+  "validator": {
+    "base_image": "eclipse-temurin:8-jre-jammy@sha256:d53aa7811eba390450721b1037978605992f5d9467c4af629384f23a49f78436",
+    "name": "DASH-IF Conformance",
+    "revision": "4f818a06ea10861e33e2f42ec24ce4026e4d938f",
+    "runtime_network": "none",
+    "segments": false,
+    "ubuntu_snapshot": "20260829T000000Z",
+    "version": "v2.4.1"
+  }
+}

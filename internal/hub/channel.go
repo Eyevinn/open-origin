@@ -45,12 +45,11 @@ func (e TraceEvent) String() string {
 }
 
 // StageOptions are what a channel hands its stage builder: its identity, its
-// configuration, and the dependencies the stages write through.
+// configuration, and its clock.
 //
-// It is a struct rather than a parameter list for the same reason
-// ChannelOptions is: the write chain added a store and a timeline in one
-// milestone, and a builder signature that grows an argument each time is one
-// every stage implementation and every test double has to be revisited for.
+// It is a struct rather than a parameter list because a builder signature that
+// grows an argument every milestone is one every stage implementation and
+// every test double has to be revisited for.
 type StageOptions struct {
 	// ID is the channel the stages belong to.
 	ID api.ChannelID
@@ -61,10 +60,6 @@ type StageOptions struct {
 	// Clock drives every stage cadence. It is a Scheduler because the source
 	// sleeps between heartbeats.
 	Clock timing.Scheduler
-
-	// Store and Timeline are where the sink's write chain lands.
-	Store    api.SegmentStore
-	Timeline api.Timeline
 }
 
 // Stages builds one channel's pipeline.
@@ -74,12 +69,11 @@ type StageOptions struct {
 // supervision test substitutes a panicking or finite stage, and neither makes
 // internal/hub learn what a demuxer is. Options.Stages is required for the same
 // reason — there is no topology this package could sensibly default to.
-type Stages func(o StageOptions) (Source, []Transform, Sink)
+type Stages func(o StageOptions) (Source, Sink)
 
 // ChannelOptions are one channel's dependencies. They are a struct rather than a
-// parameter list because the write chain adds a store and a timeline to every
-// channel in the next slice, and a constructor that grows an argument every
-// milestone is one every call site has to be revisited for.
+// parameter list because a constructor that grows an argument every milestone
+// is one every call site has to be revisited for.
 type ChannelOptions struct {
 	// ID is the channel this is, as the operator named it.
 	ID api.ChannelID
@@ -95,11 +89,6 @@ type ChannelOptions struct {
 	// Stages builds the pipeline. A rejected channel has none.
 	Stages Stages
 
-	// Store and Timeline are handed to the stages: the sink opens one fenced
-	// session on each per pipeline run.
-	Store    api.SegmentStore
-	Timeline api.Timeline
-
 	// Restart is the supervision policy for this channel.
 	Restart RestartPolicy
 
@@ -112,8 +101,6 @@ type Channel struct {
 	id       api.ChannelID
 	clk      timing.Scheduler
 	stages   Stages
-	store    api.SegmentStore
-	timeline api.Timeline
 	trace    func(TraceEvent)
 	restarts *restarts
 
@@ -124,7 +111,6 @@ type Channel struct {
 	// config.LiveFields may arrive through Update.
 	cfg           config.ChannelConfig
 	lifecycle     Lifecycle
-	health        Health
 	reason        string
 	terminal      bool
 	restartCount  int
@@ -163,11 +149,8 @@ func newChannel(o ChannelOptions) *Channel {
 		cfg:      o.Config,
 		clk:      o.Clock,
 		stages:   o.Stages,
-		store:    o.Store,
-		timeline: o.Timeline,
 		trace:    o.Trace,
 		restarts: newRestarts(o.Restart, o.Clock),
-		health:   HealthOK,
 	}
 }
 
@@ -249,7 +232,6 @@ func (c *Channel) State() State {
 	state := State{
 		ID:            c.id,
 		Lifecycle:     c.lifecycle,
-		Health:        c.health,
 		Reason:        c.reason,
 		Restarts:      c.restartCount,
 		ConfigHash:    c.cfg.Hash(),

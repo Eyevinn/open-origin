@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,18 +51,11 @@ func TestACapturedStreamOverASocketBecomesSegmentsAndAManifest(t *testing.T) {
 		Health:   health,
 	})
 
-	source, transforms, sink := stages(hub.StageOptions{
-		ID:       "ch-a",
-		Config:   socketConfig(port),
-		Clock:    timing.NewScriptedClock(sinkEpoch),
-		Store:    segments,
-		Timeline: events,
+	source, sink := stages(hub.StageOptions{
+		ID:     "ch-a",
+		Config: socketConfig(port),
+		Clock:  timing.NewScriptedClock(sinkEpoch),
 	})
-	if len(transforms) != 0 {
-		t.Fatalf("the topology has %d transforms; the fan-in is in the source and the trunk is in the sink",
-			len(transforms))
-	}
-
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -107,7 +99,6 @@ func TestACapturedStreamOverASocketBecomesSegmentsAndAManifest(t *testing.T) {
 
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    segments,
-		Inits:    segments,
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(sinkEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
@@ -242,21 +233,7 @@ func waitForSegments(t *testing.T, segments *store.Memory, want int) {
 func storedSegments(t *testing.T, segments *store.Memory, track api.TrackID) []int64 {
 	t.Helper()
 
-	iter, err := segments.ReadRange(api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: track}, 0, 1<<40)
-	if err != nil {
-		t.Fatalf("ReadRange(%s): %v", track, err)
-	}
-
-	var found []int64
-	for iter.Next() {
-		number, _, _ := iter.Segment()
-		found = append(found, number)
-	}
-	if err := iter.Err(); err != nil {
-		t.Fatalf("iterating %s: %v", track, err)
-	}
-	sort.Slice(found, func(i, j int) bool { return found[i] < found[j] })
-	return found
+	return segments.SegmentNumbers(api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: track})
 }
 
 // freePort asks the kernel for a port and gives it straight back. Binding zero

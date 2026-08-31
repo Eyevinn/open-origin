@@ -1,11 +1,8 @@
 configuration	configuration.opened	{"configID":7,"grid":{"segmentDuration":480000,"timescale":240000,"frameRate":{"num":30000,"den":1001},"availabilityStart":"2026-08-11T11:22:33.456789Z"},"tracks":["v0","a0"],"inits":[{"track":"v0","version":2,"paramSets":{"codec":"avc","records":["Z2Q=","aOs="]},"bandwidth":3500000}],"classification":{"driftTolerance":150000000,"debounce":3},"opened":"2026-08-14T11:22:33.456789Z"}
-discontinuity	discontinuity	{"configID":7,"intervalID":13,"class":"re-anchor","detail":"pts jumped 4.2s","detected":"2026-08-14T11:22:44.456789Z"}
 filler	filler.closed	{"configID":7,"to":"2026-08-14T11:22:42.456789Z"}
 filler	filler.opened	{"configID":7,"from":"2026-08-14T11:22:35.456789Z"}
 interval	interval.closed	{"configID":7,"intervalID":12,"reason":"anchor-broken","closed":"2026-08-14T11:22:35.456789Z"}
 interval	interval.opened	{"configID":7,"intervalID":12,"anchor":{"pts":8100900,"at":"2026-08-14T11:22:34.456789Z"},"opened":"2026-08-14T11:22:34.456789Z"}
-key	key-period.opened	{"configID":7,"intervalID":13,"kid":"6b8f2c1e-0000-4f00-9a00-1122334455aa","scheme":"cbcs","opened":"2026-08-14T11:22:42.456789Z"}
 program	program.entry	{"programID":"prog-8814","from":"2026-08-14T12:22:33.456789Z","to":"2026-08-14T13:22:33.456789Z","title":"Kvällsnytt"}
-cue	scte35.cue	{"configID":7,"cue":"/DARAA==","signalled":"2026-08-14T11:22:53.456789Z"}
 missing	segments.missing	{"configID":7,"track":"v0","from":480000,"to":960000,"detected":"2026-08-14T11:23:13.456789Z"}
 state	state.change	{"channelID":"ch-a","state":"running","reason":"restart 2 after a stage panicked","changed":"2026-08-14T11:23:03.456789Z"}

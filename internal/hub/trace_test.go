@@ -151,13 +151,13 @@ func TestTheNullPipelineCarriesNoMedia(t *testing.T) {
 		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1s"`),
 		Clock:  clock,
 		Logger: discardLogger(),
-		Stages: func(o StageOptions) (Source, []Transform, Sink) {
-			source, transforms, _ := NullStages(o)
+		Stages: func(o StageOptions) (Source, Sink) {
+			source, _ := NullStages(o)
 			sink := NewCountingSink()
 			mu.Lock()
 			sinks[o.ID] = sink
 			mu.Unlock()
-			return source, transforms, sink.Drain
+			return source, sink.Drain
 		},
 	})
 

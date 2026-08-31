@@ -245,23 +245,40 @@ func TestASegmentTimelineWithNothingCompleteYetIsAnEmptyTimelineNotAnError(t *te
 
 // TestTheTimelineAndNumberDocumentsAgreeAboutEveryOtherAttribute: the two
 // documents describe one packaging, so nothing but the addressing may differ.
+// Exercise a ladder rather than one rendition so the shared derivation has to
+// preserve grouping, ordering, codec metadata, dimensions and bandwidth.
 func TestTheTimelineAndNumberDocumentsAgreeAboutEveryOtherAttribute(t *testing.T) {
-	in := input(renderEpoch.Add(6 * time.Second))
+	in := ladder(renderEpoch.Add(6 * time.Second))
+	in.MeasuredPeak = map[api.TrackID]int{"v720": 3_400_000}
 
 	number := mustRender(t, in)
 	tl := mustRenderTimeline(t, in)
 
-	for _, fragment := range []string{
-		`type="dynamic"`,
-		`availabilityStartTime="1970-01-01T00:00:00Z"`,
-		`start="PT0S"`,
-		`timescale="240000"`,
-		`initialization="../7/v720/init-1.mp4"`,
-		`frameRate="25"`,
-		`bandwidth="200000"`,
+	for _, track := range []struct {
+		id         string
+		attributes []string
+	}{
+		{id: "v1080", attributes: []string{`bandwidth="6000000"`, `width="1920"`, `height="1080"`, `frameRate="25"`, `codecs="avc1.640028"`}},
+		{id: "v720", attributes: []string{`bandwidth="3400000"`, `width="1280"`, `height="720"`, `frameRate="25"`, `codecs="avc1.64001F"`}},
+		{id: "v540", attributes: []string{`bandwidth="1200000"`, `width="960"`, `height="540"`, `frameRate="25"`, `codecs="avc1.64001F"`}},
+		{id: "a-main", attributes: []string{`bandwidth="128000"`, `audioSamplingRate="48000"`, `codecs="mp4a.40.2"`}},
 	} {
-		if !strings.Contains(number, fragment) || !strings.Contains(tl, fragment) {
-			t.Errorf("the two documents disagree about %q:\n$Number$:\n%s\ntimeline:\n%s", fragment, number, tl)
+		numberRepresentation := representationBlock(t, number, track.id)
+		timelineRepresentation := representationBlock(t, tl, track.id)
+		for _, attribute := range track.attributes {
+			if !strings.Contains(numberRepresentation, attribute) || !strings.Contains(timelineRepresentation, attribute) {
+				t.Errorf("the two documents disagree about %s's %s:\n$Number$:\n%s\ntimeline:\n%s",
+					track.id, attribute, numberRepresentation, timelineRepresentation)
+			}
+		}
+	}
+
+	for _, body := range []string{number, tl} {
+		if got, want := strings.Count(body, `contentType="video"`), 1; got != want {
+			t.Errorf("the document has %d video AdaptationSets, want %d:\n%s", got, want, body)
+		}
+		if got, want := strings.Count(body, `contentType="audio"`), 1; got != want {
+			t.Errorf("the document has %d audio AdaptationSets, want %d:\n%s", got, want, body)
 		}
 	}
 }

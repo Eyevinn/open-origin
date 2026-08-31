@@ -15,6 +15,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -82,7 +83,7 @@ func TestTheMonoCaptureKeepsOneChannelThroughThePipeline(t *testing.T) {
 	}
 
 	initBytes, err := packager.InitSegment(packager.TrackSpec{
-		ID: audioTrack, Kind: packager.KindAudio, Timescale: timing.AudioTimescale, ParamSets: *audioSets,
+		ID: audioTrack, Kind: paramsets.KindAudio, Timescale: timing.AudioTimescale, ParamSets: *audioSets,
 	})
 	if err != nil {
 		t.Fatalf("packaging the mono init: %v", err)
@@ -279,7 +280,7 @@ func readCaptureAt(t *testing.T, path string) [][]byte {
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("reading %s: %v (it is committed; see docs/ffmpeg-references.md)", path, err)
+		t.Fatalf("reading %s: %v (it is committed; see docs/internal/ffmpeg-references.md)", path, err)
 	}
 	if len(raw)%PacketSize != 0 {
 		t.Fatalf("%s is %d bytes, not a whole number of %d-byte packets", path, len(raw), PacketSize)

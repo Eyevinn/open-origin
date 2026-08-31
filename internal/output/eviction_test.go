@@ -82,7 +82,6 @@ func evictingFixture(t *testing.T, segments int64) (*Origin, *store.Memory) {
 
 	origin, err := NewOrigin(OriginOptions{
 		Store:    memStore,
-		Inits:    memStore,
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(originEpoch),
 		Window:   func(api.ChannelID) time.Duration { return evictionWindow },

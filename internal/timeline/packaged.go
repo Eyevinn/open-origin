@@ -1,49 +1,25 @@
 package timeline
 
 import (
-	"fmt"
-
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// The packaged-through watermark is this package's one piece of state that is not
-// the log, and the reason is a rate the log cannot carry.
+// The packaged-through watermark closes the window between predictive listing
+// (a renderer advertises position N once d·(N+1) has passed) and the packager's
+// reactive deadline backstop — the stretch where an advertised position is a
+// bare 404 that hls.js escalates to a fatal error. The evidence has to move
+// once per segment per track (~43,200 rows/day at the default d), which
+// ADR-0004's per-day log budget cannot carry, so the shape is a log plus a
+// checkpoint: one bounded, monotonic integer per {channel, Configuration,
+// track}.
 //
-// A renderer decides what to list from the grid and the view instant, so listing
-// is predictive: position N is advertised once d·(N+1) has passed. The packager's
-// deadline backstop is reactive: it cannot call N missing until that instant plus
-// a grace, or a merely late segment would be marked. Between the two, a position
-// is advertised, absent and silent — a bare 404, which hls.js escalates to a fatal
-// error on a rendition with no alternate. Closing that window takes positive
-// evidence that a position was begun, and evidence more than one d stale would
-// withhold segments that do exist, so the fact has to move once per segment per
-// track. At the default d that is 43,200 rows a day per track, and ADR-0004 fixes
-// the log's budget at "a few rows per channel per day, never per-segment".
-//
-// So the shape is a log plus a checkpoint, which is what a log with a
-// high-frequency derived fact always turns into. The log keeps every property its
-// charter claims — append-only, fenced, replayable — and the watermark rides
-// beside it as a bounded, monotonic integer per {channel, Configuration, track}.
-// The bound is what makes it affordable: one entry per track for as long as the
-// Configuration lives, no matter how many segments pass through it.
-//
-// Three properties make it safe to render from, and each is enforced here rather
-// than left to the caller:
-//
-//   - It is fenced exactly as an append is, so a demoted leader cannot move a
-//     watermark its successor now owns (HA-3).
-//   - It never regresses. A watermark that went backwards would retract positions
-//     a client has already fetched and listed, which is a worse statement than the
-//     predictive one it replaces. The cost is that a segment refused by the archive
-//     stays inside it — one position listed bare until the deadline marks it, which
-//     is the isolated-refusal gap the write side has to close.
-//   - It is keyed by Configuration. Segment numbers live in a {configID, track}
-//     namespace (ADR-0004), so a Configuration boundary starts a fresh watermark
-//     rather than carrying a number from a grid that no longer applies.
-//
-// It is published rather than derived, which is what keeps HA-4: a follower reads
-// the leader's number instead of forming its own opinion from bytes it can see,
-// so two nodes rendering one instant cannot disagree about which positions exist.
+// Three properties, each enforced here rather than left to the caller: fenced
+// exactly as an append is (HA-3); never regressing — going backwards would
+// retract positions a client already fetched, at the cost that an
+// archive-refused segment stays listed until the deadline marks it; and keyed
+// by Configuration, because segment numbers live in a {configID, track}
+// namespace (ADR-0004). Published rather than derived, so two nodes rendering
+// one instant cannot disagree about which positions exist (HA-4).
 
 // packagedKey is a watermark's identity: one Configuration's one track. It is not
 // keyed by Interval — a re-anchor keeps the Configuration's grid and its
@@ -73,17 +49,9 @@ func (t *InProcess) PublishPackaged(scope api.WriteScope, track api.TrackID, thr
 	if t.closed {
 		return ErrClosed
 	}
-	// The fence is checked *and* adopted, exactly as OpenAppend does it, because
-	// there is one fence per channel and this is a fenced write on it. Checking
-	// without adopting would make the watermark fenced only where an append
-	// session had already raised the term — true of every composition in this
-	// tree today, and a silent hole the moment one publishes before it appends.
-	if highest := t.terms[scope.Channel]; scope.Term < highest {
-		return fmt.Errorf(
-			"timeline: channel %s is held at term %d, this writer has term %d: %w",
-			scope.Channel, highest, scope.Term, api.ErrStaleTerm)
+	if err := t.fence(scope); err != nil {
+		return err
 	}
-	t.terms[scope.Channel] = scope.Term
 
 	key := packagedKey{channel: scope.Channel, configID: scope.ConfigID, track: track}
 	if current, known := t.produced[key]; known && through <= current {

@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -176,7 +177,7 @@ func TestTheInitAcrossAReconfigurationDescribesTheNewResolution(t *testing.T) {
 
 	// A level that did not move would mean the ladder advertised the same
 	// RFC 6381 codecs string across a boundary that changed the picture.
-	codec, err := AVCCodecString(spec.ParamSets)
+	codec, err := paramsets.VideoCodecString(spec.ParamSets)
 	if err != nil {
 		t.Fatalf("the reconfigured codec string: %v", err)
 	}
@@ -253,17 +254,19 @@ func ascWithChannels(t *testing.T, channels byte) []byte {
 }
 
 // TestACodecThatIsDetectedButNotPackagedIsRefusedByName is DEMUX-2's posture: the
-// stream-type table is broader than what M1 packages, so an HEVC track reaching the
-// packager is reported rather than approximated.
+// stream-type table is broader than what M1 packages, so an AV1 track reaching the
+// packager is reported rather than approximated. AV1 is the specimen now that
+// HEVC is packaged — it is detected and named upstream and stays unpackaged per
+// ADR-0014 (P2/best-effort, out of M1's scope).
 func TestACodecThatIsDetectedButNotPackagedIsRefusedByName(t *testing.T) {
 	spec := videoSpec()
-	spec.ParamSets.Codec = api.CodecHEVC
+	spec.ParamSets.Codec = api.CodecAV1
 
 	_, err := InitSegment(spec)
 	if err == nil {
-		t.Fatal("an HEVC track was given an avc1 init")
+		t.Fatal("an AV1 track was given a video init")
 	}
-	if !strings.Contains(err.Error(), "hevc") {
+	if !strings.Contains(err.Error(), "av1") {
 		t.Errorf("the error does not name the codec it refused: %v", err)
 	}
 }
@@ -546,7 +549,7 @@ const (
 func videoSpec() TrackSpec {
 	return TrackSpec{
 		ID:        "v720",
-		Kind:      KindVideo,
+		Kind:      paramsets.KindVideo,
 		Timescale: timing.VideoTimescale,
 		ParamSets: api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{testSPS, testPPS}},
 	}
@@ -555,7 +558,7 @@ func videoSpec() TrackSpec {
 func audioSpec() TrackSpec {
 	return TrackSpec{
 		ID:        "a-main",
-		Kind:      KindAudio,
+		Kind:      paramsets.KindAudio,
 		Timescale: timing.AudioTimescale,
 		ParamSets: api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{testASC}},
 	}
@@ -565,8 +568,9 @@ func audioSpec() TrackSpec {
 // bytes because that is how they travel everywhere else in this system.
 var (
 	testSPS = []byte{
-		0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x41, 0xe0, 0x8f, 0xeb, 0x01, 0x10,
-		0x00, 0x00, 0x03, 0xe9, 0x00, 0x00, 0xbb, 0x80, 0xf1, 0x83, 0x19, 0x60,
+		0x67, 0x64, 0x00, 0x15, 0xac, 0xd9, 0x41, 0xe0, 0x8f, 0xeb, 0x01, 0x10,
+		0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x62,
+		0xd9, 0x60,
 	}
 	testPPS = []byte{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0}
 )

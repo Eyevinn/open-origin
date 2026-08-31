@@ -129,35 +129,13 @@ func (m *Metrics) RegisterHealth(health *Health) {
 	m.registry.MustRegister(newHealthCollector(health))
 }
 
-// Delivery is the public listener's middleware, one instance per route class. The
-// kind and protocol are arguments rather than derived from the request, because
-// the router already knows both and a second classifier would be a second thing
-// that can disagree with it (MON-2).
-func (m *Metrics) Delivery(clk timing.Clock, kind RequestKind, protocol api.Protocol) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			started := clk.Now()
-			recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-
-			next.ServeHTTP(recorder, r)
-
-			status := recorder.Status()
-			if status == 0 {
-				status = http.StatusOK
-			}
-
-			labels := []string{string(kind), string(protocol), strconv.Itoa(status)}
-			m.delivery.WithLabelValues(labels...).Inc()
-			m.deliveryDuration.WithLabelValues(labels...).
-				Observe(float64(clk.Since(started)) / float64(time.Millisecond))
-		})
-	}
-}
-
-// middleware records a counter and a histogram observation per request. The
-// duration comes from the injected clock, so a test can assert on the series
-// without the wall clock deciding what it observes.
-func (m *Metrics) middleware(clk timing.Clock) func(http.Handler) http.Handler {
+// observe is the request middleware both listeners share: a counter increment
+// and a histogram observation per request, timed on the injected clock so a
+// test can assert on the series without the wall clock deciding what it
+// observes. The two call sites differ only in which vectors they feed and the
+// fixed label prefix.
+func observe(clk timing.Clock, counter *prometheus.CounterVec, hist *prometheus.HistogramVec,
+	labels ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			started := clk.Now()
@@ -172,10 +150,23 @@ func (m *Metrics) middleware(clk timing.Clock) func(http.Handler) http.Handler {
 				status = http.StatusOK
 			}
 
-			code := strconv.Itoa(status)
-			m.requests.WithLabelValues(code).Inc()
-			m.duration.WithLabelValues(code).
+			values := append(append([]string{}, labels...), strconv.Itoa(status))
+			counter.WithLabelValues(values...).Inc()
+			hist.WithLabelValues(values...).
 				Observe(float64(clk.Since(started)) / float64(time.Millisecond))
 		})
 	}
+}
+
+// Delivery is the public listener's middleware, one instance per route class. The
+// kind and protocol are arguments rather than derived from the request, because
+// the router already knows both and a second classifier would be a second thing
+// that can disagree with it (MON-2).
+func (m *Metrics) Delivery(clk timing.Clock, kind RequestKind, protocol api.Protocol) func(http.Handler) http.Handler {
+	return observe(clk, m.delivery, m.deliveryDuration, string(kind), string(protocol))
+}
+
+// middleware is the control listener's instance of the same recorder.
+func (m *Metrics) middleware(clk timing.Clock) func(http.Handler) http.Handler {
+	return observe(clk, m.requests, m.duration)
 }

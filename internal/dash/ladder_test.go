@@ -82,6 +82,26 @@ func TestTheLadderIsOneAdaptationSetPerKind(t *testing.T) {
 	}
 }
 
+// TestCommonAttributesAreNotRepeatedAcrossAnAdaptationSetAndItsRepresentations
+// pins the ISO/IEC 23009-1 Schematron rule the offline DASH-IF lane found. A
+// common attribute may live at either level, but writing mimeType at both makes
+// an otherwise schema-valid MPD non-conformant.
+func TestCommonAttributesAreNotRepeatedAcrossAnAdaptationSetAndItsRepresentations(t *testing.T) {
+	body := mustRender(t, ladder(renderEpoch.Add(6*time.Second)))
+
+	for _, line := range strings.Split(body, "\n") {
+		if strings.Contains(line, "<AdaptationSet ") && strings.Contains(line, "mimeType=") {
+			t.Errorf("an AdaptationSet repeats its Representations' mimeType common attribute:\n%s", body)
+		}
+	}
+	if got, want := strings.Count(body, `mimeType="video/mp4"`), 3; got != want {
+		t.Errorf("video mimeType appears %d times, want once on each of %d Representations:\n%s", got, want, body)
+	}
+	if got, want := strings.Count(body, `mimeType="audio/mp4"`), 1; got != want {
+		t.Errorf("audio mimeType appears %d times, want once on its Representation:\n%s", got, body)
+	}
+}
+
 // TestAnAdaptationSetStatesTheLanguageItsTracksWereDeclaredIn. DASH puts @lang on
 // the AdaptationSet and nowhere below it — a Representation has no @lang — so the
 // language has to be part of what makes a set rather than an attribute chosen
@@ -130,10 +150,11 @@ func TestAnAdaptationSetStatesTheLanguageItsTracksWereDeclaredIn(t *testing.T) {
 		t.Errorf("a Representation carries @lang, which DASH has no attribute for:\n%s", body)
 	}
 
-	// The SegmentTimeline document describes the same packaging, so it states the
-	// same languages. It renders through its own AdaptationSet builder, which is
-	// where "mirrors renderAdaptationSet" stops being enforced by anything but an
-	// assertion.
+	// The SegmentTimeline document describes the same packaging, so it states
+	// the same languages. Both documents render through the one AdaptationSet
+	// builder (representation.go), so agreement holds by construction — the
+	// assertion is kept because it checks the rendered bytes through the
+	// registry, which is the seam a per-document builder would drift apart at.
 	in.Protocol = ProtocolTimeline
 	timeline, _, err := api.RenderManifest(in)
 	if err != nil {

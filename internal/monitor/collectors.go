@@ -44,10 +44,10 @@ func newChannelCollector(channels ChannelStates) *channelCollector {
 	}
 }
 
+// Describe delegates to Collect (prometheus.DescribeByCollect), so the
+// descriptor list cannot drift from what Collect actually emits.
 func (c *channelCollector) Describe(out chan<- *prometheus.Desc) {
-	out <- c.lifecycle
-	out <- c.restarts
-	out <- c.heartbeatAge
+	prometheus.DescribeByCollect(c, out)
 }
 
 func (c *channelCollector) Collect(out chan<- prometheus.Metric) {
@@ -87,17 +87,23 @@ func (c *channelCollector) Collect(out chan<- prometheus.Metric) {
 type healthCollector struct {
 	health *Health
 
-	freshness   *prometheus.Desc
-	state       *prometheus.Desc
-	segments    *prometheus.Desc
-	refused     *prometheus.Desc
-	missing     *prometheus.Desc
-	anchor      *prometheus.Desc
-	dropped     *prometheus.Desc
-	depth       *prometheus.Desc
-	implausible *prometheus.Desc
-	missed      *prometheus.Desc
-	reanchors   *prometheus.Desc
+	freshness     *prometheus.Desc
+	state         *prometheus.Desc
+	segments      *prometheus.Desc
+	refused       *prometheus.Desc
+	missing       *prometheus.Desc
+	anchor        *prometheus.Desc
+	dropped       *prometheus.Desc
+	depth         *prometheus.Desc
+	implausible   *prometheus.Desc
+	missed        *prometheus.Desc
+	reanchors     *prometheus.Desc
+	stateTime     *prometheus.Desc
+	clockSkew     *prometheus.Desc
+	avDrift       *prometheus.Desc
+	ingestJitter  *prometheus.Desc
+	reordered     *prometheus.Desc
+	formatChanges *prometheus.Desc
 
 	resident       *prometheus.Desc
 	evictions      *prometheus.Desc
@@ -165,6 +171,36 @@ func newHealthCollector(health *Health) *healthCollector {
 			"Intervals the channel opened under a broken anchor (TIME-8) — an encoder restart, a PTS wrap, a PCR break absorbed as a re-anchor rather than a reconfiguration.",
 			[]string{"channel"}, nil,
 		),
+		stateTime: prometheus.NewDesc(
+			"fluxpackr_channel_state_time_seconds",
+			"Seconds continuously spent in the current content state. The active state advances against the channel clock; inactive states are zero.",
+			[]string{"channel", "state"}, nil,
+		),
+		clockSkew: prometheus.NewDesc(
+			"fluxpackr_ingest_clock_skew_seconds",
+			"Signed difference between the track's PTS-derived grid time and wall-clock arrival time, measured by the timing stage.",
+			[]string{"channel", "track"}, nil,
+		),
+		avDrift: prometheus.NewDesc(
+			"fluxpackr_av_drift_seconds",
+			"Absolute difference between the latest signed PTS-grid-minus-arrival skew of the reference audio and video tracks.",
+			[]string{"channel"}, nil,
+		),
+		ingestJitter: prometheus.NewDesc(
+			"fluxpackr_ingest_jitter_seconds",
+			"RFC 3550 interarrival jitter estimate for an RTP input. Absent for plain UDP and before a second RTP packet.",
+			[]string{"channel", "input"}, nil,
+		),
+		reordered: prometheus.NewDesc(
+			"fluxpackr_ingest_reordered_packets_total",
+			"RTP packets held out of order and later released when the missing sequence arrived.",
+			[]string{"channel", "input"}, nil,
+		),
+		formatChanges: prometheus.NewDesc(
+			"fluxpackr_format_changes_total",
+			"Parameter-set changes detected after the track's opening epoch. A reconnect's restated opening epoch is not a change.",
+			[]string{"channel", "track"}, nil,
+		),
 		resident: prometheus.NewDesc(
 			"fluxpackr_partition_resident_segments",
 			"Segments the RAM ring currently holds for the track — the janitor's own ring fill (internal/store/partition.go), reported once a sweep has run. With a spill tier configured this is the hot tail (two partitions) and does not follow window; without one it is the whole window. Absent before eviction is configured for the channel or before the first partition roll.",
@@ -198,24 +234,10 @@ func newHealthCollector(health *Health) *healthCollector {
 	}
 }
 
+// Describe delegates to Collect (prometheus.DescribeByCollect) — the
+// hand-kept 23-descriptor list this replaces had to match Collect by eye.
 func (c *healthCollector) Describe(out chan<- *prometheus.Desc) {
-	out <- c.freshness
-	out <- c.state
-	out <- c.segments
-	out <- c.refused
-	out <- c.missing
-	out <- c.anchor
-	out <- c.dropped
-	out <- c.depth
-	out <- c.implausible
-	out <- c.missed
-	out <- c.reanchors
-	out <- c.resident
-	out <- c.evictions
-	out <- c.timeShiftDepth
-	out <- c.spillResident
-	out <- c.packs
-	out <- c.packsRefused
+	prometheus.DescribeByCollect(c, out)
 }
 
 func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
@@ -236,6 +258,12 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 			}
 			out <- prometheus.MustNewConstMetric(
 				c.state, prometheus.GaugeValue, value, name, string(state))
+			seconds := 0.0
+			if state == channel.state {
+				seconds = now.Sub(channel.stateSince).Seconds()
+			}
+			out <- prometheus.MustNewConstMetric(
+				c.stateTime, prometheus.GaugeValue, seconds, name, string(state))
 		}
 
 		for track, at := range channel.produced {
@@ -263,15 +291,13 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 
 		// Only once a generation has opened: before that the channel has no
-		// anchor, and a series claiming its anchor is deterministic would be a
-		// claim about arithmetic that has not happened yet.
+		// anchor, and a series describing one would be a claim about arithmetic
+		// that has not happened yet. Every anchor this build accepts is arrival
+		// time, so the value is constantly 1; a deterministic anchor source
+		// (ADR-0002) re-adds the 0 branch with its implementation.
 		if channel.anchor != "" {
-			value := 1.0
-			if channel.deterministic {
-				value = 0.0
-			}
 			out <- prometheus.MustNewConstMetric(
-				c.anchor, prometheus.GaugeValue, value, name, channel.anchor)
+				c.anchor, prometheus.GaugeValue, 1.0, name, channel.anchor)
 		}
 
 		// Every declared edge, always. "Nothing has been dropped below the merge"
@@ -294,6 +320,22 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		out <- prometheus.MustNewConstMetric(
 			c.reanchors, prometheus.CounterValue, float64(channel.reanchors), name)
+		for track, skew := range channel.clockSkew {
+			out <- prometheus.MustNewConstMetric(c.clockSkew, prometheus.GaugeValue, skew.Seconds(), name, string(track))
+		}
+		if channel.hasAVDrift {
+			out <- prometheus.MustNewConstMetric(c.avDrift, prometheus.GaugeValue, channel.avDrift.Seconds(), name)
+		}
+		for input, jitter := range channel.ingestJitter {
+			out <- prometheus.MustNewConstMetric(c.ingestJitter, prometheus.GaugeValue, jitter.Seconds(), name, input)
+		}
+		for input, count := range channel.reordered {
+			out <- prometheus.MustNewConstMetric(c.reordered, prometheus.CounterValue, float64(count), name, input)
+		}
+		for track, count := range channel.formatChanges {
+			out <- prometheus.MustNewConstMetric(
+				c.formatChanges, prometheus.CounterValue, float64(count), name, string(track))
+		}
 
 		for track, count := range channel.resident {
 			out <- prometheus.MustNewConstMetric(

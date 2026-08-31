@@ -6,7 +6,7 @@
 //
 // M0 implements the hot tier and nothing below it. M1's Phase 5 adds the
 // second tier — spill.go, a local disk pack per grid-aligned partition — as an
-// owner of this package rather than a new package: it attaches as the Durable
+// owner of this package rather than a new package: it attaches as the local
 // half of the one WriteThrough a Memory is given, so a caller keeps addressing
 // a segment rather than a tier. The eventual archive adapter attaches the same
 // way and satisfies only the write-only half (ReadInit's own doc comment

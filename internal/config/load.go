@@ -5,13 +5,12 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
@@ -153,6 +152,9 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, fmt.Errorf("config: decoding a validated document: %w", err)
 	}
 
+	if err := checkDurations(cfg); err != nil {
+		return nil, err
+	}
 	if err := checkNode(cfg); err != nil {
 		return nil, err
 	}
@@ -160,14 +162,10 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, err
 	}
 
-	redacted, err := redact(ctx, unified)
-	if err != nil {
+	if cfg.effective, err = format(unified); err != nil {
 		return nil, err
 	}
-	if cfg.effective, err = format(redacted); err != nil {
-		return nil, err
-	}
-	if cfg.effectiveJSON, err = marshalJSON(redacted); err != nil {
+	if cfg.effectiveJSON, err = marshalJSON(unified); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -396,9 +394,6 @@ func validationError(err error) *Error {
 			continue
 		}
 		elements := trimRoot(ce.Path())
-		if subject, sentence, ok := positiveDuration(elements, msg); ok {
-			elements, msg = subject, sentence
-		}
 		path := strings.Join(elements, ".")
 		if path == "" {
 			// A syntax error has no configuration path, so it carries its
@@ -510,57 +505,6 @@ func collapseDisjunction(msgs []string) (string, bool) {
 	return "", false
 }
 
-// positiveSuffix completes the name of the hidden field a schema uses to bound a
-// #Duration it cannot compare directly. The convention is
-// `_<field>Positive: time.ParseDuration(<field>) & >0`, declared beside the
-// field it guards; naming it here is what lets the message name the field
-// instead of the assertion.
-const positiveSuffix = "Positive"
-
-// outOfBoundValue matches CUE's report of a failed lower bound, capturing the
-// value it failed with — nanoseconds, since the assertion runs on the parsed
-// duration.
-var outOfBoundValue = regexp.MustCompile(`^invalid value (-?\d+) \(out of bound >0\)$`)
-
-// positiveDuration rewrites a failed positivity assertion into a sentence about
-// the field it guards.
-//
-// Left alone, CUE reports "listeners.public._readHeaderTimeoutPositive: invalid
-// value -1000000000 (out of bound >0)": a field the operator's document does not
-// contain, and a number they did not write. Both halves are artifacts of how the
-// bound has to be expressed, not of what they got wrong.
-//
-// It reports false, leaving the message untouched, whenever either shape is
-// anything else — so a schema that stops using the convention degrades to CUE's
-// own message rather than to a confident wrong one. naming_test.go fails when a
-// hidden assertion does not guard a field of the name it claims, which is what
-// keeps the two ends of the convention together.
-func positiveDuration(path []string, msg string) ([]string, string, bool) {
-	if len(path) == 0 {
-		return nil, "", false
-	}
-	assertion := path[len(path)-1]
-	if !strings.HasPrefix(assertion, "_") || !strings.HasSuffix(assertion, positiveSuffix) {
-		return nil, "", false
-	}
-	field := strings.TrimSuffix(strings.TrimPrefix(assertion, "_"), positiveSuffix)
-	if field == "" {
-		return nil, "", false
-	}
-
-	bound := outOfBoundValue.FindStringSubmatch(msg)
-	if bound == nil {
-		return nil, "", false
-	}
-	nanoseconds, err := strconv.ParseInt(bound[1], 10, 64)
-	if err != nil {
-		return nil, "", false
-	}
-
-	subject := append(slices.Clone(path[:len(path)-1]), field)
-	return subject, fmt.Sprintf("must be a positive duration, got %s", time.Duration(nanoseconds)), true
-}
-
 // secretRefBranches is how CUE renders #SecretRef's two branches when it reports
 // a failed unification against them. Recognizing the shape is what lets the
 // message drop the offending value; if the definition changes, the message
@@ -580,6 +524,68 @@ func trimRoot(p []string) []string {
 		return p[1:]
 	}
 	return p
+}
+
+// checkDurations bounds every duration field the schema declares: each one must
+// be positive, and the loader says so in the operator's words. The bound lives
+// here rather than in CUE because CUE cannot compare duration strings without a
+// hidden `time.ParseDuration(x) & >0` assertion — and a failed assertion names
+// the assertion and a nanosecond count instead of the field and the value the
+// operator wrote.
+//
+// The consequences of a miss are stated beside each field in the schema: a
+// non-positive heartbeatInterval panics time.NewTicker, a non-positive
+// segmentDuration divides by zero deep in the grid, a non-positive restart
+// window makes the storm limit unreachable, and a negative readHeaderTimeout
+// switches off the one deadline that closes a Slowloris connection.
+func checkDurations(cfg *Config) error {
+	type bound struct {
+		path string
+		d    Duration
+	}
+	bounds := []bound{
+		{"listeners.drainTimeout", cfg.Listeners.DrainTimeout},
+		{"listeners.public.readHeaderTimeout", cfg.Listeners.Public.ReadHeaderTimeout},
+		{"listeners.control.readHeaderTimeout", cfg.Listeners.Control.ReadHeaderTimeout},
+		{"node.restart.base", cfg.Node.Restart.Base},
+		{"node.restart.cap", cfg.Node.Restart.Cap},
+		{"node.restart.window", cfg.Node.Restart.Window},
+	}
+	if cfg.Node.Postgres != nil {
+		bounds = append(bounds, bound{"node.postgres.leaseTTL", cfg.Node.Postgres.LeaseTTL})
+	}
+	perChannel := func(prefix string, channel ChannelConfig) {
+		bounds = append(bounds,
+			bound{prefix + "heartbeatInterval", channel.HeartbeatInterval},
+			bound{prefix + "segmentDuration", channel.SegmentDuration},
+			bound{prefix + "chunkDuration", channel.ChunkDuration},
+			bound{prefix + "window", channel.Window},
+		)
+	}
+	for _, id := range cfg.ChannelIDs() {
+		perChannel("channels."+string(id)+".", cfg.Channels[id])
+	}
+	// Templates are bounded too, used or not: a template is a document an
+	// operator will build a channel from later, and it validated as a
+	// #ChannelTemplate — accepting a zero in it now would move this failure to
+	// the day the first channel names it.
+	for _, name := range slices.Sorted(maps.Keys(cfg.Templates)) {
+		perChannel("templates."+name+".", cfg.Templates[name])
+	}
+
+	out := &Error{}
+	for _, b := range bounds {
+		if b.d <= 0 {
+			out.Fields = append(out.Fields, FieldError{
+				Path: b.path,
+				Msg:  fmt.Sprintf("must be a positive duration, got %s", b.d),
+			})
+		}
+	}
+	if len(out.Fields) == 0 {
+		return nil
+	}
+	return out
 }
 
 // checkNode holds the node constraint that is a relation between two fields, so

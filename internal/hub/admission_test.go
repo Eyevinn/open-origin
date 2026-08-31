@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,35 +69,7 @@ channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}
 	}
 }
 
-// TestShardingIsAnAttachmentPointThatWorks: M0 owns every channel, so this is
-// the only test that exercises the predicate. Its value is that M1+ finds a seam
-// with a passing test behind it instead of having to cut one.
-func TestShardingIsAnAttachmentPointThatWorks(t *testing.T) {
-	channels := New(Options{
-		Stages: NullStages,
-		Config: mustLoad(t, `channels: {"ch-a": {}, "ch-b": {}}`),
-		Clock:  scriptedClock(),
-		Logger: discardLogger(),
-		Owns:   func(id api.ChannelID) bool { return id == "ch-a" },
-	})
-	startAndStop(t, channels)
-
-	for _, state := range channels.Snapshot() {
-		switch state.ID {
-		case "ch-a":
-			if state.Lifecycle != LifecycleRunning {
-				t.Errorf("the owned channel is %s, want %s", state.Lifecycle, LifecycleRunning)
-			}
-		case "ch-b":
-			if state.Reason != ReasonNotThisShard {
-				t.Errorf("the unowned channel was rejected for %q, want %q",
-					state.Reason, ReasonNotThisShard)
-			}
-		}
-	}
-}
-
-func TestAdmitChecksRoleThenShardThenCapacity(t *testing.T) {
+func TestAdmitChecksRoleThenCapacity(t *testing.T) {
 	cases := []struct {
 		name      string
 		admission Admission
@@ -105,7 +78,7 @@ func TestAdmitChecksRoleThenShardThenCapacity(t *testing.T) {
 	}{
 		{
 			name:      "a packager node with room admits",
-			admission: Admission{Role: RolePackager, Owns: OwnsEverything, MaxChannels: 2},
+			admission: Admission{Role: RolePackager, MaxChannels: 2},
 			running:   1,
 		},
 		{
@@ -121,11 +94,6 @@ func TestAdmitChecksRoleThenShardThenCapacity(t *testing.T) {
 			name:      "a worker node runs none",
 			admission: Admission{Role: RoleWorker, MaxChannels: 100},
 			want:      ErrRoleDoesNotRunChannels,
-		},
-		{
-			name:      "another node's shard",
-			admission: Admission{Role: RolePackager, Owns: func(api.ChannelID) bool { return false }, MaxChannels: 100},
-			want:      ErrNotThisShard,
 		},
 		{
 			name:      "full",
@@ -146,7 +114,7 @@ func TestAdmitChecksRoleThenShardThenCapacity(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := c.admission.Admit("ch-a", config.ChannelConfig{}, c.running)
+			err := c.admission.Admit(c.running)
 			if c.want == nil {
 				if err != nil {
 					t.Fatalf("Admit = %v, want admitted", err)
@@ -164,7 +132,7 @@ func TestAdmitChecksRoleThenShardThenCapacity(t *testing.T) {
 // for the operator who has to decide whether to raise maxChannels or move a
 // channel.
 func TestARejectionSaysWhatTheNumbersWere(t *testing.T) {
-	err := Admission{Role: RolePackager, MaxChannels: 3}.Admit("ch-a", config.ChannelConfig{}, 3)
+	err := Admission{Role: RolePackager, MaxChannels: 3}.Admit(3)
 
 	var rejection *Rejection
 	if !errors.As(err, &rejection) {
@@ -183,10 +151,11 @@ func TestARejectionSaysWhatTheNumbersWere(t *testing.T) {
 // CUE enum and not here would run no channels and give no usable reason, which
 // is the quiet failure ADR-0013's split exists to avoid.
 func TestEveryRoleTheSchemaPermitsIsKnownHere(t *testing.T) {
+	known := []NodeRole{RoleAllInOne, RolePackager, RoleView, RoleWorker}
 	runsChannels := 0
 	for _, name := range config.NodeRoles() {
 		role := NodeRole(name)
-		if !role.Known() {
+		if !slices.Contains(known, role) {
 			t.Errorf("the schema permits role %q and this package does not know it", name)
 		}
 		if role.RunsChannels() {

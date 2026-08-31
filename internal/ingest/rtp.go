@@ -26,6 +26,9 @@ const (
 	// (RFC 3551). It is what a contribution feed sends and what a mis-declared
 	// input will not have.
 	RTPPayloadTypeMP2T = 33
+
+	// RTPClockRate is MP2T's RFC 3551 timestamp frequency.
+	RTPClockRate = 90000
 )
 
 // ErrNotRTP reports a datagram that is not an RTP packet. Named because a caller

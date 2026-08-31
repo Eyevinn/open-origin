@@ -55,18 +55,6 @@ type IntervalID uint64
 // a media boundary).
 type ProgramID string
 
-// KeyID is a DRM key's identifier — the KID, never the key. Key bytes must not
-// reach the timeline, a log, or an API body: the timeline records which key
-// period was in force, and a compromised timeline must not be a compromised
-// channel.
-//
-// Stability: frozen
-//
-// Designed against: DRM-13 (the timeline records {intervalID, KID, scheme,
-// range} and is as durability-critical as the media), DRM-6 (key rotation is a
-// new key period), DRM-8 (secrets travel by reference, never as values).
-type KeyID string
-
 // ChannelState is a channel's published condition as the timeline records it.
 // It is a string because it is a wire value read by dashboards and by a view
 // service that never linked against internal/hub.
@@ -105,42 +93,9 @@ const (
 	// namespace both move, so every Interval of the old one ends.
 	IntervalReconfigured IntervalReason = "reconfigured"
 
-	// IntervalKeyRotated is a deliberate at-rest key rotation, which is
-	// contiguous — the next Interval starts where this one stopped, with no
-	// filler between them.
-	IntervalKeyRotated IntervalReason = "key-rotated"
-
 	// IntervalChannelStopped is the channel itself ending, which closes whatever
 	// span was open rather than leaving the log with an unterminated interval.
 	IntervalChannelStopped IntervalReason = "channel-stopped"
-)
-
-// DiscontinuityClass is ADR-0008's classification of a timeline break: what the
-// packager decided to do about it, recorded so that a second node replaying the
-// log reaches the same decision instead of re-classifying from thresholds it
-// might not share.
-//
-// Stability: frozen
-//
-// Designed against: DEMUX-10 (discontinuity detection), TIME-8 (re-anchor is one
-// of the three outcomes), MEDIA-4 (a reconfigure is a Configuration boundary),
-// HA-4 (two nodes must classify identically, so the decision is adopted rather
-// than recomputed).
-type DiscontinuityClass string
-
-// The three outcomes of classifying a discontinuity (ADR-0008).
-const (
-	// DiscontinuityConcealed is a break small enough to hide inside a segment:
-	// the grid does not move and no Interval ends.
-	DiscontinuityConcealed DiscontinuityClass = "conceal"
-
-	// DiscontinuityReanchored is a break that invalidates the timing anchor: the
-	// Interval ends and the next one anchors afresh onto the same grid.
-	DiscontinuityReanchored DiscontinuityClass = "re-anchor"
-
-	// DiscontinuityReconfigured is a break that changes the packaging identity:
-	// a new Configuration, a new grid, a new storage namespace.
-	DiscontinuityReconfigured DiscontinuityClass = "reconfigure"
 )
 
 // Rational is an exact ratio — a frame rate, above all. Frame rates are carried
@@ -202,7 +157,7 @@ type GridConfig struct {
 // alone.
 //
 // It carries the parameter sets rather than a codec string because the string is
-// derivable and the records are not: internal/dash builds an RFC 6381 codec
+// derivable and the records are not: internal/paramsets builds an RFC 6381 codec
 // string and a resolution from them, and pkg/api parses nothing (see the package
 // charter). Storing the derivation instead of its input would mean a renderer
 // improvement could not be applied to an archived Configuration.
@@ -357,16 +312,6 @@ const (
 	// EventFillerClosed is the input coming back.
 	EventFillerClosed EventType = "filler.closed"
 
-	// EventKeyPeriodOpened is a new at-rest key period — a KID and a range,
-	// never key bytes (DRM-13).
-	EventKeyPeriodOpened EventType = "key-period.opened"
-
-	// EventDiscontinuity is a break the packager observed and classified.
-	EventDiscontinuity EventType = "discontinuity"
-
-	// EventScte35Cue is an SCTE-35 splice message as it arrived, unparsed.
-	EventScte35Cue EventType = "scte35.cue"
-
 	// EventProgramEntry is an EPG entry: a titled span on the channel wall
 	// clock, which is schedule metadata rather than a media boundary.
 	EventProgramEntry EventType = "program.entry"
@@ -402,15 +347,6 @@ const (
 
 	// KindFiller is the dead-air family.
 	KindFiller EventKind = "filler"
-
-	// KindKey is the at-rest key-period family.
-	KindKey EventKind = "key"
-
-	// KindDiscontinuity is the classified-break family.
-	KindDiscontinuity EventKind = "discontinuity"
-
-	// KindCue is the SCTE-35 family.
-	KindCue EventKind = "cue"
 
 	// KindProgram is the EPG family.
 	KindProgram EventKind = "program"
@@ -598,109 +534,6 @@ func (e FillerClosed) At() time.Time { return e.To }
 
 func (e FillerClosed) isTimelineEvent() {}
 
-// KeyPeriodOpened records a new at-rest key period — which, per ADR-0005, is the
-// Interval. It carries the KID and the scheme and never the key: losing this
-// history bricks the archive, so it is as durability-critical as the media, and
-// a timeline that also carried key bytes would make a leaked backup a leaked
-// channel.
-//
-// Stability: frozen
-//
-// Designed against: DRM-13 (per-Interval KID history in the timeline), DRM-6
-// (key rotation aligned to segment boundaries), DRM-8 (keys travel by reference,
-// never as values), ARC-3 (decryption of an archived range is regenerable from
-// this).
-type KeyPeriodOpened struct {
-	// ConfigID and IntervalID name the span this key covers.
-	ConfigID   ConfigID   `json:"configID"`
-	IntervalID IntervalID `json:"intervalID"`
-
-	// KID is the key's identifier.
-	KID KeyID `json:"kid"`
-
-	// Scheme is the encryption scheme in force — "cenc", "cbcs".
-	Scheme string `json:"scheme"`
-
-	// Opened is when the key period began.
-	Opened time.Time `json:"opened"`
-}
-
-// Type implements TimelineEvent.
-func (e KeyPeriodOpened) Type() EventType { return EventKeyPeriodOpened }
-
-// At implements TimelineEvent.
-func (e KeyPeriodOpened) At() time.Time { return e.Opened }
-
-func (e KeyPeriodOpened) isTimelineEvent() {}
-
-// Discontinuity records a break the packager observed and, crucially, how it
-// classified it. The decision is stored rather than the raw observation so that
-// a follower or a view service reaches the same conclusion by replay instead of
-// by re-running thresholds it may not share.
-//
-// Stability: frozen
-//
-// Designed against: DEMUX-10 (discontinuity detection), TIME-8 (a re-anchor is
-// one outcome), MEDIA-4 (a reconfigure is another), ARC-3 (a manifest renders
-// the break the way it was classified), HA-4 (the classification is adopted).
-type Discontinuity struct {
-	// ConfigID and IntervalID name where the break was observed.
-	ConfigID   ConfigID   `json:"configID"`
-	IntervalID IntervalID `json:"intervalID"`
-
-	// Class is what the packager decided to do about it.
-	Class DiscontinuityClass `json:"class"`
-
-	// Detail is a short human-readable note for logs and operators. It is never
-	// control flow.
-	Detail string `json:"detail,omitempty"`
-
-	// Detected is when the break was observed.
-	Detected time.Time `json:"detected"`
-}
-
-// Type implements TimelineEvent.
-func (e Discontinuity) Type() EventType { return EventDiscontinuity }
-
-// At implements TimelineEvent.
-func (e Discontinuity) At() time.Time { return e.Detected }
-
-func (e Discontinuity) isTimelineEvent() {}
-
-// Scte35Cue is a splice message as it arrived: the raw section bytes, unparsed.
-//
-// The bytes are stored rather than a parsed structure for the same reason
-// InitRef stores parameter sets — the parse is derivable and improvable, the
-// bytes are not, and a manifest that emits the base64 section (AD-3) needs
-// exactly what arrived.
-//
-// Stability: frozen
-//
-// Designed against: AD-3 (DASH EventStream carries the section verbatim), AD-12
-// (blackout and program-boundary flags are read from it), AD-1 (SCTE-35 is the
-// break signal), ARC-3 (an ad break is a timeline occurrence a manifest depends
-// on).
-type Scte35Cue struct {
-	// ConfigID is the Configuration the cue arrived under.
-	ConfigID ConfigID `json:"configID"`
-
-	// Cue is the raw SCTE-35 section.
-	Cue []byte `json:"cue"`
-
-	// Signalled is when the cue's splice point falls on the wall clock — the
-	// instant a manifest schedules the break at, not the instant the bytes
-	// arrived.
-	Signalled time.Time `json:"signalled"`
-}
-
-// Type implements TimelineEvent.
-func (e Scte35Cue) Type() EventType { return EventScte35Cue }
-
-// At implements TimelineEvent.
-func (e Scte35Cue) At() time.Time { return e.Signalled }
-
-func (e Scte35Cue) isTimelineEvent() {}
-
 // ProgramEntry is an EPG entry: a titled span on the channel wall clock. It is a
 // schedule overlay, distinct from a Configuration or an Interval, and it is the
 // unit recording rules target and recordings are trimmed to.
@@ -828,24 +661,35 @@ func (e SegmentsMissing) isTimelineEvent() {}
 //
 // Stability: frozen
 //
-// Designed against: ARC-3 (externalized timeline events), ARC-4 (a stateless
-// view caches with Query and follows with Watch), MEDIA-4 (the
+// Designed against: ARC-3 (externalized timeline events), MEDIA-4 (the
 // Configuration/Interval model this records), HA-3 (appends carry the writer's
 // term), HA-4 (publishing the Timing lock is appending; adopting it is
 // replaying), DRM-13 (the key-period history is as durability-critical as the
-// media).
+// media), and the checkpoints ride the same seam as the log so an externalized
+// backend (Milestone HA) cannot supply the events and silently omit the
+// watermark — the failure internal/output/origin.go documents. Reading the
+// *events* back is the implementation's own surface — internal/timeline's
+// QueryChannel and WatchRecords carry each event's scope, which the frozen event
+// variants deliberately do not; those read verbs join this interface with the
+// externalized backend that needs them (ARC-4).
 type Timeline interface {
 	// OpenAppend begins a fenced append session. It fails with ErrStaleTerm if
 	// the scope's term is already superseded.
 	OpenAppend(ctx context.Context, scope WriteScope) (TimelineAppender, error)
 
-	// Query returns the events in [from, to), ordered by their At.
-	Query(from, to time.Time) ([]TimelineEvent, error)
+	// PublishPackaged advances a track's packaged-through watermark: the
+	// newest grid position completed in the store. A lower position is
+	// ignored rather than an error — a watermark that regressed would retract
+	// what a client has fetched. It is a checkpoint beside the log rather
+	// than a row because it moves once per segment per track, the one rate
+	// ADR-0004 forbids the log to carry.
+	PublishPackaged(scope WriteScope, track TrackID, through int64) error
 
-	// Watch follows the log from now on. The channel is closed when ctx is done
-	// or when the watcher can no longer be kept current, so a consumer that
-	// wants completeness re-Queries after the channel closes.
-	Watch(ctx context.Context) (<-chan TimelineEvent, error)
+	// PublishBitrate records the peak and mean bit rate a track's segments
+	// have actually weighed, in bits per second — the measurement that
+	// corrects an operator's declared Bandwidth (see InitRef.Bandwidth). A
+	// checkpoint, not a row, for PublishPackaged's reason.
+	PublishBitrate(scope WriteScope, track TrackID, peak, average int) error
 }
 
 // TimelineAppender is one writer's append session on the timeline. Every append

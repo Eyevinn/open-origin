@@ -38,13 +38,6 @@ import (
 // store, the metrics registry, the two handlers. Nothing below cmd/ constructs a
 // clock, and nothing reads one out of a context — which is what keeps a request
 // from being able to move a channel's grid (NFR-5, OUT-6).
-func serveCommand() command {
-	return command{
-		name:    "serve",
-		summary: "Run the node: load config, bind both listeners, serve until SIGTERM",
-		run:     runServe,
-	}
-}
 
 // serveFlags are the flag layer of ADR-0011's precedence chain. Only the flags
 // an operator actually passed become a config layer, because precedence is per
@@ -127,9 +120,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// half: a SIGHUP that only changes window must resize the ring on the next
 	// partition roll without the channel restarting.
 	//
-	// The disk tier goes in as WriteThrough and nothing else: *store.Spill also
-	// satisfies store.Durable, so read-back and pack eviction come with it and
-	// there is no second field to forget (Decision 12).
+	// The disk tier goes in as WriteThrough and nothing else: the store
+	// recognizes a *store.Spill behind that one field, so read-back and pack
+	// eviction come with it and there is no second field to forget (Decision 12).
 	events := timeline.New()
 	defer func() { _ = events.Close() }()
 
@@ -157,11 +150,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	defer stopChannels()
 
 	channels := hub.New(hub.Options{
-		Config:   cfg,
-		Clock:    clock,
-		Logger:   logger,
-		Store:    segments,
-		Timeline: events,
+		Config: cfg,
+		Clock:  clock,
+		Logger: logger,
 		Stages: channel.Stages(channel.Options{
 			Store:    segments,
 			Timeline: events,
@@ -198,7 +189,6 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// is constructed here beside them and not inside the hub.
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    segments,
-		Inits:    segments,
 		Timeline: events,
 		Clock:    clock,
 		Window:   channelWindow(configs),
@@ -478,7 +468,12 @@ func listenerFields(flagName, addr string) (map[string]any, error) {
 // stays available for anything a command genuinely produces, and it is passed
 // down rather than reached for: nothing under internal/ calls slog.Default.
 func newLogger(cfg config.LoggingConfig, w io.Writer) *slog.Logger {
-	options := &slog.HandlerOptions{Level: logLevel(cfg.Level)}
+	// The schema admits exactly debug, info, warn and error, all of which
+	// slog.Level.UnmarshalText parses; anything else already failed validation,
+	// and the zero value UnmarshalText leaves behind on an error is info.
+	var level slog.Level
+	_ = level.UnmarshalText([]byte(cfg.Level))
+	options := &slog.HandlerOptions{Level: level}
 	if cfg.UTC {
 		options.ReplaceAttr = func(groups []string, a slog.Attr) slog.Attr {
 			if len(groups) == 0 && a.Key == slog.TimeKey && a.Value.Kind() == slog.KindTime {
@@ -492,19 +487,6 @@ func newLogger(cfg config.LoggingConfig, w io.Writer) *slog.Logger {
 		return slog.New(slog.NewJSONHandler(w, options))
 	}
 	return slog.New(slog.NewTextHandler(w, options))
-}
-
-func logLevel(name string) slog.Level {
-	switch name {
-	case "debug":
-		return slog.LevelDebug
-	case "warn":
-		return slog.LevelWarn
-	case "error":
-		return slog.LevelError
-	default:
-		return slog.LevelInfo
-	}
 }
 
 // warnIfHAConfigured makes HA-1's degradation loud. The configuration is
@@ -554,7 +536,7 @@ func openSpill(cfg *config.Config, retention func(api.ChannelID) store.Retention
 
 // segDirReclaimer is the narrow slice of the disk tier this composition root
 // needs at startup — Decision 6's convention applied one level up, and the same
-// discovery store.NewMemory makes for the Durable half (Decision 12). The tier
+// discovery store.NewMemory makes for its durable tier (Decision 12). The tier
 // arrives here as a store.WriteThrough because that is what openSpill hands
 // back, and only a tier with a directory of its own has anything to sweep; a
 // RAM-only node's nil WriteThrough fails the assertion and this whole path says

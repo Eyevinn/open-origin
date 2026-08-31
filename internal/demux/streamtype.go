@@ -45,6 +45,27 @@ const (
 	descriptorEAC3   = 0x7A
 	descriptorTTX    = 0x56
 	descriptorDVBSub = 0x59
+
+	// descriptorRegistration is ISO 13818-1's registration_descriptor: four
+	// bytes of SMPTE-RA format identifier, which is how a private PES stream
+	// says what it carries. AV1's own TS carriage spec makes "AV01" mandatory
+	// beside its video descriptor, and ETSI TS 103 190's TS annex uses "AC-4" —
+	// both verified against ffmpeg's REGD table rather than assumed.
+	descriptorRegistration = 0x05
+
+	// descriptorDVBExtension is EN 300 468's extension_descriptor (0x7F): the
+	// tag namespace ran out, so the first payload byte is a tag extension.
+	// 0x15 is the AC-4 descriptor — the same pair ffmpeg's demuxer reads.
+	descriptorDVBExtension = 0x7F
+	extensionAC4           = 0x15
+)
+
+// registration-descriptor format identifiers, four ASCII bytes each.
+const (
+	formatAV1  = "AV01"
+	formatAC4  = "AC-4"
+	formatAC3  = "AC-3"
+	formatEAC3 = "EAC3"
 )
 
 // recognized is what a stream type resolved to.
@@ -68,21 +89,31 @@ type recognized struct {
 const (
 	codecAVC  = "avc"
 	codecHEVC = "hevc"
+	codecAV1  = "av1"
 	codecAAC  = "aac"
 	codecAC3  = "ac3"
 	codecEAC3 = "eac3"
+	codecAC4  = "ac4"
 	codecMP2  = "mp2"
 )
 
 // classify names a stream from its type and descriptor loop.
 //
-// AV1 and AC-4 are absent, and that is a statement rather than an omission: both
-// are announced as private PES behind a registration descriptor's format
-// identifier, and internal/demux/psi carries descriptor tags without their
-// payloads. They therefore land in the unrecognized bucket, which alarms — the
-// same outcome a named-but-unsupported codec gets, reached by a different route.
-// ADR-0014 says the AV1-over-TS descriptor layout must be re-verified at coding
-// time anyway, so guessing it here would be a table row nobody had checked.
+// AV1 and AC-4 are named from descriptor payloads rather than stream types,
+// because that is where the formats put their identity — both ride stream type
+// 0x06. The assignments were re-verified at coding time, as ADR-0014 asks: the
+// AV1-in-TS spec (AOM, "Carriage of AV1 in MPEG-2 TS") makes a registration
+// descriptor with "AV01" mandatory beside its own video descriptor, and AC-4
+// (ETSI TS 103 190 annex on TS carriage, EN 300 468) arrives behind either an
+// "AC-4" registration or the DVB extension descriptor's 0x15 tag extension —
+// the same three signals ffmpeg's demuxer reads. Both resolve to a codec no
+// parser is registered for, so a track mapped onto one alarms by name
+// (DEMUX-2's detected-and-alarmed posture) instead of falling into the
+// unrecognized bucket as "stream type 0x06". One caution the AOM spec forces:
+// ffmpeg's own TS muxer writes AV1 as a bare 0x06 with no descriptors at all
+// (measured on 9.0.1), and an undecorated private stream is genuinely
+// unidentifiable from PSI — that one still lands unrecognized, which still
+// alarms, just without the name.
 func classify(streamType uint8, descriptors []psi.Descriptor) (recognized, bool) {
 	switch streamType {
 	case typeAVC:
@@ -112,8 +143,10 @@ func classify(streamType uint8, descriptors []psi.Descriptor) (recognized, bool)
 	}
 }
 
-// classifyPrivate refines a private stream by its descriptor tags, which is the
-// only thing that distinguishes AC-3 from a teletext page in DVB.
+// classifyPrivate refines a private stream by its descriptor loop, which is the
+// only thing that distinguishes AC-3 from a teletext page in DVB — and, since
+// both formats chose stream type 0x06, the only thing that names AV1 or AC-4 at
+// all.
 func classifyPrivate(descriptors []psi.Descriptor) (recognized, bool) {
 	for _, descriptor := range descriptors {
 		switch descriptor.Tag {
@@ -125,7 +158,39 @@ func classifyPrivate(descriptors []psi.Descriptor) (recognized, bool) {
 			return recognized{Name: "teletext", Kind: KindData}, true
 		case descriptorDVBSub:
 			return recognized{Name: "DVB subtitles", Kind: KindData}, true
+		case descriptorRegistration:
+			if what, named := classifyRegistration(descriptor.Payload); named {
+				return what, true
+			}
+		case descriptorDVBExtension:
+			// The tag extension is the payload's first byte (EN 300 468). An
+			// empty extension descriptor is malformed and names nothing.
+			if len(descriptor.Payload) > 0 && descriptor.Payload[0] == extensionAC4 {
+				return recognized{Name: "AC-4", Kind: KindAudio, Codec: codecAC4}, true
+			}
 		}
 	}
 	return recognized{}, false
+}
+
+// classifyRegistration names a private stream from a registration descriptor's
+// four-byte format identifier. Unknown identifiers name nothing, so the loop
+// above keeps looking — a feed may carry a vendor registration beside the
+// descriptor that actually identifies the codec.
+func classifyRegistration(payload []byte) (recognized, bool) {
+	if len(payload) < 4 {
+		return recognized{}, false
+	}
+	switch string(payload[:4]) {
+	case formatAV1:
+		return recognized{Name: "AV1", Kind: KindVideo, Codec: codecAV1}, true
+	case formatAC4:
+		return recognized{Name: "AC-4", Kind: KindAudio, Codec: codecAC4}, true
+	case formatAC3:
+		return recognized{Name: "AC-3", Kind: KindAudio, Codec: codecAC3}, true
+	case formatEAC3:
+		return recognized{Name: "E-AC-3", Kind: KindAudio, Codec: codecEAC3}, true
+	default:
+		return recognized{}, false
+	}
 }

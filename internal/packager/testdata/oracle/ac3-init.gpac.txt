@@ -1,0 +1,17 @@
+# Movie Info - 1 track - TimeScale 90000
+Duration 00:00:00.000
+Fragmented: yes - duration 00:00:00.000
+0 fragments - 0 SegmentIndexes
+Progressive (moov before mdat)
+Major Brand cmfc - version 0 - compatible brands: dash iso6
+# Track 1 Info - ID 1 - TimeScale 48000
+Media Duration 00:00:00.000
+Track flags: Enabled In Movie In Preview
+Media Samples: 0
+Fragmented track: 0 samples - Media Duration 00:00:00.000 - First TFDT 0
+Fragment sample defaults: duration 0 size 0 stsd 1 sync 1 padding 0 degradation_priority 0
+Media Type: soun:ac-3
+	AC-3 stream - Sample Rate 48000 - 2 channel(s) - bitrate 192000
+	RFC6381 Codec Parameters: ac-3
+	All samples are sync
+	Max sample duration: 0 / 48000

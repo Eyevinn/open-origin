@@ -7,6 +7,14 @@
 # Test and coverage output.
 coverage.out
 *.test
+__pycache__/
+
+# Unrelated to the repository, but useful for local development.
+learnings/
+
+.claude/
+.superpower/
+.humanlayer/
 
 # The corruption harness generates its feed rather than committing it.
 /hack/tsfeed/*.ts

@@ -16,7 +16,6 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // maxConfigDocument bounds the dry-run body. A control endpoint that reads an
@@ -199,25 +198,18 @@ func (h *controlHandler) writeJSON(w http.ResponseWriter, status int, body any) 
 	// them as < would make an operator's error unreadable to defend against
 	// an HTML context this API does not have.
 	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(body); err != nil {
 		h.logger.Error("encoding a control-API response", "error", err)
 		writeText(w, http.StatusInternalServerError, "internal error\n")
 		return
 	}
 
-	var indented bytes.Buffer
-	if err := json.Indent(&indented, bytes.TrimSpace(encoded.Bytes()), "", "  "); err != nil {
-		h.logger.Error("indenting a control-API response", "error", err)
-		writeText(w, http.StatusInternalServerError, "internal error\n")
-		return
-	}
-	indented.WriteByte('\n')
-
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	// The response is already committed; a write failure is the client hanging
 	// up, which is not this handler's problem to report.
-	_, _ = w.Write(indented.Bytes())
+	_, _ = w.Write(encoded.Bytes())
 }
 
 // viewTimeParameter is the query parameter a caller pins view time with. It is
@@ -225,11 +217,14 @@ func (h *controlHandler) writeJSON(w http.ResponseWriter, status int, body any) 
 // that already know one will reach for the other.
 const viewTimeParameter = "nowMS"
 
-// nowMSFromQuery reads a request's view instant. This is the only place in
+// ViewTime reads a request's view instant. This is the only place in
 // fluxpackr where request time is read, and the narrowness is the design: view
 // time leaves here as an int64 on api.ManifestInput, so nothing below a handler
 // learns that request time exists and no caller can supply the clock a channel's
-// grid is anchored to (OUT-6, NFR-5).
+// grid is anchored to (OUT-6, NFR-5) — there is no clock in the return type. The
+// delivery origin calls here rather than parsing the parameter itself: the
+// parameter's name appears in exactly one non-test file in the tree, and a
+// structural test fails the build if a second one names it.
 //
 // Absent, it falls back to the injected clock — the handler's clock, not a
 // package-level time.Now, so a test pins view time by scripting the same clock
@@ -239,7 +234,7 @@ const viewTimeParameter = "nowMS"
 // exists so a test can reproduce a manifest exactly; a typo that quietly
 // rendered live time instead would make precisely those tests flaky, and the
 // flake would look like a packager bug.
-func nowMSFromQuery(r *http.Request, clk timing.Clock) (int64, error) {
+func ViewTime(r *http.Request, clk timing.Clock) (int64, error) {
 	raw := r.URL.Query().Get(viewTimeParameter)
 	if raw == "" {
 		return clk.Now().UnixMilli(), nil
@@ -255,39 +250,6 @@ func nowMSFromQuery(r *http.Request, clk timing.Clock) (int64, error) {
 			viewTimeParameter, nowMS)
 	}
 	return nowMS, nil
-}
-
-// ViewTime is the delivery origin's door onto the reader above. The public
-// listener needs a request's view instant as much as this one does, and it gets it
-// by calling here rather than by parsing the parameter itself: the parameter's
-// name appears in exactly one non-test file in the tree, and a structural test
-// fails the build if a second one names it.
-//
-// What crosses the boundary is an int64, which is the narrowing that matters. A
-// caller can say what instant a manifest should describe and has no way to reach
-// the clock a channel's grid is anchored to, because there is no clock in the
-// return type (OUT-6, NFR-5).
-func ViewTime(r *http.Request, clk timing.Clock) (int64, error) {
-	return nowMSFromQuery(r, clk)
-}
-
-// viewInput stamps view time onto a manifest input assembled for a request. It
-// is the whole of the bridge between an *http.Request and api.ManifestInput —
-// one field, set once — and it is deliberately the only function in the tree
-// that touches both types.
-//
-// The delivery origin assembles its own input from the store and the timeline and
-// calls ViewTime above for the one field a request may set, so this stays the sole
-// place the two types meet: the structural test that counts such functions is what
-// keeps a second bridge from appearing beside the first.
-func viewInput(in api.ManifestInput, r *http.Request, clk timing.Clock) (api.ManifestInput, error) {
-	nowMS, err := nowMSFromQuery(r, clk)
-	if err != nil {
-		return api.ManifestInput{}, err
-	}
-
-	in.NowMS = nowMS
-	return in, nil
 }
 
 func writeText(w http.ResponseWriter, status int, body string) {

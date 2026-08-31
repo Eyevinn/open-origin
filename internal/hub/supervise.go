@@ -30,7 +30,7 @@ import (
 // Retrying cannot help: the defect is in the input contract, not in this process.
 //
 // It lives here rather than in internal/channel for two reasons. The import would
-// be a cycle — channel.Stages returns hub.Source, []hub.Transform and hub.Sink, so
+// be a cycle — channel.Stages returns hub.Source and hub.Sink, so
 // internal/channel already imports this package. And this is where it belongs: the
 // supervisor is what owns which errors are retryable, exactly as it already does
 // for api.ErrStaleTerm. What a defect *is* stays internal/channel's to decide; the
@@ -102,14 +102,12 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 // runOnce builds the chain, runs it, and returns when it stops: the instant it
 // came up (zero if it never did) and the cause.
 func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.Time, err error) {
-	source, transforms, sink := c.stages(StageOptions{
-		ID:       c.id,
-		Config:   c.cfg,
-		Clock:    c.clk,
-		Store:    c.store,
-		Timeline: c.timeline,
+	source, sink := c.stages(StageOptions{
+		ID:     c.id,
+		Config: c.cfg,
+		Clock:  c.clk,
 	})
-	pipeline := BuildPipeline(source, transforms, sink).WatchSourceEvents(c.observe)
+	pipeline := BuildPipeline(source, sink).WatchSourceEvents(c.observe)
 
 	done := make(chan error, 1)
 	go func() { done <- pipeline.Run(ctx) }()

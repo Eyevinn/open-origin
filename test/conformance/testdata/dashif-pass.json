@@ -1,0 +1,23 @@
+{
+  "Schematron": {
+    "verdict": "PASS",
+    "MPD": {
+      "verdict": "PASS",
+      "test": [
+        {
+          "spec": "MPEG-DASH",
+          "section": "Commmon",
+          "test": "Schematron Validation",
+          "state": "PASS"
+        }
+      ]
+    }
+  },
+  "verdict": "PASS",
+  "MPEG-DASH Common": {
+    "verdict": "PASS",
+    "BeforeMPD": {"verdict": "PASS"},
+    "MPD": {"verdict": "PASS"},
+    "LiveMPD": {"verdict": "PASS"}
+  }
+}

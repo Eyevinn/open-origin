@@ -50,11 +50,10 @@ import (
 // Reporter is the slice of monitoring the packager needs: that a segment reached
 // the store, and when.
 //
-// It is declared here rather than imported from internal/monitor because
-// internal/monitor reads the hub's channel snapshots and internal/hub builds this
-// package's stages — importing it would close a cycle. Declaring the consumer's
-// half of the interface is also what keeps the dependency honest: the packager
-// needs three methods, so it asks for three.
+// It is declared here rather than imported from internal/monitor because the
+// consumer's half of the interface is what keeps the dependency honest: the
+// packager needs three methods, so it asks for three, and internal/channel
+// asserts the two interfaces agree where they are wired together.
 type Reporter interface {
 	// SegmentProduced reports that a track's segment is complete in the store.
 	SegmentProduced(track api.TrackID, seg int64, at time.Time)
@@ -106,19 +105,6 @@ type Options struct {
 	// is the caller's to invoke at all — but nothing is appended to the
 	// timeline, which is what a box-level test with no writer in the loop wants.
 	Missing MissingRecorder
-
-	// Grace is how much real lateness a track is allowed past its ordinary
-	// close instant before its deadline fires. Zero means one of the track's
-	// own segment durations: generous enough that a healthy track, which closes
-	// on its next segment's first unit well before this ever fires, is never
-	// touched by it.
-	//
-	// It is lateness only. ADR-0002's snap residual is added on top of it and
-	// is not the caller's to configure, because it is a property of how the
-	// Interval was anchored rather than of what this operator will tolerate —
-	// see checkDeadline, where treating the two as one number marked a healthy
-	// channel's whole window missing.
-	Grace time.Duration
 }
 
 // Packager turns placed units into Conditioned CMAF and hands the bytes to the
@@ -130,7 +116,6 @@ type Packager struct {
 	clk     timing.Clock
 	report  Reporter
 	missing MissingRecorder
-	grace   time.Duration
 
 	tracks map[api.TrackID]*fragmenter
 	order  []api.TrackID
@@ -153,7 +138,6 @@ func New(o Options) (*Packager, error) {
 		clk:     o.Clock,
 		report:  o.Report,
 		missing: o.Missing,
-		grace:   o.Grace,
 		tracks:  make(map[api.TrackID]*fragmenter, len(o.Tracks)),
 	}
 	for _, spec := range o.Tracks {
@@ -169,9 +153,6 @@ func New(o Options) (*Packager, error) {
 	slices.Sort(p.order)
 	return p, nil
 }
-
-// Tracks lists the Configuration's tracks in a stable order.
-func (p *Packager) Tracks() []api.TrackID { return slices.Clone(p.order) }
 
 // Push places one unit into its track's open segment, closing and opening
 // segments as the grid position moves.
@@ -549,12 +530,12 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 		return nil
 	}
 	segment := time.Duration(trackGrid.SegmentDuration) * time.Second / time.Duration(trackGrid.Timescale)
-	grace := f.packager.grace
-	if grace <= 0 {
-		grace = segment
-	}
+	// One segment of lateness — generous enough that a healthy track, which
+	// closes on its next segment's first unit, never meets its deadline — plus
 	// ADR-0002's snap residual, bounded by the one number this function has.
-	grace += segment
+	// Nothing configures the lateness half: nobody ever set it, and a knob
+	// that is always at its default is one more thing to wire wrong.
+	grace := 2 * segment
 
 	// resolvedThrough is the last position this call itself judged overdue, or
 	// noSegment if it found nothing to do. One call may resolve several

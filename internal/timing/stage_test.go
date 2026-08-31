@@ -589,6 +589,60 @@ func TestAUnitWithNoArrivalStampIsNotRefused(t *testing.T) {
 	}
 }
 
+func TestPlacedUnitsReportSignedClockSkewAndAVDrift(t *testing.T) {
+	units := []api.MediaUnit{
+		videoUnit(0, true),
+		videoUnit(1, false),
+		videoUnit(2, false),
+		videoUnit(3, false),
+		audioUnit(3),
+	}
+	report := &recordingReporter{}
+	options := twoTracks()
+	options.Report = report
+
+	placed := runStage(t, units, options)
+	if len(placed) != len(units) {
+		t.Fatalf("the stage placed %d of %d ordinary units", len(placed), len(units))
+	}
+
+	// stageEpoch is 600 ms inside its grid cell. The anchor snaps down to that
+	// cell's boundary, so otherwise perfectly paced units carry a signed -600 ms
+	// PTS-to-arrival skew rather than an absolute-value drift.
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		if got, want := report.clockSkew[track], -600*time.Millisecond; got != want {
+			t.Errorf("%s clock skew = %s, want %s", track, got, want)
+		}
+	}
+
+	// Different frame cadences do not create drift: both tracks preserve the same
+	// PTS-grid-minus-arrival relationship to the shared anchor.
+	if got, want := report.avDrift, time.Duration(0); got != want {
+		t.Errorf("A/V drift = %s, want %s", got, want)
+	}
+}
+
+func TestAVDriftReportsTheReferenceTracksRelativeTimestampOffset(t *testing.T) {
+	audio := audioUnit(3)
+	audio.PTS += 900 // 10 ms on the 90 kHz source clock; arrival stays aligned.
+	audio.DTS += 900
+	units := []api.MediaUnit{
+		videoUnit(0, true),
+		videoUnit(1, false),
+		videoUnit(2, false),
+		videoUnit(3, false),
+		audio,
+	}
+	report := &recordingReporter{}
+	options := twoTracks()
+	options.Report = report
+
+	runStage(t, units, options)
+	if got, want := report.avDrift, 10*time.Millisecond; got != want {
+		t.Errorf("A/V drift = %s, want timestamp offset %s", got, want)
+	}
+}
+
 // recordingReporter is a hand-written test double for timing.Reporter — no
 // mocking framework, per this tree's convention.
 type recordingReporter struct {
@@ -596,7 +650,11 @@ type recordingReporter struct {
 		track api.TrackID
 		seg   int64
 	}
+	clockSkew map[api.TrackID]time.Duration
+	avDrift   time.Duration
 }
+
+var _ Reporter = (*recordingReporter)(nil)
 
 func (r *recordingReporter) PTSImplausible(track api.TrackID, seg int64) {
 	r.implausible = append(r.implausible, struct {
@@ -604,6 +662,15 @@ func (r *recordingReporter) PTSImplausible(track api.TrackID, seg int64) {
 		seg   int64
 	}{track, seg})
 }
+
+func (r *recordingReporter) IngestClockSkew(track api.TrackID, skew time.Duration) {
+	if r.clockSkew == nil {
+		r.clockSkew = map[api.TrackID]time.Duration{}
+	}
+	r.clockSkew[track] = skew
+}
+
+func (r *recordingReporter) AVDrift(drift time.Duration) { r.avDrift = drift }
 
 // TestTheStageStopsRatherThanGrowingItsBuffer is ING-12's posture on the one buffer
 // this stage has: a stream that never states a rate is not a stream this channel can
@@ -714,12 +781,14 @@ func videoOnly() StageOptions {
 		SegmentDuration: 2 * VideoTimescale,
 		ChunkDuration:   500 * time.Millisecond,
 		Tracks:          map[api.TrackID]Track{"v720": {Timescale: VideoTimescale, Video: true}},
+		ReferenceVideo:  "v720",
 	}
 }
 
 func twoTracks() StageOptions {
 	options := videoOnly()
 	options.Tracks["a-main"] = Track{Timescale: AudioTimescale}
+	options.ReferenceAudio = "a-main"
 	return options
 }
 

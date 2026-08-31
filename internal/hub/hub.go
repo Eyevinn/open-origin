@@ -8,8 +8,6 @@ import (
 	"sync"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/internal/store"
-	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -37,20 +35,6 @@ type Options struct {
 	// serves no media at all.
 	Stages Stages
 
-	// Store and Timeline are where every channel's write chain lands. They are
-	// per node rather than per channel because the tiers and the event log are
-	// shared: the fence that keeps two writers apart is the scope each channel
-	// opens, not a store of its own. Zero means an M0 hot tier and an in-process
-	// log, so a test gets the real write chain without wiring one.
-	Store    api.SegmentStore
-	Timeline api.Timeline
-
-	// Owns is the placement predicate the admission gate asks (ADR-0013). Zero
-	// owns every channel, which is M0's answer; it is an option rather than a
-	// config field because nothing in the schema declares placement yet, and a
-	// test proving the seam works should not have to invent one.
-	Owns ShardPredicate
-
 	// Trace receives every lifecycle transition, source event, and reconcile
 	// decision. It is how the null-pipeline trace reaches both a log line and a
 	// golden fixture without two mechanisms that can disagree.
@@ -59,13 +43,10 @@ type Options struct {
 
 // Hub owns the running channel set.
 type Hub struct {
-	clk      timing.Scheduler
-	logger   *slog.Logger
-	stages   Stages
-	store    api.SegmentStore
-	timeline api.Timeline
-	owns     ShardPredicate
-	trace    func(TraceEvent)
+	clk    timing.Scheduler
+	logger *slog.Logger
+	stages Stages
+	trace  func(TraceEvent)
 
 	mu       sync.RWMutex
 	cfg      *config.Config
@@ -83,36 +64,21 @@ type Hub struct {
 // construction is not admission, and admission is not a goroutine.
 //
 // A nil Stages panics. New has no error return and the alternatives are all
-// worse: defaulting to a null topology is what this change removed, and failing
-// every channel at runtime would report a composition-root wiring bug through
-// the same lifecycle an operator reads a broken input from. Stages is not
-// operator input — no configuration can produce a nil one — so the only way here
-// is a programming error at the one call site that wires the node, discovered at
-// process start rather than at the first frame. Registering a renderer takes the
-// same posture (api.RegisterRenderer).
+// worse: defaulting it is a composition-root wiring bug reported through the
+// same lifecycle an operator reads a broken input from — a hub wired onto a
+// defaulted topology looks alive in every signal and serves nothing durable.
+// Stages is not operator input, so the only way here is a programming error at
+// the one call site that wires the node, discovered at process start rather
+// than at the first frame. Registering a renderer takes the same posture
+// (api.RegisterRenderer).
 func New(o Options) *Hub {
 	if o.Stages == nil {
 		panic("hub: Options.Stages is required; a hub with no topology would supervise nothing")
-	}
-	owns := o.Owns
-	if owns == nil {
-		owns = OwnsEverything
-	}
-	segments := o.Store
-	if segments == nil {
-		segments = store.NewMemory(store.Options{})
-	}
-	events := o.Timeline
-	if events == nil {
-		events = timeline.New()
 	}
 	return &Hub{
 		clk:      o.Clock,
 		logger:   o.Logger,
 		stages:   o.Stages,
-		store:    segments,
-		timeline: events,
-		owns:     owns,
 		trace:    o.Trace,
 		cfg:      o.Config,
 		channels: make(map[api.ChannelID]*Channel),
@@ -140,23 +106,21 @@ func (h *Hub) Start(ctx context.Context) {
 // A refusal produces a visible rejected channel rather than an absence.
 func (h *Hub) startChannel(ctx context.Context, id api.ChannelID, chCfg config.ChannelConfig) {
 	h.mu.RLock()
-	admission := AdmissionFrom(h.cfg.Node, h.owns)
+	admission := AdmissionFrom(h.cfg.Node)
 	policy := RestartPolicyFrom(h.cfg.Node.Restart)
 	running := h.admittedLocked()
 	h.mu.RUnlock()
 
 	options := ChannelOptions{
-		ID:       id,
-		Config:   chCfg,
-		Clock:    h.clk,
-		Stages:   h.stages,
-		Store:    h.store,
-		Timeline: h.timeline,
-		Restart:  policy,
-		Trace:    h.trace,
+		ID:      id,
+		Config:  chCfg,
+		Clock:   h.clk,
+		Stages:  h.stages,
+		Restart: policy,
+		Trace:   h.trace,
 	}
 
-	if err := admission.Admit(id, chCfg, running); err != nil {
+	if err := admission.Admit(running); err != nil {
 		var rejection *Rejection
 		if !errors.As(err, &rejection) {
 			// Admit returns nothing else. Refusing to guess keeps a future

@@ -54,7 +54,9 @@ func classify(held []api.MediaUnit, policy api.ClassificationPolicy) Verdict {
 	return VerdictConcealed
 }
 
-// Verdict is classify's decision for one held run.
+// Verdict is classify's decision for one held run. ADR-0008's inband-absorbed
+// response joins the vocabulary with the avc3/hev1 carriage that can produce
+// it; M1's sample entries carry parameter sets out of band.
 type Verdict int
 
 const (

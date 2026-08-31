@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 
@@ -652,7 +653,7 @@ func TestAConfigurationChangeIsANewNamespace(t *testing.T) {
 	}
 }
 
-func TestReadRangeWalksWhatIsThere(t *testing.T) {
+func TestSegmentNumbersListWhatIsThere(t *testing.T) {
 	store := NewMemory(Options{})
 	session := openSession(t, store, 0)
 
@@ -668,35 +669,25 @@ func TestReadRangeWalksWhatIsThere(t *testing.T) {
 		t.Fatalf("RemoveSegment: %v", err)
 	}
 
-	iter, err := store.ReadRange(refFor(trackV0, 1), 10, 13)
-	if err != nil {
-		t.Fatalf("ReadRange: %v", err)
+	held := store.SegmentNumbers(refFor(trackV0, 1))
+	if want := []int64{10, 11, 13}; !slices.Equal(held, want) {
+		t.Fatalf("SegmentNumbers = %v, want %v — 12 was evicted", held, want)
 	}
-	defer func() { _ = iter.Close() }()
 
-	var walked []int64
 	var content bytes.Buffer
-	for iter.Next() {
-		number, reader, size := iter.Segment()
-		walked = append(walked, number)
+	for _, number := range []int64{10, 11} {
+		reader, size, err := store.Read(refFor(trackV0, 1), number)
+		if err != nil {
+			t.Fatalf("Read(%d): %v", number, err)
+		}
 		buffer := make([]byte, size)
 		if _, readErr := reader.ReadAt(buffer, 0); readErr != nil && !errors.Is(readErr, io.EOF) {
 			t.Fatalf("ReadAt(%d): %v", number, readErr)
 		}
 		content.Write(buffer)
 	}
-	if err := iter.Err(); err != nil {
-		t.Fatalf("Err: %v", err)
-	}
-
-	if got, want := len(walked), 2; got != want {
-		t.Fatalf("walked %v, want the two segments still present in [10, 13)", walked)
-	}
-	if walked[0] != 10 || walked[1] != 11 {
-		t.Errorf("walked %v, want [10 11] — 12 was evicted and 13 is outside the range", walked)
-	}
 	if got, want := content.String(), "01"; got != want {
-		t.Errorf("range content = %q, want %q", got, want)
+		t.Errorf("segment content = %q, want %q", got, want)
 	}
 }
 
@@ -710,15 +701,8 @@ func TestReadingWhatWasNeverWritten(t *testing.T) {
 		t.Errorf("ReadInit returned %v, want %v", err, ErrNotFound)
 	}
 
-	iter, err := store.ReadRange(refFor(trackV0, 1), 0, 10)
-	if err != nil {
-		t.Fatalf("ReadRange: %v", err)
-	}
-	if iter.Next() {
-		t.Error("ReadRange over an unwritten track produced a segment")
-	}
-	if closeErr := iter.Close(); closeErr != nil {
-		t.Errorf("Close: %v", closeErr)
+	if held := store.SegmentNumbers(refFor(trackV0, 1)); len(held) != 0 {
+		t.Errorf("SegmentNumbers over an unwritten track = %v, want none", held)
 	}
 }
 

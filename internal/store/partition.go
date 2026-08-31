@@ -8,7 +8,7 @@ import (
 )
 
 // The janitor evicts whole partitions, never a segment (ARC-2), so that the
-// disk tier (spill.go, the Durable half of WriteThrough) reuses the
+// disk tier (spill.go, the read-back-and-evict half of WriteThrough) reuses the
 // same arithmetic — partitionSize, partitionOf — rather than a second eviction
 // policy. There is no per-track-class override and no config field for the
 // partition size: an operator sizes one thing, window, and everything else
@@ -364,9 +364,8 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 // kind of fact. Two nodes have two rings and two volumes, and their depths
 // genuinely differ — a node advertising a depth it does not hold is precisely
 // the defect this closes (section 3 of 21-manual-verification-spill-and-window).
-// So this is node-local by construction, read from the local store on a narrow
-// interface the origin declares for itself (Decision 6), and a node that has
-// less says less.
+// So this is node-local by construction, read from the very store a request's
+// bytes come from, and a node that has less says less.
 //
 // The floor is per track for the same reason the watermark is: a quota refuses
 // whichever pack happened to be open when it filled, which is one track's

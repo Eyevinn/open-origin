@@ -41,7 +41,7 @@ Then, in a second terminal:
 
 ```sh
 make check                                   # build · test · lint · the pkg/api gates
-./fluxpackr version                          # ldflags-stamped version, commit, build date
+./fluxpackr version                          # version, commit, build date (from the build's own metadata)
 ./fluxpackr serve -config examples/single-track.cue
 ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 ```
@@ -74,8 +74,7 @@ of them are loaded by the test suite so a schema change that breaks one breaks t
 | [`abr-ladder.cue`](examples/abr-ladder.cue) | three pre-encoded inputs packaged into one ABR ladder |
 | [`multicast.cue`](examples/multicast.cue) | the same channel contributed over UDP multicast (group address + `interface`) |
 | [`dvr-spill.cue`](examples/dvr-spill.cue) | a ten-minute DVR window with the disk spill tier |
-| [`two-channels.cue`](examples/two-channels.cue) | supervised channels and template unification |
-| [`three-channels.cue`](examples/three-channels.cue) | `SIGHUP` reconfiguring one channel in isolation |
+| [`three-channels.cue`](examples/three-channels.cue) | supervised channels, template unification, and `SIGHUP` reconfiguring one channel in isolation |
 | [`capacity-limited.cue`](examples/capacity-limited.cue) | admission refusing the excess at capacity |
 | [`view-node.cue`](examples/view-node.cue) | a `view`-role node that admits no channels (ADR-0013) |
 | [`ha-profile.cue`](examples/ha-profile.cue) | the HA profile: accepted, inert, and warned about (HA-1) |
@@ -291,9 +290,10 @@ The decisive fact from the [landscape analysis](docs/landscape.md): the entire o
 matters here — chunked CMAF, **cenc *and* cbcs**, unified DASH+HLS, multi-rendition ABR, SGAI,
 low latency — is already pure Go in the Eyevinn stack (`mp4ff`, `dash-mpd`, `hls-m3u8`, `hi264`), and
 cbcs on the DASH path is precisely where ffmpeg and GStreamer fall short. Ingest is covered by
-importable Go libraries that MediaMTX already proves at scale. (The HEVC and AV1 slate generators
-`hi265` and `hiav1` are **not** published, so those two codecs fall back to a supervised ffmpeg
-subprocess for filler — see [`docs/reuse-risks.md`](docs/reuse-risks.md).)
+importable Go libraries that MediaMTX already proves at scale. (`hi265` published as **v0.5.0** on
+2026-08-25, so HEVC slate and HEVC thumbnail intra-decode are pure Go too; the AV1 slate generator
+`hiav1` is still **not** published, so AV1 falls back to a supervised ffmpeg subprocess for filler —
+see [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md).)
 
 So: **one static binary, no cgo in the core**, permissive licenses throughout (cgo paths for SRT,
 GStreamer and Tesseract stay behind build tags). Shaka Packager, GPAC and ffmpeg are used in exactly
@@ -311,7 +311,7 @@ and a single supervised multi-channel operational shell.
 | | Milestone | Delivers |
 |---|---|---|
 | ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
-| ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/m1-conformance-record.md`](docs/m1-conformance-record.md) |
+| ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) |
 | | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, hardened thumbnails, UI behind auth, graceful drain |
 | | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC/AV1 slate, HDR signaling, multi-channel hub |
 | | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
@@ -334,7 +334,7 @@ run it, and the [developer guide](docs/developer-guide.md) to change it — then
 | File | What it is |
 |---|---|
 | [`docs/user-guide.md`](docs/user-guide.md) | running and operating the binary: quickstart, configuration, the eight-scenario cookbook, the metrics to alert on, the test lanes |
-| [`docs/developer-guide.md`](docs/developer-guide.md) | contributing: a code-level walk of the pipeline, where the rules come from, the `pkg/api` contract layer, which gate to run when, a debugging playbook |
+| [`docs/developer-guide.md`](docs/developer-guide.md) | contributing: a code-level walk of the pipeline, where the rules come from, the `pkg/api` contract layer, which gate to run when, the pinned tool versions, the test conventions, a debugging playbook |
 
 **Design authority**
 
@@ -345,25 +345,21 @@ run it, and the [developer guide](docs/developer-guide.md) to change it — then
 | [`docs/system-architecture.md`](docs/system-architecture.md) | the four-architecture study — 24/7 + events + retrieval + VOD/FAST, storage that does not choke on deletion, DRM placement, what MoQ changes |
 | [`docs/adr/`](docs/adr/) | 14 accepted decisions — target architecture, anchoring & active/active, HA, Configurations/Intervals, at-rest keys, FAST, recordings, discontinuities, storage tiers, thumbnails, config management, multi-input, topology, AV1 |
 | [`docs/landscape.md`](docs/landscape.md) | build-vs-reuse: Shaka, GPAC, ffmpeg, GStreamer, MediaMTX, the Eyevinn stack |
-| [`docs/reuse-risks.md`](docs/reuse-risks.md) | the three cited sources that cannot be obtained, what each costs, and what would close it |
+| [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md) | the cited sources that cannot be obtained, what each costs, and what would close it (one of the original three, `hi265`, closed on 2026-08-25) |
 
 **Contracts — generated, never hand-edited**
 
 | File | What it is |
 |---|---|
-| [`docs/interface-freeze.md`](docs/interface-freeze.md) | every `pkg/api` type, its stability posture, and the requirements it was designed against (`make generate`; `make api-freeze` fails when stale) |
-| [`docs/test-inventory.md`](docs/test-inventory.md) | every test file, its tier, header, and functions, read from the suite's own AST (`make test-inventory`) |
+| [`docs/internal/interface-freeze.md`](docs/internal/interface-freeze.md) | every `pkg/api` type, its stability posture, and the requirements it was designed against (`make generate`; `make api-freeze` fails when stale) |
 
 **Testing & verification**
 
 | File | What it is |
 |---|---|
-| [`docs/testing.md`](docs/testing.md) | the test conventions: fixture adversity, mirror/concern/helper tiers, sentence-style names, golden files, fixture claims, the pure-vs-live boundary |
-| [`docs/ffmpeg-references.md`](docs/ffmpeg-references.md) | every feed command, the committed captures' derivations, and the fixture diversity matrix |
-| [`docs/verification-runbook.md`](docs/verification-runbook.md) | how to run every live/player/macOS lane, and the ledger of every open and closed finding with evidence |
-| [`docs/verification-methods.md`](docs/verification-methods.md) | fifteen verification methods M1 paid for, each with the incident behind it and the test that carries the lesson |
-| [`docs/m1-conformance-record.md`](docs/m1-conformance-record.md) | what M1 was validated against — tools, versions, frozen instants, closed findings, known gaps |
-| [`docs/scenario-walkthrough-record.md`](docs/scenario-walkthrough-record.md) | the by-hand walkthrough of the eight-scenario cookbook, with measured outcomes, findings, and coverage gaps |
+| [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) | the one verification document: the fifteen verification methods, how to run every lane, the M1 status and open findings, and the protocol for reviewing the M1 pull request |
+| [`docs/internal/ffmpeg-references.md`](docs/internal/ffmpeg-references.md) | every feed command, the committed captures' derivations, and the fixture diversity matrix |
+| [`docs/internal/scenario-walkthrough-record.md`](docs/internal/scenario-walkthrough-record.md) | the by-hand walkthrough of the eight-scenario cookbook, with measured outcomes, findings, and coverage gaps |
 
 **Tool docs** live beside the tools: [`hack/tsfeed/`](hack/tsfeed/README.md) (the corruption
 feeder), [`hack/player/`](hack/player/README.md) (the browser player harness),

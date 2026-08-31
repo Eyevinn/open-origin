@@ -1,0 +1,26 @@
+{
+  "Schematron": {
+    "verdict": "FAIL",
+    "MPD": {
+      "verdict": "FAIL",
+      "test": [
+        {
+          "spec": "MPEG-DASH",
+          "section": "Commmon",
+          "test": "Schematron Validation",
+          "messages": [
+            "Common attributes for AdaptationSet and Representation shall either be in one of the elements but not in both."
+          ],
+          "state": "FAIL"
+        }
+      ]
+    }
+  },
+  "verdict": "FAIL",
+  "MPEG-DASH Common": {
+    "verdict": "PASS",
+    "BeforeMPD": {"verdict": "PASS"},
+    "MPD": {"verdict": "PASS"},
+    "LiveMPD": {"verdict": "PASS"}
+  }
+}

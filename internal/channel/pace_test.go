@@ -68,12 +68,10 @@ func TestOnlyALiveNodesChannelsArePaced(t *testing.T) {
 			t.Cleanup(func() { _ = events.Close() })
 
 			stages := Stages(Options{Store: segments, Timeline: events, Live: live})
-			_, _, sink := stages(hub.StageOptions{
-				ID:       "ch-a",
-				Config:   socketConfig(freePort(t)),
-				Clock:    timing.NewScriptedClock(sinkEpoch),
-				Store:    segments,
-				Timeline: events,
+			_, sink := stages(hub.StageOptions{
+				ID:     "ch-a",
+				Config: socketConfig(freePort(t)),
+				Clock:  timing.NewScriptedClock(sinkEpoch),
 			})
 
 			in := make(chan api.MediaUnit)

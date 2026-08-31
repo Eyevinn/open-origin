@@ -14,7 +14,7 @@ import (
 // asserted: each stage's output channel is closed exactly once, by the stage
 // that created it, and the closes cascade from the source down.
 func TestEveryChannelIsClosedByItsOwner(t *testing.T) {
-	var sourceClosed, transformClosed atomic.Bool
+	var sourceClosed atomic.Bool
 
 	source := func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 		media := make(chan api.MediaUnit)
@@ -29,22 +29,9 @@ func TestEveryChannelIsClosedByItsOwner(t *testing.T) {
 		}()
 		return media, events, nil
 	}
-	transform := func(_ context.Context, in <-chan api.MediaUnit) (<-chan api.MediaUnit, error) {
-		out := make(chan api.MediaUnit)
-		go func() {
-			defer func() {
-				transformClosed.Store(true)
-				close(out)
-			}()
-			for range in {
-				continue
-			}
-		}()
-		return out, nil
-	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	pipeline := BuildPipeline(source, []Transform{transform}, testSink("ch-a").Drain)
+	pipeline := BuildPipeline(source, testSink("ch-a").Drain)
 
 	done := make(chan error, 1)
 	go func() { done <- pipeline.Run(ctx) }()
@@ -58,45 +45,35 @@ func TestEveryChannelIsClosedByItsOwner(t *testing.T) {
 	if !sourceClosed.Load() {
 		t.Error("the source did not close the channels it owns")
 	}
-	if !transformClosed.Load() {
-		t.Error("the transform did not close the channel it owns")
-	}
 }
 
 // TestCancellationReachesEveryStage: the context the pipeline runs under is the
 // one every stage received, so one cancel unwinds the whole chain.
 func TestCancellationReachesEveryStage(t *testing.T) {
-	observed := make(chan int, 3)
+	observed := make(chan string, 2)
 
 	source := func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 		media := make(chan api.MediaUnit)
 		events := make(chan api.SourceEvent)
 		go func() {
 			<-ctx.Done()
-			observed <- 0
+			observed <- "source"
 			close(media)
 			close(events)
 		}()
 		return media, events, nil
 	}
-	watcher := func(index int) Transform {
-		return func(ctx context.Context, in <-chan api.MediaUnit) (<-chan api.MediaUnit, error) {
-			out := make(chan api.MediaUnit)
-			go func() {
-				defer close(out)
-				<-ctx.Done()
-				observed <- index
-				// Still drain, so the stage upstream can finish and close.
-				for range in {
-					continue
-				}
-			}()
-			return out, nil
+	sink := func(ctx context.Context, in <-chan api.MediaUnit) error {
+		<-ctx.Done()
+		observed <- "sink"
+		for range in {
+			continue
 		}
+		return nil
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	pipeline := BuildPipeline(source, []Transform{watcher(1), watcher(2)}, testSink("ch-a").Drain)
+	pipeline := BuildPipeline(source, sink)
 
 	done := make(chan error, 1)
 	go func() { done <- pipeline.Run(ctx) }()
@@ -104,13 +81,13 @@ func TestCancellationReachesEveryStage(t *testing.T) {
 	cancel()
 	<-done
 
-	seen := map[int]bool{}
-	for range 3 {
+	seen := map[string]bool{}
+	for range 2 {
 		seen[<-observed] = true
 	}
-	for stage := range 3 {
+	for _, stage := range []string{"source", "sink"} {
 		if !seen[stage] {
-			t.Errorf("stage %d never observed the cancellation", stage)
+			t.Errorf("the %s never observed the cancellation", stage)
 		}
 	}
 }
@@ -144,7 +121,7 @@ func TestRunReturnsTheFirstErrorAndUnwinds(t *testing.T) {
 		return failure
 	}
 
-	err := BuildPipeline(source, nil, sink).Run(t.Context())
+	err := BuildPipeline(source, sink).Run(t.Context())
 	if !errors.Is(err, failure) {
 		t.Fatalf("Run = %v, want %v", err, failure)
 	}
@@ -159,13 +136,8 @@ func TestAPanicBecomesAFailureRatherThanADeadProcess(t *testing.T) {
 		"source": BuildPipeline(
 			func(context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 				panic("the source came apart")
-			}, nil, testSink("ch-a").Drain),
-		"transform": BuildPipeline(finiteSource(), []Transform{
-			func(context.Context, <-chan api.MediaUnit) (<-chan api.MediaUnit, error) {
-				panic("the transform came apart")
-			},
-		}, testSink("ch-a").Drain),
-		"sink": BuildPipeline(finiteSource(), nil,
+			}, testSink("ch-a").Drain),
+		"sink": BuildPipeline(finiteSource(),
 			func(context.Context, <-chan api.MediaUnit) error { panic("the sink came apart") }),
 	}
 
@@ -189,7 +161,7 @@ func TestStartedIsClosedEvenWhenWiringFails(t *testing.T) {
 	pipeline := BuildPipeline(
 		func(context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 			return nil, nil, broken
-		}, nil, testSink("ch-a").Drain)
+		}, testSink("ch-a").Drain)
 
 	if err := pipeline.Run(t.Context()); !errors.Is(err, broken) {
 		t.Fatalf("Run = %v, want %v", err, broken)
@@ -214,7 +186,7 @@ func TestTheSinkSeesEveryUnitTheChainForwards(t *testing.T) {
 	}
 
 	sink := testSink("ch-a")
-	if err := BuildPipeline(source, nil, sink.Drain).Run(t.Context()); err != nil {
+	if err := BuildPipeline(source, sink.Drain).Run(t.Context()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if got, want := sink.Units(), int64(3); got != want {

@@ -21,8 +21,13 @@
 // negotiates and the frozen surface should not grow a constant to say otherwise.
 //
 // It does not own when a boundary happens — internal/output's writer decides
-// that and internal/timeline stores it. It does not own DASH: the two protocols
-// share segments, not code. It does not own bytes (internal/store), and it must
+// that and internal/timeline stores it. It does not own DASH: the two renderer
+// packages never import each other. What they do share is the timeline
+// projection in internal/timing — which Configuration owns which grid
+// positions, and the evidence corrections on a listed run — because that is
+// timeline arithmetic, not protocol policy, and one projection is what keeps
+// the two documents from disagreeing about where a Configuration ends. The
+// protocol rules stay here. It does not own bytes (internal/store), and it must
 // not read a clock — rendering time arrives as ManifestInput.NowMS (OUT-6,
 // NFR-5).
 //

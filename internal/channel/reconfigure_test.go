@@ -176,6 +176,74 @@ func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 	}
 }
 
+// TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration models
+// the malformed-stream lane's smallest failure: one flipped ADTS frequency
+// index states a valid AAC-LC 88.2 kHz AudioSpecificConfig, which cannot fit the
+// mp4a sample entry's 16-bit integer sample-rate field, followed immediately by
+// the clean 48 kHz epoch returning. Hostile input must not turn that honest init
+// refusal into a stage failure or close the Configuration that is still valid.
+func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *testing.T) {
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	sink := NewSink(sinkOptions(segments, events, sinkEpoch))
+	units := reconfigureUnits(sinkEpoch)
+	badASC := []byte{0x10, 0x90} // AAC-LC, 88.2 kHz, stereo
+	corrupted := false
+	recovered := false
+	for i := range units {
+		unit := &units[i]
+		if unit.TrackID == "v720" && unit.PTS > 0 {
+			unit.ParamSets = nil
+		}
+		if unit.TrackID != "a-main" || unit.PTS < 4*90000 {
+			continue
+		}
+		switch {
+		case !corrupted:
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{badASC}}
+			corrupted = true
+		case !recovered:
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{reconfASC}}
+			recovered = true
+		}
+	}
+	if !corrupted || !recovered {
+		t.Fatal("the fixture did not carry both the corrupt epoch and its clean recovery")
+	}
+
+	in := make(chan api.MediaUnit)
+	go func() {
+		defer close(in)
+		for _, unit := range units {
+			in <- unit
+		}
+	}()
+	if err := sink.Drain(t.Context(), in); err != nil {
+		t.Fatalf("an unpackageable format epoch failed the channel: %v", err)
+	}
+	if got := sink.ConfigID(); got != 1 {
+		t.Fatalf("the sink ended under Configuration %d, want the valid Configuration 1", got)
+	}
+	if len(sink.unpackageable) != 0 {
+		t.Fatalf("the clean epoch did not release the track quarantine: %v", sink.unpackageable)
+	}
+
+	opened := 0
+	for _, event := range (trunkRun{events: events}).timelineEvents(t) {
+		if _, ok := event.(api.ConfigurationOpened); ok {
+			opened++
+		}
+	}
+	if opened != 1 {
+		t.Fatalf("the log contains %d Configurations, want only the valid opening one", opened)
+	}
+	if got := storedSegmentsUnderConfig(t, segments, 1, "a-main"); len(got) < 2 {
+		t.Fatalf("the valid Configuration completed %d audio segments, want media on both sides of the refused epoch", len(got))
+	}
+}
+
 // TestTheOldConfigurationClosesAsAReconfigurationNotAStop: ADR-0004's
 // reconfiguration is not the channel stopping, so the row that ends the old
 // Configuration's Interval has to say so, and nothing on this boundary may
@@ -237,19 +305,5 @@ func TestBothTracksCompleteAcrossTheReconfigurationBoundary(t *testing.T) {
 func storedSegmentsUnderConfig(t *testing.T, segments *store.Memory, configID api.ConfigID, track api.TrackID) []int64 {
 	t.Helper()
 
-	iter, err := segments.ReadRange(api.TrackRef{Channel: "ch-a", ConfigID: configID, Track: track}, 0, 1<<40)
-	if err != nil {
-		t.Fatalf("ReadRange(%d/%s): %v", configID, track, err)
-	}
-
-	var found []int64
-	for iter.Next() {
-		number, _, _ := iter.Segment()
-		found = append(found, number)
-	}
-	if err := iter.Err(); err != nil {
-		t.Fatalf("iterating %d/%s: %v", configID, track, err)
-	}
-	sort.Slice(found, func(i, j int) bool { return found[i] < found[j] })
-	return found
+	return segments.SegmentNumbers(api.TrackRef{Channel: "ch-a", ConfigID: configID, Track: track})
 }

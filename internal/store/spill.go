@@ -118,7 +118,8 @@ type SpillOptions struct {
 	Reporter Reporter
 }
 
-// Spill is the disk tier. It satisfies Durable, so wiring it as
+// Spill is the disk tier: the one WriteThrough the ring also reads segments
+// back out of and evicts from, so wiring it as
 // store.Options.WriteThrough gives the hot tier the read-back and eviction
 // halves with nothing further to remember.
 type Spill struct {
@@ -224,8 +225,6 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 		kept:       make(map[string][]keptPack),
 	}, nil
 }
-
-var _ Durable = (*Spill)(nil)
 
 // Put appends one completed segment to its partition's pack, rolling the
 // previous pack first if this segment opens a new partition.
@@ -397,7 +396,7 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 }
 
 // ContiguousFrom is the lowest partition this tier still holds every partition
-// from — the disk half of the retention floor (see Durable.ContiguousFrom for
+// from — the disk half of the retention floor (see ContiguousFrom for
 // why a floor rather than a lowest-held, and why a cursor rather than a scan).
 //
 // Unlike Get this takes s.mu, and the difference is worth stating because Get's
@@ -700,24 +699,21 @@ func pathComponent(id string) string {
 	if id == "" {
 		return "_"
 	}
-	var out strings.Builder
-	out.Grow(len(id))
-	for _, r := range id {
+	cleaned := strings.Map(func(r rune) rune {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			out.WriteRune(r)
-		case r == '-', r == '_', r == '.':
-			out.WriteRune(r)
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.':
+			return r
 		default:
-			out.WriteRune('_')
+			return '_'
 		}
-	}
+	}, id)
 	// "." and ".." are the two components that would mean something other than
-	// a name to the filesystem, and both survive the loop above untouched.
-	if cleaned := out.String(); cleaned != "." && cleaned != ".." {
-		return cleaned
+	// a name to the filesystem, and both survive the map above untouched.
+	if cleaned == "." || cleaned == ".." {
+		return strings.ReplaceAll(cleaned, ".", "_")
 	}
-	return strings.ReplaceAll(out.String(), ".", "_")
+	return cleaned
 }
 
 // writeAndSync writes a whole buffer and puts it on the volume, which is two

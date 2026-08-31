@@ -97,7 +97,10 @@ type WriteScope struct {
 // SegmentStore is the tiered segment seam: a RAM ring always, a local spill
 // directory when configured, and a write-through archive adapter behind the same
 // interface. Reads resolve across the tiers, so a caller addresses a segment
-// rather than a tier.
+// rather than a tier. The read side answers with more than segment bytes: a
+// track's stored init and a Configuration's per-track retention floor come
+// off the same seam, which is what lets a stateless view render without a
+// second source for either.
 //
 // Stability: frozen
 //
@@ -107,7 +110,8 @@ type WriteScope struct {
 // torn), OUT-2 (the segment store the delivery path reads), ARC-2 (coarse
 // time-partitioned eviction and harvest-by-copy over ranges), HA-3 (writes are
 // fenced), OUT-8 (numbering is recomputable from epoch and config, so a restart
-// loses bytes rather than addresses).
+// loses bytes rather than addresses), ARC-3/ARC-4 (a stateless view reads inits
+// and retention floors from the same seam the bytes come from).
 type SegmentStore interface {
 	// OpenWrite begins a fenced write session. It fails with ErrStaleTerm if the
 	// scope's term is already superseded.
@@ -120,9 +124,18 @@ type SegmentStore interface {
 	// possible without polling (OUT-3, OUT-7).
 	Read(track TrackRef, seg int64) (io.ReaderAt, int64, error)
 
-	// ReadRange iterates the segments in [from, to) — the harvest and catch-up
-	// read path.
-	ReadRange(track TrackRef, from, to int64) (SegmentIter, error)
+	// ReadInit returns a track's stored init segment bytes, under the version
+	// SegmentWriteSession.PutInit stored them at. It is the read half PutInit
+	// always implied: a stateless view renders an init it did not write.
+	ReadInit(track TrackRef, version int) ([]byte, error)
+
+	// RetainedFrom is one Configuration's per-track retention floors: the
+	// oldest grid position each track's bytes are still retrievable from. A
+	// track with no entry is one nobody is claiming anything about, and a
+	// store that is not the local tier the bytes come from answers nil — the
+	// floor must describe the very store a request's bytes come from, so a
+	// second source would advertise one node's depth over another's bytes.
+	RetainedFrom(channel ChannelID, configID ConfigID) map[TrackID]int64
 }
 
 // SegmentWriteSession is one writer's session over one {channel, configID}
@@ -164,35 +177,5 @@ type SegmentWriteSession interface {
 
 	// Close ends the session. Segments still open are abandoned, and readers
 	// waiting on them are released with an error rather than left hanging.
-	Close() error
-}
-
-// SegmentIter walks a range of segments in ascending order. It is an iterator
-// rather than a slice because a harvest may cover a window larger than memory,
-// and because the lower tiers open each segment lazily.
-//
-// Stability: frozen
-//
-// Segments absent from the range — evicted, or never written — are skipped
-// rather than reported: eviction is coarse and time-partitioned (ARC-2), so a
-// harvest that cares compares the numbers it received against the range it
-// asked for, which it can do because the grid position is the number.
-//
-// Designed against: ARC-2 (harvest-by-copy reads whole time-partitioned ranges
-// out of the archive), ARC-1 (a range read resolves across tiers), OUT-8 (the
-// numbering is recomputable, so a caller knows what it asked for).
-type SegmentIter interface {
-	// Next advances to the next segment, reporting false at the end of the range
-	// or on error.
-	Next() bool
-
-	// Segment reports the current segment: its grid number, a reader over it,
-	// and its length. It is valid only after Next returned true.
-	Segment() (number int64, r io.ReaderAt, size int64)
-
-	// Err reports why iteration stopped, or nil if the range was exhausted.
-	Err() error
-
-	// Close releases the iterator.
 	Close() error
 }

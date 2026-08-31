@@ -19,7 +19,7 @@ import (
 
 // recordingTB is a minimal testing.TB double. It embeds testing.TB itself,
 // left nil, so it satisfies the interface without restating every method this
-// package's functions do not call — GoroutineBaseline, SettledGoroutineCount
+// package's functions do not call — SettledGoroutineCount
 // and AssertNoGoroutineGrowth call only Helper and Errorf, so overriding
 // those two is enough; reaching for any other embedded method would panic on
 // the nil interface, which is the correct failure for a test exercising more
@@ -49,7 +49,7 @@ var selfTestOptions = GoroutineOptions{
 // case the package header promises: a goroutine that is still winding down
 // the instant its channel closes must not trip the checker.
 func TestAGoroutineThatExitsOnItsChannelIsNotReportedAsALeak(t *testing.T) {
-	baseline := GoroutineBaseline(t, selfTestOptions)
+	baseline := SettledGoroutineCount(t, selfTestOptions)
 
 	exit := make(chan struct{})
 	done := make(chan struct{})
@@ -76,7 +76,7 @@ func TestAGoroutineThatExitsOnItsChannelIsNotReportedAsALeak(t *testing.T) {
 // ordinary call to AssertNoGoroutineGrowth against the real t — so this file
 // adds no goroutine that outlives it.
 func TestTheCheckerReportsAStackWhenAGoroutineDoesNotExit(t *testing.T) {
-	baseline := GoroutineBaseline(t, selfTestOptions)
+	baseline := SettledGoroutineCount(t, selfTestOptions)
 
 	started := make(chan struct{})
 	release := make(chan struct{})

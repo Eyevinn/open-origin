@@ -48,7 +48,7 @@ func newWindow(size int) *window {
 // The payload is cloned only when it is held. A datagram that is in order — which
 // is nearly all of them — is passed straight through, so the ordinary path
 // allocates nothing.
-func (w *window) add(sequence uint16, payload []byte) ([][]byte, int) {
+func (w *window) add(sequence uint16, payload []byte) ([][]byte, int, int) {
 	if !w.started {
 		w.next, w.started = sequence, true
 	}
@@ -58,23 +58,25 @@ func (w *window) add(sequence uint16, payload []byte) ([][]byte, int) {
 		// Late or duplicate. It cannot be placed: everything after it has already
 		// gone downstream, and a transport stream out of order is worse than one
 		// with a hole.
-		return nil, 1
+		return nil, 1, 0
 
 	case delta == 0:
 		w.next++
-		return append([][]byte{payload}, w.drain()...), 0
+		recovered := w.drain()
+		return append([][]byte{payload}, recovered...), 0, len(recovered)
 
 	default:
 		if _, held := w.pending[sequence]; held {
-			return nil, 1
+			return nil, 1, 0
 		}
 		w.pending[sequence] = clone(payload)
 		if len(w.pending) < w.size {
-			return nil, 0
+			return nil, 0, 0
 		}
 		// The window is full, so the gap in front of it is not going to close.
 		// Declaring it lost is what keeps the reader moving.
-		return w.forward()
+		released, lost := w.forward()
+		return released, lost, 0
 	}
 }
 

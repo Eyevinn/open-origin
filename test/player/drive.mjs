@@ -13,9 +13,8 @@
 //
 //   node hack/player/drive.mjs --base-url http://127.0.0.1:8000 \
 //     --channel ladder --scenario abr-settle [--repeat 3] \
-//     [--player hls|dash|both] [--cap-bps 2200000] \
-//     [--control http://127.0.0.1:9100] [--expect-verdict measured-not-passed] \
-//     [--timeout-seconds 45] [--headed]
+//     [--player hls|dash|both] [--control http://127.0.0.1:9100] \
+//     [--expect-verdict measured-not-passed] [--soak-seconds N]
 //
 // Scenarios: abr-settle, forced-switch, kill-rendition, encoder-restart,
 // reconfiguration, dvr-seek. An unknown --scenario fails immediately with
@@ -30,7 +29,7 @@
 //   POST <control>/actions/stop-encoder          {}
 //   POST <control>/actions/restart-encoder       {}
 //   POST <control>/actions/reconfigure-encoder   {"sizes": {"hi": "...", "mid": "...", "lo": "..."}}
-//   GET  <control>/leg-map                       -> {"hi": 1080, "mid": 720, "lo": 540} (optional)
+//   GET  <control>/leg-map                       -> {"hi": 1080, "mid": 720, "lo": 540}
 //
 // Every action returns JSON; 2xx means the mutation happened, any other
 // status (or --control being entirely absent, or the endpoint being
@@ -38,27 +37,24 @@
 // the scenario reports blocked-not-failed, because a mutation the harness
 // could not perform is not evidence about the player under test.
 //
-// kill-rendition needs to know which *encoded height* a named leg actually
+// kill-rendition needs to know which *encoded height* the "lo" leg actually
 // feeds, and that mapping is config-specific, not something this driver can
-// assume. examples/abr-ladder.cue names hi/mid/lo v1080/v720/v540 and
-// encodes them at those sizes; hack/live/ladder.cue.tmpl names the same
-// three legs the same way but feeds them through
-// internal/live/harness_live_test.go's startFeedWithSizes("640x360",
-// "480x270", "320x180") -- so under that template the "lo" leg is actually
-// 180p, not 540p. GET /leg-map is how a --control endpoint reports the
-// mapping it actually knows (it started the encoder); --target-height and
-// --rendition-map are the explicit overrides a caller supplies when no
-// --control endpoint is running, or to test a mapping directly.
+// assume (hack/live/ladder.cue.tmpl feeds "lo" at 180p, not 540p). GET
+// /leg-map is how the --control endpoint reports the mapping it actually
+// knows -- it started the encoder, so it is the authority.
 //
 // Chrome only: {channel: 'chrome'}, never Playwright's bundled Chromium —
 // hack/player/.npmrc turns that download off on purpose (see README.md), so
 // there isn't one installed here, and falling back to it would fail
 // confusingly deep inside Playwright rather than with a clear message here.
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { chromium } from "./node_modules/playwright/index.mjs";
-import { originDownHint, playerPageUrl, preflightReason } from "./preflight.mjs";
 import {
   SCENARIOS,
+  validateExpectedVerdict,
   needsControl,
   SWITCH_SETTLE_TIMEOUT_SECONDS,
   levelsOf,
@@ -75,9 +71,12 @@ import {
   deriveCapBps,
   heightsFromSizes,
   killRenditionPreconditionVerdict,
+  killRenditionOutcome,
   blockedNotFailedVerdict,
+  inconclusiveHarnessVerdict,
   combineVerdicts,
-  outcomeForExpectation,
+  soakCompletion,
+  outcomeForRun,
 } from "./assertions.mjs";
 
 // README.md's originally-recorded figure (~2.2 Mbit/s) is tuned to one
@@ -91,6 +90,61 @@ import {
 const DEFAULT_CAP_BPS = 2_200_000;
 const PLAYERS = ["hls", "dash"];
 
+// The structured surface index.html defines and this driver waits for.
+// Checking for it in the fetched HTML is what separates "some other server
+// answered" from "the player page is up": a bare 200 proves neither.
+const HARNESS_SURFACE = "window.fluxpackrHarness";
+
+// One operator hint, shared with drive-safari.py and the Makefile's
+// conformance guard, so the wording cannot drift between lanes.
+const HINT_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "origin-down.txt");
+
+function originDownHint() {
+  try {
+    return readFileSync(HINT_PATH, "utf8");
+  } catch {
+    return (
+      "Nothing is serving the URL this lane drives. It measures an origin you " +
+      "already started and starts none of it itself. See hack/player/README.md's " +
+      '"Running it".\n'
+    );
+  }
+}
+
+function playerPageUrl(baseUrl, channel) {
+  return `${baseUrl.replace(/\/$/, "")}/?channel=${encodeURIComponent(channel)}`;
+}
+
+// Names why the player page cannot be loaded, or returns null if it can.
+// Run before Chrome is launched: a dead --base-url is an ordinary way to run
+// this driver, and it deserves a named answer, not a Playwright stack trace.
+async function preflightReason(url, timeoutMs = 5000) {
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (err) {
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      return `${url} did not answer within ${timeoutMs / 1000}s`;
+    }
+    // Node's fetch rejects with a bare `TypeError: fetch failed` and puts the
+    // useful part on `.cause`.
+    const cause = err?.cause;
+    const detail = cause?.message ? (cause.code ? `${cause.code}: ${cause.message}` : cause.message) : (err?.message ?? String(err));
+    return `could not reach ${url}: ${detail}`;
+  }
+  if (!response.ok) {
+    return `${url} answered HTTP ${response.status}, so there is no player page there`;
+  }
+  if (!(await response.text()).includes(HARNESS_SURFACE)) {
+    return (
+      `${url} answered, but the page it returned does not define ${HARNESS_SURFACE} ` +
+      "-- that is not hack/player/index.html. Check that --base-url points at " +
+      "hack/player/serve.py"
+    );
+  }
+  return null;
+}
+
 function usage() {
   return `node hack/player/drive.mjs --base-url URL --channel NAME --scenario NAME [options]
 
@@ -101,28 +155,14 @@ Required:
 
 Options:
   --repeat N              repeat count for race-shaped evidence (default 3)
+  --soak-seconds N        keep starting fresh attempts for at least N seconds
   --player hls|dash|both  restrict to one player (default both)
-  --cap-bps N             CDP download-throughput cap in bits/s.
-                          abr-settle: default ${DEFAULT_CAP_BPS}, tuned to
-                          examples/abr-ladder.cue -- override for another
-                          config. kill-rendition: overrides the cap this
-                          driver would otherwise derive from the served
-                          ladder (see --target-height).
   --control URL           origin-mutation control endpoint (required for
                           kill-rendition, encoder-restart, reconfiguration;
                           see README.md for the exact protocol, including
-                          the optional GET /leg-map it may serve)
-  --target-leg NAME       which declared leg kill-rendition cuts (default "lo")
-  --target-height N       the encoded height (px) --target-leg feeds; skips
-                          GET /leg-map and --rendition-map entirely when given
-  --rendition-map JSON    e.g. '{"hi":1080,"mid":720,"lo":540}' -- an
-                          explicit leg->height mapping, used when no
-                          --control endpoint (or an older one with no
-                          GET /leg-map) is available
+                          the GET /leg-map it serves)
   --expect-verdict V      makes V (not "passed") the success condition --
                           exits 0 only when the combined verdict equals V
-  --timeout-seconds N     override the per-attempt outcome-wait timeout
-  --headed                run Chrome with a visible window (debugging only)
   --help                  print this message
 `;
 }
@@ -130,15 +170,10 @@ Options:
 function parseArgs(argv) {
   const args = {
     repeat: 3,
+    soakSeconds: 0,
     player: "both",
     control: null,
-    capBps: null,
     expectVerdict: null,
-    timeoutSeconds: null,
-    headed: false,
-    targetLeg: null,
-    targetHeight: null,
-    renditionMap: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -160,41 +195,29 @@ function parseArgs(argv) {
       case "--repeat":
         args.repeat = Number(next());
         break;
+      case "--soak-seconds":
+        args.soakSeconds = Number(next());
+        break;
       case "--player":
         args.player = next();
-        break;
-      case "--cap-bps":
-        args.capBps = Number(next());
         break;
       case "--control":
         args.control = next();
         break;
-      case "--target-leg":
-        args.targetLeg = next();
-        break;
-      case "--target-height":
-        args.targetHeight = Number(next());
-        break;
-      case "--rendition-map":
-        try {
-          args.renditionMap = JSON.parse(next());
-        } catch (err) {
-          throw new Error(`--rendition-map must be JSON, e.g. '{"lo":540}': ${err.message}`);
-        }
-        break;
       case "--expect-verdict":
         args.expectVerdict = next();
-        break;
-      case "--timeout-seconds":
-        args.timeoutSeconds = Number(next());
-        break;
-      case "--headed":
-        args.headed = true;
         break;
       default:
         throw new Error(`unknown flag ${a}\n\n${usage()}`);
     }
   }
+  return args;
+}
+
+function validateArgs(args) {
+  if (!Number.isInteger(args.repeat) || args.repeat < 1) throw new Error("--repeat must be a positive integer");
+  if (!Number.isFinite(args.soakSeconds) || args.soakSeconds < 0) throw new Error("--soak-seconds must be a non-negative number");
+  if (args.expectVerdict != null) args.expectVerdict = validateExpectedVerdict(args.expectVerdict);
   return args;
 }
 
@@ -236,28 +259,19 @@ async function callControl(controlBase, action, body = {}) {
 // resolveTargetHeight answers "which encoded height does this leg feed?" --
 // the fact kill-rendition's precondition and cap derivation both need, and
 // the fact 23-manual-verification-players-phase-6.md's own control case
-// shows is fatal to assume. Priority: an explicit --target-height (no
-// ambiguity possible), then --rendition-map (a caller-supplied mapping),
-// then the --control endpoint's own GET /leg-map (it started the encoder,
-// so it is the authority when neither of the above is given). Returns null
-// -- never a guess -- when none of the three resolve.
-async function resolveTargetHeight({ control, legName, explicitHeight, renditionMap }) {
-  if (explicitHeight != null) return { height: explicitHeight, source: "explicit --target-height" };
-  if (renditionMap && renditionMap[legName] != null) {
-    return { height: renditionMap[legName], source: "--rendition-map" };
-  }
-  if (control) {
-    try {
-      const res = await fetch(`${control.replace(/\/$/, "")}/leg-map`);
-      if (res.ok) {
-        const map = await res.json();
-        if (map && map[legName] != null) return { height: map[legName], source: "control GET /leg-map" };
-      }
-    } catch {
-      // Unreachable/unsupported GET /leg-map falls through to "unresolved"
-      // rather than throwing -- an older control server that only knows the
-      // POST actions is not an error, just missing optional metadata.
-    }
+// shows is fatal to assume. The --control endpoint's GET /leg-map is the
+// authority: it started the encoder. Returns null -- never a guess -- when
+// it does not resolve.
+async function resolveTargetHeight(control, legName) {
+  if (!control) return null;
+  try {
+    const res = await fetch(`${control.replace(/\/$/, "")}/leg-map`);
+    if (!res.ok) return null;
+    const map = await res.json();
+    if (map && map[legName] != null) return { height: map[legName], source: "control GET /leg-map" };
+  } catch {
+    // An unreachable GET /leg-map falls through to "unresolved" rather than
+    // throwing; the scenario then reports blocked-not-failed by name.
   }
   return null;
 }
@@ -279,6 +293,17 @@ async function snapshotOf(page) {
 // shows a null duration, this is the first place to look).
 function perPlayer(combinedSnapshot, player) {
   return { ...combinedSnapshot[player], at: combinedSnapshot.at };
+}
+
+function partitionStartupPlayers(baseline, players) {
+  const results = {};
+  const active = [];
+  for (const player of players) {
+    const blocked = startupBlockCheck(perPlayer(baseline, player), player);
+    if (blocked) results[player] = blocked;
+    else active.push(player);
+  }
+  return { results, active };
 }
 
 // pollUntil calls `evaluateOutcome` after every new snapshot until it
@@ -474,27 +499,17 @@ async function applyBandwidthCap(page, capBps) {
 // once settled.
 
 async function runAbrSettle(page, control, ctx) {
-  const results = {};
-  const active = [];
-  for (const player of ctx.players) {
-    const base = perPlayer(ctx.baseline, player);
-    const startupBlocked = startupBlockCheck(base, player);
-    if (startupBlocked) {
-      results[player] = startupBlocked;
-      continue;
-    }
-    active.push(player);
-  }
+  const { results, active } = partitionStartupPlayers(ctx.baseline, ctx.players);
   if (active.length === 0) return results;
   const baselines = Object.fromEntries(active.map((p) => [p, perPlayer(ctx.baseline, p)]));
   const decided = await pollAllPlayers(page, active, {
-    timeoutMs: (ctx.timeoutSeconds ?? 30) * 1000 + 5000,
+    timeoutMs: 30 * 1000 + 5000,
     evaluateOutcome: (player, samples) =>
       evaluateAbrSettle({
         player,
         baseline: baselines[player],
         samples,
-        timeoutSeconds: ctx.timeoutSeconds ?? 30,
+        timeoutSeconds: 30,
       }),
   });
   for (const player of active) results[player] = { ...decided[player].outcome, samples: decided[player].samples };
@@ -502,14 +517,9 @@ async function runAbrSettle(page, control, ctx) {
 }
 
 async function runForcedSwitch(page, control, ctx) {
-  const results = {};
-  for (const player of ctx.players) {
+  const { results, active } = partitionStartupPlayers(ctx.baseline, ctx.players);
+  for (const player of active) {
     const base = perPlayer(ctx.baseline, player);
-    const startupBlocked = startupBlockCheck(base, player);
-    if (startupBlocked) {
-      results[player] = startupBlocked;
-      continue;
-    }
     const target = pickForcedTarget(ctx.baseline, player);
     if (target === null) {
       results[player] = { verdict: "blocked-not-failed", status: "blocked", reason: `${player} manifest carries fewer than two levels; no switch to force` };
@@ -526,7 +536,7 @@ async function runForcedSwitch(page, control, ctx) {
       { player, target },
     );
     const callSnapshot = perPlayer(await snapshotOf(page), player);
-    const timeoutSeconds = ctx.timeoutSeconds ?? SWITCH_SETTLE_TIMEOUT_SECONDS;
+    const timeoutSeconds = SWITCH_SETTLE_TIMEOUT_SECONDS;
     const { outcome, samples } = await pollUntil(page, {
       timeoutMs: timeoutSeconds * 1000 + 5000,
       evaluateOutcome: (all) =>
@@ -550,14 +560,8 @@ async function runForcedSwitch(page, control, ctx) {
 }
 
 async function runDvrSeek(page, control, ctx) {
-  const results = {};
-  for (const player of ctx.players) {
-    const staticBase = perPlayer(ctx.baseline, player);
-    const startupBlocked = startupBlockCheck(staticBase, player);
-    if (startupBlocked) {
-      results[player] = startupBlocked;
-      continue;
-    }
+  const { results, active } = partitionStartupPlayers(ctx.baseline, ctx.players);
+  for (const player of active) {
     // Freshly taken right before this player's own seek -- ctx.baseline was
     // captured once at attempt start, before either player's turn. On a live
     // DVR window that moves forward every second, reusing it for the second
@@ -596,11 +600,21 @@ async function runDvrSeek(page, control, ctx) {
       { player, offsetSeconds, targetTime },
     );
     const atSeek = perPlayer(await snapshotOf(page), player);
-    await sleep(6000);
-    const after = perPlayer(await snapshotOf(page), player);
+    const timeoutSeconds = 10;
+    const { outcome, samples } = await pollUntil(page, {
+      timeoutMs: timeoutSeconds * 1000 + 5000,
+      evaluateOutcome: (all) => evaluateDvrSeek({
+        player,
+        before: base,
+        atSeek,
+        samples: all.map((s) => perPlayer(s, player)),
+        targetTime,
+        timeoutSeconds,
+      }),
+    });
     results[player] = {
-      ...evaluateDvrSeek({ player, before: base, atSeek, after, targetTime }),
-      samples: [atSeek, after],
+      ...outcome,
+      samples: [atSeek, ...samples.map((s) => perPlayer(s, player))],
     };
   }
   return results;
@@ -657,17 +671,7 @@ async function runRecoveryScenario(page, control, ctx, {
   // Defaults to evaluateRecoveryAfterMutation with no expectedHeight.
   recoveryEvaluator = null,
 }) {
-  const results = {};
-  const active = [];
-  for (const player of ctx.players) {
-    const base = perPlayer(ctx.baseline, player);
-    const startupBlocked = startupBlockCheck(base, player);
-    if (startupBlocked) {
-      results[player] = startupBlocked;
-      continue;
-    }
-    active.push(player);
-  }
+  const { results, active } = partitionStartupPlayers(ctx.baseline, ctx.players);
   if (active.length === 0) return results;
 
   let readyPlayers = active;
@@ -724,7 +728,7 @@ async function runRecoveryScenario(page, control, ctx, {
     return results;
   }
   const mutateSnapshotAll = await snapshotOf(page);
-  const timeoutSeconds = ctx.timeoutSeconds ?? 40;
+  const timeoutSeconds = 40;
   const mutateSnapshots = Object.fromEntries(readyPlayers.map((p) => [p, perPlayer(mutateSnapshotAll, p)]));
   const evaluateOutcome = (player, args) =>
     recoveryEvaluator
@@ -761,7 +765,7 @@ async function runRecoveryScenario(page, control, ctx, {
 // the scenario. Steps, in order, all recorded in the returned
 // `precondition` object per player:
 //
-//   1. resolve which encoded height --target-leg feeds (resolveTargetHeight);
+//   1. resolve which encoded height the lo leg feeds (resolveTargetHeight);
 //   2. derive (or accept an explicit) bandwidth cap that sits strictly below
 //      the next rung up from that height (deriveCapBps);
 //   3. apply the cap and wait for `auto` to settle exactly on that height
@@ -782,55 +786,36 @@ async function runRecoveryScenario(page, control, ctx, {
 //      (killRenditionPreconditionVerdict, mutation-checked in
 //      assertions.test.mjs).
 async function runKillRendition(page, control, ctx) {
-  const legName = ctx.targetLeg || "lo";
-  const results = {};
-  const active = [];
-  for (const player of ctx.players) {
-    const base = perPlayer(ctx.baseline, player);
-    const startupBlocked = startupBlockCheck(base, player);
-    if (startupBlocked) {
-      results[player] = startupBlocked;
-      continue;
-    }
-    active.push(player);
-  }
+  const legName = "lo";
+  const { results, active } = partitionStartupPlayers(ctx.baseline, ctx.players);
   if (active.length === 0) return results;
 
-  const resolved = await resolveTargetHeight({
-    control,
-    legName,
-    explicitHeight: ctx.targetHeight,
-    renditionMap: ctx.renditionMap,
-  });
+  const resolved = await resolveTargetHeight(control, legName);
   if (!resolved) {
-    const reason = `no rendition mapping available for leg "${legName}"; supply --target-height, --rendition-map, or a --control endpoint serving GET /leg-map`;
+    const reason = `no rendition mapping available for leg "${legName}"; the --control endpoint must serve GET /leg-map`;
     for (const player of active) results[player] = blockedNotFailedVerdict(reason);
     return results;
   }
   const { height: targetHeight, source: mappingSource } = resolved;
 
-  let capBps = ctx.capBps;
-  let capSource = "explicit --cap-bps";
+  let levels = null;
+  for (const player of active) {
+    const candidate = levelsOf(perPlayer(ctx.baseline, player), player);
+    if (candidate && candidate.length > 0) {
+      levels = candidate;
+      break;
+    }
+  }
+  const capBps = levels ? deriveCapBps(levels, targetHeight) : null;
+  const capSource = "derived from the served ladder";
   if (capBps == null) {
-    let levels = null;
-    for (const player of active) {
-      const candidate = levelsOf(perPlayer(ctx.baseline, player), player);
-      if (candidate && candidate.length > 0) {
-        levels = candidate;
-        break;
-      }
-    }
-    capBps = levels ? deriveCapBps(levels, targetHeight) : null;
-    capSource = "derived from the served ladder";
-    if (capBps == null) {
-      const reason = `could not derive a bandwidth cap for the ${targetHeight}p rendition from the served ladder (is it the top rung, or was no manifest parsed yet?)`;
-      for (const player of active) results[player] = blockedNotFailedVerdict(reason);
-      return results;
-    }
+    const reason = `could not derive a bandwidth cap for the ${targetHeight}p rendition from the served ladder (is it the top rung, or was no manifest parsed yet?)`;
+    for (const player of active) results[player] = blockedNotFailedVerdict(reason);
+    return results;
   }
   await applyBandwidthCap(page, capBps);
 
-  const settleTimeoutSeconds = ctx.timeoutSeconds ?? 30;
+  const settleTimeoutSeconds = 30;
   const settleDecided = await pollAllPlayers(page, active, {
     timeoutMs: settleTimeoutSeconds * 1000 + 5000,
     evaluateOutcome: (player, samples) =>
@@ -919,7 +904,7 @@ async function runKillRendition(page, control, ctx) {
     return results;
   }
   const mutateSnapshotAll = await snapshotOf(page);
-  const timeoutSeconds = ctx.timeoutSeconds ?? 40;
+  const timeoutSeconds = 40;
   // Wider than the other recovery scenarios' default: 23-manual-
   // verification-players-phase-6.md records both players still frozen at
   // 34-49s of observation, with no sign of recovering on their own while the
@@ -957,19 +942,16 @@ async function runKillRendition(page, control, ctx) {
         timeoutSeconds,
       }),
   });
-  // Whether the pin *survived* the cut is its own measurement, and it is not
-  // the one the verdict grades. Measured on the first run of the pinned
+  // Whether the pin *survived* the cut is part of the verdict. Measured on the first run of the pinned
   // scenario: hls.js was pinned at level 0 / 180p with auto false, the leg was
   // cut, and it finished the attempt at auto true -- its own error handling
   // drops manual level selection and returns to adaptive when the selected
   // level stops loading. So the escape hls.js took under a bandwidth cap is not
   // an artifact of the cap; it is what hls.js does.
   //
-  // It is recorded rather than graded. Downgrading a player that kept playing
-  // would assert something false about the picture, and a `passed` that does
-  // not say the pin came off would be the same kind of unreadable evidence
-  // string this scenario has already been bitten by once. So the verdict stands
-  // and the reason carries the escape.
+  // Continued playback after that escape is useful evidence, but it does not
+  // prove the scenario's narrower claim: tolerating the dead rendition while
+  // pinned to it. killRenditionOutcome therefore fails closed on an escape.
   for (const player of settledPinnedPlayers) {
     const samples = decided[player].samples;
     const outcome = decided[player].outcome;
@@ -978,13 +960,9 @@ async function runKillRendition(page, control, ctx) {
       ? { auto: last.auto, height: heightOf(last, player), held: last.auto === false && heightOf(last, player) === targetHeight }
       : null;
     const atCut = results[player].precondition.pinned;
-    const escaped = atEnd !== null && !atEnd.held;
+    const graded = killRenditionOutcome(outcome, { targetHeight, atCut, atEnd });
     results[player] = {
-      ...outcome,
-      reason: escaped
-        ? `${outcome.reason} — but the pin did not hold: pinned to ${targetHeight}p (level ${atCut.level}, auto false) at the cut, ` +
-          `ended at height ${atEnd.height} with auto ${atEnd.auto}, so this attempt measures the player escaping a dead rendition rather than tolerating one`
-        : outcome.reason,
+      ...graded,
       pin: { atCut, atEnd },
       samples,
       precondition: results[player].precondition,
@@ -1009,7 +987,7 @@ async function runEncoderRestart(page, control, ctx) {
 }
 
 async function runReconfiguration(page, control, ctx) {
-  const sizes = ctx.reconfigureSizes || { hi: "640x360", mid: "480x270", lo: "320x180" };
+  const sizes = { hi: "640x360", mid: "480x270", lo: "320x180" };
   // The set of heights the *new* ladder actually encodes -- what
   // evaluateReconfigurationRecovery checks the post-boundary rendition
   // against, not a per-player rank prediction (see its doc comment for why
@@ -1071,52 +1049,53 @@ async function captureBaseline(page, pageErrors) {
 
 async function runOneAttempt(browser, args, attempt) {
   const context = await browser.newContext();
-  const page = await context.newPage();
-  // pageErrors collects every uncaught page-level exception for the whole
-  // attempt, classified by classifyPageError as soon as it fires -- captured
-  // here (not inside captureBaseline) so a library defect during the
-  // startup wait and one during the scenario itself are recorded the same
-  // way, from one listener installed before navigation ever starts.
-  const pageErrors = { hls: [], dash: [], other: [] };
-  page.on("pageerror", (err) => {
-    const owner = classifyPageError(err);
-    pageErrors[owner].push({ message: err.message, at: Date.now() });
-  });
-  // Only abr-settle gets a cap pre-applied before navigation. kill-rendition
-  // establishes an uncapped baseline first (it needs the served ladder's
-  // real levels/bitrates to resolve --target-leg's height and derive a cap
-  // that actually targets it -- see runKillRendition/deriveCapBps), and
-  // encoder-restart/reconfiguration mutate the whole feed and use no cap at
-  // all.
-  const preNavCapBps = args.scenario === "abr-settle" ? (args.capBps ?? DEFAULT_CAP_BPS) : null;
-  if (preNavCapBps) await applyBandwidthCap(page, preNavCapBps);
+  try {
+    const page = await context.newPage();
+    // pageErrors collects every uncaught page-level exception for the whole
+    // attempt, classified by classifyPageError as soon as it fires -- captured
+    // here (not inside captureBaseline) so a library defect during the
+    // startup wait and one during the scenario itself are recorded the same
+    // way, from one listener installed before navigation ever starts.
+    const pageErrors = { hls: [], dash: [], other: [] };
+    page.on("pageerror", (err) => {
+      const owner = classifyPageError(err);
+      pageErrors[owner].push({ message: err.message, at: Date.now() });
+    });
+    // Only abr-settle gets a cap pre-applied before navigation. kill-rendition
+    // establishes an uncapped baseline first (it needs the served ladder's
+    // real levels/bitrates to resolve the lo leg's height and derive a cap
+    // that actually targets it -- see runKillRendition/deriveCapBps), and
+    // encoder-restart/reconfiguration mutate the whole feed and use no cap at
+    // all.
+    const preNavCapBps = args.scenario === "abr-settle" ? DEFAULT_CAP_BPS : null;
+    if (preNavCapBps) await applyBandwidthCap(page, preNavCapBps);
 
-  await page.goto(playerPageUrl(args.baseUrl, args.channel), {
-    waitUntil: "domcontentloaded",
-  });
-  await page.waitForFunction(() => Boolean(window.fluxpackrHarness), { timeout: 15000 });
+    await page.goto(playerPageUrl(args.baseUrl, args.channel), {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForFunction(() => Boolean(window.fluxpackrHarness), { timeout: 15000 });
 
-  const baseline = await captureBaseline(page, pageErrors);
-  const players = playersToRun(args.player);
-  const runner = SCENARIO_RUNNERS[args.scenario];
-  const ctx = {
-    players,
-    baseline,
-    control: args.control,
-    timeoutSeconds: args.timeoutSeconds,
-    reconfigureSizes: args.reconfigureSizes,
-    capBps: args.capBps, // explicit override; kill-rendition derives its own when this is null
-    targetLeg: args.targetLeg,
-    targetHeight: args.targetHeight,
-    renditionMap: args.renditionMap,
-  };
-  const outcome = await runner(page, args.control, ctx);
-  await context.close();
-  return { attempt, preNavCapBps, baseline, outcome };
+    const baseline = await captureBaseline(page, pageErrors);
+    const players = playersToRun(args.player);
+    const runner = SCENARIO_RUNNERS[args.scenario];
+    const ctx = { players, baseline, control: args.control };
+    const outcome = await runner(page, args.control, ctx);
+    return { attempt, preNavCapBps, baseline, outcome };
+  } finally {
+    await context.close();
+  }
+}
+
+function inconclusiveAttempt(args, attempt, err) {
+  const reason = `attempt ${attempt} raised before producing a scenario verdict: ${err.stack || err}`;
+  const outcome = Object.fromEntries(
+    playersToRun(args.player).map((player) => [player, inconclusiveHarnessVerdict(reason)]),
+  );
+  return { attempt, preNavCapBps: null, baseline: null, outcome, harnessError: reason };
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const args = validateArgs(parseArgs(process.argv.slice(2)));
   if (args.help) {
     process.stdout.write(usage());
     process.exitCode = 0;
@@ -1146,8 +1125,7 @@ async function main() {
   // to run it, not an exotic one -- and it used to answer with a Playwright
   // stack trace pointing into runOneAttempt for a condition that is not about
   // this file at all. `make conformance`'s curl guard and drive-safari.py's
-  // preflight_reason are the same check for the same posture; see
-  // preflight.mjs.
+  // preflight_reason are the same check for the same posture.
   const pageUrl = playerPageUrl(args.baseUrl, args.channel);
   const preflight = await preflightReason(pageUrl);
   if (preflight !== null) {
@@ -1160,7 +1138,7 @@ async function main() {
   try {
     browser = await chromium.launch({
       channel: "chrome",
-      headless: !args.headed,
+      headless: true,
       args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
     });
   } catch (err) {
@@ -1175,9 +1153,27 @@ async function main() {
   }
 
   const attempts = [];
+  const startedAt = new Date();
+  const soakDeadline = Date.now() + args.soakSeconds * 1000;
+  let harnessError = null;
   try {
-    for (let attempt = 1; attempt <= args.repeat; attempt++) {
-      attempts.push(await runOneAttempt(browser, args, attempt));
+    for (let attempt = 1; attempt <= args.repeat || Date.now() < soakDeadline; attempt++) {
+      try {
+        attempts.push(await runOneAttempt(browser, args, attempt));
+      } catch (err) {
+        if (args.soakSeconds === 0) throw err;
+        attempts.push(inconclusiveAttempt(args, attempt, err));
+        // A control scenario may have failed between opposite mutations. Its
+        // origin state is then unknown, so preserve the report and stop rather
+        // than manufacturing later attempts against a possibly cut leg or
+        // stopped encoder. Player-only scenarios can safely open a fresh
+        // context and continue gathering evidence.
+        if (needsControl(args.scenario)) {
+          harnessError = `control scenario stopped after attempt ${attempt} raised; origin state may be between opposite mutations`;
+          break;
+        }
+        await sleep(1000); // avoid a hot loop on a persistent browser failure
+      }
     }
   } finally {
     await browser.close();
@@ -1190,14 +1186,27 @@ async function main() {
   }
   const overall = combineVerdicts(players.flatMap((p) => perPlayerVerdicts[p]));
 
+  const finishedAt = new Date();
+  const soak = soakCompletion({
+    soakSeconds: args.soakSeconds,
+    startedAtMs: startedAt.getTime(),
+    finishedAtMs: finishedAt.getTime(),
+    harnessError,
+  });
   const report = {
     scenario: args.scenario,
     baseUrl: args.baseUrl,
     channel: args.channel,
     control: args.control || null,
     repeat: args.repeat,
+    soakSeconds: args.soakSeconds,
+    attemptCount: attempts.length,
     players,
-    at: new Date().toISOString(),
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    durationSeconds: (finishedAt - startedAt) / 1000,
+    soak,
+    at: finishedAt.toISOString(),
     attempts,
     overall,
   };
@@ -1215,7 +1224,7 @@ async function main() {
   // keeps it alive).
   process.stdout.write(JSON.stringify(report, null, 2) + "\n");
 
-  const expectation = outcomeForExpectation(overall, args.expectVerdict);
+  const expectation = outcomeForRun(overall, args.expectVerdict, soak);
   process.stderr.write(expectation.message + "\n");
   process.exitCode = expectation.ok ? 0 : 1;
 }

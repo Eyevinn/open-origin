@@ -109,9 +109,7 @@ const (
 // scripted clock.
 func settle() { time.Sleep(20 * time.Millisecond) }
 
-// lastArrival is when the capture stops. The fixture is six seconds of media, and
-// the deadline for the position that was open when it stopped is one segment past
-// the boundary that would have closed it, plus the backstop's grace.
+// lastArrival is when the capture stops. The fixture is six seconds of media.
 const lastArrival = 6 * time.Second
 
 // TestAChannelWhoseWholeLadderStopsIsDegraded is success criterion #4 for the case
@@ -121,14 +119,16 @@ const lastArrival = 6 * time.Second
 // track falls behind, and before the absolute clause the channel read LIVE with
 // only segment_freshness_seconds moving beside it — for eighteen seconds in the
 // run that found it. What moves it now is the packager's own deadline verdict, so
-// the state changes on the same tick the first missing span is recorded rather
-// than on a cadence of its own.
+// the state now changes on the sink's existing injected-clock cadence, before
+// the conservative packager deadline records a missing media span.
 func TestAChannelWhoseWholeLadderStopsIsDegraded(t *testing.T) {
 	run := startLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
 
-	// Two segments past the last deadline, so a rule that fired late still has
-	// room to fire. Which tick it happened on is asserted below, off the clock.
+	// The operational silence threshold anticipates the next d/2 poll so that
+	// the resulting verdict is guaranteed by d after the last accepted unit.
+	// Advance farther so the packager's independent media deadline also gets to
+	// record its missing span; the exact SLI transition is asserted below.
 	run.starve(4 * lastArrival)
 
 	if err := run.stop(); err != nil {
@@ -146,24 +146,20 @@ func TestAChannelWhoseWholeLadderStopsIsDegraded(t *testing.T) {
 	}
 
 	// The criterion is a latency, so it is measured rather than assumed. The
-	// backstop calls a position overdue one segment after the boundary that would
-	// have closed it, plus its grace of another — so the whole ladder falling
-	// silent is visible within two segment durations of the last media, which is
-	// the same latency the one-rendition case was measured at.
-	deadline := sinkEpoch.Add(lastArrival + 2*sinkSegment)
-	if degradedAt.After(deadline) {
-		t.Errorf("channel_state moved at %s, want no later than %s — %s after the last media, "+
-			"which is the deadline the packager's backstop already applies",
-			degradedAt.Sub(sinkEpoch), deadline.Sub(sinkEpoch), 2*sinkSegment)
+	// injected ticker runs every d/2; the threshold is d minus that cadence, and
+	// this fixture's final arrival lands exactly on a tick.
+	deadline := sinkEpoch.Add(lastArrival + sinkSegment)
+	earliest := sinkEpoch.Add(lastArrival + sinkSegment - pollStep)
+	if degradedAt.Before(earliest) || degradedAt.After(deadline) {
+		t.Errorf("channel_state moved at %s, want within [%s, %s] — no later than one segment after the last media",
+			degradedAt.Sub(sinkEpoch), earliest.Sub(sinkEpoch), deadline.Sub(sinkEpoch))
 	}
 
-	// And it moved on the backstop's verdict rather than beside it. One fact,
-	// one instant: channel_state and the SegmentsMissing rows cannot come to
-	// different conclusions about when the input died.
-	if !degradedAt.Equal(run.states.firstMissed) {
-		t.Errorf("channel_state moved at %s and the first deadline fired at %s; they are one "+
-			"verdict and must be reported on one tick",
-			degradedAt.Sub(sinkEpoch), run.states.firstMissed.Sub(sinkEpoch))
+	// Segment completion remains conservative. Presence should lead the later
+	// media deadline, not pull SegmentsMissing forward to satisfy an SLI.
+	if !run.states.firstMissed.After(degradedAt) {
+		t.Errorf("the media deadline fired at %s, want after the SLI moved at %s",
+			run.states.firstMissed.Sub(sinkEpoch), degradedAt.Sub(sinkEpoch))
 	}
 
 	// The log says it too, and that is not a duplicate assertion: the metric is

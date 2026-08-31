@@ -53,24 +53,14 @@ const (
 	// producing nothing: one has been taken off air and the other is on air with
 	// nothing arriving, and an operator does the opposite thing about each.
 	ChannelStopped api.ChannelState = "STOPPED"
-
-	// ChannelFiller is producing slate on the continuous grid. It is declared so
-	// the enum is complete and a dashboard's query does not have to be rewritten
-	// when slate ships; nothing in M1 sets it, because M1 has no slate generator
-	// (GEN-1 lands in M3).
-	//
-	// ADR-0012 gives it the all-tracks-gone case, and that is still where it
-	// lands — once there is a generator. Until then a starved channel is
-	// DEGRADED, because a state naming what is being served while nothing is
-	// being served would be a lie a dashboard cannot see through.
-	ChannelFiller api.ChannelState = "FILLER"
 )
 
 // AllChannelStates lists the states in a stable order, so every state gets a
 // series whether or not it has ever been entered — a missing series and a zero are
-// very different things to alert on.
+// very different things to alert on. FILLER joins the list with the slate
+// generator that can produce it (GEN-1, M3).
 func AllChannelStates() []api.ChannelState {
-	return []api.ChannelState{ChannelLive, ChannelFiller, ChannelDegraded, ChannelStopped}
+	return []api.ChannelState{ChannelLive, ChannelDegraded, ChannelStopped}
 }
 
 // Edge names one edge of the pipeline, which is the unit NFR-3 states its two
@@ -144,20 +134,15 @@ type Reporter interface {
 	// depend on whether one ever was.
 	TrackMissing(track api.TrackID, missing bool)
 
-	// Anchored reports how the channel established its PTS-to-grid map, and
-	// whether that source is deterministic across nodes (ADR-0002).
-	//
-	// The ADR asks for a metric flagging any channel running on arrival-time
-	// anchoring, because that is the set of channels that cannot participate in
-	// byte-identical or dual-writer scenarios: two NTP-synced nodes agree on the
-	// anchor unless their arrival of the same IDR straddles a grid boundary, and
-	// when it does they differ by exactly one segment for the life of the anchor.
-	//
-	// The determinism is the caller's to state rather than this package's to
-	// derive, for the same reason the edge labels are handed down: the anchor
-	// hierarchy is internal/config's vocabulary, and a copy of it here would be a
-	// second list to keep equal by eye. internal/channel imports both.
-	Anchored(source string, deterministic bool)
+	// Anchored reports how the channel established its PTS-to-grid map
+	// (ADR-0002). The ADR asks for a metric flagging any channel running on
+	// arrival-time anchoring — the set that cannot participate in
+	// byte-identical or dual-writer scenarios. Every anchor this build accepts
+	// is arrival time, so the nondeterminism series derives from the report
+	// itself; the source label is the caller's vocabulary, handed down like
+	// the edge labels. A deterministic anchor source re-adds the distinction
+	// with its implementation.
+	Anchored(source string)
 
 	// Dropped reports units lost on an edge (ING-11, NFR-3).
 	Dropped(edge Edge, n int)
@@ -181,6 +166,22 @@ type Reporter interface {
 	// anchor. The counter is what an operator reads to confirm a re-anchor
 	// happened, and how many times, without grepping the timeline for it.
 	Reanchored(intervalID uint64)
+
+	// IngestClockSkew reports signed PTS-derived grid time minus arrival time.
+	IngestClockSkew(track api.TrackID, skew time.Duration)
+
+	// AVDrift reports the absolute difference between reference audio and video
+	// PTS-grid-minus-arrival skew measured by the timing stage.
+	AVDrift(drift time.Duration)
+
+	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
+	IngestJitter(input string, jitter time.Duration)
+
+	// Reordered reports RTP packets recovered by the bounded reorder window.
+	Reordered(input string, n int)
+
+	// FormatChanged reports parameter-set changes after a track's opening epoch.
+	FormatChanged(track api.TrackID, n int)
 }
 
 // Health holds the packager-health SLIs for every channel on the node and turns
@@ -212,7 +213,8 @@ type Health struct {
 }
 
 type channelHealth struct {
-	state api.ChannelState
+	state      api.ChannelState
+	stateSince time.Time
 
 	// produced is the last instant each track completed a segment. A track with
 	// no entry has no freshness series at all, which is the "absent beats zero"
@@ -235,11 +237,9 @@ type channelHealth struct {
 	// rather than an absence.
 	missing map[api.TrackID]bool
 
-	// anchor is how this channel's grid was pinned, and whether that is
-	// reproducible on another node. Empty until a generation has opened, because
-	// before then the channel has no anchor to describe.
-	anchor        string
-	deterministic bool
+	// anchor is how this channel's grid was pinned. Empty until a generation
+	// has opened, because before then the channel has no anchor to describe.
+	anchor string
 
 	// dropped and depth are the per-edge NFR-3 evidence. Unlike the freshness
 	// map, both carry a zero for every declared edge from the moment a channel
@@ -256,7 +256,16 @@ type channelHealth struct {
 
 	// reanchors is channel-scoped rather than per-track: a re-anchor is the
 	// channel's Interval boundary, not a fact about one rendition.
-	reanchors int64
+	reanchors    int64
+	clockSkew    map[api.TrackID]time.Duration
+	avDrift      time.Duration
+	hasAVDrift   bool
+	ingestJitter map[string]time.Duration
+	reordered    map[string]int64
+
+	// A format change is detected by one input's demux session on one track.
+	// Keeping that scope identifies which independently encoded ladder leg moved.
+	formatChanges map[api.TrackID]int64
 
 	// resident and evictions are the janitor's own two per-track series
 	// (internal/store/partition.go). resident is a gauge — zero is a real
@@ -303,17 +312,22 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 
 	if _, known := h.channels[id]; !known {
 		channel := &channelHealth{
-			state:       ChannelStopped,
-			produced:    map[api.TrackID]time.Time{},
-			segments:    map[api.TrackID]int64{},
-			refused:     map[api.TrackID]int64{},
-			missing:     map[api.TrackID]bool{},
-			dropped:     map[Edge]int64{},
-			depth:       map[Edge]int64{},
-			implausible: map[api.TrackID]int64{},
-			missed:      map[api.TrackID]int64{},
-			resident:    map[api.TrackID]int64{},
-			evictions:   map[api.TrackID]int64{},
+			state:         ChannelStopped,
+			stateSince:    h.clk.Now(),
+			produced:      map[api.TrackID]time.Time{},
+			segments:      map[api.TrackID]int64{},
+			refused:       map[api.TrackID]int64{},
+			missing:       map[api.TrackID]bool{},
+			dropped:       map[Edge]int64{},
+			depth:         map[Edge]int64{},
+			implausible:   map[api.TrackID]int64{},
+			missed:        map[api.TrackID]int64{},
+			clockSkew:     map[api.TrackID]time.Duration{},
+			ingestJitter:  map[string]time.Duration{},
+			reordered:     map[string]int64{},
+			formatChanges: map[api.TrackID]int64{},
+			resident:      map[api.TrackID]int64{},
+			evictions:     map[api.TrackID]int64{},
 
 			spillResident: map[api.TrackID]int64{},
 			packs:         map[api.TrackID]int64{},
@@ -328,14 +342,6 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 	return channelReporter{health: h, channel: id}
 }
 
-// Forget drops a channel's series. A channel that no longer exists must stop being
-// exported rather than go stale, and this is the one place that decides it.
-func (h *Health) Forget(id api.ChannelID) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.channels, id)
-}
-
 // channelReporter is one channel's write handle. It carries no state of its own,
 // so a stage holding one across a restart cannot resurrect a stale reading.
 type channelReporter struct {
@@ -345,101 +351,99 @@ type channelReporter struct {
 
 var _ Reporter = channelReporter{}
 
-func (r channelReporter) SegmentProduced(track api.TrackID, _ int64, at time.Time) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
+// edit applies f to this channel's SLI state under the store's lock. Every
+// Reporter method is one fact recorded; this is the lock-and-lookup they share.
+// An unknown channel is a no-op, so a stale handle cannot resurrect series.
+func (r channelReporter) edit(f func(*channelHealth)) {
+	r.health.edit(r.channel, f)
+}
 
-	channel, known := r.health.channels[r.channel]
-	if !known {
-		return
+// edit is the channel-keyed form the store-facing methods use: the store names
+// the channel per call (out of an api.TrackRef) instead of holding a handle.
+func (h *Health) edit(id api.ChannelID, f func(*channelHealth)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if channel, known := h.channels[id]; known {
+		f(channel)
 	}
-	channel.produced[track] = at
-	channel.segments[track]++
+}
+
+func (r channelReporter) SegmentProduced(track api.TrackID, _ int64, at time.Time) {
+	r.edit(func(c *channelHealth) {
+		c.produced[track] = at
+		c.segments[track]++
+	})
 }
 
 func (r channelReporter) SegmentRefused(track api.TrackID, _ int64, _ error) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.refused[track]++
-	}
+	r.edit(func(c *channelHealth) { c.refused[track]++ })
 }
 
 func (r channelReporter) State(s api.ChannelState) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.state = s
-	}
+	r.edit(func(c *channelHealth) {
+		if c.state != s {
+			c.state = s
+			c.stateSince = r.health.clk.Now()
+		}
+	})
 }
 
 func (r channelReporter) TrackMissing(track api.TrackID, missing bool) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.missing[track] = missing
-	}
+	r.edit(func(c *channelHealth) { c.missing[track] = missing })
 }
 
-func (r channelReporter) Anchored(source string, deterministic bool) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.anchor, channel.deterministic = source, deterministic
-	}
+func (r channelReporter) Anchored(source string) {
+	r.edit(func(c *channelHealth) { c.anchor = source })
 }
 
 func (r channelReporter) Dropped(edge Edge, n int) {
 	if n <= 0 {
 		return
 	}
-
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.dropped[edge] += int64(n)
-	}
+	r.edit(func(c *channelHealth) { c.dropped[edge] += int64(n) })
 }
 
 func (r channelReporter) QueueDepth(edge Edge, depth int) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.depth[edge] = int64(depth)
-	}
+	r.edit(func(c *channelHealth) { c.depth[edge] = int64(depth) })
 }
 
 func (r channelReporter) PTSImplausible(track api.TrackID, _ int64) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.implausible[track]++
-	}
+	r.edit(func(c *channelHealth) { c.implausible[track]++ })
 }
 
 func (r channelReporter) SegmentMissed(track api.TrackID, _ int64) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
-
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.missed[track]++
-	}
+	r.edit(func(c *channelHealth) { c.missed[track]++ })
 }
 
 func (r channelReporter) Reanchored(_ uint64) {
-	r.health.mu.Lock()
-	defer r.health.mu.Unlock()
+	r.edit(func(c *channelHealth) { c.reanchors++ })
+}
 
-	if channel, known := r.health.channels[r.channel]; known {
-		channel.reanchors++
+func (r channelReporter) IngestClockSkew(track api.TrackID, skew time.Duration) {
+	r.edit(func(c *channelHealth) { c.clockSkew[track] = skew })
+}
+
+func (r channelReporter) AVDrift(drift time.Duration) {
+	r.edit(func(c *channelHealth) { c.avDrift, c.hasAVDrift = drift, true })
+}
+
+func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
+	r.edit(func(c *channelHealth) { c.ingestJitter[input] = jitter })
+}
+
+func (r channelReporter) Reordered(input string, n int) {
+	if n <= 0 {
+		return
 	}
+	r.edit(func(c *channelHealth) { c.reordered[input] += int64(n) })
+}
+
+func (r channelReporter) FormatChanged(track api.TrackID, n int) {
+	if n <= 0 {
+		return
+	}
+	r.edit(func(c *channelHealth) { c.formatChanges[track] += int64(n) })
 }
 
 // The six methods below are Health's other interface: internal/store's own
@@ -458,13 +462,7 @@ func (h *Health) PartitionEvicted(ref api.TrackRef, _ int64, segments int) {
 	if segments <= 0 {
 		return
 	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if channel, known := h.channels[ref.Channel]; known {
-		channel.evictions[ref.Track] += int64(segments)
-	}
+	h.edit(ref.Channel, func(c *channelHealth) { c.evictions[ref.Track] += int64(segments) })
 }
 
 // Resident records the ring fill right after a sweep. Unlike evictions, a
@@ -472,12 +470,7 @@ func (h *Health) PartitionEvicted(ref api.TrackRef, _ int64, segments int) {
 // track's ring currently holds nothing" is itself the fact worth a memory
 // graph seeing, not an absence of one.
 func (h *Health) Resident(ref api.TrackRef, segments int) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if channel, known := h.channels[ref.Channel]; known {
-		channel.resident[ref.Track] = int64(segments)
-	}
+	h.edit(ref.Channel, func(c *channelHealth) { c.resident[ref.Track] = int64(segments) })
 }
 
 // TimeShiftDepth records the depth this channel can currently still answer for
@@ -486,25 +479,17 @@ func (h *Health) Resident(ref api.TrackRef, segments int) {
 // channel — the same granularity the manifest's own timeShiftBufferDepth
 // reports at.
 func (h *Health) TimeShiftDepth(channel api.ChannelID, depth time.Duration) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if ch, known := h.channels[channel]; known {
-		ch.timeShiftDepth = depth
-		ch.hasTimeShiftDepth = true
-	}
+	h.edit(channel, func(c *channelHealth) {
+		c.timeShiftDepth = depth
+		c.hasTimeShiftDepth = true
+	})
 }
 
 // SpillResident records the bytes the disk tier holds for the track. It is
 // set rather than added: the store reports a total it already keeps, so
 // accumulating here would double-count every roll.
 func (h *Health) SpillResident(ref api.TrackRef, bytes int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if channel, known := h.channels[ref.Channel]; known {
-		channel.spillResident[ref.Track] = bytes
-	}
+	h.edit(ref.Channel, func(c *channelHealth) { c.spillResident[ref.Track] = bytes })
 }
 
 // PackWritten records one committed pack. The byte count is not kept beside
@@ -512,22 +497,12 @@ func (h *Health) SpillResident(ref api.TrackRef, bytes int64) {
 // summing pack sizes would be the same number arrived at differently — which
 // is how two graphs disagree.
 func (h *Health) PackWritten(ref api.TrackRef, _ int64, _ int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if channel, known := h.channels[ref.Channel]; known {
-		channel.packs[ref.Track]++
-	}
+	h.edit(ref.Channel, func(c *channelHealth) { c.packs[ref.Track]++ })
 }
 
 // PackRefused records one pack the disk tier would not write. This is the
 // series that says a spill tier is degraded — the resident gauge beside it
 // merely stops growing, which is also what a quiet channel looks like.
 func (h *Health) PackRefused(ref api.TrackRef, _ int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if channel, known := h.channels[ref.Channel]; known {
-		channel.packsRefused[ref.Track]++
-	}
+	h.edit(ref.Channel, func(c *channelHealth) { c.packsRefused[ref.Track]++ })
 }

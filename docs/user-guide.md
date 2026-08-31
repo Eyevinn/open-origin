@@ -1,6 +1,6 @@
 # fluxpackr — User Guide
 
-*Written against branch `m1-pipe` (Milestone 1), 2026-08-26. Assumes no prior knowledge of the project.*
+*Written against Milestone 1, 2026-08-31. Assumes no prior knowledge of the project.*
 
 fluxpackr is a live video **origin packager**: a single Go binary that takes a live video feed from
 an encoder (MPEG-2 TS over UDP or RTP today) and serves it to players as **DASH and HLS** — the two
@@ -64,10 +64,11 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   does not show a "we'll be right back" slate image. That is Milestone 2.
 - **No SRT, RTMP, or CMAF-Ingest input** (M3). No DRM/encryption (M4). No ad insertion (SCTE-35
   passthrough decoding exists in demux, but no SGAI). No subtitles/captions rendering. No low-latency
-  modes (LL-HLS parts / LL-DASH). No FAST channels, no multi-node HA, no MoQ. The packages exist as
-  documented charters (`internal/ads`, `internal/crypto`, `internal/ha`, …) but contain no code.
+  modes (LL-HLS parts / LL-DASH). No FAST channels, no multi-node HA, no MoQ. There is no code for
+  any of it, and no empty package standing in for it either: each arrives in the milestone that has
+  a consumer.
 
-**Known rough edges you may hit** (all tracked in `docs/verification-runbook.md`'s ledger):
+**Known rough edges you may hit:**
 
 - A player pinned to a rendition whose input died stalls on dash.js and does not recover; the origin
   marks the gap correctly throughout. hls.js cannot be held there — it drops the pin and leaves the
@@ -77,10 +78,10 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   anchoring leg's rate.
 - Apple's stricter authoring-spec report (`hlsreport`) still lists four advisories: no I-frame
   playlist, no gzip on playlists, no `EXT-X-INDEPENDENT-SEGMENTS`, and no `LANGUAGE` unless you
-  declare one in config. `AVERAGE-BANDWIDTH` was a fifth until it was root-caused as a measurement
-  artifact rather than a gap: the attribute appears about three seconds after a channel opens, once
-  the first segments have been measured, and a client that reads the multivariant playlist before
-  then and never again will not see it.
+  declare one in config. Also, for about three seconds after a channel opens, the multivariant
+  playlist has no `AVERAGE-BANDWIDTH` yet — the first segments have to be measured before the
+  attribute can appear, so a client that reads the playlist in that window and never again will
+  not see it.
 
 ## 3. Quickstart: your first live channel
 
@@ -101,13 +102,13 @@ make build        # produces ./fluxpackr
 started with no media arriving will fail the channel by name. Start ffmpeg, see frames flowing,
 *then* start the node.
 
-**That failure is terminal, and it is quiet.** Missing the deadline is a permanent defect, not a
-retry: the channel does not restart, `fluxpackr_channel_restarts_total` stays at 0, and it will
-*not* recover if the feed shows up a moment later — media can arrive for a minute into a channel
-that stays `STOPPED` and says nothing further. The strictness is deliberate (at start, a silent
-input is far more likely a wrong port than an outage, and going on air with a rendition nobody knows
-is missing is worse), but the only place it announces itself is the node's log at the ten-second
-mark and the `reason` field here:
+**That failure is permanent, and it is quiet.** Missing the deadline is not retried: the channel
+does not restart, `fluxpackr_channel_restarts_total` stays at 0, and it will *not* recover if the
+feed shows up a moment later — media can arrive for a minute into a channel that stays `STOPPED`
+and says nothing further. The strictness is deliberate (at start, a silent input is far more likely
+a wrong port than an outage, and going on air with a rendition nobody knows is missing is worse),
+but the only place it announces itself is the node's log at the ten-second mark and the `reason`
+field here:
 
 ```sh
 curl -s localhost:8080/api/streams | grep -E 'lifecycle|reason'
@@ -173,8 +174,8 @@ open 'http://127.0.0.1:8000/native.html?channel=demo'   # Safari's built-in HLS 
 The page gives each player a rendition-switch button row and a live counter of `waiting`/`stalled`/
 `error` events — the numbers the automated verification also uses to decide pass/fail.
 
-This same setup is what `make player-check` and `make safari-check` drive (section 8); they start
-none of it for you.
+This same setup is what `make player-check` and `make safari-check` drive against a channel you
+started; they start none of it for you.
 
 ## 5. Configuring channels
 
@@ -187,7 +188,7 @@ and the test suite loads all of them, so they cannot rot:
 | `minimal.cue` | the smallest valid document; every field shown is also a default |
 | `single-track.cue` | one channel, one input, video+audio — the quickstart above |
 | `abr-ladder.cue` | three inputs packaged into one ABR ladder |
-| `two-channels.cue` / `three-channels.cue` | multiple supervised channels, config templates, per-channel reload |
+| `three-channels.cue` | multiple supervised channels, config templates, per-channel reload |
 | `capacity-limited.cue` | admission control refusing channels beyond declared capacity |
 | `view-node.cue` | a node role that admits no channels (future multi-node topology) |
 | `ha-profile.cue` | the HA profile: accepted, validated, and inert at this milestone |
@@ -230,7 +231,7 @@ curl -X POST --data-binary @mychannels.cue localhost:8080/api/config/validate
 
 ## 6. Scenario cookbook
 
-A live origin earns its keep in the awkward moments, not on the happy path. This section covers the
+A live origin proves itself in the awkward moments, not on the happy path. This section covers the
 eight situations Milestone 1 set out to survive:
 
 1. serving an **ABR ladder** (several quality levels of one program),
@@ -248,13 +249,14 @@ Each scenario is tested two ways:
   section 4, and do the thing: kill ffmpeg, change the resolution, drag the scrubber back. Each
   scenario below says what to do and what you should see.
 - **By behaviour tests.** Automated versions of the same scenarios, judged by measured facts.
-  **Live tests** (`make live`) start a real ffmpeg feed and a real fluxpackr node, then assert on
+  **Live tests** (`make live`; needs ffmpeg) start a real feed and a real node, then assert on
   what the running system serves and reports; run one by name with `make live RUN=<TestName>`.
-  **Player tests** (`make live-player`) add a real Chrome running hls.js and dash.js, and judge
-  success by the players' own counters — stalls, errors, network requests — never by a screenshot.
+  **Player tests** (`make live-player`; needs Node and Chrome too) add a real Chrome running
+  hls.js and dash.js, and judge success by the players' own counters — stalls, errors, network
+  requests — never by a screenshot.
 
 All behaviour tests live in `internal/live/`. The outcomes below are what the automated runs
-measured; `docs/verification-runbook.md` keeps the evidence behind every number.
+measured.
 
 ### ABR ladder
 
@@ -293,7 +295,7 @@ stream's advertised start time never moved.
 **Scenario.** The architecture's core claim is that restarts are free: segment positions are
 arithmetic on the wall clock, not recovered state, so restarting the node under an untouched feed
 must change nothing about the output. By hand: Ctrl-C the node while ffmpeg keeps running, then
-start it again. The output is unchanged, which is the claim the twelve-restart test below pins.
+start it again.
 
 **Outcome.** Twelve consecutive restarts of the node under one continuous feed declared a
 byte-identical frame rate every time. (The test restarts the node twelve times because an earlier
@@ -348,18 +350,16 @@ leg (or the whole feed), watch those two metrics, then restore the feed.
 **Outcome.** With 2-second segments, the channel reported `DEGRADED` within one to two segment
 durations of the input dying — measured at t+2 s for a whole-channel kill and t+4 s for a
 single-rendition kill — and freshness climbed from that instant; restoring the input returned it to
-`LIVE` without a channel restart. Killing one rendition of a ladder degrades only that track while the
-rest keep serving. One item remains open, and it is player-side: a player pinned to a dead
-rendition stalls on dash.js and does not recover, while hls.js will not stay pinned to be asked.
-HLS marks every missed position with `EXT-X-GAP` — the reproducer that appeared to say otherwise
-was sampling an uninterrupted feed — and both facts are tracked in the runbook's ledger rather than
-papered over.
+`LIVE` without a channel restart. Killing one rendition of a ladder degrades only that track while
+the rest keep serving. HLS marks every missed position with `EXT-X-GAP`. One item remains open, and
+it is player-side: a player pinned to a dead rendition stalls on dash.js and does not recover,
+while hls.js will not stay pinned to be asked.
 
 **Tests.** Live: `TestKillingOneRenditionDegradesAndRecoversWithoutRestart`
 (`internal/live/degradation_live_test.go`). Player:
 `TestPlayersKillRenditionAgainstTheKnownFinding` (`internal/live/player_live_test.go`, run via
 `make live-player-diagnose`) — a diagnostic that reproduces the open pinned-player question rather
-than asserting a pass. The gap-marking finding has its own reproducer,
+than asserting a pass. The gap-marking behavior has its own reproducer,
 `TestReproducesOpenEveryPositionMarkedFinding` (`make live-diagnose`).
 
 ### Corrupted input
@@ -375,26 +375,39 @@ packet parsers are also fuzzed continuously (eight targets covering the TS, PES,
 elementary-stream layers, plus RTP depacketization), with no crasher currently outstanding.
 
 Two things the contract permits that are worth expecting rather than being surprised by. `DEGRADED`
-is a normal reading here — "logs, conceals, or degrades" is the promise, and a plan that corrupts 30
-% of packets for thirty seconds will stop production for most of them. And **corruption can open a
-new Configuration.** A bit flip inside a parameter set is indistinguishable from an encoder
+is a normal reading here — "logs, conceals, or degrades" is the promise, and a plan that corrupts
+30 % of packets for thirty seconds will stop production for most of them. And **corruption can open
+a new Configuration.** A bit flip inside a parameter set is indistinguishable from an encoder
 legitimately changing one, so the channel accepts it, closes the current Interval `reason:
 "reconfigured"`, and opens a new one — a new DASH Period and a new HLS discontinuity, from nothing
 but a damaged SPS. That is neither a panic nor a restart nor a lost window, so the contract holds,
 but it is the path by which corrupt input reaches the *manifest* rather than only the counters.
 
 **Tests.** Live: `TestACommittedCorruptionPlanNeverRestartsTheChannel`
-(`internal/live/corruption_live_test.go`). No player test — this scenario is about the origin
-staying up, not about playback.
+(`internal/live/corruption_live_test.go`). The ordinary lane uses the 48-second committed shape;
+`make live-corruption-soak LIVE_CORRUPTION_SOAK_SECONDS=7200` proportionally stretches that same
+shape, including both clean recovery phases, and gives `go test` the matching deadline. No player
+test — this scenario is about the origin staying up, not about playback.
+
+### RTP loss and reordering
+
+**Scenario.** RTP contributes the same MPEG-TS payloads with PT=33 sequence numbers. A bounded
+reorder window must put adjacent swaps back in order, declare sequence holes as loss, and keep
+publishing rather than restarting the channel.
+
+**Test.** `TestRTPFeedReordersAndAccountsForLoss` uses `hack/live/rtp.cue.tmpl` and the real
+`hack/tsfeed/tsfeed.py --transport rtp` sender. It requires sender evidence for both impairments,
+non-zero ingest loss accounting, advancing production, a fetchable advertised position, and zero
+channel restarts.
 
 ### Multicast input
 
 **Scenario.** Broadcast facilities deliver contribution feeds as UDP multicast — one sender, many
 receivers on the network. The configuration is the unicast one with a multicast group address
-(`239.x.x.x`) in the input block **and an `interface` field beside it**, naming the interface to join
-the group on. That field is what makes multicast different from unicast here: a group address is not
-reachable through a routing-table lookup the way a unicast address is, so the interface is stated
-rather than inferred. `examples/multicast.cue` is a runnable version of exactly that.
+(`239.x.x.x`) in the input block **and an `interface` field beside it**, naming the interface to
+join the group on. That field is what makes multicast different from unicast here: a group address
+is not reachable through a routing-table lookup the way a unicast address is, so the interface is
+stated rather than inferred. `examples/multicast.cue` is a runnable version of exactly that.
 
 **Outcome.** On a machine that routes multicast the lane passes; whether this machine does has
 changed at least once, which is why the probe re-measures every run instead of trusting a recorded
@@ -408,8 +421,8 @@ processes on one host, so multicast datagrams reach the channel through `IP_MULT
 kernel's own loopback of a joined group — without necessarily crossing the wire. Turning that flag
 off drops delivery to zero on the same group and interface. So a green run verifies the *product*
 path (the group address and interface in the input block, the ingest joining the group, demux, and
-playlists consistent across tracks) and does **not** verify the "many receivers on the network" half
-of the scenario above. That is a property of a single-host lane on any machine. Verifying the
+playlists consistent across tracks) and does **not** verify the "many receivers on the network"
+half of the scenario above. That is a property of a single-host lane on any machine. Verifying the
 network path needs a second machine, and nothing in this repository does it.
 
 **Tests.** Live: `TestDarwinMulticastServesConsistentPlaylists`
@@ -432,50 +445,11 @@ LIVE_MULTICAST_LOCALADDR=$(ipconfig getifaddr en0) \
 
 The metrics to alert on, in order of usefulness:
 
-- `fluxpackr_segment_freshness_seconds` — seconds since each track produced a segment. **This is the
-  liveness signal**; request histograms stay green while a channel is silently dead.
+- `fluxpackr_segment_freshness_seconds` — seconds since each track completed a segment. **This is
+  the liveness signal**; request histograms stay green while a channel is silently dead. (A
+  stricter definition — time since the last published segment's nominal end — is planned for a
+  later milestone.)
 - `fluxpackr_channel_state` — the per-channel state machine (`LIVE`/`DEGRADED`/…).
 - `fluxpackr_track_missing` — per-track input presence; the ladder's early warning.
 - `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total` — upstream encoder health.
 - `fluxpackr_spill_resident_bytes`, `fluxpackr_time_shift_depth_seconds` — the DVR tier.
-
-## 8. For developers: the test system
-
-`make check` is the only gate CI runs and is fully hermetic — build, ~120 test files across every
-package, lint, and four self-consistency gates (the `pkg/api` freeze table, its stdlib-only import
-rule, a generated test inventory, and the conformance verdict parsers). Everything beyond it is an
-explicit opt-in lane with real external dependencies:
-
-| Lane | Command | Tools | You start first |
-|---|---|---|---|
-| Whole suite under race detector | `make race` | nothing extra | — |
-| Golden-file update (reviewed, never silent) | `make golden PKG=… RUN=…` | nothing extra | — |
-| CMAF boxes diffed against GPAC | `make oracle-check` | Docker | — |
-| Regenerate committed captures | `make fixtures-check` | ffmpeg | — |
-| Live end-to-end scenarios (real ffmpeg + real node) | `make live` | ffmpeg, Python 3 | starts its own |
-| Real Chrome driving hls.js/dash.js | `make live-player` | ffmpeg, Python 3, Node, Chrome | starts its own |
-| Apple HLS validation | `make conformance` | macOS, `mediastreamvalidator`, Python 3 | feed + node |
-| Chrome against a channel you started | `make player-check` | Node, Chrome | feed + node + `serve.py` |
-| Safari's native engine via WebDriver | `make safari-check` | macOS, Python 3 | feed + node + `serve.py` |
-| The composed macOS report / 2-hour soak | `make macos-check` / `make macos-soak` | all of the above | starts its own |
-| One fuzz target, extended | `make fuzz FUZZ=FuzzParsePAT FUZZTIME=10m` | nothing extra | — |
-
-**Three lanes measure something you started.** `make conformance`, `make player-check` and
-`make safari-check` deliberately start nothing themselves — a lane that starts its own subject cannot
-also be the lane that reports honestly on a subject you configured. (`make live`, `make live-player`
-and `make macos-check` are the opposite: each brings up whatever it needs, down to the proxy for the
-browser ones, and tears it all down again.) So bring up the feed and node as in section 3, plus
-`serve.py` as in section 4 for the two browser lanes, before running those three. If you forget, each
-one tells you: it checks the exact URL it is about to drive, then prints that URL, why it could not be
-loaded, and the commands that start what is missing — and exits without launching Chrome, Safari or
-the validator.
-
-Two documents are the map: `docs/verification-runbook.md` (how to run every lane, plus the ledger of
-every open and closed finding with evidence paths) and `docs/m1-conformance-record.md` (what M1 was
-validated against, at which tool versions). The design record is `REQUIREMENTS.md` (the spec),
-`docs/system-architecture.md`, and 14 ADRs under `docs/adr/`.
-
-A convention worth internalizing before contributing: test names are sentences
-(`TestAResolutionChangeKeepsBothProtocolsContinuous`), fixtures carry named adversarial claims
-checked by the build, live scenarios never use sleeps as evidence, and a "pass" is only ever read
-from a measured fact. `docs/testing.md` states the full convention.

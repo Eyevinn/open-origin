@@ -66,7 +66,7 @@
 package api
 
 // The published half of the freeze convention: gen.go renders
-// docs/interface-freeze.md from the doc comments above every exported type, and
+// docs/internal/interface-freeze.md from the doc comments above every exported type, and
 // `make check` fails when the committed page no longer matches them. The
 // generator is behind a build tag so that nothing it needs can become an import
 // of this package.

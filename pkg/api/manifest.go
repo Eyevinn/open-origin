@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 )
 
@@ -345,17 +344,15 @@ type RendererFunc func(in ManifestInput) (body []byte, contentType string, err e
 // renderers is the protocol-to-renderer registry. It is package state because
 // registration happens at init from packages this one must not import — the
 // stdlib-only rule means pkg/api cannot name internal/dash or internal/hls, so
-// they name it.
-var renderers = struct {
-	sync.RWMutex
-	byProtocol map[Protocol]RendererFunc
-}{byProtocol: map[Protocol]RendererFunc{}}
+// they name it. Registration is init-only, so after package initialization the
+// map is read-only and needs no lock.
+var renderers = map[Protocol]RendererFunc{}
 
 // RegisterRenderer registers the renderer for a protocol. Renderer packages call
 // it from init, which is what lets RenderManifest stay a frozen function in a
-// package that cannot import them: internal/dash, internal/hls and later
-// internal/moq register themselves, and a build that does not link one simply
-// does not answer for that protocol.
+// package that cannot import them: internal/dash and internal/hls register
+// themselves, and a build that does not link one simply does not answer for
+// that protocol.
 //
 // It panics on a duplicate or empty registration. Both are programming errors
 // visible at process start, and the alternative — last registration wins — would
@@ -369,14 +366,11 @@ func RegisterRenderer(protocol Protocol, render RendererFunc) {
 		panic(fmt.Sprintf("api: the renderer registered for %s is nil", protocol))
 	}
 
-	renderers.Lock()
-	defer renderers.Unlock()
-
-	if _, exists := renderers.byProtocol[protocol]; exists {
+	if _, exists := renderers[protocol]; exists {
 		panic(fmt.Sprintf("api: a renderer is already registered for %s; two renderers for one "+
 			"protocol means one of them silently decides a channel's bytes", protocol))
 	}
-	renderers.byProtocol[protocol] = render
+	renderers[protocol] = render
 }
 
 // RenderManifest renders in.Protocol's manifest from in, and nothing else. It is
@@ -386,10 +380,7 @@ func RegisterRenderer(protocol Protocol, render RendererFunc) {
 //
 // It returns ErrNoRenderer when nothing is registered for the protocol.
 func RenderManifest(in ManifestInput) (body []byte, contentType string, err error) {
-	renderers.RLock()
-	render, registered := renderers.byProtocol[in.Protocol]
-	renderers.RUnlock()
-
+	render, registered := renderers[in.Protocol]
 	if !registered {
 		return nil, "", fmt.Errorf("api: rendering %q: %w", in.Protocol, ErrNoRenderer)
 	}
@@ -401,11 +392,8 @@ func RenderManifest(in ManifestInput) (body []byte, contentType string, err erro
 // protocols does this build answer for" is a question about the binary, and
 // answering it by reading the registry beats maintaining a second list.
 func RegisteredProtocols() []Protocol {
-	renderers.RLock()
-	defer renderers.RUnlock()
-
-	protocols := make([]Protocol, 0, len(renderers.byProtocol))
-	for protocol := range renderers.byProtocol {
+	protocols := make([]Protocol, 0, len(renderers))
+	for protocol := range renderers {
 		protocols = append(protocols, protocol)
 	}
 	return protocols

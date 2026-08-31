@@ -3,7 +3,7 @@
 //
 //	fluxpackr serve -config examples/single-track.cue
 //
-// Feed it with the baseline command from docs/ffmpeg-references.md, which produces
+// Feed it with the baseline command from docs/internal/ffmpeg-references.md, which produces
 // exactly what this file declares: 1280x720 at 25 fps with a fixed 2 s closed GOP,
 // so the encoder's IDR cadence lands on the grid the segmentDuration below fixes,
 // and AAC at 48 kHz beside it.

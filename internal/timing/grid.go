@@ -78,7 +78,7 @@ func NewGrid(cfg api.GridConfig, chunk time.Duration) (Grid, error) {
 
 	g := Grid{cfg: cfg, chunk: chunk}
 
-	frame, err := g.FrameDuration()
+	frame, err := g.frameDuration()
 	if err != nil {
 		return Grid{}, err
 	}
@@ -98,16 +98,13 @@ func (g Grid) Config() api.GridConfig { return g.cfg }
 // never which segment a sample belongs to (PKG-2, TIME-9).
 func (g Grid) ChunkDuration() time.Duration { return g.chunk }
 
-// AvailabilityStart is the grid's origin, which never moves (TIME-1).
-func (g Grid) AvailabilityStart() time.Time { return g.cfg.AvailabilityStart }
-
 // FrameDuration is one video frame in grid timescale units, exactly.
 //
 // It errors when the rate does not divide the timescale, because the alternative
 // is a rounded duration that accumulates: TIME-2 picked 240000 precisely so that
 // this division is exact for every rate a broadcast feed carries, and a rate that
 // fails here is one the grid cannot express rather than one to approximate.
-func (g Grid) FrameDuration() (int64, error) {
+func (g Grid) frameDuration() (int64, error) {
 	product := g.cfg.Timescale * g.cfg.FrameRate.Den
 	if product%g.cfg.FrameRate.Num != 0 {
 		return 0, fmt.Errorf(
@@ -128,8 +125,8 @@ func (g Grid) FrameDuration() (int64, error) {
 //
 // At the rates that matter it is zero: 25 fps against 2 s is exactly 50 frames.
 // At 30000/1001 it is not, and 2.002 s is the segment duration that makes it so.
-func (g Grid) FramesPerSegment() (frames, remainder int64, err error) {
-	frame, err := g.FrameDuration()
+func (g Grid) framesPerSegment() (frames, remainder int64, err error) {
+	frame, err := g.frameDuration()
 	if err != nil {
 		return 0, 0, err
 	}
@@ -145,7 +142,7 @@ func (g Grid) FramesPerSegment() (frames, remainder int64, err error) {
 // short. Flooring is deterministic and rounding is not any more correct: the
 // chunk target is a latency knob, and the only property that matters beyond
 // determinism is that a chunk is never empty.
-func (g Grid) FramesPerChunk() int64 {
+func (g Grid) framesPerChunk() int64 {
 	// chunk / frame == (chunkNanos · rateNum) / (rateDen · 1e9), computed as one
 	// integer division so nothing is rounded on the way.
 	frames := (g.chunk.Nanoseconds() * g.cfg.FrameRate.Num) /
@@ -181,11 +178,36 @@ func SegmentAt(grid api.GridConfig, at time.Time) int64 {
 		return 0
 	}
 	ticks := TicksIn(at.Sub(grid.AvailabilityStart), grid.Timescale)
-	position := ticks / grid.SegmentDuration
-	if ticks%grid.SegmentDuration != 0 && (ticks < 0) != (grid.SegmentDuration < 0) {
-		position--
+	return floorDiv(ticks, grid.SegmentDuration)
+}
+
+// InstantOfSegment is SegmentAt inverted: the wall-clock instant grid position
+// seg begins at, availabilityStart + seg·d.
+//
+// It is package-level and takes an api.GridConfig for the same reason SegmentAt
+// is: its callers are the manifest renderers, which hold a Configuration's grid
+// and no chunk duration to build a Grid with. A DASH Period@start and an HLS
+// EXT-X-PROGRAM-DATE-TIME are both this instant, stated to clients that will do
+// their own arithmetic against it — so both protocols must derive it from one
+// function, or each document would stay self-consistent while the pair drifted
+// apart, which is exactly the disagreement a per-protocol golden cannot see.
+// Grid.InstantOf is the same conversion from a tick already in hand; the two
+// share ticksToNanos so they cannot diverge.
+//
+// The whole seconds are scaled separately from the sub-second remainder
+// (ticksToNanos) because the obvious one-line form overflows an int64 for any
+// instant within decades of now: an epoch-anchored position is ~4e14 grid
+// ticks, and multiplying that by 1e9 nanoseconds before dividing is not a
+// number an int64 holds.
+//
+// A grid that states no arithmetic names no instant beyond its own origin —
+// the same silent floor SegmentAt's zero is, and equally unreachable from the
+// renderers, which refuse such a grid before any position exists to invert.
+func InstantOfSegment(grid api.GridConfig, seg int64) time.Time {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		return grid.AvailabilityStart
 	}
-	return position
+	return grid.AvailabilityStart.Add(time.Duration(ticksToNanos(seg*grid.SegmentDuration, grid.Timescale)))
 }
 
 // TrackSegmentDuration is d restated in a track's own timescale.

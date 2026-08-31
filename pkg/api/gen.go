@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Command gen renders docs/interface-freeze.md from the doc comments in
+// Command gen renders docs/internal/interface-freeze.md from the doc comments in
 // pkg/api. It is the publishing half of NFR-11's freeze discipline: freeze_test
 // enforces that every exported type declares its stability, and this turns those
 // declarations into one page a reviewer can read without opening the source.
@@ -27,23 +27,22 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
 const (
 	stabilityMarker = "Stability:"
 	tracedBy        = "Designed against:"
-	budgetedBy      = "Refactor budget:"
 
-	frozen      = "frozen"
-	provisional = "provisional"
+	frozen = "frozen"
 )
 
 // requirementID matches a corpus requirement ID, and notRequirements are the
@@ -52,9 +51,6 @@ const (
 // it survives; the rest are standards a trace legitimately cites in prose. This
 // is the same rule freeze_test.go applies, and the two must agree — a trace that
 // satisfies the gate has to appear in the table it publishes.
-// internal/requirementids_test.go checks that agreement by AST, along with
-// internal/charter_test.go's identical split, rather than leaving it to this
-// comment.
 var (
 	requirementID   = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,7})-\d{1,4}\b`)
 	notRequirements = []string{"ADR", "AES", "CEA", "CTA", "EN", "ISO", "RFC", "SCTE"}
@@ -83,8 +79,7 @@ var loadList = []struct {
 
 // fileOrder is the order the detail sections appear in: the media model first,
 // then the four seams in the order a byte travels through them, then the
-// manifest function and the provisional set. Files not named here follow,
-// alphabetically.
+// manifest function. Files not named here follow, alphabetically.
 var fileOrder = []string{
 	"media.go",
 	"ingest.go",
@@ -94,12 +89,11 @@ var fileOrder = []string{
 	"eventcodec.go",
 	"timinglock.go",
 	"manifest.go",
-	"provisional.go",
 }
 
 func main() {
 	dir := flag.String("dir", ".", "the package directory to read")
-	out := flag.String("out", filepath.Join("..", "..", "docs", "interface-freeze.md"),
+	out := flag.String("out", filepath.Join("..", "..", "docs", "internal", "interface-freeze.md"),
 		"the file to write")
 	check := flag.Bool("check", false, "fail if the file on disk is not what would be written")
 	flag.Parse()
@@ -141,8 +135,8 @@ type entry struct {
 	Stability    string
 	Summary      string
 	Trace        string
-	Budget       string
 	Requirements []string
+	pos          token.Pos
 }
 
 // pkgDoc is everything read out of the package.
@@ -153,28 +147,24 @@ type pkgDoc struct {
 	Files     []string
 }
 
-// read parses the package's non-test files and collects the exported
-// declarations with their doc comments.
+// read parses the package's non-test files and hands the collation — which doc
+// belongs to which declaration, grouped or lone — to go/doc, keeping only the
+// table-building on this side.
 func read(dir string) (pkgDoc, error) {
-	entries, err := os.ReadDir(dir)
+	dirEntries, err := os.ReadDir(dir) // already sorted by filename
 	if err != nil {
 		return pkgDoc{}, err
 	}
 
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
+	var pkg pkgDoc
+	fset := token.NewFileSet()
+	var files []*ast.File
+
+	for _, e := range dirEntries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	var pkg pkgDoc
-	fset := token.NewFileSet()
-
-	for _, name := range names {
 		file, parseErr := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.ParseComments)
 		if parseErr != nil {
 			return pkgDoc{}, parseErr
@@ -184,11 +174,80 @@ func read(dir string) (pkgDoc, error) {
 			continue
 		}
 		pkg.Files = append(pkg.Files, name)
-		collect(&pkg, name, file)
+		files = append(files, file)
 	}
 
+	docPkg, err := doc.NewFromFiles(fset, files, "github.com/Eyevinn/fluxpackr/pkg/api")
+	if err != nil {
+		return pkgDoc{}, err
+	}
+
+	fileOf := func(pos token.Pos) string { return filepath.Base(fset.Position(pos).Filename) }
+
+	for _, typ := range docPkg.Types {
+		spec, ok := typ.Decl.Specs[0].(*ast.TypeSpec)
+		if !ok || !spec.Name.IsExported() {
+			continue
+		}
+		described := describe(fileOf(spec.Pos()), typ.Name, kind(spec.Type), typ.Doc)
+		described.pos = spec.Pos()
+		pkg.Types = append(pkg.Types, described)
+
+		// go/doc files a function returning T under T; the table lists it as the
+		// package-level function it is.
+		pkg.Functions = append(pkg.Functions, funcEntries(fileOf, typ.Funcs)...)
+		pkg.Sentinels = append(pkg.Sentinels, sentinelEntries(fileOf, typ.Vars)...)
+	}
+	pkg.Functions = append(pkg.Functions, funcEntries(fileOf, docPkg.Funcs)...)
+	pkg.Sentinels = append(pkg.Sentinels, sentinelEntries(fileOf, docPkg.Vars)...)
+
+	byPosition := func(a, b entry) int {
+		if c := byFileOrder(a.File, b.File); c != 0 {
+			return c
+		}
+		return int(a.pos) - int(b.pos)
+	}
+	slices.SortFunc(pkg.Types, byPosition)
+	slices.SortFunc(pkg.Functions, byPosition)
+	slices.SortFunc(pkg.Sentinels, byPosition)
 	slices.SortStableFunc(pkg.Files, byFileOrder)
 	return pkg, nil
+}
+
+// funcEntries renders package-level functions as table rows.
+func funcEntries(fileOf func(token.Pos) string, funcs []*doc.Func) []entry {
+	var out []entry
+	for _, fn := range funcs {
+		if !token.IsExported(fn.Name) {
+			continue
+		}
+		out = append(out, entry{
+			Name:    fn.Name + strings.TrimPrefix(types.ExprString(fn.Decl.Type), "func"),
+			File:    fileOf(fn.Decl.Pos()),
+			Summary: summary(fn.Doc),
+			pos:     fn.Decl.Pos(),
+		})
+	}
+	return out
+}
+
+// sentinelEntries keeps the Err values: the part of a var block a caller matches on.
+func sentinelEntries(fileOf func(token.Pos) string, vars []*doc.Value) []entry {
+	var out []entry
+	for _, value := range vars {
+		for _, name := range value.Names {
+			if !token.IsExported(name) || !strings.HasPrefix(name, "Err") {
+				continue
+			}
+			out = append(out, entry{
+				Name:    name,
+				File:    fileOf(value.Decl.Pos()),
+				Summary: summary(value.Doc),
+				pos:     value.Decl.Pos(),
+			})
+		}
+	}
+	return out
 }
 
 // ignored reports whether a file is excluded from the build, which is how this
@@ -204,62 +263,6 @@ func ignored(file *ast.File) bool {
 	return false
 }
 
-func collect(pkg *pkgDoc, file string, parsed *ast.File) {
-	for _, decl := range parsed.Decls {
-		switch typed := decl.(type) {
-		case *ast.GenDecl:
-			collectGen(pkg, file, typed)
-		case *ast.FuncDecl:
-			// Methods are described by the type they belong to.
-			if typed.Recv != nil || !typed.Name.IsExported() {
-				continue
-			}
-			pkg.Functions = append(pkg.Functions, entry{
-				Name:    typed.Name.Name + signature(typed.Type),
-				File:    file,
-				Summary: summary(typed.Doc.Text()),
-			})
-		}
-	}
-}
-
-func collectGen(pkg *pkgDoc, file string, gen *ast.GenDecl) {
-	for _, spec := range gen.Specs {
-		switch typed := spec.(type) {
-		case *ast.TypeSpec:
-			if !typed.Name.IsExported() {
-				continue
-			}
-			doc := typed.Doc
-			if doc == nil && len(gen.Specs) == 1 {
-				doc = gen.Doc
-			}
-			pkg.Types = append(pkg.Types, describe(file, typed.Name.Name, kind(typed.Type), doc.Text()))
-
-		case *ast.ValueSpec:
-			// Only sentinel errors: a var block of anything else is not part of
-			// the contract a reader needs on one page.
-			if gen.Tok != token.VAR {
-				continue
-			}
-			for _, name := range typed.Names {
-				if !name.IsExported() || !strings.HasPrefix(name.Name, "Err") {
-					continue
-				}
-				doc := typed.Doc
-				if doc == nil && len(gen.Specs) == 1 {
-					doc = gen.Doc
-				}
-				pkg.Sentinels = append(pkg.Sentinels, entry{
-					Name:    name.Name,
-					File:    file,
-					Summary: summary(doc.Text()),
-				})
-			}
-		}
-	}
-}
-
 // describe turns one type's doc comment into its row.
 func describe(file, name, kind, doc string) entry {
 	described := entry{Name: name, File: file, Kind: kind, Summary: summary(doc)}
@@ -270,9 +273,6 @@ func describe(file, name, kind, doc string) entry {
 	if trace, ok := paragraph(doc, tracedBy); ok {
 		described.Trace = trace
 		described.Requirements = requirements(trace)
-	}
-	if budget, ok := paragraph(doc, budgetedBy); ok {
-		described.Budget = budget
 	}
 	return described
 }
@@ -291,81 +291,6 @@ func kind(expr ast.Expr) string {
 		return typed.Name
 	default:
 		return "type"
-	}
-}
-
-// signature renders a function's parameter and result list, which is the part of
-// a function a reader of this page actually wants.
-func signature(fn *ast.FuncType) string {
-	var out strings.Builder
-	out.WriteString("(")
-	out.WriteString(fields(fn.Params))
-	out.WriteString(")")
-
-	results := fields(fn.Results)
-	switch {
-	case results == "":
-	case fn.Results != nil && len(fn.Results.List) == 1 && len(fn.Results.List[0].Names) == 0:
-		out.WriteString(" " + results)
-	default:
-		out.WriteString(" (" + results + ")")
-	}
-	return out.String()
-}
-
-func fields(list *ast.FieldList) string {
-	if list == nil || len(list.List) == 0 {
-		return ""
-	}
-
-	rendered := make([]string, 0, len(list.List))
-	for _, field := range list.List {
-		typed := expr(field.Type)
-		if len(field.Names) == 0 {
-			rendered = append(rendered, typed)
-			continue
-		}
-		names := make([]string, 0, len(field.Names))
-		for _, name := range field.Names {
-			names = append(names, name.Name)
-		}
-		rendered = append(rendered, strings.Join(names, ", ")+" "+typed)
-	}
-	return strings.Join(rendered, ", ")
-}
-
-// expr renders a type expression. It handles the shapes this package's exported
-// signatures actually use; anything else renders as its Go source would read
-// minus the detail, which is acceptable for a summary table.
-func expr(node ast.Expr) string {
-	switch typed := node.(type) {
-	case *ast.Ident:
-		return typed.Name
-	case *ast.StarExpr:
-		return "*" + expr(typed.X)
-	case *ast.SelectorExpr:
-		return expr(typed.X) + "." + typed.Sel.Name
-	case *ast.ArrayType:
-		return "[]" + expr(typed.Elt)
-	case *ast.MapType:
-		return "map[" + expr(typed.Key) + "]" + expr(typed.Value)
-	case *ast.Ellipsis:
-		return "..." + expr(typed.Elt)
-	case *ast.ChanType:
-		switch typed.Dir {
-		case ast.RECV:
-			return "<-chan " + expr(typed.Value)
-		case ast.SEND:
-			return "chan<- " + expr(typed.Value)
-		default:
-			return "chan " + expr(typed.Value)
-		}
-	case *ast.InterfaceType:
-		return "interface{...}"
-	case *ast.FuncType:
-		return "func" + signature(typed)
-	default:
-		return "…"
 	}
 }
 
@@ -435,7 +360,6 @@ func render(pkg pkgDoc) []byte {
 
 	preamble(&out, pkg)
 	frozenTables(&out, pkg)
-	provisionalTable(&out, pkg)
 	coverage(&out, pkg)
 	functions(&out, pkg)
 	details(&out, pkg)
@@ -444,7 +368,7 @@ func render(pkg pkgDoc) []byte {
 }
 
 func preamble(out *strings.Builder, pkg pkgDoc) {
-	frozenCount, provisionalCount, undeclared := counts(pkg)
+	frozenCount, undeclared := counts(pkg)
 
 	out.WriteString("# The interface freeze\n\n" +
 		"Generated from the doc comments in `pkg/api` by `go generate ./pkg/api`.\n" +
@@ -453,35 +377,28 @@ func preamble(out *strings.Builder, pkg pkgDoc) {
 		"the only surface an external adapter compiles against. It imports the standard library\n" +
 		"and nothing else, so `go get github.com/Eyevinn/fluxpackr/pkg/api` pulls no transitive\n" +
 		"dependency.\n\n" +
-		"Each type declares one of two postures, and `pkg/api/freeze_test.go` fails the build if\n" +
-		"one does not:\n\n" +
-		"- **frozen** — designed against the full downstream load rather than against the happy\n" +
-		"  path. A breaking change is a milestone failure, countable straight from the git\n" +
-		"  history of `pkg/api`. Every frozen type names the requirements its shape was tested\n" +
-		"  against, and that list is the evidence: it is reproduced in full further down.\n" +
-		"- **provisional** — visible, compilable, and honestly marked. Downstream code may\n" +
-		"  reference it; changing it is planned work in the milestone named in its refactor\n" +
-		"  budget, not a broken promise.\n\n")
+		"Every type here is **frozen** — designed against the full downstream load rather than\n" +
+		"against the happy path, and `pkg/api/freeze_test.go` fails the build if one does not\n" +
+		"declare it. A breaking change is a milestone failure, countable straight from the git\n" +
+		"history of `pkg/api`. Every frozen type names the requirements its shape was tested\n" +
+		"against, and that list is the evidence: it is reproduced in full further down.\n\n")
 
-	fmt.Fprintf(out, "**%d frozen · %d provisional", frozenCount, provisionalCount)
+	fmt.Fprintf(out, "**%d frozen", frozenCount)
 	if undeclared > 0 {
 		fmt.Fprintf(out, " · %d undeclared", undeclared)
 	}
 	out.WriteString("**\n")
 }
 
-func counts(pkg pkgDoc) (frozenCount, provisionalCount, undeclared int) {
+func counts(pkg pkgDoc) (frozenCount, undeclared int) {
 	for _, described := range pkg.Types {
-		switch described.Stability {
-		case frozen:
+		if described.Stability == frozen {
 			frozenCount++
-		case provisional:
-			provisionalCount++
-		default:
+		} else {
 			undeclared++
 		}
 	}
-	return frozenCount, provisionalCount, undeclared
+	return frozenCount, undeclared
 }
 
 // frozenTables lists the frozen surface in two parts, because "which seams are
@@ -495,7 +412,7 @@ func frozenTables(out *strings.Builder, pkg pkgDoc) {
 		"The behaviour contracts: an implementation of one of these can live outside this\n" +
 		"repository. NFR-11 names four load-bearing ones — the ingest contract, the writer, the\n" +
 		"store, and the timeline — and each appears here with the companions it hands out: a\n" +
-		"write session, a segment writer, a range iterator, an appender. A companion is part of\n" +
+		"write session, a segment writer, an appender. A companion is part of\n" +
 		"its seam's contract rather than a fifth freeze, which is why it carries the same trace.\n\n")
 	table(out, "Seam", seams)
 
@@ -503,21 +420,6 @@ func frozenTables(out *strings.Builder, pkg pkgDoc) {
 		"What the seams exchange. These are frozen for the same reason the seams are: a changed\n" +
 		"field is a changed call, and a value that crosses a frozen boundary is part of it.\n\n")
 	table(out, "Type", values)
-}
-
-func provisionalTable(out *strings.Builder, pkg pkgDoc) {
-	entries := selected(pkg.Types, func(e entry) bool { return e.Stability == provisional })
-
-	out.WriteString("\n## Provisional\n\n" +
-		"Shipped visible and marked, because their real consumers arrive milestones from now and\n" +
-		"freezing a seam against a consumer that does not exist yet is fake certainty — which\n" +
-		"devalues the freezes that are real. Each one names the milestone that settles it; the\n" +
-		"reasoning is in its detail section.\n\n| Type | Kind | Settled by |\n|---|---|---|\n")
-
-	for _, described := range entries {
-		fmt.Fprintf(out, "| [`%s`](#%s) | %s | %s |\n",
-			described.Name, anchor(described.Name), described.Kind, cell(settledBy(described.Budget)))
-	}
 }
 
 func table(out *strings.Builder, heading string, entries []entry) {
@@ -576,16 +478,6 @@ func listOrNone(names []string) string {
 	return strings.Join(names, ", ")
 }
 
-// settledBy is the milestone a refactor budget opens with, which is the only
-// part of it that belongs in a table cell.
-func settledBy(budget string) string {
-	milestone, _, found := strings.Cut(budget, " — ")
-	if !found {
-		return budget
-	}
-	return milestone
-}
-
 func functions(out *strings.Builder, pkg pkgDoc) {
 	out.WriteString("\n## Functions and sentinels\n\n" +
 		"The package's own behaviour: the event codec every timeline backend uses instead of\n" +
@@ -601,8 +493,8 @@ func functions(out *strings.Builder, pkg pkgDoc) {
 }
 
 // details is the part a reviewer reads end to end: every type, what it is, and
-// the whole of its trace or budget — so the page can be defended against the
-// load list without opening the TDD.
+// the whole of its trace — so the page can be defended against the load list
+// without opening the TDD.
 func details(out *strings.Builder, pkg pkgDoc) {
 	out.WriteString("\n## Every contract, in detail\n")
 
@@ -619,9 +511,6 @@ func details(out *strings.Builder, pkg pkgDoc) {
 
 			if described.Trace != "" {
 				fmt.Fprintf(out, "\n**Designed against:** %s\n", described.Trace)
-			}
-			if described.Budget != "" {
-				fmt.Fprintf(out, "\n**Refactor budget:** %s\n", described.Budget)
 			}
 		}
 	}

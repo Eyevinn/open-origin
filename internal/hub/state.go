@@ -6,16 +6,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// Channel state has two orthogonal axes, because two different consumers ask two
-// different questions. A load balancer steering off /api/streams (MON-14) needs
-// to know whether the channel is running. An operator needs to know whether what
-// it produces is real.
-//
-// Collapsing them into one enum would mean M1's filler switchover forcing the
-// first reinterpretation of a value M0 froze — the exact NFR-11 failure mode, in
-// a surface the PRD lists under its own acceptance criteria.
-
-// Lifecycle is supervision's axis, and the only one /readyz reads.
+// Lifecycle is supervision's axis, and the only one /readyz reads. Content
+// health (LIVE/DEGRADED, ADR-0012) is monitor.ChannelState's, published by
+// internal/channel's presence tracking — deliberately not a second enum here.
 type Lifecycle string
 
 // The lifecycle values, in state-machine order.
@@ -60,19 +53,6 @@ func Lifecycles() []Lifecycle {
 	}
 }
 
-// Health is content's axis: whether what the channel produces is real.
-type Health string
-
-const (
-	// HealthOK is the only value M0 produces — there is no media, so there is
-	// nothing that could be degraded.
-	HealthOK Health = "ok"
-
-	// HealthDegraded is where ADR-0012's DEGRADED policy and input-loss
-	// switchover attach, without redefining Lifecycle.
-	HealthDegraded Health = "degraded"
-)
-
 // State is one channel's observable condition at one instant. It is a value, not
 // a view onto live state: a consumer that holds one holds a consistent one, and
 // two fields of the same snapshot cannot disagree about when they were read.
@@ -80,9 +60,8 @@ type State struct {
 	// ID is the channel this describes.
 	ID api.ChannelID
 
-	// Lifecycle and Health are the two axes above.
+	// Lifecycle is the supervision axis above.
 	Lifecycle Lifecycle
-	Health    Health
 
 	// Reason says why, for the lifecycles that need it — the admission reason
 	// for rejected, the cause for failed. It is empty otherwise.

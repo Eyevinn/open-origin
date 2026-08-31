@@ -207,7 +207,6 @@ func TestBothProtocolsStateTheSameBitrateForEveryRendition(t *testing.T) {
 
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    run.segments,
-		Inits:    run.segments,
 		Timeline: run.events,
 		Clock:    timing.NewScriptedClock(sinkEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
@@ -709,9 +708,14 @@ func (r *recordingStates) SegmentProduced(api.TrackID, int64, time.Time) {}
 func (r *recordingStates) SegmentRefused(api.TrackID, int64, error)      {}
 func (r *recordingStates) Dropped(monitor.Edge, int)                     {}
 func (r *recordingStates) QueueDepth(monitor.Edge, int)                  {}
-func (r *recordingStates) Anchored(string, bool)                         {}
+func (r *recordingStates) Anchored(string)                               {}
 func (r *recordingStates) PTSImplausible(api.TrackID, int64)             {}
 func (r *recordingStates) Reanchored(uint64)                             {}
+func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)    {}
+func (r *recordingStates) AVDrift(time.Duration)                         {}
+func (r *recordingStates) IngestJitter(string, time.Duration)            {}
+func (r *recordingStates) Reordered(string, int)                         {}
+func (r *recordingStates) FormatChanged(api.TrackID, int)                {}
 
 func (r *recordingStates) SegmentMissed(api.TrackID, int64) {
 	if r.clk != nil && r.firstMissed.IsZero() {

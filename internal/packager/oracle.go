@@ -39,6 +39,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/packager"
 )
 
 const oracleDir = "testdata/oracle"
@@ -48,24 +50,16 @@ const oracleDir = "testdata/oracle"
 // Each image is pinned by digest, not by a tag. A tag moves, and an oracle that
 // moves when an upstream image does is an oracle that fails the nightly job for a
 // reason nobody changed — which is the failure that teaches people to ignore it.
-// The platform is stated for the same reason: these images publish amd64 only, so
-// naming it makes the run identical on an arm64 host instead of emitting a warning
-// that has to be filtered back out.
-//
-// PKG-15 names Shaka and GPAC. Only GPAC is here, because Shaka Packager publishes
-// no container image this lane could resolve: neither google/shaka-packager,
-// shakaproject/shaka-packager nor ghcr.io/shaka-project/shaka-packager answers for
-// any tag (checked 2026-08-20). Shipping a coordinate that provably does not resolve
-// would be worse than shipping one oracle — the target could never pass, and the
-// first person to run it would learn that this list was guessed. Adding Shaka is a
-// matter of finding how it is distributed and appending one row.
+// The platform is stated for the same reason: GPAC publishes amd64 only, and
+// selecting amd64 from Shaka's multi-arch manifest makes both runs identical on an
+// arm64 host instead of allowing host architecture to become an oracle input.
 var oracles = []oracle{
 	{
 		name:  "gpac",
 		image: gpacImage,
 		// MP4Box -info on a segment reports its fragments and each one's TFDT,
 		// which is exactly the timing PKG-15 asks to be byte-exact about.
-		argv: []string{"MP4Box", "-info", "-std"},
+		argv: []string{"MP4Box", "-info", "-std", inputPlaceholder},
 	},
 	{
 		name:  "gpac-boxes",
@@ -86,7 +80,19 @@ var oracles = []oracle{
 		// against is a field nobody thought to print. The dump is verbose and that
 		// is the point: a box that appears, an attribute that moves, an edit list
 		// that materialises are all one diff line.
-		argv: []string{"MP4Box", "-diso", "-std"},
+		argv: []string{"MP4Box", "-diso", "-std", inputPlaceholder},
+	},
+	{
+		name:  "shaka",
+		image: shakaImage,
+		// Shaka's stream-info reader independently parses the decoder
+		// configuration, media timescale, dimensions, channels and codec string.
+		// It is intentionally an init-only reading: --dump_stream_info reports a
+		// fragmented MP4's moov and does not expose the media fragments' tfdt/trun
+		// timing. GPAC's two readings above own that part of PKG-15 rather than
+		// pretending a repeated Shaka stream-info dump covered it.
+		argv:  []string{"packager", "input=" + inputPlaceholder, "--dump_stream_info", "--minloglevel=2"},
+		match: func(input segmentGolden) bool { return strings.Contains(input.name, "init") },
 	},
 }
 
@@ -95,14 +101,25 @@ var oracles = []oracle{
 // statement about GPAC rather than about this package.
 const gpacImage = "gpac/ubuntu@sha256:1788b73cd50de4f7591ad70f4d694e42d5c7c40440dbf5ca793b70fac0151a07"
 
+// shakaImage is Shaka Packager v3.9.3's immutable multi-arch manifest. The
+// oracle selects linux/amd64 below; the corresponding child manifest is
+// sha256:ae1a708f273b3fbff26b603802314fad4220fdf47ee3a6824aa7fa3d7bc21d93.
+const shakaImage = "google/shaka-packager@sha256:3cc287d86a3d291a8b102c636b9c2bdd51f14cdbe7812f79254414e25de897e9"
+
+const inputPlaceholder = "{input}"
+
 // oracle is one containerized reader.
 type oracle struct {
 	name  string
 	image string
 
-	// argv is the command, with the file appended. argv[0] is also the entrypoint,
-	// because these images set one of their own.
+	// argv is the command with inputPlaceholder replaced by the mounted file.
+	// argv[0] is also the entrypoint, because these images set one of their own.
 	argv []string
+
+	// match narrows a reader to artifacts it genuinely understands. A nil match
+	// reads every input. Shaka uses this to state its init-only coverage openly.
+	match func(segmentGolden) bool
 }
 
 func main() {
@@ -119,6 +136,9 @@ func run(check bool) error {
 	if err := requireDocker(); err != nil {
 		return err
 	}
+	if err := pullOracleImages(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(oracleDir, 0o755); err != nil {
 		return fmt.Errorf("preparing %s: %w", oracleDir, err)
 	}
@@ -132,15 +152,29 @@ func run(check bool) error {
 	}
 
 	var failures []error
+	counts := make(map[string]int, len(oracles))
+	expectedPaths := make([]string, 0, len(inputs)*len(oracles))
+	// Derived from the same slice the paths below are, so a reader added here
+	// without a thought for the extras check still has its outputs checked, and
+	// a reader removed still leaves its committed outputs behind as obsolete.
+	oracleSuffixes := make([]string, 0, len(oracles))
+	for _, oracle := range oracles {
+		oracleSuffixes = append(oracleSuffixes, "."+oracle.name+".txt")
+	}
 	for _, input := range inputs {
 		for _, oracle := range oracles {
+			if oracle.match != nil && !oracle.match(input) {
+				continue
+			}
+			path := filepath.Join(oracleDir, input.name+"."+oracle.name+".txt")
+			expectedPaths = append(expectedPaths, path)
+			counts[oracle.name]++
 			produced, produceErr := oracle.read(input.path)
 			if produceErr != nil {
 				failures = append(failures, fmt.Errorf("%s over %s: %w", oracle.name, input.name, produceErr))
 				continue
 			}
 
-			path := filepath.Join(oracleDir, input.name+"."+oracle.name+".txt")
 			if !check {
 				if err := os.WriteFile(path, produced, 0o644); err != nil {
 					return fmt.Errorf("writing %s: %w", path, err)
@@ -161,17 +195,51 @@ func run(check bool) error {
 			}
 		}
 	}
+	if check {
+		unexpected, err := packager.UnexpectedOracleFiles(oracleDir, oracleSuffixes, expectedPaths)
+		if err != nil {
+			return fmt.Errorf("checking the oracle file set: %w", err)
+		}
+		for _, path := range unexpected {
+			failures = append(failures, fmt.Errorf(
+				"%s is obsolete: remove it after confirming its source golden was removed; regeneration does not delete files", path))
+		}
+	}
 
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
 	if check {
-		names := make([]string, 0, len(oracles))
+		readings := make([]string, 0, len(oracles))
+		total := 0
 		for _, oracle := range oracles {
-			names = append(names, oracle.name)
+			readings = append(readings, fmt.Sprintf("%s=%d", oracle.name, counts[oracle.name]))
+			total += counts[oracle.name]
 		}
-		fmt.Printf("oracle: %d fixtures diff clean against %s\n",
-			len(inputs)*len(oracles), strings.Join(names, " and "))
+		fmt.Printf("oracle: %d readings diff clean (%s)\n", total, strings.Join(readings, ", "))
+	}
+	return nil
+}
+
+// pullOracleImages separates acquisition from evidence. On a cold host,
+// `docker run` writes pull progress to stderr; read appends stderr to each
+// oracle, so allowing the first reading to pull would make its committed output
+// depend on whether that host happened to have the image cached. Pull once and
+// discard progress before any reader runs. A missing digest or registry failure
+// remains a named, fail-closed error.
+func pullOracleImages() error {
+	seen := map[string]bool{}
+	for _, oracle := range oracles {
+		if seen[oracle.image] {
+			continue
+		}
+		seen[oracle.image] = true
+		command := exec.Command("docker", "pull", "--platform", "linux/amd64", oracle.image)
+		var stderr bytes.Buffer
+		command.Stderr = &stderr
+		if err := command.Run(); err != nil {
+			return fmt.Errorf("pulling pinned oracle image %s: %w\n%s", oracle.image, err, stderr.String())
+		}
 	}
 	return nil
 }
@@ -237,8 +305,10 @@ func (o oracle) read(path string) ([]byte, error) {
 		"--entrypoint", o.argv[0],
 		o.image,
 	}
-	args = append(args, o.argv[1:]...)
-	args = append(args, "/work/"+filepath.Base(path))
+	input := "/work/" + filepath.Base(path)
+	for _, arg := range o.argv[1:] {
+		args = append(args, strings.ReplaceAll(arg, inputPlaceholder, input))
+	}
 
 	command := exec.Command("docker", args...)
 	var stdout, stderr bytes.Buffer

@@ -65,9 +65,9 @@ func TestADrainOverrunIsItsOwnOutcome(t *testing.T) {
 	// leak a goroutine into the tests that follow.
 	t.Cleanup(func() { close(stubborn) })
 
-	stages := func(o StageOptions) (Source, []Transform, Sink) {
-		source, transforms, _ := NullStages(o)
-		return source, transforms, func(context.Context, <-chan api.MediaUnit) error {
+	stages := func(o StageOptions) (Source, Sink) {
+		source, _ := NullStages(o)
+		return source, func(context.Context, <-chan api.MediaUnit) error {
 			// Deliberately deaf to cancellation: this is the stage NFR-13's
 			// deadline exists for.
 			<-stubborn

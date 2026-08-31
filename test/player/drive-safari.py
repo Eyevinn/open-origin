@@ -45,6 +45,8 @@ launches with and the one this diff keys on.
 import argparse
 import json
 import os
+import pathlib
+import shutil
 import signal
 import socket
 import subprocess
@@ -127,8 +129,8 @@ NOT_ENABLED_HINT = (
 # lanes owe this same answer -- `make conformance`'s curl guard, drive.mjs's
 # preflight, and this one -- and three copies of an operator instruction in
 # three languages is exactly the shape that drifts until they disagree about
-# which port serve.py listens on. hack/player/preflight.mjs reads the same
-# file; the Makefile prints it.
+# which port serve.py listens on. drive.mjs reads the same file; the
+# Makefile prints it.
 HINT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "origin-down.txt")
 
 # A missing hint file must not turn a named failure into a traceback -- the
@@ -143,18 +145,10 @@ HINT_FALLBACK = (
 )
 
 
-def origin_down_hint(path=HINT_PATH, read=None):
-    """The shared operator instruction, read at run time.
-
-    `path`/`read` are injectable so test_drive_safari.py can exercise the
-    missing-file fallback without moving a committed file out of the way.
-    """
-    if read is None:
-        def read(target):
-            with open(target, "r", encoding="utf-8") as handle:
-                return handle.read()
+def origin_down_hint():
+    """The shared operator instruction, read at run time."""
     try:
-        return read(path)
+        return pathlib.Path(HINT_PATH).read_text(encoding="utf-8")
     except OSError:
         return HINT_FALLBACK
 
@@ -167,25 +161,13 @@ class SafaridriverNotReady(RuntimeError):
     """safaridriver did not open its port (or exited) within the timeout."""
 
 
-def resolve_safaridriver(which=None, candidates=SAFARIDRIVER_CANDIDATES, isfile=None, access=None):
-    """Find the safaridriver binary without assuming it is on PATH.
-
-    `which`/`isfile`/`access` are injectable so test_drive_safari.py can
-    exercise both the "found on PATH" and "found only at a known location"
-    branches without touching the real filesystem or PATH.
-    """
-    import os
-    import shutil
-
-    which = which or shutil.which
-    isfile = isfile or os.path.isfile
-    access = access or os.access
-
-    found = which("safaridriver")
+def resolve_safaridriver():
+    """Find the safaridriver binary without assuming it is on PATH."""
+    found = shutil.which("safaridriver")
     if found:
         return found
-    for candidate in candidates:
-        if isfile(candidate) and access(candidate, os.X_OK):
+    for candidate in SAFARIDRIVER_CANDIDATES:
+        if os.access(candidate, os.X_OK):
             return candidate
     return None
 
@@ -233,10 +215,6 @@ def build_session_request():
     }
 
 
-def build_execute_request(script, args=None):
-    return {"script": script, "args": list(args or [])}
-
-
 def parse_webdriver_response(status, body_text):
     """Every WebDriver response used here is JSON with a top-level "value".
     A non-2xx status or a body missing "value" is raised as WebDriverError,
@@ -252,16 +230,10 @@ def parse_webdriver_response(status, body_text):
 
 
 class WebDriverClient:
-    """Python-stdlib HTTP calls to a WebDriver endpoint.
+    """Python-stdlib HTTP calls to a WebDriver endpoint."""
 
-    `opener` defaults to urllib.request.urlopen and is injectable so
-    test_drive_safari.py can fabricate responses with no real HTTP traffic
-    and no safaridriver running.
-    """
-
-    def __init__(self, base_url, opener=None, timeout=10):
+    def __init__(self, base_url, timeout=10):
         self.base_url = base_url.rstrip("/")
-        self.opener = opener or urllib.request.urlopen
         self.timeout = timeout
         self.session_id = None
 
@@ -272,7 +244,7 @@ class WebDriverClient:
         if data is not None:
             request.add_header("Content-Type", "application/json")
         try:
-            with self.opener(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 status = response.status if hasattr(response, "status") else response.getcode()
                 text = response.read().decode("utf-8")
         except urllib.error.HTTPError as err:
@@ -311,7 +283,7 @@ class WebDriverClient:
         return self._request(
             "POST",
             f"/session/{self.session_id}/execute/sync",
-            build_execute_request(script, args),
+            {"script": script, "args": list(args or [])},
         )
 
     def delete_session(self):
@@ -362,7 +334,7 @@ def default_opener_for(url):
     return urllib.request.urlopen
 
 
-def preflight_reason(url, opener=None, timeout=PREFLIGHT_TIMEOUT_SECONDS):
+def preflight_reason(url, timeout=PREFLIGHT_TIMEOUT_SECONDS):
     """Name why the player page cannot be loaded, or None if it can.
 
     Runs before safaridriver is started, so the common setup miss -- nothing
@@ -370,14 +342,10 @@ def preflight_reason(url, opener=None, timeout=PREFLIGHT_TIMEOUT_SECONDS):
     and answered as itself rather than as a JavaScript error thrown twenty
     seconds later inside a browser window that then has to be torn down.
 
-    `opener` defaults to urllib.request.urlopen and is injectable so
-    test_drive_safari.py can fabricate every branch with no real HTTP
-    traffic and nothing listening anywhere.
-
     A reason is returned rather than raised because the caller's job is to
     print it beside ORIGIN_DOWN_HINT and exit, not to unwind a stack.
     """
-    opener = opener or default_opener_for(url)
+    opener = default_opener_for(url)
     try:
         with opener(urllib.request.Request(url, method="GET"), timeout=timeout) as response:
             body = response.read()
@@ -458,7 +426,7 @@ SAFARI_QUIT_TIMEOUT_SECONDS = 5.0
 AUTOMATION_SAFARI_PATTERN = "Safari.app/Contents/MacOS/Safari .*--automation"
 
 
-def automation_safari_pids(run=None):
+def automation_safari_pids():
     """PIDs of every Safari process carrying safaridriver's own
     `--automation` flag -- present only on a WebDriver-launched Safari,
     never on one a person opened by hand, which is what makes killing by
@@ -467,13 +435,10 @@ def automation_safari_pids(run=None):
 
     Shells out to `pgrep` -- a standard macOS/BSD utility, not a new Python
     dependency, matching this file's own "stdlib only" rule -- rather than
-    reading /proc, which macOS does not have. `run` is injectable so
-    test_drive_safari.py can fabricate `pgrep` output with no real process
-    table.
+    reading /proc, which macOS does not have.
     """
-    run = run or subprocess.run
     try:
-        result = run(
+        result = subprocess.run(
             ["pgrep", "-f", AUTOMATION_SAFARI_PATTERN],
             capture_output=True, text=True, timeout=5,
         )
@@ -482,7 +447,7 @@ def automation_safari_pids(run=None):
     return {int(token) for token in result.stdout.split() if token.strip().isdigit()}
 
 
-def quit_automation_safari(before_pids, timeout=SAFARI_QUIT_TIMEOUT_SECONDS, sleep=time.sleep, now=time.monotonic, list_pids=None, kill=None):
+def quit_automation_safari(before_pids):
     """Kill exactly the `--automation` Safari process(es) that appeared
     since `before_pids` was captured -- never a concurrent run's own Safari,
     and never a person's own interactively-opened Safari, which carries no
@@ -498,35 +463,31 @@ def quit_automation_safari(before_pids, timeout=SAFARI_QUIT_TIMEOUT_SECONDS, sle
     ending the WebDriver session while the browser process keeps running is
     an incomplete teardown, not a boundary this file stops at.
 
-    SIGTERM first, SIGKILL only for whatever is still alive after `timeout`
-    -- the same escalation stop_safaridriver already uses for the driver
-    process itself. `list_pids`/`kill`/`sleep`/`now` are injectable so
-    test_drive_safari.py can exercise this with no real process table and no
-    real signals sent.
+    SIGTERM first, SIGKILL only for whatever is still alive after the quit
+    timeout -- the same escalation stop_safaridriver already uses for the
+    driver process itself.
     """
-    list_pids = list_pids or automation_safari_pids
-    kill = kill or os.kill
-    leaked = list_pids() - before_pids
+    leaked = automation_safari_pids() - before_pids
     if not leaked:
         return
     for pid in leaked:
         try:
-            kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-    deadline = now() + timeout
-    remaining = leaked & list_pids()
-    while remaining and now() < deadline:
-        sleep(0.2)
-        remaining = leaked & list_pids()
+    deadline = time.monotonic() + SAFARI_QUIT_TIMEOUT_SECONDS
+    remaining = leaked & automation_safari_pids()
+    while remaining and time.monotonic() < deadline:
+        time.sleep(0.2)
+        remaining = leaked & automation_safari_pids()
     for pid in remaining:
         try:
-            kill(pid, signal.SIGKILL)
+            os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
 
-def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, timeout_seconds=DEFAULT_TIMEOUT_SECONDS, sleep=time.sleep, now=time.monotonic, list_pids=None, kill=None):
+def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, timeout_seconds=DEFAULT_TIMEOUT_SECONDS):
     """Drive one native-HLS run end to end: create a session, navigate to
     native.html, wait for playback to actually start, sample twice
     `wait_seconds` apart, and judge the result.
@@ -534,12 +495,9 @@ def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, time
     Always tears the session down, including when navigate()/execute_script()
     raises -- a leaked session, or a leaked Safari.app process after the
     session itself is gone (see quit_automation_safari), leaves a Safari
-    window owning the machine. `sleep`/`now`/`list_pids`/`kill` are
-    injectable so test_drive_safari.py can run this with no real waiting, no
-    network, no real process table, and no real signal sent.
+    window owning the machine.
     """
-    list_pids = list_pids or automation_safari_pids
-    before_pids = list_pids()
+    before_pids = automation_safari_pids()
     try:
         client.new_session()
         page_url = player_page_url(base_url, channel)
@@ -555,19 +513,19 @@ def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, time
         if not (probe or {}).get("present"):
             return {"ok": False, "reason": missing_surface_reason(page_url, probe), "probe": probe}
         client.execute_script(PLAY_SCRIPT)
-        deadline = now() + timeout_seconds
+        deadline = time.monotonic() + timeout_seconds
         before = None
-        while now() < deadline:
+        while time.monotonic() < deadline:
             snapshot = client.execute_script(SNAPSHOT_SCRIPT)
             if snapshot.get("readyState", 0) >= 2 and not snapshot.get("paused"):
                 before = snapshot
                 break
             if snapshot.get("readyState", 0) >= 2 and snapshot.get("paused"):
                 client.execute_script(PLAY_SCRIPT)  # belt and suspenders: nudge again if still paused
-            sleep(0.5)
+            time.sleep(0.5)
         if before is None:
             return {"ok": False, "reason": f"native playback never left readyState<2/paused within {timeout_seconds}s"}
-        sleep(wait_seconds)
+        time.sleep(wait_seconds)
         after = client.execute_script(SNAPSHOT_SCRIPT)
         verdict = evaluate_snapshot(before, after)
         verdict["before"] = before
@@ -575,13 +533,13 @@ def run_check(client, base_url, channel, wait_seconds=DEFAULT_WAIT_SECONDS, time
         return verdict
     finally:
         client.delete_session()
-        quit_automation_safari(before_pids, sleep=sleep, now=now, list_pids=list_pids, kill=kill)
+        quit_automation_safari(before_pids)
 
 
-def start_safaridriver(binary, port, timeout=10.0, popen=subprocess.Popen, sleep=time.sleep, now=time.monotonic):
-    process = popen([binary, "-p", str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    deadline = now() + timeout
-    while now() < deadline:
+def start_safaridriver(binary, port, timeout=10.0):
+    process = subprocess.Popen([binary, "-p", str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if process.poll() is not None:
             stderr_text = process.stderr.read() if process.stderr else ""
             raise SafaridriverNotReady(
@@ -591,7 +549,7 @@ def start_safaridriver(binary, port, timeout=10.0, popen=subprocess.Popen, sleep
             with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                 return process
         except OSError:
-            sleep(0.2)
+            time.sleep(0.2)
     process.terminate()
     raise SafaridriverNotReady(f"safaridriver did not open port {port} within {timeout}s")
 

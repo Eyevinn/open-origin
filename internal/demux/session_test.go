@@ -2,10 +2,12 @@ package demux
 
 import (
 	"errors"
-	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
+	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -58,18 +60,34 @@ func TestAPIDSelectorPinsATrackToOneStream(t *testing.T) {
 		}
 	}
 
-	if mapped := session.Tracks()[videoTrack]; mapped != second {
+	if mapped := mappedTracks(session)[videoTrack]; mapped != second {
 		t.Errorf("the pinned track mapped to PID 0x%x, want 0x%x", mapped, second)
 	}
 }
 
+// mappedTracks reads the PID map the session built, so the binding decisions can
+// be asserted on without a production accessor nothing outside the tests reads.
+func mappedTracks(s *Session) map[api.TrackID]int {
+	mapped := map[api.TrackID]int{}
+	for pid, st := range s.streams {
+		if st.track != "" {
+			mapped[st.track] = pid
+		}
+	}
+	return mapped
+}
+
 // TestADetectedCodecWithNoParserIsRecordedAsUnsupported is DEMUX-2's posture: a
 // build that cannot package a codec still says what it found, and it says so by
-// the absence of a parser rather than by a separate check.
+// the absence of a parser rather than by a separate check. MPEG-2 video is the
+// specimen now that HEVC has a parser — it is named in the stream-type table
+// and stays unpackaged for good (the PRD's out-of-scope list).
 func TestADetectedCodecWithNoParserIsRecordedAsUnsupported(t *testing.T) {
+	log := &recordingHandler{}
 	session, err := New(Options{
-		Input:  "hevc",
+		Input:  "mpeg2",
 		Tracks: []TrackBinding{{ID: videoTrack, Kind: KindVideo}},
+		Logger: slog.New(log),
 	})
 	if err != nil {
 		t.Fatalf("building the session: %v", err)
@@ -80,7 +98,7 @@ func TestADetectedCodecWithNoParserIsRecordedAsUnsupported(t *testing.T) {
 	for _, pkt := range [][]byte{
 		psiPacket(0, 0, patSection(1, craftedPMTPID)),
 		psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedVideoPID, []craftedStream{
-			{Type: 0x24, PID: craftedVideoPID}, // HEVC
+			{Type: 0x02, PID: craftedVideoPID}, // MPEG-2 video
 		})),
 	} {
 		if err := session.Feed(pkt, arrival, &units); err != nil {
@@ -88,10 +106,112 @@ func TestADetectedCodecWithNoParserIsRecordedAsUnsupported(t *testing.T) {
 		}
 	}
 
-	unsupported := session.Unsupported()
-	if len(unsupported) != 1 || unsupported[0] != "HEVC" {
-		t.Fatalf("the session reports %v unsupported, want exactly HEVC", unsupported)
+	if said := log.count("cannot package it"); said != 1 {
+		t.Fatalf("the session alarmed %d times, want once", said)
 	}
+	if named := log.count("MPEG-2 video"); named != 1 {
+		t.Fatalf("the alarm names MPEG-2 video %d times, want exactly once", named)
+	}
+}
+
+// TestAV1AndAC4AreDetectedNamedAndAlarmed is the other half of the same
+// posture, for the two codecs that carry no stream type of their own: AV1 rides
+// private PES behind a registration descriptor's "AV01" (its TS carriage spec
+// makes that mandatory), and AC-4 behind either an "AC-4" registration or the
+// DVB extension descriptor's 0x15 tag extension. The PRD requires both
+// detected, named, and alarmed — a track mapped onto one must alarm with the
+// codec's name, never with "stream type 0x06".
+func TestAV1AndAC4AreDetectedNamedAndAlarmed(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		kind       Kind
+		descriptor []byte
+		want       string
+	}{
+		{name: "AV1 registration", kind: KindVideo,
+			descriptor: []byte{descriptorRegistration, 4, 'A', 'V', '0', '1'}, want: "AV1"},
+		{name: "AC-4 registration", kind: KindAudio,
+			descriptor: []byte{descriptorRegistration, 4, 'A', 'C', '-', '4'}, want: "AC-4"},
+		{name: "AC-4 DVB extension", kind: KindAudio,
+			descriptor: []byte{descriptorDVBExtension, 1, extensionAC4}, want: "AC-4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			track := videoTrack
+			if tc.kind == KindAudio {
+				track = audioTrack
+			}
+			log := &recordingHandler{}
+			session, err := New(Options{
+				Input:  "private",
+				Tracks: []TrackBinding{{ID: track, Kind: tc.kind}},
+				Logger: slog.New(log),
+			})
+			if err != nil {
+				t.Fatalf("building the session: %v", err)
+			}
+
+			arrival := time.Unix(0, 0).UTC()
+			var units []api.MediaUnit
+			for _, pkt := range [][]byte{
+				psiPacket(0, 0, patSection(1, craftedPMTPID)),
+				psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedVideoPID, []craftedStream{
+					{Type: streamTypePrivatePES, PID: craftedVideoPID, Descriptors: tc.descriptor},
+				})),
+			} {
+				if err := session.Feed(pkt, arrival, &units); err != nil {
+					t.Fatalf("feeding: %v", err)
+				}
+			}
+
+			if said := log.count("cannot package it"); said != 1 {
+				t.Fatalf("the session alarmed %d times, want once", said)
+			}
+			if named := log.count("codec=" + tc.want); named != 1 {
+				t.Fatalf("the alarm names %s %d times, want exactly once by name", tc.want, named)
+			}
+			if log.count("stream type 0x06") != 0 {
+				t.Fatal("the alarm says stream type 0x06 where the codec's name is required")
+			}
+		})
+	}
+}
+
+func TestEveryFormatEpochWithinOnePESIsCounted(t *testing.T) {
+	session, err := New(Options{
+		Input:  "format-epochs",
+		Tracks: []TrackBinding{{ID: audioTrack, Kind: KindAudio}},
+	})
+	if err != nil {
+		t.Fatalf("building the session: %v", err)
+	}
+
+	opening := &api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{{0x01}}}
+	second := &api.ParamSets{Codec: api.CodecEAC3, Records: [][]byte{{0x02}}}
+	third := &api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{{0x03}}}
+	parser := formatEpochParser{epochs: []*api.ParamSets{opening, second, third}}
+	st := &stream{pid: craftedAudioPID, track: audioTrack, parser: parser}
+
+	var units []api.MediaUnit
+	if err := session.emit(st, pes.Frame{PTS: 1, HasPTS: true}, time.Unix(0, 0).UTC(), &units); err != nil {
+		t.Fatalf("emitting one PES with three format epochs: %v", err)
+	}
+	if len(units) != 3 {
+		t.Fatalf("the parser emitted %d units, want 3", len(units))
+	}
+	if got := session.FormatChanges(audioTrack); got != 2 {
+		t.Fatalf("FormatChanges reports %d, want 2 changes after the opening epoch", got)
+	}
+}
+
+type formatEpochParser struct {
+	epochs []*api.ParamSets
+}
+
+func (p formatEpochParser) Parse(_ pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, error) {
+	for _, epoch := range p.epochs {
+		*out = append(*out, api.MediaUnit{ParamSets: epoch})
+	}
+	return p.epochs[len(p.epochs)-1], nil
 }
 
 func TestAPacketThatIsNotOneIsRefusedWithoutBreakingTheSession(t *testing.T) {
@@ -234,7 +354,7 @@ func TestACorruptPMTIsNotANewTruth(t *testing.T) {
 		}
 	}
 	mapped := func() (int, int) {
-		tracks := session.Tracks()
+		tracks := mappedTracks(session)
 		return tracks[videoTrack], tracks[audioTrack]
 	}
 	if video, audio := mapped(); video != craftedVideoPID || audio != craftedAudioPID {

@@ -6,14 +6,17 @@
 // DEMUX-2's detect-but-don't-support posture free rather than a separate check: a
 // recognized stream type with no parser registered for it alarms by construction.
 //
-// Two pieces of it are in-house because nothing published does them (reuse risk
-// R-3). The AVC parser does its own annex-B splitting and length-prefixing — the
-// framing an avcC with lengthSizeMinusOne=3 declares, which is what the packager
-// writes verbatim — and reads the SPS and PPS out of the bitstream rather than out
-// of a container that already parsed them. The ADTS framer is likewise this
-// package's own: sync word, protection bit, and a bounded frame length, with the
-// AudioSpecificConfig derived from the first header because that header is where
-// an MPEG-2 TS actually states the configuration.
+// The parsers are in-house because nothing published does them (reuse risk
+// R-3). The AVC and HEVC parsers do their own annex-B splitting and
+// length-prefixing — the framing an avcC or hvcC with lengthSizeMinusOne=3
+// declares, which is what the packager writes verbatim — and read the
+// parameter sets (SPS/PPS, plus HEVC's VPS) out of the bitstream rather than
+// out of a container that already parsed them. The audio framers are likewise
+// this package's own: ADTS by sync word, protection bit and a bounded frame
+// length, with the AudioSpecificConfig derived from the first header; AC-3 and
+// E-AC-3 by syncframe, with the dac3/dec3 record derived from the first bit
+// stream information — in both cases because the elementary stream is where an
+// MPEG-2 TS actually states the configuration.
 //
 // Every length in here is a claim. A NAL that runs past the access unit and an
 // ADTS frame length that overruns the payload are both refused against a bound

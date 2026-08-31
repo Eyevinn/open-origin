@@ -1,7 +1,7 @@
-# The two lanes that cannot run per pull request: long-form fuzzing, which needs
-# minutes per target, and the oracle diff, which needs docker. Both are `make`
-# targets, so this file holds no build knowledge a developer does not have — the
-# same rule ci.yml opens with. If a lane here needs a step, the Makefile is
+# The lanes that cannot run per pull request: long-form fuzzing, external box
+# oracles, and DASH-IF validation. The latter two need docker. Every lane is a
+# `make` target, so this file holds no build knowledge a developer does not have
+# — the same rule ci.yml opens with. If a lane here needs a step, the Makefile is
 # missing a target.
 name: nightly
 
@@ -51,25 +51,24 @@ jobs:
       - run: make fixtures-check
 
   # The matrix is discovered rather than written down. A hand-written list of
-  # targets in this file rots the moment a ninth lands, and a job that fuzzes
-  # eight of nine while reporting green is a lane that has silently stopped
-  # covering. The list it reads is itself kept honest by `make check`
-  # (internal/fuzztargets_test.go compares it against the source), so a target
-  # can only be missing from the nightly by first failing a developer's check.
+  # targets in this file rots the moment the next one lands, and a job that
+  # fuzzes most targets while reporting green is a lane that has silently
+  # stopped covering. `make fuzz-targets` enumerates via `go test -list`, so
+  # the list is the source itself and cannot drift from it.
   targets:
     runs-on: ubuntu-latest
-    # Nothing here builds: `make fuzz-targets` reads a file. Anything slower than
-    # this is the platform, not the work.
-    timeout-minutes: 5
+    # `go test -list` compiles the test binaries; the ceiling is for a cold
+    # module cache, not for the work.
+    timeout-minutes: 10
     outputs:
       targets: ${{ steps.enumerate.outputs.targets }}
     steps:
-      # No fetch-depth here, unlike ci.yml: its `0` buys `git describe` for
-      # `make build`'s version stamp, and no target in this workflow builds the
-      # binary.
       - uses: actions/checkout@v4
 
-      # No Go toolchain either — this job is one `sed` behind a make target.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
       - id: enumerate
         run: |
           echo "targets=$(make fuzz-targets | awk '{print $2}' | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
@@ -78,7 +77,7 @@ jobs:
     needs: targets
     runs-on: ubuntu-latest
     strategy:
-      # One target's crasher must not cancel the other seven. Coverage that stops
+      # One target's crasher must not cancel the others. Coverage that stops
       # at the first failure is the same silent gap the discovered matrix exists
       # to prevent, one level down.
       fail-fast: false
@@ -185,3 +184,27 @@ jobs:
       - run: make oracle-check
       - run: make oracle
       - run: git diff --exit-code -- internal/packager/testdata/oracle
+
+  dashif:
+    runs-on: ubuntu-latest
+    # The source-built image is cold on every hosted runner. Validation itself
+    # reads three small committed MPDs; the ceiling is for package download or a
+    # wedged build, not for the work.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # `dashif-check` builds the pinned validator image first, then invokes it
+      # with --network=none over the repository mounted read-only. Keeping both
+      # steps behind one target is what makes this identical to a local run.
+      - run: make dashif-check
+
+      # Stats.LastWritten is normalized out, so this artifact contains only
+      # stable validator evidence and the fail-closed summary.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dashif-conformance
+          path: /tmp/fluxpackr-dashif
+          retention-days: 30
+          if-no-files-found: error

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
-	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -82,7 +82,7 @@ const (
 // answer with their nominal heuristic.
 type trackSpec struct {
 	id        api.TrackID
-	kind      packager.TrackKind
+	kind      paramsets.TrackKind
 	timescale int64
 	bandwidth int
 
@@ -105,10 +105,6 @@ type SinkOptions struct {
 	// Channel is the channel this sink belongs to, and the Channel field of every
 	// write scope it opens.
 	Channel api.ChannelID
-
-	// Term is the writer's fencing term. It is 0 in the standalone profile and
-	// the lease's term once Milestone HA has one to give (HA-1, HA-3).
-	Term api.Term
 
 	// Store is where segment bytes land.
 	Store api.SegmentStore
@@ -159,11 +155,6 @@ type SinkOptions struct {
 	// for. Empty reports nothing.
 	AnchorSource string
 
-	// DeterministicAnchor says whether that source yields the same grid on every
-	// node. It is stated by the caller because the anchor vocabulary is
-	// internal/config's.
-	DeterministicAnchor bool
-
 	// Live says this channel's media comes off a live source rather than out of a
 	// replay. It is stated by whatever built the ingest — see channel.Options —
 	// and it is what turns on the anchoring stage's pacing.
@@ -173,31 +164,20 @@ type SinkOptions struct {
 	Report monitor.Reporter
 }
 
-// ChannelTimeline is the timeline as this package uses it: appends under a fenced
-// scope, and a projection over one channel's rows.
+// ChannelTimeline is the timeline as this package uses it: the frozen seam —
+// fenced appends and the two checkpoints — plus a projection over one channel's
+// rows.
 //
 // It is an interface rather than *timeline.InProcess because the ConfigID
 // projection is the one thing Milestone HA replaces wholesale — a Postgres-backed
-// log answers the same two questions — and because a test drives the sink over a
-// log it built by hand.
+// log answers the same question — and because a test drives the sink over a log
+// it built by hand.
 type ChannelTimeline interface {
 	api.Timeline
 
 	// QueryChannel returns one channel's events in [from, to). A zero bound is
 	// unbounded.
 	QueryChannel(channel api.ChannelID, from, to time.Time) ([]api.TimelineEvent, error)
-
-	// PublishPackaged advances a track's packaged-through watermark. It is the
-	// log's checkpoint companion rather than a row, because it moves once per
-	// segment (internal/timeline's packaged.go); the writer is what calls it, and
-	// this package is only the wiring that hands it over.
-	PublishPackaged(scope api.WriteScope, track api.TrackID, through int64) error
-
-	// PublishBitrate records what a track's segments have weighed, and is the
-	// log's second checkpoint for the same reason as the first: it moves once per
-	// segment (internal/timeline's bitrate.go). Same wiring, same writer, and the
-	// same object satisfies both.
-	PublishBitrate(scope api.WriteScope, track api.TrackID, peak, average int) error
 }
 
 // Sink is one channel's write chain.
@@ -216,6 +196,13 @@ type Sink struct {
 	// Nil whenever no reconfiguration is being assembled, which is most of the
 	// time.
 	pending *pendingReconfigure
+
+	// unpackageable is the tracks whose latest parameter-set epoch cannot be
+	// represented by the selected CMAF sample entry. Units on one stay
+	// quarantined until the stream states another, packageable epoch; otherwise a
+	// single hostile header could either restart the whole channel or be written
+	// under an init that does not describe it.
+	unpackageable map[api.TrackID]bool
 
 	// presence is which declared tracks are producing, and the channel state that
 	// follows. It exists from the moment a generation opens, because the declared
@@ -277,10 +264,11 @@ type Sink struct {
 // NewSink returns the write chain for one channel.
 func NewSink(o SinkOptions) *Sink {
 	return &Sink{
-		options:  o,
-		observed: observation{sets: map[api.TrackID]api.ParamSets{}},
-		absent:   map[api.TrackID]bool{},
-		occupied: unoccupied,
+		options:       o,
+		observed:      observation{sets: map[api.TrackID]api.ParamSets{}},
+		absent:        map[api.TrackID]bool{},
+		unpackageable: map[api.TrackID]bool{},
+		occupied:      unoccupied,
 	}
 }
 
@@ -313,11 +301,14 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
 		return s.drainOnly(ctx, in)
 	}
 
+	referenceVideo, referenceAudio := s.referenceTracks()
 	placed, err := timing.Stage(ctx, in, timing.StageOptions{
 		SegmentDuration: s.gridDuration(),
 		Timescale:       timing.VideoTimescale,
 		ChunkDuration:   s.options.ChunkDuration,
 		Tracks:          s.stageTracks(),
+		ReferenceVideo:  referenceVideo,
+		ReferenceAudio:  referenceAudio,
 		// ADR-0008's thresholds go to the stage that holds the evidence. They are
 		// the same values published on ConfigurationOpened, which is what makes a
 		// follower replaying the log reach this stage's verdicts rather than
@@ -401,12 +392,12 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
 				}
 				continue
 			}
+			s.presence.checkStarvation(now, s.starvationThreshold())
 			if err := s.current.packager.CheckDeadlines(now); err != nil {
 				return err
 			}
-			// A fired deadline moves the content condition — that is the whole
-			// of how a wholly starved channel is seen at all — so the log has
-			// to hear about it here. push publishes for the unit path, and a
+			// A silence or deadline verdict moves the content condition, so the log
+			// has to hear about it here. push publishes for the unit path, and a
 			// starved channel has no unit path left: without this the metric
 			// would say DEGRADED while the timeline still said LIVE, and a view
 			// service replaying the log could not say when the input died.
@@ -429,14 +420,29 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
 // segment, which is generous against the grace CheckDeadlines itself applies
 // and cheap enough that a channel with no stalled track never notices it.
 func (s *Sink) deadlineCheckInterval() time.Duration {
-	segment := s.options.SegmentDuration
-	if segment <= 0 {
-		segment = 2 * time.Second
-	}
+	segment := s.segmentDuration()
 	if interval := segment / 2; interval > 0 {
 		return interval
 	}
 	return time.Second
+}
+
+func (s *Sink) segmentDuration() time.Duration {
+	if s.options.SegmentDuration > 0 {
+		return s.options.SegmentDuration
+	}
+	return 2 * time.Second
+}
+
+// starvationThreshold compensates for the existing deadline poll cadence so
+// the next poll is guaranteed to publish silence no later than d after the last
+// accepted unit. Segment publication keeps its independent, longer deadline.
+func (s *Sink) starvationThreshold() time.Duration {
+	threshold := s.segmentDuration() - s.deadlineCheckInterval()
+	if threshold > 0 {
+		return threshold
+	}
+	return s.segmentDuration()
 }
 
 // place either holds a unit against the observation or pushes it into the open
@@ -570,7 +576,7 @@ func (s *Sink) checkSegmentStart(placed timing.GridUnit) error {
 func (s *Sink) isVideo(track api.TrackID) bool {
 	for _, declared := range s.options.Tracks {
 		if declared.id == track {
-			return declared.kind == packager.KindVideo
+			return declared.kind == paramsets.KindVideo
 		}
 	}
 	return false
@@ -770,14 +776,20 @@ func (s *Sink) presentTracks() []trackSpec {
 // Configuration whose handover had to be pushed past its predecessor's does not
 // own the positions it was pushed over, so it must not write into them either.
 func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
+	track := placed.Unit.TrackID
+	if s.unpackageable[track] && placed.Unit.ParamSets == nil {
+		return nil
+	}
 	if placed.Unit.ParamSets != nil {
-		s.reconfigureIfChanged(placed)
+		if !s.reconfigureIfChanged(placed) {
+			return nil
+		}
 	}
 	if s.pending != nil {
 		return s.holdPending(ctx, placed)
 	}
 
-	if placed.Boundary != timing.BoundaryNone {
+	if placed.Boundary {
 		if err := s.reanchor(placed); err != nil {
 			return err
 		}
@@ -823,80 +835,17 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	// recorded on the same terms and for the same reason — it is a claim about
 	// content that exists, and it is not made until every track this
 	// Configuration describes has made it (see generation.wrote).
-	s.presence.saw(placed.Unit.TrackID, placed.Segment)
+	seenAt := placed.Unit.ArrivalTS
+	if seenAt.IsZero() {
+		seenAt = s.options.Clock.Now()
+	}
+	s.presence.saw(placed.Unit.TrackID, placed.Segment, seenAt)
 	s.current.wrote[placed.Unit.TrackID] = true
 	if len(s.current.wrote) == s.current.tracks &&
 		(s.occupied == unoccupied || s.current.handover > s.occupied) {
 		s.occupied = s.current.handover
 	}
 	return s.publishState()
-}
-
-// pendingReconfigure is a Configuration change being assembled from one or more
-// tracks' paramset epochs, before it is minted.
-//
-// It exists because a Configuration is {framerate, GOP/d, track set, codec,
-// init} for the *whole* channel (ADR-0004), and a pre-encoded ABR ladder is N
-// independently muxed legs: a ladder-wide resolution change reaches this sink
-// as N separate units, each on its own track, arriving within the same GOP of
-// each other but never in the same call. Minting a Configuration off the first
-// one alone — the shape this file had until it was measured on a live
-// ladder — describes a ladder whose legs disagree with each other for as long
-// as the remaining legs take to catch up: two renditions correctly described
-// and a third still carrying the epoch it is about to leave, in *some*
-// intermediate Configuration that is wrong the instant it is opened and stays
-// open for microseconds before the next leg reconfigures it again. Three legs
-// produced six Configurations on the run this was found on (node.log,
-// TestAResolutionChangeKeepsBothProtocolsContinuous's cycle-2 evidence): every
-// intermediate one owned no real content, and internal/dash/period.go
-// correctly truncates a Configuration that ends up owning nothing — which is
-// how a *previously rendered* Period disappeared from a dynamic MPD, the exact
-// in-place mutation that file's header exists to prevent.
-type pendingReconfigure struct {
-	// opened is the grid position (GridUnit.Segment) the first track's new
-	// epoch arrived at. It bounds the wait: PKG-6 already requires every
-	// track's GOP to divide d, so a ladder-wide change that is going to signal
-	// every leg has done so well within one more segment of the leg that
-	// signalled first. A unit whose own Segment has moved past this one is
-	// evidence that no further sibling is coming — not a reason to keep
-	// waiting — which is what keeps a leg that changes alone, or a leg that
-	// has stopped producing altogether, from wedging every other leg's
-	// reconfiguration behind it forever.
-	opened int64
-
-	// sets accumulates the new epoch stated by every track that has spoken
-	// since opened, keyed by track. commitReconfigure seeds the new
-	// Configuration's observation from this merged with whatever the old one
-	// still describes for the tracks that never changed — exactly the
-	// resolution the audio track's unchanged ASC already needed before this
-	// change existed.
-	sets map[api.TrackID]api.ParamSets
-
-	// expectedVideo is the video tracks present when this pendingReconfigure
-	// opened. It is the wait's other half: with it empty of anything but
-	// audio, or once every entry in it has an epoch in sets, there is nothing
-	// further this reconfiguration could still be assembling and it commits
-	// immediately rather than idling out the bound for no reason. Snapshotted
-	// at open rather than read live, so a track adopted mid-wait under the
-	// degraded start policy cannot retroactively make an otherwise-complete
-	// wait look unfinished.
-	expectedVideo []api.TrackID
-
-	// held is every unit seen since opened, across every track, in arrival
-	// order. None of them can be pushed anywhere yet: the old generation's
-	// description is no longer correct for the track that triggered this
-	// wait, and the new generation does not exist until commitReconfigure
-	// opens it — so they wait here and are replayed once it does, the same
-	// pattern openWithHeld already uses for the units seen before the very
-	// first generation opens.
-	held []timing.GridUnit
-
-	// grid and anchor are the triggering unit's — the first evidence of the
-	// change, not whichever unit ends up completing the wait — because the
-	// boundary belongs where the change was first seen (ADR-0008), not where
-	// the last sibling happened to catch up.
-	grid   timing.Grid
-	anchor timing.Anchor
 }
 
 // reconfigureIfChanged folds a unit's paramset epoch into the reconfiguration
@@ -913,30 +862,30 @@ type pendingReconfigure struct {
 // separately, and only once every track that is going to speak has had the
 // chance to, is *when the Configuration those epochs describe actually opens*
 // — see pendingReconfigure and holdPending.
-func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) {
+func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) bool {
 	track := placed.Unit.TrackID
 	incoming := *placed.Unit.ParamSets
 
 	if current, described := s.observed.sets[track]; described && sameParamSets(current, incoming) {
-		return
+		delete(s.unpackageable, track)
+		return true
 	}
-	if s.pending != nil {
-		if already, waiting := s.pending.sets[track]; waiting && sameParamSets(already, incoming) {
-			return
-		}
+	if s.pending != nil && s.pending.states(track, incoming) {
+		delete(s.unpackageable, track)
+		return true
 	}
+	if _, _, err := s.describeTrack(track, incoming, placed.Grid); err != nil {
+		s.unpackageable[track] = true
+		return false
+	}
+	delete(s.unpackageable, track)
 
 	if s.pending == nil {
-		s.pending = &pendingReconfigure{
-			opened:        placed.Segment,
-			sets:          map[api.TrackID]api.ParamSets{},
-			expectedVideo: s.videoTrackNames(s.presentTracks()),
-			grid:          placed.Grid,
-			anchor:        placed.Anchor,
-		}
+		s.pending = newPendingReconfigure(placed, s.videoTrackNames(s.presentTracks()))
 	}
-	s.pending.sets[track] = incoming
+	s.pending.record(track, incoming)
 	delete(s.absent, track)
+	return true
 }
 
 // videoTrackNames narrows a track set to the video tracks' names, in the order
@@ -944,7 +893,7 @@ func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) {
 func (s *Sink) videoTrackNames(tracks []trackSpec) []api.TrackID {
 	var video []api.TrackID
 	for _, track := range tracks {
-		if track.kind == packager.KindVideo {
+		if track.kind == paramsets.KindVideo {
 			video = append(video, track.id)
 		}
 	}
@@ -965,54 +914,19 @@ func (s *Sink) videoTrackNames(tracks []trackSpec) []api.TrackID {
 // span between the first leg's evidence and the last one this reconfiguration
 // waits for.
 func (s *Sink) holdPending(ctx context.Context, placed timing.GridUnit) error {
-	if !s.pendingReady(placed) {
-		s.pending.held = append(s.pending.held, placed)
+	if !s.pending.ready(placed, s.isVideo) {
+		s.pending.hold(placed)
 		return nil
 	}
 	return s.commitReconfigure(ctx, placed)
 }
 
-// pendingReady reports whether the reconfiguration being assembled is
-// complete: nothing further video-side is expected, or nothing further is
-// coming.
-//
-// A pending reconfiguration touching no video track — an audio-only ASC
-// restatement, TestAParamsetChangeMintsANewConfiguration's own shape run on a
-// single-video channel where that video track is the only entry
-// expectedVideo could ever hold — commits on the unit that opened it, exactly
-// as before this file coalesced anything: there is no sibling leg to wait for,
-// so waiting would only add latency ADR-0008 never asked for.
-func (s *Sink) pendingReady(placed timing.GridUnit) bool {
-	pending := s.pending
-
-	touchesVideo := false
-	for track := range pending.sets {
-		if s.isVideo(track) {
-			touchesVideo = true
-			break
-		}
-	}
-	if !touchesVideo {
-		return true
-	}
-	if placed.Segment > pending.opened {
-		// The bound: see pendingReconfigure.opened.
-		return true
-	}
-	for _, track := range pending.expectedVideo {
-		if _, spoken := pending.sets[track]; !spoken {
-			return false
-		}
-	}
-	return true
-}
-
 // commitReconfigure mints the Configuration the pending reconfiguration
 // describes: the old generation closes short at the boundary it holds
-// (ADR-0008), the new one opens over every track's epoch — changed or
-// carried forward unchanged — and every unit held while the wait ran,
-// including the one that just completed it, is replayed into whichever
-// generation is current once that is done.
+// (ADR-0008), the new one opens over the observation pendingReconfigure.next
+// merged, and every unit held while the wait ran, including the one that
+// just completed it, is replayed into whichever generation is current once
+// that is done.
 //
 // The replay goes through push and not the packager directly, which is what
 // lets it be the ordinary path rather than a second one: a held unit that
@@ -1025,18 +939,7 @@ func (s *Sink) pendingReady(placed timing.GridUnit) bool {
 func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) error {
 	pending := s.pending
 	s.pending = nil
-
-	next := observation{
-		grid:   pending.grid,
-		anchor: pending.anchor,
-		sets:   make(map[api.TrackID]api.ParamSets, len(s.observed.sets)+len(pending.sets)),
-	}
-	for id, sets := range s.observed.sets {
-		next.sets[id] = sets
-	}
-	for id, sets := range pending.sets {
-		next.sets[id] = sets
-	}
+	next, held := pending.next(s.observed)
 
 	if err := s.closeForReconfigure(); err != nil {
 		return err
@@ -1047,8 +950,7 @@ func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) er
 	}
 	s.current, s.configID, s.observed = generation, generation.configID, next
 
-	held := append(pending.held, placed)
-	for _, unit := range held {
+	for _, unit := range append(held, placed) {
 		if err := s.push(ctx, unit); err != nil {
 			return err
 		}
@@ -1169,14 +1071,29 @@ func (s *Sink) stageTracks() map[api.TrackID]timing.Track {
 		timescale := track.timescale
 		if timescale == 0 {
 			timescale = timing.AudioTimescale
-			if track.kind == packager.KindVideo {
+			if track.kind == paramsets.KindVideo {
 				timescale = timing.VideoTimescale
 			}
 		}
 		tracks[track.id] = timing.Track{
 			Timescale: timescale,
-			Video:     track.kind == packager.KindVideo,
+			Video:     track.kind == paramsets.KindVideo,
 		}
 	}
 	return tracks
+}
+
+// referenceTracks chooses the first declared video and audio. s.options.Tracks
+// preserves declaredTracks' deterministic input-name/track-list order, so the
+// channel-scoped gauge has one stable meaning across runs and nodes.
+func (s *Sink) referenceTracks() (video, audio api.TrackID) {
+	for _, track := range s.options.Tracks {
+		if video == "" && track.kind == paramsets.KindVideo {
+			video = track.id
+		}
+		if audio == "" && track.kind == paramsets.KindAudio {
+			audio = track.id
+		}
+	}
+	return video, audio
 }

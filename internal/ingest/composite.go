@@ -39,11 +39,11 @@ import (
 // count is ordinary operation on a lossy network, and on the trunk edge it is an
 // assertion that nothing in merge can discard a unit.
 //
-// The goroutine budget per channel is 3N+3: a reader and a heartbeat per branch, a
-// forwarder per branch inside the merge, and three that outlive them — the merge
-// itself, the one that closes the event channel once every branch has stopped
-// emitting, and the one that forwards events out. All of them return before Start's
-// channels close, which is what internal/hub's leak check holds them to.
+// The goroutine budget per channel is 3N+2: a reader and a heartbeat per branch, a
+// forwarder per branch inside the merge, and two that outlive them — the merge
+// itself, and the one that closes the event channel once every branch has stopped
+// emitting. All of them return before Start's channels close, which is what
+// internal/hub's leak check holds them to.
 
 // InputSpec is one input: where to read it and what it contributes.
 type InputSpec struct {
@@ -77,16 +77,6 @@ type CompositeOptions struct {
 	// Heartbeat is the cadence a branch reports liveness at (ING-8, MEDIA-2).
 	Heartbeat time.Duration
 
-	// RedialDelay is how long a branch waits before rebinding after a failure. It
-	// is flat rather than exponential: a lost multicast group comes back when the
-	// network does, and backing off would add latency to a recovery this process
-	// does not control. The supervisor's exponential policy is for faults in this
-	// process; this is not one.
-	RedialDelay time.Duration
-
-	// ReorderWindow is how many out-of-order datagrams a branch holds (ING-11).
-	ReorderWindow int
-
 	// Report receives the per-edge SLIs. Nil reports nothing.
 	Report Reporter
 
@@ -114,6 +104,13 @@ type CompositeOptions struct {
 // not read them is a reason to keep reading the socket, not to stop.
 const eventBuffer = 64
 
+// redialDelay is how long a branch waits before rebinding after a failure. It
+// is flat rather than exponential: a lost multicast group comes back when the
+// network does, and backing off would add latency to a recovery this process
+// does not control. The supervisor's exponential policy is for faults in this
+// process; this is not one.
+const redialDelay = time.Second
+
 // Composite returns the channel's source.
 //
 // The signature is written out rather than named hub.Source because internal/hub
@@ -132,12 +129,11 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 		log = log.With("channel", string(o.Channel))
 
 		units := make(chan api.MediaUnit)
-		events := make(chan api.SourceEvent)
-		raw := make(chan api.SourceEvent, eventBuffer)
+		events := make(chan api.SourceEvent, eventBuffer)
 
 		branches := make([]*branch, 0, len(o.Inputs))
 		for _, input := range o.Inputs {
-			branches = append(branches, newBranch(o, input, log, raw))
+			branches = append(branches, newBranch(o, input, log, events))
 		}
 
 		var running sync.WaitGroup
@@ -153,11 +149,13 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 			}(each)
 		}
 
-		// raw is the parent's, so closing it is one act after every emitter has
-		// stopped rather than a rule each branch has to remember.
+		// events is the parent's, so closing it is one act after every emitter
+		// has stopped rather than a rule each branch has to remember. The buffer
+		// is what lets a branch send without waiting; emit drops rather than
+		// blocks when it fills.
 		go func() {
 			running.Wait()
-			close(raw)
+			close(events)
 		}()
 
 		// merge owns the source's output. It is the trunk edge, where NFR-3
@@ -165,11 +163,6 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 		go func() {
 			defer close(units)
 			merge(ctx, branches, units, report{to: o.Report}, o.TrunkEdge)
-		}()
-
-		go func() {
-			defer close(events)
-			eventFanIn(ctx, raw, events)
 		}()
 
 		return units, events, nil
@@ -213,20 +206,26 @@ type branch struct {
 	// and never blocks doing so.
 	events chan<- api.SourceEvent
 
-	window *window
-	said   map[string]bool
+	window                *window
+	said                  map[string]bool
+	rtpArrival            time.Time
+	rtpTimestamp          uint32
+	haveRTPTransit        bool
+	rtpJitter             float64
+	reportedFormatChanges map[api.TrackID]int
 }
 
 func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, events chan<- api.SourceEvent) *branch {
 	return &branch{
-		options: o,
-		input:   input,
-		log:     log.With("input", input.Name, "address", input.Address.String()),
-		report:  report{to: o.Report},
-		out:     make(chan api.MediaUnit),
-		events:  events,
-		window:  newWindow(o.ReorderWindow),
-		said:    map[string]bool{},
+		options:               o,
+		input:                 input,
+		log:                   log.With("input", input.Name, "address", input.Address.String()),
+		report:                report{to: o.Report},
+		out:                   make(chan api.MediaUnit),
+		events:                events,
+		window:                newWindow(defaultWindow),
+		said:                  map[string]bool{},
+		reportedFormatChanges: map[api.TrackID]int{},
 	}
 }
 
@@ -256,13 +255,16 @@ func (b *branch) run(ctx context.Context) {
 		})
 		b.log.Warn("the input went away; rebinding", "error", err)
 
-		if !b.wait(ctx, b.redialDelay()) {
+		if !b.wait(ctx, redialDelay) {
 			return
 		}
 		// The sequence numbers on the far side of a reconnect are a different
 		// sender's. Comparing them to the old ones would report a window's worth
 		// of loss that never happened.
 		b.window.reset()
+		b.haveRTPTransit = false
+		b.rtpJitter = 0
+		b.reportedFormatChanges = map[api.TrackID]int{}
 	}
 }
 
@@ -288,13 +290,6 @@ func (b *branch) beat(ctx context.Context) {
 			})
 		}
 	}
-}
-
-func (b *branch) redialDelay() time.Duration {
-	if b.options.RedialDelay > 0 {
-		return b.options.RedialDelay
-	}
-	return time.Second
 }
 
 // wait sleeps on the injected scheduler, so a test scripts the redial rather than
@@ -366,7 +361,7 @@ func (b *branch) read(ctx context.Context, conn *net.UDPConn, session *demux.Ses
 		arrival := b.options.Clock.Now()
 
 		units = units[:0]
-		for _, datagram := range b.depacketize(buffer[:read]) {
+		for _, datagram := range b.depacketize(buffer[:read], arrival) {
 			b.demux(session, datagram, arrival, &units)
 		}
 		b.report.QueueDepth(b.options.Edge, b.window.depth()+session.Buffered())
@@ -384,7 +379,7 @@ func (b *branch) read(ctx context.Context, conn *net.UDPConn, session *demux.Ses
 // depacketize turns one datagram into the transport-stream payloads it carried,
 // which for RTP means stripping the header and passing the result through the
 // bounded reorder window.
-func (b *branch) depacketize(datagram []byte) [][]byte {
+func (b *branch) depacketize(datagram []byte, arrival time.Time) [][]byte {
 	if b.input.Address.Transport != TransportRTP {
 		// Plain UDP carries no sequence number, so there is nothing to reorder by
 		// and nothing to count here: the demuxer's continuity counters are the
@@ -399,13 +394,40 @@ func (b *branch) depacketize(datagram []byte) [][]byte {
 		return nil
 	}
 	if packet.PayloadType != RTPPayloadTypeMP2T {
+		b.report.Dropped(b.options.Edge, 1)
 		b.once("payload-type", "this input's RTP payload type is not MPEG-2 transport stream",
 			"type", packet.PayloadType, "want", RTPPayloadTypeMP2T)
+		return nil
 	}
+	b.observeRTPJitter(packet.Timestamp, arrival)
 
-	released, lost := b.window.add(packet.Sequence, packet.Payload)
+	released, lost, recovered := b.window.add(packet.Sequence, packet.Payload)
 	b.report.Dropped(b.options.Edge, lost)
+	b.report.Reordered(b.input.Name, recovered)
 	return released
+}
+
+// observeRTPJitter is RFC 3550's smoothed interarrival-jitter estimator. Transit
+// is measured in the RTP clock domain so sender pacing and receiver arrival are
+// compared without treating the RTP timestamp as media presentation time.
+func (b *branch) observeRTPJitter(timestamp uint32, arrival time.Time) {
+	if b.haveRTPTransit {
+		// Relative deltas are equivalent to subtracting two transit values and
+		// avoid converting an epoch-sized Unix timestamp into 90 kHz ticks. The
+		// int32 subtraction is the RTP timestamp's wrap-aware distance.
+		arrivalDelta := float64(arrival.Sub(b.rtpArrival)) * float64(RTPClockRate) / float64(time.Second)
+		timestampDelta := float64(int32(timestamp - b.rtpTimestamp))
+		delta := arrivalDelta - timestampDelta
+		if delta < 0 {
+			delta = -delta
+		}
+		b.rtpJitter += (delta - b.rtpJitter) / 16
+		b.report.IngestJitter(b.input.Name,
+			time.Duration(b.rtpJitter*float64(time.Second)/float64(RTPClockRate)))
+	}
+	b.rtpArrival = arrival
+	b.rtpTimestamp = timestamp
+	b.haveRTPTransit = true
 }
 
 // demux feeds one datagram's packets, counting what it could not use.
@@ -423,6 +445,21 @@ func (b *branch) demux(session *demux.Session, datagram []byte, arrival time.Tim
 			// once rather than returned.
 			b.report.Dropped(b.options.Edge, 1)
 			b.once("demux-error", "a transport packet on this input could not be demuxed", "error", err)
+		}
+	}
+	b.reportFormatChanges(session)
+}
+
+type formatChangeCounter interface {
+	FormatChanges(track api.TrackID) int
+}
+
+func (b *branch) reportFormatChanges(source formatChangeCounter) {
+	for _, track := range b.input.Tracks {
+		changes := source.FormatChanges(track.ID)
+		if reported := b.reportedFormatChanges[track.ID]; changes > reported {
+			b.report.FormatChanged(track.ID, changes-reported)
+			b.reportedFormatChanges[track.ID] = changes
 		}
 	}
 }
@@ -496,25 +533,5 @@ func merge(ctx context.Context, branches []*branch, out chan<- api.MediaUnit, to
 	forwarding.Wait()
 	if edge != "" {
 		to.QueueDepth(edge, 0)
-	}
-}
-
-// eventFanIn forwards the branches' transport events onto the source's output and
-// is the only thing that closes it.
-//
-// It is one goroutine for every branch rather than one per branch because a
-// transport event is a signal: the branches already share the buffered channel
-// this reads, so what is left is a single hand-off that outlives them all. A
-// consumer that has stopped reading is a channel being torn down, and the drain
-// below is what keeps that from blocking a branch that is still emitting.
-func eventFanIn(ctx context.Context, raw <-chan api.SourceEvent, out chan<- api.SourceEvent) {
-	for event := range raw {
-		select {
-		case <-ctx.Done():
-			// Drain rather than return: raw's producers are still sending, and
-			// abandoning the receive would block them.
-			continue
-		case out <- event:
-		}
 	}
 }

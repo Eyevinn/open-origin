@@ -3,8 +3,8 @@
 // gate, and the reconcile that converges the running channels on a new
 // configuration generation (NFR-4, MON-9, ADR-0011, ADR-0013).
 //
-// It does not own any stage. The pipeline is three function types — Source,
-// Transform, Sink — and the supervisor never learns what a demuxer is: M1 swaps
+// It does not own any stage. The pipeline is two function types — Source and
+// Sink — and the supervisor never learns what a demuxer is: M1 swaps
 // implementations by changing the arguments to BuildPipeline, and nothing here
 // moves. It does not own the configuration either (internal/config validates and
 // stamps it; this package reacts to a snapshot), nor what the node says about

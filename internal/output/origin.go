@@ -87,9 +87,12 @@ const DefaultWindow = 60 * time.Second
 // ChannelTimeline is the read side the origin projects: one channel's events over
 // a span.
 //
-// It is narrower than api.Timeline on purpose. The frozen Query has no channel
-// scope and most event variants carry no ChannelID, so the scope lives with the
-// storage layer that already records it (internal/timeline's QueryChannel).
+// It is a different seam from api.Timeline on purpose, not a subset of it: the
+// frozen Query has no channel scope and most event variants carry no
+// ChannelID, so the scope lives with the storage layer that already records it
+// (internal/timeline's QueryChannel), and the watermark and measurement below
+// read state api.Timeline's write side (PublishPackaged, PublishBitrate)
+// produces but never itself exposes for reading back.
 //
 // The second method is the log's checkpoint companion rather than more log, and
 // it is on this interface rather than on an optional one it would be legal to
@@ -125,60 +128,19 @@ type ChannelTimeline interface {
 	MeasuredBitrate(channel api.ChannelID, configID api.ConfigID) (peak, average map[api.TrackID]int)
 }
 
-// InitStore is the init half of the read side. api.SegmentStore has PutInit on the
-// write session and no read verb beside it, so the one in-process reader an init
-// has asks for it here — the same internal-addition shape as QueryChannel.
-type InitStore interface {
-	// ReadInit returns a track's init segment bytes.
-	ReadInit(track api.TrackRef, version int) ([]byte, error)
-}
-
-// RetentionFloor is the store's own answer to "the oldest position I can still
-// serve", per track. It is the floor of the advertised window where
-// ChannelTimeline.PackagedThrough is its ceiling, and it is declared here rather
-// than imported for the same reason those two are: a narrow interface at the
-// point of use is the documentation of what this package needs (Decision 6).
-//
-// It is read from the *store* and not from the timeline, which is the one
-// asymmetry with the watermark worth stating rather than leaving to be
-// rediscovered. A watermark is published through the log and read back because
-// HA-4 forbids a follower to form its own opinion about which positions exist —
-// two nodes rendering one instant must not disagree. Retention is not that kind
-// of fact. Two nodes have two rings and two volumes and genuinely different
-// depths, and a node advertising a depth it does not hold is precisely the
-// defect this closes, so the honest source is the local tier and nowhere else.
-//
-// It is discovered by a type assertion on Store rather than given its own
-// Options field, which is Decision 12's argument at this seam. The floor has to
-// describe the very store the bytes come from: stream() reads Store, so a floor
-// resolved from any other object would advertise one node's depth over another's
-// bytes, and a second field is exactly how a composition root arranges that. An
-// api.SegmentStore that is not a local tier — a test double, a view service over
-// an archive — answers no floor, which is the documented "nobody is claiming"
-// fallback to the configured window.
-//
-// This differs from Inits, which *is* its own field, and the difference is real:
-// an init read is a separate fact that a view service can legitimately serve
-// from an archive it does not serve segments from, while a floor about anything
-// but these bytes is not a floor.
-type RetentionFloor interface {
-	// RetainedFrom is one Configuration's per-track floors: the oldest grid
-	// position each track's bytes are still retrievable from. A track with no
-	// entry is one nobody is claiming anything about.
-	RetainedFrom(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64
-}
-
 // OriginOptions are the delivery origin's dependencies.
 type OriginOptions struct {
-	// Store is where segment bytes come from. A read at the live edge blocks and
-	// then returns growing bytes, which is what makes chunked transfer of an
-	// in-progress segment possible without a poll loop (OUT-3, OUT-7).
+	// Store is where every byte a request answers with comes from: the segments,
+	// the init segments, and the retention floor that says how far back the
+	// segments reach. A read at the live edge blocks and then returns growing
+	// bytes, which is what makes chunked transfer of an in-progress segment
+	// possible without a poll loop (OUT-3, OUT-7).
+	//
+	// One field for all three, because the floor has to describe the very store
+	// the bytes come from: a floor resolved from any other object would advertise
+	// one node's depth over another's bytes, and a second field is exactly how a
+	// composition root arranges that (see api.SegmentStore.RetainedFrom).
 	Store api.SegmentStore
-
-	// Inits is where init segments come from. It is the same object as Store in
-	// every real composition; it is a second field because it is a second seam,
-	// and a test that serves only manifests needs neither.
-	Inits InitStore
 
 	// Timeline is the event log the manifests are projected from.
 	Timeline ChannelTimeline
@@ -200,12 +162,7 @@ type OriginOptions struct {
 
 // Origin is the public listener's handler.
 type Origin struct {
-	store api.SegmentStore
-	// floors is store again when the store is a local tier, and nil when it is
-	// not. Resolved once at construction rather than asserted per request, the
-	// same shape store.NewMemory uses to find its durable tier.
-	floors   RetentionFloor
-	inits    InitStore
+	store    api.SegmentStore
 	timeline ChannelTimeline
 	clk      timing.Clock
 	window   func(api.ChannelID) time.Duration
@@ -226,13 +183,9 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 
 	origin := &Origin{
 		store:    o.Store,
-		inits:    o.Inits,
 		timeline: o.Timeline,
 		clk:      o.Clock,
 		window:   o.Window,
-	}
-	if floors, local := o.Store.(RetentionFloor); local {
-		origin.floors = floors
 	}
 
 	router := chi.NewRouter()
@@ -421,22 +374,22 @@ func (o *Origin) manifestInput(
 		// segment numbers live in a {configID, track} namespace, so a floor from
 		// the Configuration before this one names positions on a grid this
 		// document does not describe.
-		RetainedFrom: o.retainedFrom(channel, lock.ConfigID),
+		//
+		// It comes off the store while the watermark above comes off the log, and
+		// that asymmetry is deliberate. A watermark is published and read back
+		// because HA-4 forbids a follower to form its own opinion about which
+		// positions exist — two nodes rendering one instant must not disagree.
+		// Retention is not that kind of fact: two nodes have two rings and two
+		// volumes and genuinely different depths, and a node advertising a depth it
+		// does not hold is precisely the defect this closes. A store that is not
+		// the local tier answers nil, which is the "nobody is claiming" case every
+		// renderer already falls back from, so a view service over an archive keeps
+		// rendering the window it was configured with.
+		RetainedFrom: o.store.RetainedFrom(channel, lock.ConfigID),
 		Window:       api.Window{From: from},
 		Protocol:     protocol,
 		NowMS:        nowMS,
 	}, nil
-}
-
-// retainedFrom is the local tier's floors, or nothing when the store is not a
-// local tier. A nil map is the "nobody is claiming" case every renderer already
-// falls back from, so a view service over an archive keeps rendering the window
-// it was configured with.
-func (o *Origin) retainedFrom(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64 {
-	if o.floors == nil {
-		return nil
-	}
-	return o.floors.RetainedFrom(channel, configID)
 }
 
 // windowFor resolves the channel's advertised live window.
@@ -467,12 +420,7 @@ func (o *Origin) serveInit(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "the init version must be an integer\n")
 		return
 	}
-	if o.inits == nil {
-		writeText(w, http.StatusNotFound, "no such init segment\n")
-		return
-	}
-
-	data, err := o.inits.ReadInit(ref, version)
+	data, err := o.store.ReadInit(ref, version)
 	if err != nil {
 		writeText(w, http.StatusNotFound, "no such init segment\n")
 		return
@@ -614,22 +562,21 @@ const maxSegmentBytes int64 = 1 << 40
 // flushWriter pushes each chunk to the client as it is copied. Without it the
 // http.Server buffers, and a chunk that became readable the moment it was appended
 // would wait for the next one — which would make the chunking invisible to
-// precisely the low-latency client it exists for.
+// precisely the low-latency client it exists for. http.ResponseController flushes
+// through wrapped ResponseWriters too, which a bare http.Flusher assertion silently
+// does not.
 type flushWriter struct {
 	writer  io.Writer
-	flusher http.Flusher
+	control *http.ResponseController
 }
 
 func newFlushWriter(w http.ResponseWriter) io.Writer {
-	if flusher, ok := w.(http.Flusher); ok {
-		return &flushWriter{writer: w, flusher: flusher}
-	}
-	return w
+	return &flushWriter{writer: w, control: http.NewResponseController(w)}
 }
 
 func (f *flushWriter) Write(p []byte) (int, error) {
 	n, err := f.writer.Write(p)
-	f.flusher.Flush()
+	_ = f.control.Flush()
 	if err != nil {
 		return n, fmt.Errorf("output: writing a segment to the client: %w", err)
 	}

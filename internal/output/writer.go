@@ -1,10 +1,10 @@
 package output
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -26,10 +26,10 @@ import (
 // Configurations at once, which is the property that lets "boundaries land exactly
 // at the change" be a plain sequence — flush short, close, open.
 //
-// Manifest renders through api.RenderManifest, which is the same function the
-// public origin calls. There is exactly one implementation of a channel's bytes,
-// so the live tail and a stateless view over the same events cannot disagree
-// (ARC-3, ARC-4); the only difference between them is where the events came from.
+// The origin is the sole render path (ARC-3, ARC-4): a writer appends events
+// and publishes checkpoints, and everything a manifest needs is read back from
+// the log — so the frozen Manifest verb below answers api.ErrNoRenderer rather
+// than keeping a second assembly of the same document alive for nobody.
 
 // firstInterval is the interval a Configuration opens with. Interval IDs are
 // monotonic within a Configuration and start at 1, so 0 can mean "no interval
@@ -58,26 +58,17 @@ type WriterOptions struct {
 	Store    api.SegmentStore
 	Timeline api.Timeline
 
-	// Checkpoints is where the facts that ride beside the log are published, for
-	// the readers that are not this writer: the packaged-through watermark and
-	// the measured segment bitrate.
+	// Checkpoints is whose PublishPackaged and PublishBitrate this writer calls.
+	// It is the same object as Timeline in every real composition, and it stays a
+	// field of its own so a test can record what was checkpointed without standing
+	// up a log to append through.
 	//
-	// It is required rather than optional, and that is the whole reason it is a
-	// field at all: in every real composition it is the same object as Timeline,
-	// but api.Timeline is frozen and cannot carry the verbs, so the wiring has to
-	// be stated twice. A nil default would mean the origin — the path that
-	// actually serves clients — silently falls back to predicting the live edge,
-	// under an outage, which is the one condition no fixture reproduces by
-	// accident. That is the defect this mechanism exists to close, so forgetting
-	// it fails at construction instead. hub.Options.Stages takes the same posture
-	// for the same reason.
-	//
-	// One field for two verbs rather than two fields, because they are always one
-	// object and both failures are silent: a missing watermark advertises
-	// positions nothing wrote, and a missing measurement under-declares BANDWIDTH.
-	// A second field is a second thing a composition root can wire inconsistently,
-	// which is Decision 12's argument at this seam.
-	Checkpoints CheckpointPublisher
+	// It is required rather than optional: a nil would mean the origin — the path
+	// that actually serves clients — silently falls back to predicting the live
+	// edge, under an outage, which is the one condition no fixture reproduces by
+	// accident. That is the defect these checkpoints exist to close, so forgetting
+	// to wire them fails at construction instead.
+	Checkpoints api.Timeline
 
 	// Clock stamps the boundary events. It is a Clock rather than a Scheduler
 	// because the writer never waits.
@@ -115,33 +106,6 @@ type WriterOptions struct {
 	State api.ChannelState
 }
 
-// CheckpointPublisher is where the two facts that ride beside the log are
-// published so that a reader which is not this writer — the HTTP origin, a
-// follower, a view service — can render from them: which positions exist, and
-// what the segments at them weigh. See internal/timeline's packaged.go and
-// bitrate.go for why each is a checkpoint rather than a timeline row; the short
-// version is the same for both, that a fact moving once per segment per track is
-// the one rate ADR-0004 forbids the log to carry.
-//
-// It is declared here, narrow, rather than taken as an api.Timeline, for the
-// reason every stage in this tree declares its own reporter: the writer needs two
-// verbs, so it asks for two. It is also not part of api.OutputWriter, for the
-// same reason PublishState and RecordMissing are not — the frozen writer
-// interface decides protocol shape, and both of these are facts about the
-// packaging that every protocol reads and none of them decides.
-type CheckpointPublisher interface {
-	// PublishPackaged advances a track's watermark to the newest grid position
-	// completed in the store. A lower position is not an error; it is ignored,
-	// because a watermark that regressed would retract what a client has fetched.
-	PublishPackaged(scope api.WriteScope, track api.TrackID, through int64) error
-
-	// PublishBitrate records what a track's segments have weighed: the largest
-	// single segment's bit rate and the mean over all of them, both in bits per
-	// second. Both are computed here rather than there, because this is the side
-	// that has the bytes and the grid.
-	PublishBitrate(scope api.WriteScope, track api.TrackID, peak, average int) error
-}
-
 // Init is one track's init segment: the reference the timeline records and the
 // bytes the store keeps.
 type Init struct {
@@ -159,27 +123,19 @@ type Writer struct {
 
 	segments    api.SegmentWriteSession
 	events      api.TimelineAppender
-	checkpoints CheckpointPublisher
+	checkpoints api.Timeline
 	scope       api.WriteScope
 
 	mu       sync.Mutex
 	interval api.IntervalID
 	inits    map[api.TrackID]api.InitRef
 	opened   time.Time
-	recorded []api.TimelineEvent
 	closed   bool
-
-	// packagedThrough is this writer's own copy of what it has completed, kept
-	// for the same reason recorded is: a writer assembles its own manifests, and
-	// Manifest must clamp to the same evidence the origin's projection does.
-	packagedThrough map[api.TrackID]int64
 
 	// measured is what this writer has weighed, per track. It is the fold itself
 	// and not a copy of the published numbers: the writer is where the bytes and
 	// the grid are, so the arithmetic lives here and the checkpoint carries the
-	// result. Manifest then renders from the same figures the origin will read,
-	// which is what keeps a writer-assembled manifest and an origin-assembled one
-	// from disagreeing about a bitrate.
+	// result the origin renders from.
 	measured map[api.TrackID]*trackBitrate
 }
 
@@ -267,19 +223,18 @@ func NewWriter(ctx context.Context, o WriterOptions) (*Writer, error) {
 	}
 
 	w := &Writer{
-		channel:         o.Channel,
-		configID:        o.ConfigID,
-		clk:             o.Clock,
-		grid:            o.Grid,
-		window:          o.Window,
-		segments:        segments,
-		events:          events,
-		checkpoints:     o.Checkpoints,
-		scope:           scope,
-		interval:        firstInterval,
-		inits:           make(map[api.TrackID]api.InitRef, len(o.Inits)),
-		packagedThrough: make(map[api.TrackID]int64, len(o.Inits)),
-		measured:        make(map[api.TrackID]*trackBitrate, len(o.Inits)),
+		channel:     o.Channel,
+		configID:    o.ConfigID,
+		clk:         o.Clock,
+		grid:        o.Grid,
+		window:      o.Window,
+		segments:    segments,
+		events:      events,
+		checkpoints: o.Checkpoints,
+		scope:       scope,
+		interval:    firstInterval,
+		inits:       make(map[api.TrackID]api.InitRef, len(o.Inits)),
+		measured:    make(map[api.TrackID]*trackBitrate, len(o.Inits)),
 	}
 
 	if err := w.open(o); err != nil {
@@ -309,8 +264,11 @@ func (w *Writer) open(o WriterOptions) error {
 		w.inits[init.Ref.Track] = init.Ref
 		refs = append(refs, init.Ref)
 	}
+	// Sorting is not cosmetic: ConfigurationOpened's Inits is a slice a follower
+	// replays and a manifest is rendered from, so the order has to be a function
+	// of the names rather than of a map walk (HA-4).
 	slices.SortFunc(refs, func(a, b api.InitRef) int {
-		return compareTracks(a.Track, b.Track)
+		return cmp.Compare(a.Track, b.Track)
 	})
 
 	tracks := slices.Clone(o.Tracks)
@@ -372,7 +330,6 @@ func (w *Writer) open(o WriterOptions) error {
 func (w *Writer) seedPackaged(o WriterOptions) error {
 	floor := timing.SegmentAt(o.Grid, o.Anchor.At) - 1
 	for _, init := range o.Inits {
-		w.packagedThrough[init.Ref.Track] = floor
 		if w.checkpoints == nil {
 			continue
 		}
@@ -383,8 +340,8 @@ func (w *Writer) seedPackaged(o WriterOptions) error {
 	return nil
 }
 
-// advancePackaged records that a grid position is complete in the store, in this
-// writer's own copy and wherever the watermark is published.
+// advancePackaged records that a grid position is complete in the store,
+// wherever the watermark is published.
 //
 // A publish failure is deliberately not returned to the packager. The bytes are
 // already in the store and already fetchable (OUT-7), so failing the completion
@@ -393,15 +350,8 @@ func (w *Writer) seedPackaged(o WriterOptions) error {
 // reverse. A stale term is the realistic cause, and the writer's next append
 // surfaces it as the demotion it is.
 func (w *Writer) advancePackaged(track api.TrackID, seg int64) {
-	w.mu.Lock()
-	if current, known := w.packagedThrough[track]; !known || seg > current {
-		w.packagedThrough[track] = seg
-	}
-	publisher, scope := w.checkpoints, w.scope
-	w.mu.Unlock()
-
-	if publisher != nil {
-		_ = publisher.PublishPackaged(scope, track, seg)
+	if w.checkpoints != nil {
+		_ = w.checkpoints.PublishPackaged(w.scope, track, seg)
 	}
 }
 
@@ -446,7 +396,7 @@ func segmentDuration(grid api.GridConfig) time.Duration {
 	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
 		return 0
 	}
-	return time.Duration(grid.SegmentDuration) * time.Second / time.Duration(grid.Timescale)
+	return timing.SegmentDuration(grid)
 }
 
 // openingState is the state a Configuration opens in, defaulting to LIVE.
@@ -502,18 +452,14 @@ func (w *Writer) RecordMissing(event api.SegmentsMissing) error {
 	return w.record(event)
 }
 
-// record appends events to the timeline and keeps them, because a writer is also
-// the assembler of its own manifests: Manifest renders from what this writer
-// produced, while a view service renders the same events read back from the
-// archive (ARC-3, ARC-4).
+// record appends events to the timeline in the caller's order.
 //
-// The caller must hold w.mu, so the kept order is the appended order.
+// The caller must hold w.mu, so the appended order is the recorded order.
 func (w *Writer) record(events ...api.TimelineEvent) error {
 	for _, event := range events {
 		if err := w.events.Append(event); err != nil {
 			return err
 		}
-		w.recorded = append(w.recorded, event)
 	}
 	return nil
 }
@@ -586,33 +532,13 @@ func (w *Writer) RemoveSegment(track api.TrackID, seg int64) error {
 	return w.segments.RemoveSegment(track, seg)
 }
 
-// Manifest assembles this writer's Configuration into an api.ManifestInput and
-// dispatches through the renderer registry.
-//
-// nowMS is view time and is passed through untouched. The writer reads no clock
-// here — that is what keeps a request from being able to move a channel's grid
-// (NFR-5, OUT-6).
-func (w *Writer) Manifest(protocol api.Protocol, nowMS int64) ([]byte, string, error) {
-	w.mu.Lock()
-	peak, average := w.measuredBitrate()
-	input := api.ManifestInput{
-		Grid:            w.grid,
-		Inits:           cloneInits(w.inits),
-		Events:          slices.Clone(w.recorded),
-		PackagedThrough: maps.Clone(w.packagedThrough),
-		MeasuredPeak:    peak,
-		MeasuredAverage: average,
-		Window:          api.Window{From: windowStart(time.UnixMilli(nowMS).UTC(), w.window, w.opened)},
-		Protocol:        protocol,
-		NowMS:           nowMS,
-	}
-	w.mu.Unlock()
-
-	body, contentType, err := api.RenderManifest(input)
-	if err != nil {
-		return nil, "", fmt.Errorf("output: rendering %s for %s: %w", protocol, w.channel, err)
-	}
-	return body, contentType, nil
+// Manifest is the frozen api.OutputWriter verb, and this writer declines it:
+// the origin is the sole production render path — "serving live channels from
+// the writer and archived ones from a projection was rejected outright" (this
+// package's charter) — so a second, writer-side assembly of the same document
+// would be one more copy of the events and watermarks kept only to disagree.
+func (w *Writer) Manifest(api.Protocol, int64) ([]byte, string, error) {
+	return nil, "", api.ErrNoRenderer
 }
 
 // Close records the Configuration ending and releases both sessions.
@@ -683,68 +609,6 @@ func (w *Writer) CloseForReconfigure() error {
 		appendErr = nil
 	}
 	return errors.Join(appendErr, w.events.Close(), w.segments.Close())
-}
-
-// windowStart is where a live tail begins: one window back from the view instant,
-// but never before the Configuration opened — a manifest that advertised depth it
-// does not have is one a player seeks into and 404s.
-func windowStart(now time.Time, window time.Duration, opened time.Time) time.Time {
-	if window <= 0 {
-		return opened
-	}
-	from := now.Add(-window)
-	if from.Before(opened) {
-		return opened
-	}
-	return from
-}
-
-// measuredBitrate is this writer's measurements in the shape api.ManifestInput
-// takes them. A track that has not been weighed is absent rather than zero, which
-// is what a renderer falls back to the operator's declaration on.
-//
-// The caller must hold w.mu.
-func (w *Writer) measuredBitrate() (peak, average map[api.TrackID]int) {
-	segment := segmentDuration(w.grid)
-	for track, running := range w.measured {
-		if running.peak <= 0 {
-			continue
-		}
-		if peak == nil {
-			peak = make(map[api.TrackID]int, len(w.measured))
-		}
-		peak[track] = running.peak
-		if mean := running.average(segment); mean > 0 {
-			if average == nil {
-				average = make(map[api.TrackID]int, len(w.measured))
-			}
-			average[track] = mean
-		}
-	}
-	return peak, average
-}
-
-// cloneInits copies the init map so a renderer cannot be handed the writer's own.
-func cloneInits(inits map[api.TrackID]api.InitRef) map[api.TrackID]api.InitRef {
-	copied := make(map[api.TrackID]api.InitRef, len(inits))
-	for track, ref := range inits {
-		copied[track] = ref
-	}
-	return copied
-}
-
-// compareTracks orders track IDs. Sorting is not cosmetic: ConfigurationOpened's
-// Inits is a slice a follower replays and a manifest is rendered from, so the
-// order has to be a function of the names rather than of a map walk (HA-4).
-func compareTracks(a, b api.TrackID) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	default:
-		return 0
-	}
 }
 
 // segmentWriter is one segment being written through the store session.

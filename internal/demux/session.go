@@ -25,11 +25,6 @@ const PacketSize = packet.PacketSize
 // the shifted bytes after a lost datagram as a packet with an arbitrary PID.
 const syncByte = 0x47
 
-// ErrNotAPacket reports a packet that is not one — wrong length, or no sync byte.
-// It is named because it is the error a datagram boundary produces, and a caller
-// counts those rather than failing on them.
-var ErrNotAPacket = errors.New("demux: not a transport packet")
-
 // elementary is the one operation an elementary-stream parser has. Keeping the
 // interface here rather than in internal/demux/es is what makes registering a
 // codec a decision of this package: es supplies parsers, this package decides
@@ -99,10 +94,9 @@ type Session struct {
 
 	// pmtVersion is the version of the section in force, so a change to it is
 	// detectable rather than merely re-parsed.
-	pmtVersion    int
-	havePMT       bool
-	programNumber int
-	pcrPID        int
+	pmtVersion int
+	havePMT    bool
+	pcrPID     int
 
 	// streams is every elementary PID the PMT announced, mapped or not.
 	streams map[int]*stream
@@ -115,17 +109,10 @@ type Session struct {
 	// produces one log line for a channel's lifetime rather than one per second.
 	announced map[string]bool
 
-	// unsupported names the codecs this stream carries that this build cannot
-	// package. It is a fact an operator asks for, so it is kept rather than only
-	// logged.
-	unsupported []string
-
 	// pending is a discontinuity detected on the transport that has not yet been
 	// stamped on a unit.
 	pending map[int]bool
 
-	lastPCR    int64
-	havePCR    bool
 	formatSeen map[api.TrackID]int
 }
 
@@ -200,10 +187,10 @@ func New(o Options) (*Session, error) {
 // bad packet to be one bad packet.
 func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) error {
 	if len(pkt) != PacketSize {
-		return fmt.Errorf("%w: %d bytes", ErrNotAPacket, len(pkt))
+		return fmt.Errorf("demux: not a transport packet: %d bytes", len(pkt))
 	}
 	if pkt[0] != syncByte {
-		return fmt.Errorf("%w: it starts with 0x%02x rather than 0x47", ErrNotAPacket, pkt[0])
+		return fmt.Errorf("demux: not a transport packet: it starts with 0x%02x rather than 0x47", pkt[0])
 	}
 
 	var tsPacket packet.Packet
@@ -260,22 +247,6 @@ func (s *Session) Flush(out *[]api.MediaUnit) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// Unsupported names the codecs this input carries that this build detects and
-// cannot package. It is what a channel's alarm is raised from.
-func (s *Session) Unsupported() []string { return s.unsupported }
-
-// Tracks reports which declared track each mapped PID feeds. It is the mapping an
-// operator reads to confirm the demux found what they declared.
-func (s *Session) Tracks() map[api.TrackID]int {
-	mapped := map[api.TrackID]int{}
-	for pid, st := range s.streams {
-		if st.track != "" {
-			mapped[st.track] = pid
-		}
-	}
-	return mapped
 }
 
 // Buffered is the total bytes held in frames in progress — the queue depth this
@@ -335,28 +306,18 @@ func (s *Session) reset(pid int) {
 	}
 }
 
-// observePCR records the program clock reference and the one bit that says it
-// jumped. The value is kept because DEMUX-4 asks for wrap-aware arithmetic on it;
-// the indicator is what DEMUX-10 detects.
+// observePCR watches the program clock reference PID for the one bit that says
+// the clock jumped, which is what DEMUX-10 detects. The value itself is not
+// kept: the grid is anchored on arrival time, not on the PCR.
 func (s *Session) observePCR(pid int, pkt *packet.Packet, discontinuity bool) {
 	if pid != s.pcrPID || !packet.ContainsAdaptationField(pkt) || !adaptationfield.HasPCR(pkt) {
 		return
 	}
-	raw, err := adaptationfield.PCR(pkt)
-	if err != nil || len(raw) < 6 {
-		return
-	}
-	base := int64(raw[0])<<25 | int64(raw[1])<<17 | int64(raw[2])<<9 | int64(raw[3])<<1 |
-		int64(raw[4]&0x80)>>7
-	s.lastPCR, s.havePCR = base, true
 	if discontinuity {
 		s.announceOnce("pcr-discontinuity",
 			"the program clock reference signalled a discontinuity", "pid", pid)
 	}
 }
-
-// PCR reports the last program clock reference seen, on the 90 kHz clock.
-func (s *Session) PCR() (int64, bool) { return s.lastPCR, s.havePCR }
 
 func (s *Session) feedPAT(payload []byte, start bool) error {
 	sections, err := s.pat.Add(payload, start)
@@ -381,7 +342,7 @@ func (s *Session) feedPAT(payload []byte, start bool) error {
 		chosen := parsed.Programs[0]
 		if s.pmtPID != chosen.PMTPID {
 			s.pmt.Reset()
-			s.pmtPID, s.programNumber, s.pmtVersion, s.havePMT = chosen.PMTPID, chosen.Number, -1, false
+			s.pmtPID, s.pmtVersion, s.havePMT = chosen.PMTPID, -1, false
 		}
 	}
 	return err
@@ -419,9 +380,6 @@ func (s *Session) feedPMT(payload []byte, start bool) error {
 // one.
 func (s *Session) adopt(pmt psi.PMT) {
 	s.pmtVersion, s.havePMT, s.pcrPID = int(pmt.Version), true, pmt.PCRPID
-	if pmt.ProgramNumber != 0 {
-		s.programNumber = pmt.ProgramNumber
-	}
 
 	next := make(map[int]*stream, len(pmt.Streams))
 	for _, announced := range pmt.Streams {
@@ -517,6 +475,8 @@ func (s *Session) attach(st *stream, track TrackBinding) {
 	switch st.what.Codec {
 	case codecAVC:
 		st.parser = es.NewAVC(s.limits.MaxNALU)
+	case codecHEVC:
+		st.parser = es.NewHEVC(s.limits.MaxNALU)
 	case codecAAC:
 		if st.what.Name != "AAC (ADTS)" {
 			// LATM is a different framing behind the same codec identity, and a
@@ -524,6 +484,11 @@ func (s *Session) attach(st *stream, track TrackBinding) {
 			break
 		}
 		st.parser = es.NewADTS(s.limits.MaxPESFrame)
+	case codecAC3, codecEAC3:
+		// One framer for both: the syntaxes share a syncframe shape and the
+		// bitstream's own bsid decides which one each frame is, so a feed the
+		// PMT mislabels still gets described as what it carries.
+		st.parser = es.NewAC3(s.limits.MaxPESFrame)
 	}
 	if st.parser == nil {
 		s.unsupportedOnce(st, track)
@@ -532,14 +497,13 @@ func (s *Session) attach(st *stream, track TrackBinding) {
 	st.assembler = pes.NewAssembler(s.limits.MaxPESFrame)
 }
 
-// unsupportedOnce records a codec this build detects and cannot package.
+// unsupportedOnce names a codec this build detects and cannot package, once.
 func (s *Session) unsupportedOnce(st *stream, track TrackBinding) {
 	key := "unsupported-" + st.what.Name
 	if s.announced[key] {
 		return
 	}
 	s.announced[key] = true
-	s.unsupported = append(s.unsupported, st.what.Name)
 	s.log.Warn("this build detects this codec and cannot package it",
 		"track", string(track.ID), "pid", st.pid, "codec", st.what.Name)
 }
@@ -592,7 +556,7 @@ func (s *Session) feedElementary(
 // emit turns one reassembled frame into access units on the declared track.
 func (s *Session) emit(st *stream, frame pes.Frame, arrival time.Time, out *[]api.MediaUnit) error {
 	first := len(*out)
-	sets, err := st.parser.Parse(frame, out)
+	_, err := st.parser.Parse(frame, out)
 	if err != nil {
 		return err
 	}
@@ -605,13 +569,12 @@ func (s *Session) emit(st *stream, frame pes.Frame, arrival time.Time, out *[]ap
 		if i == first {
 			(*out)[i].Discontinuity = broken || frame.Discontinuity
 		}
-	}
-
-	if sets != nil {
-		s.formatSeen[st.track]++
-		if s.formatSeen[st.track] > 1 {
-			s.log.Info("the parameter sets on this track changed",
-				"track", string(st.track), "pid", st.pid, "epoch", s.formatSeen[st.track])
+		if (*out)[i].ParamSets != nil {
+			s.formatSeen[st.track]++
+			if s.formatSeen[st.track] > 1 {
+				s.log.Info("the parameter sets on this track changed",
+					"track", string(st.track), "pid", st.pid, "epoch", s.formatSeen[st.track])
+			}
 		}
 	}
 	return nil

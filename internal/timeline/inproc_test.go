@@ -53,9 +53,9 @@ func TestASpanIsClosedByAppending(t *testing.T) {
 	}
 	mustAppend(t, appender, opened, closed)
 
-	events, err := log.Query(epoch.Add(-time.Hour), epoch.Add(time.Hour))
+	events, err := log.QueryChannel(channelA, epoch.Add(-time.Hour), epoch.Add(time.Hour))
 	if err != nil {
-		t.Fatalf("Query: %v", err)
+		t.Fatalf("QueryChannel: %v", err)
 	}
 	if len(events) != 2 {
 		t.Fatalf("query returned %d events, want the open and the close", len(events))
@@ -68,9 +68,9 @@ func TestASpanIsClosedByAppending(t *testing.T) {
 	}
 }
 
-// TestQueryIsOrderedByEventTimeAndBounded: [from, to), ordered by instant, so a
+// TestQueryChannelIsOrderedByEventTimeAndBounded: [from, to), ordered by instant, so a
 // future-dated EPG entry appended early does not reorder the log.
-func TestQueryIsOrderedByEventTimeAndBounded(t *testing.T) {
+func TestQueryChannelIsOrderedByEventTimeAndBounded(t *testing.T) {
 	log := New()
 	appender := openAppender(t, log, 0)
 
@@ -83,9 +83,9 @@ func TestQueryIsOrderedByEventTimeAndBounded(t *testing.T) {
 		api.FillerOpened{ConfigID: 1, From: epoch.Add(time.Minute)},
 	)
 
-	events, err := log.Query(epoch, epoch.Add(time.Hour))
+	events, err := log.QueryChannel(channelA, epoch, epoch.Add(time.Hour))
 	if err != nil {
-		t.Fatalf("Query: %v", err)
+		t.Fatalf("QueryChannel: %v", err)
 	}
 	if len(events) != 2 {
 		t.Fatalf("query returned %d events, want the two inside [epoch, epoch+1h)", len(events))
@@ -98,8 +98,8 @@ func TestQueryIsOrderedByEventTimeAndBounded(t *testing.T) {
 	}
 
 	// The upper bound is exclusive, so the program at exactly epoch+1h is out.
-	if all, allErr := log.Query(epoch, epoch.Add(2*time.Hour)); allErr != nil {
-		t.Fatalf("Query: %v", allErr)
+	if all, allErr := log.QueryChannel(channelA, epoch, epoch.Add(2*time.Hour)); allErr != nil {
+		t.Fatalf("QueryChannel: %v", allErr)
 	} else if len(all) != 3 {
 		t.Errorf("a wider window returned %d events, want 3", len(all))
 	}
@@ -115,13 +115,13 @@ func TestWatchFansOutToEveryWatcher(t *testing.T) {
 	defer cancel()
 
 	const watchers = 3
-	streams := make([]<-chan api.TimelineEvent, watchers)
+	streams := make([]<-chan Record, watchers)
 	for i := range watchers {
-		events, err := log.Watch(ctx)
+		records, err := log.WatchRecords(ctx)
 		if err != nil {
-			t.Fatalf("Watch: %v", err)
+			t.Fatalf("WatchRecords: %v", err)
 		}
-		streams[i] = events
+		streams[i] = records
 	}
 
 	sent := []api.TimelineEvent{
@@ -144,8 +144,8 @@ func TestWatchFansOutToEveryWatcher(t *testing.T) {
 						failures[i] = "the watcher was disconnected mid-stream"
 						return
 					}
-					if got.Type() != want.Type() {
-						failures[i] = "watcher saw " + string(got.Type()) + ", want " + string(want.Type())
+					if got.Event.Type() != want.Type() {
+						failures[i] = "watcher saw " + string(got.Event.Type()) + ", want " + string(want.Type())
 						return
 					}
 				case <-time.After(10 * time.Second):
@@ -218,14 +218,14 @@ func TestAWatcherIsReleasedWhenItsContextEnds(t *testing.T) {
 	log := New()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	events, err := log.Watch(ctx)
+	records, err := log.WatchRecords(ctx)
 	if err != nil {
-		t.Fatalf("Watch: %v", err)
+		t.Fatalf("WatchRecords: %v", err)
 	}
 
 	cancel()
 	select {
-	case _, open := <-events:
+	case _, open := <-records:
 		if open {
 			t.Error("a cancelled watcher still received an event")
 		}
@@ -238,95 +238,13 @@ func TestAWatcherIsReleasedWhenItsContextEnds(t *testing.T) {
 	mustAppend(t, appender, api.ConfigurationOpened{ConfigID: 1, Opened: epoch})
 }
 
-// TestAWatcherThatFallsBehindIsDisconnected: the alternative — blocking — would
-// put a stalled consumer on the packager's write path.
-//
-// Falling behind has to be forced rather than hoped for, and the count is the
-// whole trick. Watch stacks two buffers — the Record channel WatchRecords hands
-// out, and the event channel its forwarder fills — plus the one record the
-// forwarder holds between the two. A watcher that keeps up keeps both of them
-// short, and *stays connected*, which is correct behaviour and not what this
-// test is about: with only watcherBuffer+10 appends the forwarder can absorb
-// every one of them, nothing is ever dropped, nothing closes the channel, and a
-// consumer ranging over it waits forever. So append past the whole chain's
-// capacity, and read nothing until the writer is done, so a drop is arithmetic
-// rather than a race.
-func TestAWatcherThatFallsBehindIsDisconnected(t *testing.T) {
-	log := New()
-	appender := openAppender(t, log, 0)
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	events, err := log.Watch(ctx)
-	if err != nil {
-		t.Fatalf("Watch: %v", err)
-	}
-
-	// Two buffers and the record in flight is 2*watcherBuffer+1; ten past that
-	// leaves no interleaving in which every append fits.
-	const appended = 2*watcherBuffer + 10
-	for i := range appended {
-		mustAppend(t, appender, api.FillerOpened{
-			ConfigID: 1,
-			From:     epoch.Add(time.Duration(i) * time.Second),
-		})
-	}
-
-	// A bounded receive, not a range: if a regression stops closing the channel,
-	// this has to fail rather than hang the package for its whole timeout.
-	received := 0
-	for open := true; open; {
-		select {
-		case _, open = <-events:
-			if open {
-				received++
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the watcher was never disconnected after %d appends past its buffer;"+
-				" it received %d events and the channel is still open", appended, received)
-		}
-	}
-	// The bound is the whole chain's capacity, which is what the comment above
-	// derives and what this assertion used to contradict: it read watcherBuffer,
-	// so it passed only in the interleavings where the forwarder loses the race
-	// and never gets a record into the event channel before the Record channel
-	// fills. Measured over 300 runs, 293 delivered exactly watcherBuffer and
-	// seven delivered between 102 and 127 — every one of them inside this bound
-	// and every one of them a failure under the old number. A flaky assertion in
-	// a backpressure test is worse than none: it trains a reader to re-run.
-	//
-	// The two numbers say different things and both are the point. The upper
-	// bound is that a slow watcher cannot make the writer buffer without limit —
-	// the property blocking would spend. The lower one is that a drop really
-	// happened, because a bound alone is satisfied by a watcher that stayed
-	// connected and got everything, which is the outcome this test exists to
-	// rule out.
-	if capacity := 2*watcherBuffer + 1; received > capacity {
-		t.Errorf("the watcher received %d events; two %d-event buffers and the record"+
-			" in flight bound it at %d", received, watcherBuffer, capacity)
-	}
-	if received >= appended {
-		t.Errorf("the watcher received all %d events, so nothing was ever dropped"+
-			" and the disconnect this test is about did not happen", appended)
-	}
-
-	// The log itself is complete: a disconnected watcher recovers with Query.
-	all, err := log.Query(epoch, epoch.Add(time.Hour))
-	if err != nil {
-		t.Fatalf("Query: %v", err)
-	}
-	if got, want := len(all), appended; got != want {
-		t.Errorf("the log holds %d events, want %d — a slow watcher lost the writer's rows", got, want)
-	}
-}
-
-// TestARecordWatcherThatStopsReadingIsDisconnected covers the same policy one
-// level down, where the writer is the one enforcing it. Watch's forwarder absorbs
-// a buffer's worth on its consumer's behalf, so the test above exercises the
-// forwarder's drop; this one overruns the single Record buffer the fan-out writes
-// into (inproc.go's append path), which is what a WatchRecords consumer — the
-// monitor, or a follower adopting a leader's log — actually sits behind. Nothing
-// reads here until the appends are done, so the overrun is not a race.
+// TestARecordWatcherThatStopsReadingIsDisconnected: the alternative — blocking —
+// would put a stalled consumer on the packager's write path. This overruns the
+// single Record buffer the fan-out writes into (inproc.go's append path), which
+// is what a WatchRecords consumer — the monitor, or a follower adopting a
+// leader's log — actually sits behind. Nothing reads here until the appends are
+// done, so the overrun is not a race; a disconnected watcher recovers by
+// querying for what it missed, then watching again.
 func TestARecordWatcherThatStopsReadingIsDisconnected(t *testing.T) {
 	log := New()
 	appender := openAppender(t, log, 0)
@@ -424,28 +342,28 @@ func TestClosingTheTimelineReleasesEverything(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	events, err := log.Watch(ctx)
+	records, err := log.WatchRecords(ctx)
 	if err != nil {
-		t.Fatalf("Watch: %v", err)
+		t.Fatalf("WatchRecords: %v", err)
 	}
 
 	if closeErr := log.Close(); closeErr != nil {
 		t.Fatalf("Close: %v", closeErr)
 	}
-	if _, open := <-events; open {
+	if _, open := <-records; open {
 		t.Error("a watcher on a closed timeline received an event")
 	}
 	if appendErr := appender.Append(api.FillerOpened{ConfigID: 1, From: epoch}); !errors.Is(appendErr, ErrClosed) {
 		t.Errorf("appending to a closed timeline returned %v, want %v", appendErr, ErrClosed)
 	}
-	if _, watchErr := log.Watch(ctx); !errors.Is(watchErr, ErrClosed) {
+	if _, watchErr := log.WatchRecords(ctx); !errors.Is(watchErr, ErrClosed) {
 		t.Errorf("watching a closed timeline returned %v, want %v", watchErr, ErrClosed)
 	}
 }
 
-// TestAllReturnsTheLogInAppendOrder: the projection path takes the whole log,
-// and taking a copy is what keeps a caller from mutating it.
-func TestAllReturnsTheLogInAppendOrder(t *testing.T) {
+// TestRecordsReturnsACopyInAppendOrder: the projection path takes the whole
+// log, and taking a copy is what keeps a caller from mutating it.
+func TestRecordsReturnsACopyInAppendOrder(t *testing.T) {
 	log := New()
 	appender := openAppender(t, log, 0)
 	mustAppend(t, appender,
@@ -453,12 +371,12 @@ func TestAllReturnsTheLogInAppendOrder(t *testing.T) {
 		api.IntervalOpened{ConfigID: 1, IntervalID: 1, Opened: epoch},
 	)
 
-	all := log.All()
+	all := log.Records()
 	if len(all) != 2 {
-		t.Fatalf("All returned %d events, want 2", len(all))
+		t.Fatalf("Records returned %d records, want 2", len(all))
 	}
-	all[0] = nil
-	if again := log.All(); again[0] == nil {
-		t.Error("All handed out the log itself; a caller mutated it")
+	all[0] = Record{}
+	if again := log.Records(); again[0].Event == nil {
+		t.Error("Records handed out the log itself; a caller mutated it")
 	}
 }

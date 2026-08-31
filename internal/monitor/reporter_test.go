@@ -70,25 +70,6 @@ func TestFreshnessIsMeasuredAgainstTheInjectedClock(t *testing.T) {
 	}
 }
 
-// TestAChannelsSeriesDisappearWithTheChannel: a series cannot go stale, because a
-// channel that stops being reported stops existing in the export rather than
-// freezing at its last value.
-func TestAChannelsSeriesDisappearWithTheChannel(t *testing.T) {
-	health := NewHealth(timing.NewScriptedClock(healthEpoch))
-	health.Channel("ch-a").SegmentProduced("v720", 1, healthEpoch)
-	health.Channel("ch-b").SegmentProduced("v720", 1, healthEpoch)
-
-	health.Forget("ch-a")
-
-	exported := scrape(t, health)
-	if strings.Contains(exported, `channel="ch-a"`) {
-		t.Errorf("a forgotten channel is still exported:\n%s", exported)
-	}
-	if !strings.Contains(exported, `channel="ch-b"`) {
-		t.Errorf("forgetting one channel dropped another:\n%s", exported)
-	}
-}
-
 // TestAReporterSurvivesARestart: a supervised rebuild asks for the channel's handle
 // again, and the channel's series continue rather than resetting — a restart is not
 // a new channel.
@@ -265,8 +246,8 @@ func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 		t.Errorf("a channel with no anchor exports an anchor series:\n%s", exported)
 	}
 
-	arrival.Anchored("arrival-time", false)
-	inband.Anchored("cmaf-ingest-tfdt", true)
+	arrival.Anchored("arrival-time")
+	inband.Anchored("cmaf-ingest-tfdt")
 
 	exported := scrape(t, health)
 	if !strings.Contains(exported,
@@ -274,8 +255,10 @@ func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 		t.Errorf("arrival-time anchoring is not flagged:\n%s", exported)
 	}
 	if !strings.Contains(exported,
-		`fluxpackr_channel_anchor_nondeterministic{channel="ch-inband",source="cmaf-ingest-tfdt"} 0`) {
-		t.Errorf("a deterministic anchor has no series to compare against:\n%s", exported)
+		`fluxpackr_channel_anchor_nondeterministic{channel="ch-inband",source="cmaf-ingest-tfdt"} 1`) {
+		// Every anchor this build accepts is arrival time, so every anchored
+		// channel is flagged; the source label says which vocabulary word did it.
+		t.Errorf("an anchored channel has no series:\n%s", exported)
 	}
 }
 
@@ -340,4 +323,66 @@ func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 	if !strings.Contains(exported, `fluxpackr_reanchors_total{channel="ch-a"} 2`) {
 		t.Errorf("the re-anchor counter did not move:\n%s", exported)
 	}
+}
+
+func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+
+	reporter.IngestClockSkew("v720", 125*time.Millisecond)
+	reporter.AVDrift(42 * time.Millisecond)
+	reporter.IngestJitter("hi", 7*time.Millisecond)
+	reporter.Reordered("hi", 3)
+	reporter.FormatChanged("v720", 2)
+
+	exported := scrape(t, health)
+	wants := []string{
+		`fluxpackr_ingest_clock_skew_seconds{channel="ch-a",track="v720"} 0.125`,
+		`fluxpackr_av_drift_seconds{channel="ch-a"} 0.042`,
+		`fluxpackr_ingest_jitter_seconds{channel="ch-a",input="hi"} 0.007`,
+		`fluxpackr_ingest_reordered_packets_total{channel="ch-a",input="hi"} 3`,
+		`fluxpackr_format_changes_total{channel="ch-a",track="v720"} 2`,
+	}
+	for _, want := range wants {
+		if !strings.Contains(exported, want) {
+			t.Errorf("missing %q:\n%s", want, exported)
+		}
+	}
+}
+
+func TestChannelStateTimeUsesTheInjectedClockAndResetsOnTransition(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	reporter := health.Channel("ch-a")
+
+	reporter.State(ChannelLive)
+	clock.Advance(3 * time.Second)
+	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="LIVE"`); got != 3 {
+		t.Fatalf("LIVE time = %v, want 3", got)
+	}
+
+	reporter.State(ChannelDegraded)
+	clock.Advance(2 * time.Second)
+	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="DEGRADED"`); got != 2 {
+		t.Fatalf("DEGRADED time = %v, want 2", got)
+	}
+	if got := labelledGauge(t, health, "fluxpackr_channel_state_time_seconds", `state="LIVE"`); got != 0 {
+		t.Fatalf("inactive LIVE time = %v, want 0", got)
+	}
+}
+
+func labelledGauge(t *testing.T, health *Health, name, label string) float64 {
+	t.Helper()
+	for line := range strings.SplitSeq(scrape(t, health), "\n") {
+		if strings.HasPrefix(line, name+"{") && strings.Contains(line, label) {
+			fields := strings.Fields(line)
+			value, err := strconv.ParseFloat(fields[1], 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+	}
+	t.Fatalf("no %s series with %s", name, label)
+	return 0
 }

@@ -35,11 +35,9 @@ export const SCENARIOS = Object.freeze([
   "dvr-seek",
 ]);
 
-// The plan's ledger vocabulary (29-plan-test-improvements.md Phase 7 §7.1).
-// drive.mjs only ever produces the first four; the last three are recorded by
-// hand in docs/verification-runbook.md, not emitted by this driver, but are
-// listed here so `outcomeForExpectation` can validate `--expect-verdict`
-// against the one true vocabulary rather than a second copy of it.
+// The verification ledger vocabulary. The driver emits the first four while
+// the remaining lifecycle verdicts are recorded by hand. Keeping all of them
+// here lets the CLI validate --expect-verdict against the shared vocabulary.
 export const VERDICTS = Object.freeze([
   "passed",
   "measured-not-passed",
@@ -50,9 +48,15 @@ export const VERDICTS = Object.freeze([
   "closed-regression-guarded",
 ]);
 
+export function validateExpectedVerdict(verdict) {
+  if (verdict == null) return null;
+  if (VERDICTS.includes(verdict)) return verdict;
+  throw new Error(`--expect-verdict must be one of: ${VERDICTS.join(", ")}; got ${verdict}`);
+}
+
 // Scenarios whose mutation only the origin side can perform (cut a leg,
 // stop/restart ffmpeg, restart the feed at new sizes) — see
-// internal/live/harness_live_test.go's stopRelay/restartRelay, stopFeed/
+// internal/live/harness_live_test.go's cutLeg/restoreLeg, stopFeed/
 // restartFeed, startFeedWithSizes. Everything else is player-API-only and
 // needs no --control endpoint.
 export const CONTROL_SCENARIOS = Object.freeze([
@@ -488,6 +492,19 @@ export function killRenditionPreconditionVerdict(settleOutcome, { leg, targetHei
   };
 }
 
+export function killRenditionOutcome(recovery, { targetHeight, atCut, atEnd }) {
+  if (!atEnd || atEnd.held) return recovery;
+  const escaped = `the player escaped the dead rendition: pinned to ${targetHeight}p ` +
+    `(level ${atCut.level}, auto false) at the cut, ended at height ${atEnd.height} with auto ${atEnd.auto}`;
+  if (recovery.verdict !== "passed") return { ...recovery, reason: `${recovery.reason}; ${escaped}` };
+  return {
+    ...recovery,
+    verdict: "measured-not-passed",
+    status: "failed",
+    reason: `${escaped}; continued playback therefore does not prove tolerance while pinned`,
+  };
+}
+
 // --- a stable-playback precondition for scenarios that mutate the whole
 // feed (encoder-restart, reconfiguration) -------------------------------
 //
@@ -682,104 +699,28 @@ export function evaluateReconfigurationRecovery({
   minObservationSeconds = freezeSeconds + maxOnsetSeconds,
   stallGraceSeconds = STALL_GRACE_SECONDS,
 }) {
-  const unfailable = unfailableWindowVerdict({ freezeSeconds, minObservationSeconds, timeoutSeconds });
-  if (unfailable) return unfailable;
-  if (samples.length === 0) {
-    return { verdict: null, status: "pending", reason: "no samples yet" };
-  }
-  const last = samples[samples.length - 1];
-  if (fatalSinceBaseline(baseline, last)) {
-    return {
-      verdict: "measured-not-passed",
-      status: "failed",
-      reason: "fatal error after the reconfiguration boundary",
-      evidence: { fatalErrors: last.fatalErrors },
-    };
-  }
-  const elapsedTotal = elapsedSeconds(mutateSnapshot, last);
-  let windowStart = samples[0];
-  for (let i = samples.length - 1; i >= 0; i--) {
-    if (elapsedSeconds(samples[i], last) >= freezeSeconds) {
-      windowStart = samples[i];
-      break;
-    }
-  }
-  const haveFullWindow = elapsedSeconds(windowStart, last) >= freezeSeconds - 0.5;
-  const frozen = haveFullWindow && !timeAdvanced(windowStart, last, 0.5);
-  if (frozen) {
-    if (elapsedTotal < timeoutSeconds) {
-      return { verdict: null, status: "pending", reason: "currentTime frozen so far; still inside the timeout" };
-    }
-    return {
-      verdict: "measured-not-passed",
-      status: "failed",
-      reason: `currentTime frozen for at least ${freezeSeconds}s across the reconfiguration boundary and did not recover within ${timeoutSeconds}s`,
-      evidence: { frozenAt: windowStart.currentTime, elapsedTotal },
-    };
-  }
-  if (!timeAdvanced(mutateSnapshot, last, 2)) {
-    if (elapsedTotal < timeoutSeconds) {
-      return { verdict: null, status: "pending", reason: "currentTime has not yet advanced past the boundary" };
-    }
-    return {
-      verdict: "measured-not-passed",
-      status: "failed",
-      reason: "currentTime never advanced past the reconfiguration boundary",
-      evidence: { before: mutateSnapshot.currentTime, after: last.currentTime },
-    };
-  }
-  const currentHeight = heightOf(last, player);
-  const onNewLadder = Array.isArray(newHeights) && newHeights.includes(currentHeight);
-  if (!onNewLadder) {
-    if (elapsedTotal < timeoutSeconds) {
-      return { verdict: null, status: "pending", reason: "decoder height is not yet one of the newly encoded ladder's heights" };
-    }
-    return {
-      verdict: "measured-not-passed",
-      status: "failed",
-      reason: "decoder height never matched any rendition of the newly encoded ladder",
-      evidence: { got: currentHeight, newHeights },
-    };
-  }
-  const fragmentRequestsAtMutation = mutateSnapshot.fragmentRequests;
-  const fragmentRequestsNow = last.fragmentRequests;
-  if (!(fragmentRequestsNow > fragmentRequestsAtMutation)) {
-    if (elapsedTotal < timeoutSeconds) {
-      return { verdict: null, status: "pending", reason: "no fragment request observed since the boundary yet -- may still be coasting on buffer" };
-    }
-    return {
-      verdict: "measured-not-passed",
-      status: "failed",
-      reason: "no fragment request followed the reconfiguration boundary -- playback may be coasting on already-buffered content rather than decoding the new Configuration",
-      evidence: { fragmentRequestsAtMutation, fragmentRequestsNow },
-    };
-  }
-  const stalled = stallSecondsAtEnd(samples);
-  if (stalled >= stallGraceSeconds) {
-    if (elapsedTotal < timeoutSeconds) {
-      return {
-        verdict: null,
-        status: "pending",
-        reason: `currentTime has been standing still for ${stalled.toFixed(1)}s; a freeze may be underway, so nothing is settled yet`,
-      };
-    }
-    return {
-      verdict: "measured-not-passed",
-      status: "failed",
-      reason: `currentTime had been standing still for ${stalled.toFixed(1)}s when the ${timeoutSeconds}s observation budget ran out — short of the ${freezeSeconds}s freeze window, so this is a stall still in progress rather than a confirmed freeze, and either way it is not recovery`,
-      evidence: { stallSeconds: stalled, freezeSeconds, elapsedTotal, currentTime: last.currentTime },
-    };
-  }
-  if (elapsedTotal < minObservationSeconds) {
-    return { verdict: null, status: "pending", reason: "healthy so far, but the minimum observation window has not elapsed yet" };
-  }
-  const advancedTotal = advancedSeconds(mutateSnapshot, last);
-  return {
-    verdict: "passed",
-    status: "settled",
-    reason: `observed for ${elapsedTotal.toFixed(1)}s after the reconfiguration boundary, over which currentTime advanced ${advancedTotal.toFixed(1)}s, on a rendition from the new ladder (${currentHeight}p), with a fragment request after the boundary, no fatal error or freeze, and the playhead moving at the last sample`,
-    evidence: { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: currentHeight, newHeights, fragmentRequestsAtMutation, fragmentRequestsNow },
-  };
+  return evaluateRecoveryAfterMutation({
+    player, baseline, mutateSnapshot, samples, freezeSeconds, timeoutSeconds,
+    maxOnsetSeconds, minObservationSeconds, stallGraceSeconds,
+    validateRecovery: ({ last, elapsedTotal }) => {
+      const currentHeight = heightOf(last, player);
+      if (!Array.isArray(newHeights) || !newHeights.includes(currentHeight)) {
+        return elapsedTotal < timeoutSeconds
+          ? { verdict: null, status: "pending", reason: "decoder height is not yet one of the newly encoded ladder's heights" }
+          : { verdict: "measured-not-passed", status: "failed", reason: "decoder height never matched any rendition of the newly encoded ladder", evidence: { got: currentHeight, newHeights } };
+      }
+      if (!(last.fragmentRequests > mutateSnapshot.fragmentRequests)) {
+        return elapsedTotal < timeoutSeconds
+          ? { verdict: null, status: "pending", reason: "no fragment request observed since the boundary yet -- may still be coasting on buffer" }
+          : { verdict: "measured-not-passed", status: "failed", reason: "no fragment request followed the reconfiguration boundary -- playback may be coasting on already-buffered content rather than decoding the new Configuration", evidence: { fragmentRequestsAtMutation: mutateSnapshot.fragmentRequests, fragmentRequestsNow: last.fragmentRequests } };
+      }
+      return null;
+    },
+    describePass: ({ elapsedTotal, advancedTotal, stalled, last }) => ({
+      reason: `observed for ${elapsedTotal.toFixed(1)}s after the reconfiguration boundary, over which currentTime advanced ${advancedTotal.toFixed(1)}s, on a rendition from the new ladder (${heightOf(last, player)}p), with a fragment request after the boundary, no fatal error or freeze, and the playhead moving at the last sample`,
+      evidence: { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: heightOf(last, player), newHeights, fragmentRequestsAtMutation: mutateSnapshot.fragmentRequests, fragmentRequestsNow: last.fragmentRequests },
+    }),
+  });
 }
 
 // --- DVR seek --------------------------------------------------------------
@@ -791,41 +732,56 @@ export function evaluateReconfigurationRecovery({
 // inconclusive-harness: the call either reaches the network (fragmentRequests
 // grows and playback resumes at the target) or it does not, and both are
 // real findings about the player under test, not about the driver.
-export function evaluateDvrSeek({ player, before, atSeek, after, targetTime, tolerance = 3 }) {
-  if (fatalSinceBaseline(before, after)) {
+export function evaluateDvrSeek({
+  player,
+  before,
+  atSeek,
+  after = null,
+  samples = after ? [after] : [],
+  targetTime,
+  tolerance = 3,
+  timeoutSeconds = 0,
+}) {
+  if (samples.length === 0) {
+    return { verdict: null, status: "pending", reason: "no samples yet" };
+  }
+  const observations = [atSeek, ...samples];
+  const last = observations[observations.length - 1];
+  if (observations.some((sample) => fatalSinceBaseline(before, sample))) {
     return {
       verdict: "measured-not-passed",
       status: "failed",
       reason: "fatal error after DVR seek",
-      evidence: { fatalErrors: after.fatalErrors },
+      evidence: { fatalErrors: last.fatalErrors },
     };
   }
-  const fragmentsIssued = after.fragmentRequests > atSeek.fragmentRequests;
-  // Reached-target is judged against `atSeek` -- the sample taken
-  // immediately after the seek call -- not `after`, which is deliberately
-  // taken a settle-window later so resumedPlayback below has something to
-  // measure. Comparing `after.currentTime` to the target instead would fail
-  // a seek that landed exactly on target and then correctly kept playing:
-  // measured directly against real Chrome, a working seek reported
-  // currentTime == targetTime at atSeek and ~6s further at after, which is
-  // resumed playback working as intended, not a missed target.
-  const reachedTarget = Math.abs(atSeek.currentTime - targetTime) <= tolerance;
-  const resumedPlayback = timeAdvanced(atSeek, after, 1);
-  if (reachedTarget && fragmentsIssued && resumedPlayback) {
+  // Compare with the pre-call snapshot so a request already visible in
+  // atSeek still counts as a request caused by the seek.
+  const fragmentsIssued = last.fragmentRequests > before.fragmentRequests;
+  // The seek may land synchronously or on a later poll. Remember the first
+  // sample at the target, then require playback to advance from there.
+  const reachedAt = observations.find((sample) => Math.abs(sample.currentTime - targetTime) <= tolerance);
+  const resumedPlayback = reachedAt ? timeAdvanced(reachedAt, last, 1) : false;
+  if (reachedAt && fragmentsIssued && resumedPlayback) {
     return {
       verdict: "passed",
       status: "settled",
       reason: "seek resolved against the manifest timeline and playback resumed",
       evidence: {
         targetTime,
-        currentTime: after.currentTime,
-        fragmentsIssued: after.fragmentRequests - atSeek.fragmentRequests,
+        reachedAt: reachedAt.currentTime,
+        currentTime: last.currentTime,
+        fragmentsIssued: last.fragmentRequests - before.fragmentRequests,
       },
     };
   }
+  const elapsed = elapsedSeconds(atSeek, last);
   let reason = "playback did not resume after the seek";
   if (!fragmentsIssued) reason = "player.seek() issued no fragment request for the new position";
-  else if (!reachedTarget) reason = "currentTime never reached the seek target";
+  else if (!reachedAt) reason = "currentTime never reached the seek target";
+  if (elapsed < timeoutSeconds) {
+    return { verdict: null, status: "pending", reason };
+  }
   return {
     verdict: "measured-not-passed",
     status: "failed",
@@ -833,9 +789,11 @@ export function evaluateDvrSeek({ player, before, atSeek, after, targetTime, tol
     evidence: {
       targetTime,
       currentTimeAtSeek: atSeek.currentTime,
-      currentTimeAfter: after.currentTime,
+      currentTimeAfter: last.currentTime,
+      fragmentRequestsBefore: before.fragmentRequests,
       fragmentRequestsAtSeek: atSeek.fragmentRequests,
-      fragmentRequestsAfter: after.fragmentRequests,
+      fragmentRequestsAfter: last.fragmentRequests,
+      elapsed,
     },
   };
 }
@@ -878,6 +836,8 @@ export function evaluateRecoveryAfterMutation({
   // of it that makes the sentence above true.
   minObservationSeconds = freezeSeconds + maxOnsetSeconds,
   stallGraceSeconds = STALL_GRACE_SECONDS,
+  validateRecovery = null,
+  describePass = null,
 }) {
   const unfailable = unfailableWindowVerdict({ freezeSeconds, minObservationSeconds, timeoutSeconds });
   if (unfailable) return unfailable;
@@ -936,6 +896,8 @@ export function evaluateRecoveryAfterMutation({
       evidence: { before: mutateSnapshot.currentTime, after: last.currentTime },
     };
   }
+  const validation = validateRecovery ? validateRecovery({ last, elapsedTotal }) : null;
+  if (validation) return validation;
   // A pass may not be issued while the playhead is standing still, however
   // healthy everything else looks and however much time has elapsed. This is
   // the gate the 34s-against-a-38.3s-freeze pass went through unimpeded.
@@ -959,11 +921,12 @@ export function evaluateRecoveryAfterMutation({
     return { verdict: null, status: "pending", reason: "healthy so far, but the minimum observation window has not elapsed yet" };
   }
   const advancedTotal = advancedSeconds(mutateSnapshot, last);
+  const described = describePass ? describePass({ elapsedTotal, advancedTotal, stalled, last }) : null;
   return {
     verdict: "passed",
     status: "settled",
-    reason: `observed for ${elapsedTotal.toFixed(1)}s after the mutation, over which currentTime advanced ${advancedTotal.toFixed(1)}s, with no fatal error, no freeze, and the playhead moving at the last sample`,
-    evidence: { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: heightOf(last, player) },
+    reason: described?.reason || `observed for ${elapsedTotal.toFixed(1)}s after the mutation, over which currentTime advanced ${advancedTotal.toFixed(1)}s, with no fatal error, no freeze, and the playhead moving at the last sample`,
+    evidence: described?.evidence || { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: heightOf(last, player) },
   };
 }
 
@@ -974,6 +937,10 @@ export function evaluateRecoveryAfterMutation({
 // was unreachable, or the server explicitly refused the action.
 export function blockedNotFailedVerdict(reason, evidence = {}) {
   return { verdict: "blocked-not-failed", status: "blocked", reason, evidence };
+}
+
+export function inconclusiveHarnessVerdict(reason, evidence = {}) {
+  return { verdict: "inconclusive-harness", status: "failed", reason, evidence };
 }
 
 // --- combining verdicts across players and repeats ----------------------
@@ -1015,4 +982,28 @@ export function outcomeForExpectation(actualVerdict, expectedVerdict) {
       ? `verdict matched the expectation (${expectedVerdict})`
       : `expected verdict ${expectedVerdict}, got ${actualVerdict} -- a superseded finding is news, not a silent pass`,
   };
+}
+
+export function soakCompletion({ soakSeconds, startedAtMs, finishedAtMs, harnessError = null }) {
+  if (soakSeconds === 0) return { required: false, complete: true };
+  const elapsedSeconds = Math.max(0, (finishedAtMs - startedAtMs) / 1000);
+  const remainingSeconds = Math.max(0, soakSeconds - elapsedSeconds);
+  const complete = remainingSeconds === 0;
+  return {
+    required: true,
+    complete,
+    requestedSeconds: soakSeconds,
+    elapsedSeconds,
+    remainingSeconds,
+    reason: complete
+      ? null
+      : `${harnessError || "run ended before the soak deadline"}; soak stopped ${remainingSeconds.toFixed(1)}s short of the requested duration`,
+  };
+}
+
+export function outcomeForRun(actualVerdict, expectedVerdict, completion) {
+  if (completion.required && !completion.complete) {
+    return { ok: false, message: `soak incomplete: ${completion.reason}` };
+  }
+  return outcomeForExpectation(actualVerdict, expectedVerdict);
 }

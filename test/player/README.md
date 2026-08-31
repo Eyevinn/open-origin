@@ -7,7 +7,7 @@ through the same proxy so its requests show up in the same log. `package.json` a
 `package-lock.json` pin the two JS libraries (and Playwright, for driving Chrome — see below).
 
 They are here rather than in a shell history for the same reason `hack/tsfeed` and
-`docs/ffmpeg-references.md` are: a verification run nobody else can repeat is a verification run
+`docs/internal/ffmpeg-references.md` are: a verification run nobody else can repeat is a verification run
 that proves nothing.
 
 Python 3 only for the server — no packages, no virtualenv.
@@ -41,7 +41,7 @@ their own small dependencies.
 
 ## Why a proxy
 
-`internal/output/origin.go` serves five routes and no static files, and nothing in M1 asks it for
+`internal/output/origin.go` serves seven routes and no static files, and nothing in M1 asks it for
 `Access-Control-Allow-Origin`. That splits the players in two:
 
 - **Safari's native HLS engine needs nothing.** A media element loads a media resource without a
@@ -100,11 +100,10 @@ not define the harness surface it needs) — then `hack/origin-down.txt`, then e
 is launched.
 
 **The hint is one committed file, not three copies.** `hack/origin-down.txt` is read at run time by
-`drive-safari.py` (`origin_down_hint`) and `preflight.mjs` (`originDownHint`), and `cat`'d by the
+`drive-safari.py` (`origin_down_hint`) and `drive.mjs` (`originDownHint`), and `cat`'d by the
 Makefile's `conformance` guard. Three copies of an operator instruction in three languages is the
-shape that drifts until they disagree about which port `serve.py` listens on; `preflight.test.mjs`
-and `test_drive_safari.py` each assert their side prints the committed file rather than a copy of
-its words.
+shape that drifts until they disagree about which port `serve.py` listens on; `test_drive_safari.py`
+asserts its side prints the committed file rather than a copy of its words.
 
 Both browser lanes also check the page for the surface their driver depends on —
 `window.fluxpackrHarness` for `index.html`, `window.fluxpackrNative` for `native.html` — so a
@@ -210,24 +209,20 @@ Two things that decide whether such a run measures anything:
   (`DEFAULT_CAP_BPS` in `drive.mjs`) remains `abr-settle`'s default only, because that scenario just
   needs *some* rendition below the top and a too-high cap for it fails loudly (never settles below
   top) rather than silently. `kill-rendition` never uses that constant: it derives a cap from the
-  ladder actually being served (`deriveCapBps` in `assertions.mjs`), or accepts one explicitly via
-  `--cap-bps` if you supply it alongside `--target-height`.
+  ladder actually being served (`deriveCapBps` in `assertions.mjs`).
 
 ## `drive.mjs` — a pinned Chrome driver with six committed scenarios
 
 ```bash
 node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
   --scenario abr-settle [--repeat 3] [--player hls|dash|both] \
-  [--cap-bps 2200000] [--control http://127.0.0.1:9100] \
-  [--expect-verdict measured-not-passed] [--timeout-seconds 45] [--headed]
+  [--control http://127.0.0.1:9100] \
+  [--expect-verdict measured-not-passed] [--soak-seconds 7200]
 
-# kill-rendition: resolves --target-leg's encoded height from GET /leg-map,
-# --rendition-map, or --target-height (in that priority), then derives the
-# cap that puts it in play.
+# kill-rendition: resolves the lo leg's encoded height from the control
+# endpoint's GET /leg-map, then derives the cap that puts it in play.
 node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
-  --scenario kill-rendition --control http://127.0.0.1:9100 \
-  [--target-leg lo] [--target-height 540] \
-  [--rendition-map '{"hi":1080,"mid":720,"lo":540}']
+  --scenario kill-rendition --control http://127.0.0.1:9100
 
 node hack/player/drive.mjs --help
 ```
@@ -265,6 +260,16 @@ failure on one of three runs is real evidence and is not averaged away by the ot
 Every attempt's structured snapshots are included in the JSON result printed on stdout, not just the
 final verdict.
 
+`--soak-seconds` adds a minimum wall-clock window for long-running evidence. The driver keeps
+starting fresh attempts until both the repeat count and the soak window are satisfied; it does not
+stretch one browser context for hours. This is the player-side primitive a later composed macOS
+lane can use, not that lane itself. The report includes the requested window, actual attempt count,
+start/end timestamps and elapsed duration beside the retained per-attempt snapshots, so a long run
+is both machine-readable and attributable. A player-only attempt that raises is retained as
+`inconclusive-harness` and the soak continues with a fresh context. A control scenario stops after
+retaining such an attempt because its origin may be between opposite mutations; continuing against
+unknown origin state would create evidence, not recover it.
+
 **`--expect-verdict` makes that verdict the success condition, not a label.** Without it, `drive.mjs`
 exits 0 only when the combined verdict is `passed`. With `--expect-verdict measured-not-passed`, it
 exits 0 only when the combined verdict *is* `measured-not-passed` — so a known-failing scenario that
@@ -279,7 +284,7 @@ expected also fails loudly rather than being treated as an equivalent "still red
 It calls a small HTTP control endpoint instead, supplied with `--control <url>`. This section is the
 exact, complete specification; the composed live-player test (`internal/live/player_live_test.go`)
 implements the server side of it against `internal/live/harness_live_test.go`'s
-`stopRelay`/`restartRelay`, `stopFeed`/`restartFeed`, and `startFeedWithSizes(hi, mid, lo)`.
+`cutLeg`/`restoreLeg`, `stopFeed`/`restartFeed`, and `startFeedWithSizes(hi, mid, lo)`.
 
 Transport: HTTP/1.1, JSON request and response bodies, `Content-Type: application/json` on both
 sides. Every action is `POST <control>/actions/<action>`.
@@ -301,16 +306,16 @@ never assumed.
 
 | Action | Method + path | Request body | Success response | Maps to |
 |---|---|---|---|---|
-| `cut-rendition` | `POST /actions/cut-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "cut-rendition", "rendition": "lo"}` | `h.stopRelay()` |
-| `restore-rendition` | `POST /actions/restore-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "restore-rendition", "rendition": "lo"}` | `h.restartRelay()` |
+| `cut-rendition` | `POST /actions/cut-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "cut-rendition", "rendition": "lo"}` | `h.cutLeg("lo")` |
+| `restore-rendition` | `POST /actions/restore-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "restore-rendition", "rendition": "lo"}` | `h.restoreLeg("lo")` |
 | `stop-encoder` | `POST /actions/stop-encoder` | `{}` | `200 {"ok": true, "action": "stop-encoder"}` | `h.stopFeed()` |
 | `restart-encoder` | `POST /actions/restart-encoder` | `{}` | `200 {"ok": true, "action": "restart-encoder"}` | `h.restartFeed()` |
 | `reconfigure-encoder` | `POST /actions/reconfigure-encoder` | `{"sizes": {"hi": "640x360", "mid": "480x270", "lo": "320x180"}}` | `200 {"ok": true, "action": "reconfigure-encoder", "sizes": {...}}` | `h.startFeedWithSizes(hi, mid, lo)` |
-| `leg-map` (optional) | `GET /leg-map` | — | `200 {"hi": 1080, "mid": 720, "lo": 540}` | reports the *encoded height* each leg name actually feeds |
+| `leg-map` | `GET /leg-map` | — | `200 {"hi": 1080, "mid": 720, "lo": 540}` | reports the *encoded height* each leg name actually feeds |
 
-`kill-rendition` names `--target-leg` (default `"lo"`) — one of the legs `stopRelay`/`restartRelay`
-knows how to relay. `reconfigure-encoder`'s `sizes` are three `WxH` strings, one per leg, in
-`startFeedWithSizes`'s own argument order.
+`kill-rendition` always cuts the `lo` leg — the one leg the composed control server implements.
+`reconfigure-encoder`'s `sizes` are three `WxH` strings, one per leg, in `startFeedWithSizes`'s own
+argument order.
 
 **`GET /leg-map` exists because a leg name is nominal and the encoded height is not, and that
 mapping is config-specific.** `examples/abr-ladder.cue` names `hi`/`mid`/`lo` `v1080`/`v720`/`v540`
@@ -318,11 +323,10 @@ and genuinely encodes them at those sizes. `hack/live/ladder.cue.tmpl` names the
 same way but feeds them through `internal/live/harness_live_test.go`'s
 `startFeedWithSizes("640x360", "480x270", "320x180")` — so under that template `lo` is actually
 **180p**, not 540p, and its declared bandwidth is `900000`, not `1412000`. `kill-rendition` needs to
-know which rung `--target-leg` actually feeds before it can derive a cap or wait for a settle, and
-the control endpoint — which started the encoder — is the authority on that mapping. A control
-server that predates this endpoint (or a run with no `--control` at all) is not an error: `drive.mjs`
-falls back to an explicit `--rendition-map` or `--target-height`, and only reports
-`blocked-not-failed` if none of the three resolve.
+know which rung the `lo` leg actually feeds before it can derive a cap or wait for a settle, and
+the control endpoint — which started the encoder — is the authority on that mapping: it started the
+encoder. A control server that does not serve `GET /leg-map` makes `kill-rendition` report
+`blocked-not-failed`, by name, rather than guess a height.
 
 **Refusal, defined once and read the same way everywhere.** Any action the driver cannot get a `2xx`
 response for — a non-2xx status with `{"ok": false, "action": "...", "error": "<reason>"}` (e.g.
@@ -342,12 +346,9 @@ register, `restart-encoder`; one `reconfigure-encoder` — and never calls an ac
 intervening opposite action. A control server is not required to reject a duplicate or out-of-order
 call specially; refusing it in the general shape above is enough.
 
-**`GET /leg-map` is metadata, not a mutation, and is read differently.** A non-2xx status, an
-unreachable endpoint, or a `--control` server that simply does not implement it are all treated the
-same way — "this mapping is unresolved, fall back to `--rendition-map` or `--target-height`" — never
-as a scenario-level refusal by themselves. Only when *none* of `--target-height`,
-`--rendition-map`, and `GET /leg-map` resolve a height does `kill-rendition` report
-`blocked-not-failed`.
+**`GET /leg-map` is metadata, not a mutation, and is read differently.** A non-2xx status or an
+unreachable endpoint means the mapping is unresolved; `kill-rendition` then reports
+`blocked-not-failed` naming the missing mapping, never a scenario-level refusal or a guessed height.
 
 ## Known library defect: dash.js startup null-dereference
 
@@ -457,16 +458,14 @@ python3 -m unittest discover -s hack/player -p 'test_*.py'
 `assertions.mjs` holds every pass/fail decision `drive.mjs` makes, as pure functions over
 `window.fluxpackrHarness.snapshot()` shapes — no import from `playwright`, so
 `assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
-`preflight.mjs` follows the same rule for the same reason, so `preflight.test.mjs` covers every
-branch of the shared precondition check — including that the committed `index.html` satisfies it —
-with no Chrome and no network. The Node glob stays quoted so `node` expands it: `node --test <dir>`
+The Node glob stays quoted so `node` expands it: `node --test <dir>`
 treats its argument as a module to run, not a directory to search.
-`test_drive_safari.py` proves `drive-safari.py`'s WebDriver request/response encoding, its snapshot
-verdict logic, session-teardown-on-error, the not-enabled error path, and every branch of the
+`test_drive_safari.py` proves `drive-safari.py`'s snapshot verdict logic,
+session-teardown-on-error, the not-enabled error path, and every branch of the
 preflight and missing-surface reporting above — including that the committed `native.html` satisfies
 the check, so renaming `window.fluxpackrNative` in only one of the two files fails a test here
-rather than a Safari run later. Against fabricated responses: no Safari, no `safaridriver`, no
-network beyond one loopback server the proxy-bypass regression starts for itself.
+rather than a Safari run later. Against fabricated responses via `unittest.mock`: no Safari, no
+`safaridriver`, no network beyond one loopback server the proxy-bypass regression starts for itself.
 
 `hack/` has no `__init__.py` anywhere, so a dotted `python3 -m unittest hack.player.test_drive_safari`
 does not import; `python3 -m unittest discover -s hack/player -p 'test_*.py'` is the form that

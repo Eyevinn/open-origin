@@ -40,7 +40,6 @@ type nodeFacts struct {
 type channelState struct {
 	ID        string `json:"id"`
 	Lifecycle string `json:"lifecycle"`
-	Health    string `json:"health"`
 
 	// Reason is present only for the lifecycles that have one — the admission
 	// reason for rejected, the cause for failed.
@@ -79,7 +78,6 @@ func renderChannel(state hub.State) channelState {
 	rendered := channelState{
 		ID:         string(state.ID),
 		Lifecycle:  string(state.Lifecycle),
-		Health:     string(state.Health),
 		Reason:     state.Reason,
 		Restarts:   state.Restarts,
 		ConfigHash: state.ConfigHash,

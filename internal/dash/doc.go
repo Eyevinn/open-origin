@@ -14,8 +14,14 @@
 // It does not own when a boundary happens. internal/output's writer knows a
 // period broke and appends the event; internal/timeline stores it; this package
 // decides only what DASH makes of the events it is handed. It does not own HLS
-// — the two protocols share segments, not code, and a helper that tries to
-// serve both ends up expressing neither manifest's rules. It does not own bytes
+// — the two renderer packages never import each other. What they do share is
+// the timeline projection in internal/timing (which Configuration owns which
+// grid positions, and the evidence corrections on a listed run): that is
+// timeline arithmetic, not protocol policy, and one projection is what keeps
+// the two documents from disagreeing about where a Configuration ends. A
+// helper that tried to share the *protocol* rules — Period persistence,
+// $Time$ versus $Number$, S runs versus EXT-X-GAP — would end up expressing
+// neither manifest's, and those stay in each package. It does not own bytes
 // (internal/store) and it must not read a clock: rendering time arrives as
 // ManifestInput.NowMS, which is what makes the live and view paths
 // byte-identical by construction (OUT-6, NFR-5).

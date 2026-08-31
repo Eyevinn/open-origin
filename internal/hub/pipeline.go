@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -17,7 +16,7 @@ import (
 // message.
 var ErrStagePanic = errors.New("hub: pipeline stage panicked")
 
-// A channel's pipeline is three function types composed by a builder, and the
+// A channel's pipeline is two function types composed by a builder, and the
 // type of a stage *is* its channel-ownership contract: a stage creates and
 // closes exactly the channel it returns, and can close nothing else because it
 // received its input as a receive-only channel.
@@ -33,24 +32,18 @@ type (
 	// makes "no goroutine left after stop" checkable.
 	Source func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error)
 
-	// Transform consumes one media channel and produces another. It owns and
-	// closes only the channel it returns, and closes it when its input closes or
-	// the context is cancelled.
-	Transform func(ctx context.Context, in <-chan api.MediaUnit) (<-chan api.MediaUnit, error)
-
 	// Sink consumes the last media channel and owns nothing. It returns when its
 	// input closes, when the context is cancelled, or when it fails.
 	Sink func(ctx context.Context, in <-chan api.MediaUnit) error
 )
 
-// Pipeline is one wiring of a source, its transforms, and a sink. It runs once:
-// supervision rebuilds the whole chain rather than restarting a stage in place,
-// because restarting the middle of a chain needs resumption semantics for every
-// stage, and no milestone has media to resume yet.
+// Pipeline is one wiring of a source and a sink. It runs once: supervision
+// rebuilds the whole chain rather than restarting a stage in place, because
+// restarting the middle of a chain needs resumption semantics for every stage,
+// and no milestone has media to resume yet.
 type Pipeline struct {
-	source     Source
-	transforms []Transform
-	sink       Sink
+	source Source
+	sink   Sink
 
 	onEvent func(api.SourceEvent)
 
@@ -60,12 +53,11 @@ type Pipeline struct {
 }
 
 // BuildPipeline composes the stages. Nothing runs until Run.
-func BuildPipeline(src Source, ts []Transform, sink Sink) *Pipeline {
+func BuildPipeline(src Source, sink Sink) *Pipeline {
 	return &Pipeline{
-		source:     src,
-		transforms: slices.Clone(ts),
-		sink:       sink,
-		started:    make(chan struct{}),
+		source:  src,
+		sink:    sink,
+		started: make(chan struct{}),
 	}
 }
 
@@ -127,17 +119,6 @@ func (p *Pipeline) Run(ctx context.Context) error {
 		p.tap(events)
 	}()
 
-	for i, transform := range p.transforms {
-		next, transformErr := p.startTransform(ctx, i, transform, media)
-		if transformErr != nil {
-			cancel()
-			drain(media)
-			<-tapped
-			return transformErr
-		}
-		media = next
-	}
-
 	drained := make(chan error, 1)
 	go func() { drained <- p.runSink(ctx, media) }()
 	// wired before markStarted, so a waiter released by Started always reads the
@@ -167,22 +148,6 @@ func (p *Pipeline) startSource(ctx context.Context) (media <-chan api.MediaUnit,
 		return nil, nil, fmt.Errorf("hub: starting the source: %w", err)
 	}
 	return media, events, nil
-}
-
-func (p *Pipeline) startTransform(
-	ctx context.Context, index int, transform Transform, in <-chan api.MediaUnit,
-) (out <-chan api.MediaUnit, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			out, err = nil, fmt.Errorf("%w while starting transform %d: %v", ErrStagePanic, index, recovered)
-		}
-	}()
-
-	out, err = transform(ctx, in)
-	if err != nil {
-		return nil, fmt.Errorf("hub: starting transform %d: %w", index, err)
-	}
-	return out, nil
 }
 
 func (p *Pipeline) runSink(ctx context.Context, in <-chan api.MediaUnit) (err error) {

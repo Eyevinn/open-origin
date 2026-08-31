@@ -193,26 +193,19 @@ func TestAMalformedViewInstantIsRejected(t *testing.T) {
 	}
 }
 
-// TestTheWriterAndTheOriginRenderThroughOneFunction: there is exactly one
-// implementation of a channel's bytes. The two differ only in where the events came
-// from — the writer's own record, or the log — which is what makes byte equality
-// between a live tail and a projection true by construction rather than checked
-// (ARC-3, ARC-4).
-func TestTheWriterAndTheOriginRenderThroughOneFunction(t *testing.T) {
+// TestTheOriginIsTheSoleRenderPath: there is exactly one implementation of a
+// channel's bytes — the origin's projection over the log (ARC-3, ARC-4). The
+// writer's frozen Manifest verb declines rather than keeping a second assembly
+// of the same document alive, so the two cannot disagree because only one
+// exists.
+func TestTheOriginIsTheSoleRenderPath(t *testing.T) {
 	_, written := fixture(t)
 
 	nowMS := originEpoch.Add(6 * time.Second).UnixMilli()
-	fromWriter, contentType, err := written.writer.Manifest(api.ProtocolDASH, nowMS)
-	if err != nil {
-		t.Fatalf("the writer's Manifest: %v", err)
-	}
-	if got, want := contentType, "application/dash+xml"; got != want {
-		t.Errorf("the writer's content type is %q, want %q", got, want)
+	if _, _, err := written.writer.Manifest(api.ProtocolDASH, nowMS); !errors.Is(err, api.ErrNoRenderer) {
+		t.Fatalf("the writer's Manifest = %v, want %v", err, api.ErrNoRenderer)
 	}
 
-	// The window differs — the writer floors it at its own opening instant while
-	// the origin reads the configured depth — so what is compared is the part that
-	// must not differ: the grid, the tracks and the segment template.
 	origin, _ := fixture(t)
 	fromOrigin, _ := get(t, origin, "/channels/ch-a/dash/manifest.mpd?nowMS="+millis(originEpoch.Add(6*time.Second)))
 
@@ -223,9 +216,6 @@ func TestTheWriterAndTheOriginRenderThroughOneFunction(t *testing.T) {
 		`media="../1/v720/$Number$.m4s"`,
 		`initialization="../1/a-main/init-1.mp4"`,
 	} {
-		if !strings.Contains(string(fromWriter), fragment) {
-			t.Errorf("the writer's manifest does not carry %s", fragment)
-		}
 		if !strings.Contains(string(fromOrigin), fragment) {
 			t.Errorf("the origin's manifest does not carry %s", fragment)
 		}
@@ -658,7 +648,7 @@ func TestARefusalDoesNotCarryTheWatermarkPastItself(t *testing.T) {
 	// position and no further, so the outage is one bare segment and not an
 	// open-ended run of them.
 	origin, err := NewOrigin(OriginOptions{
-		Store: segments, Inits: segments, Timeline: events,
+		Store: segments, Timeline: events,
 		Clock:  timing.NewScriptedClock(originEpoch),
 		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
 	})
@@ -876,7 +866,6 @@ func fixture(t *testing.T) (*Origin, writtenChannel) {
 
 	origin, err := NewOrigin(OriginOptions{
 		Store:    segments,
-		Inits:    segments,
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(originEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },

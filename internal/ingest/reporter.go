@@ -1,5 +1,11 @@
 package ingest
 
+import (
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
 // Reporter is the slice of monitoring this package needs: how much was dropped on
 // an edge, and how deep that edge is.
 //
@@ -25,6 +31,15 @@ type Reporter interface {
 
 	// QueueDepth reports how much an edge is currently holding.
 	QueueDepth(edge string, depth int)
+
+	// Reordered reports RTP datagrams held and later released when their gap closed.
+	Reordered(input string, n int)
+
+	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
+	IngestJitter(input string, jitter time.Duration)
+
+	// FormatChanged reports parameter-set changes after a track's opening epoch.
+	FormatChanged(track api.TrackID, n int)
 }
 
 // report is a Reporter that may be absent, so no call site needs a nil check.
@@ -39,5 +54,23 @@ func (r report) Dropped(edge string, n int) {
 func (r report) QueueDepth(edge string, depth int) {
 	if r.to != nil {
 		r.to.QueueDepth(edge, depth)
+	}
+}
+
+func (r report) Reordered(input string, n int) {
+	if r.to != nil && n > 0 {
+		r.to.Reordered(input, n)
+	}
+}
+
+func (r report) IngestJitter(input string, jitter time.Duration) {
+	if r.to != nil {
+		r.to.IngestJitter(input, jitter)
+	}
+}
+
+func (r report) FormatChanged(track api.TrackID, n int) {
+	if r.to != nil && n > 0 {
+		r.to.FormatChanged(track, n)
 	}
 }

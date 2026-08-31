@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Eyevinn/hls-m3u8/m3u8"
 
-	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -26,10 +28,11 @@ import (
 // construction and the whole document is a golden.
 //
 // The segments both protocols point at are one set of bytes under one set of keys
-// (OUT-1). This package shares no code with internal/dash and never should — the
-// two protocols disagree about almost everything except which bytes exist — but
-// they must not disagree about a *number*, which is why the bitrate resolution
-// below is deliberately the same rule internal/dash applies.
+// (OUT-1). This package never imports internal/dash — the two protocols disagree
+// about almost everything except which bytes exist — but they must not disagree
+// about a *number*: the bitrate resolution below is deliberately the same rule
+// internal/dash applies, and the nominal fallbacks both feed it are one function
+// in internal/timing.
 
 // contentType is what OUT-1 requires an HLS playlist to be served as. Both
 // documents carry it, because both are playlists. The vnd.apple form is the
@@ -134,17 +137,17 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 func appendVideoVariant(
 	playlist *m3u8.MasterPlaylist, in api.ManifestInput, ref api.InitRef, group audioRenditions,
 ) error {
-	codec, err := packager.AVCCodecString(ref.ParamSets)
+	codec, err := paramsets.VideoCodecString(ref.ParamSets)
 	if err != nil {
 		return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
 	}
-	width, height, err := packager.VideoDimensions(ref.ParamSets)
+	width, height, err := paramsets.VideoDimensions(ref.ParamSets)
 	if err != nil {
 		return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
 	}
 
 	params := m3u8.VariantParams{
-		Bandwidth: uint32(bandwidthOf(in, ref, nominalVideoBandwidth(width, height, in.Grid.FrameRate)) +
+		Bandwidth: uint32(bandwidthOf(in, ref, timing.NominalVideoBandwidth(width, height, in.Grid.FrameRate)) +
 			group.peak),
 		Codecs:     strings.Join(append([]string{codec}, group.codecs...), ","),
 		Resolution: fmt.Sprintf("%dx%d", width, height),
@@ -165,12 +168,12 @@ func appendVideoVariant(
 // an audio-only Configuration is.
 func appendAudioVariants(playlist *m3u8.MasterPlaylist, in api.ManifestInput, audio []api.InitRef) error {
 	for _, ref := range audio {
-		codec, _, channels, err := packager.AACCodecString(ref.ParamSets)
+		codec, _, channels, err := paramsets.AudioCodecString(ref.ParamSets)
 		if err != nil {
 			return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
 		}
 		params := m3u8.VariantParams{
-			Bandwidth: uint32(bandwidthOf(in, ref, nominalAudioBandwidth(channels))),
+			Bandwidth: uint32(bandwidthOf(in, ref, timing.NominalAudioBandwidth(channels))),
 			Codecs:    codec,
 		}
 		if average, known := averageOf(in, ref); known {
@@ -212,7 +215,7 @@ func audioGroupOf(in api.ManifestInput, audio []api.InitRef) (audioRenditions, e
 	group := audioRenditions{averageKnown: true}
 
 	for i, ref := range audio {
-		codec, _, channels, codecErr := packager.AACCodecString(ref.ParamSets)
+		codec, _, channels, codecErr := paramsets.AudioCodecString(ref.ParamSets)
 		if codecErr != nil {
 			return audioRenditions{}, fmt.Errorf("hls: describing track %s: %w", ref.Track, codecErr)
 		}
@@ -253,7 +256,7 @@ func audioGroupOf(in api.ManifestInput, audio []api.InitRef) (audioRenditions, e
 		if !slices.Contains(group.codecs, codec) {
 			group.codecs = append(group.codecs, codec)
 		}
-		if stated := bandwidthOf(in, ref, nominalAudioBandwidth(channels)); stated > group.peak {
+		if stated := bandwidthOf(in, ref, timing.NominalAudioBandwidth(channels)); stated > group.peak {
 			group.peak = stated
 		}
 		average, known := averageOf(in, ref)
@@ -277,7 +280,7 @@ func audioGroupOf(in api.ManifestInput, audio []api.InitRef) (audioRenditions, e
 // existing playlist.
 func renditions(in api.ManifestInput) (video, audio []api.InitRef) {
 	for _, ref := range in.Inits {
-		if packager.KindOf(ref.ParamSets) == packager.KindAudio {
+		if paramsets.KindOf(ref.ParamSets) == paramsets.KindAudio {
 			audio = append(audio, ref)
 			continue
 		}
@@ -301,7 +304,7 @@ func project(in api.ManifestInput) (api.TimingLock, error) {
 	lock, err := api.TimingLockAt(in.Events, viewInstant(in))
 	if err != nil {
 		return api.TimingLock{}, fmt.Errorf("hls: projecting the timeline at %s: %w",
-			viewInstant(in).Format(instantLayout), err)
+			viewInstant(in).Format(time.RFC3339), err)
 	}
 	if in.Grid.Timescale <= 0 || in.Grid.SegmentDuration <= 0 {
 		return api.TimingLock{}, fmt.Errorf("hls: configuration %d has no grid to render against", lock.ConfigID)
@@ -371,32 +374,6 @@ func averageOf(in api.ManifestInput, ref api.InitRef) (int, bool) {
 		return 0, false
 	}
 	return average, true
-}
-
-// nominalVideoBandwidth and nominalAudioBandwidth are internal/dash's fallbacks
-// restated, and they are restated rather than shared because the sharing would be
-// the wrong direction: a renderer package importing another renderer package to
-// borrow a heuristic is how the two protocols stop being independent. What must
-// not drift is the *number*, which a test in internal/hls holds against
-// internal/dash's output for the same input.
-func nominalVideoBandwidth(width, height int, r api.Rational) int {
-	pixels := int64(width) * int64(height)
-	if pixels <= 0 || r.Num <= 0 || r.Den <= 0 {
-		return 1_000_000
-	}
-	bits := pixels * r.Num / (r.Den * 20)
-	rounded := (bits + 50_000) / 100_000 * 100_000
-	if rounded < 200_000 {
-		return 200_000
-	}
-	return int(rounded)
-}
-
-func nominalAudioBandwidth(channels int) int {
-	if channels <= 0 {
-		channels = 2
-	}
-	return channels * 64_000
 }
 
 // rate is a frame rate as FRAME-RATE spells one: a decimal, so 30000/1001 becomes

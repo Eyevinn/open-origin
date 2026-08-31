@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -89,7 +89,7 @@ func RunCases(t *testing.T, dir string, run func(input []byte) (output []byte, e
 	if len(names) == 0 {
 		t.Fatalf("testgolden: no case directories under %s", dir)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
@@ -174,7 +174,7 @@ func caseInput(caseDir string) (string, error) {
 	case 0:
 		return "", errors.New("case " + caseDir + " has no input file (every file starts with \"want\")")
 	default:
-		sort.Strings(found)
+		slices.Sort(found)
 		return "", errors.New("case " + caseDir + " has several candidate input files: " + strings.Join(found, ", "))
 	}
 }

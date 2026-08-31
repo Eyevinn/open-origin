@@ -80,18 +80,6 @@ var eventTable = map[EventType]eventSpec{
 		e.To = e.To.UTC()
 		return e
 	}),
-	EventKeyPeriodOpened: spec(KindKey, func(e KeyPeriodOpened) KeyPeriodOpened {
-		e.Opened = e.Opened.UTC()
-		return e
-	}),
-	EventDiscontinuity: spec(KindDiscontinuity, func(e Discontinuity) Discontinuity {
-		e.Detected = e.Detected.UTC()
-		return e
-	}),
-	EventScte35Cue: spec(KindCue, func(e Scte35Cue) Scte35Cue {
-		e.Signalled = e.Signalled.UTC()
-		return e
-	}),
 	EventProgramEntry: spec(KindProgram, func(e ProgramEntry) ProgramEntry {
 		e.From = e.From.UTC()
 		e.To = e.To.UTC()
@@ -166,9 +154,6 @@ func EventTypes() []EventType {
 		EventIntervalClosed,
 		EventFillerOpened,
 		EventFillerClosed,
-		EventKeyPeriodOpened,
-		EventDiscontinuity,
-		EventScte35Cue,
 		EventProgramEntry,
 		EventStateChange,
 		EventSegmentsMissing,

@@ -78,6 +78,70 @@ func TestAValidPMTNamesItsStreamsAndItsClockPID(t *testing.T) {
 	}
 }
 
+// TestAStreamsDescriptorsKeepTheirPayloadBytes is what naming AV1 and AC-4
+// rests on: both are private PES streams whose identity is descriptor payload —
+// a registration descriptor's format identifier, an extension descriptor's tag
+// extension — so a Descriptor reduced to its tag cannot name either.
+func TestAStreamsDescriptorsKeepTheirPayloadBytes(t *testing.T) {
+	pmt := withCRC([]byte{
+		0x02,       // table_id
+		0xB0, 0x1D, // section_length 29
+		0x00, 0x01, // program_number
+		0xC1,       // version 0, current
+		0x00, 0x00, // section_number, last_section_number
+		0xE1, 0x00, // PCR PID 0x100
+		0xF0, 0x00, // program_info_length 0
+		0x06, 0xE1, 0x00, 0xF0, 0x06, // private PES on 0x100, 6 bytes of ES info
+		0x05, 0x04, 'A', 'V', '0', '1', // registration descriptor, "AV01"
+		0x0F, 0xE1, 0x01, 0xF0, 0x00, // AAC on 0x101, no descriptors
+		0x00, 0x00, 0x00, 0x00, // CRC_32, stamped by withCRC
+	})
+
+	parsed, err := ParsePMT(pmt, 8)
+	if err != nil {
+		t.Fatalf("parsing a PMT with a registration descriptor: %v", err)
+	}
+	if len(parsed.Streams) != 2 {
+		t.Fatalf("the PMT announces %d streams, want 2", len(parsed.Streams))
+	}
+	descriptors := parsed.Streams[0].Descriptors
+	if len(descriptors) != 1 || descriptors[0].Tag != 0x05 {
+		t.Fatalf("the private stream carries descriptors %v, want one registration descriptor", descriptors)
+	}
+	if got := string(descriptors[0].Payload); got != "AV01" {
+		t.Errorf("the registration descriptor's payload is %q, want the AV01 format identifier", got)
+	}
+	if len(parsed.Streams[1].Descriptors) != 0 {
+		t.Errorf("the AAC stream carries %d descriptors, want none", len(parsed.Streams[1].Descriptors))
+	}
+}
+
+// TestALyingInnerLengthInTheESLoopIsRefused covers the two length fields the
+// section's own CRC and length checks cannot vouch for: an ES_info_length and a
+// descriptor length are free to overrun into the CRC or the next entry inside a
+// section that is otherwise exactly as long as it claims (ING-12).
+func TestALyingInnerLengthInTheESLoopIsRefused(t *testing.T) {
+	for name, section := range map[string][]byte{
+		"ES_info_length overruns the loop": withCRC([]byte{
+			0x02, 0xB0, 0x12,
+			0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x00, 0xF0, 0x00,
+			0x06, 0xE1, 0x00, 0xF0, 0x0A, // 10 bytes of ES info claimed, none present
+			0x00, 0x00, 0x00, 0x00,
+		}),
+		"descriptor length overruns its loop": withCRC([]byte{
+			0x02, 0xB0, 0x15,
+			0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x00, 0xF0, 0x00,
+			0x06, 0xE1, 0x00, 0xF0, 0x03, // 3 bytes of ES info
+			0x05, 0x09, 'A', // a descriptor claiming 9 payload bytes with 1 present
+			0x00, 0x00, 0x00, 0x00,
+		}),
+	} {
+		if _, err := ParsePMT(section, 8); err == nil {
+			t.Errorf("%s: the section parsed; the lying length was read out of the CRC or the next entry", name)
+		}
+	}
+}
+
 // TestASectionShorterThanItsOwnFixedFieldsIsRefused is the specific input that
 // makes the underlying parser walk off the end of the buffer: its descriptor-loop
 // bound is computed in unsigned arithmetic, so a section_length below the fixed

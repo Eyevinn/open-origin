@@ -1,6 +1,8 @@
 package channel
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -171,7 +174,6 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
 		ConfigID:       configID,
-		Term:           s.options.Term,
 		Store:          s.options.Store,
 		Timeline:       s.options.Timeline,
 		Checkpoints:    s.options.Timeline,
@@ -215,7 +217,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		// start: before the grid is pinned there is no anchor to describe, and a
 		// series claiming a channel's numbering is reproducible before any
 		// numbering has happened would be a claim about nothing.
-		s.options.Report.Anchored(s.options.AnchorSource, s.options.DeterministicAnchor)
+		s.options.Report.Anchored(s.options.AnchorSource)
 	}
 
 	// The generation exists, so the tracker may speak. Reporting from its
@@ -318,15 +320,9 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 }
 
 // priorHandover is the grid position the Configuration in force took its
-// numbering over at: the position its *earliest* Interval anchored to.
-//
-// It is deliberately the same reading internal/dash/period.go's handover and
-// internal/hls/configuration.go's handoverOf take, off the same rows, because a
-// write rule derived from one reading and a document derived from another would
-// be two answers to "where does this Configuration begin" — which is the
-// disagreement the push exists to remove rather than to relocate. Earliest and
-// not latest for the same reason they say: a later Interval is a re-anchor
-// inside the Configuration, and a re-anchor does not move a Period.
+// numbering over at: the position its *earliest* Interval anchored to. The
+// reading is timing.AnchoredAt, shared with both renderers, so a write rule
+// derived from one reading and a document derived from another cannot happen.
 //
 // It answers unoccupied for a Configuration with no Interval on the log at all.
 // internal/output's writer appends ConfigurationOpened and the opening Interval's
@@ -337,14 +333,11 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 // Configuration as beginning at the instant it was opened, which is within one
 // position of the same number.
 func priorHandover(events []api.TimelineEvent, prior api.TimingLock) int64 {
-	for _, event := range events {
-		interval, ok := event.(api.IntervalOpened)
-		if !ok || interval.ConfigID != prior.ConfigID {
-			continue
-		}
-		return timing.SegmentAt(prior.Grid, interval.Anchor.At)
+	position, found := timing.AnchoredAt(events, prior.ConfigID, prior.Grid)
+	if !found {
+		return unoccupied
 	}
-	return unoccupied
+	return position
 }
 
 // matches asks whether what the stream revealed is the Configuration the log
@@ -381,55 +374,60 @@ func (s *Sink) describeTracks(observed observation) ([]packager.TrackSpec, []out
 	inits := make([]output.Init, 0, len(present))
 
 	ordered := slices.Clone(present)
-	slices.SortFunc(ordered, func(a, b trackSpec) int {
-		switch {
-		case a.id < b.id:
-			return -1
-		case a.id > b.id:
-			return 1
-		default:
-			return 0
-		}
-	})
+	slices.SortFunc(ordered, func(a, b trackSpec) int { return cmp.Compare(a.id, b.id) })
 
 	for _, track := range ordered {
 		sets, stated := observed.sets[track.id]
 		if !stated {
 			return nil, nil, fmt.Errorf("channel: track %s stated no parameter sets", track.id)
 		}
-
-		timescale := track.timescale
-		if timescale == 0 {
-			timescale = timing.AudioTimescale
-			if track.kind == packager.KindVideo {
-				timescale = observed.grid.Config().Timescale
-			}
-		}
-
-		spec := packager.TrackSpec{
-			ID:        track.id,
-			Kind:      track.kind,
-			Timescale: timescale,
-			ParamSets: sets,
-		}
-		data, err := packager.InitSegment(spec)
+		spec, init, err := s.describeTrack(track.id, sets, observed.grid)
 		if err != nil {
 			return nil, nil, err
 		}
-
 		specs = append(specs, spec)
-		inits = append(inits, output.Init{
-			Ref: api.InitRef{
-				Track:     track.id,
-				Version:   firstInitVersion,
-				ParamSets: sets,
-				Bandwidth: track.bandwidth,
-				Language:  track.language,
-			},
-			Data: data,
-		})
+		inits = append(inits, init)
 	}
 	return specs, inits, nil
+}
+
+// describeTrack proves that one observed epoch can be represented by the
+// selected CMAF sample entry and returns the exact spec/init pair a generation
+// uses. Reconfiguration calls this before closing the valid generation, so an
+// unpackageable hostile epoch can be quarantined without becoming a channel
+// failure.
+func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Grid) (packager.TrackSpec, output.Init, error) {
+	var track trackSpec
+	found := false
+	for _, declared := range s.options.Tracks {
+		if declared.id == id {
+			track, found = declared, true
+			break
+		}
+	}
+	if !found {
+		return packager.TrackSpec{}, output.Init{}, fmt.Errorf("channel: track %s is not declared", id)
+	}
+
+	timescale := track.timescale
+	if timescale == 0 {
+		timescale = timing.AudioTimescale
+		if track.kind == paramsets.KindVideo {
+			timescale = grid.Config().Timescale
+		}
+	}
+	spec := packager.TrackSpec{ID: id, Kind: track.kind, Timescale: timescale, ParamSets: sets}
+	data, err := packager.InitSegment(spec)
+	if err != nil {
+		return packager.TrackSpec{}, output.Init{}, err
+	}
+	return spec, output.Init{
+		Ref: api.InitRef{
+			Track: id, Version: firstInitVersion, ParamSets: sets,
+			Bandwidth: track.bandwidth, Language: track.language,
+		},
+		Data: data,
+	}, nil
 }
 
 // close tears the generation down: the packager completes what it has, then the
@@ -471,15 +469,7 @@ const firstInterval api.IntervalID = 1
 // than a derived codec string because the records are what an init was built
 // from, and two inits built from different records are two inits.
 func sameParamSets(a, b api.ParamSets) bool {
-	if a.Codec != b.Codec || len(a.Records) != len(b.Records) {
-		return false
-	}
-	for i := range a.Records {
-		if !slices.Equal(a.Records[i], b.Records[i]) {
-			return false
-		}
-	}
-	return true
+	return a.Codec == b.Codec && slices.EqualFunc(a.Records, b.Records, bytes.Equal)
 }
 
 // specNames and trackNames list a track set's names. Two small functions rather

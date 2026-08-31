@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" id="cfg-2" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" publishTime="2026-08-14T11:00:40Z" minimumUpdatePeriod="PT2S" minBufferTime="PT2S" timeShiftBufferDepth="PT1M" suggestedPresentationDelay="PT4S">
   <Period id="cfg-1" start="PT0S">
-    <AdaptationSet contentType="video" segmentAlignment="true" mimeType="video/mp4" startWithSAP="1">
+    <AdaptationSet contentType="video" segmentAlignment="true" startWithSAP="1">
       <Representation id="v720" bandwidth="4000000" width="1280" height="720" frameRate="25" mimeType="video/mp4" codecs="avc1.64001F">
         <SegmentTemplate media="../1/v720/$Number$.m4s" initialization="../1/v720/init-1.mp4" duration="480000" startNumber="0" timescale="240000"></SegmentTemplate>
       </Representation>
     </AdaptationSet>
-    <AdaptationSet contentType="audio" segmentAlignment="true" mimeType="audio/mp4" startWithSAP="1">
+    <AdaptationSet contentType="audio" segmentAlignment="true" startWithSAP="1">
       <Representation id="a-main" bandwidth="128000" audioSamplingRate="48000" mimeType="audio/mp4" codecs="mp4a.40.2">
         <SegmentTemplate media="../1/a-main/$Number$.m4s" initialization="../1/a-main/init-1.mp4" duration="96000" startNumber="0" timescale="48000"></SegmentTemplate>
       </Representation>
     </AdaptationSet>
   </Period>
   <Period id="cfg-2" start="PT496307H0M30S">
-    <AdaptationSet contentType="video" segmentAlignment="true" mimeType="video/mp4" startWithSAP="1">
+    <AdaptationSet contentType="video" segmentAlignment="true" startWithSAP="1">
       <Representation id="v720" bandwidth="1200000" width="960" height="540" frameRate="25" mimeType="video/mp4" codecs="avc1.64001F">
         <SegmentTemplate media="../2/v720/$Number$.m4s" initialization="../2/v720/init-1.mp4" duration="480000" startNumber="893352615" timescale="240000" presentationTimeOffset="428809255200000"></SegmentTemplate>
       </Representation>
     </AdaptationSet>
-    <AdaptationSet contentType="audio" segmentAlignment="true" mimeType="audio/mp4" startWithSAP="1">
+    <AdaptationSet contentType="audio" segmentAlignment="true" startWithSAP="1">
       <Representation id="a-main" bandwidth="128000" audioSamplingRate="48000" mimeType="audio/mp4" codecs="mp4a.40.2">
         <SegmentTemplate media="../2/a-main/$Number$.m4s" initialization="../2/a-main/init-1.mp4" duration="96000" startNumber="893352615" timescale="48000" presentationTimeOffset="85761851040000"></SegmentTemplate>
       </Representation>

@@ -1,11 +1,11 @@
 # The corruption harness
 
 Three scripts for the manual verification steps that need something other than one clean feed:
-`tsfeed.py` sends a TS file over UDP at its own mux rate while deliberately damaging it,
+`tsfeed.py` sends a TS file over UDP or RTP at its own mux rate while deliberately damaging it,
 `sample.py` watches what the node makes of that once a second, and `legrelay.py` forwards one leg
 of a ladder so that leg's input can be cut without restarting the encoder behind it.
 
-They are here rather than in a shell history for the same reason `docs/ffmpeg-references.md` is:
+They are here rather than in a shell history for the same reason `docs/internal/ffmpeg-references.md` is:
 a verification run nobody else can repeat is a verification run that proves nothing. An early M1
 manual-verification run found two real defects with them, and the record of that run
 (`fix(m1): an archive refusal drops the span, not the channel`,
@@ -15,7 +15,7 @@ Python 3 only — no packages, no virtualenv.
 
 ## The feed file
 
-Generated, never committed. It is the baseline capture command from `docs/ffmpeg-references.md`
+Generated, never committed. It is the baseline capture command from `docs/internal/ffmpeg-references.md`
 with a longer `-t`, so it carries the same 2 s closed GOP at 25 fps the grid expects:
 
 ```bash
@@ -38,14 +38,34 @@ ffmpeg -y \
 
 ```bash
 ./hack/tsfeed/tsfeed.py --file hack/tsfeed/feed90.ts --port 5000 \
-    --plan clean:20,bitflip:25,clean:25 --prob 0.30
+    --plan clean:20,bitflip:25,clean:25
 ```
 
-`--plan` is a comma-separated `mode:seconds` schedule and `--prob` is the per-packet (or, for the
-whole-datagram modes, per-datagram) probability that the mode applies. `--seed` defaults to a fixed
+`--plan` is a comma-separated `mode:seconds` schedule; the per-packet (or, for the whole-datagram
+modes, per-datagram) probability that a mode applies is the fixed `CORRUPTION_PROB` (0.30) in
+`tsfeed.py`. `--seed` defaults to a fixed
 value, so a run that finds something is a run someone else can reproduce exactly — which matters
 more here than variety, because whether a burst kills a channel turns out to depend on how many
 times it happens to flip one field.
+
+`--duration` scales every phase proportionally, including the clean recovery periods at both ends.
+The ordinary live check keeps the original 48-second schedule. The dedicated soak defaults to a
+real two-hour window and derives the Go test timeout from the same knob:
+
+```bash
+make live-corruption-soak                                  # 7200 seconds
+make live-corruption-soak LIVE_CORRUPTION_SOAK_SECONDS=90 # short mechanism check
+```
+
+`--transport rtp` wraps each TS datagram in the RFC 3551 PT=33 fixed header. The deterministic
+`--rtp-loss-every N` and `--rtp-reorder-every N` switches exercise sequence-gap accounting and the
+bounded reorder window; `hack/live/rtp.cue.tmpl` is the committed live topology for that path.
+
+```bash
+./hack/tsfeed/tsfeed.py --file internal/channel/testdata/capture.ts --loop \
+  --transport rtp --port 5000 --plan clean:30 \
+  --rtp-loss-every 503 --rtp-reorder-every 11
+```
 
 | Mode | What it damages |
 |---|---|
@@ -57,10 +77,13 @@ times it happens to flip one field.
 | `garbage` | replaces the datagram with random bytes |
 | `drop` | sends nothing, so the sequence has a hole |
 | `jumbo` | pads the datagram to 8000 bytes |
-| `runt` | cuts it to under 12 bytes — shorter than an RTP header |
+| `runt` | cuts the wire datagram to under 12 bytes — shorter than an RTP header |
 
 The last four are transport-shaped rather than TS-shaped, and they are the ones that exercise the
-ingest bounds rather than the parsers.
+ingest bounds rather than the parsers. In RTP mode they apply after the RTP header is added, so a
+`runt` really does reach the RTP depacketizer shorter than its fixed header.
+
+The stdlib-only parser/framing/state tests run with `make tsfeed-check` and as part of `make check`.
 
 ## Watching it
 

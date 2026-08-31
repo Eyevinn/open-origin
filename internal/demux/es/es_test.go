@@ -9,20 +9,19 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// This file drives the two elementary-stream parsers directly, below the PES
-// layer: AVC's annex-B access-unit splitter and parameter-set epoch tracker,
-// and ADTS's audio frame splitter. The epoch cases are the load-bearing
-// group — a repeated SPS/PPS must not reopen an epoch, a changed one must —
-// because a spurious epoch is a spurious Configuration all the way out to
-// the manifest. Both parsers also assert their allocation bound is refused
-// rather than honored:
+// This file drives the AVC and ADTS elementary-stream parsers directly, below
+// the PES layer: AVC's annex-B access-unit splitter and parameter-set epoch
+// tracker, and ADTS's audio frame splitter. Their siblings live in their own
+// mirror files — hevc_test.go beside hevc.go, ac3_test.go beside ac3.go —
+// because those production files exist to mirror, where this one predates
+// them. The epoch cases are the load-bearing group — a repeated SPS/PPS must
+// not reopen an epoch, a changed one must — because a spurious epoch is a
+// spurious Configuration all the way out to the manifest. Both parsers also
+// assert their allocation bound is refused rather than honored:
 // TestASequenceParameterSetCannotAskForAHundredTerabytes regresses a crafted
 // SPS that makes mp4ff v0.55.0's unbounded
 // num_ref_frames_in_pic_order_cnt_cycle read allocate ~105 TB, reachable from
-// any multicast group on the segment. The two Fuzz targets exist because
-// this build registers no AC-3 parser to fuzz instead; they cover the
-// in-house splitter and framer the technical design's fuzz-target list
-// otherwise points at.
+// any multicast group on the segment.
 
 // The parameter sets are the capture's own, so an init segment built from them is
 // one mp4ff will accept — which is what makes the epoch assertions below about
@@ -206,6 +205,33 @@ func TestAnAudioPESPayloadFramesEveryFrameItCarries(t *testing.T) {
 	}
 }
 
+func TestAnAACRateThatCannotFitTheM1SampleEntryIsRefusedBeforeOpeningAnEpoch(t *testing.T) {
+	parser := NewADTS(1 << 20)
+	frame := adtsFrame(bytes.Repeat([]byte{0x11}, 20))
+	frame[2] = frame[2]&^0x3C | 1<<2 // sampling_frequency_index 1: 88.2 kHz
+
+	var units []api.MediaUnit
+	sets, err := parser.Parse(pes.Frame{PTS: 900000, DTS: 900000, HasPTS: true, Payload: frame}, &units)
+	if err == nil {
+		t.Fatal("an 88.2 kHz AAC frame reached packaging even though M1 cannot describe its mp4a sample entry")
+	}
+	if sets != nil || len(units) != 0 {
+		t.Fatalf("the refused frame opened epoch %v and emitted %d units", sets, len(units))
+	}
+
+	var supported []api.MediaUnit
+	sets, err = parser.Parse(pes.Frame{
+		PTS: 900000, DTS: 900000, HasPTS: true,
+		Payload: adtsFrame(bytes.Repeat([]byte{0x22}, 20)),
+	}, &supported)
+	if err != nil {
+		t.Fatalf("a supported frame after the refusal: %v", err)
+	}
+	if sets == nil || len(supported) != 1 || supported[0].ParamSets == nil {
+		t.Fatal("the refused frame advanced the parser's epoch before a supported frame arrived")
+	}
+}
+
 func TestAnADTSFrameLengthThatOverrunsThePayloadIsRefused(t *testing.T) {
 	parser := NewADTS(1 << 20)
 
@@ -218,10 +244,10 @@ func TestAnADTSFrameLengthThatOverrunsThePayloadIsRefused(t *testing.T) {
 	}
 }
 
-// FuzzAVCAccessUnit drives the in-house annex-B splitter. It stands in for the
-// AC-3 target the technical design lists: this build registers no AC-3 parser, and
-// a fuzz target over code that does not exist would be a target that proves
-// nothing. The splitter is the allocation-heavy in-house piece that does exist.
+// FuzzAVCAccessUnit drives the in-house annex-B splitter and the AVC epoch
+// tracker behind it — the allocation-heavy in-house pieces. It once also stood
+// in for the AC-3 target the technical design lists, back when this build
+// registered no AC-3 parser; FuzzAC3Frames in ac3_test.go is that target now.
 func FuzzAVCAccessUnit(f *testing.F) {
 	f.Add(annexB(aud, sps, pps, idr))
 	f.Add(annexB(aud, nonIDR))

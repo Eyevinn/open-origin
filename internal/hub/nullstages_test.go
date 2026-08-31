@@ -4,48 +4,58 @@ import (
 	"context"
 	"sync/atomic"
 
-	"github.com/Eyevinn/fluxpackr/internal/demux"
-	"github.com/Eyevinn/fluxpackr/internal/ingest"
-	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // The null topology lives in a test file, and that is the point of it rather than
-// an accident of where it ended up.
-//
-// It is the only Stages this package has, and the only thing that needs one is
-// this package's own supervision tests: a real channel's chain is built by
-// internal/channel. While it lived in the non-test file it was also the single
-// line that made internal/hub import internal/ingest, internal/demux and
-// internal/packager — the edge that closed packager → monitor → hub → packager
-// and forced every media stage to declare its own Reporter interface. Moving it
-// here cuts that edge outright; the Reporter convention stays, because a stage
-// importing internal/monitor would still close the cycle inside this test binary,
-// which Go rejects just as firmly.
+// an accident of where it ended up: it is the only Stages this package's own
+// supervision tests need, a real channel's chain is built by internal/channel,
+// and while a null topology lived in the non-test tree it was both the edge that
+// made internal/hub import the media stages and a silently mis-wireable default.
 
 // NullStages is the supervision topology: the real stage shape with a null
-// implementation in every slot, and no write chain behind it.
-//
-// It is what this package's own tests run on, and that is now its whole purpose.
-// The write chain moved to internal/channel when the media stages became real,
-// because holding a generation — one ConfigID, one store session, one appender,
-// one writer, torn down and rebuilt together — means owning stage
-// implementations, which this package's charter forbids. What is left here is
-// exactly what supervision needs: a source that reports liveness, two transforms
-// that hold their slots, and a sink that consumes.
-//
-// A channel wired this way records nothing on the timeline, which is the honest
-// answer: nothing has told it what a Configuration is.
-func NullStages(o StageOptions) (Source, []Transform, Sink) {
-	source := ingest.Null(ingest.NullOptions{
-		Clock:    o.Clock,
-		Interval: o.Config.HeartbeatInterval.Duration(),
-		Info: api.SourceInfo{
-			Transport: "null",
-			Endpoint:  string(o.ID),
-		},
-	})
-	return source, []Transform{demux.Null(), packager.Null()}, NewCountingSink().Drain
+// implementation in each slot and no write chain behind it. The source produces
+// no media and one heartbeat SourceEvent per configured interval, timed on the
+// injected scheduler, so the heartbeat trace under a ScriptedClock is
+// deterministic; it owns both channels it returns and closes both when it stops
+// (NFR-4's single-owner rule). A channel wired this way records nothing on the
+// timeline, which is the honest answer: nothing has told it what a
+// Configuration is.
+func NullStages(o StageOptions) (Source, Sink) {
+	source := func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+		media := make(chan api.MediaUnit)
+		events := make(chan api.SourceEvent)
+
+		ticker := o.Clock.NewTicker(o.Config.HeartbeatInterval.Duration())
+		ticks := ticker.Ticks()
+
+		go func() {
+			defer close(media)
+			defer close(events)
+			defer ticker.Stop()
+
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticks:
+					beat := api.SourceEvent{
+						Kind:   api.SourceHeartbeat,
+						At:     o.Clock.Now(),
+						Detail: "null",
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case events <- beat:
+					}
+				}
+			}
+		}()
+
+		return media, events, nil
+	}
+	return source, NewCountingSink().Drain
 }
 
 // CountingSink is the null topology's sink: it consumes its input and counts what

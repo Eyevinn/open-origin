@@ -1,0 +1,12 @@
+Found 1 stream(s).
+Stream [0] type: Audio
+ codec_string: mp4a.40.2
+ time_scale: 48000
+ duration: 0 (0.0 seconds)
+ is_encrypted: false
+ codec: AAC
+ sample_bits: 16
+ num_channels: 2
+ sampling_frequency: 48000
+ language: und
+Packaging completed successfully.

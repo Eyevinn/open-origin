@@ -5,8 +5,6 @@
 // handler, and asserted by a negative test.
 package schema
 
-import "time"
-
 #Listeners: {
 	// public is the delivery origin a CDN or player reaches. At M0 it binds with
 	// no routes at all, so operators' probes, deployment manifests, and origin
@@ -20,12 +18,11 @@ import "time"
 	// drainTimeout bounds graceful shutdown (NFR-13): on SIGTERM readiness fails
 	// first, then the process has this long to finish in-flight responses. An
 	// overrun is logged as its own outcome rather than as a silent exit.
-	drainTimeout: #Duration
-
+	//
 	// Non-positive would hand context.WithTimeout a deadline that has already
 	// passed, so every shutdown would report the overrun NFR-13 exists to make
-	// exceptional.
-	_drainTimeoutPositive: time.ParseDuration(drainTimeout) & >0
+	// exceptional; the loader bounds it (see checkDurations).
+	drainTimeout: #Duration
 }
 
 #Listener: {
@@ -38,14 +35,14 @@ import "time"
 	// readHeaderTimeout bounds how long a client may take to send its headers.
 	// It is the one timeout that must be non-zero on a public listener: it is
 	// what closes a Slowloris connection (SEC, abuse protection).
+	//
+	// That is a promise, so the loader asserts it rather than stating it (see
+	// checkDurations). Zero inherits readTimeout and negative disables the
+	// header deadline outright — net/http reads a negative value as "no
+	// timeout" even when readTimeout is set, so the one field that closes a
+	// Slowloris connection would be the one field able to switch its
+	// neighbour off.
 	readHeaderTimeout: #Duration
-
-	// The comment above is a promise, so it is asserted rather than stated.
-	// Zero inherits readTimeout and negative disables the header deadline
-	// outright — net/http reads a negative value as "no timeout" even when
-	// readTimeout is set, so the one field that closes a Slowloris connection
-	// would be the one field able to switch its neighbour off.
-	_readHeaderTimeoutPositive: time.ParseDuration(readHeaderTimeout) & >0
 
 	// readTimeout bounds the whole request read.
 	readTimeout: #Duration

@@ -1,0 +1,316 @@
+package timing
+
+import (
+	"math"
+	"slices"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// This file is the Configuration-chain projection both manifest renderers walk:
+// which Configuration owns which run of grid positions at a view instant, and
+// the evidence corrections both documents apply to a listed run. It lives here
+// because it is timeline arithmetic over the event log, which is this package's
+// charter — protocol policy (a Period's stable @start, a playlist's contiguous
+// numbering, S runs versus EXT-X-GAP) stays in internal/dash and internal/hls.
+// The two renderers sharing one projection is what keeps them from disagreeing
+// about where a Configuration ends.
+
+// OpenBound is the bound of the Configuration no later one follows: the live
+// one, which a document leaves open rather than closing at the view instant.
+const OpenBound = int64(math.MaxInt64)
+
+// ConfigSpan is one Configuration's place in a rendered document: the run of
+// grid positions its numbering owns, described against its own grid and inits.
+type ConfigSpan struct {
+	ConfigID api.ConfigID
+	Grid     api.GridConfig
+	Inits    map[api.TrackID]api.InitRef
+
+	// Handover is the grid position this Configuration's numbering takes over
+	// at — its earliest Interval's anchor — which is both where its content
+	// starts and where the Configuration before it stops.
+	Handover int64
+
+	// Bound is the position the next Configuration takes over at, or OpenBound
+	// when there is none. It is a handover and not an end: the live
+	// Configuration runs to the live edge.
+	Bound int64
+
+	// Current reports whether this is the Configuration api.TimingLockAt landed
+	// on. Every per-track fact in api.ManifestInput — PackagedThrough,
+	// RetainedFrom, the measured bitrates — describes that Configuration alone,
+	// so a span for an earlier one must render from the log rather than from
+	// evidence about somebody else.
+	Current bool
+}
+
+// Bounded reports whether a later Configuration takes over from this one.
+func (c ConfigSpan) Bounded() bool { return c.Bound != OpenBound }
+
+// ConfigChain projects the chain of Configurations from the events, oldest
+// first, ending on the one in force at the view instant. Bounds are not filled
+// in (FillHandovers does that) and there is no fallback: an empty chain means
+// every row the loop saw was one it could not describe, and each renderer
+// states its own floor for that.
+//
+// Everything it needs is already in api.ManifestInput. Each ConfigurationOpened
+// row carries its own Grid and Inits, and the origin queries the whole log
+// rather than the window, so a second Configuration's grid and inits are on
+// hand without a field being added above the renderers. The Configuration in
+// force is described by the input rather than by its row, because the input's
+// Inits may be narrowed to a single track — that narrowing is the whole of the
+// track selector.
+//
+// Two rows may open one ConfigID: a channel restarting on a stream that matches
+// the Configuration it left resumes it rather than minting a new one. The first
+// row wins, because the handover is when the numbering took over and a
+// resumption is not a handover.
+func ConfigChain(in api.ManifestInput, lock api.TimingLock, now time.Time) []ConfigSpan {
+	var spans []ConfigSpan
+	seen := map[api.ConfigID]bool{}
+	for _, event := range in.Events {
+		opened, ok := event.(api.ConfigurationOpened)
+		if !ok || opened.Opened.After(now) || opened.ConfigID > lock.ConfigID || seen[opened.ConfigID] {
+			continue
+		}
+		seen[opened.ConfigID] = true
+		span := ConfigSpan{
+			ConfigID: opened.ConfigID,
+			Grid:     opened.Grid,
+			Inits:    InitsByTrack(opened.Inits),
+			Bound:    OpenBound,
+			Current:  opened.ConfigID == lock.ConfigID,
+		}
+		if span.Current {
+			span.Grid, span.Inits = in.Grid, in.Inits
+		}
+		if span.Grid.Timescale <= 0 || span.Grid.SegmentDuration <= 0 {
+			// A row that states no grid states no arithmetic either. Every
+			// Configuration of a channel shares an availability start, a
+			// timescale and a d — changing d is a restart, and a restart mints a
+			// Configuration under the new one — so the projection's own grid is
+			// the right answer rather than a reason to refuse the document.
+			span.Grid = in.Grid
+		}
+		span.Handover = HandoverOf(in, opened.ConfigID, span.Grid, opened.Opened)
+		spans = append(spans, span)
+	}
+	return spans
+}
+
+// FillBounds fills each span's bound from the takeover position of the next
+// span kept, walking backwards so that kept spans have strictly increasing
+// takeovers and each bound is the takeover of the one that actually follows.
+//
+// A Configuration can own nothing because ADR-0002 snaps an anchor *down* to a
+// grid boundary: where two Configurations overlap the later one wins, so the
+// earlier one is truncated — and truncated to nothing it is dropped. Backwards
+// rather than forwards because a forward walk would leave the span before a
+// dropped one bounded at a takeover no longer in the chain, claiming its
+// neighbour's positions.
+//
+// It is generic because internal/dash's Periods take over at start rather than
+// Handover — same rule, different field — and the drop rule is the invariant
+// that must exist exactly once.
+func FillBounds[S any](spans []S, takeover func(S) int64, bounded func(S, int64) S) []S {
+	kept := make([]S, 0, len(spans))
+	next := OpenBound
+	for i := len(spans) - 1; i >= 0; i-- {
+		span := spans[i]
+		if next != OpenBound && takeover(span) >= next {
+			continue
+		}
+		kept = append(kept, bounded(span, next))
+		next = takeover(span)
+	}
+	slices.Reverse(kept)
+	return kept
+}
+
+func FillHandovers(spans []ConfigSpan) []ConfigSpan {
+	return FillBounds(spans,
+		func(s ConfigSpan) int64 { return s.Handover },
+		func(s ConfigSpan, bound int64) ConfigSpan { s.Bound = bound; return s })
+}
+
+// AnchoredAt is the one reading of where a Configuration's numbering takes
+// over: the grid position its earliest Interval anchored to. Earliest and not
+// latest, because a later Interval is a re-anchor inside the Configuration and
+// a re-anchor moves no boundary. It reports false for a Configuration with no
+// Interval on the log at all, and each caller states its own floor for that —
+// the write side leaves the predecessor's claim alone, the renderers fall back
+// to the instant the Configuration was opened at. One reading, shared by the
+// write rule (internal/channel) and both documents (internal/dash,
+// internal/hls), because a write rule derived from one reading and a document
+// derived from another would be two answers to one question.
+func AnchoredAt(events []api.TimelineEvent, configID api.ConfigID, grid api.GridConfig) (int64, bool) {
+	for _, event := range events {
+		interval, ok := event.(api.IntervalOpened)
+		if !ok || interval.ConfigID != configID {
+			continue
+		}
+		return SegmentAt(grid, interval.Anchor.At), true
+	}
+	return 0, false
+}
+
+// HandoverOf is the grid position a Configuration's numbering takes over at.
+// It reads the events rather than the lock — a re-anchored Configuration's
+// earliest Interval may be well before the one open now, and its segments are
+// still in the window. A Configuration with no Interval falls back to the
+// instant it was opened at; that fallback is not reachable from this tree's
+// writer, which appends ConfigurationOpened and the Interval's row in one call.
+func HandoverOf(in api.ManifestInput, configID api.ConfigID, grid api.GridConfig, opened time.Time) int64 {
+	position, found := AnchoredAt(in.Events, configID, grid)
+	if !found {
+		position = SegmentAt(grid, opened)
+	}
+	if position > 0 {
+		return position
+	}
+	return 0
+}
+
+// InitsByTrack indexes a Configuration's inits the way a renderer addresses
+// them.
+func InitsByTrack(inits []api.InitRef) map[api.TrackID]api.InitRef {
+	byTrack := make(map[api.TrackID]api.InitRef, len(inits))
+	for _, ref := range inits {
+		byTrack[ref.Track] = ref
+	}
+	return byTrack
+}
+
+// SegmentRun is the inclusive run of grid positions a document lists.
+type SegmentRun struct{ First, Last int64 }
+
+// Count is how many segments the run holds; zero when it is empty.
+func (r SegmentRun) Count() uint {
+	if r.Last < r.First {
+		return 0
+	}
+	return uint(r.Last - r.First + 1)
+}
+
+// SegmentDuration is d as a wall-clock duration: the one segment length every
+// document derives its update cadence and target duration from.
+func SegmentDuration(grid api.GridConfig) time.Duration {
+	return time.Duration(grid.SegmentDuration) * time.Second / time.Duration(grid.Timescale)
+}
+
+// MissingSegments is every grid position an api.SegmentsMissing span for this
+// track and Configuration covers, extended to liveEdge for a span still open —
+// read from the events and nothing else, which is what lets a document render
+// identically whether the request reaches a live channel or a stateless view
+// with nothing running (ARC-3).
+//
+// internal/packager only ever appends two rows for one outage — one when the
+// span opens, one amending it with the true extent when the track recovers or
+// the Configuration ends — so a span recorded under exactly one row has not
+// closed yet, and its own To is a lower bound rather than the current truth. A
+// span with a second row has closed, and its recorded extent is exact:
+// extending past it would relabel real segments produced after recovery.
+func MissingSegments(in api.ManifestInput, configID api.ConfigID, track api.TrackID, liveEdge int64) map[int64]bool {
+	type span struct {
+		to   int64
+		rows int
+	}
+	byFrom := map[int64]*span{}
+	for _, event := range in.Events {
+		missing, ok := event.(api.SegmentsMissing)
+		if !ok || missing.ConfigID != configID || missing.Track != track {
+			continue
+		}
+		s, tracked := byFrom[missing.From]
+		if !tracked {
+			s = &span{}
+			byFrom[missing.From] = s
+		}
+		s.rows++
+		if missing.To > s.to {
+			s.to = missing.To
+		}
+	}
+
+	out := map[int64]bool{}
+	for from, s := range byFrom {
+		to := s.to
+		if s.rows == 1 && liveEdge+1 > to {
+			to = liveEdge + 1
+		}
+		for seg := from; seg < to; seg++ {
+			out[seg] = true
+		}
+	}
+	return out
+}
+
+// PackagedThrough is a run's upper bound corrected by evidence: the newest
+// position this track's packaging has reached, or — above that — the newest one
+// a recorded missing span accounts for.
+//
+// The run's own bound is predictive: a position is listed once its nominal end
+// has passed. The packager's marking is reactive and cannot fire until d·(N+1)
+// plus a grace, so between those instants a document would claim a segment
+// nothing began. The top of the run is walked down while a position is neither
+// known reached nor covered by a recorded missing span; stopping at a covered
+// position keeps the break that makes an outage visible at all. A track with no
+// entry leaves the bound predictive — a golden test, an adapter compiled before
+// the field existed, and a view service with no checkpoint.
+func PackagedThrough(in api.ManifestInput, track api.TrackID, listed SegmentRun, gaps map[int64]bool) int64 {
+	watermark, claimed := in.PackagedThrough[track]
+	if !claimed {
+		return listed.Last
+	}
+	last := listed.Last
+	for last >= listed.First && last > watermark && !gaps[last] {
+		last--
+	}
+	return last
+}
+
+// RetainedFrom is a run's lower bound corrected by evidence, exactly as
+// PackagedThrough corrects its upper one: a position below the floor is one
+// whose bytes this node has let go, and both ends are bare 404s inside an
+// advertised window otherwise. It raises and never lowers — the floor narrows
+// the window an operator configured, it does not widen one. A track with no
+// entry leaves the bound where the caller put it.
+func RetainedFrom(in api.ManifestInput, track api.TrackID, listed SegmentRun) int64 {
+	floor, claimed := in.RetainedFrom[track]
+	if !claimed || floor <= listed.First {
+		return listed.First
+	}
+	return floor
+}
+
+// NominalVideoBandwidth is the fallback @bandwidth/BANDWIDTH for an undeclared,
+// unmeasured video track: a rough bits-per-pixel-per-second figure, rounded to
+// the nearest 100 kbit/s. Derived from the paramsets and the grid so it is
+// identical on every node, and rounded hard enough that nobody mistakes it for
+// a measurement.
+func NominalVideoBandwidth(width, height int, rate api.Rational) int {
+	pixels := int64(width) * int64(height)
+	if pixels <= 0 || rate.Num <= 0 || rate.Den <= 0 {
+		return 1_000_000
+	}
+
+	// One twentieth of a bit per pixel per frame: about 1.2 Mbit/s for 720p25,
+	// which is the right order of magnitude for the ladders this packages.
+	bits := pixels * rate.Num / (rate.Den * 20)
+	rounded := (bits + 50_000) / 100_000 * 100_000
+	if rounded < 200_000 {
+		return 200_000
+	}
+	return int(rounded)
+}
+
+// NominalAudioBandwidth is 64 kbit/s a channel, which is what a broadcast AAC
+// ladder is built on.
+func NominalAudioBandwidth(channels int) int {
+	if channels <= 0 {
+		channels = 2
+	}
+	return channels * 64_000
+}

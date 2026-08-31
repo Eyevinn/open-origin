@@ -21,7 +21,7 @@ is `-bf 0`, decode order equals presentation order; `capture-bframes.ts` is the
 same six seconds with adaptive B-frames so composition offsets vary within the
 clip; `capture-mono.ts` changes only `-ac 2` to `-ac 1` so channel-count
 propagation is exercised past the stereo value the packager once hardcoded. The
-exact ffmpeg commands are in `docs/ffmpeg-references.md`.
+exact ffmpeg commands are in `docs/internal/ffmpeg-references.md`.
 
 They are owned by the generator, not by any one test, because they are read by
 name from outside this package:

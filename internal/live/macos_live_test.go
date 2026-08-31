@@ -25,7 +25,8 @@ import (
 // Chrome and Safari player drivers, and an RSS/goroutine sample -- into one
 // dated report under ~/Library/Logs/fluxpackr-verification/<timestamp>/.
 // hack/macos/run-verification.sh is a prerequisite checker and
-// report-directory wrapper only; TestMacOSVerification and TestMacOSSoak
+// report-directory wrapper only; TestMacOSVerification and
+// TestTheMacOSSoakRunsTheComposedVerificationForTheRequestedWindow
 // below own the one long-lived harness and invoke every child (make
 // conformance, hlsreport, drive.mjs, drive-safari.py, sample.py) against
 // that same running feed and origin, following internal/live/player_live_test.go's
@@ -46,21 +47,19 @@ import (
 // test starts anything -- the same shape `live: build` and `live-player:
 // build` already use.
 //
-// Scope decision, recorded here rather than left implicit: the Chrome step
-// drives only the two scenarios that need no --control endpoint
+// Scope decision, recorded here rather than left implicit: macos-check's Chrome
+// step drives only the two scenarios that need no --control endpoint
 // (abr-settle, forced-switch) -- both quick, and both exercise the full
 // pinned hls.js/dash.js pipeline under the same contention (three PTS-tap
 // relay goroutines plus a --control server plus headless Chrome) that
 // hack/player/README.md's "Known library defect" section documents as what
 // actually triggers dash.js's startup null-dereference. The four
-// control-dependent scenarios (kill-rendition, encoder-restart,
-// reconfiguration, dvr-seek) already have dedicated, repeatable,
-// three-times-repeated evidence via `make live-player`/`make
-// live-player-diagnose` (Phase 5); re-running all six here on every
-// scheduled macOS report would multiply this lane's own runtime for
-// coverage Phase 5 already owns, when what this lane specifically adds is
-// Apple's validator, hlsreport, Safari's native engine, and RSS/goroutine
-// sampling -- not a second copy of the player-scenario matrix.
+// control-dependent scenarios already have dedicated evidence via `make
+// live-player`/`make live-player-diagnose` (Phase 5), so macos-check does not
+// duplicate them. macos-soak is intentionally different: it starts the existing
+// encoder-restart scenario before the long validator, keeps real Chrome+hls.js
+// attempts running for the full soak window, and grades every induced restart's
+// recovery. That is soak evidence, not a second copy of the quick scenario matrix.
 
 // requireMacOSCheck is the skip gate for the composed report.
 func requireMacOSCheck(t *testing.T) {
@@ -110,7 +109,7 @@ func TestMacOSVerification(t *testing.T) {
 	runComposedMacOSVerification(t, "verification", msvTimeoutFromEnv(300))
 }
 
-func TestMacOSSoak(t *testing.T) {
+func TestTheMacOSSoakRunsTheComposedVerificationForTheRequestedWindow(t *testing.T) {
 	t.Parallel()
 	requireMacOSSoak(t)
 	runComposedMacOSVerification(t, "soak", msvTimeoutFromEnv(7200))
@@ -118,19 +117,12 @@ func TestMacOSSoak(t *testing.T) {
 
 // --- verdict vocabulary and per-step evidence ---------------------------
 
-const (
-	verdictPassed              = "passed"
-	verdictMeasuredNotPassed   = "measured-not-passed"
-	verdictBlockedNotFailed    = "blocked-not-failed"
-	verdictInconclusiveHarness = "inconclusive-harness"
-)
-
 type macosStep struct {
-	Name     string   `json:"name"`
-	Verdict  string   `json:"verdict"`
-	Detail   string   `json:"detail"`
-	Commands []string `json:"commands,omitempty"`
-	Evidence any      `json:"evidence,omitempty"`
+	Name     string       `json:"name"`
+	Verdict  macosVerdict `json:"verdict"`
+	Detail   string       `json:"detail"`
+	Commands []string     `json:"commands,omitempty"`
+	Evidence any          `json:"evidence,omitempty"`
 }
 
 func repoRoot(t *testing.T) string {
@@ -301,113 +293,56 @@ func runConformance(t *testing.T, h *Harness, reportDir string, timeoutSeconds i
 	}
 }
 
-// --- step 3b: DASH-IF, opt-in ---------------------------------------------
+// --- step 3b: offline DASH-IF ---------------------------------------------
 
-// runDashIF invokes `make dashif-check` against this harness's own origin.
-//
-// It is here because §6.3 requires it of *every* report, not only of an
-// opted-in one: "Without opt-in, the report says `blocked-not-failed: public
-// tunnel disabled`; it must not say DASH-IF passed." A report that simply
-// omits the row when nobody opted in reads, months later, as a report from
-// before the DASH-IF step existed -- which is the same silence the plan's
-// "no silent optional steps" rule is about. So the step always appears, and
-// it says which of the two it is.
-//
-// The opt-in itself is not decided here. It is DASHIF_PUBLISH in the
-// environment: `make dashif-check` reads it, hack/macos/install-launchagent.sh's
-// --enable-public-dashif is what puts it into a *scheduled* run's
-// environment, and this test just passes the ambient value through. Nothing
-// in this file may turn publication on -- pointing a public HTTPS URL at
-// whatever this machine is serving is an operator's decision, every time.
-//
-// dashif-check has no `build` prerequisite, so running it here cannot rebuild
-// ./fluxpackr underneath the node this harness is running.
-func runDashIF(t *testing.T, h *Harness, reportDir string) macosStep {
+// runDashIF invokes the same pinned, containerized MPD gate the nightly job
+// runs. It validates the committed frozen manifests rather than this harness's
+// URLs because the released CLI's segment fetcher cannot consume an origin
+// while its container network is disabled. The live HLS gate immediately above
+// owns the running origin; this row owns deterministic DASH schema/Schematron
+// evidence and never publishes the laptop.
+func runDashIF(t *testing.T, reportDir string) macosStep {
 	t.Helper()
 	const name = "3b-dashif"
-	publish := os.Getenv("DASHIF_PUBLISH")
 	outDir := filepath.Join(reportDir, "dashif")
-	args := []string{"-C", repoRoot(t), "dashif-check",
-		"ORIGIN=" + h.publicBase, "CHANNEL=ladder", "DASHIF_OUT=" + outDir}
-	command := "DASHIF_PUBLISH=" + publish + " make " + strings.Join(args, " ")
-
-	if publish != "1" {
-		return macosStep{
-			Name: name, Verdict: verdictBlockedNotFailed,
-			Detail:   "public tunnel disabled: DASHIF_PUBLISH is not 1, so no tunnel was opened and nothing about this origin was published. This is not a DASH-IF pass and not a DASH-IF failure -- the step did not run. Opt in with `make macos-check DASHIF_PUBLISH=1`, or for a scheduled run, `hack/macos/install-launchagent.sh --enable-public-dashif`.",
-			Commands: []string{command},
-		}
-	}
+	args := []string{"-C", repoRoot(t), "dashif-check", "DASHIF_OUT=" + outDir}
+	command := "make " + strings.Join(args, " ")
 
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The tunnel handshake plus two submissions is a network round trip to
-	// Cloudflare's edge and then to a third party; 5 minutes is generous
-	// rather than tuned, because the cost of being wrong here is a report
-	// that says inconclusive-harness about a step that was merely slow.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// A cold source build installs the validator's pinned snapshot packages;
+	// validation itself takes seconds. Ten minutes leaves room for the build
+	// without letting a wedged Docker daemon consume an unattended soak.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "make", args...)
-	cmd.Env = append(os.Environ(), "DASHIF_PUBLISH=1")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
 	text := out.String()
 
-	// The verdict comes from dashif.py's own fail-closed evaluation, which it
-	// propagates as the recipe's exit status -- and from the summary JSON it
-	// archives, which is what actually names the public window. Reading a
-	// propagated fail-closed verdict is not the "trust an exit status" trap
-	// `conformance` warns about; trusting a *tool's* raw exit status is.
-	summary, summaryErr := os.ReadFile(filepath.Join(outDir, "dashif-summary.json"))
-	verdict, detail := verdictPassed, "both DASH documents submitted through a cloudflared tunnel and returned the explicit pass marker"
+	// The verdict comes from dashif.py's complete JSON verdict-tree evaluation,
+	// propagated through Make, not from DASH-IF's raw exit status (which is zero
+	// for a Schematron FAIL).
+	_, summaryErr := os.ReadFile(filepath.Join(outDir, "dashif-summary.json"))
+	verdict, detail := verdictPassed, "all frozen MPDs passed the pinned offline DASH-IF schema and Schematron checks"
 	switch {
 	case runErr != nil && ctx.Err() == context.DeadlineExceeded:
 		verdict = verdictInconclusiveHarness
-		detail = "make dashif-check did not complete within 5 minutes; a tunnel may have been left open -- check `pgrep -fl 'cloudflared tunnel --url'`"
-	case runErr != nil && strings.Contains(text, "cloudflared was not found"):
-		verdict = verdictBlockedNotFailed
-		detail = "cloudflared is not installed, so no tunnel could be opened: `brew install cloudflared`. Not a DASH-IF failure."
+		detail = "make dashif-check did not complete within 10 minutes"
 	case runErr != nil:
 		verdict = verdictMeasuredNotPassed
-		detail = "dashif.py's fail-closed evaluation rejected at least one document; see the archived responses"
+		detail = "dashif.py's fail-closed evaluation or committed-evidence check failed; see the captured output"
 	}
 	if summaryErr != nil && verdict == verdictPassed {
 		verdict = verdictInconclusiveHarness
 		detail = "dashif-check reported success but wrote no summary JSON: " + summaryErr.Error()
 	}
-	if window := publicWindowLine(summary); window != "" {
-		detail += ". " + window
-	}
 	return macosStep{
 		Name: name, Verdict: verdict, Detail: detail, Commands: []string{command},
 		Evidence: map[string]any{"output": text, "summaryPath": filepath.Join(outDir, "dashif-summary.json")},
 	}
-}
-
-// publicWindowLine lifts the exposure window out of dashif.py's summary so it
-// lands in the Markdown table a person actually reads, not only in the raw
-// JSON. §6.3: "Every report states that the origin was public for the bounded
-// run." A report that buries the one sentence saying this machine was on the
-// open internet has not stated it.
-func publicWindowLine(summary []byte) string {
-	if len(summary) == 0 {
-		return ""
-	}
-	var parsed struct {
-		PublicWindow struct {
-			TunnelURL string  `json:"tunnel_url"`
-			StartedAt string  `json:"started_at"`
-			EndedAt   string  `json:"ended_at"`
-			Seconds   float64 `json:"duration_seconds"`
-		} `json:"public_window"`
-	}
-	if err := json.Unmarshal(summary, &parsed); err != nil || parsed.PublicWindow.TunnelURL == "" {
-		return ""
-	}
-	w := parsed.PublicWindow
-	return fmt.Sprintf("This origin was publicly reachable at %s from %s to %s (%.3fs); that URL routes nowhere once the tunnel is torn down.", w.TunnelURL, w.StartedAt, w.EndedAt, w.Seconds)
 }
 
 // --- step 4: hlsreport ----------------------------------------------------
@@ -467,87 +402,95 @@ func runHLSReport(t *testing.T, reportDir, jsonPath string) macosStep {
 
 // --- step 5: Chrome and Safari -------------------------------------------
 
-// renderPlayerStepVerdict is a deliberate reporting decision over
-// drive.mjs's own JSON, not a change to assertions.mjs's combineVerdicts
-// (left untouched -- its severity lattice honestly reports "we did not get
-// a full measurement", which is the correct behavior for drive.mjs's own
-// exit code and for `make live-player`'s pass/fail gate). combineVerdicts
-// reports the *worst* of every per-player, per-attempt slot, so a single
-// dash.js-library-blocked slot (the startup getCurrentDVRInfo().range
-// null-dereference documented in hack/player/README.md's "Known library
-// defect" section -- external, pinned, unmodified dash.js 4.7.4 code, not a
-// fluxpackr defect) keeps the combined verdict off "passed" even when every
-// measurement that actually ran was clean. A weekly report that reads
-// blocked-not-failed every time for that one third-party reason must not be
-// read as a failing lane -- so this report renders its own player-step
-// verdict from the per-player, per-attempt breakdown, alongside (never in
-// place of) the driver's own combined verdict printed in Evidence:
-//
-//   - every slot "passed"                                  -> passed
-//   - every slot "passed" or "blocked-not-failed", and
-//     at least one "passed"                                 -> blocked-not-failed,
-//     naming dash.js's startup defect as the third-party cause
-//   - every slot "blocked-not-failed" (nothing measured)     -> inconclusive-harness
-//   - any slot "measured-not-passed" or "inconclusive-harness" -> that verdict, unchanged --
-//     a genuine failure is never softened by this override
-func renderPlayerStepVerdict(run driverRun) (string, string) {
-	var parsed struct {
-		Players  []string `json:"players"`
-		Attempts []struct {
-			Outcome map[string]struct {
-				Verdict string `json:"verdict"`
-			} `json:"outcome"`
-		} `json:"attempts"`
-	}
-	if err := json.Unmarshal(run.Report, &parsed); err != nil {
-		return verdictInconclusiveHarness, "could not parse drive.mjs's own JSON report: " + err.Error()
-	}
-	var slots []string
-	for _, attempt := range parsed.Attempts {
-		for _, player := range parsed.Players {
-			if outcome, ok := attempt.Outcome[player]; ok && outcome.Verdict != "" {
-				slots = append(slots, outcome.Verdict)
-			}
-		}
-	}
-	if len(slots) == 0 {
-		return verdictInconclusiveHarness, "no player-attempt slot produced a verdict at all"
-	}
-	allCleanOrBlocked, passedCount, blockedCount := true, 0, 0
-	for _, v := range slots {
-		switch v {
-		case verdictPassed:
-			passedCount++
-		case verdictBlockedNotFailed:
-			blockedCount++
-		default:
-			allCleanOrBlocked = false
-		}
-	}
-	if !allCleanOrBlocked {
-		return run.Overall, fmt.Sprintf("combined verdict %q across %d player-attempt slots: %s", run.Overall, len(slots), strings.Join(slots, ", "))
-	}
-	if passedCount > 0 && blockedCount > 0 {
-		return verdictBlockedNotFailed, fmt.Sprintf(
-			"every measurement that ran was clean (%d passed, %d blocked-not-failed); the blocked slot(s) are dash.js 4.7.4's own startup getCurrentDVRInfo().range null-dereference (hack/player/README.md, \"Known library defect\"), a third-party library defect, not a product or driver failure",
-			passedCount, blockedCount)
-	}
-	if passedCount > 0 {
-		return verdictPassed, fmt.Sprintf("all %d player-attempt slots passed", len(slots))
-	}
-	return verdictInconclusiveHarness, fmt.Sprintf("all %d player-attempt slots were blocked-not-failed; no player produced a real measurement", len(slots))
-}
-
 func runChromeScenario(t *testing.T, proxyBase, scenario string) macosStep {
 	t.Helper()
 	args := driveArgs(proxyBase, scenario)
 	command := "node hack/player/drive.mjs " + strings.Join(args, " ")
 	run := runDriver(t, 6*time.Minute, args)
-	verdict, detail := renderPlayerStepVerdict(run)
+	verdict, detail := renderPlayerStepVerdict(run.Report, run.Overall)
 	return macosStep{
 		Name: "5-player-chrome-" + scenario, Verdict: verdict, Detail: detail, Commands: []string{command},
 		Evidence: map[string]any{"driverOverall": run.Overall, "driverReport": run.Report},
 	}
+}
+
+type runningChromeSoak struct {
+	command string
+	cmd     *exec.Cmd
+	stdout  bytes.Buffer
+	stderr  bytes.Buffer
+	done    chan error
+	cancel  context.CancelFunc
+}
+
+// startChromeSoak starts before the long validator and returns immediately. The
+// existing encoder-restart scenario keeps a real Chrome process busy with fresh
+// hls.js playback attempts until the soak deadline; every passing attempt stops
+// the encoder, restarts it through the composed harness's control server, and
+// proves playback advanced after recovery. The extra 30 seconds keeps Chrome
+// active across the validator child's own startup and shutdown overhead rather
+// than ending just before a validator configured for the same duration returns.
+func startChromeSoak(t *testing.T, proxyBase, controlBase string, soakSeconds int) *runningChromeSoak {
+	t.Helper()
+	args := driveArgs(proxyBase, "encoder-restart",
+		"--player", "hls",
+		"--control", controlBase,
+		"--soak-seconds", strconv.Itoa(soakSeconds+30))
+	command := "node hack/player/drive.mjs " + strings.Join(args, " ")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(soakSeconds)*time.Second+15*time.Minute)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		cancel()
+		t.Fatalf("node not found after the macOS prerequisite check: %v", err)
+	}
+	run := &runningChromeSoak{
+		command: command,
+		cmd:     exec.CommandContext(ctx, node, append([]string{filepath.Join(playerDir(t), "drive.mjs")}, args...)...),
+		done:    make(chan error, 1), cancel: cancel,
+	}
+	run.cmd.Stdout, run.cmd.Stderr = &run.stdout, &run.stderr
+	if err := run.cmd.Start(); err != nil {
+		cancel()
+		t.Fatalf("starting the Chrome player soak: %v", err)
+	}
+	go func() { run.done <- run.cmd.Wait() }()
+	t.Cleanup(cancel)
+	return run
+}
+
+func finishChromeSoak(run *runningChromeSoak) macosStep {
+	runErr := <-run.done
+	run.cancel()
+	trimmed := bytes.TrimSpace(run.stdout.Bytes())
+	step := macosStep{
+		Name: "5-player-chrome-soak-encoder-restart", Commands: []string{run.command},
+		Evidence: map[string]any{"stderr": run.stderr.String(), "driverReport": json.RawMessage(trimmed)},
+	}
+	if len(trimmed) == 0 {
+		step.Verdict = verdictInconclusiveHarness
+		step.Detail = fmt.Sprintf("drive.mjs produced no player-soak JSON: %v: %s", runErr, strings.TrimSpace(run.stderr.String()))
+		return step
+	}
+	var envelope struct {
+		Overall string `json:"overall"`
+	}
+	if err := json.Unmarshal(trimmed, &envelope); err != nil {
+		step.Verdict = verdictInconclusiveHarness
+		step.Detail = "drive.mjs produced invalid player-soak JSON: " + err.Error()
+		return step
+	}
+	step.Verdict, step.Detail = gradeMacOSPlayerSoak(trimmed)
+	step.Evidence = map[string]any{
+		"driverOverall": envelope.Overall,
+		"driverReport":  json.RawMessage(trimmed),
+		"driverError":   fmt.Sprint(runErr),
+		"stderr":        run.stderr.String(),
+	}
+	if runErr != nil && step.Verdict == verdictPassed {
+		step.Verdict = verdictInconclusiveHarness
+		step.Detail = fmt.Sprintf("player soak evidence passed but drive.mjs exited unsuccessfully: %v", runErr)
+	}
+	return step
 }
 
 // runSafari drives drive-safari.py directly (the same invocation
@@ -810,7 +753,7 @@ func renderMacOSReportMarkdown(kind, sha, tree string, at time.Time, msvTimeoutS
 	}
 
 	b.WriteString("Raw JSON/HTML/log evidence for every step above is alongside this file (report.json plus per-step logs).\n")
-	b.WriteString("A scheduled run never edits docs/m1-conformance-record.md; reviewed evidence updates that canonical record separately.\n")
+	b.WriteString("A scheduled run never edits docs/internal/m1-verification.md; reviewed evidence updates that canonical record separately.\n")
 	return b.String()
 }
 
@@ -839,29 +782,30 @@ func writeMacOSReport(t *testing.T, h *Harness, reportDir, kind string, msvTimeo
 		t.Fatal(err)
 	}
 
-	// The verdict goes to the run's own output as well as into summary.md,
-	// and this test deliberately does not fail on a non-passed step: the
-	// report *is* the deliverable, and §6.2 schedules this under launchd,
-	// where the manual criterion is "a completed run rather than a crash
-	// loop". A step measuring measured-not-passed is a finding to review, not
-	// a lane to turn red every week.
-	//
-	// But exit status 0 must not be readable as "everything passed" -- that
-	// is the vacuous gate this repository already learned to distrust once
-	// (Makefile:conformance, on mediastreamvalidator's own exit zero over
-	// MUST-fix findings). So a launchd stdout log, which is all a scheduled
-	// run leaves behind until someone opens the report, carries the banner
-	// and every step's verdict inline. Whoever reads only the log still
-	// learns which steps did not pass.
+	// The verdict goes to the run's own output as well as into summary.md. A
+	// blocked or inconclusive environmental step remains reportable without
+	// turning the lane red, but a measured product finding must fail closed.
+	// The report is written before the failure is registered, so the scheduled
+	// lane preserves every artifact while returning a truthful nonzero status.
 	verdictLine := "ALL GREEN"
 	if !allStepsPassed(steps) {
-		verdictLine = "NOT ALL GREEN -- exit status 0 means the run completed and wrote a report, never that every step passed"
+		verdictLine = "NOT ALL GREEN -- see the report's per-step verdicts"
 	}
 	t.Logf("macOS %s: %s", kind, verdictLine)
 	for _, s := range steps {
 		t.Logf("macOS %s step %s: %s -- %s", kind, s.Name, s.Verdict, oneLine(s.Detail))
 	}
 	t.Logf("macOS %s report written to %s", kind, reportDir)
+
+	if kind == "soak" {
+		verdicts := make([]macosVerdict, 0, len(steps))
+		for _, step := range steps {
+			verdicts = append(verdicts, step.Verdict)
+		}
+		if scheduledMacOSLaneFails(verdicts) {
+			t.Errorf("macOS soak measured a MUST-fix finding; evidence remains available in %s", reportDir)
+		}
+	}
 }
 
 // --- composition ------------------------------------------------------
@@ -891,6 +835,13 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 	steps = append(steps, macosStep{Name: "2-start-harness", Verdict: verdictPassed, Detail: "channel LIVE with declared tracks, at least one published position in every declared HLS media playlist, and a measured AVERAGE-BANDWIDTH on every variant -- the last so the validator below reads a settled multivariant playlist rather than a first-second one"})
 
 	sampler := startSampler(t, h, msvTimeoutSeconds)
+	proxyBase, proxy := startPlayerProxy(t, h)
+	var chromeSoak *runningChromeSoak
+	if kind == "soak" {
+		waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
+		control := startPlayerControl(t, h)
+		chromeSoak = startChromeSoak(t, proxyBase, control.base, msvTimeoutSeconds)
+	}
 
 	conformanceStep := runConformance(t, h, reportDir, msvTimeoutSeconds)
 	steps = append(steps, conformanceStep)
@@ -899,11 +850,14 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 	// After the validators and before the browsers: a tunnel that publishes
 	// this origin should be open for the shortest window the run can manage,
 	// and it has nothing to do with the player drivers that follow.
-	steps = append(steps, runDashIF(t, h, reportDir))
+	steps = append(steps, runDashIF(t, reportDir))
 
-	proxyBase, proxy := startPlayerProxy(t, h)
-	for _, scenario := range []string{"abr-settle", "forced-switch"} {
-		steps = append(steps, runChromeScenario(t, proxyBase, scenario))
+	if chromeSoak != nil {
+		steps = append(steps, finishChromeSoak(chromeSoak))
+	} else {
+		for _, scenario := range []string{"abr-settle", "forced-switch"} {
+			steps = append(steps, runChromeScenario(t, proxyBase, scenario))
+		}
 	}
 	steps = append(steps, runSafari(t, proxyBase))
 

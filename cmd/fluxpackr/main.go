@@ -10,17 +10,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 )
 
-// Stamped by the Makefile's ldflags (NFR-7). `make build` is the only build
-// path, so there is exactly one place that knows the stamping recipe; an
-// unstamped binary reports these defaults rather than lying about a version.
-var (
-	version = "dev"
-	commit  = "none"
-	date    = "unknown"
-)
+// The build identity the Go toolchain embeds (NFR-7): the VCS revision and
+// commit time travel in every `go build` of a clean checkout, so there is no
+// stamping recipe for a second build path to miss. An unstamped binary — a test
+// binary, a build outside version control — reports these defaults rather than
+// lying about a version.
+var version, commit, date = buildIdentity()
 
 // Exit codes. Usage errors are distinguished from runtime failures so a
 // supervisor can tell a bad invocation from a bad run.
@@ -30,23 +27,19 @@ const (
 	exitUsage   = 2
 )
 
-const tagline = "fluxpackr — a real-time CMAF packager on a wall-clock grid."
+const usage = `fluxpackr — a real-time CMAF packager on a wall-clock grid.
 
-// command is one subcommand. Registration is a slice entry: a later milestone
-// adds a command by returning it from commands(), and --help follows
-// automatically.
-type command struct {
-	name    string
-	summary string
-	run     func(stdout, stderr io.Writer, args []string) int
-}
+Usage:
+  fluxpackr <command> [arguments]
 
-func commands() []command {
-	return []command{
-		serveCommand(),
-		versionCommand(),
-	}
-}
+Commands:
+  serve    Run the node: load config, bind both listeners, serve until SIGTERM
+  version  Print the version, commit, and build date
+
+Options:
+  --version  Print the version, commit, and build date, then exit
+  --help     Print this message and exit
+`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -66,12 +59,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "-version", "--version":
 		return writeVersion(stdout)
-	}
-
-	for _, c := range commands() {
-		if c.name == args[0] {
-			return c.run(stdout, stderr, args[1:])
-		}
+	case "serve":
+		return runServe(stdout, stderr, args[1:])
+	case "version":
+		return runVersion(stdout, stderr, args[1:])
 	}
 
 	// A failed write to stderr cannot be reported anywhere useful, so it is
@@ -82,24 +73,5 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func writeUsage(w io.Writer) {
-	var b strings.Builder
-
-	b.WriteString(tagline + "\n\n")
-	b.WriteString("Usage:\n")
-	b.WriteString("  fluxpackr <command> [arguments]\n\n")
-
-	b.WriteString("Commands:\n")
-	width := 0
-	for _, c := range commands() {
-		width = max(width, len(c.name))
-	}
-	for _, c := range commands() {
-		fmt.Fprintf(&b, "  %-*s  %s\n", width, c.name, c.summary)
-	}
-
-	b.WriteString("\nOptions:\n")
-	b.WriteString("  --version  Print the version, commit, and build date, then exit\n")
-	b.WriteString("  --help     Print this message and exit\n")
-
-	_, _ = fmt.Fprint(w, b.String())
+	_, _ = fmt.Fprint(w, usage)
 }

@@ -11,7 +11,7 @@ import (
 
 // This file's one scenario proves a rendition can fail and come back without
 // the channel itself restarting — Phase 4's degradation scenario over
-// hack/tsfeed/legrelay.py, which cuts one leg's relay while the shared
+// cutLeg, which cuts one leg's tap while the shared
 // encoder's timeline keeps running underneath it.
 
 // TestKillingOneRenditionDegradesAndRecoversWithoutRestart asserts the full
@@ -56,7 +56,7 @@ func TestKillingOneRenditionDegradesAndRecoversWithoutRestart(t *testing.T) {
 		configurationsBefore = strings.Count(log, `kind=configuration type=configuration.opened`)
 		return configurationsBefore > 0, fmt.Sprintf("configuration.opened count=%d\n%s", configurationsBefore, log), nil
 	})
-	h.stopRelay()
+	h.cutLeg("lo")
 	h.WaitFor(15*time.Second, "only v540 missing in DEGRADED", func() (bool, string, error) {
 		body, err := h.metrics()
 		text := string(body)
@@ -75,9 +75,9 @@ func TestKillingOneRenditionDegradesAndRecoversWithoutRestart(t *testing.T) {
 		producedDuring, producedOK = values[producedKey]
 		freshnessDuring, freshnessOK = values[freshnessKey]
 		return producedOK && freshnessOK && producedDuring > producedBefore && freshnessDuring >= 0 && freshnessDuring < 4,
-			fmt.Sprintf("relayStopped=%t produced %.0f -> %.0f freshness %.3f -> %.3f\n%s", h.relay == nil, producedBefore, producedDuring, freshnessBefore, freshnessDuring, body), err
+			fmt.Sprintf("produced %.0f -> %.0f freshness %.3f -> %.3f\n%s", producedBefore, producedDuring, freshnessBefore, freshnessDuring, body), err
 	})
-	h.restartRelay()
+	h.restoreLeg("lo")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	h.WaitFor(10*time.Second, "healthy rendition freshness and production advance through recovery", func() (bool, string, error) {
 		body, err := h.metrics()

@@ -341,7 +341,6 @@ func TestAPriorLadderPeriodSurvivesASecondLadderWideReconfiguration(t *testing.T
 
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    run.segments,
-		Inits:    run.segments,
 		Timeline: run.events,
 		Clock:    timing.NewScriptedClock(sinkEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
@@ -463,7 +462,6 @@ func TestTwoReconfigurationsInsideOneGridCellEachOwnAPosition(t *testing.T) {
 
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    run.segments,
-		Inits:    run.segments,
 		Timeline: run.events,
 		Clock:    timing.NewScriptedClock(sinkEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
@@ -578,7 +576,6 @@ func TestAConfigurationSupersededBeforeItWroteReservesNoPosition(t *testing.T) {
 
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    run.segments,
-		Inits:    run.segments,
 		Timeline: run.events,
 		Clock:    timing.NewScriptedClock(sinkEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
@@ -678,7 +675,6 @@ func TestAConfigurationThatDescribedOnlySomeTracksDoesNotHoldItsPosition(t *test
 
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    run.segments,
-		Inits:    run.segments,
 		Timeline: run.events,
 		Clock:    timing.NewScriptedClock(sinkEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },

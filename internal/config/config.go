@@ -312,15 +312,16 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Effective returns the redacted effective configuration as CUE text: every
-// field the process actually uses, with built-in defaults and every layer of the
+// Effective returns the effective configuration as CUE text: every field the
+// process actually uses, with built-in defaults and every layer of the
 // precedence chain already resolved. It is a golden surface and the body of
-// GET /api/config.
+// GET /api/config. Secrets appear only as the #SecretRef references they
+// entered as (OPS-5) — there is no value here to redact.
 func (c *Config) Effective() []byte { return slices.Clone(c.effective) }
 
-// EffectiveJSON returns the same redacted value, JSON-encoded. Both renderings
-// come from one redacted CUE value, so the control API and the operator-facing
-// text cannot disagree about what the node is running.
+// EffectiveJSON returns the same value, JSON-encoded. Both renderings come from
+// one validated CUE value, so the control API and the operator-facing text
+// cannot disagree about what the node is running.
 func (c *Config) EffectiveJSON() []byte { return slices.Clone(c.effectiveJSON) }
 
 // Store holds the live snapshot and owns the generation stamp. The snapshot is

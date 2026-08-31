@@ -163,7 +163,7 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 // must not be told the new one does not fit.
 func (h *Hub) plan(next *config.Config) []ReconcileStep {
 	h.mu.RLock()
-	admission := AdmissionFrom(next.Node, h.owns)
+	admission := AdmissionFrom(next.Node)
 	states := make(map[api.ChannelID]State, len(h.channels))
 	for id, channel := range h.channels {
 		states[id] = channel.State()
@@ -203,7 +203,7 @@ func (h *Hub) plan(next *config.Config) []ReconcileStep {
 		// because the node's own facts may have: a role change to view, or a
 		// lowered maxChannels, has to converge the running set rather than leave
 		// channels running behind a configuration that no longer admits them.
-		if err := admission.Admit(id, chCfg, occupied); err != nil {
+		if err := admission.Admit(occupied); err != nil {
 			var rejection *Rejection
 			if !errors.As(err, &rejection) {
 				rejection = &Rejection{Reason: "rejected", Detail: err.Error()}

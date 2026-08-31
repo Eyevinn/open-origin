@@ -1,9 +1,7 @@
 package packager
 
 import (
-	"bytes"
-	"encoding/binary"
-	"fmt"
+	"encoding/gob"
 	"os"
 	"slices"
 	"testing"
@@ -46,11 +44,6 @@ import (
 // keep in step, and the whole value of a derived fixture is that there is exactly
 // one of it.
 const bframeFixture = "../channel/testdata/units-bframes.fixture"
-
-// bframeMagic is the header internal/channel/gen.go writes. It is checked rather
-// than skipped so that a format change is a sentence rather than a garbled parse —
-// the same reason internal/channel/synthetic_test.go checks it.
-var bframeMagic = []byte("FLUXUNIT1")
 
 // TestTheReorderedFixtureActuallyReorders is the guard on every test below it. A
 // fixture that quietly stopped carrying B-frames — a regenerated capture, an
@@ -419,92 +412,42 @@ func placeOnTheGrid(t *testing.T, units []api.MediaUnit) []timing.GridUnit {
 func readBFrameFixture(t *testing.T) []api.MediaUnit {
 	t.Helper()
 
-	raw, err := os.ReadFile(bframeFixture)
+	file, err := os.Open(bframeFixture)
 	if err != nil {
 		t.Fatalf("reading %s: %v (run `make fixtures`)", bframeFixture, err)
 	}
-	if !bytes.HasPrefix(raw, bframeMagic) {
-		t.Fatalf("%s does not start with %q; regenerate it with `make fixtures`", bframeFixture, bframeMagic)
+	defer func() { _ = file.Close() }()
+
+	// wire mirrors internal/channel/gen.go's unit record; gob matches the
+	// fields by name, so a format change is a decode error naming the field
+	// rather than a garbled parse.
+	var wire []struct {
+		Track         string
+		PTS, DTS      int64
+		ArrivalOffset time.Duration
+		RandomAccess  bool
+		Codec         string
+		ParamSets     [][]byte
+		Payload       []byte
+	}
+	if err := gob.NewDecoder(file).Decode(&wire); err != nil {
+		t.Fatalf("parsing %s: %v; regenerate it with `make fixtures`", bframeFixture, err)
 	}
 
-	reader := &bframeReader{data: raw[len(bframeMagic):]}
-	count := reader.uint()
-
-	units := make([]api.MediaUnit, 0, count)
-	for range count {
-		unit := api.MediaUnit{TrackID: api.TrackID(reader.text())}
-		unit.PTS, unit.DTS = reader.int(), reader.int()
-		arrival := time.Duration(reader.int())
-		unit.ArrivalTS = packagerEpoch.Add(arrival)
-		unit.RandomAccess = reader.byteValue()&1 == 1
-
-		codec := reader.text()
-		records := make([][]byte, 0, reader.uint())
-		for i := 0; i < cap(records); i++ {
-			records = append(records, reader.bytes())
+	units := make([]api.MediaUnit, 0, len(wire))
+	for _, u := range wire {
+		unit := api.MediaUnit{
+			TrackID:      api.TrackID(u.Track),
+			PTS:          u.PTS,
+			DTS:          u.DTS,
+			ArrivalTS:    packagerEpoch.Add(u.ArrivalOffset),
+			RandomAccess: u.RandomAccess,
+			Payload:      u.Payload,
 		}
-		if codec != "" {
-			unit.ParamSets = &api.ParamSets{Codec: api.CodecID(codec), Records: records}
-		}
-		unit.Payload = reader.bytes()
-
-		if reader.err != nil {
-			t.Fatalf("parsing %s: %v", bframeFixture, reader.err)
+		if u.Codec != "" {
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecID(u.Codec), Records: u.ParamSets}
 		}
 		units = append(units, unit)
 	}
 	return units
-}
-
-// bframeReader is the fixture format's reader: fixed-width big-endian fields and
-// length-prefixed bytes, in the order internal/channel/gen.go writes them. Errors
-// are accumulated rather than returned per field, so a truncated file is one
-// message instead of a cascade.
-type bframeReader struct {
-	data []byte
-	err  error
-}
-
-func (r *bframeReader) uint() uint64 {
-	if r.err != nil {
-		return 0
-	}
-	if len(r.data) < 8 {
-		r.err = fmt.Errorf("the fixture ends mid-field, %d bytes short of a uint64", 8-len(r.data))
-		return 0
-	}
-	value := binary.BigEndian.Uint64(r.data[:8])
-	r.data = r.data[8:]
-	return value
-}
-
-func (r *bframeReader) int() int64 { return int64(r.uint()) }
-
-func (r *bframeReader) bytes() []byte {
-	length := r.uint()
-	if r.err != nil {
-		return nil
-	}
-	if uint64(len(r.data)) < length {
-		r.err = fmt.Errorf("the fixture declares a %d-byte field with %d bytes left", length, len(r.data))
-		return nil
-	}
-	value := bytes.Clone(r.data[:length])
-	r.data = r.data[length:]
-	return value
-}
-
-func (r *bframeReader) text() string { return string(r.bytes()) }
-
-func (r *bframeReader) byteValue() byte {
-	if r.err != nil {
-		return 0
-	}
-	if len(r.data) == 0 {
-		r.err = fmt.Errorf("the fixture ends where a flag byte should be")
-		return 0
-	}
-	value := r.data[0]
-	r.data = r.data[1:]
-	return value
 }

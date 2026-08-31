@@ -66,25 +66,6 @@ var sampleEvents = map[string]TimelineEvent{
 		ConfigID: 7,
 		To:       codecEpoch.Add(9 * time.Second),
 	},
-	"KeyPeriodOpened": KeyPeriodOpened{
-		ConfigID:   7,
-		IntervalID: 13,
-		KID:        "6b8f2c1e-0000-4f00-9a00-1122334455aa",
-		Scheme:     "cbcs",
-		Opened:     codecEpoch.Add(9 * time.Second),
-	},
-	"Discontinuity": Discontinuity{
-		ConfigID:   7,
-		IntervalID: 13,
-		Class:      DiscontinuityReanchored,
-		Detail:     "pts jumped 4.2s",
-		Detected:   codecEpoch.Add(11 * time.Second),
-	},
-	"Scte35Cue": Scte35Cue{
-		ConfigID:  7,
-		Cue:       []byte{0xfc, 0x30, 0x11, 0x00},
-		Signalled: codecEpoch.Add(20 * time.Second),
-	},
 	"ProgramEntry": ProgramEntry{
 		ProgramID: "prog-8814",
 		From:      codecEpoch.Add(time.Hour),

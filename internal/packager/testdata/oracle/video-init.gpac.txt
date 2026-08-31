@@ -14,12 +14,12 @@ Visual Track layout: x=0 y=0 width=480 height=270
 Media Type: vide:avc1
 	Visual Sample Entry Info: width=480 height=270 (depth=24 bits)
 	AVC/H264 Video - Visual Size 480 x 270
-	AVC Info: 1 SPS - 1 PPS - Profile High @ Level 3.1
+	AVC Info: 1 SPS - 1 PPS - Profile High @ Level 2.1
 	NAL Unit length bits: 32
 	Pixel Aspect Ratio 1:1 - Indicated track size 480 x 270
 	Chroma format YUV 4:2:0 - Luma bit depth 8 - chroma bit depth 8
-	SPS#1 hash: C0A1EAAF674AF0EF9A2708A2FED11742040BC861
+	SPS#1 hash: 481EE3A042FB03C90237ADAB7F0B5BDAA0EF0D23
 	PPS#1 hash: 6648DAA985D842149E548D6CDE2C2151B02BF03F
-	RFC6381 Codec Parameters: avc1.64001F
+	RFC6381 Codec Parameters: avc1.640015
 	All samples are sync
 	Max sample duration: 0 / 240000

@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -14,6 +15,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
+
+// epoch is the scripted instant every ingest test starts its clock at.
+var epoch = time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
 
 // These tests bind a real socket on the loopback interface and send the committed
 // transport-stream capture at it. That is deliberate: the point of this phase is
@@ -204,13 +208,11 @@ func runComposite(
 	t.Helper()
 
 	source := Composite(CompositeOptions{
-		Channel:       "loopback",
-		Clock:         clock,
-		Heartbeat:     5 * time.Second,
-		RedialDelay:   time.Second,
-		ReorderWindow: 8,
-		Report:        reporter,
-		Edge:          edge,
+		Channel:   "loopback",
+		Clock:     clock,
+		Heartbeat: 5 * time.Second,
+		Report:    reporter,
+		Edge:      edge,
 		Inputs: []InputSpec{{
 			Name:    "main",
 			Address: address,
@@ -302,7 +304,7 @@ func captureDatagrams(t *testing.T) [][]byte {
 
 	raw, err := os.ReadFile(capturePath)
 	if err != nil {
-		t.Fatalf("reading %s: %v (it is committed; see docs/ffmpeg-references.md)", capturePath, err)
+		t.Fatalf("reading %s: %v (it is committed; see docs/internal/ffmpeg-references.md)", capturePath, err)
 	}
 
 	size := datagramPackets * demux.PacketSize
@@ -335,9 +337,21 @@ func freePort(t *testing.T) int {
 // recordingReporter is the hand-written double this package's SLIs are asserted
 // through — no mocking framework, per the tree's convention.
 type recordingReporter struct {
-	mu     sync.Mutex
-	drops  map[string]int
-	depths map[string]int
+	mu       sync.Mutex
+	drops    map[string]int
+	depths   map[string]int
+	jitter   map[string]time.Duration
+	formats  map[api.TrackID]int
+	reorders map[string]int
+}
+
+func (r *recordingReporter) Reordered(input string, n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reorders == nil {
+		r.reorders = map[string]int{}
+	}
+	r.reorders[input] += n
 }
 
 func (r *recordingReporter) Dropped(edge string, n int) {
@@ -357,6 +371,86 @@ func (r *recordingReporter) QueueDepth(edge string, depth int) {
 	}
 	if depth > r.depths[edge] {
 		r.depths[edge] = depth
+	}
+}
+
+func (r *recordingReporter) IngestJitter(input string, jitter time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.jitter == nil {
+		r.jitter = map[string]time.Duration{}
+	}
+	r.jitter[input] = jitter
+}
+
+func (r *recordingReporter) FormatChanged(track api.TrackID, n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.formats == nil {
+		r.formats = map[api.TrackID]int{}
+	}
+	r.formats[track] += n
+}
+
+func TestRTPJitterUsesTheRTPClockAndHandlesTimestampWrap(t *testing.T) {
+	recorder := &recordingReporter{}
+	b := &branch{input: InputSpec{Name: "hi"}, report: report{to: recorder}}
+	start := epoch
+
+	b.observeRTPJitter(^uint32(0)-449, start)
+	b.observeRTPJitter(450, start.Add(11*time.Millisecond))
+
+	recorder.mu.Lock()
+	got := recorder.jitter["hi"]
+	recorder.mu.Unlock()
+	if want := time.Millisecond / 16; got < want-time.Nanosecond || got > want+time.Nanosecond {
+		t.Fatalf("jitter = %s, want %s", got, want)
+	}
+}
+
+func TestAnUnexpectedRTPPayloadTypeIsDroppedBeforeTheReorderWindow(t *testing.T) {
+	recorder := &recordingReporter{}
+	b := &branch{
+		input:  InputSpec{Name: "rtp", Address: Address{Transport: TransportRTP}},
+		report: report{to: recorder}, window: newWindow(4), said: map[string]bool{},
+		log: slog.New(slog.DiscardHandler),
+	}
+	datagram := rtpDatagram(7, []byte{0x47})
+	datagram[1] = 96
+
+	if released := b.depacketize(datagram, epoch); len(released) != 0 {
+		t.Fatalf("unexpected payload type released %d datagrams, want none", len(released))
+	}
+	if got := recorder.dropped(""); got != 1 {
+		t.Fatalf("dropped packets = %d, want 1", got)
+	}
+	if b.window.started || b.haveRTPTransit {
+		t.Fatal("unexpected payload type changed reorder or jitter state")
+	}
+}
+
+type scriptedFormatChanges map[api.TrackID]int
+
+func (s scriptedFormatChanges) FormatChanges(track api.TrackID) int { return s[track] }
+
+func TestOnlyNewFormatChangesAreForwardedAtTrackScope(t *testing.T) {
+	recorder := &recordingReporter{}
+	b := &branch{
+		input:  InputSpec{Tracks: []demux.TrackBinding{{ID: videoTrack}, {ID: audioTrack}}},
+		report: report{to: recorder}, reportedFormatChanges: map[api.TrackID]int{},
+	}
+
+	b.reportFormatChanges(scriptedFormatChanges{videoTrack: 1})
+	b.reportFormatChanges(scriptedFormatChanges{videoTrack: 1})
+	b.reportFormatChanges(scriptedFormatChanges{videoTrack: 3, audioTrack: 1})
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if got := recorder.formats[videoTrack]; got != 3 {
+		t.Errorf("video format changes = %d, want 3 without recounting snapshots", got)
+	}
+	if got := recorder.formats[audioTrack]; got != 1 {
+		t.Errorf("audio format changes = %d, want 1 at its own track scope", got)
 	}
 }
 
@@ -534,12 +628,12 @@ func TestOneBranchDyingLeavesTheChannelRunningOnTheRest(t *testing.T) {
 	}
 }
 
-// TestTheGoroutineBudgetIsThreePerBranchPlusThree holds the number in this
+// TestTheGoroutineBudgetIsThreePerBranchPlusTwo holds the number in this
 // package's own charter comment to account. It is asserted exactly rather than as
 // an upper bound: a fourth goroutine per branch added without a thought is the way
 // a per-channel cost becomes a per-node problem at fifty channels, and an
 // inequality would let it through.
-func TestTheGoroutineBudgetIsThreePerBranchPlusThree(t *testing.T) {
+func TestTheGoroutineBudgetIsThreePerBranchPlusTwo(t *testing.T) {
 	inputs := ladderTracks()
 	for i := range inputs {
 		inputs[i].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
@@ -574,11 +668,11 @@ func TestTheGoroutineBudgetIsThreePerBranchPlusThree(t *testing.T) {
 		}
 	}
 
-	const perBranch, fixed = 3, 3
+	const perBranch, fixed = 3, 2
 	want := baseline + perBranch*len(inputs) + fixed
 	if got := settledGoroutines(t); got != want {
 		t.Errorf("three branches cost %d goroutines against a baseline of %d, want %d "+
-			"(%d per branch — reader, heartbeat, forwarder — plus %d: merge, the event closer, the event fan-in)",
+			"(%d per branch — reader, heartbeat, forwarder — plus %d: merge and the event closer)",
 			got, baseline, want, perBranch, fixed)
 	}
 
@@ -604,15 +698,13 @@ func runLadder(
 	t.Helper()
 
 	source := Composite(CompositeOptions{
-		Channel:       "ladder",
-		Clock:         timing.NewScriptedClock(epoch),
-		Heartbeat:     time.Hour,
-		RedialDelay:   time.Second,
-		ReorderWindow: 8,
-		Report:        reporter,
-		Edge:          edge,
-		TrunkEdge:     trunkEdge,
-		Inputs:        inputs,
+		Channel:   "ladder",
+		Clock:     timing.NewScriptedClock(epoch),
+		Heartbeat: time.Hour,
+		Report:    reporter,
+		Edge:      edge,
+		TrunkEdge: trunkEdge,
+		Inputs:    inputs,
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())

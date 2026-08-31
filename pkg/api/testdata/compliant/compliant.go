@@ -10,14 +10,6 @@ package fixture
 // Designed against: OUT-4 (chunk-append + segment-complete), ADR-0004.
 type Frozen struct{}
 
-// Provisional is a well-formed provisional type.
-//
-// Stability: provisional
-//
-// Refactor budget: the TRANS milestone — the byte/raw-frame boundary is
-// unresolved until a real backend exists.
-type Provisional interface{ Do() }
-
 // grouped declarations carry their doc on each spec.
 type (
 	// Grouped is declared inside a block, so its doc hangs off the spec rather

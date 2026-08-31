@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>fluxpackr — Phase 3 ladder verification</title>
+<title>fluxpackr player verification</title>
 <style>
   :root { color-scheme: dark light }
   body { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 1.5rem; }
@@ -15,7 +15,7 @@
   .bad { color: #d33; font-weight: bold }
 </style>
 
-<h1>fluxpackr Phase 3 — <span id="ch"></span> · both players, same origin</h1>
+<h1>fluxpackr player verification — <span id="ch"></span> · both players, same origin</h1>
 
 <section>
   <strong>HLS (hls.js)</strong>
@@ -41,7 +41,7 @@ document.getElementById('ch').textContent = channel;
 
 // Stalls are the thing item 1 measures, so they are counted rather than watched.
 // A rendition switch that rebuffers is a failed switch even if playback resumes.
-function instrument(video, log, name) {
+function instrument(video, log) {
   const stalls = { waiting: 0, stalled: 0, error: 0 };
   for (const kind of ['waiting', 'stalled', 'error']) {
     video.addEventListener(kind, () => {
@@ -81,7 +81,7 @@ let hlsState = null;
   const video = document.getElementById('v-hls');
   const log = logger('log-hls');
   const stat = document.getElementById('stat-hls');
-  const stalls = instrument(video, log, 'hls');
+  const stalls = instrument(video, log);
   // Counted separately from `stalls.error`: every ERROR is logged, but only a
   // fatal one means the player gave up, which is the fact a scenario asserts.
   const fatal = { count: 0 };
@@ -142,7 +142,7 @@ let dashState = null;
   const video = document.getElementById('v-dash');
   const log = logger('log-dash');
   const stat = document.getElementById('stat-dash');
-  const stalls = instrument(video, log, 'dash');
+  const stalls = instrument(video, log);
   // dash.js's ERROR event carries no fatal flag the way hls.js's does;
   // PLAYBACK_ERROR is the video element actually giving up, so that is what
   // is counted as fatal here.

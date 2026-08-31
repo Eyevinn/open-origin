@@ -24,11 +24,17 @@ import (
 // average is not. This file proves the number itself is correctly measured in
 // the first place.
 
-// recordingCheckpoints is a hand-written CheckpointPublisher that keeps every
-// call. It implements both verbs on purpose even though these tests only assert
-// about one: a double that satisfied the interface partially would stop being a
-// compile-time check on the seam.
+// recordingCheckpoints is a hand-written api.Timeline that keeps every checkpoint
+// call. It records both verbs on purpose even though these tests only assert
+// about one: a double that answered for the interface partially would stop being
+// a compile-time check on the seam.
+//
+// The embedded api.Timeline is nil, which is the honest shape for a double the
+// writer never appends through: a test that reached OpenAppend on it would panic
+// by name rather than quietly append into nothing.
 type recordingCheckpoints struct {
+	api.Timeline
+
 	watermarks []watermarkCall
 	bitrates   []bitrateCall
 }
@@ -284,7 +290,6 @@ func TestTheOriginHandsTheRendererWhatTheTimelinePublished(t *testing.T) {
 
 	origin, err := NewOrigin(OriginOptions{
 		Store:    segments,
-		Inits:    segments,
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(originEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
@@ -307,11 +312,10 @@ func TestTheOriginHandsTheRendererWhatTheTimelinePublished(t *testing.T) {
 }
 
 // Compile-time proof that the one object every real composition passes really
-// does satisfy both checkpoint verbs. The wiring is stated twice — once in
-// internal/channel and once here — because api.Timeline is frozen and cannot
-// carry them, so a drift between the interface and the log fails by name here
-// rather than at a struct literal somewhere else.
+// does answer for the whole timeline seam, checkpoint verbs included, and for
+// this package's projection over it. A drift between either interface and the log
+// fails by name here rather than at a struct literal somewhere else.
 var (
-	_ CheckpointPublisher = (*timeline.InProcess)(nil)
-	_ ChannelTimeline     = (*timeline.InProcess)(nil)
+	_ api.Timeline    = (*timeline.InProcess)(nil)
+	_ ChannelTimeline = (*timeline.InProcess)(nil)
 )

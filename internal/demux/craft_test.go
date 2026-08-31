@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// Two fixtures ffmpeg cannot produce, per docs/ffmpeg-references.md: a stream
+// Two fixtures ffmpeg cannot produce, per docs/internal/ffmpeg-references.md: a stream
 // carrying SCTE-35 and teletext PIDs, and a PES packet whose declared length is a
 // lie. They are built here in Go rather than committed as bytes, deliberately — a
 // committed blob nobody can regenerate is exactly the unreproducible fixture the
@@ -89,7 +89,7 @@ func TestRecognizedButUnmappedPIDsAreLoggedOnceAndOtherwiseUntouched(t *testing.
 				want, said)
 		}
 	}
-	if mapped := session.Tracks(); mapped[videoTrack] != craftedVideoPID || mapped[audioTrack] != craftedAudioPID {
+	if mapped := mappedTracks(session); mapped[videoTrack] != craftedVideoPID || mapped[audioTrack] != craftedAudioPID {
 		t.Errorf("the declared tracks mapped to %v, want v720 on 0x%x and a-main on 0x%x",
 			mapped, craftedVideoPID, craftedAudioPID)
 	}

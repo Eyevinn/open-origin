@@ -70,14 +70,6 @@ const (
 
 	// SourceReconnected is the transport coming back after a loss.
 	SourceReconnected SourceEventKind = "reconnected"
-
-	// SourceRepublished is a new publisher taking over the same endpoint, which
-	// is not the same thing as a reconnect: the timeline usually restarts.
-	SourceRepublished SourceEventKind = "republished"
-
-	// SourceDiscontinuity is a timestamp break the transport itself observed.
-	// Classifying it into conceal / re-anchor / reconfigure is ADR-0008's job.
-	SourceDiscontinuity SourceEventKind = "discontinuity"
 )
 
 // SourceEvent is one runtime fact about a source.

@@ -63,7 +63,7 @@ var goroutineOptions = testsupport.GoroutineOptions{
 // left over from an earlier test settle.
 func goroutineBaseline(t *testing.T) int {
 	t.Helper()
-	return testsupport.GoroutineBaseline(t, goroutineOptions)
+	return testsupport.SettledGoroutineCount(t, goroutineOptions)
 }
 
 // assertNoGoroutineGrowth fails when the count has not returned to baseline.

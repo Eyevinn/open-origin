@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -69,14 +70,10 @@ func RenderTemplate(body []byte, replacements map[string]string) ([]byte, error)
 		rendered = strings.ReplaceAll(rendered, "@"+token+"@", value)
 	}
 	if token := tokenPattern.FindString(rendered); token != "" {
-		return nil, &unreplacedTokenError{token: token}
+		return nil, fmt.Errorf("unreplaced live template token %s", token)
 	}
 	return []byte(rendered), nil
 }
-
-type unreplacedTokenError struct{ token string }
-
-func (e *unreplacedTokenError) Error() string { return "unreplaced live template token " + e.token }
 
 func TestEveryLiveTemplateRendersToAValidConfiguration(t *testing.T) {
 	templates, err := filepath.Glob(filepath.Join("..", "..", "hack", "live", "*.cue.tmpl"))
@@ -87,7 +84,7 @@ func TestEveryLiveTemplateRendersToAValidConfiguration(t *testing.T) {
 		t.Fatal("no live templates found")
 	}
 	segdir := t.TempDir()
-	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconvQuote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0"}
+	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconv.Quote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0"}
 	for _, name := range templates {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			body, err := os.ReadFile(name)
@@ -151,10 +148,13 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if address.Host != "239.192.0.77" || address.Interface != "en0" || address.Port != 15000 {
 			t.Fatalf("multicast address = %#v, want rendered group, interface, and port", address)
 		}
+	case "rtp.cue.tmpl":
+		address := ladder.Inputs["rtp"].Address
+		if address.Transport != "rtp" || address.Host != "127.0.0.1" || address.Port != 15000 {
+			t.Fatalf("RTP address = %#v, want rendered loopback RTP input", address)
+		}
 	}
 }
-
-func strconvQuote(value string) string { return `"` + strings.ReplaceAll(value, `"`, `\"`) + `"` }
 
 func TestRenderingRejectsAnUnknownToken(t *testing.T) {
 	if _, err := RenderTemplate([]byte("port: @PORT@"), nil); err == nil {

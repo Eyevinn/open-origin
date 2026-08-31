@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -27,9 +26,7 @@ import (
 const (
 	stabilityMarker = "Stability:"
 	frozenValue     = "frozen"
-	provisional     = "provisional"
 	tracedBy        = "Designed against:"
-	budgetedBy      = "Refactor budget:"
 )
 
 // requirementID matches a corpus requirement ID — OUT-4, MEDIA-1, NFR-11 — and
@@ -40,17 +37,11 @@ const (
 // prose: "SCTE-35 signalled on the single-period grid" is context, not a load.
 //
 // gen.go applies the same list, because the gate and the table it publishes
-// cannot disagree about what counts as evidence; internal/requirementids_test.go
-// checks that agreement by AST, along with internal/charter_test.go's identical
-// split, rather than leaving it to this comment.
+// cannot disagree about what counts as evidence.
 var (
 	requirementID   = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,7})-\d{1,4}\b`)
 	notRequirements = []string{"ADR", "AES", "CEA", "CTA", "EN", "ISO", "RFC", "SCTE"}
 )
-
-// milestoneRef matches the ways a refactor budget can name the milestone that
-// will settle it: "M4", "Milestone HA", "the TRANS milestone".
-var milestoneRef = regexp.MustCompile(`\bM\d{1,2}\b|\bMilestone [A-Za-z0-9]+|\b[A-Z]{2,8} milestone\b`)
 
 func TestEveryExportedTypeDeclaresItsStability(t *testing.T) {
 	violations, err := stabilityViolations(".")
@@ -77,8 +68,6 @@ func TestTheFreezeRuleRejectsEachWayOfBreakingIt(t *testing.T) {
 		{"unknown-stability", `Experimental declares Stability: experimental`},
 		{"frozen-without-trace", `Frozen has no "Designed against:"`},
 		{"frozen-traced-only-by-adr", `Frozen names no requirement ID under "Designed against:"`},
-		{"provisional-without-budget", `Provisional has no "Refactor budget:"`},
-		{"provisional-without-milestone", `Provisional names no milestone under "Refactor budget:"`},
 	}
 
 	for _, c := range cases {
@@ -175,15 +164,13 @@ func stabilityViolations(dir string) ([]string, error) {
 func checkStability(name, doc string) string {
 	if strings.TrimSpace(doc) == "" {
 		return fmt.Sprintf("exported type %s has no doc comment, so it declares no stability;\n"+
-			"  every type in pkg/api is either frozen (with a %q trace) or provisional (with a %q note)",
-			name, tracedBy, budgetedBy)
+			"  every type in pkg/api is frozen, with a %q trace", name, tracedBy)
 	}
 
 	declared, ok := sectionAfter(doc, stabilityMarker)
 	if !ok {
 		return fmt.Sprintf("exported type %s does not declare %q;\n"+
-			"  add \"Stability: frozen\" or \"Stability: provisional\" to its doc comment (NFR-11)",
-			name, stabilityMarker)
+			"  add \"Stability: frozen\" to its doc comment (NFR-11)", name, stabilityMarker)
 	}
 
 	switch strings.Fields(declared)[0] {
@@ -200,22 +187,10 @@ func checkStability(name, doc string) string {
 				"  say which decision produced it, not which load it survives",
 				name, tracedBy)
 		}
-	case provisional:
-		budget, ok := sectionAfter(doc, budgetedBy)
-		if !ok {
-			return fmt.Sprintf("provisional type %s has no %q note;\n"+
-				"  a provisional type says which milestone will settle it, so nobody mistakes it for frozen",
-				name, budgetedBy)
-		}
-		if !milestoneRef.MatchString(budget) {
-			return fmt.Sprintf("provisional type %s names no milestone under %q;\n"+
-				"  say which milestone settles it (\"M4\", \"Milestone HA\", \"the TRANS milestone\")",
-				name, budgetedBy)
-		}
 	default:
 		return fmt.Sprintf("exported type %s declares Stability: %s;\n"+
-			"  the only two values are %q and %q — there is no third posture",
-			name, strings.Fields(declared)[0], frozenValue, provisional)
+			"  the only value is %q — a type whose shape is still moving does not belong in pkg/api",
+			name, strings.Fields(declared)[0], frozenValue)
 	}
 	return ""
 }
@@ -257,7 +232,7 @@ func parsePackage(fset *token.FileSet, dir string) ([]*ast.File, error) {
 		}
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	// os.ReadDir returns entries sorted by filename, so the order is stable.
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no Go files under %s", dir)
 	}

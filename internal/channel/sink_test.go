@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,7 +65,6 @@ func TestTheTrunkProducesPlayableBytes(t *testing.T) {
 
 	origin, err := output.NewOrigin(output.OriginOptions{
 		Store:    written.segments,
-		Inits:    written.segments,
 		Timeline: written.events,
 		Clock:    timing.NewScriptedClock(sinkEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
@@ -173,8 +171,8 @@ func TestARestartReusesTheConfigurationRatherThanMintingOne(t *testing.T) {
 	}
 
 	configurations := 0
-	for _, event := range events.All() {
-		if _, opened := event.(api.ConfigurationOpened); opened {
+	for _, record := range events.Records() {
+		if _, opened := record.Event.(api.ConfigurationOpened); opened {
 			configurations++
 		}
 	}
@@ -196,19 +194,7 @@ func TestASegmentNumberNeverRegressesAcrossARestart(t *testing.T) {
 	// run's numbers are strictly above the first run's.
 	runTrunkOn(t, segments, events, sinkEpoch.Add(20*time.Second))
 
-	iter, err := segments.ReadRange(api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}, 0, 1<<40)
-	if err != nil {
-		t.Fatalf("ReadRange: %v", err)
-	}
-
-	var numbers []int64
-	for iter.Next() {
-		number, _, _ := iter.Segment()
-		numbers = append(numbers, number)
-	}
-	if err := iter.Err(); err != nil {
-		t.Fatalf("iterating the track: %v", err)
-	}
+	numbers := segments.SegmentNumbers(api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"})
 	if len(numbers) < 4 {
 		t.Fatalf("the two runs produced %d segments, want at least 4", len(numbers))
 	}
@@ -272,8 +258,8 @@ func TestAChannelWithNoDeclaredTracksDrains(t *testing.T) {
 	if got := sink.ConfigID(); got != 0 {
 		t.Errorf("a channel with no tracks opened Configuration %d", got)
 	}
-	if len(events.All()) != 0 {
-		t.Errorf("a channel with no tracks recorded %d timeline events", len(events.All()))
+	if len(events.Records()) != 0 {
+		t.Errorf("a channel with no tracks recorded %d timeline events", len(events.Records()))
 	}
 }
 
@@ -444,24 +430,19 @@ func renderSegments(t *testing.T, run trunkRun) []byte {
 
 	for _, track := range []api.TrackID{"a-main", "v720"} {
 		ref := api.TrackRef{Channel: "ch-a", ConfigID: run.sink.ConfigID(), Track: track}
-		iter, err := run.segments.ReadRange(ref, 0, 1<<40)
-		if err != nil {
-			t.Fatalf("ReadRange(%s): %v", track, err)
-		}
 
 		type stored struct {
 			number int64
 			length int64
 		}
 		var found []stored
-		for iter.Next() {
-			number, _, size := iter.Segment()
+		for _, number := range run.segments.SegmentNumbers(ref) {
+			_, size, err := run.segments.Read(ref, number)
+			if err != nil {
+				t.Fatalf("Read(%s/%d): %v", track, number, err)
+			}
 			found = append(found, stored{number: number, length: size})
 		}
-		if err := iter.Err(); err != nil {
-			t.Fatalf("iterating %s: %v", track, err)
-		}
-		sort.Slice(found, func(i, j int) bool { return found[i].number < found[j].number })
 
 		trackGrid, err := run.grid(t).Track(run.timescale(track))
 		if err != nil {

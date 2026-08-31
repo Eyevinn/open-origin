@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/dash-mpd/mpd"
+
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -354,6 +356,6 @@ func reconfigured(at time.Time) api.ManifestInput {
 // in a test is derived from the number under test rather than from a literal
 // somebody transcribed.
 func xsDuration(d time.Duration) string {
-	value := duration(d)
+	value := mpd.Duration(d)
 	return value.String()
 }

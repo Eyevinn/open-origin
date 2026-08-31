@@ -80,17 +80,14 @@ const (
 	CodecAAC  CodecID = "aac"
 	CodecAC3  CodecID = "ac3"
 	CodecEAC3 CodecID = "eac3"
-	CodecSTPP CodecID = "stpp"
-	CodecWVTT CodecID = "wvtt"
 )
 
 // ParamSets is a parameter-set epoch: the codec, and the raw unparsed records
 // that open it — SPS/PPS/VPS, an AudioSpecificConfig, an AV1 sequence header.
 //
 // Records are bytes because this package parses nothing (see the package
-// charter). The packager hands them to mp4ff; internal/gen compares them to
-// decide whether a slate generator can match the live init; nothing in between
-// has to understand them.
+// charter). The packager hands them to mp4ff; nothing in between has to
+// understand them.
 //
 // Stability: frozen
 //

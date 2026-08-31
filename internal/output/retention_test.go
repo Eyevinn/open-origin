@@ -29,15 +29,15 @@ import (
 // that RetainedFrom agrees with which bytes the store actually evicted;
 // internal/dash's and internal/hls's prove the same field in the MPD and media
 // playlist renderers. This file is the wiring between them: that the origin
-// actually reads RetentionFloor off the store it was handed rather than
-// silently falling back to the configured window.
+// actually reads the floor off the store it was handed rather than silently
+// falling back to the configured window.
 
-// The origin finds the floor by asserting RetentionFloor on the store it was
-// handed, so a drift between the two would come out as a silent fallback to the
-// configured window rather than as a build failure — which is the failure this
-// whole file is about, arriving through the wiring instead of through the
-// arithmetic. This is the assertion that makes it fail by name (Decision 6).
-var _ RetentionFloor = (*store.Memory)(nil)
+// The origin reads the floor off the same store it reads bytes from, so a store
+// that answered no floor would come out as a silent fallback to the configured
+// window rather than as a build failure — which is the failure this whole file is
+// about, arriving through the wiring instead of through the arithmetic. This is
+// the assertion that makes it fail by name.
+var _ api.SegmentStore = (*store.Memory)(nil)
 
 // spillWindow is four partitions of depth plus the janitor's margin: resident is
 // ceil(40s/10s)+1 = 5 partitions, and the ring keeps the hot tail of 2, so three
@@ -151,7 +151,6 @@ func spillingFixture(t *testing.T, segments int64) (*Origin, *countingReporter) 
 
 	origin, err := NewOrigin(OriginOptions{
 		Store:    memStore,
-		Inits:    memStore,
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(originEpoch),
 		Window:   func(api.ChannelID) time.Duration { return spillWindow },

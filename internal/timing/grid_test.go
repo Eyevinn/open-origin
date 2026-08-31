@@ -53,18 +53,18 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 				t.Fatalf("a grid at %d/%d fps: %v", rate.Num, rate.Den, err)
 			}
 
-			frame, err := grid.FrameDuration()
+			frame, err := grid.frameDuration()
 			if err != nil {
 				t.Fatalf("%d/%d fps has no integer frame duration: %v", rate.Num, rate.Den, err)
 			}
-			frames, remainder, err := grid.FramesPerSegment()
+			frames, remainder, err := grid.framesPerSegment()
 			if err != nil {
 				t.Fatalf("%d/%d fps: %v", rate.Num, rate.Den, err)
 			}
 
 			fmt.Fprintf(&out, "%11s %13d %14d %17d %10d %15d\n",
 				fmt.Sprintf("%d/%d", rate.Num, rate.Den),
-				segment, frame, frames, remainder, grid.FramesPerChunk())
+				segment, frame, frames, remainder, grid.framesPerChunk())
 
 			// The golden would still pass if every number were wrong together, so
 			// the one relation that must hold is asserted directly.
@@ -86,12 +86,12 @@ func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T)
 	rate := api.Rational{Num: 30000, Den: 1001}
 
 	twoSeconds := mustGridWith(t, 2*VideoTimescale, rate)
-	if _, remainder, _ := twoSeconds.FramesPerSegment(); remainder == 0 {
+	if _, remainder, _ := twoSeconds.framesPerSegment(); remainder == 0 {
 		t.Error("29.97 fps against a 2 s segment reports no remainder; 59.94 frames is not 60")
 	}
 
 	twoPointZeroZeroTwo := mustGridWith(t, 2002*VideoTimescale/1000, rate)
-	frames, remainder, err := twoPointZeroZeroTwo.FramesPerSegment()
+	frames, remainder, err := twoPointZeroZeroTwo.framesPerSegment()
 	if err != nil {
 		t.Fatalf("a 2.002 s grid at 29.97 fps: %v", err)
 	}
@@ -285,6 +285,63 @@ func TestAGridPositionSurvivesTheRoundTripThroughAnInstant(t *testing.T) {
 		if got, want := grid.Segment(ticks), instant.Unix()/2; got != want {
 			t.Errorf("%s is segment %d, want %d (its Unix second over d)", instant, got, want)
 		}
+
+		// The package-level pair the manifest renderers share: an instant's
+		// segment must cover it, and the segment's own start must map back to
+		// the same segment, exactly. A DASH Period@start and an HLS
+		// EXT-X-PROGRAM-DATE-TIME are InstantOfSegment's answer, and a client
+		// does SegmentAt's arithmetic against it — a residue between the two
+		// would put a manifest's stated instant in the neighbouring segment.
+		seg := SegmentAt(grid.Config(), instant)
+		start := InstantOfSegment(grid.Config(), seg)
+		if start.After(instant) || !instant.Before(InstantOfSegment(grid.Config(), seg+1)) {
+			t.Errorf("%s landed in segment %d, but that segment covers [%s, %s)",
+				instant, seg, start, InstantOfSegment(grid.Config(), seg+1))
+		}
+		if got := SegmentAt(grid.Config(), start); got != seg {
+			t.Errorf("segment %d begins at %s, which maps back to segment %d", seg, start, got)
+		}
+	}
+}
+
+// TestGridConfigConversionsUseFloorDivisionAtEveryBoundary holds the package-level
+// conversion seam to the same negative-infinity rule as Grid.Segment. The origin
+// is deliberately not the epoch: renderers receive the origin from GridConfig and
+// must not accidentally derive a position from Unix time itself.
+func TestGridConfigConversionsUseFloorDivisionAtEveryBoundary(t *testing.T) {
+	origin := time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
+	grid := api.GridConfig{
+		SegmentDuration:   2 * VideoTimescale,
+		Timescale:         VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: origin,
+	}
+
+	for _, c := range []struct {
+		name string
+		at   time.Time
+		want int64
+	}{
+		{name: "one nanosecond before the origin", at: origin.Add(-time.Nanosecond), want: -1},
+		{name: "at the origin", at: origin, want: 0},
+		{name: "one nanosecond before the next segment", at: origin.Add(2*time.Second - time.Nanosecond), want: 0},
+		{name: "at the next segment", at: origin.Add(2 * time.Second), want: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := SegmentAt(grid, c.at); got != c.want {
+				t.Errorf("SegmentAt(%s) = %d, want %d", c.at, got, c.want)
+			}
+		})
+	}
+
+	for _, seg := range []int64{-2, -1, 0, 1, 2, 883_612_800} {
+		want := origin.Add(time.Duration(seg) * 2 * time.Second)
+		if got := InstantOfSegment(grid, seg); !got.Equal(want) {
+			t.Errorf("InstantOfSegment(%d) = %s, want %s", seg, got, want)
+		}
+		if got := SegmentAt(grid, InstantOfSegment(grid, seg)); got != seg {
+			t.Errorf("segment %d maps back to segment %d", seg, got)
+		}
 	}
 }
 
@@ -339,7 +396,7 @@ func TestFramesPerChunkIsAFrameCountAndNotWallTime(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a grid at %d/%d fps with a %v chunk: %v", c.rate.Num, c.rate.Den, c.chunk, err)
 		}
-		if got := grid.FramesPerChunk(); got != c.want {
+		if got := grid.framesPerChunk(); got != c.want {
 			t.Errorf("%v at %d/%d fps is %d frames, want %d", c.chunk, c.rate.Num, c.rate.Den, got, c.want)
 		}
 	}

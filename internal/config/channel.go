@@ -107,8 +107,8 @@ type Track struct {
 // and a build that accepted it would alarm at runtime about a mismatch the
 // document itself already contradicts.
 //
-// It is a function rather than a map variable for the reason AnchorSources is a
-// function: a package-level map is one any caller can write to.
+// It is a function rather than a map variable because a package-level map is
+// one any caller can write to.
 func Codecs() map[string]string {
 	return map[string]string{
 		"avc":  "video",
@@ -117,13 +117,6 @@ func Codecs() map[string]string {
 		"ac3":  "audio",
 		"eac3": "audio",
 	}
-}
-
-// AnchorSources lists the anchor sources the schema permits, in schema order
-// (ADR-0002). The vocabulary ships whole so a later source needs no schema
-// change; SupportedAnchorSource says which of them this build implements.
-func AnchorSources() []string {
-	return []string{"arrival-time", "cmaf-ingest-tfdt", "temi", "smpte-timecode", "coordinated-external"}
 }
 
 // AnchorArrivalTime is ADR-0002's fallback: the anchor is a GOP-start IDR's
@@ -142,17 +135,6 @@ const AnchorArrivalTime = "arrival-time"
 // risk, so the series exists to say which channels stop carrying it as the
 // in-stream sources land.
 const SupportedAnchorSource = AnchorArrivalTime
-
-// DeterministicAnchor reports whether an anchor source pins the grid to the same
-// place on every node (ADR-0002), which is what decides whether a channel can
-// participate in a byte-identical or dual-writer scenario.
-//
-// It is here rather than in internal/monitor because this package owns the anchor
-// vocabulary, and a copy of the list there would be a second one to keep equal by
-// eye. An unset source is not deterministic: nothing has said what pins the grid.
-func DeterministicAnchor(source string) bool {
-	return source != "" && source != AnchorArrivalTime
-}
 
 // InputNames lists a channel's inputs in a stable order, so a track set, a trace
 // and a log line all agree about which input comes first.

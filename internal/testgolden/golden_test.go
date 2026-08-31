@@ -51,7 +51,7 @@ func TestMismatchRendersUnifiedDiff(t *testing.T) {
 		t.Fatal("a text mismatch passed")
 	}
 	diff := strings.Join(f.errors, "\n")
-	for _, want := range []string{"@@", "-  public: 8081", "+  public: 9090", "  control: 8080"} {
+	for _, want := range []string{"first difference at line 3", "-  public: 8081", "+  public: 9090", "  control: 8080"} {
 		if !strings.Contains(diff, want) {
 			t.Errorf("diff does not contain %q:\n%s", want, diff)
 		}
@@ -62,17 +62,17 @@ func TestMismatchRendersUnifiedDiff(t *testing.T) {
 	}
 }
 
-func TestMismatchDiffShowsInsertionsAndDeletions(t *testing.T) {
+func TestMismatchDiffShowsBothSidesOfTheFirstDifference(t *testing.T) {
 	path := writeTemp(t, "trace.golden", "a\nb\nc\n")
 
 	f := runFake(func(ft *fakeT) { assertFile(ft, path, []byte("a\nc\nd\n")) })
 
 	diff := strings.Join(f.errors, "\n")
 	if !strings.Contains(diff, "-b") {
-		t.Errorf("deleted line not marked:\n%s", diff)
+		t.Errorf("the golden's line not marked:\n%s", diff)
 	}
-	if !strings.Contains(diff, "+d") {
-		t.Errorf("inserted line not marked:\n%s", diff)
+	if !strings.Contains(diff, "+c") {
+		t.Errorf("the output's line not marked:\n%s", diff)
 	}
 }
 
@@ -91,12 +91,12 @@ func TestMismatchRendersHexdumpForBinaryContent(t *testing.T) {
 		t.Fatal("a binary mismatch passed")
 	}
 	out := strings.Join(f.errors, "\n")
-	for _, substr := range []string{"binary mismatch", "offset 13", "ftypcmfc", "> 00000000"} {
+	for _, substr := range []string{"binary mismatch", "offset 13", "ftypcmfc", "00000000"} {
 		if !strings.Contains(out, substr) {
 			t.Errorf("hexdump does not contain %q:\n%s", substr, out)
 		}
 	}
-	if strings.Contains(out, "@@") {
+	if strings.Contains(out, "first difference at line") {
 		t.Errorf("binary content rendered as a text diff:\n%s", out)
 	}
 }

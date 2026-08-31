@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +26,7 @@ import (
 // released just before the owning process starts (retried with freshly
 // reserved ports and a freshly rendered config on a startup collision —
 // whether the node's bind or a PTS tap's lost the race — never worked around
-// by editing a committed port), the feed/node/relay child processes and their captured
+// by editing a committed port), the feed/node child processes and their captured
 // logs, and cleanup: Close terminates every owned process, waits for it, and
 // persistReport copies evidence to LIVE_REPORT_DIR/<test>-<timestamp>/ before
 // the temporary directory is removed, so a failed or diagnostic run stays
@@ -69,12 +70,13 @@ type Harness struct {
 	t                                                  *testing.T
 	tmp                                                string
 	ports                                              Ports
-	feed, node, relay                                  *Process
+	feed, node                                         *Process
 	retired                                            []*Process
 	control, public                                    *http.Client
 	controlBase, publicBase                            string
 	configPath                                         string
 	multicastGroup, multicastLocal, multicastInterface string
+	rtp                                                bool
 	taps                                               map[string]*udpPTSTap
 	closed                                             bool
 }
@@ -117,6 +119,7 @@ func reservePorts(t *testing.T) Ports {
 func newHarness(t *testing.T, template string) *Harness {
 	t.Helper()
 	h := &Harness{t: t, tmp: t.TempDir(), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
+	h.rtp = template == "rtp"
 	if template == "multicast" {
 		h.multicastLocal = os.Getenv("LIVE_MULTICAST_LOCALADDR")
 		var resolveErr error
@@ -137,7 +140,7 @@ func newHarness(t *testing.T, template string) *Harness {
 		h.ports = reservePorts(t)
 		h.controlBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Control)
 		h.publicBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Public)
-		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconvQuote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface}
+		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconv.Quote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface}
 		rendered, renderErr := RenderTemplate(body, replacements)
 		if renderErr != nil {
 			t.Fatal(renderErr)
@@ -145,7 +148,7 @@ func newHarness(t *testing.T, template string) *Harness {
 		if err := os.WriteFile(configPath, rendered, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if template != "multicast" {
+		if template != "multicast" && !h.rtp {
 			if err := h.startTaps(); err != nil {
 				if attempt == 3 {
 					t.Fatalf("PTS taps did not bind on attempt %d: %v", attempt, err)
@@ -155,9 +158,9 @@ func newHarness(t *testing.T, template string) *Harness {
 			}
 		}
 		h.startFeed()
-		h.WaitFor(15*time.Second, "ffmpeg frame progress", func() (bool, string, error) {
+		h.WaitFor(15*time.Second, "feed progress", func() (bool, string, error) {
 			log := processText(h.feed)
-			return strings.Contains(log, "frame="), log, nil
+			return strings.Contains(log, "frame=") || h.rtp && strings.Contains(log, "-> clean"), log, nil
 		})
 		h.startNode()
 		if h.waitForNodeStartup(10 * time.Second) {
@@ -170,7 +173,7 @@ func newHarness(t *testing.T, template string) *Harness {
 		stopProcess(h.node)
 		stopProcess(h.feed)
 		h.stopTaps()
-		h.node, h.feed, h.relay = nil, nil, nil
+		h.node, h.feed = nil, nil
 	}
 	t.Fatal("unreachable")
 	return nil
@@ -242,6 +245,12 @@ func (p *Process) hasExited() bool {
 }
 
 func (h *Harness) startFeed() {
+	if h.rtp {
+		h.feed = startProcess(h.t, "tsfeed RTP", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+			"--file", filepath.Join("..", "channel", "testdata", "capture.ts"), "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
+			"--transport", "rtp", "--rtp-loss-every", "503", "--rtp-reorder-every", "11", "--plan", "clean:300", "--loop")
+		return
+	}
 	if h.multicastGroup != "" {
 		args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-f", "mpegts", fmt.Sprintf("udp://%s:%d?pkt_size=1316&localaddr=%s", h.multicastGroup, h.ports.Hi, h.multicastLocal), "-progress", "pipe:1", "-nostats"}
 		h.feed = startProcess(h.t, "ffmpeg multicast", "ffmpeg", args...)
@@ -302,10 +311,9 @@ func (h *Harness) legPorts(leg string) (relay, input int) {
 	return 0, 0
 }
 
-// cutLeg and restoreLeg interrupt one named leg, which startRelay/stopRelay
-// below did for "lo" alone.
+// cutLeg and restoreLeg interrupt one named leg.
 //
-// The lo-only shape was not a decision so much as the only leg anything had
+// An earlier lo-only shape was not a decision so much as the only leg anything had
 // needed to cut, and it quietly bounded what the harness could measure: on
 // hack/live/ladder.cue.tmpl the audio track `a-main` rides the *hi* leg beside
 // v1080, so for as long as "lo" was the only interruptible leg, **no test could
@@ -336,12 +344,6 @@ func (h *Harness) restoreLeg(leg string) {
 	}
 	h.t.Fatalf("%v", err)
 }
-
-func (h *Harness) startRelay() { h.restoreLeg("lo") }
-
-func (h *Harness) stopRelay() { h.cutLeg("lo") }
-
-func (h *Harness) restartRelay() { h.startRelay() }
 
 // startTaps binds the three PTS taps and reports the first failure instead of
 // ending the test: a tap bind lost the same release-then-bind race the node's
@@ -423,7 +425,7 @@ func (h *Harness) metrics() ([]byte, error) {
 }
 
 func (h *Harness) diagnostics(last string, err error) string {
-	return fmt.Sprintf("last=%q error=%v\nfeed:\n%s\nnode:\n%s\nrelay:\n%s", last, err, processText(h.feed), processText(h.node), processText(h.relay))
+	return fmt.Sprintf("last=%q error=%v\nfeed:\n%s\nnode:\n%s", last, err, processText(h.feed), processText(h.node))
 }
 
 func stopProcess(p *Process) {
@@ -446,7 +448,6 @@ func (h *Harness) Close() {
 	h.closed = true
 	stopProcess(h.node)
 	stopProcess(h.feed)
-	stopProcess(h.relay)
 	h.stopTaps()
 	for _, port := range []int{h.ports.Control, h.ports.Public} {
 		if port == 0 {
@@ -492,7 +493,6 @@ func (h *Harness) persistReport(kind string, evidence any) string {
 	_ = os.WriteFile(filepath.Join(dir, "report.json"), body, 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "feed.log"), []byte(processText(h.feed)), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "node.log"), []byte(processText(h.node)), 0o644)
-	_ = os.WriteFile(filepath.Join(dir, "relay.log"), []byte(processText(h.relay)), 0o644)
 	for i, process := range h.retired {
 		_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("retired-%02d-%s.log", i, strings.ReplaceAll(process.name, " ", "-"))), []byte(processText(process)), 0o644)
 	}

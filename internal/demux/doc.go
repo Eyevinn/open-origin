@@ -29,9 +29,9 @@
 //     the flag. The two shapes it takes are both already handled: a remap moves a
 //     track to a PID with no accumulated state, which is a fresh start rather than
 //     a break in the middle of anything, and a PID whose classification changed
-//     loses its parser — this build parses AVC and AAC-ADTS and nothing else — so
-//     it emits no further unit that could carry a flag. Marking it would be dead
-//     code standing in for a claim.
+//     loses its parser — this build parses AVC, HEVC, AAC-ADTS and AC-3/E-AC-3
+//     and nothing else — so it emits no further unit that could carry a flag.
+//     Marking it would be dead code standing in for a claim.
 //
 // So this flag is a *transport* fact. internal/timing does hold an evidence run
 // open on it, but it says nothing about timing by itself: ordinary datagram loss

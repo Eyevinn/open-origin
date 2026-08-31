@@ -26,7 +26,7 @@ import (
 // real "ladder" channel with newHarness, serves it and hack/player's page
 // through serve.py on one loopback origin ("Why a proxy" in README.md),
 // answers drive.mjs's --control protocol against this harness's own
-// stopRelay/restartRelay, stopFeed/restartFeed and startFeedWithSizes, runs
+// cutLeg/restoreLeg, stopFeed/restartFeed and startFeedWithSizes, runs
 // drive.mjs as a child process, and persists its JSON result next to origin
 // metrics and serve.py's proxied-request log through h.persistReport.
 //
@@ -84,13 +84,10 @@ func playerNodeModules(t *testing.T) string { return filepath.Join(playerDir(t),
 // non-2xx JSON body with an "error" field -- which drive.mjs always reads as
 // blocked-not-failed, never a false pass.
 
-// legTrackNames maps a --control leg name to the track name
-// hack/live/ladder.cue.tmpl declares for it. Only "lo" is actually cuttable:
-// Harness.stopRelay/restartRelay relay only the lo leg (see
-// harness_live_test.go), a pre-existing harness limitation this control
-// server reports as 501 (not implemented) rather than papering over.
-var legTrackNames = map[string]string{"hi": "v1080", "mid": "v720", "lo": "v540"}
-
+// Only the "lo" leg (track v540 under hack/live/ladder.cue.tmpl) is ever
+// requested: drive.mjs's kill-rendition targets "lo" and nothing else, so any
+// other rendition is refused as 501 (not implemented) rather than papered
+// over.
 var wxhPattern = regexp.MustCompile(`^\d+x\d+$`)
 
 type playerControl struct {
@@ -163,18 +160,13 @@ func (pc *playerControl) handleCutRendition(w http.ResponseWriter, r *http.Reque
 		refuse(w, http.StatusUnprocessableEntity, "cut-rendition", "malformed JSON body: "+err.Error())
 		return
 	}
-	track, known := legTrackNames[req.Rendition]
-	if !known {
-		refuse(w, http.StatusUnprocessableEntity, "cut-rendition", "unknown rendition "+req.Rendition)
-		return
-	}
 	if req.Rendition != "lo" {
-		refuse(w, http.StatusNotImplemented, "cut-rendition", fmt.Sprintf("this control server only relays the lo leg (Harness.stopRelay); %q is not implemented", req.Rendition))
+		refuse(w, http.StatusNotImplemented, "cut-rendition", fmt.Sprintf("this control server only cuts the lo leg; %q is not implemented", req.Rendition))
 		return
 	}
 	pc.mu.Lock()
-	pc.h.stopRelay()
-	err := waitForTrackMissingNonFatal(pc.h, 10*time.Second, track, true)
+	pc.h.cutLeg("lo")
+	err := waitForTrackMissingNonFatal(pc.h, 10*time.Second, "v540", true)
 	pc.mu.Unlock()
 	if err != nil {
 		refuse(w, http.StatusInternalServerError, "cut-rendition", err.Error())
@@ -189,16 +181,12 @@ func (pc *playerControl) handleRestoreRendition(w http.ResponseWriter, r *http.R
 		refuse(w, http.StatusUnprocessableEntity, "restore-rendition", "malformed JSON body: "+err.Error())
 		return
 	}
-	if _, known := legTrackNames[req.Rendition]; !known {
-		refuse(w, http.StatusUnprocessableEntity, "restore-rendition", "unknown rendition "+req.Rendition)
-		return
-	}
 	if req.Rendition != "lo" {
-		refuse(w, http.StatusNotImplemented, "restore-rendition", fmt.Sprintf("this control server only relays the lo leg (Harness.restartRelay); %q is not implemented", req.Rendition))
+		refuse(w, http.StatusNotImplemented, "restore-rendition", fmt.Sprintf("this control server only restores the lo leg; %q is not implemented", req.Rendition))
 		return
 	}
 	pc.mu.Lock()
-	pc.h.restartRelay()
+	pc.h.restoreLeg("lo")
 	err := waitForLiveNonFatal(pc.h, 15*time.Second, "v1080", "v720", "v540", "a-main")
 	pc.mu.Unlock()
 	if err != nil {
@@ -616,58 +604,6 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 // --expect-verdict makes this test fail loudly on rather than silently
 // accept: a superseded finding is news, and Phase 7 §7.1 owns updating the
 // ledger, not this test quietly agreeing with it.
-// trackMissingSample is one timestamped read of a track's own
-// fluxpackr_track_missing series, taken from the same /metrics text every
-// other harness scenario already reads (see waitForLive).
-type trackMissingSample struct {
-	At      time.Time `json:"at"`
-	Missing string    `json:"missing"` // "0", "1", or "" if the series was absent
-}
-
-// startTrackMissingSampler polls the origin's own /metrics for one track's
-// track_missing series at 500ms, independent of and concurrent with
-// whatever the --control server or the driver are doing -- this is the
-// origin's own account of the cut and the restore, not the driver's, so a
-// diagnostic evidence bundle can show both without one being read off the
-// other.
-func startTrackMissingSampler(t *testing.T, h *Harness, track string) (stop func() []trackMissingSample) {
-	t.Helper()
-	pattern := regexp.MustCompile(fmt.Sprintf(`fluxpackr_track_missing\{channel="ladder",track="%s"\} (\d)`, regexp.QuoteMeta(track)))
-	var mu sync.Mutex
-	var samples []trackMissingSample
-	done := make(chan struct{})
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			body, err := h.metrics()
-			sample := trackMissingSample{At: time.Now().UTC()}
-			if err == nil {
-				if match := pattern.FindSubmatch(body); len(match) == 2 {
-					sample.Missing = string(match[1])
-				}
-			}
-			mu.Lock()
-			samples = append(samples, sample)
-			mu.Unlock()
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	return func() []trackMissingSample {
-		close(done)
-		<-stopped
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]trackMissingSample(nil), samples...)
-	}
-}
-
 func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LIVE_PLAYER_DIAGNOSE") != "1" {
@@ -680,10 +616,6 @@ func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 	pc := startPlayerControl(t, h)
 	proxyBase, proxy := startPlayerProxy(t, h)
 
-	// "lo" is hard-coded here, not read off --target-leg, because
-	// runKillRendition's own default target-leg is "lo" and this
-	// diagnostic does not override it.
-	stopSampler := startTrackMissingSampler(t, h, "v540")
 	// 8 minutes rather than 6, matching the other control-scenario driver
 	// above, because each of the three repeats got longer for two deliberate
 	// reasons: a pin step between the settle and the cut, and a pass floor
@@ -692,9 +624,8 @@ func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 	// player coasting on buffer costs wall clock; that is the price of it
 	// meaning anything.
 	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "kill-rendition", "--control", pc.base, "--expect-verdict", "measured-not-passed"))
-	trackMissingEvidence := stopSampler()
 
-	dir := h.persistReport("player-kill-rendition-diagnostic", map[string]any{"driver": run, "proxyLog": processText(proxy), "trackMissingV540": trackMissingEvidence})
+	dir := h.persistReport("player-kill-rendition-diagnostic", map[string]any{"driver": run, "proxyLog": processText(proxy)})
 	if run.Overall == "measured-not-passed" {
 		t.Logf("kill-rendition measured measured-not-passed, matching the ledger; evidence in %s", dir)
 		h.Close()

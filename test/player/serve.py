@@ -20,14 +20,20 @@ hls.js and dash.js themselves come from /vendor/..., served straight out of
 `npm ci --prefix hack/player`'s node_modules rather than a CDN — see
 README.md for why a pinned local copy replaced jsDelivr.
 
+Static files go through http.server.SimpleHTTPRequestHandler — path
+traversal guarding, MIME types and Content-Length are its job, not this
+file's. Only the /channels/ proxy is hand-written, because the live edge
+needs its length-less-body framing handled deliberately.
+
 Python 3 only — no packages, no virtualenv.
 """
 import argparse
+import functools
 import os
 import sys
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENDOR_ROOT = os.path.join(HERE, "node_modules")
@@ -41,28 +47,34 @@ CHUNK = 64 * 1024
 SKIP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer",
         "proxy-authorization", "proxy-authenticate", "upgrade", "content-length"}
 
-# Enough of a MIME map for what node_modules actually holds under /vendor;
-# anything else falls back to octet-stream rather than guessing.
-VENDOR_MIME = {
-    ".js": "text/javascript; charset=utf-8",
-    ".mjs": "text/javascript; charset=utf-8",
-    ".map": "application/json",
-    ".css": "text/css; charset=utf-8",
-    ".txt": "text/plain; charset=utf-8",
-}
 
-
-class Handler(BaseHTTPRequestHandler):
+class Handler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "fluxpackr-player-proxy"
 
     def do_GET(self):
         if self.path.startswith("/channels/"):
             self.proxy()
-        elif self.path.startswith("/vendor/"):
-            self.vendor()
-        else:
-            self.page()
+            return
+        if self.path.startswith("/vendor/"):
+            # A missing node_modules is not "the file is not here" — it is
+            # "the dependency was never installed", and a bare 404 would read
+            # to whoever is watching the page as a player/product failure
+            # rather than a setup step nobody ran yet.
+            if not os.path.isdir(VENDOR_ROOT):
+                self.send_error(503, VENDOR_INSTALL_HINT)
+                return
+            self.path = "/node_modules/" + self.path[len("/vendor/"):]
+        elif self.path.split("?")[0] in ("/", ""):
+            self.path = "/index.html"
+        super().do_GET()
+
+    def end_headers(self):
+        # The page and vendor bundles must never go stale mid-iteration; the
+        # proxied /channels responses carry the origin's own headers instead.
+        if not self.path.startswith("/channels/"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
 
     def proxy(self):
         url = self.server.origin + self.path
@@ -106,46 +118,6 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the player seeked or switched rendition mid-fetch
 
-    def page(self):
-        path = "index.html" if self.path.split("?")[0] in ("/", "") else self.path.split("?")[0].lstrip("/")
-        full = os.path.normpath(os.path.join(HERE, path))
-        if not full.startswith(HERE) or not os.path.isfile(full):
-            self.send_error(404, "no such file")
-            return
-        kind = "text/html; charset=utf-8" if full.endswith(".html") else "application/octet-stream"
-        with open(full, "rb") as f:
-            body = f.read()
-        self.send_response(200)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def vendor(self):
-        # A missing node_modules is not "the file is not here" — it is "the
-        # dependency was never installed", and a bare 404 would read to
-        # whoever is watching the page as a player/product failure rather
-        # than a setup step nobody ran yet.
-        if not os.path.isdir(VENDOR_ROOT):
-            self.send_error(503, VENDOR_INSTALL_HINT)
-            return
-        rel = self.path[len("/vendor/"):].split("?")[0]
-        full = os.path.normpath(os.path.join(VENDOR_ROOT, rel))
-        if not full.startswith(VENDOR_ROOT) or not os.path.isfile(full):
-            self.send_error(404, "no such vendor file")
-            return
-        ext = os.path.splitext(full)[1]
-        kind = VENDOR_MIME.get(ext, "application/octet-stream")
-        with open(full, "rb") as f:
-            body = f.read()
-        self.send_response(200)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
     def log_message(self, fmt, *args):
         if self.server.verbose:
             sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
@@ -160,7 +132,9 @@ def main():
                     help="log every proxied request")
     args = ap.parse_args()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", args.port), functools.partial(Handler, directory=HERE)
+    )
     server.origin = args.origin.rstrip("/")
     server.verbose = args.verbose
     server.daemon_threads = True

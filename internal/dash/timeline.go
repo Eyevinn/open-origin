@@ -6,7 +6,6 @@ import (
 
 	"github.com/Eyevinn/dash-mpd/mpd"
 
-	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -51,41 +50,23 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("dash: configuration %d has no grid to render against", lock.ConfigID)
 	}
 
-	segment := time.Duration(in.Grid.SegmentDuration) * time.Second / time.Duration(in.Grid.Timescale)
 	spans := periods(in, lock, now)
-
-	document := mpd.NewMPD(mpd.DYNAMIC_TYPE)
-	document.Profiles = mpd.ListOfProfilesType(liveProfile)
-	document.Id = fmt.Sprintf("cfg-%d-timeline", lock.ConfigID)
-	document.AvailabilityStartTime = mpd.DateTime(instant(in.Grid.AvailabilityStart))
-	document.PublishTime = mpd.DateTime(instant(now))
-	document.MinimumUpdatePeriod = duration(segment)
-	document.MinBufferTime = duration(segment)
-	document.TimeShiftBufferDepth = duration(timeShiftBufferDepth(in, spans, now, segment))
-	document.SuggestedPresentationDelay = duration(2 * segment)
-	document.UTCTimings = []*mpd.DescriptorType{
-		mpd.NewDescriptor("urn:mpeg:dash:utc:http-iso:2014", "https://time.akamai.com/?iso", ""),
-	}
+	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", lock.ConfigID), now, spans)
 
 	// The same Period sequence renderNumber builds, from the same projection, so
 	// the two documents cannot disagree about where a Configuration ends. What
 	// differs is how each says it: $Number$ leaves the extent to the next
 	// Period's @start, and here the S run is clipped to it, because an S run is
-	// an assertion and a template is arithmetic.
-	for _, span := range spans {
-		period := mpd.NewPeriod()
-		period.Id = fmt.Sprintf("cfg-%d", span.configID)
-		period.Start = duration(instantOfSegment(span.grid, span.start).Sub(span.grid.AvailabilityStart))
-
-		window := timelineWindow(in, span, now)
-		for _, group := range adaptationSets(span.inits) {
-			set, setErr := renderTimelineAdaptationSet(in, span, group, window)
-			if setErr != nil {
-				return nil, "", setErr
-			}
-			period.AdaptationSets = append(period.AdaptationSets, set)
-		}
-		document.Periods = append(document.Periods, period)
+	// an assertion and a template is arithmetic. The S run is the one thing this
+	// document adds to a Representation, so it is the addressing this renderer
+	// hands the shared derivation (see representation.go) — a closure, because
+	// an S run also depends on the document's own window, which segmentTemplate's
+	// flat @duration never needs.
+	buildTemplate := func(span periodSpan, trackTimescale int64, ref api.InitRef) (*mpd.SegmentTemplateType, error) {
+		return segmentTimelineTemplate(in, span, trackTimescale, ref, timelineWindow(in, span, now))
+	}
+	if err := renderPeriods(document, in, spans, buildTemplate); err != nil {
+		return nil, "", err
 	}
 
 	body, err := document.WriteToString("  ", true)
@@ -95,25 +76,17 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 	return []byte(body), contentType, nil
 }
 
-// timelineSegments is the shared run of grid positions this document lists —
-// the same live-edge and anchor-floor rule internal/hls's media playlist
-// applies, restated here rather than shared with it: the two renderer packages
-// are deliberately not coupled to each other (see this package's charter), and
-// each already carries its own copy of the handful of small arithmetic
-// functions this needs.
-type timelineSegments struct{ first, last int64 }
-
 // timelineWindow is the run of segment numbers a client may address in one
-// Period at the view instant, exactly as renderMedia's liveWindow computes it
-// for HLS: the upper bound is the newest complete segment, and the lower bound
-// is the later of the requested window and the Configuration's own handover.
+// Period at the view instant, exactly as renderMedia's window computes it for
+// HLS: the upper bound is the newest complete segment, and the lower bound is
+// the later of the requested window and the Configuration's own handover.
 //
 // Both bounds are then narrowed to the Period. Above, a closed Period stops
 // where the next Configuration takes over — which is a stronger statement than
 // any watermark, because nothing beyond it belongs to this Configuration at all.
-// Below, it is the Period's floor and not its start: a Period may begin before
-// its first segment, and the run says where the content is.
-func timelineWindow(in api.ManifestInput, span periodSpan, now time.Time) timelineSegments {
+// Below, it is the Period's handover and not its start: a Period may begin
+// before its first segment, and the run says where the content is.
+func timelineWindow(in api.ManifestInput, span periodSpan, now time.Time) timing.SegmentRun {
 	edge := now
 	if !in.Window.To.IsZero() && in.Window.To.Before(edge) {
 		edge = in.Window.To
@@ -121,165 +94,20 @@ func timelineWindow(in api.ManifestInput, span periodSpan, now time.Time) timeli
 
 	first := int64(0)
 	if !in.Window.From.IsZero() {
-		first = timelineSegmentAt(span.grid, in.Window.From)
+		first = timing.SegmentAt(span.Grid, in.Window.From)
 	}
-	if span.floor > first {
-		first = span.floor
+	if span.Handover > first {
+		first = span.Handover
 	}
 	if first < 0 {
 		first = 0
 	}
 
-	last := timelineSegmentAt(span.grid, edge) - 1
-	if span.bounded() && span.bound-1 < last {
-		last = span.bound - 1
+	last := timing.SegmentAt(span.Grid, edge) - 1
+	if span.Bounded() && span.Bound-1 < last {
+		last = span.Bound - 1
 	}
-	return timelineSegments{first: first, last: last}
-}
-
-// missingTimelineSegments is every grid position a api.SegmentsMissing span for
-// this track and Configuration covers, extended to liveEdge for a span still
-// open — read from the events and nothing else, which is what lets this
-// document render identically whether the request reaches a live channel or a
-// stateless view with nothing running (ARC-3).
-//
-// internal/packager only ever appends two rows for one outage — one when the
-// span opens, one amending it with the true extent when the track recovers or
-// the Configuration ends (ADR-0004's row budget) — so a span recorded under
-// exactly one row has not closed yet, and its own To is a lower bound rather
-// than the current truth. Extending it to this document's own live edge costs
-// nothing new: it is the same window bound buildSegmentTimeline's caller
-// already computed. A span with a second row has closed, and its recorded
-// extent is exact — extending past it would relabel real segments produced
-// after recovery as still missing.
-func missingTimelineSegments(in api.ManifestInput, configID api.ConfigID, track api.TrackID, liveEdge int64) map[int64]bool {
-	type span struct {
-		to   int64
-		rows int
-	}
-	byFrom := map[int64]*span{}
-	for _, event := range in.Events {
-		missing, ok := event.(api.SegmentsMissing)
-		if !ok || missing.ConfigID != configID || missing.Track != track {
-			continue
-		}
-		s, tracked := byFrom[missing.From]
-		if !tracked {
-			s = &span{}
-			byFrom[missing.From] = s
-		}
-		s.rows++
-		if missing.To > s.to {
-			s.to = missing.To
-		}
-	}
-
-	out := map[int64]bool{}
-	for from, s := range byFrom {
-		to := s.to
-		if s.rows == 1 && liveEdge+1 > to {
-			to = liveEdge + 1
-		}
-		for seg := from; seg < to; seg++ {
-			out[seg] = true
-		}
-	}
-	return out
-}
-
-// timelineSegmentAt is the grid position of an instant, in the Configuration's
-// own timescale — the same arithmetic ADR-0002 fixes.
-func timelineSegmentAt(grid api.GridConfig, at time.Time) int64 {
-	return timelineFloorDiv(
-		timing.TicksIn(at.Sub(grid.AvailabilityStart), grid.Timescale), grid.SegmentDuration)
-}
-
-// timelineFloorDiv is integer division that rounds towards negative infinity,
-// which plain Go division does not.
-func timelineFloorDiv(a, b int64) int64 {
-	quotient := a / b
-	if (a%b != 0) && ((a < 0) != (b < 0)) {
-		quotient--
-	}
-	return quotient
-}
-
-// renderTimelineAdaptationSet mirrors renderAdaptationSet, differing only in how
-// each Representation's SegmentTemplate addresses its segments.
-func renderTimelineAdaptationSet(
-	in api.ManifestInput, span periodSpan, group adaptationSet, window timelineSegments,
-) (*mpd.AdaptationSetType, error) {
-	mimeType := "video/mp4"
-	if group.kind == packager.KindAudio {
-		mimeType = "audio/mp4"
-	}
-
-	set := mpd.NewAdaptationSetWithParams(string(group.kind), mimeType, true, 1)
-	// The same @lang renderNumber's sets carry, and it is stated here rather
-	// than inherited because the two documents share the grouping and not the
-	// rendering: "mirrors renderAdaptationSet" is a claim a reader checks, and
-	// an attribute present in one mode and absent in the other is exactly the
-	// drift that sentence exists to prevent.
-	set.Lang = group.language
-
-	for _, ref := range group.tracks {
-		representation, err := renderTimelineRepresentation(in, span, group.kind, ref, window)
-		if err != nil {
-			return nil, err
-		}
-		set.Representations = append(set.Representations, representation)
-	}
-	return set, nil
-}
-
-// renderTimelineRepresentation is renderRepresentation with one difference: the
-// SegmentTemplate it builds carries a SegmentTimeline rather than a flat
-// @duration. Every other attribute — the codec string, the resolution, the
-// declared or nominal bandwidth — is the identical derivation, because the two
-// documents describe one packaging and must never disagree about what a
-// Representation is.
-func renderTimelineRepresentation(
-	in api.ManifestInput, span periodSpan, kind packager.TrackKind, ref api.InitRef, window timelineSegments,
-) (*mpd.RepresentationType, error) {
-	var (
-		representation *mpd.RepresentationType
-		trackTimescale = span.grid.Timescale
-	)
-
-	switch kind {
-	case packager.KindVideo:
-		codec, err := packager.AVCCodecString(ref.ParamSets)
-		if err != nil {
-			return nil, fmt.Errorf("dash: describing track %s: %w", ref.Track, err)
-		}
-		width, height, err := packager.VideoDimensions(ref.ParamSets)
-		if err != nil {
-			return nil, fmt.Errorf("dash: describing track %s: %w", ref.Track, err)
-		}
-		representation = mpd.NewVideoRepresentation(
-			string(ref.Track), codec, "video/mp4", frameRate(span.grid.FrameRate),
-			bandwidthOf(in, span, ref, nominalVideoBandwidth(width, height, span.grid.FrameRate)), width, height)
-
-	case packager.KindAudio:
-		codec, rate, channels, err := packager.AACCodecString(ref.ParamSets)
-		if err != nil {
-			return nil, fmt.Errorf("dash: describing track %s: %w", ref.Track, err)
-		}
-		representation = mpd.NewAudioRepresentation(
-			string(ref.Track), codec, "audio/mp4",
-			bandwidthOf(in, span, ref, nominalAudioBandwidth(channels)), rate)
-		trackTimescale = int64(rate)
-
-	default:
-		return nil, fmt.Errorf("dash: track %s has kind %q, which has no representation", ref.Track, kind)
-	}
-
-	template, err := segmentTimelineTemplate(in, span, trackTimescale, ref, window)
-	if err != nil {
-		return nil, fmt.Errorf("dash: addressing track %s: %w", ref.Track, err)
-	}
-	representation.SegmentTemplate = template
-	return representation, nil
+	return timing.SegmentRun{First: first, Last: last}
 }
 
 // segmentTimelineTemplate is the SegmentTimeline counterpart of segmentTemplate:
@@ -309,24 +137,24 @@ func renderTimelineRepresentation(
 // by construction, and @timescale governs the MPD's own arithmetic rather than
 // the media timescale in the track's mdhd, which is unchanged.
 func segmentTimelineTemplate(
-	in api.ManifestInput, span periodSpan, trackTimescale int64, ref api.InitRef, window timelineSegments,
+	in api.ManifestInput, span periodSpan, trackTimescale int64, ref api.InitRef, window timing.SegmentRun,
 ) (*mpd.SegmentTemplateType, error) {
 	// The per-track duration is still derived, and still refuses a grid that
 	// does not divide into this track's timescale. The addressing below no
 	// longer needs the value, but a Representation this packager could not
 	// segment has to be refused here exactly as renderNumber refuses it —
 	// the two documents describe one packaging.
-	if _, err := timing.TrackSegmentDuration(span.grid, trackTimescale); err != nil {
+	if _, err := timing.TrackSegmentDuration(span.Grid, trackTimescale); err != nil {
 		return nil, err
 	}
 
 	template := mpd.NewSegmentTemplate()
-	template.Initialization = fmt.Sprintf("../%d/%s/init-%d.mp4", span.configID, ref.Track, ref.Version)
-	template.Media = fmt.Sprintf("../%d/%s/time/$Time$.m4s", span.configID, ref.Track)
+	template.Initialization = fmt.Sprintf("../%d/%s/init-%d.mp4", span.ConfigID, ref.Track, ref.Version)
+	template.Media = fmt.Sprintf("../%d/%s/time/$Time$.m4s", span.ConfigID, ref.Track)
 	// No @startNumber: nothing in this template substitutes $Number$, so a
 	// startNumber could only mislead — and stating it as 0 beside numbers that
 	// count from the epoch is exactly what misled dash.js.
-	template.Timescale = mpd.Ptr(uint32(span.grid.Timescale))
+	template.Timescale = mpd.Ptr(uint32(span.Grid.Timescale))
 	if span.start > 0 {
 		// @presentationTimeOffset is the Period's start restated in this
 		// template's timescale, and under $Time$ it is what keeps S@t an
@@ -334,7 +162,7 @@ func segmentTimelineTemplate(
 		// S@t to periodStart + (S@t − offset), which with the two equal is the
 		// instant the grid already puts the segment at. Omitted at the origin,
 		// where the default zero says the same thing.
-		template.PresentationTimeOffset = mpd.Ptr(uint64(span.start) * uint64(span.grid.SegmentDuration))
+		template.PresentationTimeOffset = mpd.Ptr(uint64(span.start) * uint64(span.Grid.SegmentDuration))
 	}
 
 	// The window arrives shared, because a segment number names the same instant
@@ -352,68 +180,13 @@ func segmentTimelineTemplate(
 	// comment calls the "nobody is claiming" case. A floor of ~the
 	// reconfiguration instant applied to the Period before it would erase that
 	// Period's whole run.
-	gaps := missingTimelineSegments(in, span.configID, ref.Track, window.last)
-	if span.current {
-		window.first = retainedFrom(in, ref.Track, window)
-		window.last = packagedThrough(in, ref.Track, window, gaps)
+	gaps := timing.MissingSegments(in, span.ConfigID, ref.Track, window.Last)
+	if span.Current {
+		window.First = timing.RetainedFrom(in, ref.Track, window)
+		window.Last = timing.PackagedThrough(in, ref.Track, window, gaps)
 	}
-	template.SegmentTimeline = buildSegmentTimeline(window, span.grid.SegmentDuration, gaps)
+	template.SegmentTimeline = buildSegmentTimeline(window, span.Grid.SegmentDuration, gaps)
 	return template, nil
-}
-
-// packagedThrough is timelineWindow's upper bound corrected by evidence, exactly
-// as internal/hls's function of the same name corrects liveWindow's — restated
-// here rather than shared for the same reason the arithmetic around it is (see
-// timelineSegments): the two renderer packages are deliberately not coupled.
-//
-// timelineWindow's bound is predictive: a position is listed once its nominal end
-// has passed. The packager's marking is reactive and cannot fire until d·(N+1)
-// plus a grace, so between those instants this document would positively claim a
-// segment exists that nothing began — worse than $Number$'s silence, because an S
-// run is an assertion where a template is arithmetic a client may find nothing at
-// the end of (ADR-0012). Walking the top of the window down while a position is
-// neither known reached nor covered by a recorded missing span is what closes
-// that, and stopping at a covered position is what keeps the break in the S run
-// that makes an outage visible at all.
-//
-// A track with no entry in api.ManifestInput.PackagedThrough leaves the bound
-// predictive, which is what a golden test and a view service with no checkpoint
-// get.
-func packagedThrough(
-	in api.ManifestInput, track api.TrackID, window timelineSegments, gaps map[int64]bool,
-) int64 {
-	watermark, claimed := in.PackagedThrough[track]
-	if !claimed {
-		return window.last
-	}
-	last := window.last
-	for last >= window.first && last > watermark && !gaps[last] {
-		last--
-	}
-	return last
-}
-
-// retainedFrom is timelineWindow's lower bound corrected by evidence, exactly as
-// packagedThrough above corrects its upper one, and restated here rather than
-// shared with internal/hls for the same reason everything else in this file is:
-// the two renderer packages are deliberately not coupled.
-//
-// An S run is an assertion where a $Number$ template is arithmetic (ADR-0012),
-// so this is the mode where the cost of naming a position nothing can serve is
-// highest — a client reading the timeline is told the segment is there. The
-// floor is what keeps the bottom of that run true after a refused pack or an
-// unlinked one has taken the positions away.
-//
-// It raises and never lowers: the floor narrows the window an operator
-// configured, it does not widen one. A track with no entry leaves the bound
-// where timelineWindow put it, which is what a golden and a view service with no
-// local tier get.
-func retainedFrom(in api.ManifestInput, track api.TrackID, window timelineSegments) int64 {
-	floor, claimed := in.RetainedFrom[track]
-	if !claimed || floor <= window.first {
-		return window.first
-	}
-	return floor
 }
 
 // buildSegmentTimeline walks the listed run once, opening a new S element on
@@ -429,14 +202,14 @@ func retainedFrom(in api.ManifestInput, track api.TrackID, window timelineSegmen
 // document ends up stating a number nobody checks beside a time everybody uses.
 // The grid position is recoverable exactly, as t/d, which is the division the
 // origin's own time-addressed route performs.
-func buildSegmentTimeline(window timelineSegments, segmentDuration int64, gaps map[int64]bool) *mpd.SegmentTimelineType {
+func buildSegmentTimeline(window timing.SegmentRun, segmentDuration int64, gaps map[int64]bool) *mpd.SegmentTimelineType {
 	timeline := mpd.NewSegmentTimeline()
-	if window.last < window.first {
+	if window.Last < window.First {
 		return timeline
 	}
 
 	var open *mpd.S
-	for seg := window.first; seg <= window.last; seg++ {
+	for seg := window.First; seg <= window.Last; seg++ {
 		if gaps[seg] {
 			open = nil
 			continue

@@ -44,11 +44,6 @@ import (
 // Configuration — see configuration.go for why, and for the rule it shares with
 // internal/dash's Periods.
 
-// instantLayout is how this package renders an instant in an error message. The
-// tags themselves use the library's RFC 3339 layout, which is what EXT-X-PROGRAM-
-// DATE-TIME requires.
-const instantLayout = time.RFC3339
-
 // mediaPlaylistVersion is the protocol version every media playlist this package
 // renders requires. EXT-X-MAP in a playlist that is not I-frames-only is version 6,
 // and every rendition here has a CMAF init, so there is no lower case.
@@ -78,7 +73,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 
 	count := uint(0)
 	for _, run := range runs {
-		count += run.listed.count()
+		count += run.listed.Count()
 	}
 
 	// The window size is what the window holds, so the library's sliding-window
@@ -122,7 +117,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	head := ref
 	headConfig := lock.ConfigID
 	if len(runs) > 0 {
-		head, headConfig = runs[0].init, runs[0].span.configID
+		head, headConfig = runs[0].init, runs[0].span.ConfigID
 	}
 	playlist.SetDefaultMap(initURI(headConfig, head), 0, 0)
 
@@ -131,9 +126,9 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 
 	dated := false
 	for _, run := range runs {
-		extinf := float64(run.span.grid.SegmentDuration) / float64(run.span.grid.Timescale)
-		for seg := run.listed.first; seg <= run.listed.last; seg++ {
-			if err := playlist.Append(segmentURI(run.span.configID, ref.Track, seg), extinf, ""); err != nil {
+		extinf := float64(run.span.Grid.SegmentDuration) / float64(run.span.Grid.Timescale)
+		for seg := run.listed.First; seg <= run.listed.Last; seg++ {
+			if err := playlist.Append(segmentURI(run.span.ConfigID, ref.Track, seg), extinf, ""); err != nil {
 				return nil, "", fmt.Errorf("hls: listing segment %d of %s: %w", seg, ref.Track, err)
 			}
 
@@ -141,7 +136,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 			// re-anchored Interval, or the Configuration that takes over —
 			// before the gap tag, because a client reads the tags in document
 			// order and the two are independent facts about the same segment.
-			if breaks.has(seg) {
+			if breaks[seg] {
 				if err := playlist.SetDiscontinuity(); err != nil {
 					return nil, "", fmt.Errorf("hls: marking segment %d of %s discontinuous: %w",
 						seg, ref.Track, err)
@@ -154,18 +149,18 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 			// reference players retrying a dead rendition forever
 			// (12-manual-verification-players.md) — a client that is told to
 			// skip a gap is free to consider another variant instead.
-			if run.gaps.has(seg) {
+			if run.gaps[seg] {
 				if err := playlist.SetGap(); err != nil {
 					return nil, "", fmt.Errorf("hls: marking segment %d of %s a gap: %w", seg, ref.Track, err)
 				}
 			}
 
-			if seg == run.listed.first {
+			if seg == run.listed.First {
 				// The library writes a segment's EXT-X-MAP only where it differs
 				// from the one in force, so restating the first Configuration's
 				// on its own first segment costs no tag and the boundary
 				// produces exactly one.
-				if err := playlist.SetMap(initURI(run.span.configID, run.init), 0, 0); err != nil {
+				if err := playlist.SetMap(initURI(run.span.ConfigID, run.init), 0, 0); err != nil {
 					return nil, "", fmt.Errorf("hls: naming the init for segment %d of %s: %w",
 						seg, ref.Track, err)
 				}
@@ -179,7 +174,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 			// Every later segment's date is the previous one plus its EXTINF,
 			// and on a wall-clock grid that derivation is exact — so repeating
 			// the tag would restate a fact the client already has.
-			if err := playlist.SetProgramDateTime(instantOf(run.span.grid, seg)); err != nil {
+			if err := playlist.SetProgramDateTime(timing.InstantOfSegment(run.span.Grid, seg)); err != nil {
 				return nil, "", fmt.Errorf("hls: dating segment %d of %s: %w", seg, ref.Track, err)
 			}
 		}
@@ -193,10 +188,10 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 // lists, which of them are gaps, and the init the segments under it are parsed
 // with.
 type mediaRun struct {
-	span   configSpan
+	span   timing.ConfigSpan
 	init   api.InitRef
-	listed span
-	gaps   segments
+	listed timing.SegmentRun
+	gaps   map[int64]bool
 }
 
 // mediaRuns is the whole document's segment list, Configuration by
@@ -243,7 +238,7 @@ type mediaRun struct {
 // it is where the live Configuration's window would have begun, which is what a
 // client polling an empty playlist reads and what it will see the first real
 // segment numbered from.
-func mediaRuns(in api.ManifestInput, spans []configSpan, track api.TrackID) ([]mediaRun, int64) {
+func mediaRuns(in api.ManifestInput, spans []timing.ConfigSpan, track api.TrackID) ([]mediaRun, int64) {
 	edge := viewInstant(in)
 	if !in.Window.To.IsZero() && in.Window.To.Before(edge) {
 		edge = in.Window.To
@@ -252,19 +247,19 @@ func mediaRuns(in api.ManifestInput, spans []configSpan, track api.TrackID) ([]m
 	runs := make([]mediaRun, 0, len(spans))
 	empty := int64(0)
 	for _, config := range spans {
-		listed := span{first: 0, last: segmentAt(config.grid, edge) - 1}
+		listed := timing.SegmentRun{First: 0, Last: timing.SegmentAt(config.Grid, edge) - 1}
 		if !in.Window.From.IsZero() {
-			listed.first = segmentAt(config.grid, in.Window.From)
+			listed.First = timing.SegmentAt(config.Grid, in.Window.From)
 		}
-		if config.handover > listed.first {
-			listed.first = config.handover
+		if config.Handover > listed.First {
+			listed.First = config.Handover
 		}
-		if listed.first < 0 {
+		if listed.First < 0 {
 			// No grid position precedes the grid's own origin.
-			listed.first = 0
+			listed.First = 0
 		}
-		if config.bounded() && config.bound-1 < listed.last {
-			listed.last = config.bound - 1
+		if config.Bounded() && config.Bound-1 < listed.Last {
+			listed.Last = config.Bound - 1
 		}
 
 		// The gaps are computed against the predictive edge and the run is then
@@ -272,17 +267,17 @@ func mediaRuns(in api.ManifestInput, spans []configSpan, track api.TrackID) ([]m
 		// known produced *or* known missing, and trimming needs to know which of
 		// the two a position at the top is. A span still open extends to this
 		// Configuration's own edge, which for a closed one is its handover.
-		gaps := missingSegments(in, config.configID, track, listed.last)
-		if config.current {
+		gaps := timing.MissingSegments(in, config.ConfigID, track, listed.Last)
+		if config.Current {
 			if len(runs) == 0 {
-				listed.first = retainedFrom(in, track, listed)
+				listed.First = timing.RetainedFrom(in, track, listed)
 			}
-			listed.last = packagedThrough(in, track, listed, gaps)
+			listed.Last = timing.PackagedThrough(in, track, listed, gaps)
 		}
-		if config.current {
-			empty = listed.first
+		if config.Current {
+			empty = listed.First
 		}
-		if listed.count() == 0 {
+		if listed.Count() == 0 {
 			// A Configuration whose positions have all left the window lists
 			// nothing, and a Configuration that lists nothing is not in a
 			// playlist — which is how this document stays bounded. It is the
@@ -293,73 +288,13 @@ func mediaRuns(in api.ManifestInput, spans []configSpan, track api.TrackID) ([]m
 			continue
 		}
 		runs = append(runs, mediaRun{
-			span: config, init: config.inits[track], listed: listed, gaps: gaps,
+			span: config, init: config.Inits[track], listed: listed, gaps: gaps,
 		})
 	}
 	if len(runs) > 0 {
-		return runs, runs[0].listed.first
+		return runs, runs[0].listed.First
 	}
 	return nil, empty
-}
-
-// segments is a set of grid positions rendered as a lookup rather than a walk,
-// since the loop above tests membership once per listed segment.
-type segments map[int64]bool
-
-func (s segments) has(seg int64) bool { return s[seg] }
-
-// missingSegments is every grid position a api.SegmentsMissing span for this
-// track and Configuration covers, extended to liveEdge for a span still open.
-//
-// internal/packager only ever appends two rows for one outage — one when the
-// span opens, one amending it with the true extent when the track recovers or
-// the Configuration ends (ADR-0004's row budget: a few per channel per day,
-// never per-segment) — so a span with exactly one recorded row is, by
-// construction, one that has not closed yet. Its own recorded To is therefore
-// a lower bound rather than the current truth, and extending it to this
-// document's own live edge is free: it is the same computation this function's
-// caller already does for every other segment in the window. A span with a
-// second row has closed, and its own recorded To is exact — extending past it
-// would relabel real, healthy segments a track produced after recovering.
-//
-// It still reads the events and nothing else, which is ARC-3's whole point: a
-// media playlist for a dead rendition renders identically whether the request
-// reaches a live channel or a stateless view with nothing running — liveEdge
-// is derived from Window and NowMS exactly as the rest of this file's segment
-// numbering is, never from a clock or the store.
-func missingSegments(in api.ManifestInput, configID api.ConfigID, track api.TrackID, liveEdge int64) segments {
-	type span struct {
-		to   int64
-		rows int
-	}
-	byFrom := map[int64]*span{}
-	for _, event := range in.Events {
-		missing, ok := event.(api.SegmentsMissing)
-		if !ok || missing.ConfigID != configID || missing.Track != track {
-			continue
-		}
-		s, tracked := byFrom[missing.From]
-		if !tracked {
-			s = &span{}
-			byFrom[missing.From] = s
-		}
-		s.rows++
-		if missing.To > s.to {
-			s.to = missing.To
-		}
-	}
-
-	out := segments{}
-	for from, s := range byFrom {
-		to := s.to
-		if s.rows == 1 && liveEdge+1 > to {
-			to = liveEdge + 1
-		}
-		for seg := from; seg < to; seg++ {
-			out[seg] = true
-		}
-	}
-	return out
 }
 
 // discontinuities is the grid position of every point in the presentation at
@@ -382,13 +317,13 @@ func missingSegments(in api.ManifestInput, configID api.ConfigID, track api.Trac
 // Configuration's re-anchors simply stopped being counted. A media sequence
 // going backwards is a client's worst case, and a discontinuity sequence going
 // backwards is the same statement about the other counter.
-func discontinuities(in api.ManifestInput, chain []configSpan) segments {
+func discontinuities(in api.ManifestInput, chain []timing.ConfigSpan) map[int64]bool {
 	grids := make(map[api.ConfigID]api.GridConfig, len(chain))
-	out := segments{}
+	out := map[int64]bool{}
 	for i, config := range chain {
-		grids[config.configID] = config.grid
+		grids[config.ConfigID] = config.Grid
 		if i > 0 {
-			out[config.handover] = true
+			out[config.Handover] = true
 		}
 	}
 	for _, event := range in.Events {
@@ -404,7 +339,7 @@ func discontinuities(in api.ManifestInput, chain []configSpan) segments {
 			// passed.
 			continue
 		}
-		out[segmentAt(grid, opened.Anchor.At)] = true
+		out[timing.SegmentAt(grid, opened.Anchor.At)] = true
 	}
 	return out
 }
@@ -421,7 +356,7 @@ func discontinuities(in api.ManifestInput, chain []configSpan) segments {
 // where it was; the instant that segment leaves the window the tag goes with it
 // and this takes it over. The number a client computes for any one segment never
 // moves.
-func discontinuitySeq(breaks segments, first int64) uint64 {
+func discontinuitySeq(breaks map[int64]bool, first int64) uint64 {
 	var seq uint64
 	for seg := range breaks {
 		if seg < first {
@@ -451,123 +386,11 @@ func soleTrack(in api.ManifestInput, lock api.TimingLock) (api.InitRef, error) {
 	return api.InitRef{}, fmt.Errorf("hls: configuration %d has no track to render", lock.ConfigID)
 }
 
-// span is the inclusive run of grid positions a playlist lists.
-type span struct{ first, last int64 }
-
-// count is how many segments the run holds; zero when it is empty.
-func (s span) count() uint {
-	if s.last < s.first {
-		return 0
-	}
-	return uint(s.last - s.first + 1)
-}
-
-// packagedThrough is a run's upper bound corrected by evidence: the newest
-// position this track's packaging has reached, or — above that — the newest one a
-// recorded missing span accounts for.
-//
-// mediaRuns' own bound is predictive. It says a position is listed once its
-// nominal end has passed, which is true of a healthy track and is exactly what an
-// outage falsifies: the packager cannot call a position missing until d·(N+1) plus
-// a grace has elapsed, or a merely late segment would be marked, so between those
-// two instants the predictive bound advertises a position nothing wrote. A client at the
-// live edge fetches the moment the playlist advertises, so it lands there whenever
-// it refreshes into it, and a bare 404 on a rendition with no alternate is fatal to
-// hls.js — onErrorOut escalates an unresolved penalty-box action unless the detail
-// is FRAG_GAP, which is the exemption EXT-X-GAP buys and silence does not
-// (17-manual-verification-players-phase-4.md).
-//
-// So the top of the window is walked down while a position is neither known
-// reached nor known missing, and the two evidence sources are read in that order
-// because they answer different questions: api.ManifestInput.PackagedThrough says
-// the bytes are there or arriving, and a api.SegmentsMissing span says they are not
-// and the client should skip them. Trimming a marked position would be the regression this
-// change must not make — EXT-X-GAP is what lets a client leave a dead rendition
-// (Phase 3's item 3), so an outage still lists its whole marked run and only the
-// unaccounted head comes off.
-//
-// A track with no entry has nobody claiming anything about it, and the bound is
-// left predictive: that is a golden test, an adapter compiled before the field
-// existed, and a view service with no checkpoint. In healthy operation nothing is
-// withheld and no latency is spent, because the watermark counts the segment
-// currently being written and so is always at or past the newest position this
-// bound would list — see api.ManifestInput.PackagedThrough for why counting only
-// completed segments would have cost a position for as long as ADR-0002's snap
-// residual, in every cell.
-func packagedThrough(in api.ManifestInput, track api.TrackID, listed span, gaps segments) int64 {
-	watermark, claimed := in.PackagedThrough[track]
-	if !claimed {
-		return listed.last
-	}
-	last := listed.last
-	for last >= listed.first && last > watermark && !gaps.has(last) {
-		last--
-	}
-	return last
-}
-
-// retainedFrom is a run's lower bound corrected by evidence, exactly as
-// packagedThrough corrects its upper one — the same shape at the other end of
-// the window, and deliberately the same shape, because the two failures are one
-// failure. A position above the watermark is one nothing has begun writing; a
-// position below the floor is one whose bytes this node has let go. Both are
-// bare 404s inside an advertised window, which is what hls.js escalates to a
-// fatal error on a rendition with no alternate.
-//
-// mediaRuns' own lower bound is what the operator asked for — the view instant
-// less the configured window — and that is a request rather than a fact once
-// segments live somewhere other than RAM. A spill volume that fills refuses the
-// pack it had open, and the positions in it stop being fetchable as soon as the
-// hot tail passes them while the window goes on naming them (measured: 30 of 59
-// advertised positions returning 404, in steady state, with every signal green).
-//
-// It raises and never lowers. A node that happens to hold more than the operator
-// asked for still advertises what was asked for: the floor narrows a window, it
-// does not widen one, and a manifest offering extra depth would be answering a
-// question nobody put.
-//
-// Unlike the trim at the top, a marked gap does not stop it. EXT-X-GAP exists so
-// a client can skip a position and consider another variant, which needs the
-// position to be inside the playlist — and a position below the floor is not
-// inside anything, it is behind the start of the document. Listing a gap there
-// would state a duration for a segment no client will ever reach.
-//
-// A track with no entry leaves the bound where the operator put it: a golden
-// test, an adapter compiled before the field existed, and a view service with no
-// local tier all get exactly today's playlist.
-func retainedFrom(in api.ManifestInput, track api.TrackID, listed span) int64 {
-	floor, claimed := in.RetainedFrom[track]
-	if !claimed || floor <= listed.first {
-		return listed.first
-	}
-	return floor
-}
-
-// segmentAt is the grid position of an instant: floor((t - availabilityStart) / d),
-// the same arithmetic ADR-0002 fixes and the packager applies.
-func segmentAt(grid api.GridConfig, at time.Time) int64 {
-	return floorDiv(timing.TicksIn(at.Sub(grid.AvailabilityStart), grid.Timescale), grid.SegmentDuration)
-}
-
-// instantOf inverts segmentAt: the wall-clock instant segment N starts at.
-//
-// The whole seconds are scaled separately from the remainder because the obvious
-// one-line form overflows an int64 for any instant within decades of now — the
-// same split internal/timing makes, and for the same reason.
-func instantOf(grid api.GridConfig, seg int64) time.Time {
-	ticks := seg * grid.SegmentDuration
-	seconds := floorDiv(ticks, grid.Timescale)
-	remainder := ticks - seconds*grid.Timescale
-	return grid.AvailabilityStart.
-		Add(time.Duration(seconds) * time.Second).
-		Add(time.Duration(remainder) * time.Second / time.Duration(grid.Timescale))
-}
-
 // targetDuration is d rounded to the nearest second, which is what
 // EXT-X-TARGETDURATION means from protocol version 6 onwards. It is never zero: a
 // playlist declaring a target of nothing is one a client polls without pause.
 func targetDuration(grid api.GridConfig) uint {
-	d := time.Duration(grid.SegmentDuration) * time.Second / time.Duration(grid.Timescale)
+	d := timing.SegmentDuration(grid)
 	if rounded := (d + time.Second/2) / time.Second; rounded > 1 {
 		return uint(rounded)
 	}
@@ -595,14 +418,3 @@ func initURI(configID api.ConfigID, ref api.InitRef) string {
 // and never a clock reading, which is the whole of NFR-5's separation as it
 // reaches this package.
 func viewInstant(in api.ManifestInput) time.Time { return time.UnixMilli(in.NowMS).UTC() }
-
-// floorDiv is integer division that rounds towards negative infinity. Go's /
-// truncates towards zero, which would put an instant one tick before the grid
-// origin into segment 0 alongside the tick after it.
-func floorDiv(a, b int64) int64 {
-	quotient := a / b
-	if (a%b != 0) && ((a < 0) != (b < 0)) {
-		quotient--
-	}
-	return quotient
-}

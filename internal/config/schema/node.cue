@@ -7,8 +7,6 @@
 // node fact in monitoring.
 package schema
 
-import "time"
-
 #Node: {
 	// role selects which planes this node runs (ADR-0013). A view node serves
 	// manifests and runs no channels; a packager node runs channels; worker
@@ -86,7 +84,7 @@ import "time"
 	maxIn:  int & >0
 	window: #Duration
 
-	// Every one of these has to be positive, and none of the three fails
+	// base, cap and window all have to be positive, and none of the three fails
 	// loudly on its own. A non-positive base or cap makes Delay return zero or
 	// less for every attempt, so the channel rebuilds in a tight loop with the
 	// backoff silently gone. A non-positive window prunes the whole restart
@@ -94,9 +92,7 @@ import "time"
 	// storm limit becomes unreachable and the channel retries forever, which is
 	// the behaviour named above as rejected — reinstated by one line of
 	// configuration, in the one shape an operator cannot see in any signal.
-	_basePositive:   time.ParseDuration(base) & >0
-	_capPositive:    time.ParseDuration(cap) & >0
-	_windowPositive: time.ParseDuration(window) & >0
+	// The loader bounds all three (see checkDurations).
 }
 
 #Postgres: {
@@ -109,9 +105,9 @@ import "time"
 	// This is the one field whose default is written in CUE rather than in
 	// defaults.cue: the block is optional, and a built-in default for a field
 	// inside it would make the block mandatory.
+	//
+	// A lease with no time to live is not a lease. The loader bounds it now,
+	// while the field is inert, so Milestone HA inherits the bound rather than
+	// meeting it (see checkDurations).
 	leaseTTL: *"15s" | #Duration
-
-	// A lease with no time to live is not a lease. Asserted now, while the
-	// field is inert, so Milestone HA inherits the bound rather than meeting it.
-	_leaseTTLPositive: time.ParseDuration(leaseTTL) & >0
 }

@@ -8,8 +8,6 @@
 // package at all.
 package schema
 
-import "time"
-
 #ChannelConfig: {
 	// template names a #ChannelTemplate this channel is built from. The
 	// template's fields are applied underneath the channel's own — the same
@@ -30,14 +28,12 @@ import "time"
 	// #Postgres.leaseTTL's does: the built-in layer is a data document, and a
 	// data document cannot carry a default for a field inside a map whose keys
 	// only the operator knows.
-	heartbeatInterval: *"5s" | #Duration
-
 	// A non-positive cadence panics time.NewTicker where the source registers
 	// it, which the per-channel recover boundary turns into a restart storm
-	// ending in a terminal failed — so a typo has to fail here instead. CUE
-	// cannot compare duration strings, so the bound is asserted on the parsed
-	// value in a hidden field; see the loader for how it is reported.
-	_heartbeatIntervalPositive: time.ParseDuration(heartbeatInterval) & >0
+	// ending in a terminal failed — so a typo has to fail at load time instead.
+	// CUE cannot compare duration strings, so the loader bounds every duration
+	// field on the decoded value (see checkDurations).
+	heartbeatInterval: *"5s" | #Duration
 
 	// inputs are the single-program transport streams this channel binds, keyed by
 	// a name the operator chooses (ADR-0012). A pre-encoded ABR ladder is N of
@@ -82,20 +78,12 @@ import "time"
 	// validation error rather than a silent fallback.
 	anchorSource: *"arrival-time" | "cmaf-ingest-tfdt" | "temi" | "smpte-timecode" | "coordinated-external"
 
-	// The same bound as heartbeatInterval's, for the same reason: a zero or
-	// negative duration here is arithmetic that divides by zero deep in the grid,
-	// and a typo has to fail at validation rather than at the first frame.
-	_segmentDurationPositive: time.ParseDuration(segmentDuration) & >0
-	_chunkDurationPositive:   time.ParseDuration(chunkDuration) & >0
-	_windowPositive:          time.ParseDuration(window) & >0
-
-	// The relation between chunkDuration and segmentDuration — a chunk target
-	// longer than a segment can never be met, because the segment closes first —
-	// is checked by the loader rather than asserted here. A hidden field can bound
-	// one field against a constant and say so in the operator's words; bounding
-	// one field against another produces a message naming the assertion and two
-	// nanosecond counts, and cascades a second error out of any document where the
-	// first one is already wrong.
+	// Positivity of the durations above, and the relation between chunkDuration
+	// and segmentDuration — a chunk target longer than a segment can never be
+	// met, because the segment closes first — are checked by the loader rather
+	// than asserted here: CUE cannot compare duration strings without a hidden
+	// assertion whose failure names the assertion instead of the field, and the
+	// loader can say both things in the operator's words.
 }
 
 // #ChannelTemplate is a reusable ChannelConfig that channels are built from

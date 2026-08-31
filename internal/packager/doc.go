@@ -5,9 +5,19 @@
 // fragment, and the colour and HDR boxes a stream's metadata requires (PKG-1,
 // PKG-2, PKG-7, PKG-9, PKG-11, PKG-13).
 //
-// This is where mp4ff lives. It is pinned and wrapped: a parsed mp4ff type never
-// crosses into pkg/api, which is why an upstream rename cannot become a breaking
-// change to our public surface (NFR-10).
+// This is where mp4ff's mux half lives. It is pinned and wrapped: a parsed mp4ff
+// type never crosses into pkg/api, which is why an upstream rename cannot become
+// a breaking change to our public surface (NFR-10).
+//
+// The parse half is internal/paramsets, and the split is along the question
+// asked rather than along the library. What an epoch's records *say* — the kind,
+// the RFC 6381 codec string, the picture size, the sampling rate and channel
+// count — is derivable by anyone who may not mux, and both manifest renderers
+// need it; deriving it here would have bound internal/dash and internal/hls to
+// this package, which is how a renderer ends up one import away from a moof
+// writer. So paramsets owns the readers and this package owns the writers, they
+// meet on records rather than on decoded boxes, and neither one's mp4ff types
+// reach the other.
 //
 // It does not own the grid. Which segment a sample belongs to, and what tfdt a
 // segment starts at, are computed by internal/timing from the Configuration's
@@ -19,6 +29,15 @@
 // *existence*: renditions arrive pre-encoded and cross-aligned, and a mismatch
 // is alarmed rather than re-timed, because transcoding is never the path to ABR
 // (PKG-6, PKG-7).
+//
+// oraclefiles.go is the one exception to that ownership list, and it is here
+// because it has nowhere else to be. oracle.go — the PKG-15 conformance lane's
+// generator and checker — is `//go:build ignore`, so it can host no test of its
+// own; UnexpectedOracleFiles is the part of it that decides whether the
+// committed oracle directory holds a file no reader claims, which is the part
+// worth testing, so it lives here as an ordinary exported symbol with an
+// ordinary test beside it. It produces no Conditioned CMAF and is called by
+// nothing in the product's own path.
 //
 // null.go is a slot-holder, not a packager: it forwards nothing and closes the
 // channel it created when its input closes. M1 demotes it to a test double when

@@ -1,54 +1,25 @@
 package timeline
 
 import (
-	"fmt"
-
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// The measured segment bitrate is this package's second checkpoint, and it is
-// here for the same reason the packaged-through watermark is: it is a fact a
-// manifest needs, it moves once per segment per track, and ADR-0004 fixes the
-// log's budget at "a few rows per channel per day, never per-segment". A log
-// with a high-frequency derived fact turns into a log plus a checkpoint, and
-// this is the second instance of that shape rather than a new one.
+// The measured segment bitrate is this package's second checkpoint, beside the
+// packaged-through watermark: a fact a manifest needs that moves once per
+// segment per track, which ADR-0004's per-day row budget keeps out of the log.
+// A bitrate is not derivable from anything the stream declares, and the
+// operator's declaration is wrong the moment the encoder disagrees with its own
+// configuration (HLS defines BANDWIDTH as the delivered peak) — so the packager
+// measures it, and every reader adopts the published number rather than
+// weighing the bytes it happens to hold (HA-4).
 //
-// Why a manifest needs it at all took a conformance run to settle. A bitrate is
-// not derivable from anything the stream declares — an AVC SPS carries none
-// without VUI HRD parameters, an AudioSpecificConfig carries none at all, and
-// the esds avgBitrate is a value the packager writes — so the manifests stated
-// the operator's declaration and nothing else. That is right until the encoder
-// disagrees with its own configuration: Apple's mediastreamvalidator measured a
-// three-rendition ladder 10.58% above the BANDWIDTH it declared, and HLS defines
-// BANDWIDTH as the peak the variant actually delivers. Deriving a bitrate is
-// still impossible. Measuring one is not, because the packager weighs every
-// segment it writes on the way past.
-//
-// It is published rather than derived, which is the whole of HA-4 here. A
-// follower or a view service reads the leader's number instead of weighing the
-// bytes it happens to hold, so two nodes rendering one instant state one
-// bitrate. Deriving would break that in the direction nobody would notice: a
-// node whose ring holds a quieter stretch of the same channel would advertise a
-// lower peak for the same Configuration, and a client switching between the two
-// would see the ladder move under it.
-//
-// Three properties, each enforced here rather than left to the caller:
-//
-//   - It is fenced exactly as an append is, so a demoted leader cannot move a
-//     number its successor now owns (HA-3).
-//   - The peak never regresses. That is a decision and not an artifact: a
-//     multivariant playlist is fetched once by most clients and cached, so a
-//     number that could fall later is a number nobody re-reads, while a number
-//     that was ever too low is a stall. The cost — one spike inflating the
-//     declaration for the Configuration's life — is bounded by the key below and
-//     paid for by the average travelling beside it.
-//   - It is keyed by Configuration, so a reconfiguration starts a fresh peak
-//     rather than carrying a spike from a ladder that no longer exists.
-//
-// The average deliberately does not have the second property. It is a mean, so
-// it moves in both directions by definition, and nothing depends on it being
-// safe: AVERAGE-BANDWIDTH is advisory, and a renderer states it only where the
-// peak beside it is already the ceiling.
+// Three properties, each enforced here rather than left to the caller: it is
+// fenced exactly as an append is (HA-3); the peak never regresses — a cached
+// multivariant playlist is never re-read, and a number that was ever too low is
+// a stall; and it is keyed by Configuration, so a reconfiguration starts a
+// fresh peak. The average deliberately moves both ways: AVERAGE-BANDWIDTH is
+// advisory, a mean by definition, and stated only where the peak beside it is
+// already the ceiling.
 
 // trackBitrate is one track's two measured numbers. They are stored together and
 // published together, because a peak below the average beside it is a manifest
@@ -86,14 +57,9 @@ func (t *InProcess) PublishBitrate(scope api.WriteScope, track api.TrackID, peak
 	if t.closed {
 		return ErrClosed
 	}
-	// Checked *and* adopted, exactly as OpenAppend and PublishPackaged do it:
-	// there is one fence per channel and this is a fenced write on it.
-	if highest := t.terms[scope.Channel]; scope.Term < highest {
-		return fmt.Errorf(
-			"timeline: channel %s is held at term %d, this writer has term %d: %w",
-			scope.Channel, highest, scope.Term, api.ErrStaleTerm)
+	if err := t.fence(scope); err != nil {
+		return err
 	}
-	t.terms[scope.Channel] = scope.Term
 
 	key := packagedKey{channel: scope.Channel, configID: scope.ConfigID, track: track}
 	current := t.bitrates[key]

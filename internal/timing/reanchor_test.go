@@ -234,9 +234,8 @@ func TestTheWholeLadderRestartingReanchorsTheChannel(t *testing.T) {
 	}
 
 	boundary := boundaries[0]
-	if boundary.Boundary != BoundaryReanchor {
-		t.Errorf("the boundary is %s, want %s — no parameter set was restated",
-			boundary.Boundary, BoundaryReanchor)
+	if boundary.Unit.ParamSets != nil {
+		t.Error("the boundary unit restates a parameter set, so the sink would reconfigure; want a plain re-anchor")
 	}
 	if boundary.Unit.PTS != 0 {
 		t.Errorf("the boundary landed on pts %d, want 0 — the first unit of the run, not where the verdict fell",
@@ -436,8 +435,8 @@ func TestARestartRestatingItsParameterSetsIsAReconfigureBoundary(t *testing.T) {
 	if len(boundaries) != 1 {
 		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v", len(boundaries), describe(boundaries))
 	}
-	if got := boundaries[0].Boundary; got != BoundaryReconfigure {
-		t.Errorf("the boundary is %s, want %s — the run restated a parameter set", got, BoundaryReconfigure)
+	if boundaries[0].Unit.ParamSets == nil {
+		t.Error("the boundary unit carries no parameter-set epoch, so the sink would re-anchor; want a reconfigure")
 	}
 }
 
@@ -803,7 +802,7 @@ func placedOn(placed []GridUnit, track api.TrackID) int {
 func boundaryUnits(placed []GridUnit) []GridUnit {
 	var found []GridUnit
 	for _, unit := range placed {
-		if unit.Boundary != BoundaryNone {
+		if unit.Boundary {
 			found = append(found, unit)
 		}
 	}
@@ -837,7 +836,11 @@ func sortByArrival(units []api.MediaUnit) {
 func describe(units []GridUnit) []string {
 	out := make([]string, 0, len(units))
 	for _, unit := range units {
-		out = append(out, string(unit.Unit.TrackID)+"/"+unit.Boundary.String())
+		kind := "reanchor"
+		if unit.Unit.ParamSets != nil {
+			kind = "reconfigure"
+		}
+		out = append(out, string(unit.Unit.TrackID)+"/"+kind)
 	}
 	return out
 }

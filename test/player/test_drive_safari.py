@@ -7,9 +7,18 @@ mirroring hack/conformance/msvverdict.py's own script convention) and a
 hyphenated name cannot be `import`ed directly. It is loaded here by path
 with importlib instead -- still no third-party dependency, still exercised
 as the exact module the Makefile target runs.
+
+Scope, deliberately: the pure verdicts (evaluate_snapshot,
+missing_surface_reason, is_not_enabled), the preflight that answers before a
+browser exists, and the teardown guarantees (run_check always deletes the
+session; quit_automation_safari kills exactly the leaked Safari and nothing
+else). Plumbing -- request bodies, endpoint paths, response parsing -- is
+exercised only through those, via unittest.mock, never through injected
+parameters on the production functions.
 """
 import importlib.util
 import io
+import itertools
 import pathlib
 import socket
 import unittest
@@ -50,8 +59,10 @@ class FakeHTTPResponse:
 
 class FakeOpener:
     """Replays a canned sequence of responses (or raised errors), one per
-    call, and records every request made -- so a test can both fabricate a
-    WebDriver conversation and assert exactly what was sent."""
+    call, and records every request made -- so a test can both fabricate an
+    HTTP conversation and assert exactly what was sent. Swapped in by
+    patching default_opener_for, never by a parameter on the code under
+    test."""
 
     def __init__(self, responses):
         self._responses = list(responses)
@@ -63,143 +74,6 @@ class FakeOpener:
         if isinstance(item, Exception):
             raise item
         return item
-
-
-def session_response(session_id="abc123"):
-    return FakeHTTPResponse(200, '{"value": {"sessionId": "%s", "capabilities": {}}}' % session_id)
-
-
-def snapshot_response(**fields):
-    import json
-
-    return FakeHTTPResponse(200, json.dumps({"value": fields}))
-
-
-class BuildRequestTest(unittest.TestCase):
-    def test_session_request_asks_for_safari_with_autoplay_allowed(self):
-        # Regression: measured directly against real Safari -- without
-        # webkit:alwaysAllowAutoplay, native.html's muted autoplay video
-        # loads fully and never leaves `paused`. See build_session_request's
-        # doc comment.
-        self.assertEqual(
-            drive_safari.build_session_request(),
-            {
-                "capabilities": {
-                    "alwaysMatch": {
-                        "browserName": "safari",
-                        "webkit:alwaysAllowAutoplay": True,
-                    }
-                }
-            },
-        )
-
-    def test_execute_request_carries_script_and_args(self):
-        self.assertEqual(
-            drive_safari.build_execute_request("return 1;", [1, "two"]),
-            {"script": "return 1;", "args": [1, "two"]},
-        )
-
-    def test_execute_request_defaults_args_to_empty_list(self):
-        self.assertEqual(drive_safari.build_execute_request("return 1;"), {"script": "return 1;", "args": []})
-
-
-class ParseResponseTest(unittest.TestCase):
-    def test_parses_the_value_field_on_success(self):
-        value = drive_safari.parse_webdriver_response(200, '{"value": {"sessionId": "x"}}')
-        self.assertEqual(value, {"sessionId": "x"})
-
-    def test_raises_on_a_4xx_status(self):
-        with self.assertRaises(drive_safari.WebDriverError):
-            drive_safari.parse_webdriver_response(404, '{"value": {}}')
-
-    def test_raises_when_value_is_missing(self):
-        with self.assertRaises(drive_safari.WebDriverError):
-            drive_safari.parse_webdriver_response(200, '{"nope": true}')
-
-    def test_raises_on_non_json_body(self):
-        with self.assertRaises(drive_safari.WebDriverError):
-            drive_safari.parse_webdriver_response(200, "not json")
-
-    def test_the_not_enabled_shape_is_recognized_from_an_error_body(self):
-        with self.assertRaises(drive_safari.WebDriverError) as ctx:
-            drive_safari.parse_webdriver_response(500, '{"value": {"error": "Enable Remote Automation"}}')
-        self.assertTrue(drive_safari.is_not_enabled(str(ctx.exception)))
-
-
-class WebDriverClientTest(unittest.TestCase):
-    def test_new_session_sends_the_capability_body_and_stores_the_session_id(self):
-        opener = FakeOpener([session_response("s-1")])
-        client = drive_safari.WebDriverClient("http://127.0.0.1:9999", opener=opener)
-        session_id = client.new_session()
-        self.assertEqual(session_id, "s-1")
-        self.assertEqual(client.session_id, "s-1")
-        call = opener.calls[0]
-        self.assertEqual(call["method"], "POST")
-        self.assertEqual(call["url"], "http://127.0.0.1:9999/session")
-        self.assertIn(b"browserName", call["body"])
-
-    def test_navigate_posts_to_the_sessions_url_endpoint(self):
-        opener = FakeOpener([session_response("s-1"), FakeHTTPResponse(200, '{"value": null}')])
-        client = drive_safari.WebDriverClient("http://127.0.0.1:9999", opener=opener)
-        client.new_session()
-        client.navigate("http://example.test/native.html")
-        call = opener.calls[1]
-        self.assertEqual(call["url"], "http://127.0.0.1:9999/session/s-1/url")
-        self.assertIn(b"example.test", call["body"])
-
-    def test_execute_script_posts_to_execute_sync(self):
-        opener = FakeOpener([session_response("s-1"), snapshot_response(currentTime=1.0)])
-        client = drive_safari.WebDriverClient("http://127.0.0.1:9999", opener=opener)
-        client.new_session()
-        value = client.execute_script("return 1;")
-        self.assertEqual(value, {"currentTime": 1.0})
-        call = opener.calls[1]
-        self.assertEqual(call["url"], "http://127.0.0.1:9999/session/s-1/execute/sync")
-
-    def test_delete_session_issues_a_delete_and_clears_the_session_id(self):
-        opener = FakeOpener([session_response("s-1"), FakeHTTPResponse(200, '{"value": null}')])
-        client = drive_safari.WebDriverClient("http://127.0.0.1:9999", opener=opener)
-        client.new_session()
-        client.delete_session()
-        call = opener.calls[1]
-        self.assertEqual(call["method"], "DELETE")
-        self.assertEqual(call["url"], "http://127.0.0.1:9999/session/s-1")
-        self.assertIsNone(client.session_id)
-
-    def test_delete_session_is_a_no_op_when_no_session_was_ever_created(self):
-        opener = FakeOpener([])
-        client = drive_safari.WebDriverClient("http://127.0.0.1:9999", opener=opener)
-        client.delete_session()  # must not raise, must not call the opener
-        self.assertEqual(opener.calls, [])
-
-    # A read timeout is the failure Phase 6's composed macOS lane actually
-    # hit, and it is not a URLError: urllib wraps connection-establishment
-    # failures, but socket.timeout on the read afterwards propagates raw.
-    # Before _request caught OSError, main()'s `except WebDriverError` missed
-    # it and the whole run reported a Python traceback where the report
-    # wanted one named cause. Delete the `except OSError` clause in
-    # drive-safari.py and this test fails with the bare socket.timeout
-    # instead of a WebDriverError.
-    def test_a_read_timeout_becomes_a_named_webdriver_error_not_a_traceback(self):
-        opener = FakeOpener([session_response("s-1"), socket.timeout("timed out")])
-        client = drive_safari.WebDriverClient("http://127.0.0.1:9999", opener=opener, timeout=20)
-        client.new_session()
-        with self.assertRaises(drive_safari.WebDriverError) as ctx:
-            client.execute_script("return 1")
-        message = str(ctx.exception)
-        self.assertIn("/session/s-1/execute/sync", message)
-        self.assertIn("20", message)
-        self.assertIn("timed out", message)
-
-    # The same clause must not swallow a URLError into the less specific
-    # wording: "could not reach" names a host that never answered, which is a
-    # different operator action than a request that answered too slowly.
-    def test_an_unreachable_endpoint_keeps_its_own_could_not_reach_wording(self):
-        opener = FakeOpener([urllib.error.URLError("Connection refused")])
-        client = drive_safari.WebDriverClient("http://127.0.0.1:9999", opener=opener)
-        with self.assertRaises(drive_safari.WebDriverError) as ctx:
-            client.new_session()
-        self.assertIn("could not reach", str(ctx.exception))
 
 
 class EvaluateSnapshotTest(unittest.TestCase):
@@ -284,16 +158,21 @@ class FakeClient:
         self.session_id = None
 
 
+def run_check_quietly(client, base_url, channel, **kwargs):
+    """run_check with an empty process table and no real waiting -- no
+    pgrep, no signals, no sleep."""
+    with mock.patch.object(drive_safari, "automation_safari_pids", return_value=set()), \
+         mock.patch("time.sleep"):
+        return drive_safari.run_check(client, base_url, channel, **kwargs)
+
+
 class RunCheckTest(unittest.TestCase):
     def test_a_healthy_run_reports_ok_and_tears_down_the_session(self):
         client = FakeClient([
             {"readyState": 4, "currentTime": 1.0},  # readiness poll
             {"currentTime": 9.0, "playbackRate": 1.0, "paused": False, "mediaError": None},  # after wait
         ])
-        result = drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5, sleep=lambda s: None,
-            list_pids=lambda: set(),
-        )
+        result = run_check_quietly(client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5)
         self.assertTrue(result["ok"])
         self.assertEqual(client.delete_calls, 1)
         self.assertEqual(client.navigated_to, "http://127.0.0.1:8000/native.html?channel=ladder")
@@ -306,38 +185,31 @@ class RunCheckTest(unittest.TestCase):
     def test_session_teardown_still_happens_when_execute_script_raises(self):
         client = FakeClient([{"readyState": 4, "currentTime": 1.0}], fail_at=2)
         with self.assertRaises(drive_safari.WebDriverError):
-            drive_safari.run_check(
-                client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5, sleep=lambda s: None,
-                list_pids=lambda: set(),
-            )
+            run_check_quietly(client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5)
         self.assertEqual(client.delete_calls, 1, "delete_session must run even when the driven run raises")
 
     def test_never_reaching_readyState_reports_ok_false_without_raising(self):
         client = FakeClient([{"readyState": 0, "currentTime": 0}])
-        clock = {"t": 0.0}
-
-        def now():
-            return clock["t"]
-
-        def sleep(seconds):
-            clock["t"] += 1.0  # advance past the timeout after one poll
-
-        result = drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=0.5, sleep=sleep, now=now,
-            list_pids=lambda: set(),
-        )
+        # The clock jumps a full second per look, so the 0.5s budget expires
+        # after one poll.
+        with mock.patch.object(drive_safari, "automation_safari_pids", return_value=set()), \
+             mock.patch("time.sleep"), \
+             mock.patch("time.monotonic", side_effect=itertools.count(0.0, 1.0)):
+            result = drive_safari.run_check(
+                client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=0.5,
+            )
         self.assertFalse(result["ok"])
         self.assertIn("readyState", result["reason"])
         self.assertEqual(client.delete_calls, 1)
 
     def test_a_safari_process_that_appeared_during_the_session_is_killed_after_delete_session(self):
-        # Coordinator-requested regression: DELETE /session ending the
-        # WebDriver session is not the same thing as the Safari.app process
-        # actually being gone (measured directly -- see quit_automation_safari's
-        # own doc comment). This proves run_check closes that gap: a pid
-        # that appears only *during* the session (not present in the
-        # before-snapshot, present in the after-snapshot) is killed, and
-        # killing happens strictly after delete_session, never before.
+        # Regression: DELETE /session ending the WebDriver session is not the
+        # same thing as the Safari.app process actually being gone (measured
+        # directly -- see quit_automation_safari's own doc comment). This
+        # proves run_check closes that gap: a pid that appears only *during*
+        # the session (not present in the before-snapshot, present in the
+        # after-snapshot) is killed, and killing happens strictly after
+        # delete_session, never before.
         client = FakeClient([
             {"readyState": 4, "currentTime": 1.0},
             {"currentTime": 9.0, "playbackRate": 1.0, "paused": False, "mediaError": None},
@@ -368,45 +240,14 @@ class RunCheckTest(unittest.TestCase):
             order.append(("kill", pid, sig))
             killed.append((pid, sig))
 
-        drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5, sleep=lambda s: None,
-            now=lambda: 0.0, list_pids=list_pids, kill=kill,
-        )
+        with mock.patch.object(drive_safari, "automation_safari_pids", side_effect=list_pids), \
+             mock.patch("time.sleep"), \
+             mock.patch("time.monotonic", return_value=0.0), \
+             mock.patch("os.kill", side_effect=kill):
+            drive_safari.run_check(client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5)
         self.assertIn((4242, drive_safari.signal.SIGTERM), killed)
         self.assertNotIn((4242, drive_safari.signal.SIGKILL), killed, "SIGTERM alone was enough; SIGKILL must not fire once the pid is confirmed gone")
         self.assertEqual(order.index("delete_session"), 0, "the WebDriver session must end before Safari itself is killed")
-
-    def test_no_pid_appears_between_before_and_after_snapshots_means_nothing_is_killed(self):
-        # The common case: run_check's own session is the only thing that
-        # ever ran, so before/after snapshots are identical and
-        # quit_automation_safari has nothing to do -- proving this never
-        # fires on an ordinary healthy run, only on the leak it exists to
-        # close.
-        client = FakeClient([
-            {"readyState": 4, "currentTime": 1.0},
-            {"currentTime": 9.0, "playbackRate": 1.0, "paused": False, "mediaError": None},
-        ])
-        killed = []
-        drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5, sleep=lambda s: None,
-            now=lambda: 0.0, list_pids=lambda: {9999}, kill=lambda pid, sig: killed.append((pid, sig)),
-        )
-        self.assertEqual(killed, [])
-
-    def test_never_kills_a_pid_that_was_already_running_before_the_session_started(self):
-        # A concurrent make safari-check invocation's own Safari (or a
-        # person's own, unrelated automation session) must never be touched
-        # -- only a pid that is new since before_pids was captured.
-        client = FakeClient([
-            {"readyState": 4, "currentTime": 1.0},
-            {"currentTime": 9.0, "playbackRate": 1.0, "paused": False, "mediaError": None},
-        ])
-        killed = []
-        drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "ladder", wait_seconds=0, timeout_seconds=5, sleep=lambda s: None,
-            now=lambda: 0.0, list_pids=lambda: {5555}, kill=lambda pid, sig: killed.append((pid, sig)),
-        )
-        self.assertEqual(killed, [], "a pid present before the session even started must never be killed")
 
 
 class IsNotEnabledTest(unittest.TestCase):
@@ -422,27 +263,6 @@ class IsNotEnabledTest(unittest.TestCase):
     def test_handles_empty_input(self):
         self.assertFalse(drive_safari.is_not_enabled(""))
         self.assertFalse(drive_safari.is_not_enabled(None))
-
-
-class ResolveSafaridriverTest(unittest.TestCase):
-    def test_prefers_a_binary_found_on_path(self):
-        found = drive_safari.resolve_safaridriver(which=lambda name: "/usr/bin/safaridriver")
-        self.assertEqual(found, "/usr/bin/safaridriver")
-
-    def test_falls_back_to_the_known_locations_when_not_on_path(self):
-        found = drive_safari.resolve_safaridriver(
-            which=lambda name: None,
-            candidates=("/System/Cryptexes/App/usr/bin/safaridriver",),
-            isfile=lambda p: p == "/System/Cryptexes/App/usr/bin/safaridriver",
-            access=lambda p, mode: True,
-        )
-        self.assertEqual(found, "/System/Cryptexes/App/usr/bin/safaridriver")
-
-    def test_returns_none_when_nowhere_is_found(self):
-        found = drive_safari.resolve_safaridriver(
-            which=lambda name: None, candidates=(), isfile=lambda p: False, access=lambda p, m: False
-        )
-        self.assertIsNone(found)
 
 
 class AllocateLoopbackPortTest(unittest.TestCase):
@@ -464,8 +284,8 @@ class FakeCompletedProcess:
 
 class AutomationSafariPidsTest(unittest.TestCase):
     def test_parses_whitespace_separated_pids_from_pgrep_stdout(self):
-        run = mock.Mock(return_value=FakeCompletedProcess("111\n222\n"))
-        pids = drive_safari.automation_safari_pids(run=run)
+        with mock.patch("subprocess.run", return_value=FakeCompletedProcess("111\n222\n")) as run:
+            pids = drive_safari.automation_safari_pids()
         self.assertEqual(pids, {111, 222})
         # The pattern must key on --automation, the flag safaridriver alone
         # launches Safari with -- never matching a person's own Safari.
@@ -473,135 +293,73 @@ class AutomationSafariPidsTest(unittest.TestCase):
         self.assertIn(drive_safari.AUTOMATION_SAFARI_PATTERN, args[0])
 
     def test_returns_empty_set_when_pgrep_finds_nothing(self):
-        run = mock.Mock(return_value=FakeCompletedProcess(""))
-        self.assertEqual(drive_safari.automation_safari_pids(run=run), set())
+        with mock.patch("subprocess.run", return_value=FakeCompletedProcess("")):
+            self.assertEqual(drive_safari.automation_safari_pids(), set())
 
     def test_returns_empty_set_rather_than_raising_when_pgrep_itself_is_missing(self):
-        run = mock.Mock(side_effect=OSError("no such file"))
-        self.assertEqual(drive_safari.automation_safari_pids(run=run), set())
+        with mock.patch("subprocess.run", side_effect=OSError("no such file")):
+            self.assertEqual(drive_safari.automation_safari_pids(), set())
 
     def test_returns_empty_set_rather_than_raising_on_a_timeout(self):
         import subprocess as subprocess_module
 
-        run = mock.Mock(side_effect=subprocess_module.TimeoutExpired(cmd="pgrep", timeout=5))
-        self.assertEqual(drive_safari.automation_safari_pids(run=run), set())
+        with mock.patch("subprocess.run", side_effect=subprocess_module.TimeoutExpired(cmd="pgrep", timeout=5)):
+            self.assertEqual(drive_safari.automation_safari_pids(), set())
 
 
 class QuitAutomationSafariTest(unittest.TestCase):
     def test_kills_nothing_when_no_new_pid_appeared(self):
-        killed = []
-        drive_safari.quit_automation_safari(
-            {111}, list_pids=lambda: {111}, kill=lambda pid, sig: killed.append((pid, sig))
-        )
-        self.assertEqual(killed, [])
+        with mock.patch.object(drive_safari, "automation_safari_pids", return_value={111}), \
+             mock.patch("os.kill") as kill:
+            drive_safari.quit_automation_safari({111})
+        kill.assert_not_called()
 
     def test_sigterms_a_pid_that_appeared_since_before_pids_was_captured(self):
         killed = []
-        # First list_pids() call (inside quit_automation_safari's own body,
-        # before signaling) sees the pid; the confirmation poll after
-        # SIGTERM sees it gone, as a real process table would once SIGTERM
-        # actually took effect -- the escalation loop then confirms and
-        # stops immediately rather than looping on a clock that never moves.
-        calls = {"n": 0}
-
-        def list_pids():
-            calls["n"] += 1
-            return {111, 222} if calls["n"] == 1 else {111}
-
-        drive_safari.quit_automation_safari(
-            {111},
-            list_pids=list_pids,
-            kill=lambda pid, sig: killed.append((pid, sig)),
-            sleep=lambda s: None,
-            now=lambda: 0.0,
-        )
+        # First automation_safari_pids() call (inside quit_automation_safari's
+        # own body, before signaling) sees the pid; the confirmation poll
+        # after SIGTERM sees it gone, as a real process table would once
+        # SIGTERM actually took effect -- the escalation loop then confirms
+        # and stops immediately rather than looping on a clock that never
+        # moves.
+        with mock.patch.object(drive_safari, "automation_safari_pids", side_effect=[{111, 222}, {111}]), \
+             mock.patch("time.sleep"), \
+             mock.patch("time.monotonic", return_value=0.0), \
+             mock.patch("os.kill", side_effect=lambda pid, sig: killed.append((pid, sig))):
+            drive_safari.quit_automation_safari({111})
         self.assertIn((222, drive_safari.signal.SIGTERM), killed)
         self.assertNotIn((222, drive_safari.signal.SIGKILL), killed)
 
     def test_never_kills_a_pid_present_before_the_session_started(self):
-        killed = []
-        drive_safari.quit_automation_safari(
-            {111}, list_pids=lambda: {111}, kill=lambda pid, sig: killed.append((pid, sig))
-        )
-        self.assertEqual(killed, [])
-        drive_safari.quit_automation_safari(
-            {111, 222}, list_pids=lambda: {111, 222}, kill=lambda pid, sig: killed.append((pid, sig))
-        )
-        self.assertEqual(killed, [], "both 111 and 222 pre-date this run's own before_pids snapshot")
+        with mock.patch.object(drive_safari, "automation_safari_pids", return_value={111, 222}), \
+             mock.patch("os.kill") as kill:
+            drive_safari.quit_automation_safari({111, 222})
+        kill.assert_not_called()
 
     def test_escalates_to_sigkill_only_once_the_timeout_elapses_with_the_pid_still_present(self):
         clock = {"t": 0.0}
         killed = []
 
-        def now():
-            return clock["t"]
-
         def sleep(seconds):
-            clock["t"] += 10.0  # jump straight past any reasonable timeout
+            clock["t"] += 10.0  # jump straight past the quit timeout
 
-        drive_safari.quit_automation_safari(
-            set(),
-            list_pids=lambda: {222},  # never reports the pid as gone
-            kill=lambda pid, sig: killed.append((pid, sig)),
-            sleep=sleep,
-            now=now,
-            timeout=1.0,
-        )
+        with mock.patch.object(drive_safari, "automation_safari_pids", return_value={222}), \
+             mock.patch("time.sleep", side_effect=sleep), \
+             mock.patch("time.monotonic", side_effect=lambda: clock["t"]), \
+             mock.patch("os.kill", side_effect=lambda pid, sig: killed.append((pid, sig))):
+            drive_safari.quit_automation_safari(set())
         self.assertIn((222, drive_safari.signal.SIGTERM), killed)
         self.assertIn((222, drive_safari.signal.SIGKILL), killed)
 
     def test_a_missing_process_between_signal_and_confirmation_is_not_an_error(self):
         # The process could exit on its own between SIGTERM and the next
         # poll; os.kill on an already-gone pid raises ProcessLookupError,
-        # which must be swallowed, not propagated. list_pids() reflects the
-        # same reality on its very next call (222 already gone), so the
-        # confirmation poll exits immediately with no real-time wait.
-        calls = {"n": 0}
-
-        def list_pids():
-            calls["n"] += 1
-            return {111, 222} if calls["n"] == 1 else {111}
-
-        def kill(pid, sig):
-            raise ProcessLookupError()
-
-        drive_safari.quit_automation_safari({111}, list_pids=list_pids, kill=kill)  # must not raise
-
-
-class StartSafaridriverTest(unittest.TestCase):
-    def test_raises_with_the_not_enabled_hint_recognizable_when_the_process_exits_early(self):
-        class FakeProcess:
-            def __init__(self):
-                self.returncode = 1
-                self._polled = False
-                self.stderr = io.StringIO("Enable Remote Automation in the Develop menu\n")
-
-            def poll(self):
-                return self.returncode
-
-        with self.assertRaises(drive_safari.SafaridriverNotReady) as ctx:
-            drive_safari.start_safaridriver(
-                "/fake/safaridriver", 65000, timeout=1, popen=lambda *a, **k: FakeProcess(), sleep=lambda s: None
-            )
-        self.assertTrue(drive_safari.is_not_enabled(str(ctx.exception)))
-
-    def test_returns_the_process_once_the_port_accepts_a_connection(self):
-        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.bind(("127.0.0.1", 0))
-        server.listen(1)
-        port = server.getsockname()[1]
-        try:
-            class FakeProcess:
-                def poll(self):
-                    return None
-
-            fake = FakeProcess()
-            result = drive_safari.start_safaridriver(
-                "/fake/safaridriver", port, timeout=2, popen=lambda *a, **k: fake, sleep=lambda s: None
-            )
-            self.assertIs(result, fake)
-        finally:
-            server.close()
+        # which must be swallowed, not propagated. automation_safari_pids
+        # reflects the same reality on its very next call (222 already gone),
+        # so the confirmation poll exits immediately with no real-time wait.
+        with mock.patch.object(drive_safari, "automation_safari_pids", side_effect=[{111, 222}, {111}]), \
+             mock.patch("os.kill", side_effect=ProcessLookupError):
+            drive_safari.quit_automation_safari({111})  # must not raise
 
 
 class MainNotFoundPathTest(unittest.TestCase):
@@ -626,14 +384,18 @@ class PlayerPageUrlTest(unittest.TestCase):
             {"readyState": 4, "currentTime": 1.0},
             {"currentTime": 9.0, "playbackRate": 1.0, "paused": False, "mediaError": None},
         ])
-        drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5,
-            sleep=lambda s: None, list_pids=lambda: set(),
-        )
+        run_check_quietly(client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5)
         self.assertEqual(client.navigated_to, drive_safari.player_page_url("http://127.0.0.1:8000", "demo"))
 
     def test_a_trailing_slash_on_the_base_url_does_not_double_up(self):
         self.assertEqual(drive_safari.player_page_url("http://127.0.0.1:8000/", "demo"), PAGE_URL)
+
+
+def preflight_with(opener, url=PAGE_URL, **kwargs):
+    """preflight_reason with the HTTP opener replaced -- fabricated
+    responses, nothing listening anywhere."""
+    with mock.patch.object(drive_safari, "default_opener_for", lambda target: opener):
+        return drive_safari.preflight_reason(url, **kwargs)
 
 
 class PreflightTest(unittest.TestCase):
@@ -650,32 +412,27 @@ class PreflightTest(unittest.TestCase):
     """
 
     def test_a_refused_connection_names_the_unreachable_address(self):
-        opener = FakeOpener([urllib.error.URLError("Connection refused")])
-        reason = drive_safari.preflight_reason(PAGE_URL, opener=opener)
+        reason = preflight_with(FakeOpener([urllib.error.URLError("Connection refused")]))
         self.assertIsNotNone(reason)
         self.assertIn("could not reach", reason)
         self.assertIn("127.0.0.1:8000", reason)
         self.assertIn("Connection refused", reason)
 
     def test_an_http_error_status_is_named_rather_than_treated_as_a_page(self):
-        opener = FakeOpener([urllib.error.HTTPError(PAGE_URL, 404, "Not Found", {}, None)])
-        reason = drive_safari.preflight_reason(PAGE_URL, opener=opener)
+        reason = preflight_with(FakeOpener([urllib.error.HTTPError(PAGE_URL, 404, "Not Found", {}, None)]))
         self.assertIsNotNone(reason)
         self.assertIn("404", reason)
 
-    # Same clause the WebDriverClient._request tests cover, for the same
-    # reason: socket.timeout is a bare OSError, not a URLError, so a
+    # socket.timeout is a bare OSError, not a URLError, so a
     # `except URLError` alone lets it out as a traceback.
     def test_a_read_timeout_becomes_a_named_reason_not_a_traceback(self):
-        opener = FakeOpener([socket.timeout("timed out")])
-        reason = drive_safari.preflight_reason(PAGE_URL, opener=opener, timeout=3)
+        reason = preflight_with(FakeOpener([socket.timeout("timed out")]), timeout=3)
         self.assertIsNotNone(reason)
         self.assertIn("3", reason)
         self.assertIn("timed out", reason)
 
     def test_a_page_from_some_other_server_is_named_by_what_it_is_missing(self):
-        opener = FakeOpener([FakeHTTPResponse(200, "<html><body>some other server</body></html>")])
-        reason = drive_safari.preflight_reason(PAGE_URL, opener=opener)
+        reason = preflight_with(FakeOpener([FakeHTTPResponse(200, "<html><body>some other server</body></html>")]))
         self.assertIsNotNone(reason)
         self.assertIn(drive_safari.HARNESS_SURFACE, reason)
 
@@ -685,13 +442,12 @@ class PreflightTest(unittest.TestCase):
     # files and this fails rather than a Safari run failing later.
     def test_the_committed_native_html_satisfies_preflight(self):
         body = MODULE_PATH.with_name("native.html").read_text(encoding="utf-8")
-        opener = FakeOpener([FakeHTTPResponse(200, body)])
-        self.assertIsNone(drive_safari.preflight_reason(PAGE_URL, opener=opener))
+        self.assertIsNone(preflight_with(FakeOpener([FakeHTTPResponse(200, body)])))
         self.assertIn(drive_safari.HARNESS_SURFACE, drive_safari.SNAPSHOT_SCRIPT)
 
     def test_preflight_gets_the_page_it_was_given(self):
         opener = FakeOpener([FakeHTTPResponse(200, "")])
-        drive_safari.preflight_reason(PAGE_URL, opener=opener)
+        preflight_with(opener)
         self.assertEqual(opener.calls[0]["method"], "GET")
         self.assertEqual(opener.calls[0]["url"], PAGE_URL)
 
@@ -749,10 +505,10 @@ class LoopbackProxyTest(unittest.TestCase):
 
 
 class OriginDownHintTest(unittest.TestCase):
-    """The hint is one committed file shared by this script,
-    hack/player/preflight.mjs and the Makefile's `conformance` guard, so the
-    three lanes with the same posture cannot answer the same question three
-    different ways. preflight.test.mjs asserts the other side of this."""
+    """The hint is one committed file shared by this script, drive.mjs's
+    inline preflight and the Makefile's `conformance` guard, so the three
+    lanes with the same posture cannot answer the same question three
+    different ways."""
 
     def test_the_hint_is_the_committed_shared_file_not_a_copy_of_its_words(self):
         on_disk = MODULE_PATH.parent.parent.joinpath("origin-down.txt").read_text(encoding="utf-8")
@@ -765,7 +521,8 @@ class OriginDownHintTest(unittest.TestCase):
             self.assertIn(needle, hint)
 
     def test_a_missing_hint_file_degrades_to_a_short_answer_instead_of_raising(self):
-        hint = drive_safari.origin_down_hint(path="/nonexistent/origin-down.txt")
+        with mock.patch.object(drive_safari, "HINT_PATH", "/nonexistent/origin-down.txt"):
+            hint = drive_safari.origin_down_hint()
         self.assertIn("Running it", hint)
 
 
@@ -783,10 +540,7 @@ class RunCheckProbeTest(unittest.TestCase):
             "title": "Safari can't connect to the server",
             "hasVideo": False,
         })
-        result = drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5,
-            sleep=lambda s: None, list_pids=lambda: set(),
-        )
+        result = run_check_quietly(client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5)
         self.assertFalse(result["ok"])
         self.assertIn(drive_safari.HARNESS_SURFACE, result["reason"])
         self.assertIn("native.html", result["reason"])
@@ -798,10 +552,7 @@ class RunCheckProbeTest(unittest.TestCase):
 
     def test_the_probe_runs_before_the_play_nudge_and_before_any_snapshot(self):
         client = FakeClient([], probe={"present": False, "href": PAGE_URL, "title": "", "hasVideo": False})
-        drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5,
-            sleep=lambda s: None, list_pids=lambda: set(),
-        )
+        run_check_quietly(client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5)
         self.assertEqual(client.probe_calls, 1)
         self.assertEqual(client.play_calls, 0)
 
@@ -810,10 +561,7 @@ class RunCheckProbeTest(unittest.TestCase):
             {"readyState": 4, "currentTime": 1.0},
             {"currentTime": 9.0, "playbackRate": 1.0, "paused": False, "mediaError": None},
         ])
-        result = drive_safari.run_check(
-            client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5,
-            sleep=lambda s: None, list_pids=lambda: set(),
-        )
+        result = run_check_quietly(client, "http://127.0.0.1:8000", "demo", wait_seconds=0, timeout_seconds=5)
         self.assertTrue(result["ok"])
         self.assertEqual(client.probe_calls, 1)
 

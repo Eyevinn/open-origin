@@ -1,7 +1,9 @@
 // Package timing owns production time and — from M1 — the wall-clock grid that
 // addresses every segment: the 240000 video timescale, exact rational frame
 // rates, A/V alignment, and the timing anchor with its re-anchor rule
-// (TIME-1..4, TIME-8, TIME-10).
+// (TIME-1..4, TIME-8, TIME-10). It also owns the shared manifest projection —
+// the Configuration-chain arithmetic both renderer packages read
+// (projection.go); protocol policy stays in internal/dash and internal/hls.
 //
 // It does not own view time. A request's ?nowMS says what a manifest should look
 // like at an instant (OUT-6); it is an ordinary parameter carried in

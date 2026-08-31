@@ -69,73 +69,6 @@ type WriteThrough interface {
 	Put(track api.TrackRef, seg int64, data []byte) error
 }
 
-// Durable is a WriteThrough that is also a *local* tier: one the hot tier can
-// read a segment back out of, and one it evicts from. internal/store/spill.go
-// is M1's only implementation (Decision 12).
-//
-// It is discovered by a type assertion on the one WriteThrough a Memory was
-// given, not through Options fields of its own, and that is the point rather
-// than a shortcut. The three verbs are always the same object — a tier that
-// could be read back from but not evicted, or the reverse, is not a
-// composition anyone wants — so a second and third Options field would only be
-// two more things a composition root can wire inconsistently. The eviction
-// half is the one whose absence is silent: a disk that grows until the volume
-// is full, with every metric green.
-//
-// The split from WriteThrough is still real, because the write-only tier is
-// real: an object-store archive takes Put and is never read back through the
-// frozen interface — exactly the argument ReadInit's own doc comment already
-// makes for inits — so it satisfies WriteThrough and not this, and gets the
-// write-through path with no read-back and no eviction.
-type Durable interface {
-	WriteThrough
-
-	// Get returns one segment's bytes from the tier below the ring. A miss —
-	// the tier does not have this segment — must answer to ErrNotFound, the
-	// same sentinel a hot-tier miss answers to, so Memory can fall through to
-	// "not found anywhere" without caring which tier said no. Anything else —
-	// a pack that committed and will not read back, a filesystem error — must
-	// not answer to ErrNotFound: that would read a broken disk as an evicted
-	// segment, and the two want different operator responses (Decision 13).
-	//
-	// Unlike Put it is not called from inside a fenced session: a read is a
-	// delivery request, and it carries no term because there is no leadership
-	// question in handing out bytes that are already written.
-	Get(track api.TrackRef, seg int64) ([]byte, error)
-
-	// EvictPartition drops one whole partition (ARC-2), and is called with no
-	// store lock held: it is a filesystem operation, and holding m.mu across
-	// an unlink would stall every writer on the node behind it. Evicting a
-	// partition that was never written, or was already evicted, must succeed —
-	// the janitor sweeps a range and does not track which partitions a lower
-	// tier happened to hold.
-	EvictPartition(track api.TrackRef, partition int64) error
-
-	// ContiguousFrom is the lowest partition from which this tier holds every
-	// partition it has been handed — the disk half of the retention floor
-	// Memory.RetainedFrom publishes. It is a partition number, not a grid
-	// position: the tier's unit is the pack, and converting to positions needs
-	// a K only the janitor's Retention lookup has.
-	//
-	// "Contiguous" rather than "lowest held" is the whole of it. A refused pack
-	// (Decision 14) leaves a *hole* rather than a truncation — partitions below
-	// it may still be on the volume — and a floor that named the lowest pack
-	// present would advertise a span with a 30-second crater in the middle of
-	// it, which is the failure this number exists to stop rather than a smaller
-	// version of it.
-	//
-	// It is a cursor the tier advances on eviction and on roll, never a scan:
-	// answering this by listing segdir would put a directory walk on every
-	// manifest request, which is the one request rate this node has no budget
-	// for.
-	//
-	// A tier that has neither evicted nor refused anything answers zero, which
-	// is a true lower bound on what it holds and therefore safe: the floor only
-	// ever raises a manifest's lower bound, so under-stating it is exactly
-	// today's behaviour and over-stating it is a 404 inside the window.
-	ContiguousFrom(track api.TrackRef) int64
-}
-
 // Options are the hot tier's dependencies.
 type Options struct {
 	// WriteThrough is the next tier down. Nil means none, which is M0's
@@ -169,10 +102,14 @@ type Options struct {
 // Memory is the RAM tier: the always-present first tier of ARC-1's chain.
 type Memory struct {
 	through WriteThrough
-	// durable is through again when through is a local tier, and nil when it
-	// is a write-only one or absent. Resolved once at construction rather than
-	// asserted per call, so the read path is a nil check.
-	durable   Durable
+	// durable is through again when through is the local disk tier — the one
+	// tier the ring reads segments back out of and evicts from — and nil when
+	// through is a write-only tier (an object-store archive) or absent. It is
+	// discovered by a type assertion on the one WriteThrough a Memory was
+	// given rather than through Options fields of its own: read-back and
+	// eviction are always the same object, so a second and third field would
+	// only be two more things a composition root can wire inconsistently.
+	durable   *Spill
 	retention func(api.ChannelID) Retention
 	reporter  Reporter
 
@@ -242,8 +179,8 @@ func NewMemory(o Options) *Memory {
 		tracks:    make(map[trackKey]*trackState),
 		inits:     make(map[initKey][]byte),
 	}
-	if durable, local := o.WriteThrough.(Durable); local {
-		memory.durable = durable
+	if spill, local := o.WriteThrough.(*Spill); local {
+		memory.durable = spill
 	}
 	return memory
 }
@@ -295,7 +232,7 @@ func (m *Memory) Read(track api.TrackRef, seg int64) (io.ReaderAt, int64, error)
 	m.mu.Unlock()
 
 	if found != nil {
-		return &segmentReader{segment: found}, found.available(), nil
+		return found, found.available(), nil
 	}
 
 	if m.durable != nil {
@@ -319,53 +256,29 @@ func (m *Memory) Read(track api.TrackRef, seg int64) (io.ReaderAt, int64, error)
 		track.Channel, track.ConfigID, track.Track, seg, ErrNotFound)
 }
 
-// ReadRange iterates the segments present in [from, to), ascending. Numbers with
-// no segment — evicted, or never written — are skipped: eviction is coarse, so a
-// harvest compares what it received against what it asked for rather than
-// expecting the store to remember what it dropped.
-//
-// It reads the hot tier only, which is deliberate and is a difference from Read
-// worth stating rather than discovering. Nothing in M1 calls it — it is the
-// harvest seam the outline keeps open with no route using it yet — and serving
-// a range from the durable tier is not the same operation as serving a point:
-// it would walk a pack's index rather than look one entry up in it, and a range
-// spanning a partition boundary would have to stitch two packs together. Doing
-// that speculatively, with no caller to state what it needs, is how a seam ends
-// up with semantics nobody chose.
-func (m *Memory) ReadRange(track api.TrackRef, from, to int64) (api.SegmentIter, error) {
-	if to < from {
-		return nil, fmt.Errorf("store: range [%d, %d) runs backwards", from, to)
-	}
-
+// SegmentNumbers lists the segment numbers one namespace currently holds in
+// the ring, ascending. It is a diagnostic for tests: the delivery path
+// addresses a segment by its grid position and never enumerates, and the
+// harvest seam the frozen surface once kept open for this had no caller.
+func (m *Memory) SegmentNumbers(track api.TrackRef) []int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state, known := m.tracks[keyOf(track)]
 	if !known {
-		return &segmentIter{}, nil
+		return nil
 	}
-
 	numbers := make([]int64, 0, len(state.segments))
 	for number := range state.segments {
-		if number >= from && number < to {
-			numbers = append(numbers, number)
-		}
+		numbers = append(numbers, number)
 	}
 	slices.Sort(numbers)
-
-	segments := make([]*segment, 0, len(numbers))
-	for _, number := range numbers {
-		segments = append(segments, state.segments[number])
-	}
-	return &segmentIter{numbers: numbers, segments: segments, index: -1}, nil
+	return numbers
 }
 
-// ReadInit returns a stored init segment. It is not part of api.SegmentStore:
-// the frozen read side addresses segments, and PutInit has no read verb beside it
-// because the only reader an init has is the delivery origin — which is in this
-// process, on this side of the seam. An external archive adapter stores what
-// PutInit hands it and is never asked to hand it back through the frozen
-// interface.
+// ReadInit returns a stored init segment. It is api.SegmentStore's read half for
+// what PutInit stored, so a view that renders an init it did not write asks the
+// same seam the segment bytes come from rather than a second one.
 func (m *Memory) ReadInit(track api.TrackRef, version int) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -829,10 +742,13 @@ func (s *segment) available() int64 {
 	return int64(s.length)
 }
 
-// readAt fills p from off, waiting for bytes that have not arrived yet. It
+// ReadAt fills p from off, waiting for bytes that have not arrived yet. It
 // returns io.EOF once the segment is complete and there is nothing more, which
-// is what tells a chunked-transfer writer to stop.
-func (s *segment) readAt(p []byte, off int64) (int, error) {
+// is what tells a chunked-transfer writer to stop. It is what makes a *segment
+// the io.ReaderAt handed to a delivery path: the reader holds the segment
+// rather than a snapshot of its bytes, so a reader opened at the first chunk
+// follows the segment to completion (OUT-3).
+func (s *segment) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("store: negative read offset %d", off)
 	}
@@ -884,37 +800,3 @@ func (s *segment) copyLocked(p []byte, off int64) int {
 	}
 	return copied
 }
-
-// segmentReader is the io.ReaderAt handed to a delivery path. It holds the
-// segment rather than a snapshot of its bytes, which is what makes a reader
-// opened at the first chunk able to follow the segment to completion (OUT-3).
-type segmentReader struct{ segment *segment }
-
-func (r *segmentReader) ReadAt(p []byte, off int64) (int, error) { return r.segment.readAt(p, off) }
-
-// segmentIter walks the segments a range read resolved.
-type segmentIter struct {
-	numbers  []int64
-	segments []*segment
-	index    int
-}
-
-func (i *segmentIter) Next() bool {
-	if i.index+1 >= len(i.numbers) {
-		return false
-	}
-	i.index++
-	return true
-}
-
-func (i *segmentIter) Segment() (int64, io.ReaderAt, int64) {
-	if i.index < 0 || i.index >= len(i.numbers) {
-		return 0, nil, 0
-	}
-	current := i.segments[i.index]
-	return i.numbers[i.index], &segmentReader{segment: current}, current.available()
-}
-
-func (i *segmentIter) Err() error { return nil }
-
-func (i *segmentIter) Close() error { return nil }

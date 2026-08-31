@@ -1,76 +1,15 @@
 package config
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"cuelang.org/go/cue/cuecontext"
 )
 
-// OPS-5 has two halves and both are tested here. The schema half — a secret may
-// only enter by reference — is a validation error, covered by the secret-literal
-// case directory. This file covers the other half: the redacting marshaler at
-// the config boundary, which is what a later milestone's inline credential falls
-// through to.
-
-func TestRedactionReplacesSecretMarkedValuesAtEveryDepth(t *testing.T) {
-	ctx := cuecontext.New()
-	v := ctx.CompileString(`
-		endpoint: "https://archive.example/bucket"
-		credential: "hunter2" @secret()
-		drm: license: token: "swordfish" @secret()
-	`)
-	if err := v.Err(); err != nil {
-		t.Fatalf("fixture: %v", err)
-	}
-
-	redacted, err := redact(ctx, v)
-	if err != nil {
-		t.Fatalf("redact: %v", err)
-	}
-	text, err := format(redacted)
-	if err != nil {
-		t.Fatalf("format: %v", err)
-	}
-
-	for _, secret := range []string{"hunter2", "swordfish"} {
-		if strings.Contains(string(text), secret) {
-			t.Errorf("the effective rendering contains the secret %q:\n%s", secret, text)
-		}
-	}
-	if got := strings.Count(string(text), redactedPlaceholder); got != 2 {
-		t.Errorf("placeholder appears %d times, want 2:\n%s", got, text)
-	}
-	if !strings.Contains(string(text), "https://archive.example/bucket") {
-		t.Errorf("redaction removed a value that is not a secret:\n%s", text)
-	}
-}
-
-func TestRedactionAppliesToTheJSONRenderingToo(t *testing.T) {
-	ctx := cuecontext.New()
-	v := ctx.CompileString(`credential: "hunter2" @secret()`)
-	if err := v.Err(); err != nil {
-		t.Fatalf("fixture: %v", err)
-	}
-
-	redacted, err := redact(ctx, v)
-	if err != nil {
-		t.Fatalf("redact: %v", err)
-	}
-	body, err := marshalJSON(redacted)
-	if err != nil {
-		t.Fatalf("marshalJSON: %v", err)
-	}
-
-	var got map[string]string
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatalf("unmarshaling %s: %v", body, err)
-	}
-	if got["credential"] != redactedPlaceholder {
-		t.Errorf("credential = %q, want %q", got["credential"], redactedPlaceholder)
-	}
-}
+// OPS-5 lives entirely in the schema: a secret may only enter by reference, so
+// the effective rendering never holds a value to hide. The secret-literal case
+// directory covers the rejection; this file covers what the renderings show.
 
 // TestSecretReferencesStayVisible is the point of #SecretRef: an operator has to
 // be able to see *where* a secret comes from, or the effective configuration

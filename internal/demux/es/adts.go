@@ -15,6 +15,12 @@ import (
 const (
 	adtsHeaderLen    = 7
 	adtsHeaderCRCLen = 9
+
+	// maxAACSampleEntryRate is the largest integer sample rate M1's ISO audio
+	// sample entry can carry. ADTS can signal 88.2 and 96 kHz, but accepting
+	// either would defer the refusal until a reconfiguration reaches the
+	// packager, turning hostile input into a channel restart (ING-12).
+	maxAACSampleEntryRate = 1<<16 - 1
 )
 
 // samplesPerBlock is one AAC raw data block. An ADTS header may declare several
@@ -28,14 +34,6 @@ const samplesPerBlock = 1024
 // where it is not, truncating once per frame instead of accumulating a float is
 // the difference between a drift a segment absorbs and one it does not.
 const mpegTSTimescale = 90000
-
-// samplingFrequencies is the ADTS sampling_frequency_index table. Index 13 and 14
-// are reserved and 15 means "explicit", which ADTS cannot carry — all three are
-// refused rather than guessed at.
-var samplingFrequencies = [...]int{
-	96000, 88200, 64000, 48000, 44100, 32000,
-	24000, 22050, 16000, 12000, 11025, 8000, 7350,
-}
 
 // ADTS frames an AAC elementary stream carried as ADTS.
 //
@@ -71,53 +69,76 @@ func (p *ADTS) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 		return nil, errors.New("es: an audio PES packet arrived with no presentation timestamp")
 	}
 
+	// Frame and build the whole PES in one pass against local epoch state, then
+	// commit it. A malformed tail must not leave units or a parameter-set change
+	// behind for the caller to observe after Parse returns an error.
+	announced := p.announced
+	asc := bytes.Clone(p.asc)
 	var (
-		sets  *api.ParamSets
-		index int
-		off   int
+		sets              *api.ParamSets
+		units             []api.MediaUnit
+		cumulativeSamples int64
+		sampleRate        int
 	)
-	for off < len(frame.Payload) {
+	for off := 0; off < len(frame.Payload); {
 		header, err := parseADTSHeader(frame.Payload[off:], p.maxFrame)
 		if err != nil {
-			return sets, fmt.Errorf("es: framing ADTS at byte %d of %d: %w", off, len(frame.Payload), err)
+			return nil, fmt.Errorf("es: framing ADTS at byte %d of %d: %w", off, len(frame.Payload), err)
 		}
+		if err := validateADTSForM1(header); err != nil {
+			return nil, err
+		}
+		if sampleRate != 0 && header.sampleRate != sampleRate {
+			return nil, fmt.Errorf("es: an ADTS PES changes sample rate from %d to %d Hz",
+				sampleRate, header.sampleRate)
+		}
+		sampleRate = header.sampleRate
 
-		epoch, err := p.epoch(header)
+		encoded, err := encodeAudioSpecificConfig(header)
 		if err != nil {
-			return sets, err
+			return nil, err
 		}
-		if epoch != nil {
+		var epoch *api.ParamSets
+		if !announced || !bytes.Equal(encoded, asc) {
+			asc, announced = encoded, true
+			epoch = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{encoded}}
 			sets = epoch
 		}
 
-		step := int64(header.blocks) * samplesPerBlock * mpegTSTimescale / int64(header.sampleRate)
 		unit := api.MediaUnit{
 			Payload:      bytes.Clone(frame.Payload[off+header.length : off+header.frameLen]),
-			PTS:          frame.PTS + int64(index)*step,
+			PTS:          frame.PTS + cumulativeSamples*mpegTSTimescale/int64(header.sampleRate),
 			RandomAccess: true,
 		}
 		unit.DTS = unit.PTS
 		if epoch != nil {
 			unit.ParamSets = epoch
 		}
-		*out = append(*out, unit)
-
+		units = append(units, unit)
+		cumulativeSamples += int64(header.blocks) * samplesPerBlock
 		off += header.frameLen
-		index++
 	}
+	p.asc, p.announced = asc, announced
+	*out = append(*out, units...)
 	return sets, nil
 }
 
-// epoch decides whether this header opens a new parameter-set epoch.
-func (p *ADTS) epoch(header adtsHeader) (*api.ParamSets, error) {
+func validateADTSForM1(header adtsHeader) error {
 	if header.objectType != int(aac.AAClc) {
 		// HE-AAC and its SBR/PS signalling are out of the MVP, and packaging one
 		// as if it were AAC-LC would produce an init segment a player trusts and
 		// a decoder rejects.
-		return nil, fmt.Errorf("es: AAC object type %d is not AAC-LC, which is the only one M1 packages",
+		return fmt.Errorf("es: AAC object type %d is not AAC-LC, which is the only one M1 packages",
 			header.objectType)
 	}
+	if header.sampleRate > maxAACSampleEntryRate {
+		return fmt.Errorf("es: an AAC sampling frequency of %d Hz does not fit M1's mp4a sample entry",
+			header.sampleRate)
+	}
+	return nil
+}
 
+func encodeAudioSpecificConfig(header adtsHeader) ([]byte, error) {
 	config := aac.AudioSpecificConfig{
 		ObjectType:           byte(header.objectType),
 		ChannelConfiguration: byte(header.channels),
@@ -127,13 +148,7 @@ func (p *ADTS) epoch(header adtsHeader) (*api.ParamSets, error) {
 	if err := config.Encode(&encoded); err != nil {
 		return nil, fmt.Errorf("es: encoding the AudioSpecificConfig: %w", err)
 	}
-
-	asc := encoded.Bytes()
-	if p.announced && bytes.Equal(asc, p.asc) {
-		return nil, nil
-	}
-	p.asc, p.announced = asc, true
-	return &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{asc}}, nil
+	return encoded.Bytes(), nil
 }
 
 // adtsHeader is one ADTS header, reduced to what framing and describing a track
@@ -181,11 +196,15 @@ func parseADTSHeader(payload []byte, maxFrame int) (adtsHeader, error) {
 		header.length = adtsHeaderCRCLen
 	}
 
-	frequencyIndex := int(payload[2] & 0x3C >> 2)
-	if frequencyIndex >= len(samplingFrequencies) {
+	// aac.FrequencyTable is the ADTS sampling_frequency_index table. Index 13 and
+	// 14 are reserved and 15 means "explicit", which ADTS cannot carry — the table
+	// holds none of the three, so all are refused rather than guessed at.
+	frequencyIndex := payload[2] & 0x3C >> 2
+	rate, ok := aac.FrequencyTable[frequencyIndex]
+	if !ok {
 		return adtsHeader{}, fmt.Errorf("sampling frequency index %d is reserved", frequencyIndex)
 	}
-	header.sampleRate = samplingFrequencies[frequencyIndex]
+	header.sampleRate = rate
 
 	header.frameLen = int(payload[3]&0x03)<<11 | int(payload[4])<<3 | int(payload[5]&0xE0>>5)
 	switch {

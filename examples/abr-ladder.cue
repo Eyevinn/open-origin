@@ -4,7 +4,7 @@
 //
 //	fluxpackr serve -config examples/abr-ladder.cue
 //
-// Feed it with the two-rendition command from docs/ffmpeg-references.md, extended
+// Feed it with the two-rendition command from docs/internal/ffmpeg-references.md, extended
 // to three legs. One process and one source, so the IDRs are aligned across the
 // renditions — which is the encoder contract this channel depends on and cannot
 // fix (PKG-6):

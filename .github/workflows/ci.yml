@@ -30,9 +30,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with:
-          # `make build` stamps the version from `git describe`, which needs tags.
-          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:

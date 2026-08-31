@@ -10,10 +10,11 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 )
 
-// TestConfigCases is the case-directory surface: one directory per document,
-// carrying either the effective rendering it produces or the error it produces.
-// Adding a case is adding a directory — there is no Go edit below to make.
-func TestConfigCases(t *testing.T) {
+// TestEachConfigCaseProducesItsExpectedEffectiveDocumentOrError is the
+// case-directory surface: one directory per document, carrying either the
+// effective rendering it produces or the error it produces. Adding a case is
+// adding a directory — there is no Go edit below to make.
+func TestEachConfigCaseProducesItsExpectedEffectiveDocumentOrError(t *testing.T) {
 	testgolden.RunCases(t, filepath.Join("testdata", "cases"), func(input []byte) ([]byte, error) {
 		cfg, err := Load(FromBytes("config.cue", input))
 		if err != nil {

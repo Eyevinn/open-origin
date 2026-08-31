@@ -2,10 +2,8 @@ package hub
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // Every channel passes the admission gate before any goroutine starts, and a
@@ -47,28 +45,12 @@ func (r NodeRole) RunsChannels() bool {
 	return r == RoleAllInOne || r == RolePackager
 }
 
-// Known reports whether the role is one this binary understands. An unknown role
-// runs no channels: the schema refuses one long before it reaches here, and
-// guessing would be worse than refusing.
-func (r NodeRole) Known() bool {
-	return slices.Contains(config.NodeRoles(), string(r))
-}
-
-// ShardPredicate answers whether this node owns a channel. ADR-0013's channel
-// sharding attaches here: M0 owns everything, and the value of the seam is that
-// M1+ finds it instead of having to cut one.
-type ShardPredicate func(api.ChannelID) bool
-
-// OwnsEverything is M0's placement rule: one node, every channel.
-func OwnsEverything(api.ChannelID) bool { return true }
-
 // Rejection reasons, as the stable tokens that appear in /api/streams, in the
 // reconcile trace, and in whatever an operator alerts on. They are tokens rather
 // than sentences because they are matched by machines and read by people, in
 // that order.
 const (
 	ReasonRoleDoesNotRunChannels = "role_does_not_run_channels"
-	ReasonNotThisShard           = "not_this_shard"
 	ReasonAtCapacity             = "at_capacity"
 )
 
@@ -107,10 +89,6 @@ var (
 	// block: valid configuration, not this node's job.
 	ErrRoleDoesNotRunChannels = &Rejection{Reason: ReasonRoleDoesNotRunChannels}
 
-	// ErrNotThisShard is another node's channel. Normal under HA; unreachable
-	// at M0, where a node owns everything.
-	ErrNotThisShard = &Rejection{Reason: ReasonNotThisShard}
-
 	// ErrAtCapacity is an operator sizing error, answered honestly.
 	ErrAtCapacity = &Rejection{Reason: ReasonAtCapacity}
 )
@@ -122,47 +100,25 @@ type Admission struct {
 	// Role is this node's role (ADR-0013).
 	Role NodeRole
 
-	// Owns is the placement predicate. A nil predicate owns everything.
-	Owns ShardPredicate
-
 	// MaxChannels is this node's sizing.
 	MaxChannels int
 }
 
 // AdmissionFrom reads the gate out of a validated node configuration.
-func AdmissionFrom(node config.NodeConfig, owns ShardPredicate) Admission {
-	if owns == nil {
-		owns = OwnsEverything
-	}
+func AdmissionFrom(node config.NodeConfig) Admission {
 	return Admission{
 		Role:        NodeRole(node.Role),
-		Owns:        owns,
 		MaxChannels: node.MaxChannels,
 	}
 }
 
-// Admit reports whether this node runs the channel, given how many it is already
+// Admit reports whether this node runs a channel, given how many it is already
 // running. A nil return admits; anything else is a *Rejection.
-//
-// cfg is unused at M0 and is in the signature deliberately: placement will be
-// declared per channel (ADR-0013), and a gate that cannot see the ChannelConfig
-// would have to grow the parameter later, in the same commit that first needs
-// it.
-func (a Admission) Admit(id api.ChannelID, _ config.ChannelConfig, running int) error {
+func (a Admission) Admit(running int) error {
 	if !a.Role.RunsChannels() {
 		return &Rejection{
 			Reason: ReasonRoleDoesNotRunChannels,
 			Detail: fmt.Sprintf("this node's role is %q", a.Role),
-		}
-	}
-	owns := a.Owns
-	if owns == nil {
-		owns = OwnsEverything
-	}
-	if !owns(id) {
-		return &Rejection{
-			Reason: ReasonNotThisShard,
-			Detail: fmt.Sprintf("channel %s is placed on another node", id),
 		}
 	}
 	if running >= a.MaxChannels {

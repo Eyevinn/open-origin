@@ -263,18 +263,22 @@ func ParsePAT(section []byte) (PAT, error) {
 	return PAT{Programs: programs}, nil
 }
 
-// Descriptor is one entry of a descriptor loop, reduced to its tag.
+// Descriptor is one entry of a descriptor loop: its tag, and its payload.
 //
 // The tag is what DEMUX-2 refines a stream type by — AC-3 on 0x6a, E-AC-3 on
-// 0x7a, teletext on 0x56, DVB subtitles on 0x59 — and for every codec M1 packages
-// the tag alone is the whole signal. The payload bytes are deliberately not
-// carried: the underlying parser exposes no raw accessor for them, and inventing
-// a second descriptor-loop walk to recover bytes nothing reads would be a parser
-// with no consumer to keep it honest. The first requirement that needs one — AC-4
-// arrives behind a registration descriptor's format identifier — is what should
-// add it.
+// 0x7a, teletext on 0x56, DVB subtitles on 0x59 — and for every codec M1
+// packages the tag alone is the whole signal. The payload used to be
+// deliberately absent, with a note that the first requirement needing one —
+// AC-4 arrives behind a registration descriptor's format identifier — should
+// add it. That requirement arrived: AV1 is announced as private PES behind a
+// registration descriptor carrying "AV01" and AC-4 behind either "AC-4" or a
+// DVB extension descriptor whose first payload byte is the tag extension, so
+// naming both (DEMUX-2's detect-and-alarm posture) needs the bytes, not just
+// the tag. The underlying parser exposes no raw accessor, which is why
+// esInfoDescriptors below walks the loop itself.
 type Descriptor struct {
-	Tag uint8
+	Tag     uint8
+	Payload []byte
 }
 
 // Stream is one elementary stream a PMT announces.
@@ -309,6 +313,14 @@ type PMT struct {
 // maxStreams bounds the elementary streams one section may introduce. It is a
 // parameter rather than a constant because a PID flood is cheap to send and the
 // bound belongs to the channel's configuration, not to this file.
+//
+// The section is walked here rather than by gots, because the walk has to
+// happen anyway: the registration and extension descriptors that name AV1 and
+// AC-4 are descriptor payload, which gots keeps to itself. Every inner length
+// is checked against the bytes that actually arrived — validate has already
+// pinned the section to its declared length and CRC, so an overrun here is a
+// lying inner field, and refusing it beats reading a descriptor out of the CRC
+// or the next entry (ING-12).
 func ParsePMT(section []byte, maxStreams int) (PMT, error) {
 	if err := validate(section, tableIDPMT); err != nil {
 		return PMT{}, err
@@ -317,33 +329,60 @@ func ParsePMT(section []byte, maxStreams int) (PMT, error) {
 		maxStreams = defaultMaxPIDsPerProgram
 	}
 
-	parsed, err := gotspsi.NewPMT(withPointerField(section))
-	if err != nil {
-		return PMT{}, fmt.Errorf("psi: reading the PMT: %w", err)
-	}
-
-	streams := parsed.ElementaryStreams()
-	if len(streams) > maxStreams {
-		return PMT{}, fmt.Errorf("psi: the PMT announces %d elementary streams, more than the %d allowed",
-			len(streams), maxStreams)
-	}
-
 	out := PMT{
-		// program_number sits immediately after section_length; version and the
-		// current/next bit are read by gots, and the PCR PID two bytes further
-		// on is not exposed by it.
+		// program_number sits immediately after section_length, version and the
+		// current/next bit three bytes further on, and the PCR PID after the
+		// section and last-section numbers.
 		ProgramNumber: int(section[3])<<8 | int(section[4]),
-		Version:       parsed.VersionNumber(),
-		Current:       parsed.CurrentNextIndicator(),
+		Version:       section[5] >> 1 & 0x1F,
+		Current:       section[5]&0x01 == 1,
 		PCRPID:        int(section[8]&0x1F)<<8 | int(section[9]),
-		Streams:       make([]Stream, 0, len(streams)),
 	}
-	for _, stream := range streams {
-		out.Streams = append(out.Streams, Stream{
-			PID:         stream.ElementaryPid(),
-			StreamType:  stream.StreamType(),
-			Descriptors: descriptorsOf(stream.Descriptors()),
-		})
+
+	end := len(section) - 4 // the CRC is not loop bytes
+	if pmtFixedLen > end {
+		return PMT{}, fmt.Errorf("psi: a %d-byte PMT has no room for its fixed part", len(section))
+	}
+	programInfoLen := int(section[10]&0x0F)<<8 | int(section[11])
+	at := pmtFixedLen + programInfoLen
+	if at > end {
+		return PMT{}, fmt.Errorf("psi: the PMT's program_info_length %d overruns the section", programInfoLen)
+	}
+
+	for at < end {
+		if at+5 > end {
+			return PMT{}, fmt.Errorf("psi: the PMT's ES loop ends %d bytes into an entry header", end-at)
+		}
+		streamType := section[at]
+		pid := int(section[at+1]&0x1F)<<8 | int(section[at+2])
+		infoLen := int(section[at+3]&0x0F)<<8 | int(section[at+4])
+		at += 5
+		if at+infoLen > end {
+			return PMT{}, fmt.Errorf("psi: PID %d declares %d bytes of ES info with %d left in the section",
+				pid, infoLen, end-at)
+		}
+
+		var descriptors []Descriptor
+		for loop := section[at : at+infoLen]; len(loop) > 0; {
+			if len(loop) < 2 {
+				return PMT{}, fmt.Errorf("psi: PID %d's descriptor loop ends inside a descriptor header", pid)
+			}
+			tag, length := loop[0], int(loop[1])
+			if 2+length > len(loop) {
+				return PMT{}, fmt.Errorf("psi: PID %d carries a descriptor 0x%02x of %d bytes with %d left",
+					pid, tag, length, len(loop)-2)
+			}
+			payload := make([]byte, length)
+			copy(payload, loop[2:2+length])
+			descriptors = append(descriptors, Descriptor{Tag: tag, Payload: payload})
+			loop = loop[2+length:]
+		}
+		if len(out.Streams) == maxStreams {
+			return PMT{}, fmt.Errorf("psi: the PMT announces more elementary streams than the %d allowed",
+				maxStreams)
+		}
+		out.Streams = append(out.Streams, Stream{PID: pid, StreamType: streamType, Descriptors: descriptors})
+		at += infoLen
 	}
 	return out, nil
 }
@@ -352,16 +391,10 @@ func ParsePMT(section []byte, maxStreams int) (PMT, error) {
 // same reason defaultMaxSectionLen is.
 const defaultMaxPIDsPerProgram = 64
 
-func descriptorsOf(in []gotspsi.PmtDescriptor) []Descriptor {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]Descriptor, 0, len(in))
-	for _, descriptor := range in {
-		out = append(out, Descriptor{Tag: descriptor.Tag()})
-	}
-	return out
-}
+// pmtFixedLen is the PMT's fixed part: the section header, program_number,
+// version/current, section and last-section numbers, the PCR PID, and
+// program_info_length. The program-info descriptors and the ES loop follow it.
+const pmtFixedLen = 12
 
 // validate is the bounds check the underlying parser does not do.
 //

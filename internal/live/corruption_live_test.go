@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,8 +45,17 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 		t.Fatalf("corruption plan contains %d executable lines, want exactly one", len(plans))
 	}
 	plan := plans[0]
+	duration := os.Getenv("LIVE_CORRUPTION_SECONDS")
+	if duration == "" {
+		duration = "48"
+	}
+	durationSeconds, err := strconv.ParseFloat(duration, 64)
+	if err != nil || durationSeconds <= 0 {
+		t.Fatalf("LIVE_CORRUPTION_SECONDS must be a positive number, got %q", duration)
+	}
+	planDeadline := time.Duration(durationSeconds*float64(time.Second)) + 30*time.Second
 	h.feed = startProcess(t, "tsfeed corruption", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
-		"--file", filepath.Join("..", "channel", "testdata", "capture.ts"), "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi), "--plan", plan, "--seed", "20260820", "--loop")
+		"--file", filepath.Join("..", "channel", "testdata", "capture.ts"), "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi), "--plan", plan, "--duration", duration, "--seed", "20260820", "--loop")
 	waitForLive(t, h, "v1080", "a-main")
 	baselineBody, _ := h.metrics()
 	baseline := ParseMetrics(baselineBody)
@@ -63,7 +73,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 		Metrics      string    `json:"metrics"`
 	}
 	var phaseEntry, recovery phaseObservation
-	h.WaitFor(60*time.Second, "final-clean phase recovers production, freshness, and track state before feeder exit", func() (bool, string, error) {
+	h.WaitFor(planDeadline, "final-clean phase recovers production, freshness, and track state before feeder exit", func() (bool, string, error) {
 		feedLog := processText(h.feed)
 		if strings.Count(feedLog, "-> clean") < 2 {
 			return false, feedLog, nil
@@ -94,7 +104,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	if !phaseEntry.FeederActive || !recovery.FeederActive {
 		t.Fatalf("final-clean evidence must retain an active feeder: entry=%+v recovery=%+v", phaseEntry, recovery)
 	}
-	h.WaitFor(60*time.Second, "committed corruption plan completion", func() (bool, string, error) {
+	h.WaitFor(planDeadline, "committed corruption plan completion", func() (bool, string, error) {
 		return h.feed.hasExited(), processText(h.feed), nil
 	})
 	feedLog := processText(h.feed)

@@ -36,7 +36,7 @@ const (
 	// socketBuffer is the kernel receive buffer. It is large deliberately: a 6
 	// Mbps feed overruns the default within a scheduling hiccup, and the loss
 	// that produces looks exactly like encoder artifacts — which is the failure
-	// docs/ffmpeg-references.md warns about on the receive side.
+	// docs/internal/ffmpeg-references.md warns about on the receive side.
 	socketBuffer = 4 << 20
 )
 

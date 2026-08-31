@@ -21,15 +21,15 @@ import (
 
 var stateEpoch = time.Date(2026, time.August, 14, 11, 2, 3, 0, time.UTC)
 
-func TestStreamsJSON(t *testing.T) {
+func TestStreamsReturnsTheChannelSnapshotAsJSON(t *testing.T) {
 	handler, _ := control(t, config.Load, scripted{
 		{
-			ID: "ch-a", Lifecycle: hub.LifecycleRunning, Health: hub.HealthOK,
+			ID: "ch-a", Lifecycle: hub.LifecycleRunning,
 			Restarts: 3, ConfigHash: "a12f9c04", Since: stateEpoch,
 			LastHeartbeat: stateEpoch.Add(time.Minute), HeartbeatAge: 412 * time.Millisecond,
 		},
 		{
-			ID: "ch-b", Lifecycle: hub.LifecycleRunning, Health: hub.HealthOK,
+			ID: "ch-b", Lifecycle: hub.LifecycleRunning,
 			ConfigHash: "7f3b1d55", Since: stateEpoch.Add(time.Second),
 			LastHeartbeat: stateEpoch.Add(time.Minute), HeartbeatAge: 2 * time.Second,
 		},
@@ -49,17 +49,17 @@ func TestStreamsJSON(t *testing.T) {
 func TestStreamsReportsAChannelThatIsNotRunning(t *testing.T) {
 	handler, _ := control(t, config.Load, scripted{
 		{
-			ID: "ch-a", Lifecycle: hub.LifecycleRunning, Health: hub.HealthOK,
+			ID: "ch-a", Lifecycle: hub.LifecycleRunning,
 			ConfigHash: "a12f9c04", Since: stateEpoch,
 			LastHeartbeat: stateEpoch.Add(time.Minute), HeartbeatAge: 100 * time.Millisecond,
 		},
 		{
-			ID: "ch-y", Lifecycle: hub.LifecycleFailed, Health: hub.HealthOK,
+			ID: "ch-y", Lifecycle: hub.LifecycleFailed,
 			Reason: "hub: pipeline stage panicked in the sink: nil map", Restarts: 5,
 			ConfigHash: "0c4419ae", Since: stateEpoch.Add(2 * time.Second),
 		},
 		{
-			ID: "ch-z", Lifecycle: hub.LifecycleRejected, Health: hub.HealthOK,
+			ID: "ch-z", Lifecycle: hub.LifecycleRejected,
 			Reason: "at_capacity", ConfigHash: "d3391f70", Since: stateEpoch,
 		},
 	})
@@ -174,10 +174,10 @@ func TestReadyzNamesWhatIsHoldingItDown(t *testing.T) {
 func TestPerChannelSeriesAreExported(t *testing.T) {
 	handler, _ := control(t, config.Load, scripted{
 		{
-			ID: "ch-a", Lifecycle: hub.LifecycleRunning, Health: hub.HealthOK, Restarts: 4,
+			ID: "ch-a", Lifecycle: hub.LifecycleRunning, Restarts: 4,
 			Since: stateEpoch, LastHeartbeat: stateEpoch, HeartbeatAge: 1500 * time.Millisecond,
 		},
-		{ID: "ch-z", Lifecycle: hub.LifecycleRejected, Health: hub.HealthOK, Since: stateEpoch},
+		{ID: "ch-z", Lifecycle: hub.LifecycleRejected, Since: stateEpoch},
 	})
 
 	body := do(t, handler, http.MethodGet, "/metrics", nil).Body.String()

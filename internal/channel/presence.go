@@ -28,7 +28,7 @@ import (
 // producing. It needs no clock, which is why it works under a ScriptedClock that
 // never advances, and it is what carries every mid-stream rendition loss.
 //
-// The absolute clause: the packager's deadline backstop fired for this track.
+// The absolute clause: no accepted unit has arrived by the silence threshold.
 //
 // It is here because the relative clause is blind in exactly the case the
 // milestone's success criterion #4 describes — kill a live channel's input and
@@ -45,13 +45,13 @@ import (
 //
 // What that argument was right about is why this is a clause and not a poll. A
 // time-based rule reports a stalled channel and a stalled *test* identically —
-// unless it rides an injected scheduler, and PKG-5's deadline backstop is one: a
-// position is overdue at d·(N+1) since the grid's origin plus grace, judged
-// against the channel's own Clock, from the twice-a-segment poll the sink already
-// runs. So this costs no goroutine, no timer and no knob (the same trade
-// 4a0ed07's start deadline took), and channel_state cannot form a second opinion
-// about when a track stopped from the SegmentsMissing rows the same verdict
-// writes.
+// unless it rides an injected scheduler. The sink already polls its injected
+// Clock twice per segment for PKG-5, so presence uses that cadence too, without a
+// second goroutine, timer, or knob. The threshold is d minus that known polling
+// interval: waiting a full d before a d/2 poll could only guarantee a verdict by
+// 1.5d. This is deliberately earlier than PKG-5's media-completion deadline: an
+// operational SLI can say the input is silent by d without claiming that an open
+// segment is already safe to complete short.
 //
 // Three consequences, each of them a choice.
 //
@@ -100,18 +100,26 @@ type presence struct {
 	// generation that has not filled up.
 	at map[api.TrackID]int64
 
+	// lastSeen is the arrival time of the last unit the packager accepted for each
+	// track. Arrival time, rather than wall time at method entry, keeps this rule
+	// deterministic under the injected clock and includes units already buffered
+	// in the pipeline when an encoder process exits.
+	lastSeen map[api.TrackID]time.Time
+
 	// missing is what was last reported per track, so a report happens on a
 	// change and not on every unit. A ladder pushes tens of units a second and
 	// re-reporting an unchanged gauge would be the same fact written a thousand
 	// times a minute.
 	missing map[api.TrackID]bool
 
-	// stalled is which tracks the deadline backstop has fired for since they
-	// last produced — the absolute clause's whole state. An entry is set by a
-	// fired deadline and cleared by the next unit that arrives, so recovery
-	// reverses along the path detection took rather than through a rule of its
-	// own: a state that latches is a state an operator stops trusting.
+	// stalled is which tracks have exceeded the absolute silence bound since they
+	// last produced. Recovery clears it on the next accepted unit.
 	stalled map[api.TrackID]bool
+
+	// missed is the later packager verdict. It remains separate from stalled so
+	// operational liveness does not alter when media is completed short or when a
+	// SegmentsMissing span opens.
+	missed map[api.TrackID]bool
 
 	// state is the last published channel state, for the same reason.
 	state api.ChannelState
@@ -126,10 +134,12 @@ type presence struct {
 // metric claiming a channel is live that never was. announce is the second half.
 func newPresence(report monitor.Reporter, tracks []trackSpec, absent map[api.TrackID]bool) *presence {
 	p := &presence{
-		report:  report,
-		at:      map[api.TrackID]int64{},
-		missing: map[api.TrackID]bool{},
-		stalled: map[api.TrackID]bool{},
+		report:   report,
+		at:       map[api.TrackID]int64{},
+		lastSeen: map[api.TrackID]time.Time{},
+		missing:  map[api.TrackID]bool{},
+		stalled:  map[api.TrackID]bool{},
+		missed:   map[api.TrackID]bool{},
 	}
 	p.state = monitor.ChannelLive
 	for _, track := range tracks {
@@ -166,14 +176,33 @@ func (p *presence) announce() {
 func (p *presence) State() api.ChannelState { return p.state }
 
 // saw records that a track produced a unit for a segment, and reassesses.
-func (p *presence) saw(track api.TrackID, seg int64) {
+func (p *presence) saw(track api.TrackID, seg int64, at time.Time) {
 	if known, seen := p.at[track]; !seen || seg > known {
 		p.at[track] = seg
+	}
+	if previous := p.lastSeen[track]; !at.IsZero() && (previous.IsZero() || at.After(previous)) {
+		p.lastSeen[track] = at
 	}
 	// Whatever the backstop concluded about this track, a unit arriving has
 	// outlived it. This is the whole of the absolute clause's recovery, and it
 	// is deliberately the same event that drives the relative one.
 	delete(p.stalled, track)
+	delete(p.missed, track)
+	p.publish(p.reassess())
+}
+
+// checkStarvation applies the operational silence threshold on the sink's
+// existing injected-clock tick. It says nothing about segment completeness;
+// CheckDeadlines owns that later verdict independently.
+func (p *presence) checkStarvation(now time.Time, silenceAfter time.Duration) {
+	if silenceAfter <= 0 {
+		return
+	}
+	for track, last := range p.lastSeen {
+		if !now.Before(last.Add(silenceAfter)) {
+			p.stalled[track] = true
+		}
+	}
 	p.publish(p.reassess())
 }
 
@@ -191,7 +220,7 @@ func (p *presence) saw(track api.TrackID, seg int64) {
 // A track the Configuration does not declare cannot invent one, because reassess
 // reads the declared set and never this map's keys.
 func (p *presence) missedDeadline(track api.TrackID) {
-	p.stalled[track] = true
+	p.missed[track] = true
 	p.publish(p.reassess())
 }
 
@@ -221,13 +250,12 @@ func (p *presence) reassess() api.ChannelState {
 		if produced && haveLeading {
 			missing = leading-at >= missingLag
 		}
-		// The absolute clause, as an or rather than a branch: a track can be
-		// both behind its neighbours and past its own deadline, and either one
-		// alone is the whole of the evidence needed. It also applies to a track
-		// that has produced nothing yet — a deadline cannot fire for one, since
-		// the backstop has nothing established to call overdue, so the two
-		// conditions cannot argue.
-		missing = missing || p.stalled[track]
+		// The absolute clauses are ors rather than branches: a track can be both
+		// behind its neighbours and silent or past its media deadline, and any one
+		// is sufficient evidence. They also apply to a track that has produced
+		// nothing yet only when another owner established that fact; neither the
+		// silence clock nor the packager deadline can start without a first unit.
+		missing = missing || p.stalled[track] || p.missed[track]
 		p.set(track, missing)
 		degraded = degraded || missing
 	}

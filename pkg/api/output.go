@@ -30,12 +30,10 @@ import "time"
 // protocol), MOQ-1 (a third protocol joins the set without a signature change).
 type Protocol string
 
-// The protocols fluxpackr renders. MoQ's catalog is named as one because it is
-// what a MoQ subscriber fetches in a manifest's place (ADR-0010).
+// The protocols fluxpackr renders.
 const (
 	ProtocolDASH Protocol = "dash"
 	ProtocolHLS  Protocol = "hls"
-	ProtocolMoQ  Protocol = "moq-catalog"
 )
 
 // PeriodBoundary is what the packager tells the writer when a new Interval

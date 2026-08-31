@@ -3,8 +3,7 @@ package channel
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
-	"fmt"
+	"encoding/gob"
 	"os"
 	"testing"
 	"time"
@@ -22,13 +21,21 @@ import (
 // — the same capture the real demux will later have to reproduce this stream from —
 // with no socket, no ffmpeg, and no clock in the loop.
 
-// fixtureMagic is the header gen.go writes. It is checked rather than skipped
-// because the reader is committed beside the writer, and a mismatch has to be a
-// message rather than a garbled parse.
-var fixtureMagic = []byte("FLUXUNIT1")
+// wireUnit is one unit as gen.go's gob stream states it: gob matches the
+// fields by name, so this mirrors gen.go's unit record. The arrival instant is
+// an offset, because the replaying test chooses the wall clock it replays
+// against.
+type wireUnit struct {
+	Track         string
+	PTS, DTS      int64
+	ArrivalOffset time.Duration
+	RandomAccess  bool
+	Codec         string
+	ParamSets     [][]byte
+	Payload       []byte
+}
 
-// fixtureUnit is one unit as the fixture states it. The arrival instant is an
-// offset, because the replaying test chooses the wall clock it replays against.
+// fixtureUnit is one unit as the tests state and permute it.
 type fixtureUnit struct {
 	track         api.TrackID
 	pts, dts      int64
@@ -42,39 +49,29 @@ type fixtureUnit struct {
 func readFixture(t *testing.T) []fixtureUnit {
 	t.Helper()
 
-	raw, err := os.ReadFile("testdata/units.fixture")
+	file, err := os.Open("testdata/units.fixture")
 	if err != nil {
 		t.Fatalf("reading the unit fixture: %v (run `go run gen.go` in internal/channel)", err)
 	}
-	if !bytes.HasPrefix(raw, fixtureMagic) {
-		t.Fatalf("testdata/units.fixture does not start with %q; regenerate it with gen.go", fixtureMagic)
+	defer func() { _ = file.Close() }()
+
+	var wire []wireUnit
+	if err := gob.NewDecoder(file).Decode(&wire); err != nil {
+		t.Fatalf("parsing the unit fixture: %v; regenerate it with `go run gen.go`", err)
 	}
 
-	reader := &fixtureReader{data: raw[len(fixtureMagic):]}
-	count := reader.uint()
-
-	units := make([]fixtureUnit, 0, count)
-	for range count {
+	units := make([]fixtureUnit, 0, len(wire))
+	for _, u := range wire {
 		unit := fixtureUnit{
-			track:         api.TrackID(reader.text()),
-			pts:           reader.int(),
-			dts:           reader.int(),
-			arrivalOffset: time.Duration(reader.int()),
+			track:         api.TrackID(u.Track),
+			pts:           u.PTS,
+			dts:           u.DTS,
+			arrivalOffset: u.ArrivalOffset,
+			randomAccess:  u.RandomAccess,
+			payload:       u.Payload,
 		}
-		unit.randomAccess = reader.byteValue()&1 == 1
-
-		codec := reader.text()
-		records := make([][]byte, 0, reader.uint())
-		for i := 0; i < cap(records); i++ {
-			records = append(records, reader.bytes())
-		}
-		if codec != "" {
-			unit.paramSets = &api.ParamSets{Codec: api.CodecID(codec), Records: records}
-		}
-		unit.payload = reader.bytes()
-
-		if reader.err != nil {
-			t.Fatalf("parsing the unit fixture: %v", reader.err)
+		if u.Codec != "" {
+			unit.paramSets = &api.ParamSets{Codec: api.CodecID(u.Codec), Records: u.ParamSets}
 		}
 		units = append(units, unit)
 	}
@@ -205,56 +202,6 @@ func silenceBetween(units []fixtureUnit, track api.TrackID, from, to time.Durati
 		out = append(out, unit)
 	}
 	return out
-}
-
-// fixtureReader is a cursor over the fixture's fixed-width encoding. It records the
-// first error and then reads zeros, so a truncated file produces one message rather
-// than a panic.
-type fixtureReader struct {
-	data []byte
-	pos  int
-	err  error
-}
-
-func (r *fixtureReader) uint() uint64 {
-	if r.err != nil || r.pos+8 > len(r.data) {
-		r.fail(8)
-		return 0
-	}
-	value := binary.BigEndian.Uint64(r.data[r.pos : r.pos+8])
-	r.pos += 8
-	return value
-}
-
-func (r *fixtureReader) int() int64 { return int64(r.uint()) }
-
-func (r *fixtureReader) byteValue() byte {
-	if r.err != nil || r.pos+1 > len(r.data) {
-		r.fail(1)
-		return 0
-	}
-	value := r.data[r.pos]
-	r.pos++
-	return value
-}
-
-func (r *fixtureReader) bytes() []byte {
-	length := int(r.uint())
-	if r.err != nil || r.pos+length > len(r.data) {
-		r.fail(length)
-		return nil
-	}
-	value := bytes.Clone(r.data[r.pos : r.pos+length])
-	r.pos += length
-	return value
-}
-
-func (r *fixtureReader) text() string { return string(r.bytes()) }
-
-func (r *fixtureReader) fail(wanted int) {
-	if r.err == nil {
-		r.err = fmt.Errorf("the fixture ends at byte %d with %d more expected", r.pos, wanted)
-	}
 }
 
 // withCadence re-marks one track's random-access points to every nth video unit of

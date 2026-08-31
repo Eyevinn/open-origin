@@ -137,6 +137,12 @@ func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
 	}
 }
 
+func TestAParamsetChangeIsNeverAbsorbedInband(t *testing.T) {
+	if got := classify([]api.MediaUnit{unitWithParamSets(1000)}, classifyPolicy); got != VerdictReconfigured {
+		t.Errorf("M1 paramset change = %s, want reconfigure", got)
+	}
+}
+
 // unit is a minimal held unit at the given PTS, on one track — classify does
 // not read TrackID, so every fixture in this file uses one.
 func unit(pts int64) api.MediaUnit {

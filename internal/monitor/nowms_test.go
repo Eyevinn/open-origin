@@ -9,14 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
-	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // There are two notions of "now" in this service and keeping them apart is a
@@ -55,9 +53,9 @@ func TestAnAbsentNowMSFallsBackToTheInjectedClock(t *testing.T) {
 	clock := &countingClock{now: viewEpoch}
 	request := httptest.NewRequest("GET", "/manifest.mpd", nil)
 
-	nowMS, err := nowMSFromQuery(request, clock)
+	nowMS, err := ViewTime(request, clock)
 	if err != nil {
-		t.Fatalf("nowMSFromQuery: %v", err)
+		t.Fatalf("ViewTime: %v", err)
 	}
 	if want := viewEpoch.UnixMilli(); nowMS != want {
 		t.Errorf("nowMS = %d, want the clock's %d", nowMS, want)
@@ -67,37 +65,23 @@ func TestAnAbsentNowMSFallsBackToTheInjectedClock(t *testing.T) {
 	}
 }
 
-// TestASuppliedNowMSReachesOnlyTheManifestInput: the parameter's whole journey
-// is one field. Everything else about the input is the caller's, and the clock
-// is not consulted at all — a supplied view instant does not become a clock
-// reading anywhere.
-func TestASuppliedNowMSReachesOnlyTheManifestInput(t *testing.T) {
+// TestASuppliedNowMSDoesNotBecomeAClockReading: a request that states its own
+// view instant gets exactly that int64 back, and the clock is not consulted at
+// all — a supplied view instant does not become a clock reading anywhere.
+func TestASuppliedNowMSDoesNotBecomeAClockReading(t *testing.T) {
 	clock := &countingClock{now: viewEpoch}
-	assembled := api.ManifestInput{
-		Grid:     api.GridConfig{SegmentDuration: 480000, Timescale: 240000},
-		Protocol: api.ProtocolDASH,
-		Window:   api.Window{From: viewEpoch.Add(-time.Hour)},
-		NowMS:    -1, // whatever the assembler put here must be replaced
-	}
 
 	request := httptest.NewRequest("GET", "/manifest.mpd?nowMS=1786700000000", nil)
-	got, err := viewInput(assembled, request, clock)
+	nowMS, err := ViewTime(request, clock)
 	if err != nil {
-		t.Fatalf("viewInput: %v", err)
+		t.Fatalf("ViewTime: %v", err)
 	}
 
-	if got.NowMS != 1786700000000 {
-		t.Errorf("NowMS = %d, want the request's 1786700000000", got.NowMS)
+	if nowMS != 1786700000000 {
+		t.Errorf("NowMS = %d, want the request's 1786700000000", nowMS)
 	}
 	if reads := clock.reads.Load(); reads != 0 {
 		t.Errorf("the clock was read %d times for a request that stated its own view time", reads)
-	}
-
-	// Nothing else moved: comparing with NowMS equalized isolates the one field
-	// the request is allowed to set.
-	got.NowMS = assembled.NowMS
-	if !reflect.DeepEqual(got, assembled) {
-		t.Errorf("viewInput changed more than NowMS:\n got  %+v\n want %+v", got, assembled)
 	}
 }
 
@@ -112,7 +96,7 @@ func TestAMalformedNowMSIsAnError(t *testing.T) {
 			clock := &countingClock{now: viewEpoch}
 			request := httptest.NewRequest("GET", "/manifest.mpd"+query, nil)
 
-			nowMS, err := nowMSFromQuery(request, clock)
+			nowMS, err := ViewTime(request, clock)
 			if query == "?nowMS=" {
 				// An empty value is an absent one: a client that built a URL from
 				// an unset variable asked for live, and saying so is friendlier
@@ -160,11 +144,10 @@ func TestRequestTimeIsReadInExactlyOnePlace(t *testing.T) {
 // TestNoCodePathTurnsARequestIntoAClock is the other structural half. A request
 // can only reach the pipeline's clock if some function turns one into the other,
 // so the tree must contain no function that sees an *http.Request and produces a
-// timing.Clock — and exactly one that sees a request and an api.ManifestInput
-// together.
+// timing.Clock — and none that sees a request and an api.ManifestInput together:
+// what crosses from a request into manifest assembly is ViewTime's int64, never
+// the input struct itself.
 func TestNoCodePathTurnsARequestIntoAClock(t *testing.T) {
-	const bridge = "internal/monitor/handler.go"
-
 	var bridges []string
 	forEachSourceFile(t, func(path string, file *ast.File) {
 		for _, decl := range file.Decls {
@@ -184,9 +167,9 @@ func TestNoCodePathTurnsARequestIntoAClock(t *testing.T) {
 		}
 	})
 
-	if len(bridges) != 1 || !strings.HasPrefix(bridges[0], bridge+":") {
+	if len(bridges) != 0 {
 		t.Errorf("functions bridging *http.Request and api.ManifestInput: %v;\n"+
-			"  want exactly one, in %s", bridges, bridge)
+			"  want none — view time crosses as ViewTime's int64 (OUT-6, NFR-5)", bridges)
 	}
 }
 

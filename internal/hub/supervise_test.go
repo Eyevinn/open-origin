@@ -184,11 +184,11 @@ func TestAChannelThatNeverCameUpIsNotReportedRunning(t *testing.T) {
 	clock := scriptedClock()
 	recorder := newTraceRecorder()
 
-	broken := func(StageOptions) (Source, []Transform, Sink) {
+	broken := func(StageOptions) (Source, Sink) {
 		source := func(context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 			return nil, nil, errors.New("no transport")
 		}
-		return source, nil, testSink("ch-a").Drain
+		return source, testSink("ch-a").Drain
 	}
 
 	channels := New(Options{
@@ -320,9 +320,9 @@ channels: "ch-a": heartbeatInterval: "1h"
 // because what this test is about is the supervisor's response to
 // api.ErrStaleTerm — whoever raised it. The write chain that raises it in
 // production is internal/channel's, and internal/channel tests that it does.
-func demotedStages(o StageOptions) (Source, []Transform, Sink) {
-	source, transforms, _ := NullStages(o)
-	return source, transforms, func(context.Context, <-chan api.MediaUnit) error {
+func demotedStages(o StageOptions) (Source, Sink) {
+	source, _ := NullStages(o)
+	return source, func(context.Context, <-chan api.MediaUnit) error {
 		return fmt.Errorf("store: channel is held at term 9: %w", api.ErrStaleTerm)
 	}
 }
@@ -341,12 +341,12 @@ func stagesPanicking(failures int) *panickyStages {
 	return &panickyStages{failures: int32(failures)}
 }
 
-func (p *panickyStages) build(o StageOptions) (Source, []Transform, Sink) {
-	source, transforms, sink := NullStages(o)
+func (p *panickyStages) build(o StageOptions) (Source, Sink) {
+	source, sink := NullStages(o)
 	if p.built.Add(1) > p.failures {
-		return source, transforms, sink
+		return source, sink
 	}
-	return source, transforms, func(context.Context, <-chan api.MediaUnit) error {
+	return source, func(context.Context, <-chan api.MediaUnit) error {
 		panic("the sink came apart")
 	}
 }
@@ -372,9 +372,9 @@ func stopHub(t *testing.T, channels *Hub) {
 // GOP, because what this test is about is the supervisor's response to
 // ErrPermanentDefect — whoever raised it. internal/channel tests that it raises
 // one, and internal/timing tests that the two numbers are the right two.
-func defectiveStages(o StageOptions) (Source, []Transform, Sink) {
-	source, transforms, _ := NullStages(o)
-	return source, transforms, func(context.Context, <-chan api.MediaUnit) error {
+func defectiveStages(o StageOptions) (Source, Sink) {
+	source, _ := NullStages(o)
+	return source, func(context.Context, <-chan api.MediaUnit) error {
 		return permanentDefect{"GOP 1.92s does not divide segmentDuration 2s"}
 	}
 }

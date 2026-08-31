@@ -220,17 +220,20 @@ func splitAnnexB(payload []byte, maxNALU int) ([][]byte, error) {
 	return nalus, nil
 }
 
+// startCodePrefix is the three-byte annex-B start code prefix.
+var startCodePrefix = []byte{0x00, 0x00, 0x01}
+
 // findStartCode returns the index of the next start code prefix at or after from,
 // or -1. A prefix is 00 00 01, extended backwards over one preceding zero so that
 // the four-byte form is reported at its own first byte.
 func findStartCode(payload []byte, from int) int {
-	for i := from; i+2 < len(payload); i++ {
-		if payload[i] == 0x00 && payload[i+1] == 0x00 && payload[i+2] == 0x01 {
-			if i > from && payload[i-1] == 0x00 {
-				return i - 1
-			}
-			return i
-		}
+	i := bytes.Index(payload[from:], startCodePrefix)
+	if i < 0 {
+		return -1
 	}
-	return -1
+	i += from
+	if i > from && payload[i-1] == 0x00 {
+		return i - 1
+	}
+	return i
 }
