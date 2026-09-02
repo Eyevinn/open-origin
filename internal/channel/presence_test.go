@@ -1,0 +1,206 @@
+package channel
+
+import (
+	"testing"
+
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// presence's head comment promised this file's subject: DEGRADED was broad
+// because M1 had nothing that could say what was being served while nothing was
+// being served, and FILLER narrows it once something can. These tests are the
+// narrowing, stated as the two things that could go wrong with it — claiming
+// FILLER for a channel that is merely starved, and losing it again the moment
+// slate starts arriving through the same path real media used to.
+//
+// They drive the tracker directly rather than through a running sink. The
+// switch that makes the units real is #7; what is assertable here is the word
+// the channel publishes, and that is presence's alone either way.
+
+// fillProbe is a presence tracker over two tracks with a scripted clock and a
+// recorder on it.
+type fillProbe struct {
+	t        *testing.T
+	clock    *timing.ScriptedClock
+	report   *recordingStates
+	presence *presence
+	seg      int64
+}
+
+func newFillProbe(t *testing.T) *fillProbe {
+	t.Helper()
+	clock := timing.NewScriptedClock(sinkEpoch)
+	report := &recordingStates{clk: clock}
+	tracks := []trackSpec{
+		{id: "v1", kind: kindOf("video"), timescale: timing.VideoTimescale},
+		{id: "a1", kind: kindOf("audio"), timescale: timing.AudioTimescale},
+	}
+	probe := &fillProbe{t: t, clock: clock, report: report, presence: newPresence(report, tracks, nil, nil)}
+	probe.saw("v1", "a1")
+	return probe
+}
+
+// saw hands each named track a unit at the current instant, on a segment number
+// shared across the tracks so the relative clause stays out of the way: these
+// tests are about the fill decision and not about the leading edge.
+func (p *fillProbe) saw(tracks ...api.TrackID) {
+	p.seg++
+	for _, track := range tracks {
+		p.presence.saw(track, p.seg, p.clock.Now())
+	}
+}
+
+// starve moves the clock past the silence threshold and applies it.
+func (p *fillProbe) starve() {
+	p.clock.Advance(sinkSegment)
+	p.presence.checkStarvation(p.clock.Now(), sinkSegment-pollStep)
+}
+
+func (p *fillProbe) fill(tracks ...api.TrackID) {
+	filled := map[api.TrackID]bool{}
+	for _, track := range tracks {
+		filled[track] = true
+	}
+	p.presence.fill(filled)
+}
+
+// TestAStarvedChannelIsDegradedUntilSomethingFillsIt is the condition on FILLER,
+// and it is the whole of what presence.go argued when it declined to report the
+// state early: a word that names what is being served must not be published by a
+// channel that is serving nothing. Starvation is evidence about the input; only
+// the fill decision is a statement about the output.
+func TestAStarvedChannelIsDegradedUntilSomethingFillsIt(t *testing.T) {
+	probe := newFillProbe(t)
+	if state := probe.presence.State(); state != monitor.ChannelLive {
+		t.Fatalf("state = %q on a channel with both tracks producing, want LIVE", state)
+	}
+
+	probe.starve()
+	if state := probe.presence.State(); state != monitor.ChannelDegraded {
+		t.Fatalf("state = %q with both tracks starved and nothing filling them, want DEGRADED", state)
+	}
+
+	probe.fill("v1", "a1")
+	if state := probe.presence.State(); state != monitor.ChannelFiller {
+		t.Fatalf("state = %q with the generator on every track, want FILLER", state)
+	}
+}
+
+// TestOneFilledTrackIsDegradedAndNotFiller is AD-5 seen from the channel. Video
+// live and audio filled is a channel serving real media, and calling it FILLER
+// would tell an operator the programme is off air while most of it is on.
+func TestOneFilledTrackIsDegradedAndNotFiller(t *testing.T) {
+	probe := newFillProbe(t)
+
+	for range 4 {
+		probe.clock.Advance(pollStep)
+		probe.saw("v1")
+		probe.presence.checkStarvation(probe.clock.Now(), sinkSegment-pollStep)
+	}
+	probe.fill("a1")
+
+	if state := probe.presence.State(); state != monitor.ChannelDegraded {
+		t.Fatalf("state = %q with audio filled and video live, want DEGRADED", state)
+	}
+
+	probe.fill("a1", "v1")
+	if state := probe.presence.State(); state != monitor.ChannelFiller {
+		t.Fatalf("state = %q once video is filled too, want FILLER", state)
+	}
+}
+
+// TestAFilledTrackStaysMissingWhileSlateFlows is the property that keeps FILLER
+// stable, and the one a reader would most reasonably expect to be wrong: the
+// generator's units reach saw through exactly the path the ingest's did, so
+// every starvation clause clears on the first slate unit. Without the fill flag
+// ORed into the verdict, the channel would walk back to LIVE on the next tick
+// while nothing real had returned — reporting a healthy channel to an operator
+// on the strength of media it produced itself.
+//
+// It is also what keeps the per-track gauge answering the question it exists for.
+// A filled track is producing; its *input* is not, and "which of my renditions
+// lost its feed" is the next thing asked after DEGRADED.
+func TestAFilledTrackStaysMissingWhileSlateFlows(t *testing.T) {
+	probe := newFillProbe(t)
+	probe.starve()
+	probe.fill("v1", "a1")
+
+	// Slate now arrives on both tracks, on the grid, for a while.
+	for range 8 {
+		probe.clock.Advance(pollStep)
+		probe.saw("v1", "a1")
+		probe.presence.checkStarvation(probe.clock.Now(), sinkSegment-pollStep)
+		probe.fill("v1", "a1")
+		if state := probe.presence.State(); state != monitor.ChannelFiller {
+			t.Fatalf("state = %q while the generator was feeding both tracks, want FILLER", state)
+		}
+	}
+
+	for _, flag := range probe.report.missing {
+		if flag.track == "v1" && !flag.missing {
+			t.Fatal("a filled track was reported present; the per-track gauge can no longer say which input died")
+		}
+	}
+
+	// The detector ends the fill, which is #7's cue and the last thing that has
+	// to happen for the channel to read live again.
+	probe.clock.Advance(pollStep)
+	probe.saw("v1", "a1")
+	probe.fill()
+	if state := probe.presence.State(); state != monitor.ChannelLive {
+		t.Fatalf("state = %q once the fill ended over real media, want LIVE", state)
+	}
+}
+
+// TestFillIgnoresTracksTheConfigurationDoesNotDeclare is the same guard
+// missedDeadline has, for the same reason: the verdict map comes from another
+// object, and a generation's track set is the Configuration's to define.
+func TestFillIgnoresTracksTheConfigurationDoesNotDeclare(t *testing.T) {
+	probe := newFillProbe(t)
+	probe.starve()
+	probe.presence.fill(map[api.TrackID]bool{"v1": true, "a1": true, "v-ghost": true})
+
+	if state := probe.presence.State(); state != monitor.ChannelFiller {
+		t.Fatalf("state = %q, want FILLER — a track nobody declared must not hold the count open", state)
+	}
+	for _, flag := range probe.report.missing {
+		if flag.track == "v-ghost" {
+			t.Fatal("reported a track the Configuration never declared")
+		}
+	}
+}
+
+// TestTheChannelStateSurvivesAClockThatNeverAdvances is presence.go's own
+// property, re-asserted over the code path this issue added to it. The relative
+// clause needs no clock, so neither may the fill decision layered on top of it:
+// the moment either does, every deterministic test in this package that outlives
+// a frozen clock is one refactor from silently becoming a timing test.
+func TestTheChannelStateSurvivesAClockThatNeverAdvances(t *testing.T) {
+	probe := newFillProbe(t)
+
+	// Video runs two whole segments ahead on the grid while the clock stands
+	// still, which is the relative clause and nothing else.
+	for range missingLag + 1 {
+		probe.saw("v1")
+	}
+	if probe.clock.Now() != sinkEpoch {
+		t.Fatalf("the clock moved to %s", probe.clock.Now())
+	}
+	if state := probe.presence.State(); state != monitor.ChannelDegraded {
+		t.Fatalf("state = %q with audio a whole segment behind, want DEGRADED", state)
+	}
+
+	probe.fill("a1")
+	if state := probe.presence.State(); state != monitor.ChannelDegraded {
+		t.Fatalf("state = %q with only audio filled, want DEGRADED", state)
+	}
+	probe.fill("a1", "v1")
+	if state := probe.presence.State(); state != monitor.ChannelFiller {
+		t.Fatalf("state = %q with both filled, want FILLER", state)
+	}
+	if probe.clock.Now() != sinkEpoch {
+		t.Fatalf("reaching FILLER moved the clock to %s", probe.clock.Now())
+	}
+}

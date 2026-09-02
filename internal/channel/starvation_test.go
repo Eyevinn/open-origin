@@ -27,15 +27,23 @@ import (
 // its input by hand, moves its clock by hand, and reads what was reported once
 // Drain has returned.
 type starvedRun struct {
-	states  *recordingStates
-	events  *timeline.InProcess
-	clock   *timing.ScriptedClock
-	in      chan api.MediaUnit
-	drained chan error
+	states   *recordingStates
+	events   *timeline.InProcess
+	segments *store.Memory
+	clock    *timing.ScriptedClock
+	in       chan api.MediaUnit
+	drained  chan error
 }
 
 // startLadder puts the four-rendition ladder on air and leaves it there.
 func startLadder(t *testing.T) *starvedRun {
+	t.Helper()
+	return startLadderWith(t, func(*SinkOptions) {})
+}
+
+// startLadderWith is startLadder with one hand on the declaration, for the tests
+// that need a channel whose filler policy is not the zero one.
+func startLadderWith(t *testing.T, adjust func(*SinkOptions)) *starvedRun {
 	t.Helper()
 
 	events := timeline.New()
@@ -43,18 +51,21 @@ func startLadder(t *testing.T) *starvedRun {
 
 	clock := timing.NewScriptedClock(sinkEpoch)
 	states := &recordingStates{clk: clock}
+	segments := store.NewMemory(store.Options{})
 
-	options := sinkOptions(store.NewMemory(store.Options{}), events, sinkEpoch)
+	options := sinkOptions(segments, events, sinkEpoch)
 	options.Tracks = ladderTracks()
 	options.Clock = clock
 	options.Report = states
+	adjust(&options)
 
 	run := &starvedRun{
-		states:  states,
-		events:  events,
-		clock:   clock,
-		in:      make(chan api.MediaUnit),
-		drained: make(chan error, 1),
+		states:   states,
+		events:   events,
+		segments: segments,
+		clock:    clock,
+		in:       make(chan api.MediaUnit),
+		drained:  make(chan error, 1),
 	}
 	sink := NewSink(options)
 	go func() { run.drained <- sink.Drain(t.Context(), run.in) }()
@@ -73,11 +84,30 @@ func (r *starvedRun) feed(units []fixtureUnit) {
 	settle()
 }
 
+// feedUnits hands the running sink a stream that was built as api.MediaUnits
+// rather than read off the fixture, for the tests whose case the capture cannot
+// express — a resolution change, an encoder restart.
+func (r *starvedRun) feedUnits(units []api.MediaUnit) {
+	for _, unit := range units {
+		r.in <- unit
+	}
+	settle()
+}
+
 // starve advances the clock in the deadline poll's own steps, so each tick is
 // delivered and consumed rather than coalesced — the scripted ticker holds one
 // value and drops the rest, which would make the channel look slower to react
 // than it is.
-func (r *starvedRun) starve(d time.Duration) {
+func (r *starvedRun) starve(d time.Duration) { r.starveWithin(d, settleFor) }
+
+// starveWithin is starve with the barrier stated, for the tests whose ticks do
+// real work. Filling a grid position encodes an IDR per video rendition — the
+// overlay clock's digits change with the position, so internal/slate's frame
+// cache misses once per position — and the scripted ticker holds one value and
+// drops the rest, so a barrier shorter than the work makes the channel look
+// slower to react than it is. Nothing about the *assertions* depends on it:
+// every instant those read is off the scripted clock.
+func (r *starvedRun) starveWithin(d, barrier time.Duration) {
 	for elapsed := time.Duration(0); elapsed < d; elapsed += pollStep {
 		if len(r.drained) > 0 {
 			// The channel is already gone. Advancing a clock nothing reads is
@@ -86,7 +116,7 @@ func (r *starvedRun) starve(d time.Duration) {
 			return
 		}
 		r.clock.Advance(pollStep)
-		settle()
+		time.Sleep(barrier)
 	}
 }
 
@@ -107,7 +137,9 @@ const (
 // settle lets the sink's goroutine run. It is real time and not scripted time, so
 // it is only ever a barrier: every instant these tests assert on is read off the
 // scripted clock.
-func settle() { time.Sleep(20 * time.Millisecond) }
+func settle() { time.Sleep(settleFor) }
+
+const settleFor = 20 * time.Millisecond
 
 // lastArrival is when the capture stops. The fixture is six seconds of media.
 const lastArrival = 6 * time.Second

@@ -48,6 +48,20 @@ const (
 	// carries the whole argument, including what a fifth state would have cost).
 	ChannelDegraded api.ChannelState = "DEGRADED"
 
+	// ChannelFiller is producing media on every declared track, from the
+	// generator rather than from the ingest (GEN-1/GEN-4). It is the state
+	// presence.go promised this list when it argued why a starved channel had to
+	// read DEGRADED in the meantime: DEGRADED was broad because nothing could yet
+	// say what was being served while nothing was being served, and slate is the
+	// answer that narrows it. DEGRADED keeps the partial case — some tracks
+	// filled and some still live — which is AD-5's per-track decision seen from
+	// the channel.
+	//
+	// It is not a verdict about health. A channel on filler is doing the right
+	// thing about a dead input; how long it has been doing it is what this
+	// state's own time-in-state series and the max-filler alarm are for.
+	ChannelFiller api.ChannelState = "FILLER"
+
 	// ChannelStopped is not running. It is the supervisor's word rather than the
 	// content's, which is what keeps it apart from a degraded channel that is
 	// producing nothing: one has been taken off air and the other is on air with
@@ -57,10 +71,9 @@ const (
 
 // AllChannelStates lists the states in a stable order, so every state gets a
 // series whether or not it has ever been entered — a missing series and a zero are
-// very different things to alert on. FILLER joins the list with the slate
-// generator that can produce it (GEN-1, M3).
+// very different things to alert on.
 func AllChannelStates() []api.ChannelState {
-	return []api.ChannelState{ChannelLive, ChannelDegraded, ChannelStopped}
+	return []api.ChannelState{ChannelLive, ChannelFiller, ChannelDegraded, ChannelStopped}
 }
 
 // Edge names one edge of the pipeline, which is the unit NFR-3 states its two
@@ -182,6 +195,34 @@ type Reporter interface {
 
 	// FormatChanged reports parameter-set changes after a track's opening epoch.
 	FormatChanged(track api.TrackID, n int)
+
+	// SegmentFilled reports that the generator, rather than the ingest, produced
+	// the track's segment (GEN-4).
+	//
+	// Per track and a counter, because both halves answer a question the channel
+	// state cannot. FILLER says every track is on slate right now; DEGRADED says
+	// some are, and this says which — the same division fluxpackr_track_missing
+	// draws for the same reason. And a count rather than a gauge because "how
+	// much of what this channel published today was slate" is what an operator
+	// reconciles an outage against afterwards, when nothing is filled any more.
+	//
+	// It is also what ARC-2's read side is measured against: a filler segment is
+	// never archived, so this counter and the archive's own totals are expected
+	// to disagree by exactly this much.
+	SegmentFilled(track api.TrackID, seg int64)
+
+	// FillerExceeded reports whether the channel has been wholly on filler for
+	// longer than its configured maximum (GEN-7), which is the point the channel
+	// is declared dead.
+	//
+	// A gauge rather than a counter, because what an operator pages on is a
+	// channel that is still like this and not one that once was — a counter would
+	// keep firing after the input came back. It is separate from the FILLER
+	// state's own time-in-state series for the reason the threshold is
+	// configurable at all: how long is too long is a judgement made once, in the
+	// channel document, and an alert rule that had to restate it would be a
+	// second place to keep in step with it.
+	FillerExceeded(exceeded bool)
 }
 
 // Health holds the packager-health SLIs for every channel on the node and turns
@@ -230,6 +271,18 @@ type channelHealth struct {
 	// the first refusal, like freshness: a zero on every healthy track would bury
 	// the one channel that is losing spans among all the ones that are not.
 	refused map[api.TrackID]int64
+
+	// filled counts the segments the generator produced for each track. Absent
+	// until the first one, like refused and missed: a zero on every healthy
+	// channel would bury the one that is on slate.
+	filled map[api.TrackID]int64
+
+	// fillerExceeded is whether this channel has outrun its max-filler duration.
+	// A plain bool rather than an instant to subtract from: the detector owns
+	// that arithmetic, against the clock the channel actually runs on, and
+	// re-deriving the verdict here from a second clock is how one question grows
+	// two answers.
+	fillerExceeded bool
 
 	// missing is the declared tracks and whether each is currently producing. It
 	// carries an entry per declared track from the moment a Configuration opens,
@@ -391,6 +444,19 @@ func (r channelReporter) State(s api.ChannelState) {
 
 func (r channelReporter) TrackMissing(track api.TrackID, missing bool) {
 	r.edit(func(c *channelHealth) { c.missing[track] = missing })
+}
+
+func (r channelReporter) SegmentFilled(track api.TrackID, _ int64) {
+	r.edit(func(c *channelHealth) {
+		if c.filled == nil {
+			c.filled = map[api.TrackID]int64{}
+		}
+		c.filled[track]++
+	})
+}
+
+func (r channelReporter) FillerExceeded(exceeded bool) {
+	r.edit(func(c *channelHealth) { c.fillerExceeded = exceeded })
 }
 
 func (r channelReporter) Anchored(source string) {

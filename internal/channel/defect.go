@@ -101,6 +101,26 @@ func absentInputs(absent []trackSpec, after time.Duration) error {
 	return permanentDefect{strings.Join(reasons, "; ")}
 }
 
+// undeclarableFormat and unsynthesisableTrack are the two GEN-5 defects: a
+// declared format this build cannot open a Configuration on.
+//
+// They are permanent for the reason every other defect here is. Both reasons are
+// a disagreement between the channel document and what this build can code —
+// a frame rate the grid cannot express, a coded size hi264 refuses, a channel
+// count no committed silence frame covers — and none of them is helped by
+// waiting for media that the declaration says need not come.
+//
+// The track is named for the reason absentInputs names one: a declaration is
+// per rendition, and "the declared format cannot be synthesised" sends an
+// operator to a frame rate that is right.
+func undeclarableFormat(cause error) error { return permanentDefect{cause.Error()} }
+
+func unsynthesisableTrack(track api.TrackID, cause error) error {
+	return permanentDefect{fmt.Sprintf(
+		"track %s: the declared format cannot be synthesised, so this channel cannot go on air "+
+			"before its first ingest: %s", track, cause)}
+}
+
 // checkTrackAlignment is the PKG-6 check run against what the stream revealed,
 // before a generation opens.
 //

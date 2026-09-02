@@ -1,0 +1,430 @@
+package channel
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// GEN-5 read as tests. Every one of them runs the real Sink over a channel
+// nothing ever feeds, so what is asserted is what an operator gets from a node
+// started before its encoders: a Configuration nobody described, slate going out
+// under it, and the two ways real media can arrive afterwards.
+//
+// The one test that is not about cold start is the last, and it is the most
+// important of them: a channel that declared nothing still fails by name. That
+// is the contract README's Quickstart argues, and the whole of this change is
+// that a channel which wrote its ladder down is no longer that channel.
+
+// declaredFormatTracks is the two-track fixture with its format declared: the
+// coded size a rendition's parameter sets are synthesised from, and the channel
+// count an audio track's are.
+func declaredFormatTracks() []trackSpec {
+	return []trackSpec{
+		{id: "v720", kind: kindOf("video"), timescale: timing.VideoTimescale,
+			bandwidth: 4_000_000, width: 1280, height: 720},
+		{id: "a-main", kind: kindOf("audio"), timescale: timing.AudioTimescale,
+			bandwidth: 128_000, channels: 2},
+	}
+}
+
+// declaring is the sink declaration these tests run under: the filler policy and
+// the generator #7 already needs, plus the format that makes this channel one
+// that may open a Configuration before its first ingest.
+func declaring(o *SinkOptions) {
+	filled(o)
+	o.Tracks = declaredFormatTracks()
+	o.FrameRate = api.Rational{Num: 25, Den: 1}
+}
+
+// startDeclaredOn is startLadderWith over a store and timeline the caller keeps,
+// which is what the restart test needs and what nothing else in this package
+// hands out.
+func startDeclaredOn(t *testing.T, segments *store.Memory, events *timeline.InProcess,
+	adjust func(*SinkOptions)) *starvedRun {
+
+	t.Helper()
+
+	clock := timing.NewScriptedClock(sinkEpoch)
+	states := &recordingStates{clk: clock}
+
+	options := sinkOptions(segments, events, sinkEpoch)
+	options.Clock = clock
+	options.Report = states
+	declaring(&options)
+	adjust(&options)
+
+	run := &starvedRun{
+		states:   states,
+		events:   events,
+		segments: segments,
+		clock:    clock,
+		in:       make(chan api.MediaUnit),
+		drained:  make(chan error, 1),
+	}
+	sink := NewSink(options)
+	go func() { run.drained <- sink.Drain(t.Context(), run.in) }()
+	return run
+}
+
+// startDeclared is the ordinary case: a declaring channel over a fresh store and
+// timeline, fed by nobody.
+func startDeclared(t *testing.T) *starvedRun {
+	t.Helper()
+
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+	return startDeclaredOn(t, store.NewMemory(store.Options{}), events, func(*SinkOptions) {})
+}
+
+// TestADeclaringChannelIsOnAirWithinTenSecondsOfStart is GEN-5's first
+// criterion, measured rather than asserted: ready and serving conformant DASH
+// and HLS inside ten seconds of a start with no feed, and no start-deadline
+// failure by name.
+//
+// Three things are separately true and each of them fails on its own. The
+// channel is *ready*, which here means it opened a Configuration and reported
+// the state it is actually in — FILLER from its first row, never LIVE, because
+// nothing real has ever arrived. It is *serving*, which is a completed segment
+// in the store for every declared track and not merely a Configuration that
+// exists. And both documents render over what it wrote, with no EXT-X-GAP and
+// every position they advertise answering 200 — which is the only form of
+// "conformant" a unit test can hold, and the form the conformance oracles in
+// #11 then run against the same bytes.
+func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
+	const deadline = 10 * time.Second
+
+	watch := &freshnessWatch{produced: map[api.TrackID][]time.Time{}}
+	run := startDeclaredOn(t, store.NewMemory(store.Options{}), newEvents(t), func(o *SinkOptions) {
+		watch.Reporter = o.Report
+		o.Report = watch
+	})
+
+	run.starveWithin(deadline, slateStep)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain returned %v for a channel that declared its format and was never fed; "+
+			"the start deadline's failure by name is what this change replaces", err)
+	}
+
+	if len(run.states.states) == 0 || run.states.states[0] != monitor.ChannelFiller {
+		t.Fatalf("the channel opened in %v, want %s first: it is producing, so it is not "+
+			"STOPPED, and nothing real has arrived, so it is not LIVE",
+			run.states.states, monitor.ChannelFiller)
+	}
+	for _, state := range run.states.states {
+		if state == monitor.ChannelLive {
+			t.Errorf("a channel that has never been fed reported %s; states: %v",
+				monitor.ChannelLive, run.states.states)
+			break
+		}
+	}
+
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		produced := watch.produced[track]
+		if len(produced) == 0 {
+			t.Errorf("track %s completed no segment within %s of a start with no feed", track, deadline)
+			continue
+		}
+		if late := produced[0].Sub(sinkEpoch); late > deadline {
+			t.Errorf("track %s served its first segment %s after start, want within %s",
+				track, late, deadline)
+		}
+	}
+
+	// Where the Configuration's numbering takes over: the position the channel
+	// started in, and not the grid's origin. The anchor a cold start publishes is
+	// the identity map, which makes pinning it at availabilityStartTime look
+	// harmless — and a Configuration that took its numbering over in 1970 would
+	// render a DASH Period fifty-five years long and floor an HLS playlist half a
+	// century of positions below the first segment that exists.
+	configs := configurations(t, run)
+	if len(configs) != 1 {
+		t.Fatalf("a channel with no feed opened %d Configurations, want 1", len(configs))
+	}
+	handover, anchored := timing.AnchoredAt(channelEvents(t, run.events), configs[0].ConfigID, ladderGrid())
+	if !anchored {
+		t.Fatal("the synthesised Configuration opened no Interval, so nothing says where its " +
+			"numbering takes over")
+	}
+	if started := timing.SegmentAt(ladderGrid(), sinkEpoch); handover < started {
+		t.Errorf("the Configuration's numbering takes over at position %d, before the channel "+
+			"started at %d", handover, started)
+	}
+
+	// The documents, which is where "serving" is actually stated.
+	origin := originOver(t, run)
+	nowMS := decimal(run.clock.Now().UnixMilli())
+	manifest := fetch(t, origin, "/channels/ch-a/dash/manifest.mpd?nowMS="+nowMS)
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		if !bytes.Contains(manifest, []byte(string(track))) {
+			t.Errorf("the MPD does not address track %s:\n%s", track, manifest)
+		}
+		playlist := fetch(t, origin, "/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+nowMS)
+		if bytes.Contains(playlist, []byte("#EXT-X-GAP")) {
+			t.Errorf("%s's media playlist carries EXT-X-GAP on a cold start:\n%s", track, playlist)
+		}
+		for _, seg := range run.segments.SegmentNumbers(coldRef(track)) {
+			fetch(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(seg)+".m4s")
+		}
+	}
+}
+
+// TestTheDeclaredConfigurationIsTheSameOneAfterARestart is GEN-5's stability
+// criterion, and it is the one that makes a synthesised Configuration safe to
+// serve at all.
+//
+// A Configuration derived from a declaration is derived from a file that does
+// not change when the process does, so a restart has to land in the same
+// namespace with the same init rather than mint a new one — a player holding a
+// manifest across a supervisor blip would otherwise be handed a new Period, a
+// new init and a new storage prefix for a channel whose configuration nobody
+// touched. The projection ADR-0004 already runs is what reaches that conclusion:
+// it compares the grid, the track set and the records, and all three are pure
+// functions of the declaration.
+func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
+	segments, events := store.NewMemory(store.Options{}), newEvents(t)
+
+	first := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
+	first.starveWithin(3*sinkSegment, slateStep)
+	if err := first.stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	before := readInit(t, segments, "v720")
+
+	second := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
+	second.starveWithin(3*sinkSegment, slateStep)
+	if err := second.stop(); err != nil {
+		t.Fatalf("the second run: %v", err)
+	}
+
+	configs := configurations(t, second)
+	if len(configs) != 2 {
+		t.Fatalf("two runs of one declared channel recorded %d ConfigurationOpened rows, want 2",
+			len(configs))
+	}
+	if configs[0].ConfigID != configs[1].ConfigID {
+		t.Errorf("the second run opened Configuration %d and the first opened %d; a restart of a "+
+			"channel nobody edited must reuse the namespace (ADR-0004)",
+			configs[1].ConfigID, configs[0].ConfigID)
+	}
+	if after := readInit(t, segments, "v720"); !bytes.Equal(before, after) {
+		t.Errorf("the init v720 was restarted under is %d bytes and the first run's was %d; a "+
+			"synthesised Configuration that moved across a restart would re-initialise every player",
+			len(after), len(before))
+	}
+}
+
+// TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange is
+// GEN-5's third criterion. The encoder finally starts, sends exactly the format
+// the channel declared, and nothing about the Configuration moves: one ConfigID,
+// one init, one Period.
+//
+// "Matching" is byte-identical parameter sets, which is what an init is built
+// from and therefore the only definition under which the criterion's own words
+// — the init segment is unchanged — can be true.
+func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *testing.T) {
+	run := startDeclared(t)
+	run.starveWithin(fillTimeout+2*sinkSegment, slateStep)
+
+	if !run.states.sawState(monitor.ChannelFiller) {
+		t.Fatalf("the declared channel never reached FILLER; states: %v", run.states.states)
+	}
+	before := readInit(t, run.segments, "v720")
+
+	run.feedUnits(declaredFeed(t, run.clock.Now(), synthesisedSets(t)))
+	run.starveWithin(fillHysteresis+3*sinkSegment, slateStep)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if configs := configurations(t, run); len(configs) != 1 {
+		t.Errorf("media in the declared format opened %d Configurations, want 1: it is the "+
+			"format the channel is already serving under", len(configs))
+	}
+	if after := readInit(t, run.segments, "v720"); !bytes.Equal(before, after) {
+		t.Errorf("v720's init changed when media in the declared format arrived (%d bytes, was %d)",
+			len(after), len(before))
+	}
+	if _, err := run.segments.ReadInit(coldRef("v720"), firstInitVersion+1); err == nil {
+		t.Error("a second init was stored for v720; a player crossing from slate to the real feed " +
+			"would have to load it")
+	}
+	if !run.states.recoveredTo(monitor.ChannelLive) {
+		t.Errorf("the channel never returned to %s after its feed arrived; states: %v",
+			monitor.ChannelLive, run.states.states)
+	}
+}
+
+// TestMediaInAnotherFormatIsACleanConfigurationBoundary is GEN-5's fourth
+// criterion, and the one that keeps the third honest. An encoder that sends
+// something other than what was declared is not a mistake to be papered over: it
+// is a Configuration boundary, and it has to be the ordinary one — a new
+// ConfigID, a new init stored under it, and a configuration row on the timeline
+// — rather than real media written under an init that does not describe it.
+func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
+	run := startDeclared(t)
+	run.starveWithin(fillTimeout+2*sinkSegment, slateStep)
+
+	declared := readInit(t, run.segments, "v720")
+
+	// 1080p and an ASC of its own: nothing this channel declared.
+	run.feedUnits(declaredFeed(t, run.clock.Now(), api.ParamSets{
+		Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS},
+	}))
+	run.starveWithin(fillHysteresis+3*sinkSegment, slateStep)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	configs := configurations(t, run)
+	if len(configs) != 2 {
+		t.Fatalf("media in another format opened %d Configurations, want 2", len(configs))
+	}
+	if configs[1].ConfigID == configs[0].ConfigID {
+		t.Errorf("both Configurations are %d; a format change is a new namespace", configs[1].ConfigID)
+	}
+
+	adopted, err := run.segments.ReadInit(api.TrackRef{
+		Channel: "ch-a", ConfigID: configs[1].ConfigID, Track: "v720",
+	}, firstInitVersion)
+	if err != nil {
+		t.Fatalf("the adopted Configuration stored no init for v720: %v", err)
+	}
+	if bytes.Equal(adopted, declared) {
+		t.Error("the adopted Configuration's init is the declared one, so the real media is " +
+			"described by parameter sets it did not send")
+	}
+	for _, seg := range run.segments.SegmentNumbers(api.TrackRef{
+		Channel: "ch-a", ConfigID: configs[1].ConfigID, Track: "v720",
+	}) {
+		if instant := timing.InstantOfSegment(ladderGrid(), seg); instant.Before(configs[1].Opened) {
+			t.Errorf("the adopted Configuration holds position %d, which is before its own "+
+				"boundary at %s", seg, configs[1].Opened)
+		}
+	}
+}
+
+// TestAChannelThatDeclaredNothingStillFailsByName is the criterion that says
+// what has *not* changed, and it is deliberately the same channel as the tests
+// above with one field removed.
+//
+// The generator and the filler policy are still there, so what decides is the
+// declaration and nothing else: a channel relying on discovery is a channel
+// nobody has told what ladder it would be serving, and going on air with one
+// would be exactly what README's Quickstart refuses.
+func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
+	run := startDeclaredOn(t, store.NewMemory(store.Options{}), newEvents(t), func(o *SinkOptions) {
+		o.FrameRate = api.Rational{}
+	})
+
+	run.starveWithin(4*defaultStartGrace(sinkSegment), slateStep)
+	err := run.stop()
+
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Fatalf("Drain returned %v for a channel that declared no format, want "+
+			"hub.ErrPermanentDefect: the start deadline is unchanged for it", err)
+	}
+	for _, want := range []string{"v720", "a-main", "no input at"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason %q does not mention %q", err, want)
+		}
+	}
+	if len(run.states.states) != 0 {
+		t.Errorf("a channel that declared nothing reported %v; it opened no Configuration at all",
+			run.states.states)
+	}
+}
+
+// --- helpers -----------------------------------------------------------------
+
+func newEvents(t *testing.T) *timeline.InProcess {
+	t.Helper()
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+	return events
+}
+
+// coldRef addresses the first Configuration of the cold-start fixture's channel.
+func coldRef(track api.TrackID) api.TrackRef {
+	return api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: track}
+}
+
+func readInit(t *testing.T, segments *store.Memory, track api.TrackID) []byte {
+	t.Helper()
+
+	data, err := segments.ReadInit(coldRef(track), firstInitVersion)
+	if err != nil {
+		t.Fatalf("reading %s's init: %v", track, err)
+	}
+	return data
+}
+
+// synthesisedSets is what the declared channel synthesised for its video track,
+// derived the same way the sink derives it. A test that hardcoded the bytes
+// would be asserting that hi264 has not changed rather than that media matching
+// the declaration is adopted.
+func synthesisedSets(t *testing.T) api.ParamSets {
+	t.Helper()
+
+	sets, err := slate.SynthesiseAVC(1280, 720, api.Rational{Num: 25, Den: 1})
+	if err != nil {
+		t.Fatalf("synthesising the declared format: %v", err)
+	}
+	return sets
+}
+
+// declaredFeed is an encoder starting: four seconds of 25 fps video carrying
+// video, and the audio the channel declared, from an instant of the caller's
+// choosing. It is reconfigureUnits' shape with the parameter sets as a
+// parameter, because what these tests vary is exactly that.
+func declaredFeed(t *testing.T, at time.Time, video api.ParamSets) []api.MediaUnit {
+	t.Helper()
+
+	audio, err := slate.SynthesiseAAC(int(timing.AudioTimescale), 2)
+	if err != nil {
+		t.Fatalf("synthesising the declared audio format: %v", err)
+	}
+
+	var units []api.MediaUnit
+	for frame := range 2 * reconfGOP {
+		pts := int64(frame) * reconfVideoStep
+		unit := api.MediaUnit{
+			TrackID:      "v720",
+			Payload:      []byte{0x00, 0x00, 0x00, 0x01, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    at.Add(time.Duration(pts) * time.Second / 90000),
+			RandomAccess: frame%reconfGOP == 0,
+		}
+		if frame == 0 {
+			unit.ParamSets = &video
+		}
+		units = append(units, unit)
+	}
+	for frame := range 4 * 47 {
+		pts := int64(frame) * reconfAudioStep
+		unit := api.MediaUnit{
+			TrackID:      "a-main",
+			Payload:      []byte{0x21, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    at.Add(time.Duration(pts) * time.Second / 90000),
+			RandomAccess: true,
+		}
+		if frame == 0 {
+			unit.ParamSets = &audio
+		}
+		units = append(units, unit)
+	}
+	return units
+}

@@ -562,6 +562,16 @@ func checkDurations(cfg *Config) error {
 			bound{prefix + "chunkDuration", channel.ChunkDuration},
 			bound{prefix + "window", channel.Window},
 		)
+		// filler.lossTimeout is bounded here too, but only once the field it is
+		// derived from is sound: its default is twice segmentDuration, so a zero
+		// grid makes it zero as well, and reporting both would tell an operator
+		// that a timeout they never wrote is wrong. Its two siblings —
+		// hysteresis and maxDuration — are bounded in checkFiller instead,
+		// because zero is meaningful for both and the positive bound here would
+		// refuse the defaults.
+		if channel.SegmentDuration > 0 {
+			bounds = append(bounds, bound{prefix + "filler.lossTimeout", channel.Filler.LossTimeout})
+		}
 	}
 	for _, id := range cfg.ChannelIDs() {
 		perChannel("channels."+string(id)+".", cfg.Channels[id])
@@ -659,12 +669,134 @@ func checkChannels(cfg *Config) error {
 					channel.ChunkDuration, channel.SegmentDuration),
 			})
 		}
+		out.Fields = append(out.Fields, checkFiller(channel.Filler, prefix)...)
+		out.Fields = append(out.Fields, checkColdStart(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
 	}
 	if len(out.Fields) == 0 {
 		return nil
+	}
+	return out
+}
+
+// hexColour is a six-digit RGB triple, the one form the appearance block accepts.
+// It is checked here rather than in the schema because the field carries a
+// default, and a CUE constraint on a defaulted field reports a typo twice — once
+// as a conflict with the default the operator was replacing, once as the failed
+// match — where this says it once, in the operator's words.
+var hexColour = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+
+// checkFiller holds the filler constraints CUE cannot state: two duration bounds
+// whose zero is meaningful, one relation between two durations, and the colour
+// syntax.
+//
+// The zero values are the reason the first two are not in checkDurations. A
+// hysteresis of zero is "end the fill on the first real unit", which is a
+// legitimate — if test-shaped — request; a maxDuration of zero is "never declare
+// this channel dead", which is the default and the whole point of a 24/7 channel.
+// Negative is a different thing entirely: time.ParseDuration accepts "-1s"
+// happily, and a negative debounce or deadline is a comparison that is already
+// true on the tick it is first evaluated, so the fill would end, or the channel
+// would be declared dead, before anything had happened.
+//
+// The relation is maxDuration against lossTimeout. A deadline shorter than the
+// wait that precedes it fires before the first filler segment is ever published,
+// so the channel is declared dead having never gone to slate — which is not a
+// tighter deadline but a different feature, and one nobody asked for.
+func checkFiller(filler Filler, prefix string) []FieldError {
+	var out []FieldError
+	prefix += "filler."
+
+	if filler.Hysteresis < 0 {
+		out = append(out, FieldError{
+			Path: prefix + "hysteresis",
+			Msg:  fmt.Sprintf("must not be negative, got %s (0 is no debounce)", filler.Hysteresis),
+		})
+	}
+	switch {
+	case filler.MaxDuration < 0:
+		out = append(out, FieldError{
+			Path: prefix + "maxDuration",
+			Msg: fmt.Sprintf("must not be negative, got %s (0 never declares the channel dead)",
+				filler.MaxDuration),
+		})
+	case filler.MaxDuration > 0 && filler.MaxDuration < filler.LossTimeout:
+		out = append(out, FieldError{
+			Path: prefix + "maxDuration",
+			Msg: fmt.Sprintf("must not be shorter than lossTimeout, got %s against %s: "+
+				"the channel would be declared dead before its first filler segment",
+				filler.MaxDuration, filler.LossTimeout),
+		})
+	}
+	if !hexColour.MatchString(filler.Appearance.Color) {
+		out = append(out, FieldError{
+			Path: prefix + "appearance.color",
+			Msg: fmt.Sprintf("must be a six-digit RGB hex triple such as %q, got %q",
+				"#1a2b3c", filler.Appearance.Color),
+		})
+	}
+	return out
+}
+
+// checkColdStart holds the declared-format rule: a channel declares the whole of
+// its media format or none of it (GEN-5).
+//
+// It is a relation across the document — the channel's frameRate against a field
+// on every track of every input — so CUE cannot state it without a hidden
+// assertion whose failure names the assertion instead of the field an operator
+// forgot.
+//
+// The rule earns its strictness from what the declaration buys. A channel that
+// declares its format opens a Configuration and goes on air on slate before its
+// first ingest, which is exactly what README's Quickstart argues against for a
+// channel that has *not*: "a node started before media arrives fails the channel
+// by name rather than going on air with a ladder nobody knows is thin". A ladder
+// half-declared is a ladder nobody knows is thin. So half a declaration is
+// refused, and every leaf that would complete it is named, because an operator
+// who declared a rate and two of three renditions wants one edit rather than
+// three restarts.
+//
+// The second clause is the codec. Slate has to be coded as something, and this
+// build codes AVC and AAC (internal/slate); a channel that declared HEVC and got
+// an AVC slate under its own Configuration would be serving bytes no client can
+// decode, so the declaration is refused where the operator can read why.
+func checkColdStart(channel ChannelConfig, prefix string) []FieldError {
+	stated, missing := channel.formatLeaves(prefix)
+	if len(stated) == 0 {
+		// The ordinary channel: nothing declared, discovery and the start
+		// deadline exactly as before.
+		return nil
+	}
+
+	var out []FieldError
+	for _, path := range missing {
+		out = append(out, FieldError{
+			Path: path,
+			Msg: fmt.Sprintf("must be set: %s declares part of this channel's media format, and a "+
+				"channel goes on air before its first ingest only when all of it is declared; "+
+				"declare this too, or drop the format fields to keep the start deadline's failure "+
+				"by name", stated[0]),
+		})
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	synthesisable := ColdStartCodecs()
+	for _, name := range channel.InputNames() {
+		for i, track := range channel.Inputs[name].Tracks {
+			if track.Codec == "" || track.Codec == synthesisable[track.Kind] {
+				continue
+			}
+			out = append(out, FieldError{
+				Path: fmt.Sprintf("%sinputs.%s.tracks[%d].codec", prefix, name, i),
+				Msg: fmt.Sprintf("this build cannot synthesise %s slate, so a channel declaring its "+
+					"format cannot declare %q; %q is the %s codec it can", track.Codec, track.Codec,
+					synthesisable[track.Kind], track.Kind),
+			})
+		}
 	}
 	return out
 }

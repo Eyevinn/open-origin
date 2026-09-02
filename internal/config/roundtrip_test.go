@@ -91,6 +91,17 @@ channels: {
 		window:          "5m"
 		startPolicy:     "degraded"
 		anchorSource:    "arrival-time"
+		filler: {
+			lossTimeout: "9s"
+			hysteresis:  "7s"
+			maxDuration: "15m"
+			appearance: {
+				pattern: "color"
+				color:   "#1a2b3c"
+				overlay: false
+			}
+			gopPolicy: "splice"
+		}
 	}
 }
 `

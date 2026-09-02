@@ -96,11 +96,11 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze generate oracle oracle-check fixtures fixtures-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
+.PHONY: check build test golden race cover conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check generate oracle oracle-check fixtures fixtures-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
 
 ## check: build, test, lint, the two pkg/api gates, the convention greps, and
 ## the conformance-verdict tests — the one command CI runs
-check: build test lint api-deps api-freeze conventions conformance-verdict-check tsfeed-check
+check: build test lint api-deps api-freeze silence-check conventions conformance-verdict-check tsfeed-check
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -362,6 +362,18 @@ api-deps:
 ## (NFR-11); this is that something. Regenerate with `make generate`.
 api-freeze:
 	cd pkg/api && go run gen.go -check
+
+## silence: rewrite internal/slate's committed AAC silence frames from the
+## raw_data_block syntax that defines them.
+silence:
+	cd internal/slate && go run gen.go
+
+## silence-check: the committed silence frames are still what that syntax says.
+## In `check` and not beside `fixtures-check`, because unlike the capture
+## derivations this one is hermetic — stdlib and four bytes — and a committed
+## asset nothing re-derives is a blob again within a release.
+silence-check:
+	cd internal/slate && go run gen.go -check
 
 ## generate: rewrite the committed generated files.
 generate:

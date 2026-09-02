@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.filler.maxDuration: must not be shorter than lossTimeout, got 1s against 4s: the channel would be declared dead before its first filler segment

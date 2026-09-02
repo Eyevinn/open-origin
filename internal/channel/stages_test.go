@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -22,4 +24,56 @@ func TestAnnouncingRefusalsWithoutAHealthStoreDoesNotPanic(t *testing.T) {
 	}
 	report.SegmentProduced(api.TrackID("v"), 1, time.Time{})
 	report.SegmentRefused(api.TrackID("v"), 1, nil)
+}
+
+// TestTheOverlayKnobReachesTheGenerator is #13 at the seam it was lost on:
+// filler.appearance.overlay validated, decoded into config.Filler, and was
+// translated nowhere, so "overlay: false" left the clock on the slate.
+//
+// Both directions are asserted because only one of them can be got right by
+// accident. The off case says the operator's word arrives; the on case says the
+// representation kept internal/slate's zero-value convention — the value an
+// operator who configured nothing gets has to remain the clock, which is what
+// the schema defaults the field to.
+func TestTheOverlayKnobReachesTheGenerator(t *testing.T) {
+	appearance := func(overlay bool) config.FillerAppearance {
+		return config.FillerAppearance{Pattern: "bars", Color: "#000000", Overlay: overlay}
+	}
+
+	if got := slateAppearance(appearance(false)).Overlay; got != slate.OverlayNone {
+		t.Errorf("overlay: false reached the generator as %q, want %q — an operator who turns "+
+			"the clock off and still sees one cannot tell a broken knob from a stale slate",
+			got, slate.OverlayNone)
+	}
+	if got := slateAppearance(appearance(true)).Overlay; got == slate.OverlayNone {
+		t.Errorf("overlay: true reached the generator as %q, which is the one value that must "+
+			"not be the default an operator gets", got)
+	}
+}
+
+// TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges is the table's whole
+// contract, and the reason the origin can be handed what a channel fills with:
+// asking twice is asking for one instance, so a live span and a regenerated one
+// are the same picture rendered by the same object (Slates).
+//
+// The second half is the half a plain cache would get wrong. An operator who
+// reconfigures the appearance has to get the picture they now ask for, on the
+// live span and on the read of a past one alike.
+func TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges(t *testing.T) {
+	bars := config.ChannelConfig{}
+	bars.Filler.Appearance = config.FillerAppearance{Pattern: "bars", Overlay: true}
+	blue := bars
+	blue.Filler.Appearance = config.FillerAppearance{Pattern: "color", Color: "#0000ff"}
+
+	slates := NewSlates()
+	first := slates.For("c1", bars)
+
+	if again := slates.For("c1", bars); again != first {
+		t.Error("one channel's unchanged appearance built a second generator; the origin and " +
+			"the fill would be two translations of one picture")
+	}
+	if reconfigured := slates.For("c1", blue); reconfigured == first {
+		t.Error("a changed appearance kept the old generator; the channel would render what " +
+			"the operator no longer asks for")
+	}
 }

@@ -155,6 +155,22 @@ type OriginOptions struct {
 	// ChannelConfig for, which is the whole point of being a projection.
 	Window func(api.ChannelID) time.Duration
 
+	// Slate resolves a channel's filler source: the generator a past filler
+	// span is regenerated with, and the chunk cadence it was packaged at
+	// (filler.go). Nil, or a nil generator, means this node regenerates
+	// nothing and a filled position that has left the ring is a 404 like any
+	// other position it does not hold.
+	//
+	// It is a lookup rather than one generator because appearance is the
+	// operator's, per channel (ADR-0011), and a node serving two channels
+	// whose slate differs must not answer for one with the other's picture.
+	// What a composition root must hand back is the generator internal/channel
+	// filled that channel with, not a second one built from the same
+	// configuration: two constructions of one appearance are two places for
+	// the picture to drift, and the drift would be invisible — a valid segment,
+	// of the right length, showing something else.
+	Slate func(api.ChannelID) SlateSource
+
 	// Metrics turns delivery requests into MON-2's series. Nil means no request
 	// metrics, which is what an httptest fixture wants.
 	Metrics *monitor.Metrics
@@ -166,6 +182,7 @@ type Origin struct {
 	timeline ChannelTimeline
 	clk      timing.Clock
 	window   func(api.ChannelID) time.Duration
+	slate    func(api.ChannelID) SlateSource
 
 	handler http.Handler
 }
@@ -186,6 +203,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		timeline: o.Timeline,
 		clk:      o.Clock,
 		window:   o.Window,
+		slate:    o.Slate,
 	}
 
 	router := chi.NewRouter()
@@ -538,6 +556,20 @@ func (o *Origin) trackRef(w http.ResponseWriter, r *http.Request) (api.TrackRef,
 func (o *Origin) stream(w http.ResponseWriter, ref api.TrackRef, seg int64) {
 	reader, _, err := o.store.Read(ref, seg)
 	if err != nil {
+		if body, filled := o.regenerate(ref, seg); filled {
+			// A position inside a past filler span: nothing stored it (ARC-2)
+			// and the log says what it was, so it is generated again rather
+			// than refused (ARC-3, filler.go). It is whole by construction —
+			// there is no writer still appending to something that was
+			// computed — so it goes out with a length, which is the one way a
+			// regenerated segment's response differs from a stored one's.
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
 		// A segment that was never written and one that has been evicted past the
 		// window are the same answer to a client: 404, fall back (ADR-0012).
 		writeText(w, http.StatusNotFound, "no such segment\n")

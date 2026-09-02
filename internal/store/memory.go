@@ -321,6 +321,11 @@ type session struct {
 	// long as the session lives — which is a channel's pipeline run — so
 	// eviction would drop a segment from the tier and free nothing.
 	open map[openKey]*segment
+	// filler holds the positions MarkFiller has been told about and whose
+	// segments have not opened yet — see filler.go, which owns both halves of
+	// the mark and the argument for why the refusal it feeds sits where it
+	// does.
+	filler map[openKey]struct{}
 }
 
 // openKey identifies a segment within a session. The track is part of the key
@@ -436,7 +441,11 @@ func (s *session) CompleteSegment(track api.TrackID, seg int64) error {
 	// there.
 	s.finished(track, seg)
 
-	if !owed || s.store.through == nil {
+	if !owed || s.store.through == nil || target.generated() {
+		// A generated position is written to the ring and to nothing below it
+		// (AD-6): the archive holds real content only, and a read regenerates
+		// this span from the Configuration rather than fetching it back
+		// (ARC-2, ARC-3). See filler.go.
 		return nil
 	}
 	if writeErr := s.store.through.Put(ref, seg, data); writeErr != nil {
@@ -530,6 +539,7 @@ func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, sweep
 		state.firstOpened = seg
 	}
 	opened := newSegment()
+	opened.filler = s.claimFiller(track, seg)
 	state.segments[seg] = opened
 	state.highest = seg
 	state.started = true
@@ -623,6 +633,11 @@ type segment struct {
 	data      []byte
 	completed bool
 	abandoned bool
+	// filler is whether this position was generated rather than received. It is
+	// set once, when the segment opens, and read once, when it completes — so
+	// it needs no lock of its own and is stated here beside through, which is
+	// the field it decides.
+	filler bool
 	// through is whether the next tier has these bytes. It is a fact about the
 	// segment rather than about the call that completed it, which is the whole
 	// of what makes a failed handover retryable: "this call coalesced the
@@ -714,6 +729,16 @@ func (s *segment) complete() ([]byte, bool, error) {
 	s.completed = true
 	s.ready.Broadcast()
 	return s.data, true, nil
+}
+
+// generated reports whether this position carries slate rather than ingested
+// media, which is what the durable tiers refuse (AD-6). It takes the segment's
+// lock for the same reason every other reader of these fields does, rather than
+// because the field can change under it.
+func (s *segment) generated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.filler
 }
 
 // wroteThrough records that the next tier has the segment's bytes, so completing

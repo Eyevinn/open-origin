@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.filler.appearance.color: must be a six-digit RGB hex triple such as "#1a2b3c", got "0xff0000"

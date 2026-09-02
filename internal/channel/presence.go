@@ -70,6 +70,28 @@ import (
 // not taken: it would spend pkg/api vocabulary on a distinction whose two sides
 // page the same operator with the same response.
 //
+// That is what fill is, and the condition attached to it is the whole of the
+// paragraph above: FILLER is reported for a track set the loss detector has
+// decided to fill, and never for one that is merely starved. Starvation is
+// evidence about the input; the fill decision is a statement about the output,
+// and only the second can say what is going out. So a channel whose ladder dies
+// still reads DEGRADED until loss.go's timeout and hysteresis have run, and it
+// reads FILLER from the moment they have — including before the first slate unit
+// arrives, because by then the channel has committed to producing one and the
+// decision is what an operator is watching for.
+//
+// DEGRADED narrows exactly as promised, and no further. It keeps the partial
+// case, which AD-5 makes the common one: video live and audio filled is a
+// channel serving real media, and calling it FILLER would tell an operator the
+// programme is off air when most of it is not.
+//
+// A filled track stays flagged missing. It is producing — that is the point of
+// filling it — but not from the ingest, and "which of my renditions lost its
+// input" is the question the per-track gauge exists to answer. It is also what
+// keeps FILLER stable once slate is flowing: the units the generator hands to
+// saw would otherwise clear every starvation clause on the next tick and walk
+// the channel back to LIVE while nothing real had returned.
+//
 // STOPPED wins. A channel being torn down is not a content condition, so the sink
 // returns on its context before it consults a deadline (see consume): a deliberate
 // stop cannot flicker through DEGRADED on its way down.
@@ -116,6 +138,14 @@ type presence struct {
 	// last produced. Recovery clears it on the next accepted unit.
 	stalled map[api.TrackID]bool
 
+	// filled is which tracks the loss detector has switched to the generator
+	// (GEN-7). It is set from outside rather than derived here, because the
+	// thresholds that produce it are the operator's and this file's clauses are
+	// the node's: presence says a track is not producing, loss.go says how long
+	// the channel puts up with that, and one of the two has to be downstream of
+	// the other for the pair to agree.
+	filled map[api.TrackID]bool
+
 	// missed is the later packager verdict. It remains separate from stalled so
 	// operational liveness does not alter when media is completed short or when a
 	// SegmentsMissing span opens.
@@ -132,24 +162,46 @@ type presence struct {
 // known to be openable: the writer records it as the Configuration's opening
 // condition, and a writer or a packager that then failed to build would have left a
 // metric claiming a channel is live that never was. announce is the second half.
-func newPresence(report monitor.Reporter, tracks []trackSpec, absent map[api.TrackID]bool) *presence {
+func newPresence(report monitor.Reporter, tracks []trackSpec,
+	absent, filled map[api.TrackID]bool) *presence {
+
 	p := &presence{
 		report:   report,
 		at:       map[api.TrackID]int64{},
 		lastSeen: map[api.TrackID]time.Time{},
 		missing:  map[api.TrackID]bool{},
 		stalled:  map[api.TrackID]bool{},
+		filled:   map[api.TrackID]bool{},
 		missed:   map[api.TrackID]bool{},
 	}
-	p.state = monitor.ChannelLive
+
+	// Both conditions are computed here rather than through reassess, which
+	// reports as it goes: a tracker whose generation may still fail to build
+	// must not have said anything.
+	//
+	// filled is the fill decision already in force, and it is why a filled
+	// channel that reconfigures does not flicker through LIVE. The tracker is
+	// scoped to a Configuration and a reconfiguration builds a new one, but the
+	// outage that opened the fill is the same outage — so the decision crosses
+	// the boundary with the sink's detector and arrives here as an opening
+	// condition, exactly as the degraded start policy's absences do.
+	degraded, fills := false, 0
 	for _, track := range tracks {
-		p.missing[track.id] = absent[track.id]
-		if absent[track.id] {
-			// Opened thinner than it was declared. Computed here rather than
-			// through reassess, which reports as it goes: a tracker whose
-			// generation may still fail to build must not have said anything.
-			p.state = monitor.ChannelDegraded
+		p.filled[track.id] = filled[track.id]
+		p.missing[track.id] = absent[track.id] || filled[track.id]
+		degraded = degraded || p.missing[track.id]
+		if p.filled[track.id] {
+			fills++
 		}
+	}
+
+	switch {
+	case fillState(len(tracks), fills) == monitor.ChannelFiller:
+		p.state = monitor.ChannelFiller
+	case degraded:
+		p.state = monitor.ChannelDegraded
+	default:
+		p.state = monitor.ChannelLive
 	}
 	return p
 }
@@ -206,6 +258,31 @@ func (p *presence) checkStarvation(now time.Time, silenceAfter time.Duration) {
 	p.publish(p.reassess())
 }
 
+// starving is the per-track verdict reassess last reached: the relative,
+// absolute and missed-deadline clauses already merged into one answer per
+// declared track. It is what loss.go's timeout is gated on, so that GEN-7 never
+// reaches for the generator over a track this file considers healthy.
+//
+// It returns the live map rather than a copy, on the ownership rule this whole
+// type rests on: one goroutine — the sink's consume loop — is what calls saw,
+// checkStarvation and the detector's evaluate, so a defensive copy every tick
+// would be garbage allocated against a caller that cannot exist. Read-only by
+// contract, like every other map handed across an edge in this package.
+func (p *presence) starving() map[api.TrackID]bool { return p.missing }
+
+// fill records the loss detector's per-track decision and reassesses.
+//
+// The map is the detector's and is only read here. Tracks the Configuration does
+// not declare are ignored for the same reason missedDeadline's are: reassess
+// walks the declared set and never this map's keys, so nothing outside the
+// generation can invent a track into it.
+func (p *presence) fill(filled map[api.TrackID]bool) {
+	for track := range p.missing {
+		p.filled[track] = filled[track]
+	}
+	p.publish(p.reassess())
+}
+
 // missedDeadline records that the packager's backstop completed a segment short
 // for this track, and reassesses.
 //
@@ -225,8 +302,9 @@ func (p *presence) missedDeadline(track api.TrackID) {
 }
 
 // reassess is the whole rule: a track is missing when the channel's leading segment
-// has moved a whole segment past it or its own deadline has fired, and a channel
-// with any missing track is degraded.
+// has moved a whole segment past it, its own deadline has fired, or the generator
+// is standing in for its input; and a channel with any missing track is degraded,
+// unless the generator is standing in for every one of them, which is FILLER.
 //
 // It reports each track whose presence changed as it goes, and returns the channel
 // state that follows, so the two can never describe different track sets.
@@ -240,6 +318,7 @@ func (p *presence) reassess() api.ChannelState {
 	}
 
 	degraded := false
+	filled := 0
 	for track := range p.missing {
 		at, produced := p.at[track]
 		// A track that has produced nothing yet keeps whatever it was opened
@@ -255,11 +334,24 @@ func (p *presence) reassess() api.ChannelState {
 		// is sufficient evidence. They also apply to a track that has produced
 		// nothing yet only when another owner established that fact; neither the
 		// silence clock nor the packager deadline can start without a first unit.
-		missing = missing || p.stalled[track] || p.missed[track]
+		//
+		// A filled track joins them rather than replacing them: it is producing,
+		// from the generator, and the fill is precisely the admission that its
+		// input is not.
+		missing = missing || p.stalled[track] || p.missed[track] || p.filled[track]
 		p.set(track, missing)
 		degraded = degraded || missing
+		if p.filled[track] {
+			filled++
+		}
 	}
 
+	// FILLER outranks DEGRADED because it is the more specific true statement
+	// about the same channel, and loss.go owns the three-way rule so the two
+	// files cannot drift on where the boundary between them is.
+	if fillState(len(p.missing), filled) == monitor.ChannelFiller {
+		return monitor.ChannelFiller
+	}
 	if degraded {
 		return monitor.ChannelDegraded
 	}

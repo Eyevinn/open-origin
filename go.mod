@@ -17,6 +17,7 @@ require (
 	cuelang.org/go v0.17.1
 	github.com/Comcast/gots/v3 v3.0.1
 	github.com/Eyevinn/dash-mpd v0.17.0
+	github.com/Eyevinn/hi264 v0.10.0
 	github.com/Eyevinn/hls-m3u8 v0.6.5
 	github.com/Eyevinn/mp4ff v0.55.0
 	github.com/go-chi/chi/v5 v5.3.1

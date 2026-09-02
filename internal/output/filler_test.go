@@ -1,0 +1,443 @@
+package output
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// This file holds AD-6's read edge to the one standard that means anything: the
+// bytes a catch-up read produces are compared against bytes captured while the
+// span was live, from a run that actually filled — a real generator, the real
+// packager, the real writer, the real store — rather than against a second call
+// to the generator, which would prove only that a pure function is pure.
+//
+// The comparison is made across two nodes, not two moments on one. The live run
+// keeps its store; the read is served by a second Origin over an *empty* store
+// that shares only the timeline. So "regenerated from (Configuration, grid
+// instant) alone" is the literal arrangement rather than a claim about one, and
+// a regeneration that quietly read a byte back from anywhere has nowhere to
+// read it from.
+
+// fillerChunk is the CMAF chunk target both the live run and the regeneration
+// package at — five chunks to a 2 s segment, so the assertion below has several
+// fragments to disagree in rather than one.
+const fillerChunk = 500 * time.Millisecond
+
+// filledSpan is the fixture's filler span, in grid positions: [spanFrom,
+// spanTo) of the Configuration originEpoch opens.
+var (
+	spanFrom = firstSegment
+	spanTo   = firstSegment + 4
+)
+
+// slateParamSets is a real, parseable 1280x720 AVC High parameter-set pair —
+// its own literal bytes rather than origin_test.go's, because the slate backend
+// decodes the SPS to lay a picture on it and a fixture that only had to satisfy
+// a codec-string renderer would exercise nothing but the refusal path.
+var slateParamSets = api.ParamSets{
+	Codec: api.CodecAVC,
+	Records: [][]byte{
+		{
+			0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10,
+			0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x83,
+			0x19, 0x60,
+		},
+		{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
+	},
+}
+
+// filledChannel is one live run that filled: the log it wrote, the store it
+// wrote into, and the generator it filled with.
+type filledChannel struct {
+	events    *timeline.InProcess
+	segments  *store.Memory
+	generator api.SlateGenerator
+	grid      api.GridConfig
+	track     api.TrackID
+}
+
+// fillLive drives a filler span the way internal/channel's deliverFilled drives
+// one: the position is marked, the generator is asked for it one position at a
+// time with the elapsed the overlay clock reads, and the units go to the same
+// packager an ingested unit would.
+//
+// It is spelt out here rather than reached for through internal/channel because
+// this package must not depend on that one, and because the four calls that
+// matter — MarkFiller, PublishFiller, Generate, Push — are exactly what a
+// reader needs to see to check that the read side is inverting the same thing
+// the write side did.
+func fillLive(t *testing.T) filledChannel {
+	t.Helper()
+
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	gridConfig := api.GridConfig{
+		SegmentDuration:   2 * timing.VideoTimescale,
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}
+	writer, err := NewWriter(t.Context(), WriterOptions{
+		Channel:     "ch-a",
+		ConfigID:    1,
+		Store:       segments,
+		Timeline:    events,
+		Checkpoints: events,
+		Clock:       timing.NewScriptedClock(originEpoch),
+		Grid:        gridConfig,
+		Tracks:      []api.TrackID{"v720"},
+		Inits: []Init{{
+			Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: slateParamSets},
+			Data: []byte("video-init-bytes"),
+		}},
+		Anchor: api.TimingAnchor{PTS: 0, At: originEpoch},
+		Window: 60 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	grid, err := timing.NewGrid(gridConfig, fillerChunk)
+	if err != nil {
+		t.Fatalf("NewGrid: %v", err)
+	}
+	pack, err := packager.New(packager.Options{
+		Writer: writer,
+		Tracks: []packager.TrackSpec{{
+			ID: "v720", Kind: paramsets.KindVideo,
+			Timescale: timing.VideoTimescale, ParamSets: slateParamSets,
+		}},
+		Clock: timing.NewScriptedClock(originEpoch),
+	})
+	if err != nil {
+		t.Fatalf("packager.New: %v", err)
+	}
+
+	generator := slate.New(slate.Options{})
+	target := api.SlateTarget{
+		Track: "v720", Timescale: timing.VideoTimescale,
+		Grid: gridConfig, ParamSets: slateParamSets,
+	}
+	anchor := timing.Anchor{PTS: 0, Timescale: timing.VideoTimescale, At: gridConfig.AvailabilityStart}
+
+	if err := writer.PublishFiller(true, timing.InstantOfSegment(gridConfig, spanFrom)); err != nil {
+		t.Fatalf("PublishFiller(open): %v", err)
+	}
+	for seg := spanFrom; seg < spanTo; seg++ {
+		units, genErr := generator.Generate(target, api.SlateSpan{
+			FirstSegment: seg, Segments: 1,
+			Elapsed: timing.InstantOfSegment(gridConfig, seg).
+				Sub(timing.InstantOfSegment(gridConfig, spanFrom)),
+		})
+		if genErr != nil {
+			t.Fatalf("Generate(%d): %v", seg, genErr)
+		}
+		writer.MarkFiller("v720", seg)
+		for _, unit := range units {
+			if err := pack.Push(timing.GridUnit{
+				Unit: unit, Grid: grid, Anchor: anchor, Segment: seg,
+			}); err != nil {
+				t.Fatalf("Push(%d): %v", seg, err)
+			}
+		}
+	}
+	if err := pack.Close(); err != nil {
+		t.Fatalf("packager.Close: %v", err)
+	}
+	if err := writer.PublishFiller(false, timing.InstantOfSegment(gridConfig, spanTo)); err != nil {
+		t.Fatalf("PublishFiller(close): %v", err)
+	}
+
+	return filledChannel{
+		events: events, segments: segments, generator: generator,
+		grid: gridConfig, track: "v720",
+	}
+}
+
+// viewNode is the second node: an origin over an empty store, sharing only the
+// log. It holds no byte of the span it is about to answer for.
+func (f filledChannel) viewNode(t *testing.T) *Origin {
+	t.Helper()
+
+	origin, err := NewOrigin(OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: f.events,
+		Clock:    timing.NewScriptedClock(originEpoch.Add(time.Hour)),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+		Slate: func(api.ChannelID) SlateSource {
+			return SlateSource{Generator: f.generator, Chunk: fillerChunk}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	return origin
+}
+
+// captured is the segment as it was while the span was live, read back off the
+// store the live run wrote into.
+func (f filledChannel) captured(t *testing.T, seg int64) []byte {
+	t.Helper()
+
+	reader, size, err := f.segments.Read(
+		api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: f.track}, seg)
+	if err != nil {
+		t.Fatalf("the live run did not store position %d: %v", seg, err)
+	}
+	body := make([]byte, size)
+	if _, readErr := reader.ReadAt(body, 0); readErr != nil && readErr != io.EOF {
+		t.Fatalf("reading position %d back: %v", seg, readErr)
+	}
+	return body
+}
+
+// TestAPastFillerSpanIsRegeneratedByteIdenticalToWhatWasServedLive is the
+// acceptance criterion.
+//
+// Every differing byte is located rather than counted, and the assertion is
+// that each one lies inside a moof's sequence_number — internal/packager's
+// running fragment counter, which is a function of how much that fragmenter had
+// already written and not of the grid position (see filler.go). Anything else
+// that drifted — a sample byte, a tfdt, a trun duration, a styp — is a byte at
+// an offset this test does not excuse, and it fails by offset.
+func TestAPastFillerSpanIsRegeneratedByteIdenticalToWhatWasServedLive(t *testing.T) {
+	live := fillLive(t)
+	origin := live.viewNode(t)
+
+	for seg := spanFrom; seg < spanTo; seg++ {
+		want := live.captured(t, seg)
+
+		body, response := get(t, origin, "/channels/ch-a/1/v720/"+decimal(seg)+".m4s")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET filled position %d = %d: %s", seg, response.Code, body)
+		}
+		if got, want := response.Header().Get("Content-Type"), "video/mp4"; got != want {
+			t.Errorf("Content-Type = %q, want %q", got, want)
+		}
+		if got := response.Header().Get("Content-Length"); got == "" {
+			t.Error("a regenerated segment was served without a Content-Length; it is whole by construction")
+		}
+
+		assertOnlyFragmentCountersDiffer(t, seg, want, body)
+	}
+}
+
+// assertOnlyFragmentCountersDiffer compares two encodings of one segment and
+// names every byte that differs.
+func assertOnlyFragmentCountersDiffer(t *testing.T, seg int64, want, got []byte) {
+	t.Helper()
+
+	if len(want) != len(got) {
+		t.Fatalf("position %d: regenerated %d bytes, live was %d", seg, len(got), len(want))
+	}
+	counters := sequenceNumberFields(want)
+	if len(counters) == 0 {
+		t.Fatalf("position %d: the live segment carries no moof at all", seg)
+	}
+
+	identical := true
+	for i := range want {
+		if want[i] == got[i] {
+			continue
+		}
+		identical = false
+		if !counters[i] {
+			t.Errorf("position %d: byte %d differs (live %#x, regenerated %#x) and is not a "+
+				"fragment sequence number — the slate itself was not regenerated identically",
+				seg, i, want[i], got[i])
+		}
+	}
+	if identical {
+		// Not a failure: it is what happens when the live fragmenter's counter
+		// happened to line up. Worth saying, because a test that can pass two
+		// ways should say which one it took.
+		t.Logf("position %d regenerated byte for byte, counters included", seg)
+	}
+}
+
+// sequenceNumberFields marks the four bytes of every mfhd's sequence_number.
+//
+// It scans for the box name rather than decoding, deliberately: a decode-and-
+// re-encode comparison would compare mp4ff's opinion of the bytes twice and
+// could agree about a segment neither node actually served. An mfhd is
+// size(4) + "mfhd" + version/flags(4) + sequence_number(4), so the field is at
+// the box name's offset + 8.
+func sequenceNumberFields(segment []byte) map[int]bool {
+	fields := map[int]bool{}
+	for at := 0; ; {
+		next := bytes.Index(segment[at:], []byte("mfhd"))
+		if next < 0 {
+			return fields
+		}
+		start := at + next + 8
+		for i := start; i < start+4 && i < len(segment); i++ {
+			fields[i] = true
+		}
+		at = at + next + 4
+	}
+}
+
+// TestAPositionOutsideEveryFillerSpanIsNotRegenerated is the gate on the
+// projection: the archive holds real content, so a live position that has left
+// this node is a 404 and never a picture invented to stand in for it.
+//
+// It is the assertion that would catch a regeneration keyed on "the store does
+// not have it" rather than on the log — which would answer for every evicted
+// position of every channel with slate.
+func TestAPositionOutsideEveryFillerSpanIsNotRegenerated(t *testing.T) {
+	live := fillLive(t)
+	origin := live.viewNode(t)
+
+	for _, seg := range []int64{spanFrom - 1, spanTo, spanTo + 10} {
+		body, response := get(t, origin, "/channels/ch-a/1/v720/"+decimal(seg)+".m4s")
+		if response.Code != http.StatusNotFound {
+			t.Errorf("GET live position %d = %d (%d bytes), want 404 — only a filled position is regenerated",
+				seg, response.Code, len(body))
+		}
+	}
+}
+
+// TestARegenerationWithNoSlateSourceIs404 is the posture a node takes when it
+// was not given a generator: it does not guess one, because a channel's
+// appearance is the operator's and a picture chosen here would be a different
+// picture from the one that went out live.
+func TestARegenerationWithNoSlateSourceIs404(t *testing.T) {
+	live := fillLive(t)
+
+	origin, err := NewOrigin(OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: live.events,
+		Clock:    timing.NewScriptedClock(originEpoch.Add(time.Hour)),
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	_, response := get(t, origin, "/channels/ch-a/1/v720/"+decimal(spanFrom)+".m4s")
+	if response.Code != http.StatusNotFound {
+		t.Errorf("GET a filled position with no slate source = %d, want 404", response.Code)
+	}
+}
+
+// TestTheOverlayClockIsCountedFromTheSpanAndNotFromThePosition pins the one
+// number the read side has to reconstruct rather than read.
+//
+// The first position of a span and every later one carry the same picture
+// except for the overlay's digits, so a regeneration that passed a zero elapsed
+// — or the position's own instant since the epoch — would produce a valid
+// segment of the right length with the wrong clock burnt into it. This asserts
+// the two are different pictures in the first place, which is what makes the
+// byte comparison above able to tell them apart.
+func TestTheOverlayClockIsCountedFromTheSpanAndNotFromThePosition(t *testing.T) {
+	live := fillLive(t)
+
+	first := live.captured(t, spanFrom)
+	later := live.captured(t, spanTo-1)
+	if bytes.Equal(first, later) {
+		t.Fatal("two positions of one span carry identical bytes; the overlay clock is not in the picture, " +
+			"so the byte comparison cannot see an elapsed that was reconstructed wrongly")
+	}
+}
+
+// TestTheRealStoreStillAnswersToTheFillerMark is the structural assertion
+// writer.go's fillerMarker needs: the interface is satisfied by a type
+// assertion, so a rename on either side would otherwise turn the whole refusal
+// into a silent no-op and every test above would still pass — the archive would
+// simply be holding slate.
+func TestTheRealStoreStillAnswersToTheFillerMark(t *testing.T) {
+	session, err := store.NewMemory(store.Options{}).OpenWrite(t.Context(),
+		api.WriteScope{Channel: "ch-a", ConfigID: 1})
+	if err != nil {
+		t.Fatalf("OpenWrite: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	if _, marks := session.(fillerMarker); !marks {
+		t.Fatal("internal/store's write session no longer implements fillerMarker; " +
+			"the durable tiers would hold every filled position and nothing would say so")
+	}
+}
+
+// TestAFillerSpanChangesNoManifestByte is ARC-3's regenerability invariant read
+// over a span that has both producers in it: a manifest is a function of (grid
+// config, init segments, timeline events, interval), and a filler span adds
+// rows to the events without adding anything to any of the four documents.
+//
+// That is the whole of "the timeline is unbroken". A filler span opens no
+// Interval and closes none — internal/channel's fill.go argues why — so there
+// is no period to break, no discontinuity to declare, and no EXT-X-GAP to
+// advertise. Asserting it as byte equality against the same log without the two
+// rows is stronger than reading the documents for the absence of a tag, because
+// it also catches a renderer that started listing one position differently
+// because a row it did not recognise went past.
+func TestAFillerSpanChangesNoManifestByte(t *testing.T) {
+	origin, written := fixture(t)
+	at := "?nowMS=" + millis(originEpoch.Add(6*time.Second))
+
+	documents := []string{
+		"/channels/ch-a/dash/manifest.mpd",
+		"/channels/ch-a/dash/timeline.mpd",
+		"/channels/ch-a/hls/index.m3u8",
+		"/channels/ch-a/hls/v720.m3u8",
+	}
+	before := make(map[string][]byte, len(documents))
+	for _, document := range documents {
+		body, response := get(t, origin, document+at)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", document, response.Code, body)
+		}
+		before[document] = body
+	}
+
+	grid := api.GridConfig{
+		SegmentDuration:   2 * timing.VideoTimescale,
+		Timescale:         timing.VideoTimescale,
+		AvailabilityStart: timing.Epoch(),
+	}
+	if err := written.writer.PublishFiller(true, timing.InstantOfSegment(grid, firstSegment+1)); err != nil {
+		t.Fatalf("PublishFiller(open): %v", err)
+	}
+	if err := written.writer.PublishFiller(false, timing.InstantOfSegment(grid, firstSegment+2)); err != nil {
+		t.Fatalf("PublishFiller(close): %v", err)
+	}
+
+	// The rows are in the log the manifests are projected from, or the equality
+	// below would hold for the reason that nothing happened.
+	events, err := written.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	rows := 0
+	for _, event := range events {
+		if api.KindOf(event.Type()) == api.KindFiller {
+			rows++
+		}
+	}
+	if rows != 2 {
+		t.Fatalf("the log carries %d filler rows, want 2", rows)
+	}
+
+	for _, document := range documents {
+		body, response := get(t, origin, document+at)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s after the span = %d: %s", document, response.Code, body)
+		}
+		if !bytes.Equal(body, before[document]) {
+			t.Errorf("%s changed when a filler span was recorded:\n--- before\n%s\n--- after\n%s",
+				document, before[document], body)
+		}
+	}
+}

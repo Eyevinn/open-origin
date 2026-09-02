@@ -92,6 +92,12 @@ type trackSpec struct {
 	// when nobody declared it.
 	language string
 
+	// width, height and channels are the format this track was declared to
+	// carry, or zero. They are read exactly once, by GEN-5's cold start, and
+	// never again: a Configuration is what the stream said it was, and these
+	// exist only for the channel that has no stream to ask yet.
+	width, height, channels int
+
 	// input and address are where this track was declared to come from. They
 	// exist for one message: a channel rejected because a declared track never
 	// arrived has to name the address that produced nothing, because that is the
@@ -159,6 +165,25 @@ type SinkOptions struct {
 	// replay. It is stated by whatever built the ingest — see channel.Options —
 	// and it is what turns on the anchoring stage's pacing.
 	Live bool
+
+	// Filler is GEN-7's three thresholds, already translated out of the channel
+	// document. Its zero value fills nothing on a clock: LossTimeout <= 0 leaves
+	// only the transport's own verdict, which is what a caller that has nothing
+	// to say about slate means.
+	Filler fillerPolicy
+
+	// FrameRate is the grid's frame rate as the operator declared it, and the
+	// zero Rational for the channel that declared none. It is GEN-5's switch:
+	// a channel that stated it — and, with it, every track's coded size or
+	// channel count, which internal/config makes inseparable — opens a
+	// Configuration on the declaration when nothing arrives, and one that did
+	// not still reaches the start deadline's failure by name.
+	FrameRate api.Rational
+
+	// Slate is the second producer (GEN-4/AD-1): where a filled track's units
+	// come from. Nil never fills, which is what the sink did before this seam
+	// existed and what a test that is not about filler still wants.
+	Slate api.SlateGenerator
 
 	// Report receives the MON-11 SLIs. Nil reports nothing.
 	Report monitor.Reporter
@@ -259,6 +284,12 @@ type Sink struct {
 	// into" is still the question an operator and a test both ask, and the answer
 	// is not zero just because the writer closed.
 	configID api.ConfigID
+
+	// detector is GEN-7's decision and slate is GEN-4's switchover; both are in
+	// fill.go, and both outlive the generation. See there for why a fill has to
+	// cross a Configuration boundary intact.
+	detector *lossDetector
+	slate    slateState
 }
 
 // NewSink returns the write chain for one channel.
@@ -269,6 +300,7 @@ func NewSink(o SinkOptions) *Sink {
 		absent:        map[api.TrackID]bool{},
 		unpackageable: map[api.TrackID]bool{},
 		occupied:      unoccupied,
+		slate:         newSlateState(),
 	}
 }
 
@@ -408,6 +440,13 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
 				continue
 			}
 			s.presence.checkStarvation(now, s.starvationThreshold())
+			// Before the backstop, not after: a position the generator is about
+			// to fill must not first be given up on. The two are the same
+			// cadence and this is the only ordering between them that lets a
+			// filled channel keep a timeline with no hole in it (GEN-4).
+			if err := s.fillLost(now); err != nil {
+				return err
+			}
 			if err := s.current.packager.CheckDeadlines(now); err != nil {
 				return err
 			}
@@ -641,6 +680,7 @@ func (s *Sink) openWithHeld(ctx context.Context) error {
 		return err
 	}
 	s.current, s.configID = generation, generation.configID
+	s.adoptFills()
 
 	held := s.held
 	s.held = nil
@@ -672,8 +712,20 @@ func (s *Sink) openWithHeld(ctx context.Context) error {
 // Configuration at all — decideAbsent answers that with the strict rejection
 // naming every declared input, whatever the policy says, because a Configuration
 // is a track set and an empty one is not one.
+//
+// Unless the operator described it instead. A channel that declared its format
+// reaches a different verdict here, and reaches it sooner: it opens the
+// Configuration it was declared and goes on air on slate (GEN-5). That is the
+// first question asked below, because for such a channel none of the reasoning
+// above applies — there is no description to wait for.
 func (s *Sink) decideOnDeadline(ctx context.Context, now time.Time) error {
-	if s.started.IsZero() || now.Sub(s.started) < s.startGrace() {
+	if s.started.IsZero() {
+		return nil
+	}
+	if s.coldStartDue(now) {
+		return s.coldStart(ctx, now)
+	}
+	if now.Sub(s.started) < s.startGrace() {
 		return nil
 	}
 	if s.observed.complete(s.presentTracks()) {
@@ -691,6 +743,66 @@ func (s *Sink) decideOnDeadline(ctx context.Context, now time.Time) error {
 		// instead of handing output.NewWriter a zero grid.
 		return nil
 	}
+	return s.openWithHeld(ctx)
+}
+
+// coldStartDue reports whether this is a channel that may open a Configuration
+// it was declared rather than told, and has waited long enough to.
+//
+// Three conditions, and each one is a different sentence. The declaration is
+// what separates a channel that may synthesise its ladder from one that must
+// still fail loudly (see generation.go). A generator has to exist, because a
+// Configuration opened with nothing to fill it would be a channel that went on
+// air to serve nothing. And nothing may have arrived: a channel that has begun
+// to describe itself is discovering its format, and the start grace is what
+// waits for the rest of that description — synthesising over the top of it would
+// be answering a question the stream is in the middle of answering.
+func (s *Sink) coldStartDue(now time.Time) bool {
+	return s.options.FrameRate.Num > 0 && s.options.Slate != nil &&
+		s.observed.grid == (timing.Grid{}) &&
+		!now.Before(s.started.Add(s.coldStartGrace()))
+}
+
+// coldStartGrace is how long a declaring channel waits before it synthesises:
+// its own loss timeout, and the start grace only for a channel that switched the
+// clock-driven timeout off.
+//
+// The loss timeout and not the start grace, because the two waits are for
+// different things. The start grace waits for the *stream to describe itself* —
+// five segments of it, generously, since a slow PSI cadence is not a fault — and
+// a channel that wrote its format down has nothing to wait for. What is left to
+// establish is only that the input is not delivering, which is precisely the
+// question GEN-7's loss timeout answers everywhere else in this package, and
+// answering it with a second number would be a second threshold for one fact.
+// At the schema's defaults that is two segments, so a channel with no feed is
+// serving slate inside the ten seconds GEN-5 asks for rather than at the end of
+// the ten the start deadline spends.
+func (s *Sink) coldStartGrace() time.Duration {
+	if s.options.Filler.LossTimeout > 0 {
+		return s.options.Filler.LossTimeout
+	}
+	return s.startGrace()
+}
+
+// coldStart opens the declared Configuration and enters the fill that is already
+// true of it.
+//
+// The detector is built here rather than left to open, and it is built already
+// filled. A cold start is not a gap that has to time out — there is no ingest to
+// have lost — so the fill is the Configuration's opening condition, which is
+// what lets presence report FILLER on its first row instead of flickering
+// through LIVE for the one tick it would take a timeout to elapse. Recovery is
+// unaffected: no track has transitioned, so the first real media ends the fill
+// on the hysteresis alone, exactly as it would after any outage.
+func (s *Sink) coldStart(ctx context.Context, now time.Time) error {
+	observed, err := s.synthesise(now)
+	if err != nil {
+		return err
+	}
+	s.observed = observed
+
+	s.detector = newLossDetector(s.options.Filler, s.options.Report, s.options.Tracks, now)
+	s.detector.coldStart()
 	return s.openWithHeld(ctx)
 }
 
@@ -804,10 +916,35 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		return s.holdPending(ctx, placed)
 	}
 
+	// The fill runs up to meet returning media before the media is written, so
+	// the positions between where slate stood and where the feed came back are
+	// not left to nobody. Before the re-anchor as well as before the push: the
+	// tail of a filler span belongs to the Interval that was in force while it
+	// ran, not to the one the returning feed is about to open.
+	if err := s.fillToMeet(track, placed.Segment); err != nil {
+		return err
+	}
+
 	if placed.Boundary {
 		if err := s.reanchor(placed); err != nil {
 			return err
 		}
+	}
+
+	seenAt := placed.Unit.ArrivalTS
+	if seenAt.IsZero() {
+		seenAt = s.options.Clock.Now()
+	}
+	// The detector learns that real media is flowing here and nowhere else, which
+	// is what keeps a fill from ending itself: the generator's own units reach
+	// the packager through deliver below, and deliver never tells the detector
+	// anything. A quarantined epoch has already returned above, because media
+	// this Configuration cannot package is not media coming back.
+	if s.detector != nil {
+		s.detector.saw(track, seenAt)
+	}
+	if at, produced := s.slate.produced[track]; !produced || placed.Segment > at {
+		s.slate.produced[track] = placed.Segment
 	}
 
 	if placed.Segment < s.current.handover {
@@ -837,7 +974,18 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// boundary itself, which is a ConfigurationOpened row.
 		return nil
 	}
+	return s.deliver(placed, seenAt)
+}
 
+// deliver stamps the generation's identity onto a placed unit and hands it to the
+// packager.
+//
+// It is the half of push that does not care where the unit came from, and that is
+// AD-1 stated as a function: a generated unit and an ingested one arrive here
+// alike, are stamped with the same ConfigID and IntervalID, and reach the same
+// packager — so the store, the chunker, the spill and both manifest views cannot
+// tell which producer was on air, and never learn that a second one exists.
+func (s *Sink) deliver(placed timing.GridUnit, seenAt time.Time) error {
 	placed.ConfigID = s.current.configID
 	placed.IntervalID = s.current.interval
 	if err := s.current.packager.Push(placed); err != nil {
@@ -850,10 +998,6 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	// recorded on the same terms and for the same reason — it is a claim about
 	// content that exists, and it is not made until every track this
 	// Configuration describes has made it (see generation.wrote).
-	seenAt := placed.Unit.ArrivalTS
-	if seenAt.IsZero() {
-		seenAt = s.options.Clock.Now()
-	}
 	s.presence.saw(placed.Unit.TrackID, placed.Segment, seenAt)
 	s.current.wrote[placed.Unit.TrackID] = true
 	if len(s.current.wrote) == s.current.tracks &&
@@ -964,6 +1108,7 @@ func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) er
 		return err
 	}
 	s.current, s.configID, s.observed = generation, generation.configID, next
+	s.adoptFills()
 
 	for _, unit := range append(held, placed) {
 		if err := s.push(ctx, unit); err != nil {
@@ -1044,7 +1189,7 @@ func (s *Sink) closeGeneration() error {
 	if s.current == nil {
 		return nil
 	}
-	err := s.current.close()
+	err := errors.Join(s.closeFillerSpan(), s.current.close())
 	s.current, s.presence, s.published = nil, nil, ""
 
 	if s.options.Report != nil {
@@ -1062,7 +1207,7 @@ func (s *Sink) closeForReconfigure() error {
 	if s.current == nil {
 		return nil
 	}
-	err := s.current.closeForReconfigure()
+	err := errors.Join(s.closeFillerSpan(), s.current.closeForReconfigure())
 	s.current, s.presence, s.published = nil, nil, ""
 	return err
 }

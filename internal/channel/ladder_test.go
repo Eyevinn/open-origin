@@ -695,6 +695,20 @@ type recordingStates struct {
 	clk         timing.Clock
 	stamps      []time.Time
 	firstMissed time.Time
+
+	// exceeded is the max-filler alarm's last reported value and alarms is how
+	// many times it moved. The count is what proves the gauge is written on a
+	// change rather than on every tick the detector is evaluated on.
+	exceeded bool
+	alarms   int
+
+	// refused is every span the archive would not take.
+	refused []refusal
+
+	// filled is the grid positions the generator produced for each track, in
+	// order. Per track and not a count, because "which rendition was on slate,
+	// and over which positions" is what a partial loss looks like.
+	filled map[api.TrackID][]int64
 }
 
 type trackFlag struct {
@@ -705,7 +719,6 @@ type trackFlag struct {
 var _ monitor.Reporter = (*recordingStates)(nil)
 
 func (r *recordingStates) SegmentProduced(api.TrackID, int64, time.Time) {}
-func (r *recordingStates) SegmentRefused(api.TrackID, int64, error)      {}
 func (r *recordingStates) Dropped(monitor.Edge, int)                     {}
 func (r *recordingStates) QueueDepth(monitor.Edge, int)                  {}
 func (r *recordingStates) Anchored(string)                               {}
@@ -716,6 +729,28 @@ func (r *recordingStates) AVDrift(time.Duration)                         {}
 func (r *recordingStates) IngestJitter(string, time.Duration)            {}
 func (r *recordingStates) Reordered(string, int)                         {}
 func (r *recordingStates) FormatChanged(api.TrackID, int)                {}
+
+// filled counts the segments the generator produced, per track — GEN-4's
+// per-track fill counter as a test sees it.
+func (r *recordingStates) SegmentFilled(track api.TrackID, seg int64) {
+	if r.filled == nil {
+		r.filled = map[api.TrackID][]int64{}
+	}
+	r.filled[track] = append(r.filled[track], seg)
+}
+
+// SegmentRefused is recorded rather than discarded: a run that produced every
+// position it should have and had half of them refused is not a run that worked,
+// and the counter is the only evidence — the packager drops the span and the
+// channel keeps going (ING-12).
+func (r *recordingStates) SegmentRefused(track api.TrackID, seg int64, cause error) {
+	r.refused = append(r.refused, refusal{track: track, seg: seg, cause: cause})
+}
+
+func (r *recordingStates) FillerExceeded(exceeded bool) {
+	r.exceeded = exceeded
+	r.alarms++
+}
 
 func (r *recordingStates) SegmentMissed(api.TrackID, int64) {
 	if r.clk != nil && r.firstMissed.IsZero() {

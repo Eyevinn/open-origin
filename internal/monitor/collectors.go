@@ -92,6 +92,8 @@ type healthCollector struct {
 	segments      *prometheus.Desc
 	refused       *prometheus.Desc
 	missing       *prometheus.Desc
+	filled        *prometheus.Desc
+	fillerStuck   *prometheus.Desc
 	anchor        *prometheus.Desc
 	dropped       *prometheus.Desc
 	depth         *prometheus.Desc
@@ -140,6 +142,16 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_track_missing",
 			"1 while the track is declared and producing nothing, 0 while it is producing. The channel state says a ladder is degraded; this says which rendition, which is the next thing an operator needs and the one a channel-level gauge cannot carry.",
 			[]string{"channel", "track"}, nil,
+		),
+		filled: prometheus.NewDesc(
+			"fluxpackr_segments_filled_total",
+			"Segments the slate generator produced for the track instead of the ingest (GEN-4). Read beside fluxpackr_segments_produced_total it is the share of a channel's output that was filler, per rendition — which is what a partial loss looks like from the outside: video's counter flat while audio's climbs. It is also the archive's expected shortfall, because a filler segment is never stored (ARC-2). Absent until the track's first filled segment.",
+			[]string{"channel", "track"}, nil,
+		),
+		fillerStuck: prometheus.NewDesc(
+			"fluxpackr_filler_max_duration_exceeded",
+			"1 while the channel has been wholly on filler for longer than its configured maximum, 0 otherwise (GEN-7). This is the alarm an always-on channel needs and its own state cannot be: a channel serving slate is behaving correctly, and only the operator's threshold says when correct behaviour has gone on long enough to be a dead channel. Always present, so a channel that never reaches it is a zero rather than an absence.",
+			[]string{"channel"}, nil,
 		),
 		anchor: prometheus.NewDesc(
 			"fluxpackr_channel_anchor_nondeterministic",
@@ -289,6 +301,18 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 			out <- prometheus.MustNewConstMetric(
 				c.missing, prometheus.GaugeValue, value, name, string(track))
 		}
+
+		for track, count := range channel.filled {
+			out <- prometheus.MustNewConstMetric(
+				c.filled, prometheus.CounterValue, float64(count), name, string(track))
+		}
+
+		stuck := 0.0
+		if channel.fillerExceeded {
+			stuck = 1.0
+		}
+		out <- prometheus.MustNewConstMetric(
+			c.fillerStuck, prometheus.GaugeValue, stuck, name)
 
 		// Only once a generation has opened: before that the channel has no
 		// anchor, and a series describing one would be a claim about arithmetic

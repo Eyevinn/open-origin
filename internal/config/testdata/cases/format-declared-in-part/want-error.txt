@@ -1,0 +1,3 @@
+invalid configuration:
+  channels.news.inputs.main.tracks[0].resolution: must be set: channels.news.frameRate declares part of this channel's media format, and a channel goes on air before its first ingest only when all of it is declared; declare this too, or drop the format fields to keep the start deadline's failure by name
+  channels.news.inputs.main.tracks[1].channels: must be set: channels.news.frameRate declares part of this channel's media format, and a channel goes on air before its first ingest only when all of it is declared; declare this too, or drop the format fields to keep the start deadline's failure by name

@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -32,6 +34,11 @@ var (
 	_ packager.Reporter = (monitor.Reporter)(nil)
 	_ ingest.Reporter   = (monitor.Reporter)(nil)
 	_ timing.Reporter   = (monitor.Reporter)(nil)
+
+	// fillReporter is this package's own narrow slice rather than another
+	// package's, but the drift it can suffer is the same one: loss.go is handed
+	// whatever the sink was given, and the sink is given a monitor.Reporter.
+	_ fillReporter = (monitor.Reporter)(nil)
 )
 
 // Stages is the topology the hub supervises: a source, no transforms, and this
@@ -73,6 +80,63 @@ type Options struct {
 	// clock. See timing.StageOptions.PaceToArrival and
 	// TestOnlyALiveNodesChannelsArePaced.
 	Live bool
+
+	// Slates is the node's table of slate generators. Nil gets a table of this
+	// call's own, which is every caller with no second use for a channel's
+	// generator; the composition root hands one over because the delivery origin
+	// regenerates past filler spans with the same instance (see Slates).
+	Slates *Slates
+}
+
+// Slates is the node's table of channel slate generators: the one place a
+// config.FillerAppearance becomes a picture, and one instance per channel to
+// render it with.
+//
+// It is a table rather than a constructor because two callers need one
+// generator. This package fills a live span with it, and the delivery origin
+// regenerates a past one with it (output.SlateSource). A second generator built
+// from the same appearance would be a second translation to drift, and the
+// failure mode has no symptom: a valid segment, of the right length, showing a
+// different picture — which is exactly what an overlay switch honoured on one
+// side and not the other would produce. Sharing the instance also shares its
+// frame cache, so a regenerated position costs the encode the live span paid.
+//
+// A channel's entry is replaced when its appearance changes, so a reconfigure
+// renders what the operator now asks for and the table stays one entry per
+// channel rather than one per generation.
+type Slates struct {
+	mu    sync.Mutex
+	built map[api.ChannelID]slateEntry
+}
+
+// slateEntry is one channel's generator and the appearance it renders, kept
+// beside it because the appearance is what says whether the entry is still the
+// one the operator asked for.
+type slateEntry struct {
+	appearance config.FillerAppearance
+	generator  api.SlateGenerator
+}
+
+// NewSlates returns an empty table.
+func NewSlates() *Slates { return &Slates{built: map[api.ChannelID]slateEntry{}} }
+
+// For returns the generator a channel fills with, building it on first sight.
+//
+// It is answered from the ChannelConfig rather than from what any channel
+// happens to be running, so a node that packages nothing — a view role, or a
+// channel between restarts — resolves the same generator a filling one would.
+func (s *Slates) For(id api.ChannelID, cfg config.ChannelConfig) api.SlateGenerator {
+	appearance := cfg.Filler.Appearance
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if entry, built := s.built[id]; built && entry.appearance == appearance {
+		return entry.generator
+	}
+	generator := slate.New(slateAppearance(appearance))
+	s.built[id] = slateEntry{appearance: appearance, generator: generator}
+	return generator
 }
 
 // Stages returns the hub.Stages a node builds its channels with.
@@ -81,6 +145,10 @@ type Options struct {
 // the hub's StageOptions, which is what lets the hub rebuild a channel's whole
 // chain on a restart without learning what any of it is.
 func Stages(o Options) hub.Stages {
+	slates := o.Slates
+	if slates == nil {
+		slates = NewSlates()
+	}
 	return func(stage hub.StageOptions) (hub.Source, hub.Sink) {
 		var report monitor.Reporter
 		if o.Health != nil {
@@ -131,10 +199,112 @@ func Stages(o Options) hub.Stages {
 			StartGrace:      defaultStartGrace(stage.Config.SegmentDuration.Duration()),
 			AnchorSource:    anchorSource,
 			Live:            o.Live,
+			Filler:          fillerThresholds(stage.Config.Filler),
+			FrameRate:       declaredRate(stage.Config),
+			Slate:           slates.For(stage.ID, stage.Config),
 			Report:          announceRefusals(report, o.Logger, stage.ID),
 		})
 		return source, sink.Drain
 	}
+}
+
+// fillerThresholds is GEN-7's three durations as the detector states them.
+//
+// A translation and not a shared type, which is the whole of fillerPolicy's own
+// argument: the config plane validates and defaults these (#3) and this package
+// decides what to do about them, so a detector that imported the decoded shape
+// would make every test in loss_test.go construct a channel document to say "two
+// seconds".
+func fillerThresholds(cfg config.Filler) fillerPolicy {
+	return fillerPolicy{
+		LossTimeout: cfg.LossTimeout.Duration(),
+		Hysteresis:  cfg.Hysteresis.Duration(),
+		MaxDuration: cfg.MaxDuration.Duration(),
+	}
+}
+
+// declaredRate is GEN-5's switch: the grid's frame rate for a channel that
+// declared the whole of its media format, and the zero Rational for one that did
+// not.
+//
+// The whole of it, asked of internal/config rather than restated here, because
+// the rule that a declaration is all or nothing is the loader's — it is what the
+// loader refuses a half-declared channel by name against, and a second reading
+// of the same fact in this package would be a second answer to "may this channel
+// go on air before its first ingest".
+//
+// The syntax is the schema's "25" or "30000/1001", already validated, so a value
+// that does not parse here is a document that did not come through the loader.
+// It answers zero, which is the same answer as "declared nothing": the channel
+// keeps the start deadline's failure by name, which is the safe half of the two.
+func declaredRate(cfg config.ChannelConfig) api.Rational {
+	if !cfg.DeclaresFormat() {
+		return api.Rational{}
+	}
+
+	num, den, ratio := strings.Cut(cfg.FrameRate, "/")
+	if !ratio {
+		den = "1"
+	}
+	numerator, numErr := strconv.ParseInt(num, 10, 64)
+	denominator, denErr := strconv.ParseInt(den, 10, 64)
+	if numErr != nil || denErr != nil || numerator <= 0 || denominator <= 0 {
+		return api.Rational{}
+	}
+	return api.Rational{Num: numerator, Den: denominator}
+}
+
+// declaredSize is a video track's declared coded size, as the schema's
+// "WIDTHxHEIGHT". Zeroes for a track that declared none, which SynthesiseAVC
+// refuses by name if a cold start ever reaches it with them.
+func declaredSize(resolution string) (width, height int) {
+	w, h, sized := strings.Cut(resolution, "x")
+	if !sized {
+		return 0, 0
+	}
+	width, widthErr := strconv.Atoi(w)
+	height, heightErr := strconv.Atoi(h)
+	if widthErr != nil || heightErr != nil {
+		return 0, 0
+	}
+	return width, height
+}
+
+// slateAppearance is the operator's picture as internal/slate renders it.
+//
+// Everything that decides how the picture is *encoded* is deliberately absent:
+// resolution, frame rate and codec come from the live Configuration through
+// api.SlateTarget, which is what makes slate and live share one init (GEN-4).
+// What is here is only what an operator authored.
+//
+// A colour that is not six hex digits behind a hash reaches this as black. The
+// loader has already refused it by name (#3), so this is the belt rather than the
+// rule — and a slate that renders black is a better answer to an impossible value
+// than one that refuses to render at all on a channel whose input has just died.
+func slateAppearance(a config.FillerAppearance) slate.Options {
+	o := slate.Options{}
+	if a.Pattern == "color" {
+		o.Pattern = slate.PatternSolid
+		o.Colour = parseColour(a.Color)
+	}
+	if !a.Overlay {
+		// The schema defaults the field to true and the loader applies that
+		// default, so a false arriving here is an operator who turned the clock
+		// off — and until #13 it was a knob that validated and did nothing,
+		// which is worse than one that does not exist: an operator who sees the
+		// clock anyway cannot tell a broken setting from a stale slate.
+		o.Overlay = slate.OverlayNone
+	}
+	return o
+}
+
+// parseColour reads the schema's "#rrggbb".
+func parseColour(hex string) slate.Colour {
+	rgb, err := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 32)
+	if err != nil || len(hex) != 7 {
+		return slate.Colour{}
+	}
+	return slate.Colour{R: uint8(rgb >> 16), G: uint8(rgb >> 8), B: uint8(rgb)}
 }
 
 // inputs turns the ChannelConfig's inputs into what the composite source binds.
@@ -199,9 +369,17 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 				continue
 			}
 			seen[id] = true
+			width, height := declaredSize(declared.Resolution)
 			tracks = append(tracks, trackSpec{
 				id:   id,
 				kind: kindOf(declared.Kind),
+				// The declared format, for the channel that has not been fed
+				// yet (GEN-5). It is carried on every channel and read only by
+				// the cold start, because whether this channel is one is a
+				// question about the whole document rather than about a track.
+				width:    width,
+				height:   height,
+				channels: declared.Channels,
 				// The declared bitrate travels no other way. It is not in the
 				// stream and not in the boxes, so if it is dropped here the
 				// manifest states a heuristic and nothing says so.

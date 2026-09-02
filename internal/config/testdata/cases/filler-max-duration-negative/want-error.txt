@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.filler.maxDuration: must not be negative, got -30s (0 never declares the channel dead)

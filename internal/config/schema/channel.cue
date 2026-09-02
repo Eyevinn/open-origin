@@ -8,6 +8,8 @@
 // package at all.
 package schema
 
+import "time"
+
 #ChannelConfig: {
 	// template names a #ChannelTemplate this channel is built from. The
 	// template's fields are applied underneath the channel's own — the same
@@ -49,6 +51,31 @@ package schema
 	// restart through the existing reconcile path.
 	segmentDuration: *"2s" | #Duration
 
+	// frameRate is the video frame rate the channel's grid counts in, as an exact
+	// ratio: "25", "50", "30000/1001". It is optional, and declaring it is what
+	// lets a channel be on air before its first ingest (GEN-5).
+	//
+	// A channel that is receiving media never reads it. Codec, resolution and
+	// frame rate are discovered — a Configuration is what the stream said it was
+	// — and that is unchanged: this is what a channel synthesises a Configuration
+	// from while there is no stream to ask, and the first real media either
+	// matches what was synthesised, and is adopted with no boundary at all, or
+	// does not, and opens a new Configuration through the ordinary path.
+	//
+	// It belongs to the channel rather than to a track because the grid does: one
+	// Configuration has one frame rate, and a per-rendition spelling would be N
+	// answers to a question that has one.
+	//
+	// Declaring the format is all or nothing, and the loader says so. A channel
+	// that states a rate and leaves a rendition's resolution undeclared has
+	// described most of a format, which is not something to go on air with; a
+	// channel that declares none of it keeps today's contract exactly — the start
+	// deadline fails it by name rather than going on air with a ladder nobody
+	// declared. That is the whole distinction between a channel that may
+	// synthesise its ladder and one that must still fail loudly, and it is
+	// written in the document rather than inferred from behaviour.
+	frameRate?: string & =~"^[1-9][0-9]*(/[1-9][0-9]*)?$"
+
 	// chunkDuration is the CMAF chunk target: one moof plus mdat per chunk
 	// (PKG-2). It is delivery-only — each chunk becomes readable at the live edge
 	// the moment it is appended, and the store coalesces the chunks into one
@@ -78,12 +105,150 @@ package schema
 	// validation error rather than a silent fallback.
 	anchorSource: *"arrival-time" | "cmaf-ingest-tfdt" | "temi" | "smpte-timecode" | "coordinated-external"
 
+	// filler is the always-on-channel policy (GEN-7, GEN-1, GEN-8): how long a
+	// track may be silent before slate stands in for it, what that slate looks
+	// like, and what the packager does with a GOP that arrived broken.
+	//
+	// There is no on/off switch, and its absence is the decision. A channel whose
+	// input stops has to publish *something* on the next grid boundary — the
+	// alternative is a manifest that stops advancing, which every player treats as
+	// a stall rather than as a signal. So the question is never whether to fill,
+	// only what the fill looks like and how long the channel waits first. An
+	// operator who wants no slate configures a long lossTimeout; an operator who
+	// wants the channel to give up configures maxDuration.
+	//
+	// The block is defaulted whole, so examples/single-track.cue keeps validating
+	// with no edits and gets the behaviour a broadcast channel wants.
+	filler: #Filler & {
+		// The grid is passed in rather than reached for, because lossTimeout's
+		// default is a multiple of it — see #Filler._grid.
+		_grid: segmentDuration
+	}
+
 	// Positivity of the durations above, and the relation between chunkDuration
 	// and segmentDuration — a chunk target longer than a segment can never be
 	// met, because the segment closes first — are checked by the loader rather
 	// than asserted here: CUE cannot compare duration strings without a hidden
 	// assertion whose failure names the assertion instead of the field, and the
 	// loader can say both things in the operator's words.
+}
+
+// #Filler is one channel's slate policy. It is a definition rather than an
+// inline struct for #Input's reason — the block has a shape worth naming — and it
+// takes the channel's grid as a hidden field because one of its defaults is
+// derived from it.
+#Filler: {
+	// _grid is the channel's segmentDuration, supplied by whoever unifies this
+	// definition. It is hidden, so it neither appears in the effective rendering
+	// nor decodes into anything: it is a parameter, not a setting, and an operator
+	// who could set it could give the timeout below a unit unrelated to the grid
+	// the packager is publishing on.
+	_grid: #Duration
+
+	// lossTimeout is how long a track may deliver nothing before the channel fills
+	// it (GEN-7). It is per track and not per channel: video present with audio
+	// gone fills audio only, and the channel reports DEGRADED rather than FILLER.
+	//
+	// The default is two of *this channel's* segments rather than a number of
+	// seconds. One missed segment is a late arrival — reordering, a slow encoder,
+	// a burst absorbed by the ingest buffer — and two is an input that is not
+	// coming; that judgement is only meaningful in units of the grid, so a
+	// hardcoded "4s" would give a 6 s channel a timeout shorter than a single
+	// segment and declare loss during every normal segment's assembly.
+	//
+	// CUE parses duration strings and neither multiplies nor formats them, so the
+	// derivation is spelt out: parse the grid to nanoseconds, double it, and
+	// render it back in the largest unit that divides it exactly. The rendering
+	// step is what earns its keep — the two shorter spellings CUE admits are the
+	// grid concatenated with itself ("2s2s", which Go's ParseDuration reads as 4s)
+	// and a raw nanosecond count ("4000000000ns"), and both of those reach an
+	// operator through the effective rendering and GET /api/config looking like a
+	// bug. Any concrete value an operator writes replaces the whole derivation.
+	_twiceTheGrid: time.ParseDuration(_grid) * 2
+	lossTimeout: *[
+		if mod(_twiceTheGrid, 1_000_000_000) == 0 {"\(div(_twiceTheGrid, 1_000_000_000))s"},
+		if mod(_twiceTheGrid, 1_000_000) == 0 {"\(div(_twiceTheGrid, 1_000_000))ms"},
+		"\(_twiceTheGrid)ns",
+	][0] | #Duration
+
+	// hysteresis is how long a recovered track must keep delivering before the
+	// fill ends (GEN-7's debounce). Without it a source that drops one segment in
+	// three flaps the channel between live and filler at the rate of the fault,
+	// and every transition is a timeline event, a metric edge and — for players
+	// that resynchronise on one — a visible glitch. Five seconds is longer than
+	// any grid this schema's defaults produce, which is the property that matters:
+	// a recovery has to survive at least one full segment before it is believed.
+	//
+	// Zero is legal and means no debounce: the fill ends on the first real unit.
+	// It is a test-shaped value rather than an operational one, so it is permitted
+	// rather than defaulted.
+	hysteresis: *"5s" | #Duration
+
+	// maxDuration is how long a channel may stay on filler before it is declared
+	// dead and alarms (GEN-7, MON-11). Zero — the default — means never: a channel
+	// whose input is gone for a week keeps publishing slate, which is what a
+	// 24/7 FAST channel is for and what an operator who did not ask for a deadline
+	// gets.
+	//
+	// A positive value must be at least lossTimeout, checked by the loader: a
+	// deadline shorter than the wait that precedes it declares the channel dead
+	// before the first filler segment is published, which is not a shorter
+	// deadline but a different feature nobody asked for.
+	maxDuration: *"0s" | #Duration
+
+	// appearance is what the slate looks like (GEN-1).
+	appearance: #FillerAppearance
+
+	// gopPolicy is what the packager does when a segment's GOP arrived broken —
+	// a missing reference frame, a PTS gap, a truncated boundary (GEN-8). It is
+	// deliberately not a clause of the loss detector above: this decision is made
+	// at segment completion, on a channel whose input is still live, and the only
+	// invariant it serves is that a segment is either valid or not published.
+	//
+	// short publishes what actually decodes and lets the segment be under its
+	// nominal duration; pad repeats the last good frame to the boundary; splice
+	// fills the remainder from the slate generator. short is the default because
+	// it is the only one of the three that publishes nothing the encoder did not
+	// send — a short segment is legal in both manifest views, and a player that
+	// cannot tolerate one cannot tolerate a live edge either.
+	gopPolicy: *"short" | "pad" | "splice"
+}
+
+// #FillerAppearance is the picture the slate carries. It is not a rendition of
+// anything: resolution, framerate and codec all come from the live
+// Configuration, so that slate and live share one init segment (GEN-4) and the
+// switchover needs no player re-initialisation.
+#FillerAppearance: {
+	// pattern is the picture itself. bars is the SMPTE colour-bar pattern, which
+	// is the broadcast convention for "this is the equipment talking, not the
+	// programme"; color is a flat fill, which is what a channel that would rather
+	// look off-air than faulty asks for.
+	pattern: *"bars" | "color"
+
+	// color is the fill, as a six-digit RGB hex triple. It is read only when
+	// pattern is "color" and it is validated always: a colour that is a typo is a
+	// typo whether or not this channel is currently showing it, and a channel that
+	// switches pattern during an incident is a channel that would discover the
+	// typo at the worst moment.
+	//
+	// The hex form is checked by the loader rather than by a regexp here, for the
+	// reason the durations above are: a constraint on a field that also carries a
+	// default reports a typo twice — once as a conflict with the default the
+	// operator was replacing, once as the failed match — and the first of those
+	// two messages points at a value nobody wrote. #Bytes and #Track.language can
+	// hold their regexps because neither field has a default to conflict with.
+	color: *"#000000" | string
+
+	// overlay is the "No input HH:MM:SS" text and clock burnt into the slate
+	// (GEN-1). It is on by default because the single most useful fact on a slate
+	// is how long it has been up: an operator looking at a wall of monitors can
+	// tell a channel that just lost its feed from one that has been down since
+	// the small hours without reading a dashboard.
+	//
+	// It is the one part of the picture that is not a pure function of the
+	// Configuration, so it takes the clock as a parameter rather than reading one
+	// (AD-3) — which is what keeps a filler span regenerable byte-for-byte.
+	overlay: *true | bool
 }
 
 // #ChannelTemplate is a reusable ChannelConfig that channels are built from

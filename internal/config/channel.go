@@ -44,6 +44,15 @@ type ChannelConfig struct {
 	// Configuration and a restart.
 	SegmentDuration Duration `json:"segmentDuration"`
 
+	// FrameRate is the exact ratio the grid's frame rate is declared as —
+	// "25", "30000/1001" — or empty. Empty is the ordinary case: a Configuration
+	// is what the stream said it was. A channel that states it, and states a
+	// resolution or a channel count on every track beside it, is a channel that
+	// may open a Configuration before its first ingest and be on air on slate
+	// (GEN-5); one that states none of it still fails by name at its start
+	// deadline.
+	FrameRate string `json:"frameRate,omitempty"`
+
 	// ChunkDuration is the CMAF chunk target, delivery-only (PKG-2).
 	ChunkDuration Duration `json:"chunkDuration"`
 
@@ -58,6 +67,52 @@ type ChannelConfig struct {
 	// AnchorSource is how the channel establishes its PTS-to-grid map
 	// (ADR-0002).
 	AnchorSource string `json:"anchorSource"`
+
+	// Filler is the always-on-channel policy: when slate stands in for a lost
+	// input, what it looks like, and what a broken GOP does (GEN-7, GEN-1,
+	// GEN-8). It is a struct and not a pointer because the block is never
+	// absent — the schema defaults it whole, so every channel has one.
+	Filler Filler `json:"filler"`
+}
+
+// Filler is one channel's slate policy, decoded from the schema's #Filler.
+type Filler struct {
+	// LossTimeout is how long a track may deliver nothing before it is filled.
+	// Per track, not per channel: video present with audio gone fills audio only.
+	LossTimeout Duration `json:"lossTimeout"`
+
+	// Hysteresis is how long a recovered track must keep delivering before the
+	// fill ends. Zero is legal and means no debounce.
+	Hysteresis Duration `json:"hysteresis"`
+
+	// MaxDuration is how long the channel may stay on filler before it is
+	// declared dead and alarms (MON-11). Zero means never, which is the default:
+	// a 24/7 channel with no deadline is the case this feature exists for.
+	MaxDuration Duration `json:"maxDuration"`
+
+	// Appearance is what the slate looks like (GEN-1).
+	Appearance FillerAppearance `json:"appearance"`
+
+	// GOPPolicy is what the packager does with a segment whose GOP arrived
+	// broken (GEN-8): "short", "pad" or "splice". It is spelt GOPPolicy rather
+	// than GopPolicy because the initialism is one the codebase capitalises
+	// everywhere else it appears.
+	GOPPolicy string `json:"gopPolicy"`
+}
+
+// FillerAppearance is the picture the slate carries. Everything that decides how
+// the picture is *encoded* — resolution, framerate, codec — comes from the live
+// Configuration instead, so that slate and live share one init segment (GEN-4).
+type FillerAppearance struct {
+	// Pattern is "bars" (SMPTE colour bars) or "color" (a flat fill).
+	Pattern string `json:"pattern"`
+
+	// Color is the flat fill as a six-digit RGB hex triple. It is read only when
+	// Pattern is "color", and validated either way.
+	Color string `json:"color"`
+
+	// Overlay is the "No input HH:MM:SS" text and clock burnt into the slate.
+	Overlay bool `json:"overlay"`
 }
 
 // Input is one single-program transport stream and the tracks it contributes.
@@ -97,8 +152,17 @@ type Track struct {
 	// PID disambiguates two streams of one kind within one input.
 	PID *int `json:"pid,omitempty"`
 
-	// Codec is an optional expectation, validated and never required.
+	// Codec is an optional expectation, validated and never required. A
+	// cold-started channel is the one reader that uses it rather than alarming
+	// on it, because slate has to be coded as something (GEN-5).
 	Codec string `json:"codec,omitempty"`
+
+	// Resolution is a video track's declared coded size as "WIDTHxHEIGHT", and
+	// Channels an audio track's declared channel count. Both are empty in the
+	// ordinary case and are read only by the cold start, which has no stream to
+	// discover them from.
+	Resolution string `json:"resolution,omitempty"`
+	Channels   int    `json:"channels,omitempty"`
 }
 
 // Codecs lists the codecs a track may declare an expectation of, in schema order,
@@ -117,6 +181,78 @@ func Codecs() map[string]string {
 		"ac3":  "audio",
 		"eac3": "audio",
 	}
+}
+
+// ColdStartCodecs are the codecs this build can synthesise a Configuration for
+// before any media has arrived, keyed by the track kind each one carries: AVC
+// video and AAC audio, which are exactly the backends internal/slate has.
+//
+// It is stated here for the reason SupportedAnchorSource is. The schema ships
+// the whole codec vocabulary and this build implements two of it, so a channel
+// that declared HEVC and quietly got an AVC slate under a Configuration nothing
+// could decode is refused at load rather than discovered at three in the
+// morning. When M3's hi265 lands, this map grows and the schema is untouched.
+func ColdStartCodecs() map[string]string {
+	return map[string]string{"video": "avc", "audio": "aac"}
+}
+
+// DeclaresFormat reports whether this channel declared the whole of its media
+// format: the grid's frame rate, and for every track it declares, the coded size
+// or the channel count its parameter sets are built from.
+//
+// It is the distinction between a channel that may go on air before its first
+// ingest and one that must still fail by name at its start deadline (GEN-5), and
+// it is deliberately a property of the document rather than of a policy field.
+// The start deadline exists because a node started before media arrives cannot
+// know what ladder it would be serving; a channel that wrote the ladder down has
+// answered that, and one that did not has not.
+//
+// Whole, because half a declaration is not one — the loader refuses a partial
+// one by name, so a channel reaching here either declared all of it or none.
+func (c ChannelConfig) DeclaresFormat() bool {
+	stated, missing := c.formatLeaves("")
+	if len(stated) == 0 || len(missing) > 0 {
+		return false
+	}
+	synthesisable := ColdStartCodecs()
+	for _, name := range c.InputNames() {
+		for _, track := range c.Inputs[name].Tracks {
+			if track.Codec != "" && track.Codec != synthesisable[track.Kind] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// formatLeaves splits the cold-start declaration into the leaves this channel
+// stated and the ones it left out, both as configuration paths under prefix.
+//
+// The codec is not one of them, in either list. It is an expectation every
+// channel may already carry for its own reasons, so counting it as evidence of
+// a cold-start declaration would turn today's ordinary "codec: avc" into a
+// channel that suddenly owes a resolution.
+func (c ChannelConfig) formatLeaves(prefix string) (stated, missing []string) {
+	record := func(path string, declared bool) {
+		if declared {
+			stated = append(stated, path)
+			return
+		}
+		missing = append(missing, path)
+	}
+
+	record(prefix+"frameRate", c.FrameRate != "")
+	for _, name := range c.InputNames() {
+		for i, track := range c.Inputs[name].Tracks {
+			path := fmt.Sprintf("%sinputs.%s.tracks[%d]", prefix, name, i)
+			if track.Kind == "audio" {
+				record(path+".channels", track.Channels != 0)
+				continue
+			}
+			record(path+".resolution", track.Resolution != "")
+		}
+	}
+	return stated, missing
 }
 
 // AnchorArrivalTime is ADR-0002's fallback: the anchor is a GOP-start IDR's
@@ -230,11 +366,19 @@ func (c ChannelConfig) hash(includeLive bool) string {
 	_, _ = fmt.Fprintf(digest, "heartbeatInterval=%s\n", c.HeartbeatInterval)
 	_, _ = fmt.Fprintf(digest, "segmentDuration=%s\n", c.SegmentDuration)
 	_, _ = fmt.Fprintf(digest, "chunkDuration=%s\n", c.ChunkDuration)
+	_, _ = fmt.Fprintf(digest, "frameRate=%s\n", c.FrameRate)
 	if includeLive {
 		_, _ = fmt.Fprintf(digest, "window=%s\n", c.Window)
 	}
 	_, _ = fmt.Fprintf(digest, "startPolicy=%s\n", c.StartPolicy)
 	_, _ = fmt.Fprintf(digest, "anchorSource=%s\n", c.AnchorSource)
+	_, _ = fmt.Fprintf(digest, "filler.lossTimeout=%s\n", c.Filler.LossTimeout)
+	_, _ = fmt.Fprintf(digest, "filler.hysteresis=%s\n", c.Filler.Hysteresis)
+	_, _ = fmt.Fprintf(digest, "filler.maxDuration=%s\n", c.Filler.MaxDuration)
+	_, _ = fmt.Fprintf(digest, "filler.appearance.pattern=%s\n", c.Filler.Appearance.Pattern)
+	_, _ = fmt.Fprintf(digest, "filler.appearance.color=%s\n", c.Filler.Appearance.Color)
+	_, _ = fmt.Fprintf(digest, "filler.appearance.overlay=%t\n", c.Filler.Appearance.Overlay)
+	_, _ = fmt.Fprintf(digest, "filler.gopPolicy=%s\n", c.Filler.GOPPolicy)
 
 	// The inputs are folded in name order, and every leaf of every one of them:
 	// an address the hash ignored would be an operator moving a channel to a new
@@ -249,8 +393,10 @@ func (c ChannelConfig) hash(includeLive bool) string {
 			if track.PID != nil {
 				pid = fmt.Sprintf("%d", *track.PID)
 			}
-			_, _ = fmt.Fprintf(digest, "  track=%s kind=%s bandwidth=%d pid=%s codec=%s language=%s\n",
-				track.Name, track.Kind, track.Bandwidth, pid, track.Codec, track.Language)
+			_, _ = fmt.Fprintf(digest,
+				"  track=%s kind=%s bandwidth=%d pid=%s codec=%s language=%s resolution=%s channels=%d\n",
+				track.Name, track.Kind, track.Bandwidth, pid, track.Codec, track.Language,
+				track.Resolution, track.Channels)
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))[:configHashLength]

@@ -13,6 +13,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -165,11 +166,23 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		return nil, err
 	}
 
+	// GEN-7's machine, built once for the sink rather than once per generation.
+	// It is seeded at the opening instant so that a channel nothing ever arrives
+	// on fills on the loss timeout after it opened rather than on the loss
+	// timeout after the epoch, and it is *not* rebuilt by a reconfiguration: an
+	// outage that a format change interrupts is one outage, and rebuilding here
+	// would end the fill and re-open it a tick later (see fill.go).
+	if s.detector == nil {
+		s.detector = newLossDetector(s.options.Filler, s.options.Report,
+			s.options.Tracks, s.options.Clock.Now())
+	}
+
 	// The presence tracker is built before the writer because the writer needs the
 	// state it derives: a Configuration that opened without a declared track is
 	// degraded from its first row, and a log that said LIVE and then DEGRADED at
-	// one instant would record a transition that never happened.
-	presence := newPresence(s.options.Report, s.options.Tracks, s.absent)
+	// one instant would record a transition that never happened. A fill already in
+	// force is the same kind of opening condition, and it arrives the same way.
+	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled)
 
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
@@ -226,7 +239,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	presence.announce()
 	s.presence, s.published = presence, presence.State()
 
-	return &generation{
+	generation := &generation{
 		configID: configID,
 		grid:     observed.grid,
 		writer:   writer,
@@ -236,7 +249,31 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		handover: timing.SegmentAt(observed.grid.Config(), published.At),
 		wrote:    make(map[api.TrackID]bool, len(specs)),
 		tracks:   len(specs),
-	}, nil
+	}
+
+	// Which of this Configuration's tracks the generator can stand in for, asked
+	// once here rather than once per outage. It reads s.current, so it runs after
+	// the caller has installed the generation — see openWithHeld and
+	// commitReconfigure, which are the two callers and both do.
+	return generation, nil
+}
+
+// timescaleOn is the media timescale a declared track counts its samples in: the
+// one the operator stated, or TIME-2's derivation from the kind — the
+// Configuration's own for video, 48000 for audio.
+//
+// It is a method rather than a line inside describeTrack because the slate seam
+// needs the same number for the same track (api.SlateTarget.Timescale), and two
+// derivations of it would be two chances to lay a generated frame on a grid the
+// live media is not on.
+func (t trackSpec) timescaleOn(grid timing.Grid) int64 {
+	if t.timescale != 0 {
+		return t.timescale
+	}
+	if t.kind == paramsets.KindVideo {
+		return grid.Config().Timescale
+	}
+	return timing.AudioTimescale
 }
 
 // nextConfigID is the projection. It runs over the channel's own events, because a
@@ -409,14 +446,9 @@ func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Gri
 		return packager.TrackSpec{}, output.Init{}, fmt.Errorf("channel: track %s is not declared", id)
 	}
 
-	timescale := track.timescale
-	if timescale == 0 {
-		timescale = timing.AudioTimescale
-		if track.kind == paramsets.KindVideo {
-			timescale = grid.Config().Timescale
-		}
+	spec := packager.TrackSpec{
+		ID: id, Kind: track.kind, Timescale: track.timescaleOn(grid), ParamSets: sets,
 	}
-	spec := packager.TrackSpec{ID: id, Kind: track.kind, Timescale: timescale, ParamSets: sets}
 	data, err := packager.InitSegment(spec)
 	if err != nil {
 		return packager.TrackSpec{}, output.Init{}, err
@@ -489,4 +521,104 @@ func trackNames(tracks []trackSpec) []api.TrackID {
 		ids = append(ids, track.id)
 	}
 	return ids
+}
+
+// GEN-5 is the other way a generation opens: not from what the stream said,
+// because nothing has said anything, but from what the operator declared.
+//
+// A channel configured and not yet fed should be on air. Everything a
+// Configuration is made of — the grid, the track set, each track's parameter
+// sets — is derivable from a channel document that states its format, so a
+// declaring channel opens one, adopts the fill decision that is already true of
+// it, and serves slate through the same packager, store and manifest views live
+// media would have reached. Nothing downstream learns that its Configuration was
+// declared rather than discovered.
+//
+// # Why this does not repeal the start deadline
+//
+// README's Quickstart argues the contract this sits beside: a node started
+// before media arrives fails the channel by name "rather than going on air with
+// a ladder nobody knows is thin". That reasoning is untouched, and the
+// distinction it turns on is now in the document. A channel that declared its
+// frame rate, each rendition's coded size and each audio track's channel count
+// has said what ladder it would be serving; a channel that declared none of it
+// has not, and reaches decideAbsent exactly as before. internal/config refuses
+// half a declaration by name, so those are the only two kinds of channel there
+// are.
+//
+// # Adoption, both ways, through the paths that already exist
+//
+// When media arrives it meets push, which compares the epoch it carries against
+// what this observation describes — the same byte comparison every other unit
+// gets. Sets that match are not a change, so no boundary is minted, the init is
+// the one already stored, and the fill ends on GEN-7's hysteresis as it would
+// after any outage. Sets that differ are a reconfiguration: a new ConfigID, a
+// new init, a ConfigurationOpened row, on the path ADR-0008 already owns. There
+// is no third case and no code here for either of them, which is the point.
+//
+// The test that decides between them is the parameter sets and not the grid,
+// because the sets are what an init is built from. A stream whose records are
+// byte-identical to the synthesised ones and whose frame rate is not the
+// declared one would keep the declared grid — it is unreachable in practice,
+// since these records are hi264's and no encoder writes them, and it is the one
+// place where "matching" is narrower than "the same format".
+
+// synthesise builds the Configuration a declaring channel opens on, from the
+// declaration and the grid instant alone.
+//
+// Both inputs are stable, which is what GEN-5 means by stable across restarts:
+// the records are a pure function of the declared format (internal/slate), the
+// grid's origin is the epoch (TIME-1), and the only thing the instant decides is
+// where the numbering takes over. So a restart projects the same ConfigID out of
+// the log and stores the same init under it rather than minting a namespace
+// every time the process comes up.
+func (s *Sink) synthesise(at time.Time) (observation, error) {
+	grid, err := timing.NewGrid(api.GridConfig{
+		SegmentDuration:   s.gridDuration(),
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         s.options.FrameRate,
+		AvailabilityStart: timing.Epoch(),
+	}, s.options.ChunkDuration)
+	if err != nil {
+		return observation{}, undeclarableFormat(err)
+	}
+
+	// The identity map, pinned at the boundary the channel is starting in. An
+	// anchor exists to carry an encoder's arbitrary clock onto the grid
+	// (ADR-0002), and there is no encoder here: slate counts in grid time, so
+	// PTS and grid position are the same number and the anchor says exactly
+	// that. It is pinned at the current boundary rather than at the epoch
+	// because the anchor is also where this Configuration's numbering takes
+	// over, and a Configuration that took its numbering over in 1970 would
+	// render a Period fifty-five years long.
+	position := timing.SegmentAt(grid.Config(), at)
+	observed := observation{
+		grid: grid,
+		anchor: timing.Anchor{
+			PTS:       grid.PresentationStart(position),
+			Timescale: timing.VideoTimescale,
+			At:        timing.InstantOfSegment(grid.Config(), position),
+		},
+		sets: make(map[api.TrackID]api.ParamSets, len(s.options.Tracks)),
+	}
+
+	for _, track := range s.options.Tracks {
+		sets, err := synthesiseTrack(track, grid)
+		if err != nil {
+			return observation{}, unsynthesisableTrack(track.id, err)
+		}
+		observed.sets[track.id] = sets
+	}
+	return observed, nil
+}
+
+// synthesiseTrack is the per-track derivation, dispatched on the kind the
+// operator declared rather than on a codec read off a stream there is none of.
+// internal/config refuses a declared codec this build cannot code slate for, so
+// the two arms here are the two the document can reach.
+func synthesiseTrack(track trackSpec, grid timing.Grid) (api.ParamSets, error) {
+	if track.kind == paramsets.KindAudio {
+		return slate.SynthesiseAAC(int(track.timescaleOn(grid)), track.channels)
+	}
+	return slate.SynthesiseAVC(track.width, track.height, grid.Config().FrameRate)
 }

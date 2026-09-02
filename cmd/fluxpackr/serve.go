@@ -149,6 +149,11 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	channelCtx, stopChannels := context.WithCancel(context.Background())
 	defer stopChannels()
 
+	// The node's slate generators, built here rather than inside the stages
+	// because two things need the same one: a channel fills a live span with it,
+	// and the origin below regenerates a past one with it (channel.Slates).
+	slates := channel.NewSlates()
+
 	channels := hub.New(hub.Options{
 		Config: cfg,
 		Clock:  clock,
@@ -158,6 +163,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Timeline: events,
 			Health:   health,
 			Logger:   logger,
+			Slates:   slates,
 			// A served node reads live sources: it binds the sockets an encoder
 			// is sending to, in real time, on the one SystemClock above. Nothing
 			// below here can derive that — a replay harness binds the same kind
@@ -183,17 +189,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Logger:    logger,
 	})
 
-	// The delivery origin is a projection over the store and the timeline, not a
-	// handle on the running channels: it is handed the same two objects the hub
-	// writes through and reaches into the hub for nothing (ARC-3). That is why it
-	// is constructed here beside them and not inside the hub.
-	origin, err := output.NewOrigin(output.OriginOptions{
-		Store:    segments,
-		Timeline: events,
-		Clock:    clock,
-		Window:   channelWindow(configs),
-		Metrics:  metrics,
-	})
+	origin, err := newOrigin(segments, events, clock, configs, slates, metrics)
 	if err != nil {
 		return err
 	}
@@ -766,6 +762,56 @@ func mebibytes(bytes int64) int64 {
 // compared against a number the operator actually wrote down, so "over it at
 // all" is the honest trigger.
 const ramOnlyWindowWarning = 1 << 30
+
+// newOrigin builds the delivery origin: a projection over the store and the
+// timeline, not a handle on the running channels — it is handed the same two
+// objects the hub writes through and reaches into the hub for nothing (ARC-3).
+//
+// It is a function rather than a struct literal inside serve because the wiring
+// is the part that has to be tested. Every piece of the filler read path was
+// correct and covered while this one call supplied none of it, so a node 404'd
+// a filler span it had itself just served and no test could see it (#15). A
+// delivery edge a test can build is one where that gap fails by name.
+func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Clock,
+	configs *config.Store, slates *channel.Slates, metrics *monitor.Metrics) (*output.Origin, error) {
+
+	return output.NewOrigin(output.OriginOptions{
+		Store:    segments,
+		Timeline: events,
+		Clock:    clock,
+		Window:   channelWindow(configs),
+		Slate:    channelSlate(configs, slates),
+		Metrics:  metrics,
+	})
+}
+
+// channelSlate resolves what a past filler span is regenerated from: the
+// generator the channel fills with, and the chunk cadence its segments were
+// packaged at (output.SlateSource).
+//
+// The generator comes out of the node's table rather than being built here, so
+// the origin answers with the very instance internal/channel filled with. Both
+// halves are read from the live snapshot per request, the shape channelWindow
+// takes for the same reason — and the cadence has to come from the same
+// snapshot the channel's sink took it from, or a regenerated segment would be
+// divided into a different number of fragments than the live one was.
+//
+// A channel this node holds no configuration for gets the zero source, which is
+// the 404 a node with no generator gives: nothing here invents an appearance for
+// a channel nobody declared, and a request naming one puts no entry in the table.
+func channelSlate(configs *config.Store, slates *channel.Slates) func(api.ChannelID) output.SlateSource {
+	return func(id api.ChannelID) output.SlateSource {
+		cfg, _ := configs.Current()
+		declared, configured := cfg.Channels[id]
+		if !configured {
+			return output.SlateSource{}
+		}
+		return output.SlateSource{
+			Generator: slates.For(id, declared),
+			Chunk:     declared.ChunkDuration.Duration(),
+		}
+	}
+}
 
 // channelWindow resolves a channel's advertised live window from the live
 // configuration snapshot, read per request.

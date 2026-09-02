@@ -36,22 +36,29 @@ const testPartition = 5 // partitionSize(testD)
 type recordingReporter struct {
 	mu sync.Mutex
 
-	evicted       []int64
-	resident      []int
-	depth         []time.Duration
-	spillResident map[api.TrackID]int64
-	written       []int64
-	refused       []int64
+	evicted []int64
+	// evictedSegments is how many segments each of those evictions actually
+	// dropped, recorded beside the partition it came with. It is what a
+	// per-segment delete path would show up in: a partition that evicts fewer
+	// segments than were written into it lost some of them somewhere else
+	// (filler_test.go, ARC-2).
+	evictedSegments []int
+	resident        []int
+	depth           []time.Duration
+	spillResident   map[api.TrackID]int64
+	written         []int64
+	refused         []int64
 }
 
 func newRecordingReporter() *recordingReporter {
 	return &recordingReporter{spillResident: map[api.TrackID]int64{}}
 }
 
-func (r *recordingReporter) PartitionEvicted(_ api.TrackRef, partition int64, _ int) {
+func (r *recordingReporter) PartitionEvicted(_ api.TrackRef, partition int64, segments int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.evicted = append(r.evicted, partition)
+	r.evictedSegments = append(r.evictedSegments, segments)
 }
 
 func (r *recordingReporter) Resident(_ api.TrackRef, segments int) {

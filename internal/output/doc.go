@@ -11,7 +11,10 @@
 // package, and cmd/fluxpackr goldens the list for that reason.
 //
 // It does not own where bytes live. The writer decides when a segment begins and
-// what a boundary means; internal/store decides keys, tiers, and eviction. Nor
+// what a boundary means; internal/store decides keys, tiers, and eviction. The
+// one position it materialises rather than fetches is a past filler span, which
+// nothing stored (ARC-2) and which filler.go regenerates from the log the same
+// way a manifest is rendered from it. Nor
 // does it own the control surface: /healthz, /readyz, /metrics and /api/* belong
 // to internal/monitor, and this package's contribution to SEC-1 is structural —
 // it hands each server its own handler, so a control route cannot reach the

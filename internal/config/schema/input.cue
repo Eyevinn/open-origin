@@ -83,5 +83,25 @@ package schema
 	// resolution and framerate are always discovered — a Configuration is what the
 	// stream said it was — so declaring one asks for a mismatch to be alarmed, not
 	// for a value to be used.
+	//
+	// The one exception is a channel that has never been fed, which has no stream
+	// to discover anything from: the two fields below, with the channel's
+	// frameRate, are what it synthesises a Configuration from until media arrives
+	// (GEN-5). A declared codec is read there too, because slate is coded and
+	// this build codes avc and aac.
 	codec?: "avc" | "hevc" | "aac" | "ac3" | "eac3"
+
+	// resolution is a video track's coded size, as "WIDTHxHEIGHT". It is the
+	// per-rendition half of the channel's frameRate: declared together, the two
+	// are what a cold start synthesises this rendition's parameter sets from, and
+	// declared apart they are a validation error rather than a channel that goes
+	// on air knowing half a format.
+	resolution?: string & =~"^[1-9][0-9]*x[1-9][0-9]*$"
+
+	// channels is an audio track's channel count, and is the audio half of the
+	// same declaration. One and two are the layouts this build fills: a
+	// multichannel layout is a different element sequence in the silence frame
+	// rather than a longer one (GEN-3), so it is a committed asset and a case in
+	// internal/slate rather than a wider bound here.
+	channels?: int & >=1 & <=2
 }

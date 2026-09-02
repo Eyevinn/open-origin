@@ -88,6 +88,11 @@ func TestTheConfigHashCoversEveryField(t *testing.T) {
 			// operator move a channel to a new multicast group with nothing
 			// happening.
 			distinct.Set(reflect.ValueOf(map[string]Input{"hi": distinctInput()}))
+		case reflect.Struct:
+			// The same argument, for the other composite field. Filler is the
+			// only struct in ChannelConfig, so the type is named rather than
+			// walked; a second one would fail here and be added beside it.
+			distinct.Set(reflect.ValueOf(distinctFiller()))
 		default:
 			t.Fatalf("ChannelConfig.%s is a %s, which this test does not know how to vary;\n"+
 				"teach it, then confirm Hash folds the field in", field.Name, field.Type)
@@ -133,6 +138,8 @@ func TestRestartHashCoversEveryFieldButTheLiveOnes(t *testing.T) {
 			distinct.SetInt(int64(7 * time.Second))
 		case reflect.Map:
 			distinct.Set(reflect.ValueOf(map[string]Input{"hi": distinctInput()}))
+		case reflect.Struct:
+			distinct.Set(reflect.ValueOf(distinctFiller()))
 		default:
 			t.Fatalf("ChannelConfig.%s is a %s, which this test does not know how to vary;\n"+
 				"teach it, then confirm RestartHash's treatment of the field is deliberate",
@@ -190,13 +197,60 @@ func distinctInput() Input {
 			AllowSources: []string{"10.0.0.1"},
 		},
 		Tracks: []Track{{
-			Name:      "v1080",
-			Kind:      "video",
-			Bandwidth: 5_000_000,
-			Language:  "sv",
-			PID:       &pid,
-			Codec:     "avc",
+			Name:       "v1080",
+			Kind:       "video",
+			Bandwidth:  5_000_000,
+			Language:   "sv",
+			PID:        &pid,
+			Codec:      "avc",
+			Resolution: "1920x1080",
 		}},
+	}
+}
+
+// distinctFiller is a filler policy with every field away from its schema
+// default, so a leaf the hash forgot is a leaf the test below can see.
+func distinctFiller() Filler {
+	return Filler{
+		LossTimeout: Duration(9 * time.Second),
+		Hysteresis:  Duration(7 * time.Second),
+		MaxDuration: Duration(15 * time.Minute),
+		Appearance:  FillerAppearance{Pattern: "color", Color: "#1a2b3c", Overlay: false},
+		GOPPolicy:   "splice",
+	}
+}
+
+// TestTheConfigHashCoversEveryFillerLeaf is TestTheConfigHashCoversEveryInputLeaf
+// for the other composite field, and it exists for the same reason: varying the
+// struct reflectively proves it is folded in at all, and nothing more. A hash
+// that folded in lossTimeout and not gopPolicy would let an operator switch the
+// GEN-8 policy with the packager keeping the old one, on a reconcile that
+// reported success.
+func TestTheConfigHashCoversEveryFillerLeaf(t *testing.T) {
+	baseline := ChannelConfig{Filler: distinctFiller()}
+	reference := baseline.Hash()
+
+	variations := map[string]func(*Filler){
+		"lossTimeout":        func(f *Filler) { f.LossTimeout = Duration(11 * time.Second) },
+		"hysteresis":         func(f *Filler) { f.Hysteresis = Duration(2 * time.Second) },
+		"maxDuration":        func(f *Filler) { f.MaxDuration = 0 },
+		"appearance.pattern": func(f *Filler) { f.Appearance.Pattern = "bars" },
+		"appearance.color":   func(f *Filler) { f.Appearance.Color = "#000000" },
+		"appearance.overlay": func(f *Filler) { f.Appearance.Overlay = true },
+		"gopPolicy":          func(f *Filler) { f.GOPPolicy = "pad" },
+	}
+
+	for leaf, vary := range variations {
+		t.Run(leaf, func(t *testing.T) {
+			filler := distinctFiller()
+			vary(&filler)
+
+			mutated := ChannelConfig{Filler: filler}
+			if mutated.Hash() == reference {
+				t.Errorf("changing filler.%s did not change the hash;\n"+
+					"fold the leaf into Hash, or reconcile will treat an edit to it as no edit", leaf)
+			}
+		})
 	}
 }
 
@@ -221,6 +275,8 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"tracks[0].language":   func(i *Input) { i.Tracks[0].Language = "en-GB" },
 		"tracks[0].pid":        func(i *Input) { i.Tracks[0].PID = &otherPID },
 		"tracks[0].codec":      func(i *Input) { i.Tracks[0].Codec = "hevc" },
+		"tracks[0].resolution": func(i *Input) { i.Tracks[0].Resolution = "1280x720" },
+		"tracks[0].channels":   func(i *Input) { i.Tracks[0].Channels = 2 },
 		"an added track":       func(i *Input) { i.Tracks = append(i.Tracks, Track{Name: "a", Kind: "audio", Bandwidth: 1}) },
 	}
 

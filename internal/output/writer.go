@@ -434,6 +434,63 @@ func (w *Writer) PublishState(state api.ChannelState) error {
 	})
 }
 
+// PublishFiller records the channel switching between its two producers: the
+// generator taking a track over (GEN-4) and the ingest taking it back.
+//
+// The instant is the caller's rather than a clock reading, because both rows
+// name a *grid boundary* — the first position slate filled, and the position
+// after the last one it filled. A follower replaying the log regenerates the
+// span from those two numbers (ARC-3), and a clock reading would put the span's
+// edges a fraction of a segment away from any position it could regenerate.
+//
+// The ConfigID is this writer's, which is what makes a filler span belong to one
+// Configuration: a reconfiguration that interrupts a fill closes the span here
+// and the next Configuration opens its own, so no row ever spans two grids.
+//
+// It is not part of api.OutputWriter, for the reason PublishState is not: which
+// producer is on air is a channel-level fact rather than a protocol-shape
+// decision, and nothing on the read side has to know it to render a manifest.
+func (w *Writer) PublishFiller(filling bool, at time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return nil
+	}
+	if filling {
+		return w.record(api.FillerOpened{ConfigID: w.configID, From: at})
+	}
+	return w.record(api.FillerClosed{ConfigID: w.configID, To: at})
+}
+
+// fillerMarker is the store's half of AD-6, declared here rather than imported:
+// the frozen api.SegmentWriteSession has no filler verb and must not grow one,
+// so the concrete hot tier carries the method and this package names the slice
+// of it that it calls. internal/store's filler.go argues why the mark is a
+// position rather than a scope, and origin_test asserts that the real store
+// still answers to this name.
+//
+// A store that does not implement it keeps every position, which is the honest
+// behaviour for a tier that was never told which ones were generated — a
+// write-only archive adapter, or a test double.
+type fillerMarker interface {
+	MarkFiller(track api.TrackID, seg int64)
+}
+
+// MarkFiller declares that a grid position about to be written carries
+// generated slate, so the durable tiers refuse it (AD-6, ARC-2) and a read of
+// the span regenerates it from the Configuration instead (ARC-3).
+//
+// It returns nothing, for the reason internal/store's MarkFiller does: the mark
+// describes a segment that does not exist yet, and a channel whose input has
+// just died is not helped by a fill that fails because a store declined to be
+// told something.
+func (w *Writer) MarkFiller(track api.TrackID, seg int64) {
+	if marker, marks := w.segments.(fillerMarker); marks {
+		marker.MarkFiller(track, seg)
+	}
+}
+
 // RecordMissing appends a span the packager's deadline backstop could not
 // produce.
 //

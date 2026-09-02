@@ -1,0 +1,722 @@
+package channel
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/mp4ff/mp4"
+
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// GEN-4 read as tests. Every one of them runs the real Sink over the committed
+// capture, kills the ladder by stopping the feed, and moves the injected clock —
+// so nothing here is a stub standing in for the generator or the detector, and
+// the parameter sets the slate is coded against are the ones ffmpeg wrote.
+//
+// The metric and timeline assertions are here rather than in the verification
+// suite (#11) on purpose. This is the change that can go wrong quietly: a
+// switchover that numbers its positions one out, hands a player a second init, or
+// leaves channel_state on DEGRADED is a channel that reads healthy in every
+// lifecycle indicator while nothing downstream of it works. The assertions are
+// what make that visible, so they live in the change that could break them.
+
+// slateStep is how long the harness gives the sink per tick in the tests that
+// measure a cadence rather than a verdict. See starveWithin.
+const slateStep = 150 * time.Millisecond
+
+// fillTimeout and fillHysteresis are this file's thresholds: the schema's own
+// derivation for the timeout — two of this channel's segments — and a shorter
+// hysteresis than the schema's five seconds, because these tests assert what a
+// recovery does rather than how long an operator waits before believing one.
+const (
+	fillTimeout    = 2 * sinkSegment
+	fillHysteresis = 2 * sinkSegment
+)
+
+// filled is the sink declaration these tests run under: GEN-7's thresholds and
+// the in-process generator behind them.
+func filled(o *SinkOptions) {
+	o.Filler = fillerPolicy{LossTimeout: fillTimeout, Hysteresis: fillHysteresis}
+	o.Slate = slate.New(slate.Options{})
+}
+
+// startFilledLadder puts the four-rendition ladder on air with slate behind it.
+func startFilledLadder(t *testing.T) *starvedRun {
+	t.Helper()
+	return startLadderWith(t, filled)
+}
+
+// TestAFilledTrackEntersTheSinkUnderTheLiveConfiguration is the first acceptance
+// criterion and the one every other one rests on: what the generator produced
+// reached the store as ordinary segments of the live Configuration, on the grid,
+// under the live init.
+//
+// The three facts are asserted separately because they fail separately. A wrong
+// ConfigID writes into a namespace no document advertises; a wrong grid position
+// writes a segment whose number names another instant; a second init is a player
+// re-initialisation at the switchover, which is the one thing GEN-4 exists to
+// avoid.
+func TestAFilledTrackEntersTheSinkUnderTheLiveConfiguration(t *testing.T) {
+	run := startFilledLadder(t)
+	run.feed(ladderFixture(readFixture(t)))
+	run.starve(20 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	positions := run.states.filled["v720"]
+	if len(positions) == 0 {
+		t.Fatalf("the ladder stopped for 20s and nothing was filled; states: %v", run.states.states)
+	}
+
+	grid := ladderGrid()
+	for _, seg := range positions[:len(positions)-1] {
+		// The last one is still open when the channel stops, so it is the one
+		// position whose bytes are not yet in the store.
+		data := readSegment(t, run, "v720", seg)
+		if got, want := decodeTime(t, data), uint64(seg*grid.SegmentDuration); got != want {
+			t.Errorf("filled position %d of v720 carries tfdt %d, want the grid's own %d (TIME-3)",
+				seg, got, want)
+		}
+	}
+
+	// One init, byte for byte. The generator was handed the live records through
+	// api.SlateTarget.ParamSets, so the packager built no second one and the
+	// stored init is still the version the Configuration opened with.
+	before, err := run.segments.ReadInit(ladderRef("v720"), firstInitVersion)
+	if err != nil {
+		t.Fatalf("reading v720's init: %v", err)
+	}
+	if _, err := run.segments.ReadInit(ladderRef("v720"), firstInitVersion+1); err == nil {
+		t.Errorf("a filler span stored a second init for v720; a player crossing the "+
+			"switchover would have to load it (%d bytes in v1)", len(before))
+	}
+}
+
+// TestLiveToFillerToLiveIsOneUnbrokenRun is the criterion a player experiences:
+// across the whole cycle the numbering never skips a position and never repeats
+// one.
+//
+// Both halves matter and they fail in opposite directions. A skipped position is
+// a hole — an EXT-X-GAP in HLS and a 404 in a $Number$ DASH Period — and a
+// repeated one is an overlap the archive cannot resolve at harvest (ADR-0004).
+func TestLiveToFillerToLiveIsOneUnbrokenRun(t *testing.T) {
+	const outage = 20 * time.Second
+
+	units := ladderFixture(readFixture(t))
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(outage)
+	run.feed(afterOutage(units, outage))
+	run.starve(2 * sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if len(run.states.filled["v720"]) == 0 {
+		t.Fatalf("nothing was filled across a %s outage; states: %v", outage, run.states.states)
+	}
+
+	for _, track := range ladderTrackIDs() {
+		stored := run.segments.SegmentNumbers(ladderRef(track))
+		if len(stored) < 2 {
+			t.Fatalf("track %s produced %d segments across live→filler→live", track, len(stored))
+		}
+		for i := 1; i < len(stored); i++ {
+			if stored[i] != stored[i-1]+1 {
+				t.Errorf("track %s went from position %d to %d — %d positions with no segment in them",
+					track, stored[i-1], stored[i], stored[i]-stored[i-1]-1)
+			}
+		}
+	}
+
+	// And in the documents, which is where the criterion is actually stated. The
+	// store holding a contiguous run is the mechanism; what a player is handed is
+	// a media playlist with no EXT-X-GAP in it and a $Number$ range whose every
+	// position answers 200 — the same range both protocols address, so fetching
+	// it proves the DASH Period has no hole in it too.
+	origin := originOver(t, run)
+	for _, track := range ladderTrackIDs() {
+		stored := run.segments.SegmentNumbers(ladderRef(track))
+		playlist := fetch(t, origin,
+			"/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+decimal(run.clock.Now().UnixMilli()))
+		if bytes.Contains(playlist, []byte("#EXT-X-GAP")) {
+			t.Errorf("%s's media playlist carries EXT-X-GAP across live→filler→live:\n%s",
+				track, playlist)
+		}
+		for _, seg := range stored {
+			fetch(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(seg)+".m4s")
+		}
+	}
+}
+
+// TestTheFillerSpanIsBracketedOnTheTimeline: filler.opened at the first filled
+// position and filler.closed at the return, in the frozen shapes, carrying the
+// Configuration the span ran under and grid boundaries rather than clock reads.
+//
+// The instants are the assertion with teeth. A row stamped with the tick that
+// decided the switch would be a fraction of a segment away from any position a
+// catch-up view could regenerate the span over (ARC-3), and the two would
+// disagree by however long the poll interval happens to be.
+func TestTheFillerSpanIsBracketedOnTheTimeline(t *testing.T) {
+	const outage = 20 * time.Second
+
+	units := ladderFixture(readFixture(t))
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(outage)
+	run.feed(afterOutage(units, outage))
+	run.starve(fillHysteresis + 2*sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	opened, closed := fillerSpans(t, run)
+	if len(opened) != 1 || len(closed) != 1 {
+		t.Fatalf("one outage recorded %d filler.opened and %d filler.closed rows, want one of each",
+			len(opened), len(closed))
+	}
+	for _, id := range []api.ConfigID{opened[0].ConfigID, closed[0].ConfigID} {
+		if id != 1 {
+			t.Errorf("a filler row names Configuration %d, want the live 1", id)
+		}
+	}
+
+	grid := ladderGrid()
+	for name, at := range map[string]time.Time{"filler.opened": opened[0].From, "filler.closed": closed[0].To} {
+		if !timing.InstantOfSegment(grid, timing.SegmentAt(grid, at)).Equal(at) {
+			t.Errorf("%s is stamped %s, which is not a grid boundary", name, at)
+		}
+	}
+	if !closed[0].To.After(opened[0].From) {
+		t.Errorf("the span runs from %s to %s, which is not a span", opened[0].From, closed[0].To)
+	}
+
+	// The rows name exactly the positions that were filled, which is what makes
+	// the pair the instruction a catch-up view regenerates from.
+	first := run.states.filled["v720"][0]
+	if got := timing.SegmentAt(grid, opened[0].From); got != first {
+		t.Errorf("filler.opened names position %d, want the first filled one %d", got, first)
+	}
+	last := lastFilled(run, ladderTrackIDs())
+	if got := timing.SegmentAt(grid, closed[0].To); got != last+1 {
+		t.Errorf("filler.closed names position %d, want the boundary after the last filled one, %d",
+			got, last+1)
+	}
+}
+
+// TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid: the input comes back
+// on its own clock, the existing TIME-8/DEMUX-10 path opens the next Interval,
+// and availabilityStartTime, the ConfigID and the store's numbering all stay
+// exactly where they were.
+//
+// The restart is the encoder's own — timestamps back to where they started,
+// arrival carrying on — because that is what re-anchors. An outage where the mux
+// kept counting is one continuous timeline with a hole in it and re-anchors
+// nothing, which TestAStarvedChannelIsLiveAgainWhenItsInputsComeBack already
+// covers.
+func TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid(t *testing.T) {
+	const outage = 20 * time.Second
+
+	units := ladderFixture(readFixture(t))
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(outage)
+	run.feed(restartedAfter(units, outage))
+	run.starve(fillHysteresis + 2*sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if len(run.states.filled["v720"]) == 0 {
+		t.Fatalf("the input was down for %s and nothing filled it; states: %v",
+			outage, run.states.states)
+	}
+
+	var intervals []api.IntervalOpened
+	var configs []api.ConfigurationOpened
+	for _, event := range channelEvents(t, run.events) {
+		switch e := event.(type) {
+		case api.IntervalOpened:
+			intervals = append(intervals, e)
+		case api.ConfigurationOpened:
+			configs = append(configs, e)
+		}
+	}
+
+	if len(intervals) < 2 {
+		t.Fatalf("recovery from a filled span opened %d Intervals, want the opening one plus the re-anchor",
+			len(intervals))
+	}
+	if len(configs) != 1 {
+		t.Fatalf("a re-anchor after a filler span minted %d Configurations, want 1 — nothing about "+
+			"the format changed", len(configs))
+	}
+	if got, want := intervals[len(intervals)-1].ConfigID, configs[0].ConfigID; got != want {
+		t.Errorf("the re-anchored Interval belongs to Configuration %d, want %d", got, want)
+	}
+	if got, want := configs[0].Grid.AvailabilityStart, timing.Epoch(); !got.Equal(want) {
+		t.Errorf("availabilityStartTime is %s across live→filler→live, want the immutable %s", got, want)
+	}
+
+	// Zero overlapping positions, which is the store's own claim and the one a
+	// re-anchor can break: an anchor snapped below what filler already published
+	// would try to rewrite it.
+	for _, track := range ladderTrackIDs() {
+		stored := run.segments.SegmentNumbers(ladderRef(track))
+		for i := 1; i < len(stored); i++ {
+			if stored[i] <= stored[i-1] {
+				t.Errorf("track %s stored position %d after %d — the numbering went backwards "+
+					"across the re-anchor", track, stored[i], stored[i-1])
+			}
+		}
+	}
+	for _, refusal := range run.states.refused {
+		t.Errorf("the archive refused %s position %d across live→filler→live: %v",
+			refusal.track, refusal.seg, refusal.cause)
+	}
+}
+
+// TestARealUnitBeatsAGeneratedOneForTheSameGridPosition is "live is preferred"
+// where it is actually decidable: the hysteresis window, during which the
+// detector still calls a track filled and its media has already come back.
+//
+// Every position inside that window is one both producers could serve, and the
+// rule is that the generator does not serve it — the slate for it is discarded at
+// the moment it would have been produced rather than queued behind media that is
+// already published. So the assertion is that no position the ingest reached was
+// also filled.
+func TestARealUnitBeatsAGeneratedOneForTheSameGridPosition(t *testing.T) {
+	const outage = 20 * time.Second
+
+	units := ladderFixture(readFixture(t))
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(outage)
+
+	// The media comes back and the fill stays open for a whole hysteresis window
+	// after it, which is the overlap this test is about. Without it there is no
+	// instant at which both producers can serve one position, and the rule would
+	// be unfalsifiable.
+	run.feed(afterOutage(units, outage))
+	run.starve(fillHysteresis)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	grid := ladderGrid()
+	live := timing.SegmentAt(grid, sinkEpoch.Add(outage))
+	overlap := false
+	for _, track := range ladderTrackIDs() {
+		for _, seg := range run.states.filled[track] {
+			if seg < live {
+				continue
+			}
+			overlap = true
+			t.Errorf("track %s was filled at position %d, which the ingest had already reached — "+
+				"the generated unit should have been discarded there, not written", track, seg)
+		}
+	}
+	if overlap {
+		t.Logf("the ingest resumed at %s, position %d", sinkEpoch.Add(outage), live)
+	}
+}
+
+// TestAFilledChannelReportsFillerPerTrackAndPerChannel is the MON-11 half: the
+// channel reaches FILLER, it is entered once so the state's own time-in-state
+// series measures the whole span, and every rendition has its own fill counter.
+//
+// The per-track counters are not a duplicate of the channel state. FILLER says
+// every track is on slate right now; the counters say which tracks and over which
+// positions, which is the only shape a partial loss has — and the only thing a
+// reconciliation against the archive can be run against, since a filled segment
+// is never stored (ARC-2).
+func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
+	run := startFilledLadder(t)
+	run.feed(ladderFixture(readFixture(t)))
+	run.starve(20 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if !run.states.sawState(monitor.ChannelFiller) {
+		t.Fatalf("a channel serving slate on every rendition never reported FILLER; states: %v",
+			run.states.states)
+	}
+
+	// Entered once. The time-in-state gauge is derived from the instant the state
+	// was last entered, so a state re-reported every tick would restart its own
+	// clock and never show an outage as long as it was.
+	entries := 0
+	for i, state := range run.states.states {
+		if state == monitor.ChannelFiller && (i == 0 || run.states.states[i-1] != monitor.ChannelFiller) {
+			entries++
+		}
+	}
+	if entries != 1 {
+		t.Errorf("the channel entered FILLER %d times during one outage, want 1; states: %v",
+			entries, run.states.states)
+	}
+
+	for _, track := range ladderTrackIDs() {
+		if len(run.states.filled[track]) == 0 {
+			t.Errorf("track %s has no fill counter after a whole-channel outage; counters: %v",
+				track, run.states.filled)
+		}
+	}
+
+	// The log says it too, for presence.go's reason: a dashboard that knew the
+	// channel was on slate while the archive did not would leave a view service
+	// replaying the log unable to say when.
+	if !loggedState(t, run.events, monitor.ChannelFiller) {
+		t.Errorf("the timeline records no %s row for a channel that served slate", monitor.ChannelFiller)
+	}
+}
+
+// TestASlateChannelStaysFresh is the criterion that says what filler is *for*. A
+// channel on slate is producing, so segment_freshness_seconds — MON-11's primary
+// liveness SLI — must stay under one segment duration for every track throughout
+// the span. A channel that filled correctly but let freshness climb would page
+// whoever is on call for a channel that is working.
+//
+// It measures the gap between consecutive completions rather than re-deriving the
+// gauge, because the gap *is* the gauge: the collector reports now minus the
+// instant the track last completed a segment, so the worst that series ever reads
+// is the longest gap between two of them.
+//
+// The bound is one segment duration and not something under it, which is the
+// exact claim and not a weakened one. A position completes when the next one's
+// first unit arrives, so a *healthy live* channel completes one every d and its
+// freshness gauge reads d at the instant before each completion — the criterion
+// is that a channel on slate reads what a channel on its ingest reads, and a
+// bound below d would be asserting something no live channel satisfies either.
+// What it catches is the failure that matters: a fill that produces every other
+// position, or stops, moves this to 2d and upwards immediately.
+func TestASlateChannelStaysFresh(t *testing.T) {
+	const span = 30 * time.Second
+
+	watch := &freshnessWatch{produced: map[api.TrackID][]time.Time{}}
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		watch.Reporter = o.Report
+		o.Report = watch
+	})
+	run.feed(ladderFixture(readFixture(t)))
+
+	// Measured from the point the fill is established: the span between the input
+	// dying and the loss timeout expiring is the wait GEN-7 is configured to take,
+	// and filler does not claim to cover it.
+	run.starveWithin(fillTimeout+2*sinkSegment, slateStep)
+	watch.armedAt = run.clock.Now()
+	run.starveWithin(span, slateStep)
+	until := run.clock.Now()
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	for _, track := range ladderTrackIDs() {
+		worst, measured := watch.worstGap(track, until)
+		if !measured {
+			t.Errorf("track %s completed no segment during a %s filler span", track, span)
+			continue
+		}
+		if worst > sinkSegment {
+			t.Errorf("track %s let segment_freshness_seconds reach %s during a filler span, want "+
+				"no more than one segment duration (%s)", track, worst, sinkSegment)
+		}
+	}
+}
+
+// TestAFillCrossesAConfigurationBoundary is the criterion that makes the fill
+// state the sink's rather than the generation's.
+//
+// A reconfiguration that arrives while the input is down is the interruption
+// GEN-4 names: the old Configuration serves slate, a leg comes back in a new
+// format, the boundary is taken — and the tracks that are still down are still
+// down. A fill scoped to the generation would end at the boundary and re-open a
+// tick later, which is two timeline spans, two state transitions and, for a
+// player, a channel that went live for an instant while its audio was gone.
+//
+// So the two assertions are the join: slate was produced under the new
+// Configuration as well as under the old one, and the channel never read LIVE in
+// between.
+func TestAFillCrossesAConfigurationBoundary(t *testing.T) {
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		o.Tracks = declaredFixtureTracks()
+	})
+
+	// Six seconds of 720p and audio, then both inputs stop and the channel fills.
+	run.feedUnits(reconfigureUnits(sinkEpoch)[:reconfigureBoundary])
+	run.starve(fillTimeout + 3*sinkSegment)
+
+	if !run.states.sawState(monitor.ChannelFiller) {
+		t.Fatalf("both inputs stopped and the channel never reached FILLER; states: %v",
+			run.states.states)
+	}
+	beforeBoundary := len(run.states.states)
+
+	// The video leg comes back in a new resolution while the audio stays gone.
+	run.feedUnits(reconfigureResume(run.clock.Now()))
+	run.starve(fillHysteresis + 3*sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	configs := configurations(t, run)
+	if len(configs) != 2 {
+		t.Fatalf("a resolution change during an outage minted %d Configurations, want 2", len(configs))
+	}
+
+	// Audio never came back, so it must still be on slate under the Configuration
+	// the video leg's new epoch minted.
+	handover := timing.SegmentAt(ladderGrid(), configs[1].Opened)
+	after := 0
+	for _, seg := range run.states.filled["a-main"] {
+		if seg >= handover {
+			after++
+		}
+	}
+	if after == 0 {
+		t.Errorf("a-main was filled at %v and none of it is at or past Configuration %d's "+
+			"boundary (position %d) — the fill did not survive the Configuration change",
+			run.states.filled["a-main"], configs[1].ConfigID, handover)
+	}
+
+	for _, state := range run.states.states[beforeBoundary:] {
+		if state == monitor.ChannelLive {
+			t.Errorf("the channel reported LIVE across the Configuration boundary while its audio "+
+				"input was still down; states after the boundary: %v",
+				run.states.states[beforeBoundary:])
+			break
+		}
+	}
+}
+
+// --- helpers -----------------------------------------------------------------
+
+// originOver serves what a run wrote, so a test can read the documents a player
+// would rather than the store a test can see.
+func originOver(t *testing.T, run *starvedRun) *output.Origin {
+	t.Helper()
+
+	origin, err := output.NewOrigin(output.OriginOptions{
+		Store:    run.segments,
+		Timeline: run.events,
+		Clock:    run.clock,
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	return origin
+}
+
+// ladderTrackIDs is ladderTracks' names.
+func ladderTrackIDs() []api.TrackID {
+	ids := make([]api.TrackID, 0, len(ladderTracks()))
+	for _, track := range ladderTracks() {
+		ids = append(ids, track.id)
+	}
+	return ids
+}
+
+// ladderRef addresses one of the run's tracks in the store. Every test here
+// opens Configuration 1 and only TestAFillCrossesAConfigurationBoundary opens a
+// second, which reads the log instead.
+func ladderRef(track api.TrackID) api.TrackRef {
+	return api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: track}
+}
+
+// ladderGrid is the grid every run in this file publishes: the fixture's 25 fps
+// on TIME-2's timescale, two seconds a segment, anchored at the epoch.
+func ladderGrid() api.GridConfig {
+	return api.GridConfig{
+		Timescale:         timing.VideoTimescale,
+		SegmentDuration:   int64(sinkSegment) * timing.VideoTimescale / int64(time.Second),
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}
+}
+
+// readSegment reads one stored segment whole.
+func readSegment(t *testing.T, run *starvedRun, track api.TrackID, seg int64) []byte {
+	t.Helper()
+
+	reader, size, err := run.segments.Read(ladderRef(track), seg)
+	if err != nil {
+		t.Fatalf("reading %s position %d, which was reported filled: %v", track, seg, err)
+	}
+	body := make([]byte, size)
+	if _, err := reader.ReadAt(body, 0); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("reading %s position %d: %v", track, seg, err)
+	}
+	return body
+}
+
+// decodeTime is a segment's first fragment's tfdt.
+func decodeTime(t *testing.T, body []byte) uint64 {
+	t.Helper()
+
+	parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("re-parsing a filled segment: %v", err)
+	}
+	if len(parsed.Segments) != 1 || len(parsed.Segments[0].Fragments) == 0 {
+		t.Fatalf("a filled segment parsed as %d segments", len(parsed.Segments))
+	}
+	return parsed.Segments[0].Fragments[0].Moof.Traf.Tfdt.BaseMediaDecodeTime()
+}
+
+// fillerSpans is the run's filler rows, in order.
+func fillerSpans(t *testing.T, run *starvedRun) ([]api.FillerOpened, []api.FillerClosed) {
+	t.Helper()
+
+	var opened []api.FillerOpened
+	var closed []api.FillerClosed
+	for _, event := range channelEvents(t, run.events) {
+		switch e := event.(type) {
+		case api.FillerOpened:
+			opened = append(opened, e)
+		case api.FillerClosed:
+			closed = append(closed, e)
+		}
+	}
+	return opened, closed
+}
+
+// configurations is the run's ConfigurationOpened rows, in order.
+func configurations(t *testing.T, run *starvedRun) []api.ConfigurationOpened {
+	t.Helper()
+
+	var out []api.ConfigurationOpened
+	for _, event := range channelEvents(t, run.events) {
+		if opened, ok := event.(api.ConfigurationOpened); ok {
+			out = append(out, opened)
+		}
+	}
+	return out
+}
+
+// lastFilled is the highest position any of the tracks was filled at.
+func lastFilled(run *starvedRun, tracks []api.TrackID) int64 {
+	last := int64(0)
+	for _, track := range tracks {
+		for _, seg := range run.states.filled[track] {
+			if seg > last {
+				last = seg
+			}
+		}
+	}
+	return last
+}
+
+// restartedAfter shifts a fixture's arrival stamps forward and leaves its
+// timestamps where they were, which is an encoder that died and came back on the
+// same command: the media restarts at zero while the wall clock did not.
+//
+// It is afterOutage's opposite half, and the difference is the whole of what a
+// re-anchor is. afterOutage moves both, so the resumed feed lands on the anchor
+// already in force and nothing breaks; this moves one, so the anchor can no
+// longer place the media anywhere near its arrival and ADR-0008 classifies the
+// run as a break.
+func restartedAfter(units []fixtureUnit, by time.Duration) []fixtureUnit {
+	out := make([]fixtureUnit, 0, len(units))
+	for _, unit := range units {
+		unit.arrivalOffset += by
+		out = append(out, unit)
+	}
+	return out
+}
+
+// reconfigureBoundary is how much of reconfigureUnits is fed before the outage:
+// everything up to, and not including, the frame that restates the parameter
+// sets. Slicing by arrival keeps the audio interleaved with it.
+var reconfigureBoundary = func() int {
+	units := reconfigureUnits(sinkEpoch)
+	for i, unit := range units {
+		if unit.TrackID == "v720" && unit.ParamSets != nil && i > 0 {
+			return i
+		}
+	}
+	return len(units)
+}()
+
+// reconfigureResume is the video leg coming back in a new resolution, from an
+// instant of the caller's choosing, with no audio at all: the interruption GEN-4
+// says a fill has to survive.
+func reconfigureResume(at time.Time) []api.MediaUnit {
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS}}
+
+	var units []api.MediaUnit
+	for frame := range 4 * reconfGOP {
+		pts := int64(frame) * reconfVideoStep
+		unit := api.MediaUnit{
+			TrackID:      "v720",
+			Payload:      []byte{0x00, 0x00, 0x00, 0x01, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    at.Add(time.Duration(pts) * time.Second / 90000),
+			RandomAccess: frame%reconfGOP == 0,
+		}
+		if frame == 0 {
+			unit.ParamSets = sets
+		}
+		units = append(units, unit)
+	}
+	return units
+}
+
+// freshnessWatch records when each track completed a segment, which is the
+// series segment_freshness_seconds is computed from.
+type freshnessWatch struct {
+	monitor.Reporter
+
+	armedAt  time.Time
+	produced map[api.TrackID][]time.Time
+}
+
+func (w *freshnessWatch) SegmentProduced(track api.TrackID, seg int64, at time.Time) {
+	if w.Reporter != nil {
+		w.Reporter.SegmentProduced(track, seg, at)
+	}
+	w.produced[track] = append(w.produced[track], at)
+}
+
+// worstGap is the longest the gauge ever read for a track once the fill was
+// running: the widest interval between two completions that both happened after
+// the watch was armed, and the tail out to the instant the measurement ended.
+//
+// Both ends after the arming instant, deliberately. The interval that straddles
+// it is the switchover itself — the loss timeout the channel is configured to
+// wait out before it reaches for the generator — and charging that to filler
+// would be measuring GEN-7's threshold rather than GEN-4's cadence. The tail is
+// kept, because a fill that quietly stopped half way through the span would
+// otherwise pass on the completions it managed before it did.
+func (w *freshnessWatch) worstGap(track api.TrackID, until time.Time) (time.Duration, bool) {
+	var during []time.Time
+	for _, at := range w.produced[track] {
+		if !at.Before(w.armedAt) {
+			during = append(during, at)
+		}
+	}
+	if len(during) < 2 {
+		return 0, false
+	}
+
+	worst := until.Sub(during[len(during)-1])
+	for i := 1; i < len(during); i++ {
+		if gap := during[i].Sub(during[i-1]); gap > worst {
+			worst = gap
+		}
+	}
+	return worst, true
+}

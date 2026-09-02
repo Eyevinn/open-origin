@@ -1,0 +1,431 @@
+package channel
+
+import (
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// GEN-7 is the decision that presence.go stops one step short of. presence
+// answers "is this track producing", which is an operational SLI and is
+// deliberately early — d minus the poll interval, so a dashboard can say the
+// input is silent before anything irreversible has happened. GEN-7 answers the
+// question after it: how long the channel tolerates that silence before it
+// reaches for the generator instead, and how long it will keep serving slate
+// before it admits the channel is dead.
+//
+// Those are different thresholds on purpose, and the ordering between them is
+// load-bearing. The loss timeout defaults to 2·d, twice presence's, so every
+// track this file fills is a track presence already called missing — which is
+// why presence's verdict is an entry condition here rather than a second
+// opinion. One package judges whether a track is producing; this one judges how
+// much of that the channel puts up with. Two independent notions of "not
+// producing" would eventually disagree, and an operator reading DEGRADED beside
+// a channel on filler could not tell which of the two was wrong.
+//
+// That makes presence's threshold a floor, which is the one consequence worth
+// stating outright: a loss timeout configured shorter than d minus the poll
+// interval does not fill any sooner. Buying nothing is the point — a channel
+// that switched sources before anything had said the input was in trouble would
+// be a switch nobody could account for afterwards. The schema's default of two
+// segments is chosen so it never comes up.
+//
+// # One gap, two places to read its far end
+//
+// Everything below is one measurement: the channel's leading edge minus the
+// arrival of this track's last real unit. The clauses are not separate rules,
+// they are separate answers to where the leading edge is.
+//
+// Where media is still arriving, the edge is the media's own latest arrival
+// stamp. This is presence's relative clause in the units GEN-7 states its
+// threshold in: a track whose neighbours have carried the channel two segments
+// further has been absent for those two segments whatever a clock says, so
+// partial loss is detected with no clock reading at all — which is exactly the
+// property that keeps it testable under a ScriptedClock that never advances,
+// and the property presence.go paid for and this file must not spend.
+//
+// Where nothing is arriving, there is no neighbour to measure against and the
+// injected clock is the only edge left. This is presence's absolute clause, and
+// it is why the whole-ladder-dies case needs a clock at all: when every input
+// goes at once no track falls behind any other, so the media stops saying
+// anything about how long ago it stopped.
+//
+// The edge is the later of the two, always. In production the clock is ahead of
+// every arrival stamp — the stamps are read off the same clock — so the max is
+// the clock and the media half costs nothing. Under a scripted clock that has
+// not moved, the media's stamps are the only honest measure of a gap that
+// really opened. Taking the later of them means the rule never reads a gap
+// smaller than the one that elapsed, in either world.
+//
+// A heartbeat moves the edge and nothing else, which is the whole of MEDIA-2's
+// reason for having heartbeats: SourceHeartbeat says the socket is alive and has
+// nothing to report, so it is evidence that time is passing and not evidence
+// that media is flowing. A source heartbeating into a channel with a dead
+// encoder behind it is the "running but silent" case, and it fills — on the
+// heartbeats alone, without the sink's clock having to be consulted.
+//
+// # SourceLost, and what authoritative does not mean
+//
+// SourceLost is authoritative: a closed socket is a fact, not an inference, and
+// spending 2·d re-deriving it from a clock would be pretending not to know. So
+// it satisfies the loss timeout outright rather than starting it.
+//
+// It is authoritative about the fact and not about the action. The debounce
+// below still governs when the channel is allowed to change what it is serving,
+// because the debounce is not a statement about evidence quality — it is a
+// statement about how often an audience should be moved between two sources. A
+// contribution feed whose socket closes and reopens twice a second is the exact
+// input hysteresis exists for, and honouring every one of those closures
+// immediately would be flapping with better citations.
+//
+// Both paths land in the same state, which is the property worth naming: a
+// killed process (socket closes, SourceLost) and a wedged one (socket open,
+// silence) both end up with every track filled and the channel in FILLER. The
+// second is slower by the loss timeout, and that is the only difference.
+//
+// # Recovery is never declared on one unit
+//
+// The fill ends when real media has been sustained for the hysteresis window,
+// measured on the same edge. One stray packet from a half-dead encoder moves
+// lastReal and starts a run; a run that breaks before the window closes is
+// discarded and starts over. Without that, a link delivering one packet per
+// second would take the channel live→filler→live once a second, and every
+// player on it would re-buffer each time.
+//
+// The window is applied in both directions, from the last transition. A channel
+// that just came off filler does not go back on for a window, and vice versa,
+// so "at most one transition per window" is a property of the machine rather
+// than a hope about the input. It is stated per track, not per channel, because
+// AD-5 makes every decision here per track: audio-gone/video-fine fills audio,
+// and video's untouched fill state is why.
+//
+// # Max-filler, and why FILLER is not a fifth state away from dead
+//
+// A non-zero max duration bounds how long the channel serves slate before it is
+// declared dead. Declared, and reported, and nothing else: the state stays
+// FILLER because slate is still what is going out, and a channel does not stop
+// serving media because a threshold elapsed. presence.go's argument against a
+// fifth channel state applies verbatim — the two sides of dead-versus-not-dead
+// page the same operator with the same response, and the alarm is what pages.
+// The metric carries it, and the sink decides what to do about it (GEN-4, #7).
+//
+// It measures the wholly-on-filler span, not the degraded one. A channel with
+// live video and filled audio is contributing real media and is DEGRADED; a
+// max-filler alarm on it would tell an operator the channel is dead while it is
+// visibly not. Zero means no bound, which is the right default for an
+// always-on channel: an unattended slate is better than dead air.
+
+// fillerPolicy is the three GEN-7 thresholds, as a plain struct.
+//
+// Plain, rather than internal/config's Filler, because this package decides when
+// to reach for the generator and not how an operator spells it. The config plane
+// validates and defaults (#3) and the sink translates (#7); a detector that
+// imported the decoded shape would make every test here construct a channel
+// document to say "two seconds".
+type fillerPolicy struct {
+	// LossTimeout is how long a gap may stand before the track is filled. Non-
+	// positive leaves only SourceLost — the clock-driven clauses are switched
+	// off rather than made instantaneous, because a zero threshold would fill
+	// every track between two units.
+	LossTimeout time.Duration
+
+	// Hysteresis is how long real media must be sustained before a fill ends,
+	// and the minimum spacing between one track's transitions. Non-positive
+	// removes the debounce entirely.
+	Hysteresis time.Duration
+
+	// MaxDuration is how long the channel may be wholly on filler before it is
+	// declared dead. Zero means indefinitely.
+	MaxDuration time.Duration
+}
+
+// fillReporter is the slice of monitoring this file writes, declared here rather
+// than taken as a monitor.Reporter for the reason every other stage declares its
+// own: the detector calls one method, and the assertion that monitor.Reporter
+// satisfies it lives in stages.go with the others.
+type fillReporter interface {
+	// FillerExceeded reports whether the channel has been on filler longer than
+	// its configured maximum — the MON-11 alarm the max duration exists to arm.
+	FillerExceeded(exceeded bool)
+}
+
+// fill is one evaluation's verdict: which tracks the generator feeds, the
+// channel-level word for that, and whether the max-filler bound has gone.
+//
+// Tracks is the detector's own map and is read-only to its caller, on the same
+// single-goroutine ownership rule presence states: the sink's consume loop is
+// the only thing that evaluates, so a copy per tick would be garbage produced to
+// defend against a caller that does not exist.
+type fill struct {
+	Tracks map[api.TrackID]bool
+	State  api.ChannelState
+	Dead   bool
+}
+
+// Filled reports whether the generator feeds this track.
+func (f fill) Filled(track api.TrackID) bool { return f.Tracks[track] }
+
+// fillState is the channel-level word for a per-track fill decision, and it is
+// the whole of AD-5: FILLER when the generator feeds every declared track,
+// DEGRADED when it feeds some of them, LIVE when it feeds none.
+//
+// It takes two counts rather than the maps, because both callers — this file's
+// detector and presence's reassess — already have the loop they count in, and
+// the rule that must not be written twice is the three-way comparison and not
+// the iteration.
+func fillState(declared, filled int) api.ChannelState {
+	switch {
+	case declared > 0 && filled >= declared:
+		return monitor.ChannelFiller
+	case filled > 0:
+		return monitor.ChannelDegraded
+	default:
+		return monitor.ChannelLive
+	}
+}
+
+// lossDetector is GEN-7's state machine for one generation's declared track set.
+//
+// It holds no lock and starts no goroutine. Like presence, exactly one goroutine
+// touches it — the sink's consume loop, which is where the injected clock's tick
+// is already consumed for PKG-5 (AD-4). That is what makes every threshold here
+// scriptable: there is no timer to fire early and no wall clock to read.
+type lossDetector struct {
+	policy fillerPolicy
+	report fillReporter
+
+	// declared is the track set this generation opened with, and the
+	// denominator FILLER is defined against. A map for membership; the value is
+	// unused.
+	declared map[api.TrackID]struct{}
+
+	// edge is the channel's leading edge — the far end of every gap measured
+	// here, and the later of the injected clock and the latest thing any source
+	// said. It only ever moves forward.
+	edge time.Time
+
+	// lastReal is the arrival of the last real unit per track. Real, so slate
+	// arriving through the same path in #7 cannot end its own fill.
+	lastReal map[api.TrackID]time.Time
+
+	// filled is the decision, per track.
+	filled map[api.TrackID]bool
+
+	// since is when a track's current run of real media began, zero when it has
+	// none in progress. It is reset rather than extended whenever the run
+	// breaks, which is what makes recovery a sustained condition and not a
+	// single unit.
+	since map[api.TrackID]time.Time
+
+	// changed is when a track's fill decision last moved, zero before its
+	// first transition. Zero rather than the generation's opening instant: a
+	// channel must be able to reach for filler on its first loss without
+	// waiting out a window it never toggled in.
+	changed map[api.TrackID]time.Time
+
+	// lost is the transport's own verdict, latched. It is channel-wide because
+	// SourceEvents are: a source speaks for the contribution feed, not for one
+	// of the tracks demuxed out of it.
+	lost bool
+
+	// fillingSince is when the channel last became wholly filled, zero when it
+	// is not. It is the only thing max-filler measures.
+	fillingSince time.Time
+
+	// dead is whether the max-filler bound has been exceeded, and stated so
+	// the report happens on a change rather than on every tick.
+	dead bool
+}
+
+// newLossDetector builds the machine for one generation's declared tracks and
+// decides nothing yet.
+//
+// at is the generation's opening instant, and it seeds both the leading edge and
+// every track's last-real-unit stamp. Seeding rather than leaving them zero is
+// what makes a channel that never receives anything fill on the loss timeout
+// after it opened, instead of on the loss timeout after the epoch (GEN-5's cold
+// start, #9, arrives at the same answer from the other side).
+func newLossDetector(policy fillerPolicy, report fillReporter, tracks []trackSpec, at time.Time) *lossDetector {
+	d := &lossDetector{
+		policy:   policy,
+		report:   report,
+		declared: make(map[api.TrackID]struct{}, len(tracks)),
+		edge:     at,
+		lastReal: make(map[api.TrackID]time.Time, len(tracks)),
+		filled:   make(map[api.TrackID]bool, len(tracks)),
+		since:    make(map[api.TrackID]time.Time, len(tracks)),
+		changed:  make(map[api.TrackID]time.Time, len(tracks)),
+	}
+	for _, track := range tracks {
+		d.declared[track.id] = struct{}{}
+		d.lastReal[track.id] = at
+	}
+	return d
+}
+
+// coldStart declares every track filled before a tick has run.
+//
+// It is GEN-5 stated in this file's vocabulary: a channel whose Configuration
+// was synthesised has no ingest to have lost, so there is no gap to time out and
+// the fill is an opening condition rather than a verdict. Nothing else is
+// seeded — no transition is recorded, so the first sustained run of real media
+// ends the fill on the hysteresis alone, the way it would end any other.
+func (d *lossDetector) coldStart() {
+	for track := range d.declared {
+		d.filled[track] = true
+	}
+}
+
+// saw records a real unit for a track.
+//
+// It is the same event presence's saw consumes and deliberately takes the
+// unit's arrival stamp rather than a clock reading, for the same reason: a unit
+// already buffered in the pipeline when an encoder exits dates from when it
+// arrived, not from when this loop got to it.
+//
+// A real unit also clears the transport latch. SourceLost said the socket was
+// gone and a unit says media is flowing, and of two contradicting facts the
+// later one wins — a latch nothing could clear would keep a reconnected channel
+// on filler forever if a reconnect event were ever missed.
+func (d *lossDetector) saw(track api.TrackID, at time.Time) {
+	if _, declared := d.declared[track]; !declared {
+		return
+	}
+	d.advance(at)
+	if previous := d.lastReal[track]; at.After(previous) {
+		d.lastReal[track] = at
+	}
+	if d.since[track].IsZero() {
+		d.since[track] = at
+	}
+	d.lost = false
+}
+
+// observe folds one api.SourceEvent in.
+//
+// Only SourceLost changes a decision. Connected and reconnected clear the latch
+// without ending any fill, because a transport coming back is not media coming
+// back: the encoder behind it may still be dead, and a channel that went live
+// on the strength of a TCP handshake would be publishing empty segments. What
+// ends a fill is media, sustained, and nothing else.
+func (d *lossDetector) observe(event api.SourceEvent) {
+	d.advance(event.At)
+	switch event.Kind {
+	case api.SourceLost:
+		d.lost = true
+		// Every run of real media in progress is over: the socket carrying it
+		// is gone, so no track can be part-way to recovery.
+		for track := range d.declared {
+			d.since[track] = time.Time{}
+		}
+	case api.SourceConnected, api.SourceReconnected:
+		d.lost = false
+	case api.SourceHeartbeat:
+		// The edge advance above is the whole effect, and it is the point: a
+		// heartbeat is proof that time is passing on a silent channel.
+	}
+}
+
+// evaluate is the tick. starved is presence's per-track verdict — the merged
+// relative, absolute and missed-deadline clauses — and gates every clock-driven
+// decision here: this file never concludes a track is in trouble that presence
+// has not already said so about.
+func (d *lossDetector) evaluate(now time.Time, starved map[api.TrackID]bool) fill {
+	d.advance(now)
+
+	filled := 0
+	for track := range d.declared {
+		d.decide(track, d.down(track, starved[track]))
+		if d.filled[track] {
+			filled++
+		}
+	}
+
+	state := fillState(len(d.declared), filled)
+	d.bound(state)
+	return fill{Tracks: d.filled, State: state, Dead: d.dead}
+}
+
+// down is whether a track is currently without input: the transport says so, or
+// presence says so and the gap has stood for the loss timeout.
+func (d *lossDetector) down(track api.TrackID, starved bool) bool {
+	if d.lost {
+		return true
+	}
+	if !starved || d.policy.LossTimeout <= 0 {
+		return false
+	}
+	return !d.edge.Before(d.lastReal[track].Add(d.policy.LossTimeout))
+}
+
+// decide applies the debounce and moves one track's fill state.
+func (d *lossDetector) decide(track api.TrackID, down bool) {
+	if down {
+		// A gap breaks whatever run of real media was accumulating, whether or
+		// not the track is filled. A track still inside its window when the
+		// input dies again starts its next recovery from scratch.
+		d.since[track] = time.Time{}
+	}
+	if d.filled[track] == down {
+		return
+	}
+	if !d.settled(track) {
+		return
+	}
+	if !down {
+		// Coming back needs a sustained run, not merely the absence of a gap.
+		// The gap closed on the first unit; the window is measured from there.
+		if start := d.since[track]; start.IsZero() || d.edge.Before(start.Add(d.policy.Hysteresis)) {
+			return
+		}
+	}
+	d.filled[track] = down
+	d.changed[track] = d.edge
+}
+
+// settled reports whether a track is far enough past its last transition to
+// have another one. A track that has never transitioned always is.
+func (d *lossDetector) settled(track api.TrackID) bool {
+	last := d.changed[track]
+	if last.IsZero() || d.policy.Hysteresis <= 0 {
+		return true
+	}
+	return !d.edge.Before(last.Add(d.policy.Hysteresis))
+}
+
+// bound applies the max-filler duration to the channel-level state.
+func (d *lossDetector) bound(state api.ChannelState) {
+	if state != monitor.ChannelFiller {
+		d.fillingSince = time.Time{}
+		d.declareDead(false)
+		return
+	}
+	if d.fillingSince.IsZero() {
+		d.fillingSince = d.edge
+	}
+	if d.policy.MaxDuration <= 0 {
+		return
+	}
+	d.declareDead(!d.edge.Before(d.fillingSince.Add(d.policy.MaxDuration)))
+}
+
+// declareDead reports the alarm when it changed.
+func (d *lossDetector) declareDead(dead bool) {
+	if d.dead == dead {
+		return
+	}
+	d.dead = dead
+	if d.report != nil {
+		d.report.FillerExceeded(dead)
+	}
+}
+
+// advance moves the leading edge, which never goes backwards. Out-of-order
+// arrival stamps and an event whose source stamped it before this channel
+// started are both ordinary, and neither may shorten a gap already measured.
+func (d *lossDetector) advance(at time.Time) {
+	if at.After(d.edge) {
+		d.edge = at
+	}
+}
