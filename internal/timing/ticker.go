@@ -108,3 +108,31 @@ func (t *scriptedTicker) fire(now time.Time) {
 		t.next = t.next.Add(t.interval)
 	}
 }
+
+// PendingTicks reports how many delivered-but-unread ticks this clock's tickers
+// are holding. It is zero exactly when every tick Advance has fired has been
+// taken by the goroutine that reads it.
+//
+// It exists because "the test advanced the clock" and "the stage woke up" are
+// the same event only while the stage keeps up. A ticker holds one value and
+// drops the rest, so a test whose ticks do real work — filling a grid position
+// encodes an IDR per video rendition — has to let the reader catch up before
+// advancing again, or the channel looks slower to react than it is. Sleeping a
+// duration chosen for an untraced build is a guess that the race detector
+// invalidates; asking whether the tick has been taken is the same barrier
+// expressed against an observed fact, which is what every other wait in this
+// tree is.
+//
+// It is not a claim that the tick has been *processed* — only that it has been
+// received, which is what stops the next one being dropped. Every instant a
+// caller then asserts on still comes off the scripted clock.
+func (c *ScriptedClock) PendingTicks() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	pending := 0
+	for _, t := range c.tickers {
+		pending += len(t.ticks)
+	}
+	return pending
+}

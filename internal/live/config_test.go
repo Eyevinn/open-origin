@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 )
@@ -152,6 +153,47 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		address := ladder.Inputs["rtp"].Address
 		if address.Transport != "rtp" || address.Host != "127.0.0.1" || address.Port != 15000 {
 			t.Fatalf("RTP address = %#v, want rendered loopback RTP input", address)
+		}
+	case "filler-slow.cue.tmpl":
+		// The one template here whose loss timeout is deliberately *not* the
+		// derived default, and the assertion says so in the relation the
+		// finding is about: five segments of wait against a deadline backstop
+		// that gives a position two. A template that drifted back to the
+		// default would make its scenario measure nothing and pass.
+		if want := 5 * ladder.SegmentDuration.Duration(); ladder.Filler.LossTimeout.Duration() != want {
+			t.Fatalf("filler-slow lossTimeout = %s, want five of the %s grid", ladder.Filler.LossTimeout, ladder.SegmentDuration)
+		}
+		if ladder.Filler.Hysteresis.Duration() != 5*time.Second {
+			t.Fatalf("filler-slow hysteresis = %s, want the default; only lossTimeout may differ from filler.cue.tmpl", ladder.Filler.Hysteresis)
+		}
+	case "filler.cue.tmpl", "filler-deadline.cue.tmpl":
+		// Video and audio on two separate inputs is the whole partial-loss
+		// criterion, and it is invisible in the rendered file unless something
+		// says so: both templates would still load, and every other filler
+		// scenario would still pass, with a-main moved back beside v720 on one
+		// leg. What would stop working is the one scenario that cuts audio
+		// alone — and it would stop by cutting the picture with it, which is
+		// the failure ladder.cue.tmpl's own cutLeg comment records.
+		video, audio := ladder.Inputs["hi"].Tracks, ladder.Inputs["mid"].Tracks
+		if len(video) != 1 || video[0].Name != "v720" || video[0].Kind != "video" {
+			t.Fatalf("%s hi input = %#v, want v720 alone", name, video)
+		}
+		if len(audio) != 1 || audio[0].Name != "a-main" || audio[0].Kind != "audio" {
+			t.Fatalf("%s mid input = %#v, want a-main alone", name, audio)
+		}
+		// lossTimeout is asserted as a relation and never as a number: the
+		// scenarios wait 2·d because the acceptance criterion is written in d,
+		// and a literal "4s" here would pin a constant the schema is free to
+		// stop deriving.
+		if want := 2 * ladder.SegmentDuration.Duration(); ladder.Filler.LossTimeout.Duration() != want {
+			t.Fatalf("%s lossTimeout = %s, want twice the %s grid", name, ladder.Filler.LossTimeout, ladder.SegmentDuration)
+		}
+		deadline := ladder.Filler.MaxDuration.Duration()
+		if name == "filler.cue.tmpl" && deadline != 0 {
+			t.Fatalf("filler.cue.tmpl maxDuration = %s, want the never-declare-dead default", ladder.Filler.MaxDuration)
+		}
+		if name == "filler-deadline.cue.tmpl" && deadline != 30*time.Second {
+			t.Fatalf("filler-deadline.cue.tmpl maxDuration = %s, want 30s", ladder.Filler.MaxDuration)
 		}
 	}
 }

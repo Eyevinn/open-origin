@@ -1,0 +1,8 @@
+{
+  "dataVersion": 1.2,
+  "url": "https://example.test/channels/absent/hls/index.m3u8",
+  "dataID": 0,
+  "validatorVersion": "1.24.5 (686.23b-241115)",
+  "validatorName": "mediastreamvalidator",
+  "playlistKind": "media"
+}

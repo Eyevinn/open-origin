@@ -1,0 +1,32 @@
+// Runtime media scratch: @SEGDIR@
+//
+// filler.cue.tmpl with exactly one value moved: lossTimeout is written down as
+// 10s — five of this channel's segments — where the schema would derive 4s, two
+// of them. Nothing else differs, which is the point: it isolates the one
+// variable a conformance finding turned out to depend on.
+//
+// A loss timeout longer than 2·d is a legitimate operator choice and
+// examples/filler.cue argues for one ("a satellite receiver reacquiring, or an
+// upstream encoder restarting, is back inside ten seconds often enough that
+// going to slate first would be the more visible event of the two"). What it
+// also does is put the fill decision *after* the deadline backstop's own 2·d of
+// grace, so the positions between the two get marked missing and then filled —
+// advertised EXT-X-GAP and then advertised without it. See
+// docs/internal/m2-verification.md, "A gap that is taken back".
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: {
+		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]}
+		mid: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}, tracks: [{name: "a-main", kind: "audio", bandwidth: 128000}]}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+	startPolicy: "strict"
+	filler: lossTimeout: "10s"
+}

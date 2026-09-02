@@ -36,6 +36,11 @@ LIVE_CORRUPTION_SECONDS ?= 48
 # this full window. Keep ordinary `make live` short; the soak target derives
 # both the scenario duration and go test's deadline from this one knob.
 LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
+# The always-on channel's own soak window (GEN-7). 7200 is the milestone's own
+# criterion; the scenario derives its cycle count from it and refuses a window
+# too short to hold two, so a shortened run says so rather than passing on one
+# outage.
+FILLER_SOAK_SECONDS ?= 7200
 # How many live harnesses may run at once: every live scenario calls
 # t.Parallel(), and each harness owns three <=360p encodes. 4 keeps a small CI
 # box's encoder contention from pushing product facts past WaitFor deadlines;
@@ -96,7 +101,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check generate oracle oracle-check fixtures fixtures-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
+.PHONY: check build test golden race cover conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check generate oracle oracle-check fixtures fixtures-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak filler-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
 
 ## check: build, test, lint, the two pkg/api gates, the convention greps, and
 ## the conformance-verdict tests — the one command CI runs
@@ -194,6 +199,26 @@ live-corruption-soak: build
 		LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(LIVE_CORRUPTION_SOAK_SECONDS) + 300 ))s ./internal/live \
 		-run '^TestACommittedCorruptionPlanNeverRestartsTheChannel$$'
+
+## filler-soak: the always-on channel under periodic input loss for
+## FILLER_SOAK_SECONDS (default 7200s, the milestone's own criterion), with RSS
+## and goroutine count sampled once a second by hack/tsfeed/sample.py and both
+## asserted flat at the end. The channel loses and regains its input on a cycle
+## that crosses the loss timeout on the way down and the hysteresis on the way
+## up, so every cycle is a whole live -> filler -> live transit; a run that
+## produced fewer spans than cycles, or more, fails.
+##
+## NEEDS FFMPEG and Python 3. Outside `make check` and outside default
+## `make live` for the reason every long lane here is: a two-hour default is a
+## lane nobody runs. go test's deadline follows the knob plus five minutes.
+filler-soak: build
+	@command -v ffmpeg >/dev/null || { echo "make filler-soak needs ffmpeg"; exit 1; }
+	@command -v python3 >/dev/null || { echo "make filler-soak needs python3"; exit 1; }
+	@case "$(FILLER_SOAK_SECONDS)" in ''|*[!0-9]*|0) echo "FILLER_SOAK_SECONDS must be a positive integer"; exit 2;; esac
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		FILLER_SOAK=1 FILLER_SOAK_SECONDS=$(FILLER_SOAK_SECONDS) \
+		go test -tags live -count=1 -v -timeout $$(( $(FILLER_SOAK_SECONDS) + 300 ))s ./internal/live \
+		-run '^TestAFillerChannelSoaksThroughPeriodicLoss$$'
 
 ## live-diagnose: cut the `hi` leg of a `ladder` channel for twelve seconds and
 ## check every position the channel could not fill was advertised EXT-X-GAP —

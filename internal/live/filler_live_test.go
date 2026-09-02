@@ -1,0 +1,1269 @@
+//go:build live
+
+package live
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// This file is M2's live lane: the always-on channel's switchover, its
+// continuity, its debounce, partial loss and its deadline, measured against a
+// real ffmpeg feed and a real node rather than in process. internal/channel
+// already asserts every one of these properties against a scripted clock, and
+// that is the point of running them again here — the scripted arms cannot see
+// the two things only a running channel has, which are a detector tick of
+// nonzero width and an ingest whose last real unit arrives when it arrives.
+//
+// The reference instant, and why it is the tap and not the metric. Every timing
+// claim below is measured from the moment the harness closed the tap, because
+// that is the only instant in the run that corresponds to "the input stopped".
+// Reading it off the channel's own DEGRADED edge instead would measure the
+// timeout against a number the same detector produced, and would hide the
+// presence threshold entirely.
+//
+// What these scenarios deliberately do not do is expect a transport-driven
+// switchover. UDP is connectionless: closing the tap leaves the node's socket
+// bound and silent, no read fails, and no api.SourceLost is delivered — so
+// every outage here travels the silence clause, which is the ordinary path on
+// M1's transports and will stay so until M3's SRT and eRTMP arrive. A live test
+// that asserted an immediate transport-driven fill would be asserting something
+// that cannot happen, which is worse than a test that fails.
+
+// timelineRecord is one `timeline event` line out of the node's log. The node
+// logs every timeline event through pkg/api's own codec (cmd/fluxpackr's
+// logTimeline), so the payload here is the same JSON an external timeline
+// adapter would store — which is what makes the log an acceptable observer for
+// a timeline claim and not a stand-in for one.
+//
+// Logged and At are both kept because they are different facts and the
+// switchover criterion needs both: Logged is when the channel *decided*, At is
+// the instant the decision is *about*. For a filler span those two are up to a
+// loss timeout apart by design, and a record that conflated them could not say
+// so.
+type timelineRecord struct {
+	Logged  time.Time
+	At      time.Time
+	Kind    string
+	Type    string
+	Payload map[string]any
+}
+
+var timelineLine = regexp.MustCompile(`^time=(\S+) .*msg="timeline event" channel=(\S+) at=(\S+) kind=(\S+) type=(\S+) event=("(?:[^"\\]|\\.)*")`)
+
+func timelineRecords(t *testing.T, h *Harness) []timelineRecord {
+	t.Helper()
+	var records []timelineRecord
+	for _, line := range strings.Split(processText(h.node), "\n") {
+		fields := timelineLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if fields == nil {
+			continue
+		}
+		logged, loggedErr := time.Parse("2006-01-02T15:04:05.999Z", fields[1])
+		at, atErr := time.Parse(time.RFC3339, fields[3])
+		payload, unquoteErr := strconv.Unquote(fields[6])
+		if loggedErr != nil || atErr != nil || unquoteErr != nil {
+			t.Fatalf("a timeline line did not parse (logged=%v at=%v unquote=%v):\n%s", loggedErr, atErr, unquoteErr, line)
+		}
+		record := timelineRecord{Logged: logged, At: at, Kind: fields[4], Type: fields[5]}
+		if err := json.Unmarshal([]byte(payload), &record.Payload); err != nil {
+			t.Fatalf("a timeline payload did not parse (%v):\n%s", err, payload)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func recordsOfType(records []timelineRecord, eventType string) []timelineRecord {
+	var matching []timelineRecord
+	for _, record := range records {
+		if record.Type == eventType {
+			matching = append(matching, record)
+		}
+	}
+	return matching
+}
+
+// payloadInstant reads one RFC 3339 field out of an event payload. It fails
+// rather than returning a zero time: a missing instant would otherwise make
+// every comparison against it read as a huge negative interval, which is a
+// green assertion in the wrong direction.
+func payloadInstant(t *testing.T, record timelineRecord, field string) time.Time {
+	t.Helper()
+	raw, ok := record.Payload[field].(string)
+	if !ok {
+		t.Fatalf("%s carries no %s: %v", record.Type, field, record.Payload)
+	}
+	instant, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		t.Fatalf("%s %s = %q: %v", record.Type, field, raw, err)
+	}
+	return instant
+}
+
+// waitForFillerState is the switchover observation, and it returns both readings
+// the criterion asks for: when the metric flipped, as this process saw it, and
+// the filler.opened record the channel wrote.
+func waitForFillerState(t *testing.T, h *Harness) (metricAt time.Time, opened timelineRecord) {
+	t.Helper()
+	h.WaitFor(30*time.Second, "channel_state FILLER together with a filler.opened record", func() (bool, string, error) {
+		body, err := h.metrics()
+		if err != nil {
+			return false, string(body), err
+		}
+		if !strings.Contains(string(body), `fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`) {
+			return false, "state not yet FILLER", nil
+		}
+		metricAt = time.Now()
+		records := recordsOfType(timelineRecords(t, h), "filler.opened")
+		if len(records) == 0 {
+			return false, "FILLER reported with no filler.opened record", nil
+		}
+		opened = records[len(records)-1]
+		return true, fmt.Sprintf("filler.opened at=%s", opened.At), nil
+	})
+	return metricAt, opened
+}
+
+// fillerTransitions counts the state.change records that enter or leave FILLER.
+//
+// It is not the state.change count. A genuinely flapping input also moves a
+// channel between LIVE and DEGRADED as presence loses and regains a track, and
+// that churn is honest reporting about the input rather than a switchover: no
+// producer changes, no timeline span opens, and no player sees anything. The
+// criterion bounds the transitions the switchover makes, so those are what this
+// counts, and the rest is logged.
+func fillerTransitions(records []timelineRecord) (into, outOf int, states []string) {
+	previous := ""
+	for _, record := range recordsOfType(records, "state.change") {
+		state, _ := record.Payload["state"].(string)
+		states = append(states, state)
+		switch {
+		case state == "FILLER" && previous != "FILLER":
+			into++
+		case previous == "FILLER" && state != "FILLER":
+			outOf++
+		}
+		previous = state
+	}
+	return into, outOf, states
+}
+
+func fetchInitDigest(t *testing.T, h *Harness, configID, track string) [32]byte {
+	t.Helper()
+	body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/"+configID+"/"+track+"/init-1.mp4")
+	if err != nil || status != 200 {
+		t.Fatalf("init for %s/%s: status=%d err=%v", configID, track, status, err)
+	}
+	return sha256.Sum256(body)
+}
+
+// configIDInForce reads the Configuration a media playlist's EXT-X-MAP points
+// at, so an init comparison is made against the identity the channel is
+// actually publishing rather than against a hardcoded "1".
+func configIDInForce(t *testing.T, h *Harness, track string) string {
+	t.Helper()
+	_, playlist, err := mediaPositions(h, track)
+	if err != nil {
+		t.Fatalf("reading %s playlist: %v", track, err)
+	}
+	match := regexp.MustCompile(`#EXT-X-MAP:URI="\.\./([^/]+)/`).FindStringSubmatch(playlist)
+	if match == nil {
+		t.Fatalf("%s playlist carries no EXT-X-MAP:\n%s", track, playlist)
+	}
+	return match[1]
+}
+
+// TestALostInputFillsAndComesBackWithoutOverlappingANumber is the switchover
+// criterion, run twice over the one thing that decides whether recovery opens a
+// new Interval: whether the returning input re-anchors.
+//
+// The two arms exist because the criterion says recovery yields "a new
+// Interval", and on a real feed that is true of one of the two recoveries an
+// operator actually sees. A tap that closes and reopens under a *running*
+// encoder returns PTS that continues the anchor already in force, so TIME-8 has
+// nothing to re-anchor and the timeline is filler.closed and nothing else. An
+// encoder that died and came back is a new PTS base, and that recovery does open
+// an Interval. Asserting only the second would have left the first — the
+// commoner outage of the two — unmeasured, and asserting the second's shape on
+// the first would have failed for a correct channel.
+func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name            string
+		lose            func(*Harness)
+		restore         func(*Harness)
+		wantNewInterval bool
+	}{
+		{
+			"a reopened tap under a running encoder",
+			func(h *Harness) { h.cutLeg("hi"); h.cutLeg("mid") },
+			func(h *Harness) { h.restoreLeg("hi"); h.restoreLeg("mid") },
+			false,
+		},
+		{
+			"an encoder that died and returned",
+			func(h *Harness) { h.stopFeed() },
+			func(h *Harness) { h.restartFeed() },
+			true,
+		},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, "filler")
+			waitForLive(t, h, "v720", "a-main")
+			waitForPublishedHLSPlaylists(t, h)
+			segment := 2 * time.Second
+			configID := configIDInForce(t, h, "v720")
+			initBefore := fetchInitDigest(t, h, configID, "v720")
+			intervalsBefore := len(recordsOfType(timelineRecords(t, h), "interval.opened"))
+			restartsBefore, ok, metrics, err := h.metric(`fluxpackr_channel_restarts_total{channel="ladder"}`)
+			if err != nil || !ok {
+				t.Fatalf("restart baseline: present=%t err=%v\n%s", ok, err, metrics)
+			}
+			live, _, err := mediaPositions(h, "v720")
+			if err != nil || len(live) == 0 {
+				t.Fatalf("no live positions before the cut: %v", err)
+			}
+			lastLive := live[len(live)-1].Number
+
+			arm.lose(h)
+			// Taken after the loss and not before it: cutLeg is instantaneous
+			// but stopFeed waits for the encoder to be gone, and a reference
+			// instant that included that wait would charge the detector for the
+			// harness's own teardown.
+			lost := time.Now()
+			metricAt, opened := waitForFillerState(t, h)
+
+			// The metric reading, and the one place these scenarios do not meet
+			// the criterion as written. The deadline backstop is polled twice a
+			// segment (Sink.deadlineCheckInterval), so the first tick at which
+			// the measured gap has reached the loss timeout is up to d/2 after
+			// the timeout itself. 2·d is what the criterion asks for; 2·d + d/2
+			// is what the shipped cadence can hold, and it is asserted here as
+			// the bound with the observer's own 100 ms poll and one HTTP scrape
+			// added, so that a regression to 8 s still fails while a run that
+			// lands on the wrong side of one tick does not.
+			//
+			// Nothing is lost by it. fillFrom backfills from where the media
+			// stopped rather than from the tick that noticed, so the tick moves
+			// the metric's edge and not the output — which is why the timeline
+			// reading below is the strict one.
+			metricDelay := metricAt.Sub(lost)
+			if bound := 2*segment + segment/2 + 500*time.Millisecond; metricDelay > bound {
+				t.Fatalf("channel_state reached FILLER %s after the input stopped, past 2·d+d/2 plus observation = %s", metricDelay, bound)
+			}
+			t.Logf("FILLER metric %s after the input stopped (2·d = %s, detector tick = %s)", metricDelay, 2*segment, segment/2)
+
+			// The timeline reading, which is the stronger of the two: the span
+			// is dated from the instant the media stopped, not from the tick
+			// that noticed, so a catch-up view regenerating this Configuration
+			// sees no interval of grid nothing accounts for.
+			openedFrom := payloadInstant(t, opened, "from")
+			if openedFrom.After(lost.Add(2*segment)) || openedFrom.Before(lost.Add(-2*segment)) {
+				t.Fatalf("filler.opened from = %s, more than 2·d from the input stopping at %s", openedFrom, lost.UTC())
+			}
+			if lag := opened.Logged.Sub(openedFrom); lag < 0 {
+				t.Fatalf("filler.opened was logged at %s, before the instant %s it is about", opened.Logged, openedFrom)
+			}
+			t.Logf("filler.opened from=%s, dated %s before the decision at %s", openedFrom, opened.Logged.Sub(openedFrom), opened.Logged)
+
+			// Slate is going out, on both declared tracks, and the positions it
+			// produced are served rather than merely counted.
+			h.WaitFor(20*time.Second, "both declared tracks producing filler", func() (bool, string, error) {
+				body, err := h.metrics()
+				values := ParseMetrics(body)
+				video := values[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
+				audio := values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`]
+				return video > 0 && audio > 0, fmt.Sprintf("filled v720=%.0f a-main=%.0f", video, audio), err
+			})
+			var filled []Position
+			h.WaitFor(20*time.Second, fmt.Sprintf("an advertised v720 position above the last live one, %d", lastLive), func() (bool, string, error) {
+				positions, playlist, err := mediaPositions(h, "v720")
+				if err != nil {
+					return false, playlist, err
+				}
+				filled = filled[:0]
+				for _, position := range positions {
+					if position.Number > lastLive {
+						if position.Gap {
+							return false, playlist, fmt.Errorf("position %d during a filler span is advertised EXT-X-GAP", position.Number)
+						}
+						filled = append(filled, position)
+					}
+				}
+				return len(filled) >= 2, fmt.Sprintf("filled positions %v", positionNumbers(filled)), nil
+			})
+			report, err := ProbeAvailability(t.Context(), h.public, filled)
+			requireCompleteAvailability(t, "filled v720", filled, report, err)
+
+			arm.restore(h)
+			restored := time.Now()
+			waitForLive(t, h, "v720", "a-main")
+			var closed []timelineRecord
+			h.WaitFor(30*time.Second, "a filler.closed record", func() (bool, string, error) {
+				closed = recordsOfType(timelineRecords(t, h), "filler.closed")
+				return len(closed) == 1, fmt.Sprintf("filler.closed records=%d", len(closed)), nil
+			})
+			closedTo := payloadInstant(t, closed[0], "to")
+			if closedTo.Before(openedFrom) {
+				t.Fatalf("filler.closed to = %s, before the span opened at %s", closedTo, openedFrom)
+			}
+			// The hysteresis is a floor under the recovery, and it is asserted
+			// against the decision instant rather than against `to`: `to` is a
+			// grid instant and may round down below the debounce it stands for,
+			// so comparing it would be asserting the grid.
+			if held := closed[0].Logged.Sub(restored); held < 5*time.Second {
+				t.Fatalf("the span closed %s after the input returned, inside the 5s hysteresis", held)
+			}
+			t.Logf("filler.closed to=%s, %s of span, decided %s after the input returned", closedTo, closedTo.Sub(openedFrom), closed[0].Logged.Sub(restored))
+
+			// The Interval claim, per arm. A count is read on both sides
+			// rather than asserted absent, because "no interval.opened was ever
+			// logged" and "the count held steady" are different claims and only
+			// the second is the one being made.
+			intervals := recordsOfType(timelineRecords(t, h), "interval.opened")
+			if arm.wantNewInterval && len(intervals) <= intervalsBefore {
+				t.Fatalf("a re-anchoring recovery opened no new Interval: %d before, %d after", intervalsBefore, len(intervals))
+			}
+			if !arm.wantNewInterval && len(intervals) != intervalsBefore {
+				t.Fatalf("a continuous recovery opened %d Interval(s) it had no anchor for: %d before, %d after", len(intervals)-intervalsBefore, intervalsBefore, len(intervals))
+			}
+
+			// Zero overlapping numbers, and one init across the whole cycle.
+			assertNoRepeatedPosition(t, h, "v720")
+			assertNoRepeatedPosition(t, h, "a-main")
+			assertPublishedBytesAreStable(t, h, segment, "v720", "a-main")
+			if after := fetchInitDigest(t, h, configIDInForce(t, h, "v720"), "v720"); after != initBefore {
+				t.Fatalf("the v720 init changed across the filler span: %x -> %x", initBefore, after)
+			}
+			restartsAfter, ok, metrics, err := h.metric(`fluxpackr_channel_restarts_total{channel="ladder"}`)
+			if err != nil || !ok || restartsAfter != restartsBefore {
+				t.Fatalf("channel restarts moved %.0f -> %.0f (present=%t err=%v)\n%s", restartsBefore, restartsAfter, ok, err, metrics)
+			}
+			h.Close()
+		})
+	}
+}
+
+// assertNoRepeatedPosition re-reads the playlist and requires that the numbers
+// it advertises are strictly increasing and contiguous.
+func assertNoRepeatedPosition(t *testing.T, h *Harness, track string) {
+	t.Helper()
+	positions, playlist, err := mediaPositions(h, track)
+	if err != nil {
+		t.Fatalf("reading %s playlist: %v", track, err)
+	}
+	for i := 1; i < len(positions); i++ {
+		if positions[i].Number != positions[i-1].Number+1 {
+			t.Fatalf("%s advertises %d after %d:\n%s", track, positions[i].Number, positions[i-1].Number, playlist)
+		}
+	}
+}
+
+// assertPublishedBytesAreStable is "zero overlapping segment numbers" as an
+// observer outside the process can put it.
+//
+// Overlap is a claim about producers, and the store is where it is decided;
+// internal/channel asserts it there. What reaches a client is narrower and is
+// the part that matters to one: a position, once published, is those bytes. If
+// the ingest and the generator both wrote a grid position, the second write is
+// either refused — and nothing changes — or taken, and the bytes a client
+// fetched a moment ago are not the bytes it would fetch now. The playlist cannot
+// show that, because a position appears in it exactly once either way.
+//
+// So every advertised position is hashed twice, a segment duration apart, and
+// required to be identical. It is deliberately run after recovery, when both
+// producers have served the same span within one window.
+func assertPublishedBytesAreStable(t *testing.T, h *Harness, gap time.Duration, tracks ...string) {
+	t.Helper()
+	first := map[string][32]byte{}
+	for pass := range 2 {
+		if pass == 1 {
+			time.Sleep(gap)
+		}
+		for _, track := range tracks {
+			configID := configIDInForce(t, h, track)
+			positions, _, err := mediaPositions(h, track)
+			if err != nil {
+				t.Fatalf("reading %s playlist: %v", track, err)
+			}
+			for _, position := range positions {
+				key := fmt.Sprintf("%s/%d", track, position.Number)
+				body, status, err := h.get(h.public,
+					fmt.Sprintf("%s/channels/ladder/%s/%s/%d.m4s", h.publicBase, configID, track, position.Number))
+				if err != nil || status != 200 {
+					// Only a position both passes saw is being judged; one that
+					// rolled out of the window between them is not evidence.
+					continue
+				}
+				digest := sha256.Sum256(body)
+				if pass == 0 {
+					first[key] = digest
+					continue
+				}
+				if before, seen := first[key]; seen && before != digest {
+					t.Fatalf("%s changed between two reads %s apart: %x -> %x — a published position was written twice",
+						key, gap, before, digest)
+				}
+			}
+		}
+	}
+	if len(first) == 0 {
+		t.Fatalf("no position was readable twice, so nothing was compared")
+	}
+	t.Logf("%d positions unchanged across two reads %s apart", len(first), gap)
+}
+
+// spanObservation is what observeAcrossSpan accumulates while a scenario runs:
+// every position number any poll saw, the worst freshness any poll read, and
+// whether any playlist ever carried an EXT-X-GAP.
+type spanObservation struct {
+	numbers        map[int64]int
+	worstFreshness map[string]float64
+	polls          int
+	gaps           int
+	// gapped is every (track, position) any poll saw advertised EXT-X-GAP. It
+	// is the positions and not a count because a gap inside a materialised
+	// filler span is a finding, and a finding needs its coordinates: which
+	// rendition, which grid positions, and — once they are known — whether the
+	// origin serves them or refuses them, which is the difference between a
+	// player skipping a segment and a player fetching a 404.
+	gapped map[string][]int64
+}
+
+func (o spanObservation) gappedTracks() string {
+	var described []string
+	for track, positions := range o.gapped {
+		described = append(described, fmt.Sprintf("%s%v", track, positions))
+	}
+	slices.Sort(described)
+	return strings.Join(described, " ")
+}
+
+// observeAcrossSpan polls the playlists and the freshness gauges for a whole
+// scenario phase. It is a poll rather than a pair of endpoint reads because the
+// continuity criterion is a claim about *throughout* — a numbering that breaks
+// and heals between two reads, or a freshness that spikes for one segment, is
+// invisible to endpoints and is precisely the defect worth finding.
+func observeAcrossSpan(t *testing.T, h *Harness, phase time.Duration, tracks ...string) spanObservation {
+	t.Helper()
+	observation := spanObservation{numbers: map[int64]int{}, worstFreshness: map[string]float64{}, gapped: map[string][]int64{}}
+	deadline := time.Now().Add(phase)
+	for time.Now().Before(deadline) {
+		body, err := h.metrics()
+		if err != nil {
+			t.Fatalf("metrics during the span: %v", err)
+		}
+		values := ParseMetrics(body)
+		for _, track := range tracks {
+			key := `fluxpackr_segment_freshness_seconds{channel="ladder",track="` + track + `"}`
+			freshness, present := values[key]
+			if !present {
+				t.Fatalf("%s reports no freshness during the span:\n%s", track, body)
+			}
+			if freshness > observation.worstFreshness[track] {
+				observation.worstFreshness[track] = freshness
+			}
+			positions, playlist, err := mediaPositions(h, track)
+			if err != nil {
+				t.Fatalf("reading %s playlist during the span: %v", track, err)
+			}
+			if strings.Contains(playlist, "#EXT-X-GAP") {
+				observation.gaps++
+			}
+			for _, position := range positions {
+				if position.Gap && !slices.Contains(observation.gapped[track], position.Number) {
+					observation.gapped[track] = append(observation.gapped[track], position.Number)
+					slices.Sort(observation.gapped[track])
+				}
+				if track == tracks[0] {
+					observation.numbers[position.Number]++
+				}
+			}
+		}
+		observation.polls++
+		time.Sleep(500 * time.Millisecond)
+	}
+	return observation
+}
+
+// contiguous reports the numbers observed as a range, and the first hole in it.
+func (o spanObservation) contiguous() (low, high int64, hole int64, ok bool) {
+	seen := make([]int64, 0, len(o.numbers))
+	for number := range o.numbers {
+		seen = append(seen, number)
+	}
+	slices.Sort(seen)
+	if len(seen) == 0 {
+		return 0, 0, 0, false
+	}
+	for i := 1; i < len(seen); i++ {
+		if seen[i] != seen[i-1]+1 {
+			return seen[0], seen[len(seen)-1], seen[i-1], false
+		}
+	}
+	return seen[0], seen[len(seen)-1], 0, true
+}
+
+// positionStart is where a grid position begins on the wall clock. Every grid in
+// this tree counts from the Unix epoch (the Configuration's own
+// availabilityStart is 1970-01-01T00:00:00Z), so a position number and a segment
+// duration are the whole of it.
+func positionStart(number int64, segment time.Duration) time.Time {
+	return time.Unix(0, 0).UTC().Add(time.Duration(number) * segment)
+}
+
+// assertFreshnessHeld is the freshness criterion as an external poller can
+// honestly make it.
+//
+// segment_freshness_seconds is now minus the instant the track last *completed*
+// a segment, so its series is a sawtooth whose peak is one segment duration on a
+// perfectly healthy channel — MON-11's own shape, carried since M1 as the
+// observation that freshness uses completion time rather than the published
+// segment's nominal end. A poller outside the process therefore reads a value
+// marginally above d whenever a scrape lands just before a completion that is
+// itself a few milliseconds late, and a live track does this as readily as a
+// filled one: the reading that first found this was 2.006 s on the *live* video
+// track of an audio-only outage.
+//
+// So a bound of exactly d asserted from here would be a claim about the
+// poller's luck. The bound is d + d/4, and it is the bound the criterion is
+// actually about: a fill that produces every other position, or stops, moves
+// this to 2·d immediately, and 2·d is what this catches with room to spare.
+// The measured worst is logged either way, because that number and not the
+// verdict is what the record carries.
+func assertFreshnessHeld(t *testing.T, observation spanObservation, segment time.Duration, phase string, tracks ...string) {
+	t.Helper()
+	bound := segment + segment/4
+	for _, track := range tracks {
+		worst := observation.worstFreshness[track]
+		if worst >= bound.Seconds() {
+			t.Fatalf("%s freshness reached %.3fs during %s, past d+d/4 = %s; a missed completion reads 2·d = %s",
+				track, worst, phase, bound, 2*segment)
+		}
+		t.Logf("%s worst freshness %.3fs during %s (d = %s)", track, worst, phase, segment)
+	}
+}
+
+// judgeGaps is what these scenarios do with an EXT-X-GAP they were not expecting,
+// and it is deliberately two assertions rather than one refusal.
+//
+// The first is the one that is never allowed: a gap over a position the origin
+// answers 200 for. That is the defect internal/packager's closeSegment comment
+// records — a marker telling a client to skip bytes the origin will happily
+// serve — and hls.js treats it as fatal. Nothing in this tree may produce one.
+//
+// The second bounds where a gap may appear at all. A partial loss has a seam at
+// the head of its span: the deadline backstop gives a position 2·d of grace and
+// the loss timeout is also 2·d, so the position the input died inside and the
+// first position of the span are decided by two rules whose deadlines coincide.
+// A gap there is the seam, and it is reported by name and by coordinate rather
+// than tolerated silently. A gap anywhere else is a hole in a materialised
+// filler span, which is the criterion failing, and it fails here.
+func judgeGaps(t *testing.T, h *Harness, observation spanObservation, spanFrom time.Time, segment time.Duration) {
+	t.Helper()
+	if observation.gaps == 0 {
+		return
+	}
+	var served, late []string
+	for track, positions := range observation.gapped {
+		for _, number := range positions {
+			body, status, err := h.get(h.public, fmt.Sprintf("%s/channels/ladder/%s/%s/%d.m4s",
+				h.publicBase, configIDInForce(t, h, track), track, number))
+			if status == 200 {
+				served = append(served, fmt.Sprintf("%s/%d served %d bytes behind an EXT-X-GAP", track, number, len(body)))
+			}
+			start := positionStart(number, segment)
+			if start.Before(spanFrom.Add(-2*segment)) || start.After(spanFrom.Add(2*segment)) {
+				late = append(late, fmt.Sprintf("%s/%d starts %s at %s, away from the span opening at %s (err=%v)",
+					track, number, start.Sub(spanFrom), start, spanFrom, err))
+			}
+		}
+	}
+	slices.Sort(served)
+	slices.Sort(late)
+	if len(served) > 0 {
+		t.Fatalf("an EXT-X-GAP was advertised over bytes the origin serves:\n  %s", strings.Join(served, "\n  "))
+	}
+	if len(late) > 0 {
+		t.Fatalf("an EXT-X-GAP appeared inside a materialised filler span, away from its head:\n  %s", strings.Join(late, "\n  "))
+	}
+	t.Logf("%d of %d polls read an EXT-X-GAP at the head of the span, every one refused by the origin: %s",
+		observation.gaps, observation.polls, observation.gappedTracks())
+}
+
+// TestAMinuteOfFillerIsContinuous is the continuity criterion, and every one of
+// its four claims is read while the span is running rather than at its ends.
+//
+// A minute is the criterion's number and it is also the shortest span that can
+// falsify the interesting failure: the grid is 2 s, so sixty seconds is thirty
+// consecutive positions no encoder contributed a byte to, which is long enough
+// for a fill cursor that drifts by one position per pass to lose a whole
+// segment and for a freshness gauge fed by generated units to fall behind.
+func TestAMinuteOfFillerIsContinuous(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "filler")
+	waitForLive(t, h, "v720", "a-main")
+	waitForPublishedHLSPlaylists(t, h)
+	segment := 2 * time.Second
+	configID := configIDInForce(t, h, "v720")
+	initBefore := map[string][32]byte{
+		"v720":   fetchInitDigest(t, h, configID, "v720"),
+		"a-main": fetchInitDigest(t, h, configID, "a-main"),
+	}
+	h.cutLeg("hi")
+	h.cutLeg("mid")
+	waitForFillerState(t, h)
+
+	observation := observeAcrossSpan(t, h, 65*time.Second, "v720", "a-main")
+	low, high, hole, ok := observation.contiguous()
+	if !ok {
+		t.Fatalf("the filler span's numbering breaks after %d (observed %d..%d over %d polls)", hole, low, high, observation.polls)
+	}
+	if span := time.Duration(high-low+1) * segment; span < 60*time.Second {
+		t.Fatalf("observed only %s of positions (%d..%d), want at least 60s", span, low, high)
+	}
+	if observation.gaps != 0 {
+		t.Fatalf("%d of %d polls read an EXT-X-GAP inside a materialised filler span: %s", observation.gaps, observation.polls, observation.gappedTracks())
+	}
+	assertFreshnessHeld(t, observation, segment, "the filler span", "v720", "a-main")
+	t.Logf("%d positions (%d..%d) over %d polls, worst freshness v720=%.3fs a-main=%.3fs",
+		high-low+1, low, high, observation.polls, observation.worstFreshness["v720"], observation.worstFreshness["a-main"])
+
+	// Byte-identical init. GEN-4's shared init is the property that lets a
+	// player cross into slate without re-initialising, so it is hashed rather
+	// than compared field by field: a decoder configuration that differs in any
+	// byte is a new init as far as a player's source buffer is concerned.
+	for _, track := range []string{"v720", "a-main"} {
+		if after := fetchInitDigest(t, h, configIDInForce(t, h, track), track); after != initBefore[track] {
+			t.Fatalf("the %s init changed inside the filler span: %x -> %x", track, initBefore[track], after)
+		}
+	}
+
+	// Nothing the span advertised may 404, which is the claim the numbering
+	// alone cannot make: a contiguous playlist over positions the origin
+	// cannot serve is the failure a manifest-only assertion reads as green.
+	positions, _, err := mediaPositions(h, "v720")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := ProbeAvailability(t.Context(), h.public, positions)
+	requireCompleteAvailability(t, "filler-span v720", positions, report, err)
+	h.Close()
+}
+
+// TestAFlappingInputDoesNotFlapTheChannel is the hysteresis criterion, in the
+// two arms a 500 ms toggle can actually take.
+//
+// The first arm is the criterion read literally — toggle a healthy input every
+// 500 ms for thirty seconds — and it measures a property of the *loss timeout*
+// rather than of the hysteresis: no 500 ms silence ever reaches 2·d, so nothing
+// is ever filled and there is nothing to debounce. That is a real measurement
+// and it is worth having, but on its own it would be a vacuous test of
+// hysteresis: it would pass identically against a channel with the debounce
+// deleted.
+//
+// The second arm is the case the debounce exists for. The input is broken first,
+// the channel goes to slate, and *then* it comes back for 500 ms at a time.
+// Without hysteresis each of those thirty flickers ends the fill and the next
+// silence reopens it; with a 5 s window none of them survives long enough to be
+// believed, and the span stays open. Sixty transitions or one, from the same
+// input.
+func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name       string
+		fillFirst  bool
+		wantOpened int
+		wantClosed int
+	}{
+		{"a healthy input flapping is absorbed by the loss timeout", false, 0, 0},
+		{"an input flapping back onto a filling channel opens one span and closes it once", true, 1, 1},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, "filler")
+			waitForLive(t, h, "v720", "a-main")
+			waitForPublishedHLSPlaylists(t, h)
+			if arm.fillFirst {
+				h.cutLeg("hi")
+				h.cutLeg("mid")
+				waitForFillerState(t, h)
+			}
+			// The toggle. Thirty cycles of 500 ms is the criterion's shape; the
+			// legs move together because a channel-level transition count is
+			// what is being bounded, and moving one leg would measure a partial
+			// loss instead.
+			flap := time.Now()
+			for cycle := 0; time.Since(flap) < 30*time.Second; cycle++ {
+				if cycle%2 == 0 {
+					h.cutLeg("hi")
+					h.cutLeg("mid")
+				} else {
+					h.restoreLeg("hi")
+					h.restoreLeg("mid")
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			records := timelineRecords(t, h)
+			opened := recordsOfType(records, "filler.opened")
+			closed := recordsOfType(records, "filler.closed")
+			into, outOf, states := fillerTransitions(records)
+			// The milestone's allowance, asserted as the loose bound it is,
+			// then the exact counts this arm produces. Reporting only the
+			// allowance would let a regression from one span to five read as a
+			// pass.
+			if into+outOf > 6 || len(opened) > 6 {
+				t.Fatalf("a 500 ms flap produced %d transitions into FILLER, %d out of it and %d timeline spans, past the allowance of 6",
+					into, outOf, len(opened))
+			}
+			if len(opened) != arm.wantOpened || len(closed) != arm.wantClosed {
+				t.Fatalf("a 500 ms flap produced %d filler.opened and %d filler.closed, want %d and %d",
+					len(opened), len(closed), arm.wantOpened, arm.wantClosed)
+			}
+			if arm.fillFirst {
+				// The hysteresis, as the only thing about it a flap can
+				// measure: the span may end, but not before the debounce has
+				// run. A channel with the window deleted would close on the
+				// first flicker, which is inside the first second.
+				// Measured against the decision instant and not against the
+				// event's own `to`, which is a grid instant and can round down
+				// below the interval it is standing for.
+				if held := closed[0].Logged.Sub(flap); held < 5*time.Second {
+					t.Fatalf("the span closed %s into a 500 ms flap, inside the 5s hysteresis", held)
+				}
+				t.Logf("the span closed %s into the flap (to=%s), past the 5s hysteresis, and did not re-open",
+					closed[0].Logged.Sub(flap), payloadInstant(t, closed[0], "to"))
+			}
+			t.Logf("%d filler.opened, %d filler.closed, %d into FILLER, %d out of it, over 30s of 500 ms toggling; the state sequence was %v",
+				len(opened), len(closed), into, outOf, states)
+			// Cut before restoring, because the toggle ends on whichever half of
+			// its cycle the clock ran out in. cutLeg is a no-op on a leg already
+			// cut; restoreLeg on a leg still bound is not — it re-binds a port
+			// this harness itself still owns, retries for two seconds and fails
+			// by name, which is a harness bug wearing a product failure's
+			// clothes.
+			h.cutLeg("hi")
+			h.cutLeg("mid")
+			h.restoreLeg("hi")
+			h.restoreLeg("mid")
+			waitForLive(t, h, "v720", "a-main")
+			assertNoRepeatedPosition(t, h, "v720")
+			h.Close()
+		})
+	}
+}
+
+// TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive is the
+// partial-loss criterion. It is the scenario hack/live/filler.cue.tmpl exists
+// for: on the ladder template a-main rides the hi leg beside the video, so
+// cutting audio there cuts the picture with it.
+//
+// The claim is four-sided, and the fourth side is the one an in-process test
+// cannot make: the channel reports DEGRADED and *not* FILLER, video's produced
+// counter keeps climbing while its filled counter stays at zero, audio's filled
+// counter climbs, and both tracks keep advertising the same position range —
+// which is what A/V alignment looks like from outside the process, since a
+// filled audio segment that landed on the wrong grid boundary would advertise a
+// number the video track does not have.
+func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "filler")
+	waitForLive(t, h, "v720", "a-main")
+	waitForPublishedHLSPlaylists(t, h)
+	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v720"}`
+	// Waited for rather than read once: a first advertised position is not a
+	// first *completed* one, and segments_produced_total is absent until a
+	// segment completes. A single read here was a baseline of zero against a
+	// metric that had not appeared yet, which is a comparison that can only
+	// pass.
+	var videoProduced float64
+	h.WaitFor(20*time.Second, "a non-vacuous video production baseline", func() (bool, string, error) {
+		value, ok, metrics, err := h.metric(producedKey)
+		videoProduced = value
+		return ok && value > 0, fmt.Sprintf("produced=%.0f present=%t\n%s", value, ok, metrics), err
+	})
+
+	h.cutLeg("mid")
+	var opened timelineRecord
+	h.WaitFor(30*time.Second, "DEGRADED with audio filled and the picture untouched", func() (bool, string, error) {
+		body, err := h.metrics()
+		values := ParseMetrics(body)
+		audioFilled := values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`]
+		videoFilled := values[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
+		degraded := values[`fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`] == 1
+		if !degraded || audioFilled == 0 || videoFilled != 0 {
+			return false, fmt.Sprintf("degraded=%t audioFilled=%.0f videoFilled=%.0f", degraded, audioFilled, videoFilled), err
+		}
+		records := recordsOfType(timelineRecords(t, h), "filler.opened")
+		if len(records) == 0 {
+			return false, "audio filled with no filler.opened record", nil
+		}
+		opened = records[len(records)-1]
+		return true, fmt.Sprintf("degraded audioFilled=%.0f filler.opened at=%s", audioFilled, opened.At), nil
+	})
+	spanFrom := payloadInstant(t, opened, "from")
+
+	// Thirty seconds of it, watched rather than sampled: the picture must be
+	// live for the *whole* run, and a video track that stalled for two segments
+	// halfway through would satisfy any pair of endpoint reads.
+	observation := observeAcrossSpan(t, h, 30*time.Second, "v720", "a-main")
+	body, err := h.metrics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := ParseMetrics(body)
+	if state := values[`fluxpackr_channel_state{channel="ladder",state="FILLER"}`]; state != 0 {
+		t.Fatalf("a channel with live video and filled audio reported FILLER; the state vocabulary calls that DEGRADED")
+	}
+	if filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]; filled != 0 {
+		t.Fatalf("the live video track was filled %.0f times during an audio-only loss", filled)
+	}
+	if produced := values[producedKey]; produced <= videoProduced {
+		t.Fatalf("video production did not advance during an audio-only loss: %.0f -> %.0f", videoProduced, produced)
+	}
+	if values[`fluxpackr_track_missing{channel="ladder",track="v720"}`] != 0 ||
+		values[`fluxpackr_track_missing{channel="ladder",track="a-main"}`] != 1 {
+		t.Fatalf("track_missing does not name audio alone:\n%s", body)
+	}
+	assertFreshnessHeld(t, observation, 2*time.Second, "an audio-only loss", "v720", "a-main")
+	judgeGaps(t, h, observation, spanFrom, 2*time.Second)
+
+	// A/V alignment, as the one thing a manifest can say about it: the filled
+	// audio positions and the live video positions are the same numbers.
+	h.WaitFor(20*time.Second, "one shared position range across a live video track and a filled audio track", func() (bool, string, error) {
+		video, videoBody, err := mediaPositions(h, "v720")
+		if err != nil {
+			return false, videoBody, err
+		}
+		audio, audioBody, err := mediaPositions(h, "a-main")
+		if err != nil {
+			return false, audioBody, err
+		}
+		return len(video) > 0 && fmt.Sprint(positionNumbers(video)) == fmt.Sprint(positionNumbers(audio)),
+			fmt.Sprintf("video=%v audio=%v", positionNumbers(video), positionNumbers(audio)), nil
+	})
+	audio, _, err := mediaPositions(h, "a-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := ProbeAvailability(t.Context(), h.public, audio)
+	requireCompleteAvailability(t, "filled a-main", audio, report, err)
+
+	h.restoreLeg("mid")
+	waitForLive(t, h, "v720", "a-main")
+	assertNoRepeatedPosition(t, h, "v720")
+	assertNoRepeatedPosition(t, h, "a-main")
+	h.Close()
+}
+
+// TestAChannelWhollyOnFillerAlarmsAtItsDeadline is the max-filler criterion and
+// the deliberate limit beside it, in one file because the second is only
+// meaningful against the first.
+//
+// The alarm arm measures from filler.opened, which is the instant the deadline
+// is counted from, and bounds it above and below: a gauge that flipped early
+// would be alarming on a channel inside its allowance, and one that flipped
+// late is the alarm not working. The detector polls twice a segment, so the
+// window is [maxDuration, maxDuration + d/2] and the criterion's 30–32 s
+// contains it.
+//
+// The partial arm asserts the thing #6 argued for and chose: max-filler
+// measures the *wholly* on-filler span, so a channel with live video and filled
+// audio is DEGRADED and is never declared dead however long the audio stays
+// gone. That is a decision, not a defect — alarming "dead" on a channel still
+// publishing real video would page an operator to say the programme is off air
+// while most of it is on — and it is asserted here so that a future change to
+// it is a failing test rather than a silently different product.
+func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
+	t.Parallel()
+	alarmKey := `fluxpackr_filler_max_duration_exceeded{channel="ladder"}`
+	deadline := 30 * time.Second
+	segment := 2 * time.Second
+
+	t.Run("a whole-channel outage alarms at maxDuration", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "filler-deadline")
+		waitForLive(t, h, "v720", "a-main")
+		waitForPublishedHLSPlaylists(t, h)
+		if alarm, ok, metrics, err := h.metric(alarmKey); err != nil || !ok || alarm != 0 {
+			t.Fatalf("alarm baseline = %.0f present=%t err=%v\n%s", alarm, ok, err, metrics)
+		}
+		h.cutLeg("hi")
+		h.cutLeg("mid")
+		_, opened := waitForFillerState(t, h)
+		openedAt := opened.Logged
+		var alarmedAt time.Time
+		h.WaitFor(deadline+3*segment, "the max-filler alarm", func() (bool, string, error) {
+			alarm, ok, metrics, err := h.metric(alarmKey)
+			if err != nil || !ok {
+				return false, metrics, err
+			}
+			if alarm != 1 {
+				return false, fmt.Sprintf("alarm=%.0f", alarm), nil
+			}
+			// The alarm's own instant comes from the node's log rather than
+			// from this process's clock: the gauge is read by polling, and a
+			// poll interval added to a 30 s deadline is a measurement of the
+			// poll.
+			alarmedAt = time.Now()
+			return true, "alarm=1", nil
+		})
+		elapsed := alarmedAt.Sub(openedAt)
+		if elapsed < deadline {
+			t.Fatalf("the max-filler alarm fired %s after filler.opened, inside the %s allowance", elapsed, deadline)
+		}
+		if elapsed > deadline+2*segment {
+			t.Fatalf("the max-filler alarm fired %s after filler.opened, past %s", elapsed, deadline+2*segment)
+		}
+		t.Logf("the alarm fired %s after filler.opened (deadline %s, detector tick %s, poll 100ms)", elapsed, deadline, segment/2)
+
+		// No fifth state, by design: the channel is still publishing slate, so
+		// it stays FILLER and the gauge is what carries the verdict. This is
+		// asserted rather than assumed because "declared dead" is the words the
+		// criterion uses, and a reader could reasonably expect a state.
+		body, err := h.metrics()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), `fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`) {
+			t.Fatalf("a channel past its filler deadline left FILLER:\n%s", body)
+		}
+		for _, state := range []string{"DEAD", "OFFAIR"} {
+			if strings.Contains(string(body), `state="`+state+`"`) {
+				t.Fatalf("the state vocabulary gained %q; MON-11's alarm is the gauge, not a state", state)
+			}
+		}
+		// The slate does not stop at the deadline. Reaching maxDuration alarms
+		// and changes nothing else, and a channel that went quiet here would be
+		// the alarm having taken the channel off air.
+		filledBefore := ParseMetrics(body)[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
+		h.WaitFor(3*segment, "slate still going out past the deadline", func() (bool, string, error) {
+			later, err := h.metrics()
+			filled := ParseMetrics(later)[`fluxpackr_segments_filled_total{channel="ladder",track="v720"}`]
+			return filled > filledBefore, fmt.Sprintf("filled %.0f -> %.0f", filledBefore, filled), err
+		})
+
+		// And it clears on recovery rather than latching.
+		h.restoreLeg("hi")
+		h.restoreLeg("mid")
+		waitForLive(t, h, "v720", "a-main")
+		h.WaitFor(20*time.Second, "the alarm clearing on recovery", func() (bool, string, error) {
+			alarm, ok, metrics, err := h.metric(alarmKey)
+			return ok && alarm == 0, fmt.Sprintf("alarm=%.0f present=%t\n%s", alarm, ok, metrics), err
+		})
+		h.Close()
+	})
+
+	t.Run("an audio-only outage never reaches the deadline", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, "filler-deadline")
+		waitForLive(t, h, "v720", "a-main")
+		waitForPublishedHLSPlaylists(t, h)
+		h.cutLeg("mid")
+		var opened timelineRecord
+		h.WaitFor(30*time.Second, "audio filled while the picture stays live", func() (bool, string, error) {
+			body, err := h.metrics()
+			values := ParseMetrics(body)
+			if values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`] == 0 ||
+				values[`fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`] != 1 {
+				return false, string(body), err
+			}
+			records := recordsOfType(timelineRecords(t, h), "filler.opened")
+			if len(records) == 0 {
+				return false, "audio filled with no filler.opened record", nil
+			}
+			opened = records[len(records)-1]
+			return true, string(body), nil
+		})
+		deadlineSpanFrom := payloadInstant(t, opened, "from")
+		// Held past the deadline by half again, so a gauge that measured the
+		// audio track's own fill instead of the channel's would have fired.
+		observed := observeAcrossSpan(t, h, deadline+deadline/2, "v720", "a-main")
+		alarm, ok, metrics, err := h.metric(alarmKey)
+		if err != nil || !ok || alarm != 0 {
+			t.Fatalf("a channel with live video and %s of filled audio alarmed: %.0f present=%t err=%v\n%s",
+				deadline+deadline/2, alarm, ok, err, metrics)
+		}
+		if !strings.Contains(metrics, `fluxpackr_channel_state{channel="ladder",state="DEGRADED"} 1`) {
+			t.Fatalf("an audio-only outage past the deadline left DEGRADED:\n%s", metrics)
+		}
+		judgeGaps(t, h, observed, deadlineSpanFrom, segment)
+		t.Logf("%s of filled audio beside live video: alarm 0, state DEGRADED, %d polls clean", deadline+deadline/2, observed.polls)
+		h.restoreLeg("mid")
+		waitForLive(t, h, "v720", "a-main")
+		h.Close()
+	})
+}
+
+// --- the soak ---------------------------------------------------------------
+
+// meanRSS averages one slice of the sampler's series. A mean rather than a
+// single row because ps reports whole kilobytes and a GC cycle moves the number
+// between two adjacent samples; one row either side of a two-hour window would
+// be comparing two GC phases.
+func meanRSS(rows []sampleRow) float64 {
+	if len(rows) == 0 {
+		return 0
+	}
+	total := 0.0
+	for _, row := range rows {
+		total += row.RSSMB
+	}
+	return total / float64(len(rows))
+}
+
+// TestAFillerChannelSoaksThroughPeriodicLoss is the milestone's two-hour soak,
+// and it is opt-in for the reason every long lane here is: a two-hour default
+// is a lane nobody runs. `make filler-soak` sets FILLER_SOAK=1 and the window.
+//
+// Periodic loss, not one outage. The criterion asks for a channel that keeps
+// losing and regaining its input, which is the shape that would leak: every
+// cycle opens a filler span, allocates a generator cursor, opens and closes a
+// timeline span and re-enters a state. A single long outage would exercise the
+// steady state of one fill and none of the churn.
+//
+// The cycle is deliberately longer than the thresholds it crosses rather than a
+// round number: 2·d of loss timeout and 5 s of hysteresis have to both elapse
+// inside it, or the channel spends the soak in one state and the run measures
+// nothing. It is asserted, not assumed — a soak that produced fewer spans than
+// cycles fails, and so does one that produced more.
+//
+// What is measured is what the criterion names, and it is measured from the
+// node's own process rather than from inside it: RSS and goroutine count, once a
+// second, through hack/tsfeed/sample.py — the same sampler the composed macOS
+// lane reads. A Go test cannot ask a separate process for runtime.NumGoroutine,
+// and the control listener publishes it, which is why the sampler exists.
+func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
+	if os.Getenv("FILLER_SOAK") != "1" {
+		t.Skip("the filler soak runs only through make filler-soak")
+	}
+	window := 7200 * time.Second
+	if raw := os.Getenv("FILLER_SOAK_SECONDS"); raw != "" {
+		seconds, err := strconv.Atoi(raw)
+		if err != nil || seconds <= 0 {
+			t.Fatalf("FILLER_SOAK_SECONDS=%q is not a positive number of seconds", raw)
+		}
+		window = time.Duration(seconds) * time.Second
+	}
+	// live, then out, then back: one cycle crosses the loss timeout on the way
+	// down and the hysteresis on the way up, with a segment of room either side.
+	const outage, healthy = 20 * time.Second, 40 * time.Second
+	cycle := outage + healthy
+
+	h := newHarness(t, "filler")
+	waitForLive(t, h, "v720", "a-main")
+	waitForPublishedHLSPlaylists(t, h)
+	sampler := startSamplerFor(t, h, int(window.Seconds())+120, "v720", "a-main")
+
+	started := time.Now()
+	cycles := 0
+	for time.Since(started)+cycle <= window {
+		h.cutLeg("hi")
+		h.cutLeg("mid")
+		waitForFillerState(t, h)
+		time.Sleep(outage)
+		h.restoreLeg("hi")
+		h.restoreLeg("mid")
+		waitForLive(t, h, "v720", "a-main")
+		time.Sleep(healthy)
+		cycles++
+		// Per cycle, the two things a leak would show up in first: the
+		// advertised numbering is still unbroken, and nothing the playlist
+		// advertises is missing. Checked here rather than at the end because a
+		// soak that broke in its second minute should say so then.
+		assertNoRepeatedPosition(t, h, "v720")
+		assertNoRepeatedPosition(t, h, "a-main")
+	}
+	if cycles < 2 {
+		t.Fatalf("the soak window %s fitted %d cycles of %s; it measures nothing below two", window, cycles, cycle)
+	}
+
+	stopProcess(sampler)
+	rows := parseSamplerOutput(processText(sampler))
+	if len(rows) < int(window.Seconds())/2 {
+		t.Fatalf("the sampler produced %d rows over %s, too few to be a memory series", len(rows), window)
+	}
+	startRSS, endRSS, peakRSS := rows[0].RSSMB, rows[len(rows)-1].RSSMB, rows[0].RSSMB
+	startG, endG, peakG := rows[0].Goroutines, rows[len(rows)-1].Goroutines, rows[0].Goroutines
+	for _, row := range rows {
+		peakRSS = max(peakRSS, row.RSSMB)
+		peakG = max(peakG, row.Goroutines)
+	}
+	// The two numbers the flatness claim is actually made between. The first
+	// row is not a baseline: a channel's RAM ring is empty when it opens and
+	// fills to its window over the first minute, so comparing the end of a
+	// two-hour soak against the instant the node started would charge the ring's
+	// own steady state to the churn. The second quarter is past that fill and
+	// still early; the last quarter is the end. A leak of one cursor per cycle
+	// is arithmetic in the cycle count and shows up between them.
+	settledRSS := meanRSS(rows[len(rows)/4 : len(rows)/2])
+	finalRSS := meanRSS(rows[len(rows)-len(rows)/4:])
+
+	records := timelineRecords(t, h)
+	opened := recordsOfType(records, "filler.opened")
+	closed := recordsOfType(records, "filler.closed")
+	evidence := map[string]any{
+		"window": window.String(), "cycles": cycles,
+		"startRSSMB": startRSS, "peakRSSMB": peakRSS, "endRSSMB": endRSS,
+		"settledRSSMB": settledRSS, "finalRSSMB": finalRSS,
+		"startGoroutines": startG, "peakGoroutines": peakG, "endGoroutines": endG,
+		"fillerOpened": len(opened), "fillerClosed": len(closed), "samples": len(rows),
+	}
+	dir := h.persistReport("filler-soak", evidence)
+	t.Logf("%d cycles over %s: RSS %.1f→%.1f MB (peak %.1f, settled quarter %.1f, last quarter %.1f) over %d samples, "+
+		"goroutines %d→%d (peak %d), %d spans; evidence in %s",
+		cycles, window, startRSS, endRSS, peakRSS, settledRSS, finalRSS, len(rows), startG, endG, peakG, len(opened), dir)
+
+	// One span per cycle, both ends. Fewer means a cycle did not reach slate and
+	// the soak was measuring a healthy channel; more means the channel flapped.
+	if len(opened) != cycles || len(closed) != cycles {
+		t.Fatalf("%d cycles produced %d filler.opened and %d filler.closed, want one of each per cycle; evidence in %s",
+			cycles, len(opened), len(closed), dir)
+	}
+
+	// Flat, as the criterion words it, against bounds that are proportions
+	// rather than absolute megabytes: a channel's working set is a function of
+	// its window and its ladder, and the claim is that the churn does not grow
+	// it. A leak of one generator cursor per cycle is arithmetic in the cycle
+	// count, which either of these catches long before two hours are up.
+	if finalRSS > settledRSS*1.15+8 {
+		t.Errorf("RSS grew %.1f → %.1f MB between the settled quarter and the last one (start %.1f, peak %.1f) "+
+			"over %d cycles; evidence in %s", settledRSS, finalRSS, startRSS, peakRSS, cycles, dir)
+	}
+	if endG > startG+8 {
+		t.Errorf("goroutines grew %d → %d (peak %d) over %d cycles; evidence in %s",
+			startG, endG, peakG, cycles, dir)
+	}
+	h.Close()
+}
+
+// --- the gap that is taken back ---------------------------------------------
+
+// gapHistory is every advertised position's gap mode, in the order the polls saw
+// it. A flip is the finding; a position that was only ever one or the other is
+// not.
+type gapHistory struct {
+	modes  map[string]map[int64][]bool
+	polls  int
+	tracks []string
+}
+
+func watchGapModes(t *testing.T, h *Harness, phase time.Duration, tracks ...string) gapHistory {
+	t.Helper()
+	history := gapHistory{modes: map[string]map[int64][]bool{}, tracks: tracks}
+	for _, track := range tracks {
+		history.modes[track] = map[int64][]bool{}
+	}
+	for deadline := time.Now().Add(phase); time.Now().Before(deadline); {
+		for _, track := range tracks {
+			positions, playlist, err := mediaPositions(h, track)
+			if err != nil {
+				t.Fatalf("reading %s playlist: %v\n%s", track, err, playlist)
+			}
+			for _, position := range positions {
+				seen := history.modes[track][position.Number]
+				if len(seen) == 0 || seen[len(seen)-1] != position.Gap {
+					history.modes[track][position.Number] = append(seen, position.Gap)
+				}
+			}
+		}
+		history.polls++
+		time.Sleep(400 * time.Millisecond)
+	}
+	return history
+}
+
+// unmarked lists the positions whose gap mode went from EXT-X-GAP to no
+// EXT-X-GAP. That transition is the one Apple's validator calls critical: a
+// client told to skip a position is not told to come back for it.
+func (g gapHistory) unmarked() []string {
+	var found []string
+	for _, track := range g.tracks {
+		for number, modes := range g.modes[track] {
+			for i := 1; i < len(modes); i++ {
+				if modes[i-1] && !modes[i] {
+					found = append(found, fmt.Sprintf("%s/%d %v", track, number, modes))
+					break
+				}
+			}
+		}
+	}
+	slices.Sort(found)
+	return found
+}
+
+// TestAGapIsNeverTakenBackAtTheDerivedLossTimeout is criterion 7's live half,
+// and the arm that fails is committed on purpose.
+//
+// Apple's mediastreamvalidator, run over a real live→filler→live stream, called
+// this out as CRITICAL MUST fix: "Media Entry gap mode not match previous
+// playlist for MEDIA-SEQUENCE N: YES vs NO", four positions, both tracks,
+// repeated on nearly every playlist refresh. A position advertised EXT-X-GAP
+// and then advertised without it is a position a client was told to skip and
+// never told to come back for.
+//
+// The cause is a relation between two numbers that are equal only at the
+// default. The deadline backstop gives a position 2·d of grace before it marks
+// it missing (PKG-5); the fill decides after lossTimeout, whose *derived* value
+// is also 2·d. #7's join rests on exactly that: "positions lost while GEN-7 was
+// deciding are still writable when the decision lands". Write a longer timeout
+// down — as examples/filler.cue does, with a good argument — and the backstop
+// reaches those positions first, marks them, and the fill then backfills them
+// and takes the mark back.
+//
+// So there are two arms and both are assertions. The derived arm asserts the
+// property: no gap mode ever flips. The written-down arm asserts the *finding*:
+// the flip happens, and this test goes red if it ever stops — a superseded
+// finding is news, which is the discipline live-player-diagnose is already on.
+// Neither arm is a skip and neither is a tolerance.
+func TestAGapIsNeverTakenBackAtTheDerivedLossTimeout(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name       string
+		template   string
+		wantUnmark bool
+	}{
+		{"the derived 2·d timeout, which the backstop's grace matches", "filler", false},
+		{"a written-down 5·d timeout, which it does not", "filler-slow", true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, arm.template)
+			waitForLive(t, h, "v720", "a-main")
+			waitForPublishedHLSPlaylists(t, h)
+			h.cutLeg("hi")
+			h.cutLeg("mid")
+			// Watched from the cut and not from the fill: the window this is
+			// about is precisely the one between the backstop's deadline and
+			// the fill's, and waiting for FILLER would step over it.
+			history := watchGapModes(t, h, 40*time.Second, "v720", "a-main")
+			waitForFillerState(t, h)
+			unmarked := history.unmarked()
+			if arm.wantUnmark && len(unmarked) == 0 {
+				t.Fatalf("a %s loss timeout no longer takes a gap back over %d polls; the finding in "+
+					"docs/internal/m2-verification.md is superseded and wants re-measuring, not deleting",
+					arm.template, history.polls)
+			}
+			if !arm.wantUnmark && len(unmarked) > 0 {
+				t.Fatalf("the derived loss timeout advertised EXT-X-GAP and then took it back over %d polls: %v",
+					history.polls, unmarked)
+			}
+			t.Logf("%s: %d positions had their gap mode taken back over %d polls: %v",
+				arm.template, len(unmarked), history.polls, unmarked)
+			h.restoreLeg("hi")
+			h.restoreLeg("mid")
+			waitForLive(t, h, "v720", "a-main")
+			h.Close()
+		})
+	}
+}

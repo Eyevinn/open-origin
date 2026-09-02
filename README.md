@@ -15,9 +15,11 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > hysteresis, per-track partial loss, max-filler), seamless live↔filler switchover on the same grid
 > under one shared init segment, cold start on slate for a channel that declares its format, and
 > filler that is never archived and is regenerated on read. **AVC video plus AAC silence only** —
-> HEVC and AV1 slate are M3 — and the browser/conformance-oracle verification of a switchover is
-> still outstanding, so this claim rests on in-process assertions rather than on a verification
-> record like M1's.
+> HEVC and AV1 slate are M3 — and the browser and conformance-oracle verification of a switchover
+> has now been run and did **not** come back clean, so this claim still does not rest on a
+> verification record like M1's. Apple's validator reports critical findings on a stream containing a
+> filler span; the measurements, and the three issues they opened, are in
+> [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md).
 > Not yet built: HEVC/AV1 slate and picture-timing SEI (M3), SRT/eRTMP/CMAF-Ingest (M3), DRM (M4),
 > ads, subtitles, low latency, FAST, multi-node HA, MoQ.
 > [`docs/user-guide.md`](docs/user-guide.md) states the exact scope, including the known rough edges.

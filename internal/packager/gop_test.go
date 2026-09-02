@@ -531,16 +531,24 @@ func TestTheDeadlineBackstopPublishesADamagedPositionOnTime(t *testing.T) {
 	}
 }
 
-// TestAConcealedSegmentIsAGolden puts a padded and a spliced position in front of
-// GPAC as well: internal/packager/oracle.go finds its inputs by walking this
-// directory, so a golden here is also an oracle input. Until these existed the
-// lane had never been shown a segment whose samples did not all come from an
-// encoder.
+// TestAConcealedSegmentIsAGolden puts all three GEN-8 answers to one damaged
+// position in front of GPAC as well: internal/packager/oracle.go finds its
+// inputs by walking this directory, so a golden here is also an oracle input.
+// Until these existed the lane had never been shown a segment whose samples did
+// not all come from an encoder.
+//
+// PolicyShort is here although it adds no sample the encoder did not send, and
+// that is the reason it is here: it still publishes a position whose media stops
+// short of its nominal end, and whether an independent reader calls that
+// well-formed is a question no in-process assertion can answer. Reading the
+// three side by side is also what makes the other two legible — a pad and a
+// splice are only interesting against the truncation they conceal.
 func TestAConcealedSegmentIsAGolden(t *testing.T) {
 	for _, golden := range []struct {
 		policy Policy
 		name   string
 	}{
+		{PolicyShort, "video-segment-short"},
 		{PolicyPad, "video-segment-padded"},
 		{PolicySplice, "video-segment-spliced"},
 	} {

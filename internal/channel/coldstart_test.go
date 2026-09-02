@@ -111,7 +111,7 @@ func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
 		o.Report = watch
 	})
 
-	run.starveWithin(deadline, slateStep)
+	run.starveUntilTaken(deadline, slateStep)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain returned %v for a channel that declared its format and was never fed; "+
 			"the start deadline's failure by name is what this change replaces", err)
@@ -196,14 +196,14 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 
 	first := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
-	first.starveWithin(3*sinkSegment, slateStep)
+	first.starveUntilTaken(3*sinkSegment, slateStep)
 	if err := first.stop(); err != nil {
 		t.Fatalf("the first run: %v", err)
 	}
 	before := readInit(t, segments, "v720")
 
 	second := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
-	second.starveWithin(3*sinkSegment, slateStep)
+	second.starveUntilTaken(3*sinkSegment, slateStep)
 	if err := second.stop(); err != nil {
 		t.Fatalf("the second run: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 // — the init segment is unchanged — can be true.
 func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *testing.T) {
 	run := startDeclared(t)
-	run.starveWithin(fillTimeout+2*sinkSegment, slateStep)
+	run.starveUntilTaken(fillTimeout+2*sinkSegment, slateStep)
 
 	if !run.states.sawState(monitor.ChannelFiller) {
 		t.Fatalf("the declared channel never reached FILLER; states: %v", run.states.states)
@@ -243,7 +243,7 @@ func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *tes
 	before := readInit(t, run.segments, "v720")
 
 	run.feedUnits(declaredFeed(t, run.clock.Now(), synthesisedSets(t)))
-	run.starveWithin(fillHysteresis+3*sinkSegment, slateStep)
+	run.starveUntilTaken(fillHysteresis+3*sinkSegment, slateStep)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *tes
 // — rather than real media written under an init that does not describe it.
 func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
 	run := startDeclared(t)
-	run.starveWithin(fillTimeout+2*sinkSegment, slateStep)
+	run.starveUntilTaken(fillTimeout+2*sinkSegment, slateStep)
 
 	declared := readInit(t, run.segments, "v720")
 
@@ -282,7 +282,7 @@ func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
 	run.feedUnits(declaredFeed(t, run.clock.Now(), api.ParamSets{
 		Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS},
 	}))
-	run.starveWithin(fillHysteresis+3*sinkSegment, slateStep)
+	run.starveUntilTaken(fillHysteresis+3*sinkSegment, slateStep)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
 		o.FrameRate = api.Rational{}
 	})
 
-	run.starveWithin(4*defaultStartGrace(sinkSegment), slateStep)
+	run.starveUntilTaken(4*defaultStartGrace(sinkSegment), slateStep)
 	err := run.stop()
 
 	if !errors.Is(err, hub.ErrPermanentDefect) {

@@ -28,9 +28,15 @@ import (
 // lifecycle indicator while nothing downstream of it works. The assertions are
 // what make that visible, so they live in the change that could break them.
 
-// slateStep is how long the harness gives the sink per tick in the tests that
-// measure a cadence rather than a verdict. See starveWithin.
-const slateStep = 150 * time.Millisecond
+// slateStep is the longest the harness will wait for the sink to take one tick,
+// in the tests that measure a cadence rather than a verdict. See starveUntilTaken:
+// it is a cap on a wait for an observed fact and not a per-tick sleep, so a run
+// whose encodes are fast spends almost none of it, and a run under `-race` —
+// where a position's per-rendition IDRs take an order of magnitude longer —
+// spends what it needs instead of dropping a tick. Two seconds because that is
+// generously past any measured per-position encode, and because a sink that has
+// stopped reading should fail an assertion rather than hang the package.
+const slateStep = 2 * time.Second
 
 // fillTimeout and fillHysteresis are this file's thresholds: the schema's own
 // derivation for the timeout — two of this channel's segments — and a shorter
@@ -76,7 +82,7 @@ func TestATransportLossFillsWithoutWaitingOutTheLossTimeout(t *testing.T) {
 
 	closed := startFilledLadder(t)
 	closed.feed(units)
-	closed.starveWithin(caught, slateStep)
+	closed.starveUntilTaken(caught, slateStep)
 	told := closed.clock.Now()
 	closed.say(api.SourceLost)
 	if err := closed.stop(); err != nil {
@@ -85,7 +91,7 @@ func TestATransportLossFillsWithoutWaitingOutTheLossTimeout(t *testing.T) {
 
 	silent := startFilledLadder(t)
 	silent.feed(units)
-	silent.starveWithin(caught+3*fillTimeout, slateStep)
+	silent.starveUntilTaken(caught+3*fillTimeout, slateStep)
 	if err := silent.stop(); err != nil {
 		t.Fatalf("Drain, silence arm: %v", err)
 	}
@@ -141,7 +147,7 @@ func fixtureSpan(units []fixtureUnit) time.Duration {
 func TestAFilledTrackEntersTheSinkUnderTheLiveConfiguration(t *testing.T) {
 	run := startFilledLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
-	run.starve(20 * time.Second)
+	run.starveUntilTaken(20*time.Second, slateStep)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -188,9 +194,9 @@ func TestLiveToFillerToLiveIsOneUnbrokenRun(t *testing.T) {
 	units := ladderFixture(readFixture(t))
 	run := startFilledLadder(t)
 	run.feed(units)
-	run.starve(outage)
+	run.starveUntilTaken(outage, slateStep)
 	run.feed(afterOutage(units, outage))
-	run.starve(2 * sinkSegment)
+	run.starveUntilTaken(2*sinkSegment, slateStep)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -416,7 +422,7 @@ func TestARealUnitBeatsAGeneratedOneForTheSameGridPosition(t *testing.T) {
 func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 	run := startFilledLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
-	run.starve(20 * time.Second)
+	run.starveUntilTaken(20*time.Second, slateStep)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -488,9 +494,9 @@ func TestASlateChannelStaysFresh(t *testing.T) {
 	// Measured from the point the fill is established: the span between the input
 	// dying and the loss timeout expiring is the wait GEN-7 is configured to take,
 	// and filler does not claim to cover it.
-	run.starveWithin(fillTimeout+2*sinkSegment, slateStep)
+	run.starveUntilTaken(fillTimeout+2*sinkSegment, slateStep)
 	watch.armedAt = run.clock.Now()
-	run.starveWithin(span, slateStep)
+	run.starveUntilTaken(span, slateStep)
 	until := run.clock.Now()
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)

@@ -1,0 +1,29 @@
+// Runtime media scratch: @SEGDIR@
+//
+// filler.cue.tmpl with one value moved: a 30 s maxDuration, which is the only
+// filler setting whose effect cannot be observed on a channel that leaves it at
+// the default. Zero — the default — means never declare the channel dead, so a
+// scenario that wanted to watch the alarm fire on the default template would be
+// waiting on a thing configured never to happen.
+//
+// It is a separate template rather than a knob because a deadline is a property
+// of the channel, not of the run: the loader checks maxDuration against
+// lossTimeout at load time, and a scenario that rendered the number in would be
+// able to render an invalid pair the schema exists to refuse.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: {
+		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]}
+		mid: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}, tracks: [{name: "a-main", kind: "audio", bandwidth: 128000}]}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+	startPolicy: "strict"
+	filler: maxDuration: "30s"
+}

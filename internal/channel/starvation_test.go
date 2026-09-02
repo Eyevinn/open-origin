@@ -111,13 +111,7 @@ func (r *starvedRun) feedUnits(units []api.MediaUnit) {
 // than it is.
 func (r *starvedRun) starve(d time.Duration) { r.starveWithin(d, settleFor) }
 
-// starveWithin is starve with the barrier stated, for the tests whose ticks do
-// real work. Filling a grid position encodes an IDR per video rendition — the
-// overlay clock's digits change with the position, so internal/slate's frame
-// cache misses once per position — and the scripted ticker holds one value and
-// drops the rest, so a barrier shorter than the work makes the channel look
-// slower to react than it is. Nothing about the *assertions* depends on it:
-// every instant those read is off the scripted clock.
+// starveWithin is starve with the barrier stated.
 func (r *starvedRun) starveWithin(d, barrier time.Duration) {
 	for elapsed := time.Duration(0); elapsed < d; elapsed += pollStep {
 		if len(r.drained) > 0 {
@@ -128,6 +122,43 @@ func (r *starvedRun) starveWithin(d, barrier time.Duration) {
 		}
 		r.clock.Advance(pollStep)
 		time.Sleep(barrier)
+	}
+}
+
+// starveUntilTaken is starveWithin for the tests whose ticks do real work.
+// Filling a grid position encodes an IDR per video rendition — the overlay
+// clock's digits change with the position, so internal/slate's frame cache
+// misses once per position — and the scripted ticker holds one value and drops
+// the rest, so a barrier shorter than the work makes the channel look slower to
+// react than it is. Nothing about the *assertions* depends on it: every instant
+// those read is off the scripted clock.
+//
+// Its barrier is a *cap on a wait* and not a sleep, and the reason is a real
+// failure. Under `-race` the per-position encodes take an order of magnitude
+// longer than any duration chosen against an untraced build, so a tick was
+// dropped, one grid position was never filled, and TestASlateChannelStaysFresh
+// measured a 3 s gap where a live channel measures 2 s — the assertion failing
+// for the harness's reason rather than the product's (#20). Waiting on
+// ScriptedClock.PendingTicks is that same intent expressed against an observed
+// fact: advance again once the tick has been taken, however long that took. The
+// cap stays so that a sink which has stopped reading fails an assertion rather
+// than hanging the package.
+//
+// It is deliberately not what starve does. starve's callers include the
+// live-preferred rule, whose assertion is about which producer reached a
+// position first and is therefore sensitive to the interleaving of a fed unit
+// and a tick; changing its barrier changes what it measures. Only the cadence
+// tests take this path.
+func (r *starvedRun) starveUntilTaken(d, cap time.Duration) {
+	for elapsed := time.Duration(0); elapsed < d; elapsed += pollStep {
+		if len(r.drained) > 0 {
+			return
+		}
+		r.clock.Advance(pollStep)
+		for deadline := time.Now().Add(cap); r.clock.PendingTicks() > 0 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		settle()
 	}
 }
 

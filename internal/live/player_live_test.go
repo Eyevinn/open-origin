@@ -94,9 +94,13 @@ type playerControl struct {
 	h                       *Harness
 	mu                      sync.RWMutex
 	hiSize, midSize, loSize string
-	listener                net.Listener
-	server                  *http.Server
-	base                    string
+	// tracks is the channel's declared track set, which every mutation waits to
+	// see healthy again. It is the channel's and not a constant: the ladder
+	// template declares four and the filler template declares two.
+	tracks   []string
+	listener net.Listener
+	server   *http.Server
+	base     string
 }
 
 // startPlayerControl starts the control HTTP server in-process (no
@@ -107,13 +111,28 @@ type playerControl struct {
 // hi/mid/lo legs are declared v1080/v720/v540 but, under this template,
 // actually encode 360p/270p/180p (README.md, "GET /leg-map exists because a
 // leg name is nominal").
+// startPlayerControlFor is startPlayerControl for a template whose channel is
+// not hack/live's four-track ladder. The tracks a mutation waits to see healthy
+// again are the channel's, not a constant: pointed at the two-track filler
+// template, a server waiting for v1080/v540 times out on tracks that were never
+// declared and answers 500, and the driver correctly reports
+// blocked-not-failed — a refusal that says nothing about the player and is
+// indistinguishable, in a table of verdicts, from one that does.
+func startPlayerControlFor(t *testing.T, h *Harness, tracks ...string) *playerControl {
+	t.Helper()
+	pc := startPlayerControl(t, h)
+	pc.tracks = tracks
+	return pc
+}
+
 func startPlayerControl(t *testing.T, h *Harness) *playerControl {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pc := &playerControl{h: h, hiSize: "640x360", midSize: "480x270", loSize: "320x180", listener: listener}
+	pc := &playerControl{h: h, hiSize: "640x360", midSize: "480x270", loSize: "320x180",
+		tracks: []string{"v1080", "v720", "v540", "a-main"}, listener: listener}
 	pc.base = fmt.Sprintf("http://127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/actions/cut-rendition", pc.handleCutRendition)
@@ -187,7 +206,7 @@ func (pc *playerControl) handleRestoreRendition(w http.ResponseWriter, r *http.R
 	}
 	pc.mu.Lock()
 	pc.h.restoreLeg("lo")
-	err := waitForLiveNonFatal(pc.h, 15*time.Second, "v1080", "v720", "v540", "a-main")
+	err := waitForLiveNonFatal(pc.h, 15*time.Second, pc.tracks...)
 	pc.mu.Unlock()
 	if err != nil {
 		refuse(w, http.StatusInternalServerError, "restore-rendition", err.Error())
@@ -219,7 +238,7 @@ func (pc *playerControl) handleRestartEncoder(w http.ResponseWriter, r *http.Req
 	pc.h.startFeedWithSizes(pc.hiSize, pc.midSize, pc.loSize)
 	err := waitForProcessLog(pc.h.feed, 15*time.Second, "frame=")
 	if err == nil {
-		err = waitForLiveNonFatal(pc.h, 20*time.Second, "v1080", "v720", "v540", "a-main")
+		err = waitForLiveNonFatal(pc.h, 20*time.Second, pc.tracks...)
 	}
 	pc.mu.Unlock()
 	if err != nil {
@@ -251,7 +270,7 @@ func (pc *playerControl) handleReconfigureEncoder(w http.ResponseWriter, r *http
 	pc.h.startFeedWithSizes(hi, mid, lo)
 	err := waitForProcessLog(pc.h.feed, 15*time.Second, "frame=")
 	if err == nil {
-		err = waitForLiveNonFatal(pc.h, 20*time.Second, "v1080", "v720", "v540", "a-main")
+		err = waitForLiveNonFatal(pc.h, 20*time.Second, pc.tracks...)
 	}
 	if err == nil {
 		pc.hiSize, pc.midSize, pc.loSize = hi, mid, lo
@@ -590,6 +609,54 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 			h.Close()
 		})
 	}
+}
+
+// TestPlayersStayContinuousAcrossAFillerSpan is M2's player criterion, and it
+// reuses encoder-restart rather than adding a scenario because encoder-restart
+// already *is* this outage on a channel with filler configured: the driver stops
+// the encoder, waits six seconds, and restarts it, and the filler template's
+// loss timeout is 2·d = 4 s. What the ladder template makes of that outage is a
+// six-second hole; what this one makes of it is a filler span, and the player is
+// asked the same question either way — did playback continue, without a
+// re-initialisation, an error event, or a manual seek.
+//
+// The channel reaching FILLER is asserted afterwards and not assumed. Six
+// seconds is only two seconds past the timeout, and a driver whose stop-encoder
+// was refused, or a template whose timeout had drifted, would produce a green
+// player verdict over a channel that never went to slate — a pass that measured
+// nothing. The timeline is read for the span, and one span is required, not at
+// least one: a run that flapped across the restart would also satisfy "at least
+// one" while being the thing hysteresis exists to prevent.
+func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
+	t.Parallel()
+	requirePlayerDriver(t)
+	h := newHarness(t, "filler")
+	waitForLive(t, h, "v720", "a-main")
+	waitForPlayableWindow(t, h, "v720", "a-main")
+	pc := startPlayerControlFor(t, h, "v720", "a-main")
+	proxyBase, proxy := startPlayerProxy(t, h)
+
+	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "encoder-restart", "--control", pc.base))
+	records := timelineRecords(t, h)
+	opened := recordsOfType(records, "filler.opened")
+	closed := recordsOfType(records, "filler.closed")
+	into, outOf, states := fillerTransitions(records)
+	dir := h.persistReport("player-filler-span", map[string]any{
+		"driver": run, "proxyLog": processText(proxy),
+		"fillerOpened": len(opened), "fillerClosed": len(closed),
+		"intoFiller": into, "outOfFiller": outOf, "states": states,
+	})
+	if run.Overall != "passed" {
+		t.Fatalf("a player across a filler span: overall verdict %q, want passed; evidence in %s\nstderr:\n%s",
+			run.Overall, dir, run.Stderr)
+	}
+	if len(opened) != 3 || len(closed) != 3 {
+		t.Fatalf("three encoder restarts produced %d filler.opened and %d filler.closed, want one span each; "+
+			"states %v; evidence in %s", len(opened), len(closed), states, dir)
+	}
+	t.Logf("player passed x3 across %d filler spans (%d into FILLER, %d out); states %v; evidence in %s",
+		len(opened), into, outOf, states, dir)
+	h.Close()
 }
 
 // TestPlayersKillRenditionAgainstTheKnownFinding is a diagnostic, not a

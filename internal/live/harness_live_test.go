@@ -539,3 +539,67 @@ func (h *Harness) persistReport(kind string, evidence any) string {
 	}
 	return dir
 }
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+// startSamplerFor runs hack/tsfeed/sample.py against this harness's node for at
+// most seconds, and is stopped explicitly by whoever started it: sample.py's own
+// --duration is a fixed loop rather than a "run until told", so callers pass a
+// generous upper bound and terminate it early through the same SIGINT plumbing
+// every other harness child uses.
+//
+// It lives here rather than beside the composed macOS lane that first needed it
+// because RSS and goroutine count are not macOS facts. A soak that watches a
+// channel for two hours needs exactly this sampler, and a second copy of it
+// would be a second thing to keep honest.
+func startSamplerFor(t *testing.T, h *Harness, seconds int, tracks ...string) *Process {
+	t.Helper()
+	sampler := startProcess(t, "sample.py", "python3",
+		filepath.Join(repoRoot(t), "hack", "tsfeed", "sample.py"),
+		"--control", h.controlBase, "--pid", strconv.Itoa(h.node.cmd.Process.Pid),
+		"--duration", strconv.Itoa(seconds), "--channel", "ladder",
+		"--tracks", strings.Join(tracks, ","))
+	t.Cleanup(func() { stopProcess(sampler) })
+	return sampler
+}
+
+type sampleRow struct {
+	AtSeconds  float64 `json:"atSeconds"`
+	RSSMB      float64 `json:"rssMB"`
+	Goroutines int     `json:"goroutines"`
+}
+
+// parseSamplerOutput reads sample.py's own printed columns positionally
+// (whitespace-split; every column sample.py prints is itself
+// whitespace-free -- "fresh(...)" values and the trailing
+// "lifecycle/health" column both use "/" rather than a space as their
+// internal separator) rather than re-deriving RSS/goroutines from
+// /metrics directly, so the evidence in the Markdown report is provably
+// the same text sample.py's own stdout carries.
+func parseSamplerOutput(text string) []sampleRow {
+	var rows []sampleRow
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 8 {
+			continue
+		}
+		at, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil {
+			continue // the header row, or a line sample.py never printed as data
+		}
+		rss, rssErr := strconv.ParseFloat(fields[6], 64)
+		goroutines, goroutinesErr := strconv.Atoi(fields[7])
+		if rssErr != nil || goroutinesErr != nil {
+			continue
+		}
+		rows = append(rows, sampleRow{AtSeconds: at, RSSMB: rss, Goroutines: goroutines})
+	}
+	return rows
+}

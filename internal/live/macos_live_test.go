@@ -125,15 +125,6 @@ type macosStep struct {
 	Evidence any          `json:"evidence,omitempty"`
 }
 
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	abs, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return abs
-}
-
 // --- step 1: Darwin multicast egress ------------------------------------
 
 // multicastEgressFailureSignatures are the exact texts this machine
@@ -544,48 +535,7 @@ func runSafari(t *testing.T, proxyBase string) macosStep {
 // uses) rather than depended on to time out exactly when steps 3-5 do.
 func startSampler(t *testing.T, h *Harness, msvTimeoutSeconds int) *Process {
 	t.Helper()
-	generousDuration := msvTimeoutSeconds + 900
-	sampler := startProcess(t, "sample.py", "python3",
-		filepath.Join(repoRoot(t), "hack", "tsfeed", "sample.py"),
-		"--control", h.controlBase, "--pid", strconv.Itoa(h.node.cmd.Process.Pid),
-		"--duration", strconv.Itoa(generousDuration), "--channel", "ladder",
-		"--tracks", "v1080,v720,v540,a-main")
-	t.Cleanup(func() { stopProcess(sampler) })
-	return sampler
-}
-
-type sampleRow struct {
-	AtSeconds  float64 `json:"atSeconds"`
-	RSSMB      float64 `json:"rssMB"`
-	Goroutines int     `json:"goroutines"`
-}
-
-// parseSamplerOutput reads sample.py's own printed columns positionally
-// (whitespace-split; every column sample.py prints is itself
-// whitespace-free -- "fresh(...)" values and the trailing
-// "lifecycle/health" column both use "/" rather than a space as their
-// internal separator) rather than re-deriving RSS/goroutines from
-// /metrics directly, so the evidence in the Markdown report is provably
-// the same text sample.py's own stdout carries.
-func parseSamplerOutput(text string) []sampleRow {
-	var rows []sampleRow
-	for _, line := range strings.Split(text, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 8 {
-			continue
-		}
-		at, err := strconv.ParseFloat(fields[0], 64)
-		if err != nil {
-			continue // the header row, or a line sample.py never printed as data
-		}
-		rss, rssErr := strconv.ParseFloat(fields[6], 64)
-		goroutines, goroutinesErr := strconv.Atoi(fields[7])
-		if rssErr != nil || goroutinesErr != nil {
-			continue
-		}
-		rows = append(rows, sampleRow{AtSeconds: at, RSSMB: rss, Goroutines: goroutines})
-	}
-	return rows
+	return startSamplerFor(t, h, msvTimeoutSeconds+900, "v1080", "v720", "v540", "a-main")
 }
 
 func stopSampler(sampler *Process) macosStep {

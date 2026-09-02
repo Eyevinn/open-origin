@@ -1,5 +1,29 @@
 {
   "playlist": "https://example.test/channels/clean/hls/index.m3u8",
   "messages": [],
-  "variants": []
+  "variants": [
+    {
+      "dataID": 1,
+      "discontinuities": [
+        {
+          "segments": [
+            {"id": 0, "url": "v720/1.m4s"},
+            {"id": 1, "url": "v720/2.m4s"}
+          ]
+        }
+      ]
+    },
+    {
+      "dataID": 2,
+      "isRendition": true,
+      "discontinuities": [
+        {
+          "segments": [
+            {"id": 0, "url": "a-main/1.m4s"},
+            {"id": 1, "url": "a-main/2.m4s"}
+          ]
+        }
+      ]
+    }
+  ]
 }
