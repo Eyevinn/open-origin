@@ -67,7 +67,7 @@ func TestADrainOverrunIsItsOwnOutcome(t *testing.T) {
 
 	stages := func(o StageOptions) (Source, Sink) {
 		source, _ := NullStages(o)
-		return source, func(context.Context, <-chan api.MediaUnit) error {
+		return source, func(context.Context, <-chan api.MediaUnit, <-chan api.SourceEvent) error {
 			// Deliberately deaf to cancellation: this is the stage NFR-13's
 			// deadline exists for.
 			<-stubborn

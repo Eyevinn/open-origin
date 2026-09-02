@@ -41,7 +41,12 @@ contain filler spans if the encoder stays alive through a brief input gap.
 _Avoid_: "period" (a DASH rendering of a configuration), "session", "segment"
 
 **Filler span**:
-The outage between two intervals of the same Configuration. In live it is materialised as slate
+A span of a channel served by the generator rather than by an ingest — typically the outage between
+two Intervals of one Configuration, but *not* only that: a span also precedes the first Interval of a
+channel that opened before its first ingest (GEN-5), and an outage that outlives the Configuration it
+began under is one span of dead air recorded as a span per Configuration, because a span carries the
+`configID` it is regenerable from. A span is open while *any* declared track is filled, so it covers
+partial loss (`DEGRADED`) as well as whole loss (`FILLER`). In live it is materialised as slate
 (hi264/hi265/hiav1 video + silent AAC, matching the configuration's parameter sets) as ordinary segments on
 the continuous grid, so the live timeline is unbroken. When harvested to a VOD asset it is elided —
 the real intervals are joined and the dead air removed. It is **not archived** — being a deterministic

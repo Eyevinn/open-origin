@@ -140,7 +140,7 @@ func TestAPanicBelowTheSinkReleasesAReaderAtTheLiveEdge(t *testing.T) {
 	// behind, not whether Go can panic.
 	func() {
 		defer func() { _ = recover() }()
-		_ = sink.Drain(t.Context(), media)
+		_ = sink.Drain(t.Context(), media, nil)
 	}()
 
 	ref := stalled.trippedAt(t)

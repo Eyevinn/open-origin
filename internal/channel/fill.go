@@ -4,6 +4,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/packager"
+	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -440,4 +442,148 @@ func (s *Sink) closeFillerSpan() error {
 	s.slate.open = false
 	return s.current.writer.PublishFiller(false,
 		timing.InstantOfSegment(s.current.grid.Config(), s.slate.through))
+}
+
+// # GEN-8's remainder comes from here too, and that is the whole of AD-7
+//
+// The packager decides *that* a position fell short and *where*; what covers the
+// rest of it is answered below, from the same generator, the same Configuration
+// and the same api.SlateTarget the switchover above fills a lost track from. The
+// two are otherwise unrelated and deliberately share no state: Conceal never
+// reads the detector, never opens a filler span, and runs on a channel whose
+// input is live and whose tracks are all present. A slate path inside
+// internal/packager was the alternative and is the second filler path AD-1
+// exists to prevent.
+//
+// It is a pull rather than a push, which is what keeps it safe from where it is
+// called: the packager asks while it is closing a segment, so an answer that
+// delivered units back through the sink would re-enter the fragmenter mid-close.
+// Everything here is a read of the Configuration plus a pure Generate.
+//
+// A concealed position is *not* marked filler. MarkFiller is what makes the
+// durable tiers refuse a position so a read regenerates it (AD-6, ARC-2), and a
+// position that holds real media up to the damage cannot be regenerated from the
+// Configuration — only its tail could. So the segment is stored whole, the way
+// every other segment carrying real content is.
+
+// Conceal implements packager.Concealer: the frames that cover the remainder of
+// a segment whose media stopped short of it (GEN-8).
+//
+// Every refusal is a nil slice rather than an error, which is the seam's own
+// contract: "nothing here can cover this" means the position is published short,
+// and short is the policy that invents nothing. Returning an error instead would
+// lose a position that holds real media because the *concealment* failed.
+func (s *Sink) Conceal(request packager.Concealment) ([]api.MediaUnit, error) {
+	if s.current == nil {
+		return nil, nil
+	}
+	switch request.Policy {
+	case packager.PolicyPad:
+		return s.padded(request), nil
+	case packager.PolicySplice:
+		return s.spliced(request), nil
+	}
+	return nil, nil
+}
+
+// spliced is the slate the generator would have filled this position with, laid
+// from its own segment start.
+//
+// The whole segment's run is returned and the packager takes the head of it that
+// fits. That is not a rounding convenience: the run opens on an IDR, and a
+// remainder that started at the P_Skip whose position it happens to occupy would
+// reference a picture the damaged segment never carried — a spliced tail that
+// does not decode is exactly what this policy exists to avoid.
+//
+// Elapsed is zero because nothing is elapsing: GEN-8 is one damaged position on
+// a live channel, not an outage being counted (AD-7). The overlay therefore
+// reads at its start value for every splice, which is also what makes two nodes
+// splicing the same position produce the same bytes (HA-4).
+func (s *Sink) spliced(request packager.Concealment) []api.MediaUnit {
+	if s.options.Slate == nil || !s.slate.fillable[request.Track] {
+		return nil
+	}
+	target, described := s.concealTarget(request.Track)
+	if !described {
+		return nil
+	}
+	units, err := s.options.Slate.Generate(target, api.SlateSpan{
+		FirstSegment: request.Segment,
+		Segments:     1,
+	})
+	if err != nil {
+		return nil
+	}
+	return units
+}
+
+// padded is the last decodable picture held on screen to the boundary.
+//
+// The two codecs need different things and neither one is a repeat of the
+// sample's bytes. An AVC frame repeated verbatim would be the same *coded*
+// picture again — a second I or P frame with the encoder's own frame_num, which
+// is a duplicate the decoder is entitled to reject — so what is coded instead is
+// a run of P_Skips continuing the real stream's numbering (internal/slate's
+// RepeatAVC, and the reason it takes the last sample rather than a count). An
+// AAC frame is independently decodable and carries no counter, so the last one
+// repeated is the honest "the same sound again" and needs no encoder at all.
+func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
+	if len(request.Last) == 0 || request.Step <= 0 {
+		return nil
+	}
+	sets, stated := s.observed.sets[request.Track]
+	if !stated {
+		return nil
+	}
+	count := int((request.To - request.From + request.Step - 1) / request.Step)
+	if count <= 0 {
+		return nil
+	}
+
+	var payloads [][]byte
+	switch sets.Codec {
+	case api.CodecAVC:
+		repeats, err := slate.RepeatAVC(sets, request.Last, count)
+		if err != nil {
+			// Categorical, per api.ErrUnsupportedCodec: an SPS this build
+			// cannot code a P_Skip against, or a last sample whose slice
+			// header cannot be read. Publishing the position short beats
+			// publishing a frame whose numbering is a guess.
+			return nil
+		}
+		payloads = repeats
+	case api.CodecAAC:
+		payloads = make([][]byte, count)
+		for i := range payloads {
+			payloads[i] = request.Last
+		}
+	default:
+		return nil
+	}
+
+	units := make([]api.MediaUnit, 0, len(payloads))
+	at := request.From
+	for _, payload := range payloads {
+		units = append(units, api.MediaUnit{
+			TrackID: request.Track,
+			Payload: payload,
+			// A repeated frame decodes when it is shown and is never
+			// reordered, so the two times are one number.
+			PTS: at,
+			DTS: at,
+		})
+		at += request.Step
+	}
+	return units
+}
+
+// concealTarget is slateTarget for a track named rather than held: the packager
+// asks about a TrackID, and the spec that answers is this Configuration's.
+func (s *Sink) concealTarget(track api.TrackID) (api.SlateTarget, bool) {
+	for _, declared := range s.presentTracks() {
+		if declared.id == track {
+			return s.slateTarget(declared)
+		}
+	}
+	return api.SlateTarget{}, false
 }

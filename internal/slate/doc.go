@@ -26,6 +26,15 @@
 // and the sink compares an arriving epoch against them with the same byte
 // comparison it uses everywhere else.
 //
+// It owns one thing that is not slate at all, and it is here because hi264 and
+// mp4ff are wrapped here: the run of P_Skips that holds an *already decoded*
+// picture on screen (repeat.go), which is GEN-8's `pad`. It is the opposite of a
+// slate — no picture of its own, and legal only where the frame it continues
+// actually is — so it takes that frame rather than a description of one, and
+// continues the encoder's own frame_num and pic_order_cnt rather than restarting
+// them. A repeat that restarted them is a gap_in_frame_num, which is a frame the
+// decoder is entitled to reject.
+//
 // It does not own when to fill, which is the loss detector's decision (GEN-7),
 // nor how the units reach the packager, which is the sink's (GEN-4). It does not
 // own the appearance an operator authored — that arrives as Options, built from
@@ -54,8 +63,8 @@
 // init and one numbering), GEN-5 (the sets a cold start opens on are
 // synthesised here from what the operator declared, and are ordinary sets
 // afterwards), GEN-7 (the detector calls this per track), MEDIA-1 (the
-// one normalized media model), TIME-1 (the frames sit on the Configuration's
-// grid), ARC-2 and ARC-3 (filler is regenerated, never stored), HA-4
+// one normalized media model), GEN-8 (the P_Skip run that holds the last decoded
+// picture on screen), TIME-1 (the frames sit on the Configuration's grid), ARC-2 and ARC-3 (filler is regenerated, never stored), HA-4
 // (byte-identical output across nodes), NFR-10 (hi264 and mp4ff stay wrapped);
 // ADR-0014.
 //

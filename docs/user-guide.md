@@ -1,6 +1,8 @@
 # fluxpackr — User Guide
 
-*Written against Milestone 1, 2026-08-31. Assumes no prior knowledge of the project.*
+*Written against Milestone 1, 2026-08-31; section 6 and the filler notes through the rest of the
+document added for the M2 slate-resilience epic, 2026-09-02. Assumes no prior knowledge of the
+project.*
 
 fluxpackr is a live video **origin packager**: a single Go binary that takes a live video feed from
 an encoder (MPEG-2 TS over UDP or RTP today) and serves it to players as **DASH and HLS** — the two
@@ -57,11 +59,16 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
 - Operations: config validation and live reload (SIGHUP), graceful drain (SIGTERM), health/readiness
   endpoints, and ~20 Prometheus metric families including the one that actually tells you a channel
   is alive (`fluxpackr_segment_freshness_seconds`).
+- **Slate/filler.** An input that stops is stood in for by generated slate on the same grid, under
+  the same init segment, so the channel keeps publishing and the player does not re-initialise.
+  **AVC video and AAC audio only** — HEVC and AV1 slate are Milestone 3. Section 6 is the long form.
 
 **Not yet built (later milestones):**
 
-- **No slate/filler.** If the input dies, the channel goes `DEGRADED` and playlists mark gaps; it
-  does not show a "we'll be right back" slate image. That is Milestone 2.
+- **No HEVC or AV1 slate.** A channel whose Configuration is either of those is not filled: the
+  generator refuses the codec by name rather than producing something the live init cannot decode.
+  Both arrive in M3 behind the same seam. Generated frames also carry no picture-timing SEI, so
+  slate is not frame-accurately timecoded for monitoring (GEN-6, M3).
 - **No SRT, RTMP, or CMAF-Ingest input** (M3). No DRM/encryption (M4). No ad insertion (SCTE-35
   passthrough decoding exists in demux, but no SGAI). No subtitles/captions rendering. No low-latency
   modes (LL-HLS parts / LL-DASH). No FAST channels, no multi-node HA, no MoQ. There is no code for
@@ -101,6 +108,14 @@ make build        # produces ./fluxpackr
 **Start the feed first.** This order matters: a channel has a 10-second start deadline, and a node
 started with no media arriving will fail the channel by name. Start ffmpeg, see frames flowing,
 *then* start the node.
+
+**Unless the channel wrote its format down.** A channel that declares `frameRate`, every video
+track's `resolution` and every audio track's `channels` has said what ladder it would be serving, so
+it opens a Configuration from that declaration and goes on air on slate before its first ingest —
+the deadline never applies to it. A channel that declares none of that keeps the contract in the
+paragraph above exactly: it fails by name at ten seconds. Half a declaration is neither, and the
+loader refuses it. Section 6.5 has the details; `examples/single-track.cue` and everything else in
+`examples/` declares nothing, so the order above is the one the quickstart wants.
 
 **That failure is permanent, and it is quiet.** Missing the deadline is not retried: the channel
 does not restart, `fluxpackr_channel_restarts_total` stays at 0, and it will *not* recover if the
@@ -188,6 +203,9 @@ and the test suite loads all of them, so they cannot rot:
 | `minimal.cue` | the smallest valid document; every field shown is also a default |
 | `single-track.cue` | one channel, one input, video+audio — the quickstart above |
 | `abr-ladder.cue` | three inputs packaged into one ABR ladder |
+| `filler.cue` | the filler block in full, every field away from its default (section 6) |
+| `dvr-spill.cue` | a ten-minute DVR window with the disk spill tier |
+| `multicast.cue` | the same channel contributed over UDP multicast |
 | `three-channels.cue` | multiple supervised channels, config templates, per-channel reload |
 | `capacity-limited.cue` | admission control refusing channels beyond declared capacity |
 | `view-node.cue` | a node role that admits no channels (future multi-node topology) |
@@ -229,7 +247,274 @@ pre-flight a document without applying it:
 curl -X POST --data-binary @mychannels.cue localhost:8080/api/config/validate
 ```
 
-## 6. Scenario cookbook
+## 6. The always-on channel: input loss, slate, and dead channels
+
+A channel whose input stops has to publish *something* on the next grid boundary. The alternative is
+a manifest that stops advancing, which every player treats as a stall rather than as a signal. So
+fluxpackr fills: generated slate takes the missing track's place on the same grid, under the same
+init segment, and the channel keeps producing.
+
+**There is no on/off switch, and its absence is the decision.** The `filler` block is defaulted
+whole, so every channel already has the behaviour a broadcast channel wants and no example needed
+editing. The question the configuration answers is never *whether* to fill, only what the fill looks
+like and how long the channel waits first. An operator who wants no slate configures a long
+`lossTimeout`; an operator who wants the channel to give up configures `maxDuration`.
+
+`examples/filler.cue` is the whole block written out with every field away from its default and an
+argument for each; the reference commentary lives in `internal/config/schema/channel.cue`.
+
+### 6.1 How long the channel waits, and how it decides recovery
+
+| Field | Default | What it decides |
+|---|---|---|
+| `filler.lossTimeout` | **two segment durations** (`"4s"` on the default 2 s grid) | how long a track may deliver nothing before slate stands in for it |
+| `filler.hysteresis` | `"5s"` | how long real media must be sustained before the fill ends — and the minimum spacing between one track's transitions, in either direction |
+| `filler.maxDuration` | `"0s"` (never) | how long the channel may be wholly on slate before it is declared dead and alarms |
+
+The loss timeout's default is derived from *this channel's* grid rather than written down as a number
+of seconds, so a channel on a 6 s grid waits 12 s instead of inheriting a 2 s channel's 4 s. One
+missed segment is a late arrival; two is an input that is not coming, and that judgement is only
+meaningful in units of the grid.
+
+Hysteresis is what keeps a flaky source from taking the audience between two sources at the rate of
+the fault. It is applied in both directions from a track's last transition, so "at most one
+transition per window per track" is a property of the machine rather than a hope about the input —
+the flap test toggles the input every 500 ms for 30 s at the 5 s default and observes exactly one
+transition. Zero is legal and means no debounce; it is a test-shaped value rather than an
+operational one. The cost is paid in the other direction and it is real: the channel stays on slate
+for the whole window after the feed is genuinely healthy again.
+
+Both thresholds are evaluated on the tick the packager already runs twice per segment. There is no
+timer and no separate goroutine, which is why every threshold is exercised against a scripted clock
+rather than by sleeping.
+
+**One deviation from the specification, and it costs latency rather than correctness.** GEN-7 and
+MEDIA-2 specify that a transport-level `SourceLost` — a closed socket — drives the switchover
+directly, since a closed socket is a fact rather than an inference. That path is written and tested
+in the detector but is **not wired to the running channel** (issue #14, open). Until it is, a killed
+encoder and a wedged one are detected the same way: by the silence itself, after `lossTimeout`. The
+end state is identical; reaching it takes a whole loss timeout — 2·d by default — longer than
+specified.
+
+### 6.2 What the slate looks like
+
+Slate is not a rendition of anything. Resolution, frame rate and codec all come from the live
+Configuration, so slate and live share **one init segment** and the switchover needs no player
+re-initialisation — that is what makes it seamless, and it is a property of where the generator was
+put rather than a feature held down by tests.
+
+- `filler.appearance.pattern` — `"bars"` (default), the SMPTE colour-bar pattern, which is the
+  broadcast convention for "this is the equipment talking, not the programme"; or `"color"`, a flat
+  fill, which is what a channel that would rather look off-air than faulty asks for.
+- `filler.appearance.color` — the fill as a six-digit RGB hex triple, default `"#000000"`. Read only
+  when the pattern is `"color"`, and validated either way.
+- `filler.appearance.overlay` — the burnt-in `No input HH:MM:SS` text and clock, **on by default**.
+  The single most useful fact on a slate is how long it has been up. Set it to `false` for a channel
+  whose slate a viewer sees: an internal diagnostic burnt over the picture is a channel publishing
+  its own incident report.
+
+Audio is 48 kHz silent AAC on the audio grid, at the live track's own channel count — mono and
+stereo are the layouts this build fills. A filled audio segment carries the same sample count and
+the same `tfdt` a live one at that number would, because both go through the same first-frame rule
+rather than through two agreeing formulas.
+
+The picture changes once per second of outage (the overlay clock), so a segment's frames are cached
+and reused; a 1280×720 IDR costs roughly 13 ms once per second of outage.
+
+### 6.3 Partial loss
+
+Every decision here is **per track**, not per channel. A feed whose audio encoder dies while video
+keeps arriving fills audio after the loss timeout and leaves the picture alone. The channel-level
+word follows from the counts:
+
+| `fluxpackr_channel_state` | Means |
+|---|---|
+| `LIVE` | every declared track is producing from its own ingest |
+| `DEGRADED` | at least one declared track is missing — silent, behind its neighbours, past its deadline, or filled — and not all of them are |
+| `FILLER` | every declared track is being fed by the generator |
+
+`FILLER` outranks `DEGRADED` because it is the more specific true statement about the same channel.
+Note that `DEGRADED` did not change meaning here: a filled track still counts as missing, because
+the fill is precisely the admission that its input is not producing. What is new is that `DEGRADED`
+now has two causes worth telling apart, and `fluxpackr_segments_filled_total` is what tells them
+apart — a track that is missing and *filled* climbs it, a track that is missing and unfillable does
+not.
+
+### 6.4 The dead-channel declaration
+
+`filler.maxDuration` bounds how long the channel may serve slate before it is declared dead. Zero —
+the default — means never, which is what a 24/7 FAST channel wants: an unattended slate is better
+than dead air, and a channel on slate for a week is a channel that is still on air. A positive value
+must be at least `lossTimeout`, which the loader checks: a deadline shorter than the wait in front of
+it would declare the channel dead before its first filler segment was ever published.
+
+**Reaching it alarms and does nothing else.** The state stays `FILLER`, because slate is still what
+is going out, and a channel does not stop serving media because a threshold elapsed. There is no
+fifth channel state: the two sides of dead-versus-not-dead page the same operator with the same
+response, and the alarm is what pages.
+
+It measures the **wholly**-on-filler span. A channel with live video and filled audio is contributing
+real media and is `DEGRADED`, and no max-filler alarm fires on it however long that lasts. That is a
+deliberate reading of GEN-7 and it is the one worth disagreeing with if your channels are audio-led.
+
+### 6.5 Cold start: on air before the first ingest
+
+A channel that declares the whole of its media format opens a Configuration from the declaration
+alone and goes on air on slate before any media arrives:
+
+```cue
+channels: demo: {
+  frameRate: "25"                  // the channel's grid rate — required for cold start
+  inputs: main: tracks: [
+    {name: "v720",   kind: "video", bandwidth: 4_000_000, resolution: "1280x720"},
+    {name: "a-main", kind: "audio", bandwidth: 128_000,   channels: 2},
+  ]
+}
+```
+
+**Declaring the format is all or nothing.** `frameRate`, every video track's `resolution` and every
+audio track's `channels` — a channel that states some of that has described most of a format, which
+is not something to go on air with, and the loader refuses it by name rather than guessing. A channel
+that declares none of it keeps the start deadline exactly as section 3 describes.
+
+What follows from a declaration:
+
+- The channel does not wait the 10-second start grace. It waits its own `filler.lossTimeout` and then
+  fills, like any other outage.
+- Synthesis is stable across restarts — same `configID`, byte-identical init — because the parameter
+  sets are a pure function of what was declared and the grid's origin is the epoch.
+- When real media finally arrives, **matching media is adopted with no boundary at all**: no new
+  Configuration, no new init, and the fill ends on the ordinary hysteresis. Media that differs is a
+  reconfiguration through the path a mid-stream format change already takes.
+  "Matching" means byte-identical parameter sets, so a stream with identical records but a different
+  frame rate would keep the declared grid — unreachable in practice, and stated rather than enforced.
+- Only `avc` video and `aac` audio can be synthesised. A channel that declares another codec is
+  refused at load rather than discovered at three in the morning.
+- **One case a declaration does not cover:** if some declared tracks arrive and one never does, the
+  channel still hits `startPolicy: "strict"` rejection at the ten-second grace. Cold start answers
+  "nothing has arrived yet", not "most of it arrived".
+
+### 6.6 Filler is never archived
+
+A filler span is a deterministic function of the Configuration, so storing it would be storing
+something the origin can recompute. Filled positions are readable at the live edge and counted in the
+RAM ring like any other, and they are **never offered to a durable tier** — `-segdir` spill holds real
+content only. A catch-up or `?nowMS=` read of a past filler span is answered by regenerating it from
+the timeline and the Configuration.
+
+Two consequences worth expecting. `fluxpackr_segments_filled_total` is the archive's expected
+shortfall for that track, not a fault. And eviction stays coarse: the partition holding a filler span
+evicts as a whole, exactly as it would with real content in it — nothing deletes per position.
+
+One qualification on "regenerated identically": the regenerated bytes match a captured live filler
+span everywhere except the `mfhd` sequence number, which is currently a running counter rather than a
+function of the grid position. That is a pre-existing defect with its own open issue (#16), not a
+property of the slate generator.
+
+### 6.7 A GOP that arrived broken: the `gopPolicy` answers
+
+`filler.gopPolicy` looks like a filler setting and lives in the filler block, but it is a different
+feature from everything above and shares no state with it. The loss detector decides that a **track**
+has stopped, over seconds, on a clock. This decides that a **segment** fell short, at the instant it
+closes, on arithmetic — on a channel whose input is live and whose tracks are all present. It never
+consults the loss detector, and no `filler.opened` row is written for it.
+
+**What triggers it.** A missing reference frame, a partial GOP and a PTS gap all reach the packager
+as the same fact: a decode timeline that steps over a frame that never arrived. The test is one whole
+frame — a step at least twice the last measured frame duration, compared against what this track has
+actually been delivering rather than against a nominal rate, so ordinary drift is never mistaken for
+a hole.
+
+**What happens first, whatever the policy.** The media stops where the damage is. Everything the
+ingest still has for that position is dropped, because every frame after the hole references a
+picture the hole removed — publishing them would be publishing pictures that do not decode. That
+costs the rest of one position and is bounded by it: the next position opens on its own first unit,
+with its own number, through the ordinary path.
+
+**Then the policy decides what covers the remainder:**
+
+| `filler.gopPolicy` | What is published |
+|---|---|
+| `"short"` *(default)* | what decodes, and the position is under its nominal duration. The only one of the three that publishes nothing the encoder did not send — and a short segment is legal in both manifest views, because a player that cannot tolerate one cannot tolerate a live edge either |
+| `"pad"` | the last decodable picture, held to the boundary |
+| `"splice"` | the remainder filled from the same slate generator the switchover uses |
+
+`pad` is not a byte-for-byte repeat of the last frame, and could not be: an AVC frame repeated
+verbatim is a second coded picture carrying the encoder's own frame number, which a decoder is
+entitled to reject. What is coded instead is a run of P_Skip frames continuing the real stream's
+numbering. AAC is simpler — a frame is independently decodable and carries no counter, so the last
+one repeated is honestly "the same sound again".
+
+`splice` is what a channel with a fixed-duration downstream contract wants: an ad server or an
+affiliate splicer counting segments does not want a short one, and slate is the only content
+guaranteed to match the live init. The spliced run opens on an IDR rather than resuming at whichever
+P_Skip happens to sit at that offset, so the tail decodes on its own. The overlay clock reads at its
+start value for every splice, because nothing is elapsing — this is one damaged position, not an
+outage being counted.
+
+**Everything that cannot be covered publishes short.** A codec with no generator, parameter sets not
+stated yet, an SPS this build cannot code a P_Skip against — each of them falls back to `short`
+rather than failing, because holding back a segment that contains real media over a *concealment*
+failure would trade a short segment for no segment at all. In practice that also means `pad` and
+`splice` are AVC and AAC only, like the rest of this section: an HEVC channel that configures either
+one gets `short`.
+
+Two boundaries worth knowing. A position that received nothing decodable at all is not concealed —
+there is nothing to continue, an invented position is not a position, and the missing-segment
+backstop records it as it records any other. And a concealed segment **is** archived, unlike a filler
+span: it holds real media up to the damage, so only its tail could ever be regenerated, and the
+segment is stored whole the way every other segment carrying real content is.
+
+### 6.8 Scope: what is filled and what is not
+
+- **Filled:** AVC video and AAC audio, at mono or stereo.
+- **Not filled:** HEVC and AV1. The generator refuses the codec by name rather than producing
+  something the live init cannot decode, and the channel behaves as it did before this feature —
+  degraded, with gaps marked. Both land in M3 behind the same seam.
+- Generated frames carry **no picture-timing SEI**, so slate is not frame-accurately timecoded for
+  a monitoring wall (GEN-6, M3). The `No input HH:MM:SS` overlay is a human-readable clock in the
+  picture, not a machine-readable one in the bitstream.
+- Browser-player and GPAC/`mediastreamvalidator` verification of a live→filler→live switchover is
+  the separate M2 verification task and is **not yet recorded**. The in-process equivalents — no
+  `EXT-X-GAP`, every advertised segment number answering 200, a byte-identical init across the
+  boundary — are asserted today.
+
+### 6.9 Runbook: the channel is on slate
+
+*This is the filler half of the operator surface only. Full alerting rules, thresholds and SLOs are
+MON-15 in the `m2-operability` epic and are not written here.*
+
+**Which metric says what:**
+
+| Signal | Reading | Means |
+|---|---|---|
+| `fluxpackr_channel_state{state="FILLER"}` | `1` | every declared track is on slate — the input is wholly gone |
+| `fluxpackr_channel_state{state="DEGRADED"}` | `1` | some tracks are on slate or missing, some are live — partial loss |
+| `fluxpackr_segments_filled_total{track=…}` | climbing | *this* track is being generated. Read beside `fluxpackr_segments_produced_total` it is the share of the channel's output that was filler. Absent until the track's first filled segment |
+| `fluxpackr_filler_max_duration_exceeded` | `1` | the channel has been **wholly** on slate longer than its configured `maxDuration` — the dead-channel declaration. Always present, so a healthy channel reads `0` rather than nothing |
+| `fluxpackr_segment_freshness_seconds` | **under one segment duration** | still the liveness signal, and it stays healthy on a filled channel — a slate channel is fresh because it is producing. Freshness climbing *while* the channel is on slate is a fault in the packager, not upstream |
+
+**On slate (`FILLER` = 1, `max_duration_exceeded` = 0).** The channel is behaving correctly and the
+audience is seeing slate. The fault is upstream: check the encoder and the contribution path.
+Nothing in the origin needs restarting, and restarting it would drop the DVR window. If the feed
+comes back and the channel does not, `hysteresis` is the number to look at — the fill ends a full
+window after real media resumes, by design.
+
+**Partially on slate (`DEGRADED` = 1).** Use `fluxpackr_segments_filled_total` and
+`fluxpackr_track_missing` to name the rendition, then fix that leg's encoder. The other renditions are
+serving normally and the ladder is thinner, not broken. Note that `maxDuration` never fires here,
+however long it lasts.
+
+**Declared dead (`max_duration_exceeded` = 1).** The operator asked to be told when correct behaviour
+had gone on long enough to be a dead channel, and it has. Slate does not stop — the channel keeps
+publishing until someone stops it. This is the page-a-human signal; the response is the upstream
+investigation above, escalated.
+
+**Timeline.** Every switchover writes `filler.opened` and `filler.closed` rows carrying the
+`configID` and a grid-boundary instant, so "how much of last night was slate" is answerable from the
+timeline rather than from a metric's history.
+
+## 7. Scenario cookbook
 
 A live origin proves itself in the awkward moments, not on the happy path. This section covers the
 eight situations Milestone 1 set out to survive:
@@ -341,19 +626,31 @@ on the network, not by the video element's word.
 
 ### Input loss and recovery
 
-**Scenario.** Feeds die — a cable, a network path, an encoder. There is no slate yet (that is
-Milestone 2), so the honest behavior today is: say so fast, and recover cleanly. The signals that
-matter are `fluxpackr_channel_state` and `fluxpackr_segment_freshness_seconds` — request counts
-stay green on a dead channel and are exactly the wrong thing to watch. By hand: kill one ffmpeg
-leg (or the whole feed), watch those two metrics, then restore the feed.
+**Scenario.** Feeds die — a cable, a network path, an encoder. Slate now stands in (section 6), so
+the behaviour has two halves: say so fast, and keep publishing while it lasts. The signals that
+matter are `fluxpackr_channel_state`, `fluxpackr_segments_filled_total` and
+`fluxpackr_segment_freshness_seconds` — request counts stay green on a dead channel and are exactly
+the wrong thing to watch. By hand: kill one ffmpeg leg (or the whole feed), watch those metrics, then
+restore the feed.
 
-**Outcome.** With 2-second segments, the channel reported `DEGRADED` within one to two segment
-durations of the input dying — measured at t+2 s for a whole-channel kill and t+4 s for a
-single-rendition kill — and freshness climbed from that instant; restoring the input returned it to
-`LIVE` without a channel restart. Killing one rendition of a ladder degrades only that track while
-the rest keep serving. HLS marks every missed position with `EXT-X-GAP`. One item remains open, and
-it is player-side: a player pinned to a dead rendition stalls on dash.js and does not recover,
+**Outcome, before slate existed.** With 2-second segments, the channel reported `DEGRADED` within one
+to two segment durations of the input dying — measured at t+2 s for a whole-channel kill and t+4 s
+for a single-rendition kill — and freshness climbed from that instant; restoring the input returned
+it to `LIVE` without a channel restart. Killing one rendition of a ladder degrades only that track
+while the rest keep serving. HLS marked every missed position with `EXT-X-GAP`. One item remains open
+and it is player-side: a player pinned to a dead rendition stalls on dash.js and does not recover,
 while hls.js will not stay pinned to be asked.
+
+**What changed with filler.** The presence verdict above is unchanged and still arrives first — it is
+the early SLI, and the loss timeout deliberately sits behind it. What is new is what happens next:
+after `filler.lossTimeout` (4 s on this grid) the missing tracks are generated instead of left empty,
+the channel reaches `FILLER` rather than staying `DEGRADED`, freshness stays under a segment duration
+throughout, and **no `EXT-X-GAP` is written** — there is no gap to mark. Recovery re-anchors into a
+new Interval when the timestamps came back broken, which killing and restarting ffmpeg does, through
+the same path the encoder-restart scenario above takes; an encoder that stayed alive across a brief
+gap needs no re-anchor and the span sits inside one Interval. These are asserted in-process today; the
+player-facing and byte-oracle confirmation across a switchover is the outstanding M2 verification
+task and is not yet recorded.
 
 **Tests.** Live: `TestKillingOneRenditionDegradesAndRecoversWithoutRestart`
 (`internal/live/degradation_live_test.go`). Player:
@@ -436,7 +733,7 @@ LIVE_MULTICAST_LOCALADDR=$(ipconfig getifaddr en0) \
   make live RUN=TestDarwinMulticastServesConsistentPlaylists
 ```
 
-## 7. Operating it
+## 8. Operating it
 
 | Port | Purpose | Endpoints |
 |---|---|---|
@@ -449,7 +746,11 @@ The metrics to alert on, in order of usefulness:
   the liveness signal**; request histograms stay green while a channel is silently dead. (A
   stricter definition — time since the last published segment's nominal end — is planned for a
   later milestone.)
-- `fluxpackr_channel_state` — the per-channel state machine (`LIVE`/`DEGRADED`/…).
+- `fluxpackr_channel_state` — the per-channel content state (`LIVE`/`FILLER`/`DEGRADED`/`STOPPED`),
+  plus `fluxpackr_channel_state_time_seconds` for time-in-state.
+- `fluxpackr_segments_filled_total`, `fluxpackr_filler_max_duration_exceeded` — the filler pair:
+  which track is on slate, and whether the channel has been on slate long enough to call it dead.
+  Section 6.9 is the runbook for both.
 - `fluxpackr_track_missing` — per-track input presence; the ladder's early warning.
 - `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total` — upstream encoder health.
 - `fluxpackr_spill_resident_bytes`, `fluxpackr_time_shift_depth_seconds` — the DVR tier.

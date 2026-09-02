@@ -77,3 +77,21 @@ func TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges(t *testing.T) {
 			"the operator no longer asks for")
 	}
 }
+
+// TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink is the one hand-off in GEN-8's
+// path that nothing else can see.
+//
+// The rest of the path fails loudly: a packager given a policy it does not know
+// refuses to be built, and a sink whose policy is wrong publishes segments of the
+// wrong length, which is what fill_test.go reads out of the store. This step
+// fails silently — an unread field leaves fillerPolicy's zero value, which is
+// "short", which is also the schema's default, so a channel configured for
+// `splice` would go on air behaving correctly for a channel that asked for
+// nothing.
+func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
+	for _, policy := range []string{"short", "pad", "splice"} {
+		if got := fillerThresholds(config.Filler{GOPPolicy: policy}).GOPPolicy; got != policy {
+			t.Errorf("a channel document asking for %q reaches the sink as %q", policy, got)
+		}
+	}
+}

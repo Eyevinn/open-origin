@@ -10,9 +10,17 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > packager-level SLIs that say a channel is dead while request counts stay green. Validated against
 > GPAC as a byte-level oracle, Apple's `mediastreamvalidator` (zero must-fix findings), hls.js,
 > dash.js and Safari in real browsers, and a two-hour soak with flat memory.
-> Not yet built: slate/filler (M2), SRT/eRTMP/CMAF-Ingest (M3), DRM (M4), ads, subtitles,
-> low latency, FAST, multi-node HA, MoQ. [`docs/user-guide.md`](docs/user-guide.md) states the exact
-> scope, including the known rough edges.
+>
+> **On this branch, M2's always-on channel is built:** a real input-loss detector (loss timeout,
+> hysteresis, per-track partial loss, max-filler), seamless live↔filler switchover on the same grid
+> under one shared init segment, cold start on slate for a channel that declares its format, and
+> filler that is never archived and is regenerated on read. **AVC video plus AAC silence only** —
+> HEVC and AV1 slate are M3 — and the browser/conformance-oracle verification of a switchover is
+> still outstanding, so this claim rests on in-process assertions rather than on a verification
+> record like M1's.
+> Not yet built: HEVC/AV1 slate and picture-timing SEI (M3), SRT/eRTMP/CMAF-Ingest (M3), DRM (M4),
+> ads, subtitles, low latency, FAST, multi-node HA, MoQ.
+> [`docs/user-guide.md`](docs/user-guide.md) states the exact scope, including the known rough edges.
 >
 > The design that governs it: [`REQUIREMENTS.md`](REQUIREMENTS.md) (the specification),
 > [`CONTEXT.md`](CONTEXT.md) (the ubiquitous language),
@@ -28,7 +36,13 @@ dependencies in `go.mod`, and `make check` is the only build path (so a release 
 locally by definition). For a live channel you also want `ffmpeg` for the test feed.
 
 **Start the feed first.** A channel has a 10-second start deadline, and a node started before media
-arrives fails the channel by name rather than going on air with a ladder nobody knows is thin:
+arrives fails the channel by name rather than going on air with a ladder nobody knows is thin. The
+exception is a channel that wrote its ladder down: declare `frameRate` plus every video track's
+`resolution` and every audio track's `channels`, and the channel opens a Configuration from that
+declaration and is on air on slate before its first ingest — matching media, when it arrives, is
+adopted with no boundary at all. A channel that declares none of it still fails by name exactly as
+above, and a half-declaration is a validation error rather than either. Nothing in `examples/`
+declares a format, so the order below is the one the quickstart wants:
 
 ```sh
 ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
@@ -74,6 +88,7 @@ of them are loaded by the test suite so a schema change that breaks one breaks t
 | [`abr-ladder.cue`](examples/abr-ladder.cue) | three pre-encoded inputs packaged into one ABR ladder |
 | [`multicast.cue`](examples/multicast.cue) | the same channel contributed over UDP multicast (group address + `interface`) |
 | [`dvr-spill.cue`](examples/dvr-spill.cue) | a ten-minute DVR window with the disk spill tier |
+| [`filler.cue`](examples/filler.cue) | the always-on channel: loss timeout, hysteresis, max-filler, slate appearance, GOP policy |
 | [`three-channels.cue`](examples/three-channels.cue) | supervised channels, template unification, and `SIGHUP` reconfiguring one channel in isolation |
 | [`capacity-limited.cue`](examples/capacity-limited.cue) | admission refusing the excess at capacity |
 | [`view-node.cue`](examples/view-node.cue) | a `view`-role node that admits no channels (ADR-0013) |
@@ -333,7 +348,7 @@ run it, and the [developer guide](docs/developer-guide.md) to change it — then
 
 | File | What it is |
 |---|---|
-| [`docs/user-guide.md`](docs/user-guide.md) | running and operating the binary: quickstart, configuration, the eight-scenario cookbook, the metrics to alert on, the test lanes |
+| [`docs/user-guide.md`](docs/user-guide.md) | running and operating the binary: quickstart, configuration, the always-on channel and its runbook, the eight-scenario cookbook, the metrics to alert on, the test lanes |
 | [`docs/developer-guide.md`](docs/developer-guide.md) | contributing: a code-level walk of the pipeline, where the rules come from, the `pkg/api` contract layer, which gate to run when, the pinned tool versions, the test conventions, a debugging playbook |
 
 **Design authority**
@@ -345,7 +360,7 @@ run it, and the [developer guide](docs/developer-guide.md) to change it — then
 | [`docs/system-architecture.md`](docs/system-architecture.md) | the four-architecture study — 24/7 + events + retrieval + VOD/FAST, storage that does not choke on deletion, DRM placement, what MoQ changes |
 | [`docs/adr/`](docs/adr/) | 14 accepted decisions — target architecture, anchoring & active/active, HA, Configurations/Intervals, at-rest keys, FAST, recordings, discontinuities, storage tiers, thumbnails, config management, multi-input, topology, AV1 |
 | [`docs/landscape.md`](docs/landscape.md) | build-vs-reuse: Shaka, GPAC, ffmpeg, GStreamer, MediaMTX, the Eyevinn stack |
-| [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md) | the cited sources that cannot be obtained, what each costs, and what would close it (one of the original three, `hi265`, closed on 2026-08-25) |
+| [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md) | the cited sources that cannot be obtained, what each costs, and what would close it (`hi265` closed on 2026-08-25; `dash24_7`'s M2 rows closed on 2026-09-02 by having been built) |
 
 **Contracts — generated, never hand-edited**
 

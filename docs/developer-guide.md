@@ -45,7 +45,12 @@ Follow one video frame:
    places grid-mapped units, enforces the GOP-on-boundary contract, and emits boundary events;
    `generation.go` owns the Configuration lifecycle (open, flush-short, close). ConfigID, store
    session, timeline appender, and packager state are created together and torn down together —
-   never held across two Configurations.
+   never held across two Configurations. `loss.go` and `fill.go` are the second producer: the first
+   decides which tracks the ingest has stopped feeding, the second puts generated units into the
+   same `deliver` call an ingested one takes, so nothing downstream of here learns that filler
+   exists. The media itself comes from **`internal/slate`**, which owns the `api.SlateGenerator`
+   seam's in-process backends — AVC video and AAC silence, both pure functions of the Configuration
+   and the span, which is what lets a filler span be regenerated on read instead of archived.
 5. **`internal/packager`** produces Conditioned CMAF and owns `mp4ff`'s mux half, pinned and
    wrapped: a parsed mp4ff type never crosses the package boundary. `fragment.go`'s
    `cutsCleanlyBefore` is where the hardest M1 bug was fixed (chunks must be presentation

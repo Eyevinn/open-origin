@@ -105,6 +105,17 @@ type Options struct {
 	// is the caller's to invoke at all — but nothing is appended to the
 	// timeline, which is what a box-level test with no writer in the loop wants.
 	Missing MissingRecorder
+
+	// GOPPolicy is what a segment whose media stopped short of its boundary is
+	// completed with (GEN-8). The zero value is PolicyShort, which is both the
+	// schema's default and the answer a caller that has said nothing wants.
+	GOPPolicy Policy
+
+	// Conceal supplies the frames PolicyPad and PolicySplice cover a shortfall
+	// with. Nil makes every policy behave as PolicyShort: there is nowhere to
+	// get a frame from, and a segment held back over that would be a position
+	// lost to a *concealment* failure.
+	Conceal Concealer
 }
 
 // Packager turns placed units into Conditioned CMAF and hands the bytes to the
@@ -119,6 +130,9 @@ type Packager struct {
 
 	tracks map[api.TrackID]*fragmenter
 	order  []api.TrackID
+
+	policy  Policy
+	conceal Concealer
 }
 
 // New builds the packager for one Configuration.
@@ -132,6 +146,9 @@ func New(o Options) (*Packager, error) {
 	if len(o.Tracks) == 0 {
 		return nil, errors.New("packager: a Configuration has at least one track")
 	}
+	if !validPolicy(o.GOPPolicy) {
+		return nil, fmt.Errorf("packager: %q is not a GOP policy (short, pad or splice)", o.GOPPolicy)
+	}
 
 	p := &Packager{
 		writer:  o.Writer,
@@ -139,6 +156,8 @@ func New(o Options) (*Packager, error) {
 		report:  o.Report,
 		missing: o.Missing,
 		tracks:  make(map[api.TrackID]*fragmenter, len(o.Tracks)),
+		policy:  o.GOPPolicy,
+		conceal: o.Conceal,
 	}
 	for _, spec := range o.Tracks {
 		if _, duplicate := p.tracks[spec.ID]; duplicate {
@@ -146,7 +165,7 @@ func New(o Options) (*Packager, error) {
 		}
 		p.tracks[spec.ID] = &fragmenter{
 			spec: spec, packager: p, openSeg: noSegment, refusedSeg: noSegment,
-			expected: noSegment, missingFrom: noSegment,
+			expected: noSegment, missingFrom: noSegment, damagedSeg: noSegment,
 		}
 		p.order = append(p.order, spec.ID)
 	}
@@ -303,6 +322,27 @@ type fragmenter struct {
 	// judging positions the producing half has already put in the store.
 	expected int64
 
+	// damagedSeg is the segment the ingest has been cut off from, and it is the
+	// truncation half of GEN-8. Units keep arriving for a position after the
+	// hole that ended it — a segment is many units — and every one of them
+	// references a picture the hole removed, so they are dropped rather than
+	// written. It is noSegment on every position that is not currently
+	// truncated, which is all of them on a healthy channel.
+	damagedSeg int64
+
+	// segEnd is the latest instant anything already in the open *segment* is
+	// still being presented at, and segSamples is how many samples it holds.
+	// chunkEnd answers the same question for one chunk and is reset by every
+	// flush; the shortfall GEN-8 measures is a property of the whole position,
+	// so it needs the one that is not.
+	segEnd     int64
+	segSamples int64
+
+	// lastPayload is the final sample the open segment received — the picture
+	// pad continues. It is the sample's bytes rather than a copy of them
+	// because nothing here writes into a payload.
+	lastPayload []byte
+
 	// missingFrom is the start of the currently open (unclosed) missing span,
 	// or noSegment when the track is not currently missing anything. It stays
 	// fixed while consecutive positions keep missing their deadlines, which is
@@ -321,11 +361,25 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// the decision already taken, not a new one.
 		return nil
 	}
+	if f.damagedSeg == gu.Segment {
+		// Still inside the position GEN-8 truncated, for the same reading: the
+		// decision was taken when the hole was seen, and every unit after it
+		// references a picture that is not in the segment.
+		return nil
+	}
 
 	dts := f.gridDecodeTime(gu)
 
 	if f.chunkTicks == 0 {
 		f.chunkTicks = timing.TicksIn(gu.Grid.ChunkDuration(), f.spec.Timescale)
+	}
+
+	if f.holding && f.heldSeg == gu.Segment && f.lostFrames(dts-f.heldDTS) {
+		// A hole inside a position: the classifier's conceal-in-segment case
+		// (ADR-0008), which reaches this package as a decode timeline that
+		// steps over frames that never arrived. The media ends here and the
+		// policy covers the rest — see gop.go.
+		return f.truncate(gu.Segment)
 	}
 
 	// The held sample's duration is now known: it is the step to this unit — and
@@ -679,7 +733,8 @@ func archiveRefused(err error) bool {
 func (f *fragmenter) abandon(seg int64, cause error) {
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
 	f.chunk, f.chunkEnd, f.held, f.holding = nil, 0, nil, false
-	f.refusedSeg = seg
+	f.segEnd, f.segSamples, f.lastPayload = 0, 0, nil
+	f.refusedSeg, f.damagedSeg = seg, noSegment
 
 	if f.packager.report != nil {
 		f.packager.report.SegmentRefused(f.spec.ID, seg, cause)
@@ -779,12 +834,27 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 			f.spec.ID, f.heldSeg, f.openSeg)
 	}
 
+	return f.addSample(sample, nextPresentation)
+}
+
+// addSample places a finished sample in the open chunk, and is the only way one
+// ever enters: the held sample once its duration is known, and a concealing
+// frame once the policy has supplied one (gop.go). Besides the chunk it keeps
+// the two running maxima the boundary rules read — chunkEnd, which decides
+// where a chunk may be cut, and segEnd, which is what GEN-8 measures a
+// shortfall against — and the payload a pad would continue.
+func (f *fragmenter) addSample(sample mp4.FullSample, nextPresentation int64) error {
 	sample.DecodeTime = f.tfdt + f.chunkDuration()
 	end := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset) + int64(sample.Dur)
 	if len(f.chunk) == 0 || end > f.chunkEnd {
 		f.chunkEnd = end
 	}
+	if f.segSamples == 0 || end > f.segEnd {
+		f.segEnd = end
+	}
 	f.chunk = append(f.chunk, sample)
+	f.segSamples++
+	f.lastPayload = sample.Data
 
 	if f.framesPer > 0 && int64(len(f.chunk)) >= f.framesPer && f.cutsCleanlyBefore(nextPresentation) {
 		return f.flushChunk()
@@ -917,6 +987,8 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	f.writer, f.openSeg, f.wroteStyp = writer, seg, false
 	f.tfdt = uint64(firstDTS)
 	f.chunk, f.chunkEnd = nil, 0
+	f.segEnd, f.segSamples, f.lastPayload = 0, 0, nil
+	f.damagedSeg = noSegment
 
 	// An open missing span is deliberately *not* closed here. A unit reaching
 	// this point is the track attempting again, which is not the same fact as
@@ -936,6 +1008,12 @@ func (f *fragmenter) closeSegment() error {
 		return nil
 	}
 
+	// GEN-8's decision point: whatever the policy covers a shortfall with is
+	// added before the tail chunk is flushed, so a concealed position leaves
+	// this function as one segment rather than as a segment and an afterthought.
+	if err := f.conceal(); err != nil {
+		return err
+	}
 	if len(f.chunk) > 0 {
 		if err := f.flushChunk(); err != nil {
 			return err
@@ -992,6 +1070,10 @@ func (f *fragmenter) closeSegment() error {
 
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
 	f.chunk, f.chunkEnd = nil, 0
+	// The segment-level maxima are deliberately not cleared here: openSegment
+	// clears them and is the only way a sample ever reaches a segment, so a
+	// second clear on this path is one a reader has to reason about twice and
+	// no test can ever see.
 	return nil
 }
 

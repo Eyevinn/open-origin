@@ -81,7 +81,7 @@ func TestOnlyALiveNodesChannelsArePaced(t *testing.T) {
 					in <- unit
 				}
 			}()
-			if err := sink(t.Context(), in); err != nil {
+			if err := sink(t.Context(), in, nil); err != nil {
 				t.Fatalf("Drain: %v", err)
 			}
 

@@ -322,7 +322,7 @@ func (s *Sink) ConfigID() api.ConfigID { return s.configID }
 // writer holds the channel, so it is returned as-is for the supervisor to
 // recognize as a demotion — retrying it with backoff would be a node arguing with
 // the fence.
-func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
+func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
 	if len(s.options.Tracks) == 0 {
 		// A channel that declares no tracks has no Configuration to open: a
 		// Configuration is a track set, and an empty one is not one. It drains
@@ -330,7 +330,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
 		// to run — a node whose channels have no inputs yet is a node being set up,
 		// not a node with a fault. What makes it visible is that channel_state
 		// never leaves STOPPED and no segment freshness series ever appears.
-		return s.drainOnly(ctx, in)
+		return s.drainOnly(ctx, in, events)
 	}
 
 	referenceVideo, referenceAudio := s.referenceTracks()
@@ -372,7 +372,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
 	// the call rather than from here.
 	defer func() { _ = s.closeGeneration() }()
 
-	consumed := s.consume(ctx, placed)
+	consumed := s.consume(ctx, placed, events)
 	closed := s.closeGeneration()
 
 	if errors.Is(consumed, api.ErrStaleTerm) {
@@ -386,11 +386,18 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
 
 // drainOnly consumes the input and nothing else, for a channel with no declared
 // tracks.
-func (s *Sink) drainOnly(ctx context.Context, in <-chan api.MediaUnit) error {
+//
+// It discards the source's events rather than ignoring the channel, because the
+// pipeline's tap blocks on the fork until somebody takes it: a channel being set
+// up would otherwise fill the source's event buffer and log a drop per
+// heartbeat. There is nothing to decide with them — no track set means no
+// detector.
+func (s *Sink) drainOnly(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-events:
 		case _, open := <-in:
 			if !open {
 				return nil
@@ -402,7 +409,7 @@ func (s *Sink) drainOnly(ctx context.Context, in <-chan api.MediaUnit) error {
 
 // consume reads the placed units, opening the generation as soon as the stream has
 // described itself.
-func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
+func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-chan api.SourceEvent) error {
 	ticker := s.options.Clock.NewTicker(s.deadlineCheckInterval())
 	defer ticker.Stop()
 
@@ -458,6 +465,18 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
 			if err := s.publishState(); err != nil {
 				return err
 			}
+		case event, open := <-events:
+			if !open {
+				// The source stopped, so no further event is coming. Nilling the
+				// channel takes this case out of the select rather than
+				// spinning on a closed one; the media half is what ends the
+				// loop, exactly as it did before.
+				events = nil
+				continue
+			}
+			if err := s.sourceSaid(event); err != nil {
+				return err
+			}
 		case placed, open := <-in:
 			if !open {
 				return nil
@@ -468,6 +487,37 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit) error {
 			}
 		}
 	}
+}
+
+// sourceSaid folds one transport event into GEN-7's decision, on the same
+// goroutine every other threshold is evaluated on (AD-4).
+//
+// It evaluates rather than only recording, and that is the whole of MEDIA-2's
+// value here: a closed transport is a fact, and a channel that waited out the
+// next poll to act on it would be spending half a segment re-deriving what it
+// already knows. The evaluation is the tick's, minus the packager's deadline
+// backstop — that one is a statement about a segment being overdue, which no
+// event makes true.
+//
+// What it is honestly worth is bounded by the transport. UDP and RTP hold a
+// bound socket whether or not anything is sending into it, so a sender that goes
+// away produces no read error and no SourceLost: what fills those channels is
+// the silence clause, and this path carries the bind and read failures, the
+// rebinds, and the connection-oriented transports M3 brings.
+func (s *Sink) sourceSaid(event api.SourceEvent) error {
+	if s.detector == nil {
+		return nil
+	}
+	s.detector.observe(event)
+	if s.current == nil {
+		// Nothing to serve yet: the event moved the detector's leading edge and
+		// its latch, and the generation will adopt both when it opens.
+		return nil
+	}
+	if err := s.fillLost(event.At); err != nil {
+		return err
+	}
+	return s.publishState()
 }
 
 // deadlineCheckInterval is how often the deadline backstop is polled: twice a

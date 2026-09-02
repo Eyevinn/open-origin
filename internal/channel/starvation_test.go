@@ -32,6 +32,7 @@ type starvedRun struct {
 	segments *store.Memory
 	clock    *timing.ScriptedClock
 	in       chan api.MediaUnit
+	said     chan api.SourceEvent
 	drained  chan error
 }
 
@@ -65,11 +66,21 @@ func startLadderWith(t *testing.T, adjust func(*SinkOptions)) *starvedRun {
 		segments: segments,
 		clock:    clock,
 		in:       make(chan api.MediaUnit),
+		said:     make(chan api.SourceEvent),
 		drained:  make(chan error, 1),
 	}
 	sink := NewSink(options)
-	go func() { run.drained <- sink.Drain(t.Context(), run.in) }()
+	go func() { run.drained <- sink.Drain(t.Context(), run.in, run.said) }()
 	return run
+}
+
+// say hands the running sink one transport event, the way internal/hub's tap
+// does: unbuffered, so the send returns once the sink has taken it. The barrier
+// after it is settle's, for the same reason feed's is — a received event is not
+// yet an acted-on one.
+func (r *starvedRun) say(kind api.SourceEventKind) {
+	r.said <- api.SourceEvent{Kind: kind, At: r.clock.Now(), Detail: "test"}
+	settle()
 }
 
 // feed hands the fixture to the running sink. The clock does not move: the units
@@ -120,9 +131,11 @@ func (r *starvedRun) starveWithin(d, barrier time.Duration) {
 	}
 }
 
-// stop closes the input, which is a channel being stopped the ordinary way, and
-// returns what Drain returned.
+// stop closes both of the source's channels, which is a channel being stopped
+// the ordinary way — internal/ingest owns both and closes both when it stops —
+// and returns what Drain returned.
 func (r *starvedRun) stop() error {
+	close(r.said)
 	close(r.in)
 	return <-r.drained
 }

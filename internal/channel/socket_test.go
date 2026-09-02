@@ -76,7 +76,7 @@ func TestACapturedStreamOverASocketBecomesSegmentsAndAManifest(t *testing.T) {
 	}()
 
 	drained := make(chan error, 1)
-	go func() { drained <- sink(ctx, media) }()
+	go func() { drained <- sink(ctx, media, nil) }()
 
 	select {
 	case <-bound:

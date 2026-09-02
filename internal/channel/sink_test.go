@@ -228,7 +228,7 @@ func TestAFencedWriterIsADemotionAndNotAFault(t *testing.T) {
 		t.Fatalf("starting the synthetic source: %v", err)
 	}
 
-	drainErr := sink.Drain(t.Context(), media)
+	drainErr := sink.Drain(t.Context(), media, nil)
 	if !errors.Is(drainErr, api.ErrStaleTerm) {
 		t.Errorf("Drain returned %v, want it to carry api.ErrStaleTerm", drainErr)
 	}
@@ -252,7 +252,7 @@ func TestAChannelWithNoDeclaredTracksDrains(t *testing.T) {
 		t.Fatalf("starting the synthetic source: %v", err)
 	}
 
-	if err := sink.Drain(t.Context(), media); err != nil {
+	if err := sink.Drain(t.Context(), media, nil); err != nil {
 		t.Errorf("Drain: %v", err)
 	}
 	if got := sink.ConfigID(); got != 0 {
@@ -370,7 +370,7 @@ func runTrunkOn(t *testing.T, segments *store.Memory, events *timeline.InProcess
 		}
 	}()
 
-	if err := sink.Drain(t.Context(), media); err != nil {
+	if err := sink.Drain(t.Context(), media, nil); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 	return trunkRun{sink: sink, segments: segments, events: events}

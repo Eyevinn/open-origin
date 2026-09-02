@@ -120,7 +120,7 @@ func runReconfigure(t *testing.T) trunkRun {
 		}
 	}()
 
-	if err := sink.Drain(t.Context(), in); err != nil {
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 	return trunkRun{sink: sink, segments: segments, events: events}
@@ -220,7 +220,7 @@ func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *te
 			in <- unit
 		}
 	}()
-	if err := sink.Drain(t.Context(), in); err != nil {
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
 		t.Fatalf("an unpackageable format epoch failed the channel: %v", err)
 	}
 	if got := sink.ConfigID(); got != 1 {

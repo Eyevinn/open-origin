@@ -322,7 +322,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 // production is internal/channel's, and internal/channel tests that it does.
 func demotedStages(o StageOptions) (Source, Sink) {
 	source, _ := NullStages(o)
-	return source, func(context.Context, <-chan api.MediaUnit) error {
+	return source, func(context.Context, <-chan api.MediaUnit, <-chan api.SourceEvent) error {
 		return fmt.Errorf("store: channel is held at term 9: %w", api.ErrStaleTerm)
 	}
 }
@@ -346,7 +346,7 @@ func (p *panickyStages) build(o StageOptions) (Source, Sink) {
 	if p.built.Add(1) > p.failures {
 		return source, sink
 	}
-	return source, func(context.Context, <-chan api.MediaUnit) error {
+	return source, func(context.Context, <-chan api.MediaUnit, <-chan api.SourceEvent) error {
 		panic("the sink came apart")
 	}
 }
@@ -374,7 +374,7 @@ func stopHub(t *testing.T, channels *Hub) {
 // one, and internal/timing tests that the two numbers are the right two.
 func defectiveStages(o StageOptions) (Source, Sink) {
 	source, _ := NullStages(o)
-	return source, func(context.Context, <-chan api.MediaUnit) error {
+	return source, func(context.Context, <-chan api.MediaUnit, <-chan api.SourceEvent) error {
 		return permanentDefect{"GOP 1.92s does not divide segmentDuration 2s"}
 	}
 }

@@ -1,0 +1,835 @@
+package packager
+
+import (
+	"encoding/binary"
+	"encoding/gob"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/mp4"
+
+	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// GEN-8's coverage, and it is a third file for a third fixture with a third
+// reason to exist.
+//
+// The first two captures ask what a packager does with media that is *there*:
+// units.fixture is the well-behaved stream every trunk test runs, and
+// units-bframes.fixture is that stream with the reordering the first one leaves
+// out. This one asks what it does with media that is not. capture-damaged.ts is
+// capture.ts with three declared runs of video access units dropped by ffmpeg's
+// noise bitstream filter — the command is in docs/internal/ffmpeg-references.md
+// — so the damage is a recorded transformation of a committed capture rather
+// than a mutation someone typed, and re-deriving it is `make fixtures-check`.
+//
+// One damage class per grid position, deliberately: a fixture that put a PTS gap
+// and a truncated GOP in the same segment would let a policy that handles only
+// the first of them pass every assertion below.
+
+// damagedFixture is internal/channel's fourth derivation, read from where it
+// lives for the reason bframeFixture is: a second copy of a megabyte fixture is
+// a second thing to keep in step.
+const damagedFixture = "../channel/testdata/units-damaged.fixture"
+
+// The frame and segment arithmetic the assertions are stated in. The video
+// track counts in TIME-2's 240000, so a 25 fps frame is 9600 ticks and the 2 s
+// grid position the fixture is packaged on is 480000 of them.
+const (
+	videoFrame   = timing.VideoTimescale / 25
+	videoSegment = 2 * timing.VideoTimescale
+)
+
+// The three damaged positions and what survives in each, in video frames. They
+// are the ffmpeg command's three drop expressions restated as the consequence
+// the packager must produce: the media ends at the hole, so what a position
+// carries is its frames up to the first one that is missing.
+//
+//	position 0  frames 30-34 dropped   → 30 frames survive (0-29)
+//	position 1  frame  60    dropped   → 10 frames survive (50-59)
+//	position 2  frames 125+ dropped    → 25 frames survive (100-124)
+//
+// They are offsets from the first position the run produces rather than segment
+// numbers, because a segment number is a grid position counted from the epoch
+// and the fixture's own is whatever wall clock its units arrive on.
+var damagedFrames = []int64{30, 10, 25}
+
+// TestTheDamagedCaptureCarriesAllThreeDamageClasses is the guard on every test
+// below it, and it exists for the reason TestTheReorderedFixtureActuallyReorders
+// does: a fixture that quietly stopped carrying damage — a regenerated capture,
+// an ffmpeg whose noise filter changed its expression syntax — would make all of
+// them pass by having nothing to find.
+//
+// It asserts the shape of the damage rather than its existence, because the
+// three classes are not interchangeable: a capture that dropped thirty-one
+// consecutive frames would satisfy "some frames are missing" and would exercise
+// exactly one of the three answers this file tests.
+//
+// Fixture claim: in-segment-damage.
+func TestTheDamagedCaptureCarriesAllThreeDamageClasses(t *testing.T) {
+	var (
+		holes    []int64
+		previous int64
+		seen     bool
+		last     int64
+	)
+	for _, unit := range readUnitFixture(t, damagedFixture) {
+		if unit.TrackID != "v720" {
+			continue
+		}
+		if seen {
+			if step := unit.DTS - previous; step != mpeg2TSFrameStep {
+				holes = append(holes, step/mpeg2TSFrameStep-1)
+			}
+		}
+		previous, last, seen = unit.DTS, unit.DTS, true
+	}
+
+	// Two holes inside positions — five frames and one frame — which are the
+	// PTS gap and the dropped reference frame. A capture with one hole, or with
+	// two holes of the same size, is not this fixture.
+	if want := []int64{5, 1}; !slices.Equal(holes, want) {
+		t.Errorf("the damaged capture's video holes are %v frames, want %v", holes, want)
+	}
+	// And a third class that is not a hole at all: the stream simply stops,
+	// twenty-five frames before the position it stops in ends.
+	if want := int64(124 * mpeg2TSFrameStep); last != want {
+		t.Errorf("the damaged capture's last video DTS is %d, want %d — a truncated"+
+			" trailing GOP is the third damage class", last, want)
+	}
+	for _, unit := range readUnitFixture(t, damagedFixture) {
+		if unit.TrackID == "a-main" && unit.DTS > last {
+			return
+		}
+	}
+	t.Error("the damaged capture's audio stops no later than its video;" +
+		" per-track damage is what this fixture is for")
+}
+
+// TestNoPolicyPublishesAFrameFromAfterAHole is the "no corrupt segment is ever
+// published" criterion, asserted where it can actually be checked.
+//
+// A frame that follows a hole in its own GOP references a picture the hole took
+// away. Nothing about it is visible in a box — its duration is exact, its
+// composition offset is right, its size is real — so no structural reading of
+// the segment can find it, and the only assertion that can is this one: the real
+// samples a damaged position carries are the fixture's own units up to the hole,
+// in order, and nothing after it. It is asserted for all three policies because
+// truncation is what the three of them share; what differs is only what covers
+// the rest.
+func TestNoPolicyPublishesAFrameFromAfterAHole(t *testing.T) {
+	for _, policy := range []Policy{PolicyShort, PolicyPad, PolicySplice} {
+		t.Run(string(policy), func(t *testing.T) {
+			written, first := packageDamaged(t, policy)
+			ingested := videoPayloads(t)
+
+			// How many positions actually had a frame after their hole. The
+			// third one has none — its damage is the stream stopping — and the
+			// count is asserted at the end because this loop's bound was a grid
+			// position rather than a frame number for one commit, so it built
+			// nothing to look for and the whole assertion passed against a
+			// packager that published every post-hole frame. A vacuous check of
+			// "no corrupt segment is ever published" is worse than no check.
+			checked := 0
+
+			for position, surviving := range damagedFrames {
+				seg := first + int64(position)
+				body, complete := written.segment("v720", seg)
+				if !complete {
+					t.Fatalf("segment %d was never completed", seg)
+				}
+				samples := allSamples(t, body)
+				if int64(len(samples)) < surviving {
+					t.Fatalf("segment %d holds %d samples, fewer than the %d frames"+
+						" that survived the damage", seg, len(samples), surviving)
+				}
+				for i := range surviving {
+					want := ingested[int64(position)*50+i]
+					if want == nil {
+						t.Fatalf("the fixture has no frame %d at all", int64(position)*50+i)
+					}
+					if got := samples[i].Data; !slices.Equal(got, want) {
+						t.Fatalf("segment %d sample %d is not the fixture's frame %d;"+
+							" the media does not stop where the damage does",
+							seg, i, int64(position)*50+i)
+					}
+				}
+				// The frames after the hole are the ones that must not be here.
+				// Every one of them is a payload this segment could only have
+				// got from the ingest, so finding any of them at all is enough.
+				//
+				// The map is asserted non-empty first, and that is not
+				// defensive: this loop's bound was a grid position rather than
+				// a frame number for one commit, so it built nothing and the
+				// whole assertion below it passed against a packager that
+				// published every post-hole frame. A vacuous check of "no
+				// corrupt segment is ever published" is worse than no check.
+				dropped := map[string]int64{}
+				for frame := surviving; frame < 50; frame++ {
+					if payload, survived := ingested[int64(position)*50+frame]; survived {
+						dropped[string(payload)] = int64(position)*50 + frame
+					}
+				}
+				if len(dropped) > 0 {
+					checked++
+				}
+				for i, sample := range samples {
+					if frame, published := dropped[string(sample.Data)]; published {
+						t.Errorf("segment %d sample %d is the fixture's frame %d, which"+
+							" follows the hole and references a picture this segment"+
+							" does not carry", seg, i, frame)
+					}
+				}
+			}
+			if checked < 2 {
+				t.Fatalf("only %d of the capture's positions had a post-hole frame to"+
+					" look for; this assertion would pass against anything", checked)
+			}
+		})
+	}
+}
+
+// TestShortLeavesTheDamagedPositionUnderItsNominalDuration is `short` stated as
+// the arithmetic the schema promises: "publishes what actually decodes and lets
+// the segment be under its nominal duration".
+//
+// The grid is the other half and it is asserted in the same test, because the
+// two together are the whole criterion: every damaged position is still
+// published, still numbered where it belongs, and the position after it is
+// unaffected. A policy that dropped the position instead would satisfy "no
+// corrupt segment" and fail this.
+func TestShortLeavesTheDamagedPositionUnderItsNominalDuration(t *testing.T) {
+	written, first := packageDamaged(t, PolicyShort)
+
+	for position, surviving := range damagedFrames {
+		seg := first + int64(position)
+		body, complete := written.segment("v720", seg)
+		if !complete {
+			t.Fatalf("segment %d was never completed; short publishes what decodes"+
+				" rather than nothing", seg)
+		}
+		if got, want := coveredTicks(t, body), surviving*videoFrame; got != want {
+			t.Errorf("segment %d covers %d ticks, want the %d frames that survived (%d ticks)",
+				seg, got, surviving, want)
+		}
+		if got := coveredTicks(t, body); got >= videoSegment {
+			t.Errorf("segment %d covers %d ticks, which is its whole nominal %d;"+
+				" short publishes nothing the encoder did not send", seg, got, videoSegment)
+		}
+	}
+
+	if got, want := written.completed("v720"), []int64{first, first + 1, first + 2}; !slices.Equal(got, want) {
+		t.Errorf("the damaged run completed video segments %v, want %v — a damaged"+
+			" position must not renumber the one after it", got, want)
+	}
+	// Audio is untouched by the capture's damage, so it is untouched here: the
+	// per-track independence PKG-5 and ADR-0012 rest on is a property of the
+	// fragmenters and this is the cheapest place it can be seen failing. A full
+	// 2 s position is 93 or 94 frames of 1024-sample AAC at 48 kHz (TIME-4), so
+	// anything below 93 is a track this damage reached.
+	for position := range damagedFrames {
+		body, complete := written.segment("a-main", first+int64(position))
+		if !complete {
+			t.Fatalf("audio position %d was never completed; only video was damaged", position)
+		}
+		if got := len(allSamples(t, body)); got < 93 {
+			t.Errorf("audio position %d holds %d frames, want a full 93 or 94 —"+
+				" the damage reached a track the capture never touched", position, got)
+		}
+	}
+}
+
+// TestPadHoldsTheLastPictureToTheBoundaryWithAContinuingFrameNum is the half of
+// `pad` that a byte golden cannot see.
+//
+// A repeated frame that is coded as a fresh picture, or as a P_Skip whose
+// frame_num restarts at zero, is a gap_in_frame_num to every conforming decoder
+// — a frame the decoder is entitled to reject, published under a policy whose
+// whole promise is that the picture stays on screen. So the slice headers are
+// read back: every concealing sample is a P slice, none is a random access
+// point, and frame_num continues the encoder's own counting one at a time from
+// the last real frame the position carried.
+func TestPadHoldsTheLastPictureToTheBoundaryWithAContinuingFrameNum(t *testing.T) {
+	written, first := packageDamaged(t, PolicyPad)
+	sps, pps := fixtureParameterSets(t)
+
+	for position, surviving := range damagedFrames {
+		seg := first + int64(position)
+		body, complete := written.segment("v720", seg)
+		if !complete {
+			t.Fatalf("segment %d was never completed", seg)
+		}
+		if got := coveredTicks(t, body); got != videoSegment {
+			t.Errorf("segment %d covers %d ticks, want the whole %d — pad repeats"+
+				" the last good frame *to the boundary*", seg, got, videoSegment)
+		}
+
+		samples := allSamples(t, body)
+		// frame_num counts modulo MaxFrameNum, which this capture's SPS makes
+		// sixteen — smaller than the run a pad produces, so the wrap is
+		// exercised on every position rather than being a branch nothing takes.
+		maxFrameNum := uint32(1) << (sps.Log2MaxFrameNumMinus4 + 4)
+		want := lastSliceHeader(t, samples[surviving-1].Data, sps, pps).FrameNum
+		for i, sample := range samples[surviving:] {
+			header := lastSliceHeader(t, sample.Data, sps, pps)
+			want = (want + 1) % maxFrameNum
+			if header.FrameNum != want {
+				t.Fatalf("segment %d: repeat %d carries frame_num %d, want %d —"+
+					" a repeat that restarts the numbering is a gap_in_frame_num",
+					seg, i, header.FrameNum, want)
+			}
+			if header.SliceType != avc.SLICE_P {
+				t.Errorf("segment %d: repeat %d is slice type %v, want a P slice —"+
+					" a repeat carries no picture of its own", seg, i, header.SliceType)
+			}
+			if sample.Flags == mp4.SyncSampleFlags {
+				t.Errorf("segment %d: repeat %d is marked a sync sample; a P_Skip"+
+					" that a player could seek to references a frame it has not decoded",
+					seg, i)
+			}
+		}
+	}
+}
+
+// TestSpliceCoversTheRemainderFromTheGeneratorStartingOnAnIDR is the half of
+// `splice` that decides whether the spliced tail decodes at all.
+//
+// internal/slate lays a segment as an IDR followed by P_Skips whose frame_num
+// counts from it, so a remainder taken from the middle of that run — the frames
+// whose grid positions happen to match the damage — would reference an IDR the
+// damaged segment never carried. Taking the head of the run and laying it from
+// the damage is what makes the tail self-contained, and this is the assertion
+// that says so: the first concealing sample is a random access point and an IDR
+// slice, and the ones after it are not.
+func TestSpliceCoversTheRemainderFromTheGeneratorStartingOnAnIDR(t *testing.T) {
+	written, first := packageDamaged(t, PolicySplice)
+	sps, pps := fixtureParameterSets(t)
+
+	for position, surviving := range damagedFrames {
+		seg := first + int64(position)
+		body, complete := written.segment("v720", seg)
+		if !complete {
+			t.Fatalf("segment %d was never completed", seg)
+		}
+		if got := coveredTicks(t, body); got != videoSegment {
+			t.Errorf("segment %d covers %d ticks, want the whole %d — splice fills"+
+				" the remainder from the generator", seg, got, videoSegment)
+		}
+
+		samples := allSamples(t, body)
+		opening := samples[surviving]
+		if opening.Flags != mp4.SyncSampleFlags {
+			t.Errorf("segment %d: the spliced remainder opens on a non-sync sample;"+
+				" nothing after it can decode", seg)
+		}
+		if got := lastSliceHeader(t, opening.Data, sps, pps).SliceType; got != avc.SLICE_I {
+			t.Errorf("segment %d: the spliced remainder opens on slice type %v, want an I slice", seg, got)
+		}
+		for i, sample := range samples[surviving+1:] {
+			if sample.Flags == mp4.SyncSampleFlags {
+				t.Errorf("segment %d: spliced frame %d is a second random access point;"+
+					" a slate segment is one IDR and a run of P_Skips", seg, i+1)
+			}
+		}
+	}
+}
+
+// TestEveryPolicyPublishesAnInternallyConsistentSegment is the in-process half
+// of the conformance criterion.
+//
+// GPAC and mediastreamvalidator are what actually settle "every segment emitted
+// under every policy passes", and they run outside `go test` — `make
+// oracle-check` shows the goldens below to MP4Box, and the Apple validator needs
+// a live origin. What can be asserted here is the arithmetic those two derive
+// their verdicts from, and it is asserted for every published segment of every
+// policy rather than for a sampled one: a segment re-parses, opens on exactly one
+// styp, and its fragments partition its presentation interval without
+// overlapping — which is the sum mediastreamvalidator turns into a frame rate,
+// and the sum that made a healthy live channel report -50041 the last time it
+// was wrong (see cutsCleanlyBefore).
+func TestEveryPolicyPublishesAnInternallyConsistentSegment(t *testing.T) {
+	for _, policy := range []Policy{PolicyShort, PolicyPad, PolicySplice} {
+		t.Run(string(policy), func(t *testing.T) {
+			written, _ := packageDamaged(t, policy)
+			checked := 0
+			for _, track := range []api.TrackID{"v720", "a-main"} {
+				for _, seg := range written.completed(track) {
+					body, _ := written.segment(track, seg)
+					parsed := mustParseSegment(t, body)
+					if len(parsed.Segments[0].Fragments) == 0 {
+						t.Fatalf("%s segment %d parsed as no fragments at all", track, seg)
+					}
+
+					var (
+						spans      int64
+						previousHi int64
+						havePrev   bool
+					)
+					for i, fragment := range parsed.Segments[0].Fragments {
+						lo, hi, _ := presentationSpan(fragment)
+						spans += hi - lo
+						if havePrev && lo < previousHi {
+							t.Errorf("%s segment %d: fragment %d starts presenting %d ticks"+
+								" before fragment %d has finished", track, seg, i, previousHi-lo, i-1)
+						}
+						previousHi, havePrev = hi, true
+					}
+					if got := coveredTicks(t, body); spans != got {
+						t.Errorf("%s segment %d: its fragments span %d ticks between them"+
+							" over a segment of %d; a sum that is not the segment reads"+
+							" back as a frame-rate change", track, seg, spans, got)
+					}
+					checked++
+				}
+			}
+			if checked < 6 {
+				t.Fatalf("only %d segments were checked under %s; the damaged fixture"+
+					" produces three positions on each of two tracks", checked, policy)
+			}
+		})
+	}
+}
+
+// TestAHealthyReorderedPositionIsNeverJudgedShort is the negative half of the
+// shortfall measurement, and it exists because the fixture the positive half
+// runs on cannot express the way it goes wrong.
+//
+// The damaged capture is `-bf 0`, so its every composition offset is zero and a
+// shortfall measured in decode time and one measured in presentation time are
+// the same number. On a reordered stream they are not: a segment's tfdt is below
+// its own first presentation instant by the leading composition offset, so a
+// decode reading calls *every* position short by the reorder depth — and under
+// pad or splice that means every healthy segment of a B-frame channel gets
+// frames appended to it that the encoder never sent.
+//
+// So the reordered fixture is packaged under pad and the assertion is that
+// nothing was invented: every sample of every position but the trailing one is a
+// unit the fixture actually carried. The trailing one is excluded because a
+// capture ends mid-position and filling that is the policy working.
+func TestAHealthyReorderedPositionIsNeverJudgedShort(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		GOPPolicy: PolicyPad,
+		Conceal:   newSlateConcealer(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ingested := map[string]bool{}
+	units := readUnitFixture(t, bframeFixture)
+	for _, unit := range units {
+		ingested[string(unit.Payload)] = true
+	}
+	for _, placed := range placeOnTheGrid(t, units) {
+		if err := media.Push(placed); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	produced := written.completed("v720")
+	if len(produced) < 3 {
+		t.Fatalf("the reordered fixture completed %d video positions, want at least three", len(produced))
+	}
+	reordered := 0
+	for _, seg := range produced[:len(produced)-1] {
+		body, _ := written.segment("v720", seg)
+		for i, sample := range allSamples(t, body) {
+			if !ingested[string(sample.Data)] {
+				t.Fatalf("position %d sample %d is not a frame the encoder sent;"+
+					" a healthy reordered position was judged short", seg, i)
+			}
+			if sample.CompositionTimeOffset > 0 {
+				reordered++
+			}
+		}
+	}
+	if reordered == 0 {
+		t.Error("no sample in any checked position carries a composition offset;" +
+			" this test asserts nothing about a stream that does not reorder")
+	}
+}
+
+// What this fixture cannot yet discriminate, recorded because a survived
+// mutation is worth more written down than remembered: replacing conceal's
+// presentation reading (segEnd) with the decode one (tfdt plus the durations)
+// changes nothing about any capture in this tree, and the test above passes
+// under it. Both captures use closed GOPs, so a segment's opening sample decodes
+// and presents at the same instant and its last-presenting sample finishes at
+// the boundary — which makes the two readings the same number. They come apart
+// only on a stream whose *segment-opening* sample carries a composition offset,
+// which is an open GOP (`-bf 3` without `-flags +cgop`), and no capture here is
+// one. The presentation reading is kept because it is the one a segment's
+// definition asks for; it is a reasoned choice rather than a measured one until
+// such a capture exists.
+
+// TestTheDeadlineBackstopPublishesADamagedPositionOnTime is the grid-never-blocks
+// criterion for the one position no later unit closes: the truncated trailing
+// GOP.
+//
+// Nothing arrives after it, so the ordinary closer — the next position's first
+// unit — never comes, and what publishes it is PKG-5's existing backstop. The
+// assertion is that GEN-8 changed neither of that deadline's two halves: the
+// position is still absent before it and complete after it, at the same instant
+// it would have been without any damage at all.
+func TestTheDeadlineBackstopPublishesADamagedPositionOnTime(t *testing.T) {
+	written := newRecordingWriter()
+	clock := &steppingClock{at: packagerEpoch}
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     clock,
+		Missing:   written,
+		GOPPolicy: PolicySplice,
+		Conceal:   newSlateConcealer(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, unit := range placeOnTheGrid(t, readUnitFixture(t, damagedFixture)) {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	// The two positions before it closed the ordinary way, on the first unit of
+	// the position after them; the truncated one has no such unit and is the
+	// only thing still open.
+	produced := written.completed("v720")
+	if len(produced) != 2 {
+		t.Fatalf("%d video positions completed before any deadline fired, want the two"+
+			" that a later unit closed", len(produced))
+	}
+	trailing := produced[1] + 1
+
+	// The deadline is d·(N+1) since the grid's origin plus the grace
+	// checkDeadline computes, which is one segment plus ADR-0002's snap
+	// residual bound. Nothing here restates that arithmetic: the clock is moved
+	// to well past it and the backstop is asked.
+	clock.at = timing.InstantOfSegment(fixtureGrid(t).Config(), trailing+1).Add(4 * 2 * time.Second)
+	if err := media.CheckDeadlines(clock.at); err != nil {
+		t.Fatalf("CheckDeadlines: %v", err)
+	}
+	if _, complete := written.segment("v720", trailing); !complete {
+		t.Fatal("the truncated trailing position was still open after its PKG-5 deadline")
+	}
+	if got, want := written.completed("v720"),
+		[]int64{trailing - 2, trailing - 1, trailing}; !slices.Equal(got, want) {
+		t.Errorf("the backstop completed video positions %v, want %v — a damaged"+
+			" position must not renumber the one after it", got, want)
+	}
+}
+
+// TestAConcealedSegmentIsAGolden puts a padded and a spliced position in front of
+// GPAC as well: internal/packager/oracle.go finds its inputs by walking this
+// directory, so a golden here is also an oracle input. Until these existed the
+// lane had never been shown a segment whose samples did not all come from an
+// encoder.
+func TestAConcealedSegmentIsAGolden(t *testing.T) {
+	for _, golden := range []struct {
+		policy Policy
+		name   string
+	}{
+		{PolicyPad, "video-segment-padded"},
+		{PolicySplice, "video-segment-spliced"},
+	} {
+		written, first := packageDamaged(t, golden.policy)
+		body, complete := written.segment("v720", first+1)
+		if !complete {
+			t.Fatalf("%s: segment 1 was never completed", golden.policy)
+		}
+		testgolden.Assert(t, golden.name, body)
+	}
+}
+
+// packageDamaged runs the damaged fixture through the real anchoring stage and a
+// packager on one policy, and returns what the writer received together with the
+// first grid position the video track produced. The position is found rather than
+// stated: it is a grid position counted from the epoch, so it is a function of the
+// wall clock the fixture's units arrive on.
+func packageDamaged(t *testing.T, policy Policy) (*recordingWriter, int64) {
+	t.Helper()
+
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		GOPPolicy: policy,
+		Conceal:   newSlateConcealer(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, unit := range placeOnTheGrid(t, readUnitFixture(t, damagedFixture)) {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	produced := written.completed("v720")
+	if len(produced) != 3 {
+		t.Fatalf("the damaged run completed %d video positions, want the capture's three", len(produced))
+	}
+	return written, produced[0]
+}
+
+// slateConcealer stands in for internal/channel's Sink, which is the tree's one
+// Concealer and which this package cannot import: internal/channel imports
+// internal/packager, so the dependency only runs one way.
+//
+// It is a stand-in for the *dispatch* and not for the frames. Both arms call the
+// same two internal/slate entry points the sink's own Conceal does — Generate
+// for splice, RepeatAVC for pad — so the bytes these tests assert on are the
+// bytes a channel publishes. What is not covered here is the sink's half of the
+// wiring: which track is fillable, which parameter sets are live, and what a
+// generator's refusal does. internal/channel/fill_test.go owns that.
+type slateConcealer struct {
+	generator *slate.Generator
+	grid      api.GridConfig
+	sets      map[api.TrackID]api.ParamSets
+	timescale map[api.TrackID]int64
+}
+
+func newSlateConcealer(t *testing.T) *slateConcealer {
+	t.Helper()
+
+	c := &slateConcealer{
+		generator: slate.New(slate.Options{}),
+		grid:      fixtureGrid(t).Config(),
+		sets:      map[api.TrackID]api.ParamSets{},
+		timescale: map[api.TrackID]int64{"v720": timing.VideoTimescale, "a-main": timing.AudioTimescale},
+	}
+	for _, unit := range readUnitFixture(t, damagedFixture) {
+		if unit.ParamSets != nil {
+			c.sets[unit.TrackID] = *unit.ParamSets
+		}
+	}
+	return c
+}
+
+func (c *slateConcealer) Conceal(request Concealment) ([]api.MediaUnit, error) {
+	sets, described := c.sets[request.Track]
+	if !described {
+		return nil, nil
+	}
+	target := api.SlateTarget{
+		Track:     request.Track,
+		Timescale: c.timescale[request.Track],
+		Grid:      c.grid,
+		ParamSets: sets,
+	}
+
+	if request.Policy == PolicySplice {
+		return c.generator.Generate(target, api.SlateSpan{FirstSegment: request.Segment, Segments: 1})
+	}
+
+	count := int((request.To - request.From + request.Step - 1) / request.Step)
+	repeats, err := slate.RepeatAVC(sets, request.Last, count)
+	if err != nil {
+		return nil, nil
+	}
+	units := make([]api.MediaUnit, 0, len(repeats))
+	at := request.From
+	for _, payload := range repeats {
+		units = append(units, api.MediaUnit{TrackID: request.Track, Payload: payload, PTS: at, DTS: at})
+		at += request.Step
+	}
+	return units, nil
+}
+
+// steppingClock is frozenClock with a settable instant, for the one test that
+// has to move past a deadline.
+type steppingClock struct{ at time.Time }
+
+func (c *steppingClock) Now() time.Time                  { return c.at }
+func (c *steppingClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
+
+var _ timing.Clock = (*steppingClock)(nil)
+
+// coveredTicks is how much of a segment its samples actually cover: the latest
+// instant any of them is still being presented at, minus the earliest instant
+// any of them is first shown. It is the presentation reading and not a sum of
+// durations, because those are two different numbers as soon as anything
+// reorders and the segment is a presentation interval.
+func coveredTicks(t *testing.T, body []byte) int64 {
+	t.Helper()
+
+	var lo, hi int64
+	for i, fragment := range mustParseSegment(t, body).Segments[0].Fragments {
+		fragLo, fragHi, _ := presentationSpan(fragment)
+		if i == 0 || fragLo < lo {
+			lo = fragLo
+		}
+		if i == 0 || fragHi > hi {
+			hi = fragHi
+		}
+	}
+	return hi - lo
+}
+
+// allSamples is every sample of a segment, in decode order across its fragments.
+func allSamples(t *testing.T, body []byte) []mp4.FullSample {
+	t.Helper()
+
+	var samples []mp4.FullSample
+	for _, fragment := range mustParseSegment(t, body).Segments[0].Fragments {
+		decode := fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime()
+		for i, sample := range fragment.Moof.Traf.Trun.Samples {
+			samples = append(samples, mp4.FullSample{
+				Sample:     sample,
+				DecodeTime: decode,
+				Data:       fragment.Mdat.Data[sampleOffset(fragment, i):sampleOffset(fragment, i+1)],
+			})
+			decode += uint64(sample.Dur)
+		}
+	}
+	return samples
+}
+
+// sampleOffset is where sample i begins in a fragment's mdat: the sizes before
+// it, which is the only index a trun carries.
+func sampleOffset(fragment *mp4.Fragment, i int) uint32 {
+	var offset uint32
+	for _, sample := range fragment.Moof.Traf.Trun.Samples[:i] {
+		offset += sample.Size
+	}
+	return offset
+}
+
+// videoPayloads is the damaged fixture's video access units keyed by their frame
+// number, which is what a published sample is compared against.
+//
+// Keyed by the frame number derived from the timestamp rather than by position
+// in the stream, because the stream is missing thirty-one of its frames: an
+// index into what survived is not a frame number, and a test that used one would
+// be comparing segment 1's opening sample against frame 50 by calling frame 55
+// frame 50.
+func videoPayloads(t *testing.T) map[int64][]byte {
+	t.Helper()
+
+	payloads := map[int64][]byte{}
+	var base int64
+	for _, unit := range readUnitFixture(t, damagedFixture) {
+		if unit.TrackID != "v720" {
+			continue
+		}
+		if len(payloads) == 0 {
+			base = unit.DTS
+		}
+		payloads[(unit.DTS-base)/mpeg2TSFrameStep] = unit.Payload
+	}
+	return payloads
+}
+
+// fixtureParameterSets parses the capture's own SPS and PPS, which every slice
+// header below is read against.
+func fixtureParameterSets(t *testing.T) (*avc.SPS, *avc.PPS) {
+	t.Helper()
+
+	for _, unit := range readUnitFixture(t, damagedFixture) {
+		if unit.TrackID != "v720" || unit.ParamSets == nil {
+			continue
+		}
+		sps, err := avc.ParseSPSNALUnit(unit.ParamSets.Records[0], true)
+		if err != nil {
+			t.Fatalf("parsing the fixture's SPS: %v", err)
+		}
+		pps, err := avc.ParsePPSNALUnit(unit.ParamSets.Records[1], map[uint32]*avc.SPS{sps.ParameterID: sps})
+		if err != nil {
+			t.Fatalf("parsing the fixture's PPS: %v", err)
+		}
+		return sps, pps
+	}
+	t.Fatal("the damaged fixture carries no video parameter sets")
+	return nil, nil
+}
+
+// lastSliceHeader reads the header of the last coded slice in a sample. The last
+// one rather than the first because an IDR sample carries its parameter sets in
+// front of the picture, exactly as the encoder sent them.
+func lastSliceHeader(t *testing.T, sample []byte, sps *avc.SPS, pps *avc.PPS) *avc.SliceHeader {
+	t.Helper()
+
+	var header *avc.SliceHeader
+	for offset := 0; offset+4 <= len(sample); {
+		size := int(binary.BigEndian.Uint32(sample[offset:]))
+		offset += 4
+		if size <= 0 || offset+size > len(sample) {
+			break
+		}
+		nalu := sample[offset : offset+size]
+		offset += size
+		switch avc.GetNaluType(nalu[0]) {
+		case avc.NALU_IDR, avc.NALU_NON_IDR:
+			parsed, err := avc.ParseSliceHeader(nalu,
+				map[uint32]*avc.SPS{sps.ParameterID: sps}, map[uint32]*avc.PPS{pps.PicParameterSetID: pps})
+			if err != nil {
+				t.Fatalf("parsing a slice header: %v", err)
+			}
+			header = parsed
+		}
+	}
+	if header == nil {
+		t.Fatal("a published sample carries no coded slice at all")
+	}
+	return header
+}
+
+// readUnitFixture parses one of internal/channel's derivations into the units
+// the pipeline sees.
+func readUnitFixture(t *testing.T, path string) []api.MediaUnit {
+	t.Helper()
+
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v (run `make fixtures`)", path, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	// wire mirrors internal/channel/gen.go's unit record; gob matches the
+	// fields by name, so a format change is a decode error naming the field
+	// rather than a garbled parse.
+	var wire []struct {
+		Track         string
+		PTS, DTS      int64
+		ArrivalOffset time.Duration
+		RandomAccess  bool
+		Codec         string
+		ParamSets     [][]byte
+		Payload       []byte
+	}
+	if err := gob.NewDecoder(file).Decode(&wire); err != nil {
+		t.Fatalf("parsing %s: %v; regenerate it with `make fixtures`", path, err)
+	}
+
+	units := make([]api.MediaUnit, 0, len(wire))
+	for _, u := range wire {
+		unit := api.MediaUnit{
+			TrackID:      api.TrackID(u.Track),
+			PTS:          u.PTS,
+			DTS:          u.DTS,
+			ArrivalTS:    packagerEpoch.Add(u.ArrivalOffset),
+			RandomAccess: u.RandomAccess,
+			Payload:      u.Payload,
+		}
+		if u.Codec != "" {
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecID(u.Codec), Records: u.ParamSets}
+		}
+		units = append(units, unit)
+	}
+	return units
+}

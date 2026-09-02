@@ -23,7 +23,7 @@
 // docs/internal/ffmpeg-references.md. A test fixture derived from a command nobody else has
 // is not reproducible.
 //
-// There are three captures. The second exists because of what the first one
+// There are four captures. The second exists because of what the first one
 // left uncovered. capture.ts is `-bf 0` — decode order is presentation order and
 // every composition offset is zero — which was the right call for the fixture every
 // trunk test runs first, and which also meant that for four phases *nothing* in this
@@ -35,6 +35,17 @@
 // rather than being one constant a fixture could accidentally satisfy. The third
 // keeps the baseline video but uses mono AAC, so channel-count propagation is no
 // longer tested only at the stereo value once hardcoded by the packager.
+//
+// capture-damaged.ts is the fourth and it is the only one that is not a fresh
+// encode: it is capture.ts with three declared runs of video access units
+// dropped by ffmpeg's noise bitstream filter, so the damage is a recorded
+// command over a committed input rather than a mutation somebody typed into a
+// test. It exists for GEN-8, whose whole subject is a segment whose media does
+// not cover it, and the three runs are the three damage classes issue #8 names —
+// a PTS gap inside a segment, a single dropped reference frame, and a truncated
+// GOP that is also the trailing partial segment of ADR-0008's truncation
+// boundary. One per grid position, because a capture that put two in one
+// position would let a policy that handles only the first of them pass.
 package main
 
 import (
@@ -70,6 +81,11 @@ var captures = []capture{
 		ts:      "testdata/capture-mono.ts",
 		fixture: "testdata/units-mono.fixture",
 		golden:  "testdata/units-mono.golden",
+	},
+	{
+		ts:      "testdata/capture-damaged.ts",
+		fixture: "testdata/units-damaged.fixture",
+		golden:  "testdata/units-damaged.golden",
 	},
 }
 

@@ -54,6 +54,80 @@ func startFilledLadder(t *testing.T) *starvedRun {
 	return startLadderWith(t, filled)
 }
 
+// TestATransportLossFillsWithoutWaitingOutTheLossTimeout is the wiring, measured
+// rather than asserted.
+//
+// loss_test.go proves the detector honours SourceLost outright; this proves the
+// event reaches it through a running channel, which until #14 it did not. Both
+// arms run the same ladder into the same outage and are measured from the same
+// instant — the clock caught up with the last unit, so neither arm starts with a
+// gap the timeout has already been running on. They differ only in whether the
+// transport said the input was gone.
+//
+// The told arm fills at that instant exactly, with the clock never advanced
+// again: an equality rather than a bound, because "sooner" is only interesting
+// if it means no clock reading was consulted at all. The silent arm is the same
+// outage with the socket left open, which is every UDP and RTP outage there is,
+// and it pays the loss timeout. The state they converge on is
+// TestSourceLostAndSilenceReachTheSameState's.
+func TestATransportLossFillsWithoutWaitingOutTheLossTimeout(t *testing.T) {
+	units := ladderFixture(readFixture(t))
+	caught := fixtureSpan(units)
+
+	closed := startFilledLadder(t)
+	closed.feed(units)
+	closed.starveWithin(caught, slateStep)
+	told := closed.clock.Now()
+	closed.say(api.SourceLost)
+	if err := closed.stop(); err != nil {
+		t.Fatalf("Drain, transport-loss arm: %v", err)
+	}
+
+	silent := startFilledLadder(t)
+	silent.feed(units)
+	silent.starveWithin(caught+3*fillTimeout, slateStep)
+	if err := silent.stop(); err != nil {
+		t.Fatalf("Drain, silence arm: %v", err)
+	}
+
+	lostAt, filled := closed.states.enteredAt(monitor.ChannelFiller)
+	if !filled {
+		t.Fatalf("SourceLost reached a running channel and it never filled; states: %v",
+			closed.states.states)
+	}
+	silentAt, waited := silent.states.enteredAt(monitor.ChannelFiller)
+	if !waited {
+		t.Fatalf("the silence path never filled, so this measures nothing; states: %v",
+			silent.states.states)
+	}
+
+	if !lostAt.Equal(told) {
+		t.Errorf("the transport said the input was gone at %v and the channel filled at %v; "+
+			"it moved the clock %v to reach a decision it had already been handed",
+			told.Sub(sinkEpoch), lostAt.Sub(sinkEpoch), lostAt.Sub(told))
+	}
+	// One poll of slack, and no more: the silence clause is evaluated on the
+	// deadline cadence, so its verdict lands on the first poll at or after the
+	// timeout rather than on the timeout itself.
+	if waitedFor := silentAt.Sub(told); waitedFor < fillTimeout-pollStep {
+		t.Errorf("silence alone filled %v after the same instant, inside the %v loss timeout — "+
+			"so the two arms differ by something other than the timeout",
+			waitedFor, fillTimeout)
+	}
+}
+
+// fixtureSpan is how far the fixture's arrival stamps run past the instant the
+// channel opened, rounded up to the deadline poll the clock is advanced in.
+func fixtureSpan(units []fixtureUnit) time.Duration {
+	var span time.Duration
+	for _, unit := range units {
+		if unit.arrivalOffset > span {
+			span = unit.arrivalOffset
+		}
+	}
+	return (span/pollStep + 1) * pollStep
+}
+
 // TestAFilledTrackEntersTheSinkUnderTheLiveConfiguration is the first acceptance
 // criterion and the one every other one rests on: what the generator produced
 // reached the store as ordinary segments of the live Configuration, on the grid,
@@ -719,4 +793,194 @@ func (w *freshnessWatch) worstGap(track api.TrackID, until time.Time) (time.Dura
 		}
 	}
 	return worst, true
+}
+
+// GEN-8's half of this file, and it is here rather than beside the packager's
+// because what it proves is the wiring rather than the policy.
+//
+// internal/packager/gop_test.go owns the arithmetic: which sample a damaged
+// position stops at, what covers the rest of it, and that the frames covering it
+// decode. What no test there can reach is the path a channel document's
+// `filler.gopPolicy` actually takes — stages.go's translation, the sink's
+// options, generation.go's packager, and back out through Conceal to the
+// generator the sink already holds. That path is four hand-offs long and every
+// one of them is silent when it is wrong: a policy that never arrives behaves
+// exactly like `short`, which is the default, which is what a channel that was
+// never wired would also do.
+
+// damagedLadder is the ladder fed the damaged capture: the same three renditions
+// every other test here uses, with ffmpeg's three dropped runs in the video.
+func damagedLadder(t *testing.T) []fixtureUnit {
+	t.Helper()
+	return ladderFixture(readFixtureFile(t, "testdata/units-damaged.fixture"))
+}
+
+// TestTheChannelsGOPPolicyReachesTheSegmentsItPublishes runs the damaged capture
+// through the whole sink under each policy and reads the answer out of the store.
+//
+// The frame counts are the assertion because they are the one number the three
+// policies disagree about, and they disagree about it by a lot: thirty, ten and
+// twenty-five frames survive the capture's three damaged positions, so a `short`
+// channel publishes those and a `pad` or `splice` channel publishes fifty. A
+// policy that failed to arrive would read as `short` on every one of them.
+func TestTheChannelsGOPPolicyReachesTheSegmentsItPublishes(t *testing.T) {
+	for _, policy := range []struct {
+		name  string
+		frame []int
+	}{
+		{"short", []int{30, 10, 25}},
+		{"pad", []int{50, 50, 50}},
+		{"splice", []int{50, 50, 50}},
+	} {
+		t.Run(policy.name, func(t *testing.T) {
+			run := startLadderWith(t, func(o *SinkOptions) {
+				filled(o)
+				o.Filler.GOPPolicy = policy.name
+			})
+			run.feed(damagedLadder(t))
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			produced := storedSegments(t, run.segments, "v720")
+			if len(produced) < 3 {
+				t.Fatalf("the damaged capture produced %d complete positions on v720, want at least three",
+					len(produced))
+			}
+			for i, want := range policy.frame {
+				seg := produced[i]
+				if got := len(segmentSamples(t, readSegment(t, run, "v720", seg))); got != want {
+					t.Errorf("position %d holds %d frames under %s, want %d",
+						seg, got, policy.name, want)
+				}
+			}
+		})
+	}
+}
+
+// TestAPaddedRemainderIsNotSomethingAPlayerCanSeekTo and its splice counterpart
+// are the one structural difference between the two filling policies, asserted
+// through the real sink because it is the sink that chooses which of the two
+// producers answers.
+//
+// A pad continues a picture, so nothing in its run is a random access point; a
+// splice starts a new one, so its first frame is. Getting them the wrong way
+// round is a segment that still has fifty frames and still spans two seconds and
+// which a player either cannot seek into or seeks into and sees nothing.
+func TestAPaddedRemainderIsNotSomethingAPlayerCanSeekTo(t *testing.T) {
+	for _, policy := range []struct {
+		name string
+		sync bool
+	}{{"pad", false}, {"splice", true}} {
+		t.Run(policy.name, func(t *testing.T) {
+			run := startLadderWith(t, func(o *SinkOptions) {
+				filled(o)
+				o.Filler.GOPPolicy = policy.name
+			})
+			run.feed(damagedLadder(t))
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			// The capture's second damaged position keeps ten of its fifty
+			// frames, so the eleventh is the first one the policy supplied.
+			seg := storedSegments(t, run.segments, "v720")[1]
+			samples := segmentSamples(t, readSegment(t, run, "v720", seg))
+			if len(samples) != 50 {
+				t.Fatalf("position %d holds %d frames under %s, want a full fifty",
+					seg, len(samples), policy.name)
+			}
+			if got := samples[10].Flags == mp4.SyncSampleFlags; got != policy.sync {
+				t.Errorf("the first frame %s supplied is a random access point: %t, want %t",
+					policy.name, got, policy.sync)
+			}
+			for i, sample := range samples[11:] {
+				if sample.Flags == mp4.SyncSampleFlags {
+					t.Errorf("frame %d of the supplied remainder is a second random access point",
+						i+11)
+				}
+			}
+		})
+	}
+}
+
+// segmentSamples is every sample of a stored segment, in decode order.
+func segmentSamples(t *testing.T, body []byte) []mp4.Sample {
+	t.Helper()
+
+	parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("re-parsing a published segment: %v", err)
+	}
+	var samples []mp4.Sample
+	for _, fragment := range parsed.Segments[0].Fragments {
+		samples = append(samples, fragment.Moof.Traf.Trun.Samples...)
+	}
+	return samples
+}
+
+// TestADamagedPositionIsNeverAdvertisedAbsent is the timeline half of GEN-8, and
+// it is a negative assertion because the failure it guards against is one this
+// tree has already paid for once.
+//
+// A published position that also carries a SegmentsMissing row is what both
+// renderers turn into an advertised hole — EXT-X-GAP in a media playlist, a break
+// in a SegmentTimeline run — over bytes the origin serves 200 for. The packager's
+// own closeSegment comment records the live encoder restart that produced exactly
+// that, and hls.js's response to it. A damaged position is short, or filled, but
+// it is *there*, so nothing about GEN-8 may put one in a missing span.
+//
+// The other half is the truncation boundary itself (ADR-0008): the capture stops
+// mid-position, and what the log has to say about the positions the Configuration
+// never reached is that they are missing. That row is the packager's existing
+// backstop rather than anything this policy added, which is the point — the
+// boundary is recorded the same way whichever policy published the segment
+// before it.
+func TestADamagedPositionIsNeverAdvertisedAbsent(t *testing.T) {
+	for _, policy := range []string{"short", "pad", "splice"} {
+		t.Run(policy, func(t *testing.T) {
+			run := startLadderWith(t, func(o *SinkOptions) {
+				filled(o)
+				o.Filler.GOPPolicy = policy
+			})
+			run.feed(damagedLadder(t))
+			// Past the truncation boundary, because that is where the second
+			// half of this test looks: the capture stops mid-position and the
+			// channel has to go on saying something about the positions after it.
+			run.starve(10 * time.Second)
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			published := storedSegments(t, run.segments, "v720")
+			var spans []api.SegmentsMissing
+			for _, event := range channelEvents(t, run.events) {
+				if missing, ok := event.(api.SegmentsMissing); ok && missing.Track == "v720" {
+					spans = append(spans, missing)
+				}
+			}
+			for _, span := range spans {
+				for _, seg := range published {
+					if seg >= span.From && seg < span.To {
+						t.Errorf("position %d was published and is also inside the missing"+
+							" span [%d, %d); every renderer advertises that as a hole over"+
+							" bytes the origin serves", seg, span.From, span.To)
+					}
+				}
+			}
+
+			// And the boundary is on the timeline. What names it is not GEN-8's
+			// to choose: the trailing partial position is published by whichever
+			// policy is in force, and everything past it belongs to GEN-7 —
+			// which fills it and records a filler span. Either row is a reader
+			// being told where the real media stopped; a log with neither is one
+			// where a truncated feed and a healthy one look the same.
+			opened, _ := fillerSpans(t, run)
+			if len(opened) == 0 {
+				t.Errorf("the capture stopped inside position %d and the log records no"+
+					" filler span past it; the truncation boundary is invisible",
+					published[len(published)-1])
+			}
+		})
+	}
 }

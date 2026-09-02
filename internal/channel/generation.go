@@ -216,6 +216,13 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		// unchanged.
 		Report:  stallWatch{report: s.options.Report, to: presence},
 		Missing: writer,
+		// GEN-8, and the reason it is passed here rather than decided here: the
+		// policy is one channel-document value, and where it is *applied* is
+		// segment completion, which only the packager sees (AD-7). The sink is
+		// the concealer because the frames come from the same generator the
+		// switchover uses — see fill.go's Conceal.
+		GOPPolicy: packager.Policy(s.options.Filler.GOPPolicy),
+		Conceal:   s,
 	})
 	if err != nil {
 		// The writer already holds the channel's fence and has announced a

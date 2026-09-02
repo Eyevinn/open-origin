@@ -78,11 +78,15 @@ func (s *CountingSink) Units() int64 { return s.units.Load() }
 // A cancelled stop is not a failure: the supervisor cancels the pipeline context
 // to stop a channel, and reporting that as an error would make every deliberate
 // stop look like a fault in the logs, the restart counter, and /api/streams.
-func (s *CountingSink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
+func (s *CountingSink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-events:
+			// Discarded, and read all the same: the pipeline forks the source's
+			// events to whatever sink it wired, and a sink that never took them
+			// would hold the tap up behind every one.
 		case _, ok := <-in:
 			if !ok {
 				return nil

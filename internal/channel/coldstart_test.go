@@ -70,10 +70,11 @@ func startDeclaredOn(t *testing.T, segments *store.Memory, events *timeline.InPr
 		segments: segments,
 		clock:    clock,
 		in:       make(chan api.MediaUnit),
+		said:     make(chan api.SourceEvent),
 		drained:  make(chan error, 1),
 	}
 	sink := NewSink(options)
-	go func() { run.drained <- sink.Drain(t.Context(), run.in) }()
+	go func() { run.drained <- sink.Drain(t.Context(), run.in, run.said) }()
 	return run
 }
 

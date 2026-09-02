@@ -125,7 +125,7 @@ func runRestart(t *testing.T) trunkRun {
 		}
 	}()
 
-	if err := sink.Drain(t.Context(), in); err != nil {
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 	return trunkRun{sink: sink, segments: segments, events: events}
@@ -319,7 +319,7 @@ func TestTheReanchorCounterMoves(t *testing.T) {
 		}
 	}()
 
-	if err := sink.Drain(t.Context(), in); err != nil {
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 
@@ -360,7 +360,7 @@ func TestARestartWithNewSettingsIsOneBoundaryAndNotTwo(t *testing.T) {
 		}
 	}()
 
-	if err := sink.Drain(t.Context(), in); err != nil {
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 	run := trunkRun{sink: sink, segments: segments, events: events}
@@ -532,7 +532,7 @@ func drainUnits(t *testing.T, units []api.MediaUnit) trunkRun {
 		}
 	}()
 
-	if err := sink.Drain(t.Context(), in); err != nil {
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 	return trunkRun{sink: sink, segments: segments, events: events}
@@ -889,7 +889,7 @@ func TestARestartBehindWhatWasPublishedRefusesNoSegment(t *testing.T) {
 			in <- unit
 		}
 	}()
-	if err := sink.Drain(t.Context(), in); err != nil {
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 	run := trunkRun{sink: sink, segments: segments, events: events}

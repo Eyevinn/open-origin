@@ -62,8 +62,15 @@ import (
 // reason for having heartbeats: SourceHeartbeat says the socket is alive and has
 // nothing to report, so it is evidence that time is passing and not evidence
 // that media is flowing. A source heartbeating into a channel with a dead
-// encoder behind it is the "running but silent" case, and it fills — on the
-// heartbeats alone, without the sink's clock having to be consulted.
+// encoder behind it is the "running but silent" case, and the heartbeats are
+// what keep the gap measurable while it lasts.
+//
+// They do not, on their own, fill anything: presence's verdict is still the
+// entry condition, and presence reads the sink's clock. In production that costs
+// nothing, because the source and the sink are handed the same injected clock —
+// a heartbeat and the sink's own tick are two readings of one instant. Under a
+// scripted clock that only the source is advanced on, the edge moves and no
+// track fills, which is the honest reading of a rule that is a conjunction.
 //
 // # SourceLost, and what authoritative does not mean
 //
@@ -83,6 +90,22 @@ import (
 // killed process (socket closes, SourceLost) and a wedged one (socket open,
 // silence) both end up with every track filled and the channel in FILLER. The
 // second is slower by the loss timeout, and that is the only difference.
+//
+// Both paths are reachable from a running channel, which they were not until
+// #14: internal/hub forks the source's event stream, so the sink's consume loop
+// folds every api.SourceEvent in here before it evaluates (see sourceSaid). The
+// first path used to exist only in this file's tests, and the sentence above
+// used to describe an intention.
+//
+// Which outages actually take the first path is a property of the transport, and
+// on M1's two it is a narrower set than "the encoder died". UDP and RTP are
+// connectionless: the socket stays bound and silent when the sender goes away,
+// no read fails, and internal/ingest emits SourceLost only where a read or a
+// bind does. So the common outage on those transports is the second path, and
+// what the first one carries there is bind failures, read failures, and the
+// rebind that follows each. It becomes the ordinary path for the
+// connection-oriented transports M3 brings, where a closed connection is an
+// immediate signal rather than an absence.
 //
 // # Recovery is never declared on one unit
 //
@@ -138,6 +161,14 @@ type fillerPolicy struct {
 	// MaxDuration is how long the channel may be wholly on filler before it is
 	// declared dead. Zero means indefinitely.
 	MaxDuration time.Duration
+
+	// GOPPolicy is GEN-8's, and it is here rather than beside the detector's
+	// own state because the channel document says it in the same block. Nothing
+	// in this file reads it: corrupt-GOP handling is decided at segment
+	// completion and never consults the detector (AD-7), so the value travels
+	// through to internal/packager and fill.go's Conceal and is inert here. The
+	// empty string is "short", which is the schema's default.
+	GOPPolicy string
 }
 
 // fillReporter is the slice of monitoring this file writes, declared here rather

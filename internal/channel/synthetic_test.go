@@ -48,8 +48,15 @@ type fixtureUnit struct {
 // readFixture parses testdata/units.fixture.
 func readFixture(t *testing.T) []fixtureUnit {
 	t.Helper()
+	return readFixtureFile(t, "testdata/units.fixture")
+}
 
-	file, err := os.Open("testdata/units.fixture")
+// readFixtureFile parses one of gen.go's derivations. The path is a parameter
+// because there are four of them and the damaged one is read by GEN-8's tests.
+func readFixtureFile(t *testing.T, path string) []fixtureUnit {
+	t.Helper()
+
+	file, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("reading the unit fixture: %v (run `go run gen.go` in internal/channel)", err)
 	}

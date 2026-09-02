@@ -220,6 +220,7 @@ func fillerThresholds(cfg config.Filler) fillerPolicy {
 		LossTimeout: cfg.LossTimeout.Duration(),
 		Hysteresis:  cfg.Hysteresis.Duration(),
 		MaxDuration: cfg.MaxDuration.Duration(),
+		GOPPolicy:   cfg.GOPPolicy,
 	}
 }
 

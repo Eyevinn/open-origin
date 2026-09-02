@@ -32,9 +32,19 @@ type (
 	// makes "no goroutine left after stop" checkable.
 	Source func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error)
 
-	// Sink consumes the last media channel and owns nothing. It returns when its
-	// input closes, when the context is cancelled, or when it fails.
-	Sink func(ctx context.Context, in <-chan api.MediaUnit) error
+	// Sink consumes the last media channel and the source's runtime events, and
+	// owns neither. It returns when its input closes, when the context is
+	// cancelled, or when it fails.
+	//
+	// It is handed the events and not only the media because the two are one
+	// decision: what the sink serves when a track goes quiet depends on whether
+	// the transport said it was gone (MEDIA-2, GEN-7). Handing them over as a
+	// channel rather than as a callback is what keeps that decision on the
+	// sink's own goroutine, which is where every other threshold it applies is
+	// already evaluated. The events are a fork of the source's channel and not
+	// the source's channel itself — the tap below is a second consumer, and a
+	// receive is not a broadcast.
+	Sink func(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error
 )
 
 // Pipeline is one wiring of a source and a sink. It runs once: supervision
@@ -111,22 +121,33 @@ func (p *Pipeline) Run(ctx context.Context) error {
 		return err
 	}
 
+	// The sink's fork of the events, and the signal that releases the tap from a
+	// send to a sink that has already returned. Unbuffered: the sink is a select
+	// away from taking an event, and the source already buffers and drops rather
+	// than blocking when nothing reads, so a buffer here would only be a second
+	// place for the same event to be dropped.
+	forked := make(chan api.SourceEvent)
+	sunk := make(chan struct{})
+
 	// The tap starts before the transforms so that a source reporting a failure
 	// during wiring is heard rather than blocked.
 	tapped := make(chan struct{})
 	go func() {
 		defer close(tapped)
-		p.tap(events)
+		p.tap(events, forked, sunk)
 	}()
 
 	drained := make(chan error, 1)
-	go func() { drained <- p.runSink(ctx, media) }()
+	go func() { drained <- p.runSink(ctx, media, forked) }()
 	// wired before markStarted, so a waiter released by Started always reads the
 	// finished answer rather than a half-set one.
 	p.wired.Store(true)
 	p.markStarted()
 
 	cause := <-drained
+	// The sink is gone, so its fork has no reader. Releasing the tap first is
+	// what keeps the wait below from being a deadlock.
+	close(sunk)
 	// Whether the sink finished or failed, the upstream stages are now writing
 	// into a channel nobody reads. Cancelling and draining is what lets them
 	// finish their sends and close what they own.
@@ -150,24 +171,38 @@ func (p *Pipeline) startSource(ctx context.Context) (media <-chan api.MediaUnit,
 	return media, events, nil
 }
 
-func (p *Pipeline) runSink(ctx context.Context, in <-chan api.MediaUnit) (err error) {
+func (p *Pipeline) runSink(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w in the sink: %v", ErrStagePanic, recovered)
 		}
 	}()
-	return p.sink(ctx, in)
+	return p.sink(ctx, in, events)
 }
 
-// tap forwards source events until the source closes the channel. It ranges
-// rather than selecting on the context on purpose: the source owns the channel
-// and closes it when it stops, so ranging is what turns that contract into a
-// join point. A source that violates it hangs the stop visibly, which is a
-// better failure than a goroutine quietly outliving its channel.
-func (p *Pipeline) tap(events <-chan api.SourceEvent) {
+// tap forwards source events to the channel-state watcher and to the sink,
+// until the source closes the channel. It ranges rather than selecting on the
+// context on purpose: the source owns the channel and closes it when it stops,
+// so ranging is what turns that contract into a join point. A source that
+// violates it hangs the stop visibly, which is a better failure than a goroutine
+// quietly outliving its channel.
+//
+// The watcher runs first and the fork second, because the watcher only records
+// what happened while the sink may act on it: an event that reaches the metric
+// after the switchover it caused would be a dashboard reporting the cause after
+// the effect.
+func (p *Pipeline) tap(events <-chan api.SourceEvent, to chan<- api.SourceEvent, sunk <-chan struct{}) {
+	defer close(to)
 	for event := range events {
 		if p.onEvent != nil {
 			p.onEvent(event)
+		}
+		select {
+		case to <- event:
+		case <-sunk:
+			// The sink has returned and nothing reads the fork. Ranging on is
+			// still required: the source's close is the join point Run waits
+			// for, and it never arrives if this stops reading.
 		}
 	}
 }

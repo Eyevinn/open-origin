@@ -47,7 +47,7 @@ func TestAChannelWhereNothingArrivesReachesItsStartVerdict(t *testing.T) {
 	sink, clock, in := silentSink(t)
 
 	drained := make(chan error, 1)
-	go func() { drained <- sink.Drain(t.Context(), in) }()
+	go func() { drained <- sink.Drain(t.Context(), in, nil) }()
 
 	// Past the grace, in the deadline poll's own steps. The poll runs twice a
 	// segment, so this crosses it several times over — a verdict reached on the
@@ -77,7 +77,7 @@ func TestASilentChannelIsNotFailedBeforeItsGrace(t *testing.T) {
 	sink, clock, in := silentSink(t)
 
 	drained := make(chan error, 1)
-	go func() { drained <- sink.Drain(t.Context(), in) }()
+	go func() { drained <- sink.Drain(t.Context(), in, nil) }()
 
 	// The fixture's d is two seconds, so the derived grace is ten. Four is
 	// comfortably inside it and still several deadline polls.
@@ -116,7 +116,7 @@ func TestTheDegradedPolicyStillRejectsAChannelWithNoInputAtAll(t *testing.T) {
 
 	in := make(chan api.MediaUnit)
 	drained := make(chan error, 1)
-	go func() { drained <- sink.Drain(t.Context(), in) }()
+	go func() { drained <- sink.Drain(t.Context(), in, nil) }()
 
 	waitForVerdict(t, clock, drained, 30*time.Second)
 

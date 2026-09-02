@@ -30,6 +30,18 @@
 // is alarmed rather than re-timed, because transcoding is never the path to ABR
 // (PKG-6, PKG-7).
 //
+// It does own one decision that looks like somebody else's: what to do about a
+// segment whose media does not cover it (GEN-8). A missing reference frame, a
+// partial GOP, a PTS gap and ADR-0008's truncation boundary all reach this
+// package as the same fact — a decode timeline that stops or steps inside a grid
+// position — and the only place that fact is complete is the instant the segment
+// closes, which is here. So gop.go truncates the media at the damage and applies
+// the configured policy to the remainder. What it does *not* own is the frames
+// that cover it: short publishes none, and pad and splice ask the Concealer seam,
+// whose one implementation is internal/channel's over the same slate generator
+// the live↔filler switchover uses. This package therefore never learns that slate
+// exists, which is the same one-filler-path rule AD-1 states for the sink.
+//
 // oraclefiles.go is the one exception to that ownership list, and it is here
 // because it has nowhere else to be. oracle.go — the PKG-15 conformance lane's
 // generator and checker — is `//go:build ignore`, so it can host no test of its
@@ -44,13 +56,15 @@
 // CMAF fragmentation lands in this package, and the supervisor above it never
 // learns the difference.
 //
-// Governed by: PKG-1..15, TIME-2, TIME-3, TIME-9, OUT-7, ARC-1, DRM-2, DEMUX-13,
-// NFR-1, NFR-3, NFR-10; ADR-0004, ADR-0009, ADR-0014.
+// Governed by: PKG-1..15, TIME-2, TIME-3, TIME-9, GEN-8, OUT-7, ARC-1, DRM-2,
+// DEMUX-13, NFR-1, NFR-3, NFR-10; ADR-0004, ADR-0008, ADR-0009, ADR-0014.
 //
 // Vocabulary (CONTEXT.md): what this package produces is "Conditioned CMAF" —
 // never "the media format", never "our fMP4", and never a "mezzanine", which
 // names a retranscode source. A segment's number is its position on the
 // "wall-clock grid", never a "segment index" or a "sequence number". The init a
 // segment refers to belongs to a media "Configuration" (configID), never a
-// "profile" or a "version".
+// "profile" or a "version". A segment whose media stops before it does is
+// "short" — never "truncated", which names what the *media* was, and never
+// "partial", which is ADR-0008's word for the boundary rather than the segment.
 package packager

@@ -637,7 +637,7 @@ func drainInto(t *testing.T, sink *Sink, units []fixtureUnit) error {
 		for range sourceEvents {
 		}
 	}()
-	return sink.Drain(t.Context(), media)
+	return sink.Drain(t.Context(), media, nil)
 }
 
 // channelEvents is the channel's log, for the projection assertions.

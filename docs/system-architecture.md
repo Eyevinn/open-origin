@@ -42,7 +42,10 @@ should be a component of, and where the seams go.
 
 TIME-1 already defines: segment N covers `[d·N, d·(N+1))` from the Unix epoch, immutable
 `availabilityStartTime`, constant `$Number$`. GEN-4/GEN-7 guarantee the grid is **dense** — input
-loss produces slate, never holes. Together this means:
+loss produces slate, never holes. (Built as of 2026-09-02 for AVC video and AAC audio; a channel
+whose codec has no generator yet still leaves holes, so density is for now a property of the design
+that codec coverage has to catch up with rather than one already true of every channel.) Together
+this means:
 
 - **wall-clock time ⇔ segment number ⇔ storage key ⇔ MoQ group ID** are all the *same number*
   (`floor(epochTime/d)`; TIME-7's UTC-modulo group IDs are the identical formula).

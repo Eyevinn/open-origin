@@ -1,8 +1,6 @@
 package packager
 
 import (
-	"encoding/gob"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -411,43 +409,5 @@ func placeOnTheGrid(t *testing.T, units []api.MediaUnit) []timing.GridUnit {
 // the pipeline sees.
 func readBFrameFixture(t *testing.T) []api.MediaUnit {
 	t.Helper()
-
-	file, err := os.Open(bframeFixture)
-	if err != nil {
-		t.Fatalf("reading %s: %v (run `make fixtures`)", bframeFixture, err)
-	}
-	defer func() { _ = file.Close() }()
-
-	// wire mirrors internal/channel/gen.go's unit record; gob matches the
-	// fields by name, so a format change is a decode error naming the field
-	// rather than a garbled parse.
-	var wire []struct {
-		Track         string
-		PTS, DTS      int64
-		ArrivalOffset time.Duration
-		RandomAccess  bool
-		Codec         string
-		ParamSets     [][]byte
-		Payload       []byte
-	}
-	if err := gob.NewDecoder(file).Decode(&wire); err != nil {
-		t.Fatalf("parsing %s: %v; regenerate it with `make fixtures`", bframeFixture, err)
-	}
-
-	units := make([]api.MediaUnit, 0, len(wire))
-	for _, u := range wire {
-		unit := api.MediaUnit{
-			TrackID:      api.TrackID(u.Track),
-			PTS:          u.PTS,
-			DTS:          u.DTS,
-			ArrivalTS:    packagerEpoch.Add(u.ArrivalOffset),
-			RandomAccess: u.RandomAccess,
-			Payload:      u.Payload,
-		}
-		if u.Codec != "" {
-			unit.ParamSets = &api.ParamSets{Codec: api.CodecID(u.Codec), Records: u.ParamSets}
-		}
-		units = append(units, unit)
-	}
-	return units
+	return readUnitFixture(t, bframeFixture)
 }
