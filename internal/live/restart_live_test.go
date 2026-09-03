@@ -25,7 +25,8 @@ const ladderSegmentDuration = 2 * time.Second
 // the DASH projection to remain addressable, and the post-restart positions to
 // be fully available — closing the loop the hand-built unit tests cannot: that
 // the classification those tests pin actually reaches a live playlist a client
-// can fetch.
+// can fetch. Since GEN-4 the outage it restarts across is one the channel filled,
+// so all four are claims about a live→filler→live transit.
 func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")
@@ -34,11 +35,6 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	before, ok, raw, err := h.metric(key)
 	if err != nil || !ok {
 		t.Fatalf("reanchor baseline: present=%t err=%v\n%s", ok, err, raw)
-	}
-	missedDeadlineKey := `fluxpackr_segments_missed_deadline_total{channel="ladder",track="v1080"}`
-	missedDeadlineBefore, missedDeadlinePresentBefore, raw, err := h.metric(missedDeadlineKey)
-	if err != nil {
-		t.Fatalf("v1080 missed-deadline baseline: %v\n%s", err, raw)
 	}
 	h.stopFeed()
 	outageStarted := time.Now()
@@ -55,35 +51,30 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		return missing || degraded, text, err
 	})
 	outageSLILatency := time.Since(outageStarted)
-	var missingDeadlineEvidence string
-	var missedDeadlineAfter float64
-	// The deadline backstop allows the segment containing the last sample to end,
-	// then adds one segment of default grace and one for the anchor snap residual.
-	// The sink checks deadlines twice per segment, so allow one polling interval
-	// while keeping the whole bound relative to the outage, not this second wait.
+	// The step that stood here waited for fluxpackr_segments_missed_deadline_total
+	// to move on v1080, inside a bound derived from the packager's deadline
+	// backstop and measured over eleven consecutive runs. That verdict no longer
+	// arrives, and not because the bound was wrong: GEN-4's fill runs before
+	// CheckDeadlines on the same tick, so on a channel whose tracks the generator
+	// can stand in for -- which is this ladder, at the schema's own filler
+	// defaults -- every lost position is written before the backstop can give up
+	// on it. The counter is now the set the fill cannot cover (MON-11, #22), and
+	// this scenario is not in it.
 	//
-	// The arithmetic measures from outageStarted, immediately after stopFeed --
-	// not from the last unit the sink actually accepted. Units still sitting in
-	// legrelay.py or a socket buffer when the feed dies can advance N by one after
-	// that instant, moving the deadline a further segment out.
+	// The eleven runs bounded the *backstop's* arrival and nothing else. The
+	// fill's loss timeout is a separate number that merely coincides with the
+	// backstop's grace at 2*d, so those measurements do not transfer to it and
+	// are deleted rather than repointed: a filled-position assertion inside that
+	// bound would read as the old claim while measuring a different one.
 	//
-	// Measured over 11 consecutive runs on an arm64 laptop: the counter moves
-	// 4.68-5.84 s after outageStarted, against the 7 s bound, so the headroom is
-	// 1.16-2.32 s. Those observations fall in two clusters about 1 s apart, which
-	// is deadlineCheckInterval (segment/2) quantising the arrival rather than any
-	// variance in the product. Read the margin as under one segment: the bound is
-	// not loose, and a buffering slip of the one segment described above would
-	// overrun it in every run observed. That is the reason to leave the constants
-	// alone -- they match the product exactly, and widening them would hide the
-	// slip rather than the flake. If this wait ever fails while the metric does
-	// eventually arrive, measure legrelay.py's buffering first.
-	deadlineObservationWindow := 3*ladderSegmentDuration + ladderSegmentDuration/2 - outageSLILatency
-	h.WaitFor(deadlineObservationWindow, "a missing-segment deadline after the earlier SLI verdict", func() (bool, string, error) {
-		value, present, body, err := h.metric(missedDeadlineKey)
-		missedDeadlineAfter = value
-		missingDeadlineEvidence = fmt.Sprintf("want>%.0f got=%.0f present=%t\n%s", missedDeadlineBefore, value, present, body)
-		return present && value > missedDeadlineBefore, missingDeadlineEvidence, err
-	})
+	// What this scenario needs in their place is not a latency. It is that the
+	// restart below crosses a *covered* outage -- the ladder publishes slate over
+	// the gap it used to leave as a hole -- because that is what makes the one
+	// discontinuity, the addressable MPD and the complete post-restart
+	// availability asserted further down claims about a live->filler->live
+	// transit. How fast the switchover itself is belongs to filler_live_test.go
+	// and is measured there; the bound waitForFillerState carries is slack.
+	fillerAt, fillerOpened := waitForFillerState(t, h)
 	h.restartFeed()
 	h.WaitFor(30*time.Second, "exactly one re-anchor after encoder restart", func() (bool, string, error) {
 		value, present, body, err := h.metric(key)
@@ -106,16 +97,14 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	report, err := ProbeAvailability(t.Context(), h.public, positions)
 	requireCompleteAvailability(t, "post-restart v1080", positions, report, err)
 	h.persistReport("encoder-restart", map[string]any{
-		"outageEvidence":           outageEvidence,
-		"outageSLILatency":         outageSLILatency,
-		"missingDeadlineEvidence":  missingDeadlineEvidence,
-		"missedDeadlineBefore":     missedDeadlineBefore,
-		"missedDeadlineWasPresent": missedDeadlinePresentBefore,
-		"missedDeadlineAfter":      missedDeadlineAfter,
-		"segmentDuration":          ladderSegmentDuration,
-		"reanchorBefore":           before,
-		"reanchorAfter":            before + 1,
-		"availability":             report,
+		"outageEvidence":   outageEvidence,
+		"outageSLILatency": outageSLILatency,
+		"fillerSLILatency": fillerAt.Sub(outageStarted),
+		"fillerOpenedAt":   fillerOpened.At,
+		"segmentDuration":  ladderSegmentDuration,
+		"reanchorBefore":   before,
+		"reanchorAfter":    before + 1,
+		"availability":     report,
 	})
 	h.Close()
 }

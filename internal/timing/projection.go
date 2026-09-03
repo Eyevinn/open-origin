@@ -21,6 +21,20 @@ import (
 // one, which a document leaves open rather than closing at the view instant.
 const OpenBound = int64(math.MaxInt64)
 
+// DeadlineGraceSegments is the lateness the packager's deadline backstop allows
+// a position before it gives up on it, counted in whole grid positions (PKG-5):
+// one segment of lateness plus ADR-0002's snap residual, which is the one number
+// the backstop has to bound the residual by.
+//
+// It lives here because three files have to agree about it and disagreeing is
+// exactly how an EXT-X-GAP comes to be advertised over bytes the origin serves.
+// internal/packager waits it out before recording a position missing;
+// MissingSegments below extends a still-open span no further than it, because
+// beyond it the backstop cannot yet have judged anything; and internal/channel's
+// fill refuses to write below it, because at or under it the backstop already
+// has. The three meet exactly at this number and never overlap.
+const DeadlineGraceSegments = int64(2)
+
 // ConfigSpan is one Configuration's place in a rendered document: the run of
 // grid positions its numbering owns, described against its own grid and inits.
 type ConfigSpan struct {
@@ -212,6 +226,15 @@ func SegmentDuration(grid api.GridConfig) time.Duration {
 // closed yet, and its own To is a lower bound rather than the current truth. A
 // span with a second row has closed, and its recorded extent is exact:
 // extending past it would relabel real segments produced after recovery.
+//
+// The extension stops at the backstop's own frontier — DeadlineGraceSegments
+// behind the view instant — and not at the live edge, because it is an estimate
+// of what the backstop has resolved and the backstop cannot have resolved
+// anything newer. Extending past it advertised a gap over the positions a fill
+// was about to write and then took the mark back when the span closed, which is
+// Apple's `gap mode not match previous playlist` (#21). A closed Configuration
+// is unaffected: its own bound is far below the frontier, so the min keeps the
+// two positions closeMissingSpan exists to state.
 func MissingSegments(in api.ManifestInput, configID api.ConfigID, track api.TrackID, liveEdge int64) map[int64]bool {
 	type span struct {
 		to   int64
@@ -234,11 +257,13 @@ func MissingSegments(in api.ManifestInput, configID api.ConfigID, track api.Trac
 		}
 	}
 
+	frontier := SegmentAt(in.Grid, time.UnixMilli(in.NowMS).UTC()) - DeadlineGraceSegments
+
 	out := map[int64]bool{}
 	for from, s := range byFrom {
 		to := s.to
-		if s.rows == 1 && liveEdge+1 > to {
-			to = liveEdge + 1
+		if reach := min(liveEdge+1, frontier); s.rows == 1 && reach > to {
+			to = reach
 		}
 		for seg := from; seg < to; seg++ {
 			out[seg] = true

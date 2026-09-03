@@ -34,6 +34,17 @@ type starvedRun struct {
 	in       chan api.MediaUnit
 	said     chan api.SourceEvent
 	drained  chan error
+
+	// sink is the running sink itself, held for one reason: Sink.Units counts
+	// the placed units it has consumed, which is the only observable that says
+	// a fed unit has been *acted on* rather than merely accepted by the
+	// anchoring stage in front of it. See feed.
+	sink *Sink
+
+	// t is the test the run belongs to, so a barrier that runs out of patience
+	// fails an assertion by name instead of leaving the run to fail an
+	// unrelated one later.
+	t *testing.T
 }
 
 // startLadder puts the four-rendition ladder on air and leaves it there.
@@ -70,49 +81,96 @@ func startLadderWith(t *testing.T, adjust func(*SinkOptions)) *starvedRun {
 		drained:  make(chan error, 1),
 	}
 	sink := NewSink(options)
+	run.sink, run.t = sink, t
 	go func() { run.drained <- sink.Drain(t.Context(), run.in, run.said) }()
 	return run
 }
 
 // say hands the running sink one transport event, the way internal/hub's tap
-// does: unbuffered, so the send returns once the sink has taken it. The barrier
-// after it is settle's, for the same reason feed's is — a received event is not
-// yet an acted-on one.
+// does: unbuffered, so the send returns once the sink has taken it.
+//
+// Taking it is all this waits for, and that is enough for every caller: what
+// follows a say is either a stop, which joins Drain and so joins the event's
+// own handling, or an advance, whose own barrier cannot be reached until the
+// sink is back in its select.
 func (r *starvedRun) say(kind api.SourceEventKind) {
 	r.said <- api.SourceEvent{Kind: kind, At: r.clock.Now(), Detail: "test"}
-	settle()
 }
 
 // feed hands the fixture to the running sink. The clock does not move: the units
 // carry their own arrival stamps, and the grid is built from those.
 func (r *starvedRun) feed(units []fixtureUnit) {
-	for _, unit := range units {
-		r.in <- unit.mediaUnit(sinkEpoch)
-	}
-	// The last send returns when the sink received the unit, not when it placed
-	// it. settle is the same barrier startdeadline_test.go's waitForVerdict uses
-	// between an advance and the verdict it expects from it.
-	settle()
+	r.feedPlaced(len(units), func() {
+		for _, unit := range units {
+			r.in <- unit.mediaUnit(sinkEpoch)
+		}
+	})
 }
 
 // feedUnits hands the running sink a stream that was built as api.MediaUnits
 // rather than read off the fixture, for the tests whose case the capture cannot
 // express — a resolution change, an encoder restart.
 func (r *starvedRun) feedUnits(units []api.MediaUnit) {
-	for _, unit := range units {
-		r.in <- unit
-	}
-	settle()
+	r.feedPlaced(len(units), func() {
+		for _, unit := range units {
+			r.in <- unit
+		}
+	})
 }
 
-// starve advances the clock in the deadline poll's own steps, so each tick is
-// delivered and consumed rather than coalesced — the scripted ticker holds one
-// value and drops the rest, which would make the channel look slower to react
-// than it is.
-func (r *starvedRun) starve(d time.Duration) { r.starveWithin(d, settleFor) }
+// feedPlaced sends a run of units and waits for the sink to have consumed all of
+// them.
+//
+// The wait is the point. A send on r.in returns when the *anchoring stage* took
+// the unit, not when the sink placed it — a whole stage and a channel hop
+// earlier — so a test that advanced its clock straight afterwards would be
+// asking the sink about media it had not seen yet. That is not a theoretical
+// window: it is what made the live-preferred rule look broken on a contended
+// runner, where the fill reached a grid position while the media for it was
+// still in flight between the two goroutines (#20).
+//
+// Sink.Units is the observed fact that replaces the guess: it counts placed
+// units on the sink's own goroutine and is read atomically, so this is the same
+// shape as every other barrier here — wait for the thing the caller depends on,
+// however long it takes, and fail by name if it never happens.
+func (r *starvedRun) feedPlaced(count int, send func()) {
+	r.t.Helper()
 
-// starveWithin is starve with the barrier stated.
-func (r *starvedRun) starveWithin(d, barrier time.Duration) {
+	before := r.sink.Units()
+	send()
+	for deadline := time.Now().Add(placeBarrier); r.sink.Units() < before+int64(count); {
+		if len(r.drained) > 0 {
+			// Drain has returned, so nothing is left to place these. The caller
+			// judges that; a barrier that kept waiting would only turn it into
+			// a timeout.
+			return
+		}
+		if !time.Now().Before(deadline) {
+			r.t.Fatalf("the sink placed %d of %d fed units inside %s",
+				r.sink.Units()-before, count, placeBarrier)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// starve advances the clock in the deadline poll's own steps, waiting at each
+// one for the sink to have *finished* the tick.
+//
+// One step at a time because the scripted ticker holds one value and drops the
+// rest, so an advance that crossed several polls would make the channel look
+// slower to react than it is. Waiting for the tick to be processed rather than
+// merely received is the other half of the same care, and it is the fix for
+// #20 — see timing.ScriptedClock.SettleTicks for what the two differ by and for
+// the two ways a runner that descheduled the sink mid-poll made the harness lie
+// about the product.
+//
+// Nothing about the assertions depends on how long the wait takes: every
+// instant they read is off the scripted clock. tickBarrier is there so that a
+// sink which has stopped reading fails an assertion rather than hanging the
+// package.
+func (r *starvedRun) starve(d time.Duration) {
+	r.t.Helper()
+
 	for elapsed := time.Duration(0); elapsed < d; elapsed += pollStep {
 		if len(r.drained) > 0 {
 			// The channel is already gone. Advancing a clock nothing reads is
@@ -121,45 +179,37 @@ func (r *starvedRun) starveWithin(d, barrier time.Duration) {
 			return
 		}
 		r.clock.Advance(pollStep)
-		time.Sleep(barrier)
+		if !awaitPoll(r.clock, r.drained, tickBarrier) {
+			r.t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
+				r.clock.Now().Sub(sinkEpoch), tickBarrier)
+		}
 	}
 }
 
-// starveUntilTaken is starveWithin for the tests whose ticks do real work.
-// Filling a grid position encodes an IDR per video rendition — the overlay
-// clock's digits change with the position, so internal/slate's frame cache
-// misses once per position — and the scripted ticker holds one value and drops
-// the rest, so a barrier shorter than the work makes the channel look slower to
-// react than it is. Nothing about the *assertions* depends on it: every instant
-// those read is off the scripted clock.
+// awaitPoll waits for a sink to have finished the poll the last advance
+// delivered to it, and reports whether it got there inside cap.
 //
-// Its barrier is a *cap on a wait* and not a sleep, and the reason is a real
-// failure. Under `-race` the per-position encodes take an order of magnitude
-// longer than any duration chosen against an untraced build, so a tick was
-// dropped, one grid position was never filled, and TestASlateChannelStaysFresh
-// measured a 3 s gap where a live channel measures 2 s — the assertion failing
-// for the harness's reason rather than the product's (#20). Waiting on
-// ScriptedClock.PendingTicks is that same intent expressed against an observed
-// fact: advance again once the tick has been taken, however long that took. The
-// cap stays so that a sink which has stopped reading fails an assertion rather
-// than hanging the package.
+// It is two waits and the first is the one no tick barrier can express: a clock
+// whose consumer has not asked for its cadence yet has no pending tick to wait
+// for, so a run that began stepping before Drain reached its loop would advance
+// the whole scripted span before the first tick was ever scheduled. The second
+// is timing.ScriptedClock.SettleTicks, which is where the difference between a
+// tick received and a tick processed is written down (#20).
 //
-// It is deliberately not what starve does. starve's callers include the
-// live-preferred rule, whose assertion is about which producer reached a
-// position first and is therefore sensitive to the interleaving of a fed unit
-// and a tick; changing its barrier changes what it measures. Only the cadence
-// tests take this path.
-func (r *starvedRun) starveUntilTaken(d, cap time.Duration) {
-	for elapsed := time.Duration(0); elapsed < d; elapsed += pollStep {
-		if len(r.drained) > 0 {
-			return
+// done is the run's Drain channel. A channel that has already stopped has no
+// cadence left to wait for and has had every tick it is going to get, so this
+// answers yes for one rather than turning a deliberate stop into a timeout.
+func awaitPoll(clock *timing.ScriptedClock, done <-chan error, cap time.Duration) bool {
+	for deadline := time.Now().Add(cap); clock.Tickers() == 0; {
+		if len(done) > 0 {
+			return true
 		}
-		r.clock.Advance(pollStep)
-		for deadline := time.Now().Add(cap); r.clock.PendingTicks() > 0 && time.Now().Before(deadline); {
-			time.Sleep(time.Millisecond)
+		if !time.Now().Before(deadline) {
+			return false
 		}
-		settle()
+		time.Sleep(time.Millisecond)
 	}
+	return clock.SettleTicks(cap) || len(done) > 0
 }
 
 // stop closes both of the source's channels, which is a channel being stopped
@@ -178,12 +228,17 @@ const (
 	pollStep    = sinkSegment / 2
 )
 
-// settle lets the sink's goroutine run. It is real time and not scripted time, so
-// it is only ever a barrier: every instant these tests assert on is read off the
-// scripted clock.
-func settle() { time.Sleep(settleFor) }
-
-const settleFor = 20 * time.Millisecond
+// tickBarrier and placeBarrier are the longest the harness waits for one poll
+// to be processed and for one fed run to be placed. They are caps on waits for
+// observed facts and not sleeps, so a fast run spends almost none of them and a
+// run under `-race` — where a grid position's per-rendition IDRs take an order
+// of magnitude longer — spends what it needs. Both are generously past any
+// measured figure, and both exist so that a sink which has stopped reading
+// fails an assertion rather than hanging the package.
+const (
+	tickBarrier  = 5 * time.Second
+	placeBarrier = 30 * time.Second
+)
 
 // lastArrival is when the capture stops. The fixture is six seconds of media.
 const lastArrival = 6 * time.Second

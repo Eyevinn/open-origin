@@ -1,5 +1,6 @@
 2026-08-14T11:00:00Z ch-a configuration configuration.opened {"configID":1,"grid":{"segmentDuration":480000,"timescale":240000,"frameRate":{"num":25,"den":1},"availabilityStart":"1970-01-01T00:00:00Z"},"tracks":["a-main","v720"],"inits":[{"track":"a-main","version":1,"paramSets":{"codec":"aac","records":["EZA="]},"bandwidth":128000},{"track":"v720","version":1,"paramSets":{"codec":"avc","records":["Z2QAH6y0AoAt2AiAAAADAIAAABkHjBlQ","aO88sA=="]},"bandwidth":4000000}],"classification":{"driftTolerance":1000000000,"debounce":8},"opened":"2026-08-14T11:00:00Z"}
 2026-08-14T11:00:00Z ch-a interval interval.opened {"configID":1,"intervalID":1,"anchor":{"pts":0,"at":"2026-08-14T11:00:00Z"},"opened":"2026-08-14T11:00:00Z"}
 2026-08-14T11:00:00Z ch-a state state.change {"channelID":"ch-a","state":"LIVE","changed":"2026-08-14T11:00:00Z"}
+2026-08-14T11:00:00Z ch-a concealed segment.concealed {"configID":1,"track":"a-main","position":893352603,"policy":"short","shortfall":1962666666,"concealed":"2026-08-14T11:00:00Z"}
 2026-08-14T11:00:00Z ch-a interval interval.closed {"configID":1,"intervalID":1,"reason":"channel-stopped","closed":"2026-08-14T11:00:00Z"}
 2026-08-14T11:00:00Z ch-a state state.change {"channelID":"ch-a","state":"STOPPED","changed":"2026-08-14T11:00:00Z"}

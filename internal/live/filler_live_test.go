@@ -1183,6 +1183,32 @@ func watchGapModes(t *testing.T, h *Harness, phase time.Duration, tracks ...stri
 	return history
 }
 
+// markedPosition is one advertised position of one track.
+type markedPosition struct {
+	track  string
+	number int64
+}
+
+// markedNow is every position whose latest advertised mode is EXT-X-GAP, which
+// is the set the origin must answer 404 for.
+func (g gapHistory) markedNow() []markedPosition {
+	var marked []markedPosition
+	for _, track := range g.tracks {
+		for number, modes := range g.modes[track] {
+			if len(modes) > 0 && modes[len(modes)-1] {
+				marked = append(marked, markedPosition{track: track, number: number})
+			}
+		}
+	}
+	slices.SortFunc(marked, func(a, b markedPosition) int {
+		if a.track != b.track {
+			return strings.Compare(a.track, b.track)
+		}
+		return int(a.number - b.number)
+	})
+	return marked
+}
+
 // unmarked lists the positions whose gap mode went from EXT-X-GAP to no
 // EXT-X-GAP. That transition is the one Apple's validator calls critical: a
 // client told to skip a position is not told to come back for it.
@@ -1202,8 +1228,8 @@ func (g gapHistory) unmarked() []string {
 	return found
 }
 
-// TestAGapIsNeverTakenBackAtTheDerivedLossTimeout is criterion 7's live half,
-// and the arm that fails is committed on purpose.
+// TestAGapIsNeverTakenBackAtAnyLossTimeout is criterion 7's live half, at the
+// derived loss timeout and at one an operator wrote down.
 //
 // Apple's mediastreamvalidator, run over a real live→filler→live stream, called
 // this out as CRITICAL MUST fix: "Media Entry gap mode not match previous
@@ -1212,29 +1238,30 @@ func (g gapHistory) unmarked() []string {
 // and then advertised without it is a position a client was told to skip and
 // never told to come back for.
 //
-// The cause is a relation between two numbers that are equal only at the
-// default. The deadline backstop gives a position 2·d of grace before it marks
-// it missing (PKG-5); the fill decides after lossTimeout, whose *derived* value
-// is also 2·d. #7's join rests on exactly that: "positions lost while GEN-7 was
-// deciding are still writable when the decision lands". Write a longer timeout
-// down — as examples/filler.cue does, with a good argument — and the backstop
-// reaches those positions first, marks them, and the fill then backfills them
-// and takes the mark back.
+// It used to happen at any timeout above the derived one, and it turned on
+// three files disagreeing about timing.DeadlineGraceSegments. The backstop
+// ruled on a position that grace behind the live edge; the renderers extended a
+// still-open span all the way *to* the live edge, marking positions nobody had
+// ruled on; and the fill reached back the whole loss timeout, writing slate
+// into positions already marked. Written down longer than the grace — as
+// examples/filler.cue does, with a good argument — and every position in
+// between was advertised as a gap, then filled, then unmarked (#21). The three
+// now meet at that one number: the marked positions stay marked and stay 404,
+// the positions the fill takes were never advertised as gaps, and no mode
+// flips at either timeout.
 //
-// So there are two arms and both are assertions. The derived arm asserts the
-// property: no gap mode ever flips. The written-down arm asserts the *finding*:
-// the flip happens, and this test goes red if it ever stops — a superseded
-// finding is news, which is the discipline live-player-diagnose is already on.
-// Neither arm is a skip and neither is a tolerance.
-func TestAGapIsNeverTakenBackAtTheDerivedLossTimeout(t *testing.T) {
+// Both arms therefore assert the same property, and the second one is what says
+// the fix is not the default configuration getting lucky. Both also fetch every
+// position they saw marked: a gap over bytes the origin serves is the same seam
+// from its other end, and it is the shape hls.js treats as fatal.
+func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
-		name       string
-		template   string
-		wantUnmark bool
+		name     string
+		template string
 	}{
-		{"the derived 2·d timeout, which the backstop's grace matches", "filler", false},
-		{"a written-down 5·d timeout, which it does not", "filler-slow", true},
+		{"the derived 2·d timeout, which the backstop's grace matches", "filler"},
+		{"a written-down 5·d timeout, which it does not", "filler-slow"},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
@@ -1248,18 +1275,20 @@ func TestAGapIsNeverTakenBackAtTheDerivedLossTimeout(t *testing.T) {
 			// the fill's, and waiting for FILLER would step over it.
 			history := watchGapModes(t, h, 40*time.Second, "v720", "a-main")
 			waitForFillerState(t, h)
-			unmarked := history.unmarked()
-			if arm.wantUnmark && len(unmarked) == 0 {
-				t.Fatalf("a %s loss timeout no longer takes a gap back over %d polls; the finding in "+
-					"docs/internal/m2-verification.md is superseded and wants re-measuring, not deleting",
-					arm.template, history.polls)
+			if unmarked := history.unmarked(); len(unmarked) > 0 {
+				t.Errorf("a %s loss timeout advertised EXT-X-GAP and then took it back over %d polls: %v",
+					arm.template, history.polls, unmarked)
 			}
-			if !arm.wantUnmark && len(unmarked) > 0 {
-				t.Fatalf("the derived loss timeout advertised EXT-X-GAP and then took it back over %d polls: %v",
-					history.polls, unmarked)
+			marked := history.markedNow()
+			for _, position := range marked {
+				body, status, err := h.get(h.public, fmt.Sprintf("%s/channels/ladder/%s/%s/%d.m4s",
+					h.publicBase, configIDInForce(t, h, position.track), position.track, position.number))
+				if status == 200 {
+					t.Errorf("%s/%d is advertised EXT-X-GAP and the origin serves %d bytes for it (err=%v)",
+						position.track, position.number, len(body), err)
+				}
 			}
-			t.Logf("%s: %d positions had their gap mode taken back over %d polls: %v",
-				arm.template, len(unmarked), history.polls, unmarked)
+			t.Logf("%s: %d marked positions over %d polls", arm.template, len(marked), history.polls)
 			h.restoreLeg("hi")
 			h.restoreLeg("mid")
 			waitForLive(t, h, "v720", "a-main")

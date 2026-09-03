@@ -574,6 +574,7 @@ func packageDamaged(t *testing.T, policy Policy) (*recordingWriter, int64) {
 		Writer:    written,
 		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
 		Clock:     frozenClock{at: packagerEpoch},
+		Concealed: written,
 		GOPPolicy: policy,
 		Conceal:   newSlateConcealer(t),
 	})
@@ -840,4 +841,135 @@ func readUnitFixture(t *testing.T, path string) []api.MediaUnit {
 		units = append(units, unit)
 	}
 	return units
+}
+
+// TestEveryConcealedPositionIsOnTheTimeline is GEN-8's visibility clause: the
+// choice made at a truncation boundary is a row, not only a counter.
+//
+// It runs under all three policies because `short` is the one the clause is
+// really about. Under pad and splice there are bytes covering the remainder and
+// an operator can hear the fault; under short there is nothing to see at all,
+// and before this row the only trace a concealed position left was a metric a
+// scrape window later cannot answer for (which is what StateChange's own doc
+// comment says about a channel's condition, for the same reason).
+//
+// The shortfall asserted is what the *media* left uncovered and never what the
+// concealment then put there: it is stated from damagedFrames, so a row that
+// reported the covered remainder as zero under pad would fail here while the
+// bytes it describes stayed correct.
+func TestEveryConcealedPositionIsOnTheTimeline(t *testing.T) {
+	for _, policy := range []Policy{PolicyShort, PolicyPad, PolicySplice} {
+		t.Run(string(policy), func(t *testing.T) {
+			written, first := packageDamaged(t, policy)
+
+			rows := written.concealedOn("v720")
+			if len(rows) != len(damagedFrames) {
+				t.Fatalf("%d rows for v720, want the capture's %d damaged positions: %+v",
+					len(rows), len(damagedFrames), rows)
+			}
+			for position, surviving := range damagedFrames {
+				row := rows[position]
+				if want := first + int64(position); row.Position != want {
+					t.Errorf("row %d names position %d, want %d", position, row.Position, want)
+				}
+				if row.Policy != api.ConcealPolicy(policy) {
+					t.Errorf("position %d recorded policy %q, want %q — the row states"+
+						" what covered the remainder", row.Position, row.Policy, policy)
+				}
+				uncovered := videoSegment - surviving*videoFrame
+				want := time.Duration(uncovered) * time.Second / time.Duration(timing.VideoTimescale)
+				if row.Shortfall != want {
+					t.Errorf("position %d recorded a shortfall of %v, want %v — %d of the"+
+						" position's frames arrived", row.Position, row.Shortfall, want, surviving)
+				}
+			}
+		})
+	}
+}
+
+// TestAHealthyPositionIsNotRecordedConcealed is the negative half, and without
+// it the row above could be one per segment on every channel in the tree.
+//
+// The reordered capture is the fixture that would produce exactly that: a
+// shortfall read in decode time calls every position of a B-frame stream short
+// by the reorder depth (see TestAHealthyReorderedPositionIsNeverJudgedShort,
+// which asserts the same reading through the bytes). The trailing position is
+// excluded for that test's reason — a capture ends mid-position, and a partial
+// segment at a boundary is the row working rather than a false one.
+func TestAHealthyPositionIsNotRecordedConcealed(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		Concealed: written,
+		GOPPolicy: PolicyPad,
+		Conceal:   newSlateConcealer(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, placed := range placeOnTheGrid(t, readUnitFixture(t, bframeFixture)) {
+		if err := media.Push(placed); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	produced := written.completed("v720")
+	if len(produced) < 3 {
+		t.Fatalf("the reordered fixture completed %d video positions, want at least three", len(produced))
+	}
+	trailing := produced[len(produced)-1]
+	for _, row := range written.concealedOn("v720") {
+		if row.Position != trailing {
+			t.Errorf("healthy position %d was recorded concealed by %v; only the"+
+				" position the capture ends inside falls short", row.Position, row.Shortfall)
+		}
+	}
+}
+
+// TestTheRecordedPolicyIsTheOneApplied: a channel configured for pad or splice
+// on a Configuration nothing can conceal publishes short, and the row has to
+// say short.
+//
+// It is the one assertion the damaged-capture runs above cannot make. All three
+// of them are wired to a concealer, so the configured answer and the applied
+// one are the same string and a row that reported the configured one would pass
+// every check there — while telling an operator that the last decodable picture
+// was held to the boundary on a position that carries nothing after the hole.
+func TestTheRecordedPolicyIsTheOneApplied(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		Concealed: written,
+		GOPPolicy: PolicyPad,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, unit := range placeOnTheGrid(t, readUnitFixture(t, damagedFixture)) {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	rows := written.concealedOn("v720")
+	if len(rows) != len(damagedFrames) {
+		t.Fatalf("%d rows for v720, want the capture's %d damaged positions", len(rows), len(damagedFrames))
+	}
+	for _, row := range rows {
+		if row.Policy != api.ConcealShort {
+			t.Errorf("position %d recorded policy %q with no concealer wired;"+
+				" nothing covered the remainder, so the answer applied was %q",
+				row.Position, row.Policy, api.ConcealShort)
+		}
+	}
 }

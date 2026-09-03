@@ -271,13 +271,24 @@ func TestAMissingSpanOutsideTheWindowIsNotRendered(t *testing.T) {
 	}
 }
 
-// TestAStillOpenSpanExtendsToTheLiveEdge is the point of the coalescing
-// change: internal/packager appends exactly one row while an outage is
-// ongoing, and this window must still mark every expired position through
-// the live edge from that one row — not just the position the row's own To
-// happened to name when it was appended.
-func TestAStillOpenSpanExtendsToTheLiveEdge(t *testing.T) {
-	in := oneTrack(viewInstant6s, "v720")
+// TestAStillOpenSpanExtendsToTheBackstopsFrontier is the point of the
+// coalescing change: internal/packager appends exactly one row while an outage
+// is ongoing, and this window must still mark the positions that row's own To
+// had not reached when it was appended.
+//
+// As far as the backstop can have reached at the view instant, and not one
+// position further. The extension is an estimate of what the backstop has
+// resolved, and the backstop cannot have resolved a position whose grace has
+// not elapsed — so extending to the live edge marked positions nobody had ruled
+// on, which is the false mark TestAPositionPastItsEndButNotItsDeadlineIsNotListed
+// refuses at the other end of the same window. Live, those were the positions a
+// fill was about to write, and the mark was taken back when the span closed:
+// Apple's `gap mode not match previous playlist`, four CRITICAL MUST fix (#21).
+func TestAStillOpenSpanExtendsToTheBackstopsFrontier(t *testing.T) {
+	in := oneTrack(viewInstant10s, "v720")
+	// The track died before the window opened, which is what leaves the whole
+	// run to the span rather than to production.
+	in.PackagedThrough = map[api.TrackID]int64{"v720": firstSegment - 1}
 	in.Events = append(in.Events, api.SegmentsMissing{
 		ConfigID: 7, Track: "v720",
 		From: firstSegment, To: firstSegment + 1,
@@ -286,11 +297,15 @@ func TestAStillOpenSpanExtendsToTheLiveEdge(t *testing.T) {
 
 	body := mustRender(t, in)
 
-	// viewInstant6s lists three segments (firstSegment..firstSegment+2), and
-	// the one recorded row must not cap the gap at just the first of them.
+	// firstSegment..firstSegment+2 are inside the grace's reach, and the one
+	// recorded row must not cap the gap at just the first of them.
 	if got, want := strings.Count(body, "#EXT-X-GAP\n"), 3; got != want {
-		t.Errorf("a still-open span rendered %d gaps, want all %d segments in the window:\n%s",
-			got, want, body)
+		t.Errorf("a still-open span rendered %d gaps, want the %d positions the backstop can have "+
+			"ruled on:\n%s", got, want, body)
+	}
+	unruled := "../7/v720/" + decimal(int(firstSegment)+3) + ".m4s"
+	if strings.Contains(body, unruled) {
+		t.Errorf("%s is inside the grace and was marked or listed anyway:\n%s", unruled, body)
 	}
 }
 
@@ -445,10 +460,10 @@ func TestAWatermarkAtTheLiveEdgeSpendsNoLatency(t *testing.T) {
 // accounts for rather than walking straight through it — otherwise closing the
 // head of an outage would silently reopen the failure the marking exists to fix.
 func TestAnOutageStillListsItsMarkedRun(t *testing.T) {
-	in := oneTrack(viewInstant6s, "v720")
+	in := oneTrack(viewInstant10s, "v720")
 	in.PackagedThrough = map[api.TrackID]int64{"v720": firstSegment}
-	// One row: the span is open, so it extends to the live edge, which is what
-	// covers both positions above the watermark.
+	// One row: the span is open, so it extends to the backstop's frontier,
+	// which at this instant is what covers both positions above the watermark.
 	in.Events = append(in.Events, api.SegmentsMissing{
 		ConfigID: 7, Track: "v720",
 		From: firstSegment + 1, To: firstSegment + 2,

@@ -318,6 +318,75 @@ func TestRecordMissingAppendsToTheTimelineAndStopsAfterClose(t *testing.T) {
 	}
 }
 
+// TestRecordConcealedAppendsToTheTimelineAndStopsAfterClose: GEN-8's one write
+// path onto the log, under the close discipline every other append here has.
+//
+// The row it puts there is the one thing this writer appends that no renderer
+// ever reads back — a short position is legal in both manifest views — so it is
+// asserted through the log itself rather than through a document, which is the
+// only place it can be seen.
+func TestRecordConcealedAppendsToTheTimelineAndStopsAfterClose(t *testing.T) {
+	_, written := fixture(t)
+
+	at := originEpoch.Add(6 * time.Second)
+	if err := written.writer.RecordConcealed(api.SegmentConcealed{
+		ConfigID:  1,
+		Track:     "v720",
+		Position:  firstSegment + 3,
+		Policy:    api.ConcealSplice,
+		Shortfall: 800 * time.Millisecond,
+		Concealed: at,
+	}); err != nil {
+		t.Fatalf("RecordConcealed: %v", err)
+	}
+
+	all, err := written.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel: %v", err)
+	}
+	found := false
+	for _, event := range all {
+		concealed, ok := event.(api.SegmentConcealed)
+		if !ok {
+			continue
+		}
+		found = true
+		if concealed.Track != "v720" || concealed.Position != firstSegment+3 {
+			t.Errorf("the recorded position is %+v, want {Track: v720, Position: %d}",
+				concealed, firstSegment+3)
+		}
+		if concealed.Policy != api.ConcealSplice || concealed.Shortfall != 800*time.Millisecond {
+			t.Errorf("the recorded answer is %q over %v, want %q over 800ms",
+				concealed.Policy, concealed.Shortfall, api.ConcealSplice)
+		}
+		if !concealed.Concealed.Equal(at) {
+			t.Errorf("Concealed = %s, want %s", concealed.Concealed, at)
+		}
+	}
+	if !found {
+		t.Fatal("no SegmentConcealed event reached the timeline")
+	}
+
+	if err := written.writer.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := written.writer.RecordConcealed(api.SegmentConcealed{
+		ConfigID: 1, Track: "v720", Position: firstSegment + 4, Policy: api.ConcealShort, Concealed: at,
+	}); err != nil {
+		t.Errorf("RecordConcealed after Close: %v", err)
+	}
+
+	after, err := written.events.QueryChannel("ch-a", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel after Close: %v", err)
+	}
+	for _, event := range after {
+		if concealed, ok := event.(api.SegmentConcealed); ok && concealed.Position == firstSegment+4 {
+			t.Error("a closed writer recorded a position behind a Configuration the log already says ended")
+		}
+	}
+}
+
 // states lists the content conditions the log recorded, in order.
 func states(t *testing.T, written writtenChannel) []api.ChannelState {
 	t.Helper()

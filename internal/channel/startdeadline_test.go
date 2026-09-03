@@ -81,12 +81,19 @@ func TestASilentChannelIsNotFailedBeforeItsGrace(t *testing.T) {
 
 	// The fixture's d is two seconds, so the derived grace is ten. Four is
 	// comfortably inside it and still several deadline polls.
+	//
+	// The verdict is judged once each poll is over rather than after a fixed
+	// wait, which is what stops the assertion passing for the harness's reason:
+	// a sink that had not yet reached the poll would not have failed the channel
+	// either (#20).
 	for range 4 {
 		clock.Advance(time.Second)
-		select {
-		case err := <-drained:
-			t.Fatalf("Drain returned %v inside the start grace", err)
-		case <-time.After(20 * time.Millisecond):
+		if !awaitPoll(clock, drained, tickBarrier) {
+			t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
+				clock.Now(), tickBarrier)
+		}
+		if len(drained) > 0 {
+			t.Fatalf("Drain returned %v inside the start grace", <-drained)
 		}
 	}
 
@@ -133,15 +140,20 @@ func TestTheDegradedPolicyStillRejectsAChannelWithNoInputAtAll(t *testing.T) {
 // It never receives from drained — the caller is the one that judges the result,
 // and a helper that took it would leave every caller asserting on a zero error.
 // The buffered channel's length is the readable form of "has it finished".
+//
+// The barrier between an advance and the verdict it expects from it is
+// awaitPoll's, not a sleep, for the reason #20 spells out: a duration chosen
+// against an untraced build is a guess, and the fact wanted here — the poll is
+// over — is observable.
 func waitForVerdict(t *testing.T, clock *timing.ScriptedClock, drained <-chan error, budget time.Duration) {
 	t.Helper()
 
 	for elapsed := time.Duration(0); elapsed < budget; elapsed += time.Second {
 		clock.Advance(time.Second)
-		// The deadline poll runs on its own goroutine, so the advance and the
-		// verdict are not synchronous. Long enough to let it run, short enough
-		// that a whole scripted grace costs a fraction of a second.
-		time.Sleep(20 * time.Millisecond)
+		if !awaitPoll(clock, drained, tickBarrier) {
+			t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
+				clock.Now(), tickBarrier)
+		}
 		if len(drained) > 0 {
 			return
 		}

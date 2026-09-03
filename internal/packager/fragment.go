@@ -106,6 +106,12 @@ type Options struct {
 	// timeline, which is what a box-level test with no writer in the loop wants.
 	Missing MissingRecorder
 
+	// Concealed records a position completed short of its boundary (GEN-8).
+	// Nil means the concealment still happens and is still counted; only the
+	// timeline row is left unwritten, which is what a box-level test with no
+	// writer in the loop wants.
+	Concealed ConcealRecorder
+
 	// GOPPolicy is what a segment whose media stopped short of its boundary is
 	// completed with (GEN-8). The zero value is PolicyShort, which is both the
 	// schema's default and the answer a caller that has said nothing wants.
@@ -123,10 +129,11 @@ type Options struct {
 // closes it, and a Configuration boundary builds a new one rather than teaching
 // this one about two grids (ADR-0004).
 type Packager struct {
-	writer  api.OutputWriter
-	clk     timing.Clock
-	report  Reporter
-	missing MissingRecorder
+	writer    api.OutputWriter
+	clk       timing.Clock
+	report    Reporter
+	missing   MissingRecorder
+	concealed ConcealRecorder
 
 	tracks map[api.TrackID]*fragmenter
 	order  []api.TrackID
@@ -151,13 +158,14 @@ func New(o Options) (*Packager, error) {
 	}
 
 	p := &Packager{
-		writer:  o.Writer,
-		clk:     o.Clock,
-		report:  o.Report,
-		missing: o.Missing,
-		tracks:  make(map[api.TrackID]*fragmenter, len(o.Tracks)),
-		policy:  o.GOPPolicy,
-		conceal: o.Conceal,
+		writer:    o.Writer,
+		clk:       o.Clock,
+		report:    o.Report,
+		missing:   o.Missing,
+		concealed: o.Concealed,
+		tracks:    make(map[api.TrackID]*fragmenter, len(o.Tracks)),
+		policy:    o.GOPPolicy,
+		conceal:   o.Conceal,
 	}
 	for _, spec := range o.Tracks {
 		if _, duplicate := p.tracks[spec.ID]; duplicate {
@@ -588,8 +596,10 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 	// closes on its next segment's first unit, never meets its deadline — plus
 	// ADR-0002's snap residual, bounded by the one number this function has.
 	// Nothing configures the lateness half: nobody ever set it, and a knob
-	// that is always at its default is one more thing to wire wrong.
-	grace := 2 * segment
+	// that is always at its default is one more thing to wire wrong. It is
+	// stated in internal/timing because the renderers and the fill derive their
+	// own frontiers from it (timing.DeadlineGraceSegments).
+	grace := time.Duration(timing.DeadlineGraceSegments) * segment
 
 	// resolvedThrough is the last position this call itself judged overdue, or
 	// noSegment if it found nothing to do. One call may resolve several
@@ -629,17 +639,29 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 			break
 		}
 
-		if err := f.completeOverdue(target); err != nil {
+		produced, err := f.completeOverdue(target)
+		if err != nil {
 			return err
 		}
 		if f.packager.report != nil {
 			f.packager.report.SegmentMissed(f.spec.ID, target)
 		}
+		f.expected = target + 1
+		if produced {
+			// The deadline was missed — the SLI above says so — but the media
+			// that did arrive in this position is in the store and the origin
+			// serves it. Recording it missing would put an EXT-X-GAP over bytes
+			// a client can fetch, which is the shape closeSegment's own comment
+			// records as fatal to hls.js, and it was reachable from here on any
+			// track whose media stopped mid-position (#21). A span that was
+			// already open has just been closed by the completion, at this
+			// position, which is the honest extent.
+			continue
+		}
 		if f.missingFrom == noSegment {
 			f.missingFrom = target
 			spanOpenedThisCall = true
 		}
-		f.expected = target + 1
 		resolvedThrough = target
 	}
 
@@ -672,26 +694,32 @@ func (f *fragmenter) nextUnresolved() int64 {
 // stays absent, which is $Number$'s own mechanism for a missing segment
 // (ADR-0012), and there is no reason to write an empty one just to have
 // written something.
-func (f *fragmenter) completeOverdue(target int64) error {
+//
+// It reports whether the position ends up as bytes a client can fetch, which is
+// what decides whether the caller may call it missing. An abandoned segment is
+// not one of those: the archive refused it, so nothing serves it and it is a
+// missing position like any other.
+func (f *fragmenter) completeOverdue(target int64) (bool, error) {
 	if target != f.openSeg {
-		return nil
+		return false, nil
 	}
 	if f.holding && f.held != nil {
 		if err := f.emitHeld(0, noNextUnit); err != nil {
 			if !archiveRefused(err) {
-				return err
+				return false, err
 			}
 			f.abandon(target, err)
-			return nil
+			return false, nil
 		}
 	}
 	if err := f.closeSegment(); err != nil {
 		if !archiveRefused(err) {
-			return err
+			return false, err
 		}
 		f.abandon(target, err)
+		return false, nil
 	}
-	return nil
+	return true, nil
 }
 
 // recordMissingSpan re-records the currently open missing span with its
@@ -1042,6 +1070,27 @@ func (f *fragmenter) closeSegment() error {
 	// the span at its own number, leaving itself and every later position until
 	// real recovery listed, absent and unmarked — which is fatal to hls.js when
 	// there is no other rendition to switch to.
+	//
+	// A completion that jumps the cursor forward leaves the positions it
+	// jumped over judged by nobody: expected only ever moves forward, so the
+	// backstop will not look at them again. They are as absent as any position
+	// it does rule on — an archive refusal, or media that skipped a cell — and
+	// they are recorded here for it, in the same row the span below closes
+	// with. Before this the refusal's own position was covered only because the
+	// span had opened one position too low, over a segment the store holds.
+	if f.missingFrom == noSegment && f.expected != noSegment && f.expected < f.openSeg {
+		f.missingFrom = f.expected
+		// Recorded twice, which is not a duplicate: one row is what every
+		// renderer reads as a span still growing and the second is what amends
+		// it with a final extent (timing.MissingSegments). This span opens and
+		// closes in the same breath, so stating it once would leave both
+		// documents extending it over the very positions this completion wrote
+		// — measured live as fourteen consecutive filled audio positions behind
+		// an EXT-X-GAP, which is #21's own shape arriving by a new road.
+		if err := f.recordMissingSpan(f.openSeg, f.packager.clk.Now()); err != nil {
+			return err
+		}
+	}
 	if f.missingFrom != noSegment && f.openSeg > f.missingFrom {
 		if err := f.recordMissingSpan(f.openSeg, f.packager.clk.Now()); err != nil {
 			return err

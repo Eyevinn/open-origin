@@ -3,12 +3,15 @@ package channel
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
@@ -54,11 +57,23 @@ func startDeclaredOn(t *testing.T, segments *store.Memory, events *timeline.InPr
 	adjust func(*SinkOptions)) *starvedRun {
 
 	t.Helper()
+	return startDeclaredAtOn(t, sinkEpoch, segments, events, adjust)
+}
 
-	clock := timing.NewScriptedClock(sinkEpoch)
+// startDeclaredAtOn is startDeclaredOn with the instant the process starts at
+// stated, which is the one variable a cold start's own arithmetic turns on:
+// ADR-0002 snaps the anchor down to the grid boundary containing it, so how far
+// into a position the channel opens decides how much of that position has
+// already elapsed by the time anything fills it.
+func startDeclaredAtOn(t *testing.T, at time.Time, segments *store.Memory,
+	events *timeline.InProcess, adjust func(*SinkOptions)) *starvedRun {
+
+	t.Helper()
+
+	clock := timing.NewScriptedClock(at)
 	states := &recordingStates{clk: clock}
 
-	options := sinkOptions(segments, events, sinkEpoch)
+	options := sinkOptions(segments, events, at)
 	options.Clock = clock
 	options.Report = states
 	declaring(&options)
@@ -74,6 +89,7 @@ func startDeclaredOn(t *testing.T, segments *store.Memory, events *timeline.InPr
 		drained:  make(chan error, 1),
 	}
 	sink := NewSink(options)
+	run.sink, run.t = sink, t
 	go func() { run.drained <- sink.Drain(t.Context(), run.in, run.said) }()
 	return run
 }
@@ -111,7 +127,7 @@ func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
 		o.Report = watch
 	})
 
-	run.starveUntilTaken(deadline, slateStep)
+	run.starve(deadline)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain returned %v for a channel that declared its format and was never fed; "+
 			"the start deadline's failure by name is what this change replaces", err)
@@ -174,7 +190,10 @@ func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
 		if bytes.Contains(playlist, []byte("#EXT-X-GAP")) {
 			t.Errorf("%s's media playlist carries EXT-X-GAP on a cold start:\n%s", track, playlist)
 		}
-		for _, seg := range run.segments.SegmentNumbers(coldRef(track)) {
+		// What the playlist advertises, and not what the store happens to hold:
+		// the two came apart on a real node, and it was the advertised set that
+		// carried a position nothing had written (#23).
+		for seg := range advertisedGapModes(string(playlist)) {
 			fetch(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(seg)+".m4s")
 		}
 	}
@@ -196,14 +215,14 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 
 	first := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
-	first.starveUntilTaken(3*sinkSegment, slateStep)
+	first.starve(3 * sinkSegment)
 	if err := first.stop(); err != nil {
 		t.Fatalf("the first run: %v", err)
 	}
 	before := readInit(t, segments, "v720")
 
 	second := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
-	second.starveUntilTaken(3*sinkSegment, slateStep)
+	second.starve(3 * sinkSegment)
 	if err := second.stop(); err != nil {
 		t.Fatalf("the second run: %v", err)
 	}
@@ -235,7 +254,7 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 // — the init segment is unchanged — can be true.
 func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *testing.T) {
 	run := startDeclared(t)
-	run.starveUntilTaken(fillTimeout+2*sinkSegment, slateStep)
+	run.starve(fillTimeout + 2*sinkSegment)
 
 	if !run.states.sawState(monitor.ChannelFiller) {
 		t.Fatalf("the declared channel never reached FILLER; states: %v", run.states.states)
@@ -243,7 +262,7 @@ func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *tes
 	before := readInit(t, run.segments, "v720")
 
 	run.feedUnits(declaredFeed(t, run.clock.Now(), synthesisedSets(t)))
-	run.starveUntilTaken(fillHysteresis+3*sinkSegment, slateStep)
+	run.starve(fillHysteresis + 3*sinkSegment)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -274,7 +293,7 @@ func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *tes
 // — rather than real media written under an init that does not describe it.
 func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
 	run := startDeclared(t)
-	run.starveUntilTaken(fillTimeout+2*sinkSegment, slateStep)
+	run.starve(fillTimeout + 2*sinkSegment)
 
 	declared := readInit(t, run.segments, "v720")
 
@@ -282,7 +301,7 @@ func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
 	run.feedUnits(declaredFeed(t, run.clock.Now(), api.ParamSets{
 		Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS},
 	}))
-	run.starveUntilTaken(fillHysteresis+3*sinkSegment, slateStep)
+	run.starve(fillHysteresis + 3*sinkSegment)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -328,7 +347,7 @@ func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
 		o.FrameRate = api.Rational{}
 	})
 
-	run.starveUntilTaken(4*defaultStartGrace(sinkSegment), slateStep)
+	run.starve(4 * defaultStartGrace(sinkSegment))
 	err := run.stop()
 
 	if !errors.Is(err, hub.ErrPermanentDefect) {
@@ -346,7 +365,101 @@ func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
 	}
 }
 
+// TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow is the
+// same criterion read the way a client reads it: from before the first playlist
+// exists, fetching each row the instant it appears.
+//
+// A cold-started channel advertised its very first position and answered 404
+// for it, on both tracks together and still three seconds later, so it was
+// never a live-edge race (#23). What it was is the two ends of one run
+// disagreeing: both documents floor a Configuration's run at its handover, and
+// the watermark it seeds there says so, while the fill took over at the
+// position the *clock* was in — so however much of the handover position had
+// already elapsed when the fill first ran was a position advertised and
+// written by nobody.
+//
+// The offsets sweep one whole grid position, because that is the variable: at
+// none of them may the channel advertise a position it will not serve. The
+// polling is what makes it an assertion rather than an observation — a document
+// read once at the end of the run cannot see a row that was advertised, was a
+// 404, and then had a later position written above it.
+func TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow(t *testing.T) {
+	offsets := []time.Duration{
+		0,
+		sinkSegment / 5,
+		sinkSegment / 2,
+		sinkSegment - sinkSegment/5,
+		sinkSegment - time.Millisecond,
+	}
+	for _, offset := range offsets {
+		t.Run(offset.String(), func(t *testing.T) {
+			run := startDeclaredAtOn(t, sinkEpoch.Add(offset),
+				store.NewMemory(store.Options{}), newEvents(t), func(*SinkOptions) {})
+			origin := originOver(t, run)
+
+			// Every position each track has ever named, and the poll it was
+			// first named at. Polling begins before the channel has opened a
+			// Configuration at all, which is where #23's reproduction began.
+			advertised := map[api.TrackID]map[int64]bool{}
+			for _, track := range []api.TrackID{"v720", "a-main"} {
+				advertised[track] = map[int64]bool{}
+			}
+
+			const watch = 16 * time.Second
+			for elapsed := time.Duration(0); elapsed < watch; elapsed += pollStep {
+				run.starve(pollStep)
+				nowMS := decimal(run.clock.Now().UnixMilli())
+				for _, track := range []api.TrackID{"v720", "a-main"} {
+					body, code := probePlaylist(origin, track, nowMS)
+					if code != http.StatusOK {
+						// Before the Configuration exists there is no document
+						// to read, which is a channel starting and not a fault.
+						continue
+					}
+					for seg := range advertisedGapModes(body) {
+						if advertised[track][seg] {
+							continue
+						}
+						advertised[track][seg] = true
+						if got := probeCode(t, origin, track, seg); got != http.StatusOK {
+							t.Errorf("%s advertised position %d and the origin answered %d for it "+
+								"the instant it appeared", track, seg, got)
+						}
+					}
+				}
+			}
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			for _, track := range []api.TrackID{"v720", "a-main"} {
+				if len(advertised[track]) == 0 {
+					t.Fatalf("%s advertised no position at all in %s of a cold start", track, watch)
+				}
+				// And still, which is what says the 404 was never the live edge.
+				for seg := range advertised[track] {
+					if got := probeCode(t, origin, track, seg); got != http.StatusOK {
+						t.Errorf("%s position %d was advertised and answers %d after the run",
+							track, seg, got)
+					}
+				}
+			}
+		})
+	}
+}
+
 // --- helpers -----------------------------------------------------------------
+
+// probePlaylist is fetch without the fatal: a media playlist and the code it
+// came back with, because a channel polled from before it opened answers 404
+// for a while and that is the state this file starts in.
+func probePlaylist(origin *output.Origin, track api.TrackID, nowMS string) (string, int) {
+	request := httptest.NewRequest(http.MethodGet,
+		"/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+nowMS, nil)
+	response := httptest.NewRecorder()
+	origin.ServeHTTP(response, request)
+	return response.Body.String(), response.Code
+}
 
 func newEvents(t *testing.T) *timeline.InProcess {
 	t.Helper()

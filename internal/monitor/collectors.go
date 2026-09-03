@@ -175,7 +175,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		missed: prometheus.NewDesc(
 			"fluxpackr_segments_missed_deadline_total",
-			"Segments the packager's deadline backstop completed short because nothing closed them the ordinary way — a timer that actually fired, not a statistic derived after the fact (PKG-5).",
+			"Positions the deadline backstop gave up on: segments the packager completed short because nothing closed them the ordinary way — a timer that actually fired, not a statistic derived after the fact (PKG-5). Since GEN-4 that is only the set the filler could not cover — an unfillable codec, a refused generator, a position older than the fill's backfill bound — so it stays flat through an ordinary whole-channel input loss on a fillable channel, because the fill writes the position before the backstop can reach it. The ordinary case is fluxpackr_segments_filled_total climbing per track, beside fluxpackr_channel_state and fluxpackr_filler_max_duration_exceeded (MON-11).",
 			[]string{"channel", "track"}, nil,
 		),
 		reanchors: prometheus.NewDesc(

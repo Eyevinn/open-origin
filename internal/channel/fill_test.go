@@ -28,16 +28,6 @@ import (
 // lifecycle indicator while nothing downstream of it works. The assertions are
 // what make that visible, so they live in the change that could break them.
 
-// slateStep is the longest the harness will wait for the sink to take one tick,
-// in the tests that measure a cadence rather than a verdict. See starveUntilTaken:
-// it is a cap on a wait for an observed fact and not a per-tick sleep, so a run
-// whose encodes are fast spends almost none of it, and a run under `-race` —
-// where a position's per-rendition IDRs take an order of magnitude longer —
-// spends what it needs instead of dropping a tick. Two seconds because that is
-// generously past any measured per-position encode, and because a sink that has
-// stopped reading should fail an assertion rather than hang the package.
-const slateStep = 2 * time.Second
-
 // fillTimeout and fillHysteresis are this file's thresholds: the schema's own
 // derivation for the timeout — two of this channel's segments — and a shorter
 // hysteresis than the schema's five seconds, because these tests assert what a
@@ -82,7 +72,7 @@ func TestATransportLossFillsWithoutWaitingOutTheLossTimeout(t *testing.T) {
 
 	closed := startFilledLadder(t)
 	closed.feed(units)
-	closed.starveUntilTaken(caught, slateStep)
+	closed.starve(caught)
 	told := closed.clock.Now()
 	closed.say(api.SourceLost)
 	if err := closed.stop(); err != nil {
@@ -91,7 +81,7 @@ func TestATransportLossFillsWithoutWaitingOutTheLossTimeout(t *testing.T) {
 
 	silent := startFilledLadder(t)
 	silent.feed(units)
-	silent.starveUntilTaken(caught+3*fillTimeout, slateStep)
+	silent.starve(caught + 3*fillTimeout)
 	if err := silent.stop(); err != nil {
 		t.Fatalf("Drain, silence arm: %v", err)
 	}
@@ -147,7 +137,7 @@ func fixtureSpan(units []fixtureUnit) time.Duration {
 func TestAFilledTrackEntersTheSinkUnderTheLiveConfiguration(t *testing.T) {
 	run := startFilledLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
-	run.starveUntilTaken(20*time.Second, slateStep)
+	run.starve(20 * time.Second)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -194,9 +184,9 @@ func TestLiveToFillerToLiveIsOneUnbrokenRun(t *testing.T) {
 	units := ladderFixture(readFixture(t))
 	run := startFilledLadder(t)
 	run.feed(units)
-	run.starveUntilTaken(outage, slateStep)
+	run.starve(outage)
 	run.feed(afterOutage(units, outage))
-	run.starveUntilTaken(2*sinkSegment, slateStep)
+	run.starve(2 * sinkSegment)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -366,36 +356,76 @@ func TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid(t *testing.T) {
 }
 
 // TestARealUnitBeatsAGeneratedOneForTheSameGridPosition is "live is preferred"
-// where it is actually decidable: the hysteresis window, during which the
-// detector still calls a track filled and its media has already come back.
+// where it is actually decidable: the positions the returning feed reaches while
+// the fill is still open on them.
 //
-// Every position inside that window is one both producers could serve, and the
-// rule is that the generator does not serve it — the slate for it is discarded at
-// the moment it would have been produced rather than queued behind media that is
+// Every one of those is a position both producers could serve, and the rule is
+// that the generator does not serve it — the slate for it is discarded at the
+// moment it would have been produced rather than queued behind media that is
 // already published. So the assertion is that no position the ingest reached was
 // also filled.
+//
+// # Where the overlap is, and why it is not a race
+//
+// It is on the unit path and not on a tick. Each returning unit runs the open
+// fill up to the position before its own (fillToMeet), so the feed's first unit
+// for 611 offers the generator 610 — which the feed's own earlier units have
+// already published — and the first for 612 offers it 611. Both producers are
+// therefore standing on one position, on one goroutine, in a fixed order, once
+// per position of the returning run. The hysteresis is what keeps the fill open
+// across them.
+//
+// # Where the outage ends, and why it is a poll short of the resume
+//
+// The media comes back one poll before the clock enters the position it comes
+// back into, and that is the whole difference between a rule and a coin flip
+// (#20). A fill covers every position up to and including the one the clock is
+// in — that is what keeps a slate channel's freshness under d, see
+// TestASlateChannelStaysFresh — so the instant the clock enters a position with
+// nothing arriving on it, the generator takes it, and it is right to: it cannot
+// prefer media that has not arrived. A run that let the clock reach the resume
+// position first was therefore not measuring the rule at all. It was measuring
+// which of a feed and a tick got there first, and it passed only while the
+// harness was dropping the tick — which is why it began failing the moment the
+// barriers stopped dropping any.
+//
+// filledThrough below is what keeps the rest honest: the generator's cursor has
+// to have reached the position immediately below the resume, because that is
+// what makes every position from the resume on one it was about to write. A run
+// whose fill had stopped short would have nothing to discard, and would pass by
+// measuring nothing.
 func TestARealUnitBeatsAGeneratedOneForTheSameGridPosition(t *testing.T) {
 	const outage = 20 * time.Second
 
 	units := ladderFixture(readFixture(t))
 	run := startFilledLadder(t)
 	run.feed(units)
-	run.starve(outage)
+	run.starve(outage - pollStep)
 
 	// The media comes back and the fill stays open for a whole hysteresis window
 	// after it, which is the overlap this test is about. Without it there is no
 	// instant at which both producers can serve one position, and the rule would
 	// be unfalsifiable.
 	run.feed(afterOutage(units, outage))
-	run.starve(fillHysteresis)
+	run.starve(pollStep + fillHysteresis)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
 
 	grid := ladderGrid()
 	live := timing.SegmentAt(grid, sinkEpoch.Add(outage))
+
 	overlap := false
 	for _, track := range ladderTrackIDs() {
+		// The fill abutted the position the ingest resumed at, which is what
+		// makes every position from there on contested: the generator's cursor
+		// stood at live and the clock walked past it with media already
+		// published there.
+		if !filledThrough(run, track, live-1) {
+			t.Errorf("track %s was never filled up to position %d, so the ingest resumed at a "+
+				"position no generator was about to serve and this measures nothing; filled: %v",
+				track, live-1, run.states.filled[track])
+		}
 		for _, seg := range run.states.filled[track] {
 			if seg < live {
 				continue
@@ -410,6 +440,16 @@ func TestARealUnitBeatsAGeneratedOneForTheSameGridPosition(t *testing.T) {
 	}
 }
 
+// filledThrough reports whether a track's fill reached a position.
+func filledThrough(run *starvedRun, track api.TrackID, seg int64) bool {
+	for _, filled := range run.states.filled[track] {
+		if filled == seg {
+			return true
+		}
+	}
+	return false
+}
+
 // TestAFilledChannelReportsFillerPerTrackAndPerChannel is the MON-11 half: the
 // channel reaches FILLER, it is entered once so the state's own time-in-state
 // series measures the whole span, and every rendition has its own fill counter.
@@ -422,7 +462,7 @@ func TestARealUnitBeatsAGeneratedOneForTheSameGridPosition(t *testing.T) {
 func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 	run := startFilledLadder(t)
 	run.feed(ladderFixture(readFixture(t)))
-	run.starveUntilTaken(20*time.Second, slateStep)
+	run.starve(20 * time.Second)
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
@@ -461,6 +501,214 @@ func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 	}
 }
 
+// TestAnUnfillableLadderStillReachesTheDeadlineBackstop is the other half of what
+// MON-11's missed-deadline counter means since GEN-4. The fill runs before the
+// packager's backstop on the same tick, so an outage the generator can cover is
+// written before the backstop can give up on any of it, and the counter stays
+// flat through it. What is left in the counter is the positions the fill could
+// not cover, and this is the reachable one: a Configuration whose tracks the
+// generator refuses when it opens — the HEVC ladder fill.go's fillable map exists
+// for.
+//
+// Four claims, and the last of them used to be a finding. The counter moves, so
+// a channel slate cannot answer for still has a series; nothing was filled and
+// the generator was asked only once, so the refusal was categorical rather than
+// slow; and the state this channel publishes is DEGRADED and never FILLER.
+//
+// That last assertion is the news #22 said would come. It read the other way
+// round here — FILLER, deliberately asserted so that a change to it would be
+// seen — because presence.fill recorded the *detector's* verdict, which names a
+// track before fillTracks discovers the generator will not take it, and so
+// channel_state said a channel was serving slate while nothing here could
+// produce any. #24 made presence.fill take what fill.go covered instead, and the
+// word this channel publishes moved with it.
+//
+// The claim about the counter is unchanged and is why the pair still matters:
+// segments_missed_deadline_total is what separates an unfillable channel from a
+// filled one, because the state alone no longer distinguishes DEGRADED-with-
+// audio-filled from DEGRADED-with-nothing-filled. It is the series MON-11 sends
+// an operator to for this case, and it is flat on every outage the generator can
+// cover.
+func TestAnUnfillableLadderStillReachesTheDeadlineBackstop(t *testing.T) {
+	refusing := &unfillableSlate{}
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		o.Slate = refusing
+	})
+	run.feed(ladderFixture(readFixture(t)))
+	run.starve(4 * lastArrival)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if run.states.firstMissed.IsZero() {
+		t.Errorf("nothing reached the deadline backstop on a channel no generator could fill, " +
+			"so segments_missed_deadline_total is flat for every outage there is")
+	}
+	if len(run.states.filled) != 0 {
+		t.Errorf("a generator that refuses every target still filled: %v", run.states.filled)
+	}
+	// Refused once when the Configuration opened, and never asked again — the
+	// per-Configuration question fill.go's fillable map is there to answer. A
+	// generator asked on every tick of an outage it has already declined is a
+	// subprocess started twice a segment once TRANS-2 puts one behind the seam.
+	if refusing.generated != 0 {
+		t.Errorf("the generator was asked to fill %d times after refusing the "+
+			"Configuration's own Supports call", refusing.generated)
+	}
+	if run.states.sawState(monitor.ChannelFiller) {
+		t.Errorf("the channel reported %s with nothing filled; states: %v — a state that names "+
+			"what is being served must not be published by a channel serving nothing",
+			monitor.ChannelFiller, run.states.states)
+	}
+	if !run.states.sawState(monitor.ChannelDegraded) {
+		t.Errorf("a channel whose whole ladder is starved and unfillable never reported %s; "+
+			"states: %v", monitor.ChannelDegraded, run.states.states)
+	}
+}
+
+// unfillableSlate refuses every target it is asked about. It is a stub, which the
+// rest of this file deliberately is not, because the refusal is the subject:
+// internal/slate answers for both codecs the committed capture carries, so no
+// capture reaches this path.
+type unfillableSlate struct {
+	// generated counts the Generate calls that got past Supports. It is read
+	// once Drain has returned, which is the same barrier every other reading in
+	// this file is taken behind.
+	generated int
+}
+
+func (*unfillableSlate) Supports(api.SlateTarget) bool { return false }
+
+func (u *unfillableSlate) Generate(api.SlateTarget, api.SlateSpan) ([]api.MediaUnit, error) {
+	u.generated++
+	return nil, api.ErrUnsupportedCodec
+}
+
+// TestAPartlyUnfillableLadderReportsBothHalves is the case that decides whether
+// #24's rule is a rule or a special case for the ladder nothing can fill.
+//
+// One track is refused and the rest are not, which is not a contrivance: the
+// refusals internal/slate actually makes are per track and mostly not about the
+// codec — an object type, a channel configuration, a sampling frequency against
+// the track's timescale — so an AVC/AAC channel with one 44.1 kHz audio
+// rendition is exactly this shape, and adding a codec backend would not change
+// it.
+//
+// The channel is DEGRADED, which it would also be with the audio *filled*, and
+// that is the point rather than a weakness: the channel-level word is one word
+// and AD-5 already spends it on the partial case. What separates the two
+// channels is everything beside it — three renditions producing slate and one
+// producing nothing, every one of them flagged missing, and the missed-deadline
+// counter moving for the one the generator would not take. FILLER is the only
+// reading that would be flatly false, and it is what the old rule published.
+func TestAPartlyUnfillableLadderReportsBothHalves(t *testing.T) {
+	const refused api.TrackID = "a-main"
+
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		o.Slate = partialSlate{SlateGenerator: o.Slate, refuse: refused}
+	})
+	run.feed(ladderFixture(readFixture(t)))
+	// Waiting for each tick to be taken rather than on a fixed barrier: three
+	// renditions are encoding slate here, and a run that let the scripted clock
+	// outrun the sink would stop before the backstop had ruled on anything.
+	run.starve(4 * lastArrival)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if run.states.sawState(monitor.ChannelFiller) {
+		t.Errorf("a ladder with one rendition no generator will take reported %s; states: %v — "+
+			"%s is the whole-channel word and this channel is not wholly on slate",
+			monitor.ChannelFiller, run.states.states, monitor.ChannelFiller)
+	}
+	if !run.states.sawState(monitor.ChannelDegraded) {
+		t.Errorf("a ladder with one rendition on slate and one on nothing never reported %s; "+
+			"states: %v", monitor.ChannelDegraded, run.states.states)
+	}
+
+	if len(run.states.filled[refused]) != 0 {
+		t.Errorf("the refused track %s was filled at %v; a Supports that said no is the one "+
+			"answer fill.go asks for per Configuration", refused, run.states.filled[refused])
+	}
+	for _, track := range ladderTrackIDs() {
+		if track == refused {
+			continue
+		}
+		if len(run.states.filled[track]) == 0 {
+			t.Errorf("track %s produced no slate while %s was refused; one rendition the "+
+				"generator declines must not take the rest of the ladder off air", track, refused)
+		}
+	}
+	if run.states.firstMissed.IsZero() {
+		t.Errorf("nothing reached the deadline backstop while %s was starved and unfillable, so "+
+			"segments_missed_deadline_total cannot separate this channel from a filled one",
+			refused)
+	}
+}
+
+// TestAFillIsNamedBeforeItsFirstUnitIsDelivered is the ordering inside fillLost,
+// and it is invisible in every other test here because it only shows when a
+// whole ladder fills on one pass.
+//
+// A generated unit reaches the packager by the same deliver call an ingested one
+// does (AD-1), and deliver tells presence that track produced — so the pass that
+// fills the last starved track clears the last starvation clause on the channel.
+// A state not already told the generator is standing in therefore reads LIVE for
+// the instant between the last slate unit and the verdict that explains it, and
+// publishState writes that instant to the timeline: a channel that went live
+// while nothing real had arrived, in the durable log a view service replays.
+//
+// A transport loss is what makes it reachable. SourceLost is authoritative for
+// every track at once, so all four fill on one tick rather than one tick apart,
+// which is the case that has nobody left still starved to hold the channel
+// degraded while the rest are covered.
+func TestAFillIsNamedBeforeItsFirstUnitIsDelivered(t *testing.T) {
+	units := ladderFixture(readFixture(t))
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(fixtureSpan(units))
+	run.say(api.SourceLost)
+	run.starve(2 * lastArrival)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if !run.states.sawState(monitor.ChannelFiller) {
+		t.Fatalf("the ladder never reached %s after a transport loss; states: %v",
+			monitor.ChannelFiller, run.states.states)
+	}
+	for i, state := range run.states.states {
+		if i > 0 && state == monitor.ChannelLive {
+			t.Errorf("the channel read %s again while nothing real was arriving; states: %v — a "+
+				"fill named after its own units are delivered walks the channel through it",
+				monitor.ChannelLive, run.states.states)
+		}
+	}
+}
+
+// partialSlate is the real generator with one track hidden from it. Everything
+// but the named track is answered by internal/slate over the capture's own
+// parameter sets, so what this stub contributes is one refusal and nothing else
+// — and it refuses at Supports, which is where every refusal internal/slate
+// makes about a Configuration is made.
+type partialSlate struct {
+	api.SlateGenerator
+	refuse api.TrackID
+}
+
+func (p partialSlate) Supports(target api.SlateTarget) bool {
+	return target.Track != p.refuse && p.SlateGenerator.Supports(target)
+}
+
+func (p partialSlate) Generate(target api.SlateTarget, span api.SlateSpan) ([]api.MediaUnit, error) {
+	if target.Track == p.refuse {
+		return nil, api.ErrUnsupportedCodec
+	}
+	return p.SlateGenerator.Generate(target, span)
+}
+
 // TestASlateChannelStaysFresh is the criterion that says what filler is *for*. A
 // channel on slate is producing, so segment_freshness_seconds — MON-11's primary
 // liveness SLI — must stay under one segment duration for every track throughout
@@ -494,9 +742,9 @@ func TestASlateChannelStaysFresh(t *testing.T) {
 	// Measured from the point the fill is established: the span between the input
 	// dying and the loss timeout expiring is the wait GEN-7 is configured to take,
 	// and filler does not claim to cover it.
-	run.starveUntilTaken(fillTimeout+2*sinkSegment, slateStep)
+	run.starve(fillTimeout + 2*sinkSegment)
 	watch.armedAt = run.clock.Now()
-	run.starveUntilTaken(span, slateStep)
+	run.starve(span)
 	until := run.clock.Now()
 	if err := run.stop(); err != nil {
 		t.Fatalf("Drain: %v", err)
@@ -585,6 +833,13 @@ func TestAFillCrossesAConfigurationBoundary(t *testing.T) {
 
 // originOver serves what a run wrote, so a test can read the documents a player
 // would rather than the store a test can see.
+//
+// Wired with the same generator the run filled with, because a node without one
+// is a node that answers 404 for every past filler position and would leave the
+// regeneration path — the one place the origin materialises rather than fetches
+// (internal/output's filler.go) — untested by every scenario in this package.
+// The chunk cadence is the sink's own, so a regenerated position is divided the
+// way the live one was.
 func originOver(t *testing.T, run *starvedRun) *output.Origin {
 	t.Helper()
 
@@ -593,6 +848,9 @@ func originOver(t *testing.T, run *starvedRun) *output.Origin {
 		Timeline: run.events,
 		Clock:    run.clock,
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+		Slate: func(api.ChannelID) output.SlateSource {
+			return output.SlateSource{Generator: slate.New(slate.Options{}), Chunk: 500 * time.Millisecond}
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)

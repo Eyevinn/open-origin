@@ -223,6 +223,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		// switchover uses — see fill.go's Conceal.
 		GOPPolicy: packager.Policy(s.options.Filler.GOPPolicy),
 		Conceal:   s,
+		Concealed: writer,
 	})
 	if err != nil {
 		// The writer already holds the channel's fence and has announced a

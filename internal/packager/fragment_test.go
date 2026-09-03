@@ -774,6 +774,9 @@ type recordingWriter struct {
 
 	// missing is every span RecordMissing was asked to keep.
 	missing []api.SegmentsMissing
+
+	// concealed is every position RecordConcealed was asked to keep.
+	concealed []api.SegmentConcealed
 }
 
 type segmentKey struct {
@@ -794,6 +797,7 @@ func newRecordingWriter() *recordingWriter {
 var (
 	_ api.OutputWriter = (*recordingWriter)(nil)
 	_ MissingRecorder  = (*recordingWriter)(nil)
+	_ ConcealRecorder  = (*recordingWriter)(nil)
 )
 
 // RecordMissing keeps every span CheckDeadlines reported, in the order it fired
@@ -803,6 +807,25 @@ var (
 func (w *recordingWriter) RecordMissing(event api.SegmentsMissing) error {
 	w.missing = append(w.missing, event)
 	return nil
+}
+
+// RecordConcealed keeps every position GEN-8 completed short, for the same
+// reason and on the same double: *output.Writer satisfies both recorders.
+func (w *recordingWriter) RecordConcealed(event api.SegmentConcealed) error {
+	w.concealed = append(w.concealed, event)
+	return nil
+}
+
+// concealedOn lists what was recorded for one track, in the order it was
+// recorded.
+func (w *recordingWriter) concealedOn(track api.TrackID) []api.SegmentConcealed {
+	var out []api.SegmentConcealed
+	for _, event := range w.concealed {
+		if event.Track == track {
+			out = append(out, event)
+		}
+	}
+	return out
 }
 
 func (w *recordingWriter) segment(track api.TrackID, seg int64) ([]byte, bool) {
@@ -1082,12 +1105,19 @@ func TestADeadRenditionStopsProducingWhileHealthyOnesKeepCompleting(t *testing.T
 
 // --- the deadline backstop --------------------------------------------------
 
-// TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt is PKG-5: the only
-// closer before this phase was the next segment's first unit, so a track that
-// stalls mid-segment left it open forever. The deadline backstop closes it
-// short, reports the miss, and records the span on the timeline — the fact
-// EXT-X-GAP and SegmentTimeline both render from.
-func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt(t *testing.T) {
+// TestCheckDeadlinesCompletesAStalledSegmentAndRecordsWhatFollowsIt is PKG-5:
+// the only closer before this phase was the next segment's first unit, so a
+// track that stalls mid-segment left it open forever. The deadline backstop
+// closes it short, reports the miss, and records a span on the timeline — the
+// fact EXT-X-GAP and SegmentTimeline both render from.
+//
+// The span begins at the position *after* the stalled one, and that is the
+// assertion with teeth here. The stalled position was completed with the media
+// that did arrive in it: it is in the store and the origin serves it, so a span
+// covering it would be an EXT-X-GAP over bytes a client can fetch — the shape
+// closeSegment's own comment records as fatal to hls.js (#21). Its deadline was
+// still missed, and SegmentMissed still says so.
+func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsWhatFollowsIt(t *testing.T) {
 	written := newRecordingWriter()
 	reported := &recordingReporter{}
 	media, err := New(Options{
@@ -1149,21 +1179,12 @@ func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt(t *testing.T) {
 		t.Errorf("SegmentMissed was not reported for v720/%d, saw %v", openSeg, reported.missed)
 	}
 
-	foundEvent := false
-	for _, event := range written.missing {
-		if event.Track == "v720" && event.From == openSeg && event.To == openSeg+1 {
-			foundEvent = true
-			if event.ConfigID != 9 {
-				t.Errorf("the recorded span carries ConfigID %d, want 9 (the unit's own)", event.ConfigID)
-			}
-			if !event.Detected.Equal(past) {
-				t.Errorf("Detected = %s, want the instant the deadline actually fired (%s)", event.Detected, past)
-			}
-		}
+	if _, complete := written.segment("v720", openSeg); !complete {
+		t.Fatal("the stalled position is not in the store, so what follows is not what this test measures")
 	}
-	if !foundEvent {
-		t.Errorf("no SegmentsMissing{Track: v720, From: %d, To: %d} was recorded; got %+v",
-			openSeg, openSeg+1, written.missing)
+	if len(written.missing) != 0 {
+		t.Errorf("closing the stalled position recorded %+v; it is in the store and the origin serves "+
+			"it, so nothing may call it missing", written.missing)
 	}
 
 	// Calling it again before the *next* position's own deadline must not
@@ -1175,6 +1196,38 @@ func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt(t *testing.T) {
 	}
 	if len(reported.missed) != before {
 		t.Errorf("a call before the next position's deadline reported something new: %v", reported.missed)
+	}
+
+	// The first position with nothing in it at all is where the span belongs,
+	// and it becomes due one d plus the grace after the stalled one did.
+	absent := openSeg + 1
+	dueForAbsent := past.Add(2 * time.Second)
+	if err := media.CheckDeadlines(dueForAbsent); err != nil {
+		t.Fatalf("CheckDeadlines past the next position's deadline: %v", err)
+	}
+
+	foundEvent := false
+	for _, event := range written.missing {
+		if event.Track == "v720" && event.From == absent && event.To == absent+1 {
+			foundEvent = true
+			if event.ConfigID != 9 {
+				t.Errorf("the recorded span carries ConfigID %d, want 9 (the unit's own)", event.ConfigID)
+			}
+			if !event.Detected.Equal(dueForAbsent) {
+				t.Errorf("Detected = %s, want the instant the deadline actually fired (%s)",
+					event.Detected, dueForAbsent)
+			}
+		}
+	}
+	if !foundEvent {
+		t.Errorf("no SegmentsMissing{Track: v720, From: %d, To: %d} was recorded; got %+v",
+			absent, absent+1, written.missing)
+	}
+	for _, event := range written.missing {
+		if event.Track == "v720" && event.From <= openSeg && openSeg < event.To {
+			t.Errorf("the recorded span %+v covers position %d, which the backstop completed short "+
+				"and the origin serves 200 for", event, openSeg)
+		}
 	}
 
 	// But the track never actually recovers, so calling it much later must
@@ -1194,7 +1247,7 @@ func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsIt(t *testing.T) {
 
 	v720Rows := 0
 	for _, event := range written.missing {
-		if event.Track == "v720" && event.From == openSeg {
+		if event.Track == "v720" && event.From == absent {
 			v720Rows++
 		}
 	}
@@ -1377,8 +1430,9 @@ func TestCheckDeadlinesKeepsReportingATrackThatStopsEntirely(t *testing.T) {
 	if rows != 1 {
 		t.Errorf("v720's missing span was recorded as %d rows, want exactly 1 while it stays open", rows)
 	}
-	if recorded.From != openSeg {
-		t.Errorf("the span starts at %d, want openSeg=%d", recorded.From, openSeg)
+	if recorded.From != openSeg+1 {
+		t.Errorf("the span starts at %d, want the first position with nothing in it, %d: openSeg "+
+			"itself was completed short with the media that had arrived in it", recorded.From, openSeg+1)
 	}
 }
 
@@ -1538,8 +1592,10 @@ func TestRecoveringAmendsTheSpanExactlyOnce(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("v720's outage was recorded as %d rows, want exactly 2 (open, then close): %+v", len(rows), rows)
 	}
-	if rows[0].From != openSeg || rows[1].From != openSeg {
-		t.Errorf("the open and close rows disagree about From: %+v", rows)
+	// openSeg+1 and not openSeg: the backstop completed openSeg short with the
+	// media it held, so the span begins at the first position that has nothing.
+	if rows[0].From != openSeg+1 || rows[1].From != openSeg+1 {
+		t.Errorf("the open and close rows want From=%d and are %+v", openSeg+1, rows)
 	}
 	if rows[1].To != recovered {
 		t.Errorf("the close row's To is %d, want the recovering segment %d", rows[1].To, recovered)
@@ -1757,6 +1813,19 @@ func TestARefusedSegmentStaysInsideTheMissingSpan(t *testing.T) {
 			"ordinary listed segment that 404s, which is fatal to hls.js on a single-rendition channel.\n"+
 			"v720's recorded spans: %v", refusedSeg, rows)
 	}
+
+	// And the span reads as *closed*, which is a second row and not a detail of
+	// the log. Every renderer tells a growing span from a settled one by the row
+	// count and extends the growing one to the backstop's frontier
+	// (timing.MissingSegments), so this span — which opened and closed inside one
+	// completion — stated once would be extended over the positions written
+	// above it. Measured live as fourteen consecutive filled audio positions
+	// behind an EXT-X-GAP.
+	if len(rows) < 2 {
+		t.Errorf("v720's span is recorded in %d row(s) (%v); a span whose extent is final needs the "+
+			"second row, or a renderer extends it past the segments this completion wrote",
+			len(rows), rows)
+	}
 }
 
 // TestTheBackstopDoesNotRejudgeProducedPositions pins the cursor the deadline
@@ -1870,17 +1939,23 @@ func TestTheBackstopDoesNotRejudgeProducedPositions(t *testing.T) {
 			opens = append(opens, row.From)
 		}
 	}
-	if len(opens) != 2 {
-		t.Fatalf("v720 opened %d spans (%v), want two — one per event", len(opens), opens)
+	// One span, not two. The planting firing completed firstSegment short with
+	// the media it held, so that position is in the store and the origin serves
+	// it — a span there is an EXT-X-GAP over fetchable bytes (#21). The refusal
+	// is the only event that leaves a position absent.
+	if len(opens) != 1 {
+		t.Fatalf("v720 opened %d spans (%v), want one — the refused position", len(opens), opens)
 	}
-	if opens[0] != firstSegment {
-		t.Errorf("the first span opened at %d, want the position the backstop completed short, %d",
-			opens[0], firstSegment)
-	}
-	if opens[1] != refusedSeg {
-		t.Errorf("the second span opened at %d, want the refused position %d: positions %d..%d completed "+
+	if opens[0] != refusedSeg {
+		t.Errorf("the span opened at %d, want the refused position %d: positions %d..%d completed "+
 			"the ordinary way and the store is holding them, so nothing may call them missing",
-			opens[1], refusedSeg, firstSegment+1, refusedSeg-1)
+			opens[0], refusedSeg, firstSegment, refusedSeg-1)
+	}
+	for _, row := range written.missing {
+		if row.Track == "v720" && row.From <= firstSegment && firstSegment < row.To {
+			t.Errorf("the recorded span %+v covers position %d, which the backstop completed short "+
+				"and the store holds", row, firstSegment)
+		}
 	}
 	for _, missed := range reported.missed {
 		for seg := firstSegment + 1; seg < refusedSeg; seg++ {
@@ -2092,12 +2167,24 @@ func TestAConfigurationEndingMidOutageSettlesThePositionsTheGraceWithheld(t *tes
 			covered[seg] = true
 		}
 	}
-	for seg := openSeg; seg < handover; seg++ {
+	for seg := openSeg + 1; seg < handover; seg++ {
 		if !covered[seg] {
 			t.Errorf("position %d is inside the ending Configuration's run, was never produced, and no "+
 				"recorded span covers it — a playlist lists it bare, which is fatal to hls.js on a "+
 				"rendition with no alternate.\nv720's recorded spans: %v", seg, rows)
 		}
+	}
+
+	// And not openSeg, which is the other half of the same rule. The backstop
+	// completed it short with the media that had arrived in it, so it is in the
+	// store and the origin serves it: marking it would be an EXT-X-GAP over
+	// bytes a client can fetch (#21).
+	if _, complete := written.segment("v720", openSeg); !complete {
+		t.Fatalf("position %d is not in the store — the test's own premise", openSeg)
+	}
+	if covered[openSeg] {
+		t.Errorf("the ending Configuration called position %d missing while the store holds it "+
+			"complete:\n%v", openSeg, rows)
 	}
 
 	// And not one position further. The cell the Configuration ends in belongs

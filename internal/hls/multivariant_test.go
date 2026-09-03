@@ -39,6 +39,12 @@ var firstSegment = renderEpoch.Unix() / 2
 // progress that must not be listed.
 var viewInstant6s = renderEpoch.Add(6 * time.Second)
 
+// viewInstant10s is five complete segments in, which is the earliest instant at
+// which the deadline backstop can have ruled on a position the fixture's own
+// window does not begin with: its grace is timing.DeadlineGraceSegments, so a
+// still-open span reaches firstSegment+2 here and no further.
+var viewInstant10s = renderEpoch.Add(10 * time.Second)
+
 func TestTheRegistryAnswersForBothHLSDocuments(t *testing.T) {
 	registered := api.RegisteredProtocols()
 

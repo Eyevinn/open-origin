@@ -105,6 +105,13 @@ type slateState struct {
 	// HEVC ladder is then refused once instead of on every tick of the outage.
 	fillable map[api.TrackID]bool
 
+	// covered is the tracks the generator is standing in for, which is the
+	// half of the detector's verdict channel_state is told about (see
+	// covered). It is rewritten in place rather than allocated per tick, on
+	// this file's ownership rule: the sink's consume loop is the only thing
+	// that fills, and presence.fill reads it and keeps nothing.
+	covered map[api.TrackID]bool
+
 	// open is whether a filler span is recorded open on the timeline, and
 	// through is the position after the last one any track filled — the
 	// instant FillerClosed names.
@@ -130,6 +137,7 @@ func newSlateState() slateState {
 		fills:    map[api.TrackID]*slateFill{},
 		produced: map[api.TrackID]int64{},
 		fillable: map[api.TrackID]bool{},
+		covered:  map[api.TrackID]bool{},
 	}
 }
 
@@ -147,8 +155,43 @@ func (s *Sink) fillLost(now time.Time) error {
 		return nil
 	}
 	verdict := s.detector.evaluate(now, s.presence.starving())
-	s.presence.fill(verdict.Tracks)
+
+	// The state is told what the generator covers rather than what the detector
+	// chose, which is #24 — see covered.
+	//
+	// Before the pass and not after it, which is the one ordering that works.
+	// Every generated unit reaches presence.saw through deliver and clears the
+	// starvation clauses the fill was declared on, so a track not yet flagged
+	// filled would walk the channel through LIVE on its way to FILLER and write
+	// that transition to the timeline. Nothing is lost by asking early: the
+	// refusals are Supports', collected once when this Configuration opened, and
+	// a generator whose Generate declines what its own Supports accepted has
+	// already broken the seam's contract (api.SlateGenerator). fillOpen still
+	// handles it, and the state follows one tick later on the fillable it
+	// narrows there.
+	s.presence.fill(s.covered(verdict))
 	return s.fillTracks(verdict, now)
+}
+
+// covered is the tracks the generator is actually standing in for: the detector
+// reached for it and this Configuration's Supports accepted the target.
+//
+// It is the distinction #24 turns on. A decision to fill and a fill are
+// different events — the first is evidence about the input, the second is a
+// statement about the output — and channel_state names what is going out, so it
+// is this and not verdict.Tracks that reaches presence. A ladder no generator
+// supports produces nothing however certain loss.go is that it wants filling,
+// and the state has to say so; see presence.go's fill.
+//
+// A channel with no generator at all needs no clause of its own: adoptFills
+// clears fillable before it looks at the seam, so an absent generator is the
+// same empty answer a refusing one gives.
+func (s *Sink) covered(verdict fill) map[api.TrackID]bool {
+	clear(s.slate.covered)
+	for track := range verdict.Tracks {
+		s.slate.covered[track] = verdict.Filled(track) && s.slate.fillable[track]
+	}
+	return s.slate.covered
 }
 
 // fillTracks sources every track the detector named from the generator, up to the
@@ -267,6 +310,14 @@ func (s *Sink) fillOpen(track trackSpec, open *slateFill, edge int64) error {
 			// asking again every tick of the outage would be the same refusal
 			// at the cadence of the poll. The track stays starved and stays
 			// flagged missing, which is what an operator reads.
+			//
+			// Reaching here at all means Generate declined what Supports
+			// accepted, which the seam says it will not do. So the state was
+			// told this track was covered and is wrong until the next tick
+			// reads the fillable narrowed here — half a segment, on a generator
+			// that already broke its own contract, and the alternative is
+			// telling presence twice a tick on every healthy channel to catch
+			// it (see fillLost).
 			s.slate.fillable[track.id] = false
 			delete(s.slate.fills, track.id)
 			return nil
@@ -329,33 +380,50 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 // the ingest produced, so the filled run abuts the live one and neither protocol
 // has a gap to advertise.
 //
-// Bounded below by the loss timeout, which is the only span a fill is ever
-// responsible for. The channel spent it deciding, so it is the channel's to
-// repair; a position older than that went missing for a reason this file did not
-// cause and cannot repair, the packager's backstop has already recorded it as a
-// missing span (PKG-5), and reaching further back would be writing into
-// positions the renderers have already published as absent. At the schema's
-// default of two segments the bound is exactly the backstop's own grace, which is
-// why the default configuration leaves no hole at all.
+// Bounded below by the deadline backstop's own grace, which is the only span a
+// fill is ever responsible for. The channel spent it deciding, so it is the
+// channel's to repair; a position older than that has already been judged by the
+// backstop and recorded as a missing span (PKG-5), and writing into it would put
+// bytes behind an EXT-X-GAP a client was told to skip and make the renderers take
+// the mark back when the span closes (#21). At the schema's default loss timeout
+// — two segments, the same number — the bound is where it always was and the
+// default configuration still leaves no hole at all; a longer timeout leaves the
+// positions the backstop reached first as the hole they were recorded to be,
+// rather than filling them behind their own marker.
+//
+// Except at a handover the ingest never reached, which is the one place the
+// argument above inverts. A Configuration that has produced nothing has had
+// nothing judged — the backstop has no position established to be overdue about
+// — while both documents advertise its run from its handover, floored by the
+// watermark it seeded there. So the positions between that handover and the
+// live edge are advertised and are nobody's to write but this one's, and a fill
+// starting above them is a cold-started channel serving 404 for its own first
+// position (#23).
 func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
+	at, produced := s.slate.produced[track]
 	from := edge
-	if at, produced := s.slate.produced[track]; produced && at+1 < from {
+	if produced && at+1 < from {
 		from = at + 1
 	}
 	if oldest := edge - s.fillBacklog(); from < oldest {
 		from = oldest
 	}
+	if handover := s.current.handover; from > handover && (!produced || at < handover) {
+		from = handover
+	}
 	return from
 }
 
-// fillBacklog is the loss timeout in whole grid positions, and never negative: a
-// channel with no clock-driven timeout fills from the position it is in.
+// fillBacklog is how far back a fill reaches, in whole grid positions: the loss
+// timeout, and never further than the backstop's grace, which is where the
+// positions it has already ruled on begin. Never negative: a channel with no
+// clock-driven timeout fills from the position it is in.
 func (s *Sink) fillBacklog() int64 {
 	segment := s.segmentDuration()
 	if s.options.Filler.LossTimeout <= 0 || segment <= 0 {
 		return 0
 	}
-	return int64(s.options.Filler.LossTimeout / segment)
+	return min(int64(s.options.Filler.LossTimeout/segment), timing.DeadlineGraceSegments)
 }
 
 // elapsed is what the overlay clock reads at a position: the wall-clock span

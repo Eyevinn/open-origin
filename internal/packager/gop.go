@@ -3,6 +3,7 @@ package packager
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
@@ -133,6 +134,18 @@ type Concealer interface {
 	Conceal(request Concealment) ([]api.MediaUnit, error)
 }
 
+// ConcealRecorder is where a concealed position lands on the timeline, and it is
+// the whole of GEN-8's "visible rather than silent" clause.
+//
+// It is a second narrow consumer's interface beside MissingRecorder rather than
+// a method on either of them, for MissingRecorder's own reason: this package
+// asks for the one method it needs, the dependency runs the other way, and
+// nothing here learns what a timeline is. The concrete *output.Writer satisfies
+// both structurally.
+type ConcealRecorder interface {
+	RecordConcealed(event api.SegmentConcealed) error
+}
+
 // lostFrames reports whether a decode-time step is a hole rather than jitter.
 //
 // One whole frame is the boundary, and it is the boundary ADR-0008 draws:
@@ -198,10 +211,18 @@ func (f *fragmenter) conceal() error {
 		return nil
 	}
 
-	if f.packager.policy == PolicyShort || f.packager.conceal == nil {
-		// Short is the default and the fallback both. A channel with no
-		// concealer configured publishes what decodes, which is the answer
-		// that invents nothing.
+	// Short is the default and the fallback both. A channel with no concealer
+	// configured publishes what decodes, which is the answer that invents
+	// nothing — so it is the policy this position was *answered* with, whatever
+	// the operator configured, and it is that answer the row below states.
+	policy := f.packager.policy
+	if policy == "" || f.packager.conceal == nil {
+		policy = PolicyShort
+	}
+	if err := f.recordConcealed(policy, end-f.segEnd); err != nil {
+		return err
+	}
+	if policy == PolicyShort {
 		return nil
 	}
 
@@ -213,7 +234,7 @@ func (f *fragmenter) conceal() error {
 		To:        end,
 		Last:      f.lastPayload,
 		Step:      f.lastDuration,
-		Policy:    f.packager.policy,
+		Policy:    policy,
 	})
 	if err != nil {
 		return fmt.Errorf("packager: concealing segment %d of %s: %w", f.openSeg, f.spec.ID, err)
@@ -251,4 +272,31 @@ func (f *fragmenter) conceal() error {
 		at += step
 	}
 	return nil
+}
+
+// recordConcealed puts one concealed position on the timeline: the row that
+// makes GEN-8's choice visible instead of leaving it to a counter.
+//
+// It is appended before the concealing frames are asked for rather than after
+// they land, because what the row states is the shortfall the arithmetic
+// measured and the answer that was applied to it — both of which are settled
+// here. A generator that then hands back fewer frames than the span needed has
+// published short, which is what the seam's own contract says returning nothing
+// means, and the row already says the media stopped this far short.
+//
+// The shortfall crosses into wall-clock time here and not on the wire, because
+// this is the one place that holds both the tick count and the timescale it is
+// counted in.
+func (f *fragmenter) recordConcealed(policy Policy, shortfall int64) error {
+	if f.packager.concealed == nil || f.spec.Timescale <= 0 {
+		return nil
+	}
+	return f.packager.concealed.RecordConcealed(api.SegmentConcealed{
+		ConfigID:  f.configID,
+		Track:     f.spec.ID,
+		Position:  f.openSeg,
+		Policy:    api.ConcealPolicy(policy),
+		Shortfall: time.Duration(shortfall) * time.Second / time.Duration(f.spec.Timescale),
+		Concealed: f.packager.clk.Now(),
+	})
 }

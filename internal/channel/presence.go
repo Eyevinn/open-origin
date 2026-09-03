@@ -70,15 +70,43 @@ import (
 // not taken: it would spend pkg/api vocabulary on a distinction whose two sides
 // page the same operator with the same response.
 //
-// That is what fill is, and the condition attached to it is the whole of the
-// paragraph above: FILLER is reported for a track set the loss detector has
-// decided to fill, and never for one that is merely starved. Starvation is
-// evidence about the input; the fill decision is a statement about the output,
-// and only the second can say what is going out. So a channel whose ladder dies
-// still reads DEGRADED until loss.go's timeout and hysteresis have run, and it
-// reads FILLER from the moment they have — including before the first slate unit
-// arrives, because by then the channel has committed to producing one and the
-// decision is what an operator is watching for.
+// That is what fill is, and the condition attached to it has two halves.
+//
+// The first is the whole of the paragraph above: FILLER is reported for a track
+// set something has decided to fill, and never for one that is merely starved.
+// Starvation is evidence about the input; a fill is a statement about the
+// output, and only the second can say what is going out.
+//
+// The second half is that the decision is not the fill, and reporting the first
+// as though it were the second was the same lie in a smaller place (#24).
+// loss.go decides which tracks to reach for the generator over; fill.go then
+// discovers which of them the generator will take, and a Configuration it
+// refuses — an HEVC ladder, a 44.1 kHz audio track, any of internal/slate's
+// categorical refusals — is a decision that produced nothing. So what arrives
+// here is fill.go's answer and not loss.go's: the tracks the generator is
+// standing in for, which is the only one of the two that is about the output.
+//
+// A wholly unfillable ladder therefore reads DEGRADED, which is the broad word
+// M1 gave a starved channel and is here for the same reason: a state that names
+// what is being served while nothing is being served is worse than a state that
+// is broad. That is not a hole in the vocabulary. DEGRADED beside a per-track
+// gauge raised on every rendition says "this channel is serving none of its
+// tracks", and it is segments_missed_deadline_total that separates that channel
+// from a filled one — it moves on the first and stays flat on the second, which
+// is what MON-11's closing sentence about a channel silently dead on filler now
+// rests on. FILLER would say the opposite of all of it.
+//
+// So a channel whose ladder dies still reads DEGRADED until loss.go's timeout
+// and hysteresis have run, and it reads FILLER from the moment they have and the
+// generator has accepted this Configuration — still before the first slate unit
+// arrives, because what is left between the two is a Generate call on a target
+// already answered for, and the decision is what an operator is watching for.
+//
+// One place still opens on a decision alone: newPresence takes the fill in force
+// across a generation boundary, before fill.go has asked the *new* format
+// whether it can be filled. It is a tick and not a condition — the first
+// fillLost narrows it — and closing it would mean asking Supports before the
+// generation that holds the track specs exists.
 //
 // DEGRADED narrows exactly as promised, and no further. It keeps the partial
 // case, which AD-5 makes the common one: video live and audio filled is a
@@ -138,12 +166,14 @@ type presence struct {
 	// last produced. Recovery clears it on the next accepted unit.
 	stalled map[api.TrackID]bool
 
-	// filled is which tracks the loss detector has switched to the generator
-	// (GEN-7). It is set from outside rather than derived here, because the
-	// thresholds that produce it are the operator's and this file's clauses are
-	// the node's: presence says a track is not producing, loss.go says how long
-	// the channel puts up with that, and one of the two has to be downstream of
-	// the other for the pair to agree.
+	// filled is which tracks the generator is standing in for (GEN-7/GEN-4) —
+	// the decision loss.go took *and* fill.go carried out, never the decision
+	// alone. It is set from outside rather than derived here, because neither
+	// half of it is this file's: the thresholds that reach for the generator are
+	// the operator's and the refusals are the codec's, while this file's clauses
+	// are the node's. presence says a track is not producing, loss.go says how
+	// long the channel puts up with that, fill.go says what could be done about
+	// it, and each has to be downstream of the last for the three to agree.
 	filled map[api.TrackID]bool
 
 	// missed is the later packager verdict. It remains separate from stalled so
@@ -270,9 +300,14 @@ func (p *presence) checkStarvation(now time.Time, silenceAfter time.Duration) {
 // contract, like every other map handed across an edge in this package.
 func (p *presence) starving() map[api.TrackID]bool { return p.missing }
 
-// fill records the loss detector's per-track decision and reassesses.
+// fill records which tracks the generator is standing in for and reassesses.
 //
-// The map is the detector's and is only read here. Tracks the Configuration does
+// Standing in for, not chosen to stand in for: this is fill.go's covered and not
+// loss.go's verdict, and the head comment's second half is why. A detector that
+// reached for a generator which refused the target has changed nothing about
+// what is going out, and channel_state is a statement about what is going out.
+//
+// The map is the caller's and is only read here. Tracks the Configuration does
 // not declare are ignored for the same reason missedDeadline's are: reassess
 // walks the declared set and never this map's keys, so nothing outside the
 // generation can invent a track into it.

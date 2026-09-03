@@ -509,6 +509,24 @@ func (w *Writer) RecordMissing(event api.SegmentsMissing) error {
 	return w.record(event)
 }
 
+// RecordConcealed appends a position the packager completed short of its
+// boundary, whatever covered the remainder (GEN-8).
+//
+// It is here for RecordMissing's reason and shares its posture exactly: the
+// frozen writer interface decides protocol shape, and a concealed position is a
+// channel-level fact about the packaging that no protocol renders. Nothing on
+// the read side reads these rows — a short position is legal in both manifest
+// views — so this is where the fact stops being only a counter.
+func (w *Writer) RecordConcealed(event api.SegmentConcealed) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return nil
+	}
+	return w.record(event)
+}
+
 // record appends events to the timeline in the caller's order.
 //
 // The caller must hold w.mu, so the appended order is the recorded order.

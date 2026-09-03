@@ -91,6 +91,18 @@ import (
 // silence) both end up with every track filled and the channel in FILLER. The
 // second is slower by the loss timeout, and that is the only difference.
 //
+// "Filled" there is this file's decision, and the decision is not yet the
+// channel's state. Everything below answers whether the channel should reach for
+// the generator; whether the generator takes the target is fill.go's to
+// discover, and channel_state names what is going out — so what presence reports
+// FILLER on is the tracks the generator actually stood in for (fill.go's
+// covered, presence.go's fill). A ladder no generator supports reaches both
+// paths' end and reads DEGRADED, with nothing produced and
+// segments_missed_deadline_total moving, however certain this file is that it
+// wants filling. The two words coincide on every channel slate can cover, which
+// is why this file may go on stating its thresholds in FILLER's vocabulary
+// without being what publishes it.
+//
 // Both paths are reachable from a running channel, which they were not until
 // #14: internal/hub forks the source's event stream, so the sink's consume loop
 // folds every api.SourceEvent in here before it evaluates (see sourceSaid). The

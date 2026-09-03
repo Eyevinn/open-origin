@@ -78,6 +78,12 @@ type scriptedTicker struct {
 	interval time.Duration
 	next     time.Time
 	ticks    chan time.Time
+
+	// last is the instant most recently fired, or the zero time on a ticker
+	// that has not fired yet. SettleTicks hands it back to prove the consumer
+	// has come round its loop again; a ticker that has never fired has nothing
+	// to hand back and must not invent one.
+	last time.Time
 }
 
 func (t *scriptedTicker) Ticks() <-chan time.Time { return t.ticks }
@@ -105,6 +111,7 @@ func (t *scriptedTicker) fire(now time.Time) {
 		case t.ticks <- t.next:
 		default:
 		}
+		t.last = t.next
 		t.next = t.next.Add(t.interval)
 	}
 }
@@ -125,7 +132,10 @@ func (t *scriptedTicker) fire(now time.Time) {
 //
 // It is not a claim that the tick has been *processed* — only that it has been
 // received, which is what stops the next one being dropped. Every instant a
-// caller then asserts on still comes off the scripted clock.
+// caller then asserts on still comes off the scripted clock. A caller that
+// needs the stronger fact — the consumer is done with the tick, so nothing it
+// reads off the clock next belongs to a later instant — wants SettleTicks
+// below, and #20 is what the difference cost.
 func (c *ScriptedClock) PendingTicks() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -135,4 +145,94 @@ func (c *ScriptedClock) PendingTicks() int {
 		pending += len(t.ticks)
 	}
 	return pending
+}
+
+// Tickers reports how many cadences this clock has handed out and not had
+// stopped.
+//
+// It answers a question PendingTicks cannot: a clock with no ticker registered
+// yet is indistinguishable from one whose every tick has been taken, and a test
+// that started stepping before the stage it drives had asked for its cadence
+// would advance the whole run past the stage's first tick. What it is for is
+// waiting until the consumer exists, once, before the stepping begins.
+func (c *ScriptedClock) Tickers() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.tickers)
+}
+
+// SettleTicks blocks until every tick this clock has delivered has been
+// *processed* rather than merely received, and reports whether it got there
+// inside timeout.
+//
+// PendingTicks answers the smaller question — has the tick been taken — which
+// is what stops the next one being dropped. It says nothing about whether the
+// consumer is done with it, and the difference is one whole poll's work. Two
+// failures on a contended runner are that difference (#20):
+//
+//   - A stage that reads the tick and then reads the clock while acting on it
+//     sees an instant the test has already moved past, so a completion the
+//     product timed to the tick's own instant is recorded a step late. A
+//     cadence measured off those stamps reads a stall the product never had.
+//   - A document read at that moment shows the tick half applied: the part of
+//     the poll that had run, and not the part that had not.
+//
+// Both are the harness lying about the product, and neither is reachable when
+// the clock only moves between whole polls. That is what this waits for.
+//
+// The proof is the consumer's own next receive. A ticker holds one value and is
+// read from a single loop, so a second value the consumer accepts is a second
+// trip round that loop — which it cannot make until the first tick is
+// finished. So this hands each ticker its last instant back and waits for that
+// to be taken too.
+//
+// The duplicate is a poll at an instant already polled. Everything a cadence
+// consumer does with a tick is a function of the instant the tick carries and
+// of state the first pass already brought up to date, so the second pass has
+// nothing left to do — which is the same property that lets a real ticker drop
+// ticks on a slow reader at all. What it costs is one extra no-op poll per
+// step; what it buys is that scripted time never moves through a consumer's
+// hands.
+//
+// The one thing it does not wait for is the duplicate's own handling, and it
+// cannot: the receipt that proves the real tick is over is the moment the
+// duplicate's handling begins. That residue is exactly the no-op above — the
+// same instant, nothing left to act on — which is why the argument that the
+// duplicate is harmless is also the argument that this barrier is enough.
+func (c *ScriptedClock) SettleTicks(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	if !c.awaitTaken(deadline) {
+		return false
+	}
+	c.redeliver()
+	return c.awaitTaken(deadline)
+}
+
+// awaitTaken waits for every delivered tick to be taken, or for the deadline.
+func (c *ScriptedClock) awaitTaken(deadline time.Time) bool {
+	for c.PendingTicks() > 0 {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return true
+}
+
+// redeliver hands every ticker that has fired at least once its last instant
+// again. The send cannot block, for fire's reason: it holds the clock's mutex,
+// and a ticker whose consumer is behind is one whose buffer is already full.
+func (c *ScriptedClock) redeliver() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for _, t := range c.tickers {
+		if t.last.IsZero() {
+			continue
+		}
+		select {
+		case t.ticks <- t.last:
+		default:
+		}
+	}
 }

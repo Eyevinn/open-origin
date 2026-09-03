@@ -276,6 +276,22 @@ of seconds, so a channel on a 6 s grid waits 12 s instead of inheriting a 2 s ch
 missed segment is a late arrival; two is an input that is not coming, and that judgement is only
 meaningful in units of the grid.
 
+**Raising it above the default costs the head of the span, and this is the one sharp edge in the
+block.** A timeout longer than two segment durations leaves a band of positions — `lossTimeout` minus
+2·d, so three positions on a 2 s grid at `"10s"` — that are marked `EXT-X-GAP` and answer 404 rather
+than carrying slate. They are marked honestly and the marking is never withdrawn, so a player skips
+them or falls back to another rendition (ADR-0012); nothing is served that the manifest denies, and
+nothing is denied that the manifest offers. But they are a hole, at the front of exactly the outage
+the longer timeout was set to ride out.
+
+The reason is the deadline backstop. It rules a position missing once the clock is two positions past
+it, and the fill will not write below what the backstop has already judged — those two rules meeting
+at one number is what stops a gap ever being advertised over bytes the origin serves. A timeout
+longer than the backstop's grace hands the positions in between to the backstop before the fill is
+entitled to them. At the derived default the band is empty, which is why every example in
+`examples/` is unaffected. Issue #25 carries the measurements and the fix that would remove the edge
+rather than document it.
+
 Hysteresis is what keeps a flaky source from taking the audience between two sources at the rate of
 the fault. It is applied in both directions from a track's last transition, so "at most one
 transition per window per track" is a property of the machine rather than a hope about the input —
@@ -288,13 +304,18 @@ Both thresholds are evaluated on the tick the packager already runs twice per se
 timer and no separate goroutine, which is why every threshold is exercised against a scripted clock
 rather than by sleeping.
 
-**One deviation from the specification, and it costs latency rather than correctness.** GEN-7 and
-MEDIA-2 specify that a transport-level `SourceLost` — a closed socket — drives the switchover
-directly, since a closed socket is a fact rather than an inference. That path is written and tested
-in the detector but is **not wired to the running channel** (issue #14, open). Until it is, a killed
-encoder and a wedged one are detected the same way: by the silence itself, after `lossTimeout`. The
-end state is identical; reaching it takes a whole loss timeout — 2·d by default — longer than
-specified.
+**A transport-level loss is authoritative — where the transport can see one.** GEN-7 and MEDIA-2
+specify that `SourceLost` drives the switchover directly, since a closed socket is a fact rather than
+an inference, and since #14 that path is wired to the running channel: an event-bearing loss opens
+filler without waiting out `lossTimeout` at all.
+
+On UDP and RTP it almost never fires, and that is the transport rather than the wiring. They are
+connectionless: a sender that goes away produces no read error, the socket stays bound and silent,
+and there is nothing for the source to report. So on this milestone's transports the ordinary outage
+still travels the silence clause and still costs a full `lossTimeout` — a killed encoder and a wedged
+one are detected the same way, by the silence itself, and reach the same state. What the wiring buys
+today is bind failures, read failures and the rebind after each; it becomes the ordinary path with
+SRT and enhanced RTMP in M3.
 
 ### 6.2 What the slate looks like
 
@@ -417,7 +438,9 @@ property of the slate generator.
 feature from everything above and shares no state with it. The loss detector decides that a **track**
 has stopped, over seconds, on a clock. This decides that a **segment** fell short, at the instant it
 closes, on arithmetic — on a channel whose input is live and whose tracks are all present. It never
-consults the loss detector, and no `filler.opened` row is written for it.
+consults the loss detector, and no `filler.opened` row is written for it: a concealed position
+holds real media and is archived, so a filler row over it would tell a catch-up view to regenerate as
+slate a segment the archive already has.
 
 **What triggers it.** A missing reference frame, a partial GOP and a PTS gap all reach the packager
 as the same fact: a decode timeline that steps over a frame that never arrived. The test is one whole
@@ -458,6 +481,21 @@ rather than failing, because holding back a segment that contains real media ove
 failure would trade a short segment for no segment at all. In practice that also means `pad` and
 `splice` are AVC and AAC only, like the rest of this section: an HEVC channel that configures either
 one gets `short`.
+
+**What the timeline says.** Every position that falls short of its boundary is appended as a
+`segment.concealed` row carrying `{configID, track, position, policy, shortfall}`, in its own event
+kind — `concealed`, not `filler` and not `missing`, for the reason above and because a
+`segments.missing` row would put `EXT-X-GAP` over bytes the origin answers 200 for. The `policy` it
+names is the one that was **applied**, so a channel configured for `pad` on a codec nothing can pad
+records `short`, which is what actually happened. The `shortfall` is how much of the position the
+real media did not cover, stated as a duration; under `pad` and `splice` that remainder was then
+covered, and the row still reports what the encoder failed to send rather than what replaced it.
+
+Nothing renders from these rows — no manifest changes because of one — and that is deliberate: they
+are the operator's record of a choice that would otherwise exist only as a counter, which a
+monitoring window that has since rolled over cannot answer for. The trailing partial segment at a
+Configuration boundary is recorded the same way: it is the same choice, made because the numbering
+ended rather than because a frame was lost.
 
 Two boundaries worth knowing. A position that received nothing decodable at all is not concealed —
 there is nothing to continue, an invented position is not a position, and the missing-segment

@@ -106,13 +106,16 @@ func TestAMissingSpanOnOneTrackDoesNotBreakAnothers(t *testing.T) {
 	}
 }
 
-// TestAStillOpenSpanExtendsToTheLiveEdge mirrors internal/hls's own test of
-// the same name: internal/packager appends exactly one row while an outage
-// is ongoing, and this document must mark every expired position through
-// the live edge from that one row, not just the position its own To named
-// when it was appended.
-func TestAStillOpenSpanExtendsToTheLiveEdge(t *testing.T) {
-	in := input(renderEpoch.Add(8 * time.Second)) // segments 0,1,2,3 complete
+// TestAStillOpenSpanExtendsToTheBackstopsFrontier mirrors internal/hls's own
+// test of the same name: internal/packager appends exactly one row while an
+// outage is ongoing, and this document must mark the positions its own To had
+// not named when it was appended — as far as the backstop's grace can have
+// reached at the view instant, and no further (#21).
+func TestAStillOpenSpanExtendsToTheBackstopsFrontier(t *testing.T) {
+	in := input(renderEpoch.Add(10 * time.Second)) // segments 0..4 complete
+	// The track stopped after its first position, so the rest of the run is
+	// the span's rather than production's.
+	in.PackagedThrough = map[api.TrackID]int64{"v720": firstDashSegment}
 	in.Events = append(in.Events, api.SegmentsMissing{
 		ConfigID: 7, Track: "v720",
 		From: firstDashSegment + 1, To: firstDashSegment + 2,

@@ -8,8 +8,8 @@ import (
 // The timeline is the log ARC-3 makes manifests regenerable from: every
 // occurrence a manifest depends on — a Configuration opening, an Interval
 // opening or closing, a filler span, a key period, a discontinuity, an SCTE-35
-// cue, an EPG entry, a channel-state change, a missing span — is an appended
-// row, and nothing a renderer needs lives anywhere else.
+// cue, an EPG entry, a channel-state change, a concealed position, a missing
+// span — is an appended row, and nothing a renderer needs lives anywhere else.
 //
 // Two shape decisions in this file carry most of that weight.
 //
@@ -96,6 +96,36 @@ const (
 	// IntervalChannelStopped is the channel itself ending, which closes whatever
 	// span was open rather than leaving the log with an unterminated interval.
 	IntervalChannelStopped IntervalReason = "channel-stopped"
+)
+
+// ConcealPolicy is what covered the remainder of a position whose media stopped
+// short of it: nothing (short), the picture already on screen (pad), or the
+// generator's slate (splice). It is the operator's GEN-8 choice, in the
+// vocabulary the timeline records it in.
+//
+// It is a string for the reason ChannelState is: it is a wire value read by a
+// dashboard and by a view service that never linked against the packager the
+// choice was configured for.
+//
+// Stability: frozen
+//
+// Designed against: GEN-8 (the three answers to a partial or corrupt GOP),
+// ARC-3 (a channel's history records what was published, not only what
+// arrived), MON-11 (the operator-visible signal for a concealed position is not
+// only a counter).
+type ConcealPolicy string
+
+// The three GEN-8 answers.
+const (
+	// ConcealShort published what decoded and left the position under its
+	// nominal duration.
+	ConcealShort ConcealPolicy = "short"
+
+	// ConcealPad held the last decodable picture to the boundary.
+	ConcealPad ConcealPolicy = "pad"
+
+	// ConcealSplice filled the remainder from the slate generator.
+	ConcealSplice ConcealPolicy = "splice"
 )
 
 // Rational is an exact ratio — a frame rate, above all. Frame rates are carried
@@ -305,11 +335,13 @@ const (
 	// the row that opened it.
 	EventIntervalClosed EventType = "interval.closed"
 
-	// EventFillerOpened is dead air beginning: the span between two Intervals of
-	// one Configuration, materialised live as slate and never archived.
+	// EventFillerOpened is dead air beginning: a span of one Configuration
+	// served by the generator rather than by an ingest, materialised live as
+	// slate and never archived.
 	EventFillerOpened EventType = "filler.opened"
 
-	// EventFillerClosed is the input coming back.
+	// EventFillerClosed is the last filled track coming back, or the span's
+	// Configuration ending under it.
 	EventFillerClosed EventType = "filler.closed"
 
 	// EventProgramEntry is an EPG entry: a titled span on the channel wall
@@ -321,6 +353,10 @@ const (
 
 	// EventSegmentsMissing is a span the packager could not produce.
 	EventSegmentsMissing EventType = "segments.missing"
+
+	// EventSegmentConcealed is a position whose media stopped short of it and
+	// was concealed in-segment rather than escalated to a boundary.
+	EventSegmentConcealed EventType = "segment.concealed"
 )
 
 // EventKind is the coarse ARC-3 taxonomy: the families the event types fall
@@ -356,6 +392,16 @@ const (
 
 	// KindMissing is the missing-span family: a stalled track's deadline firing.
 	KindMissing EventKind = "missing"
+
+	// KindConcealed is the in-segment-concealment family: a position that fell
+	// short of its boundary and was covered rather than broken at.
+	//
+	// It is its own family and deliberately not KindFiller. A filler span holds
+	// no real media and is regenerated from the Configuration on read; a
+	// concealed position holds real media up to the damage and is archived
+	// whole, so a consumer that read the two as one would regenerate as slate a
+	// position the archive already holds.
+	KindConcealed EventKind = "concealed"
 )
 
 // TimelineEvent is one occurrence on a channel's timeline, and the taxonomy is
@@ -485,16 +531,27 @@ func (e IntervalClosed) At() time.Time { return e.Closed }
 
 func (e IntervalClosed) isTimelineEvent() {}
 
-// FillerOpened is dead air beginning — the span between two Intervals of one
-// Configuration. In live it is materialised as slate on the continuous grid, so
-// the timeline is unbroken; it is never archived, being a deterministic function
-// of the Configuration.
+// FillerOpened is dead air beginning: a span served by the generator rather than
+// by an ingest. Typically that is the outage between two Intervals of one
+// Configuration, but not only that — a span also precedes the *first* Interval
+// of a channel that opened before its first ingest (GEN-5), and an outage that
+// outlives the Configuration it began under is recorded as one span per
+// Configuration, because a span carries the configID it is regenerable from. It
+// is open while *any* declared track is filled, so it covers partial loss as
+// well as whole loss.
+//
+// In live it is materialised as slate on the continuous grid, so the timeline is
+// unbroken; it is never archived, being a deterministic function of the
+// Configuration.
 //
 // Stability: frozen
 //
-// Designed against: GEN-7 (input-loss switchover opens one), MEDIA-4 (a filler
-// span lies between Intervals of one Configuration), ARC-3 (a view regenerates
-// filler rather than reading it), ARC-2 (the archive stores real content only).
+// Designed against: GEN-7 (input-loss switchover opens one, on partial loss as
+// well as whole), GEN-5 (a cold-started channel opens one before it has an
+// Interval to lie between), MEDIA-4 (a span belongs to one Configuration, so an
+// outage crossing a boundary is recorded once per Configuration), ARC-3 (a view
+// regenerates filler rather than reading it), ARC-2 (the archive stores real
+// content only).
 type FillerOpened struct {
 	// ConfigID is the Configuration whose grid the filler continues.
 	ConfigID ConfigID `json:"configID"`
@@ -511,13 +568,16 @@ func (e FillerOpened) At() time.Time { return e.From }
 
 func (e FillerOpened) isTimelineEvent() {}
 
-// FillerClosed is the input coming back, ending the filler span.
+// FillerClosed is the fill ending: the last filled track taken back by an
+// ingest, or the Configuration the span belongs to ending under it — a
+// reconfiguration mid-outage closes the span here and the next Configuration
+// opens its own, so no span ever crosses a grid.
 //
 // Stability: frozen
 //
-// Designed against: GEN-7 (switchover back to live), MEDIA-4 (the span ends
-// where the next Interval begins), ARC-3 (a catch-up view elides what a live
-// view materialised).
+// Designed against: GEN-7 (switchover back to live, from partial loss as well as
+// whole), MEDIA-4 (a span belongs to one Configuration and closes with it),
+// ARC-3 (a catch-up view elides what a live view materialised).
 type FillerClosed struct {
 	// ConfigID is the Configuration the filler ran under.
 	ConfigID ConfigID `json:"configID"`
@@ -651,6 +711,67 @@ func (e SegmentsMissing) Type() EventType { return EventSegmentsMissing }
 func (e SegmentsMissing) At() time.Time { return e.Detected }
 
 func (e SegmentsMissing) isTimelineEvent() {}
+
+// SegmentConcealed records a position whose media stopped before the position
+// did (GEN-8): a missing reference frame, a partial GOP or a PTS gap ended the
+// real media early, the packager truncated there rather than running to the
+// boundary with a concealed tail, and Policy is what covered the remainder.
+//
+// It is one row per damaged position, which is the opposite of SegmentsMissing's
+// per-span shape and for the opposite reason: a stalled track's outage is one
+// fact that goes on being true, while each concealed position is its own damage
+// at its own place in the stream. A channel producing one of these per position
+// has an input fault, and a log that showed it at any lower rate would be
+// hiding it.
+//
+// It is deliberately neither a filler span nor a missing span, and that is the
+// whole reason it exists rather than being expressed as one of them. A
+// FillerOpened row would make a catch-up view regenerate as slate a position
+// that holds real media, which is ARC-3's regenerability broken; a
+// SegmentsMissing row would put EXT-X-GAP over bytes the origin answers 200 for.
+// So nothing renders from this event — a short position is legal in both
+// manifest views and needs no signalling — and it is read by an operator rather
+// than by a renderer.
+//
+// Shortfall is a duration rather than the track-timescale tick count the
+// packager measured it as, for that same reason: a reading that needs the
+// track's timescale beside it to mean anything is one whoever is reading the row
+// does not have.
+//
+// Stability: frozen
+//
+// Designed against: GEN-8 (the choice made at a truncation boundary is visible
+// in the timeline rather than silent), ARC-3 (a concealed position is archived
+// whole, so the log records that it happened rather than how to regenerate it),
+// ARC-2 (the archive stores real content, and this position is real content),
+// MON-11 (the operator's signal is not only a counter).
+type SegmentConcealed struct {
+	// ConfigID and Track name which track's namespace the position belongs to.
+	ConfigID ConfigID `json:"configID"`
+	Track    TrackID  `json:"track"`
+
+	// Position is the grid segment number whose media fell short of it.
+	Position int64 `json:"position"`
+
+	// Policy is what covered the remainder: the answer actually applied, which
+	// is ConcealShort whenever there was nowhere to get a frame from, rather
+	// than the one that was configured.
+	Policy ConcealPolicy `json:"policy"`
+
+	// Shortfall is how much of the position the real media did not cover.
+	Shortfall time.Duration `json:"shortfall"`
+
+	// Concealed is when the position was completed.
+	Concealed time.Time `json:"concealed"`
+}
+
+// Type implements TimelineEvent.
+func (e SegmentConcealed) Type() EventType { return EventSegmentConcealed }
+
+// At implements TimelineEvent.
+func (e SegmentConcealed) At() time.Time { return e.Concealed }
+
+func (e SegmentConcealed) isTimelineEvent() {}
 
 // Timeline is the event log's seam: an in-process sink at M0, a Postgres table
 // in Milestone HA, and — because the codec lives here rather than in each

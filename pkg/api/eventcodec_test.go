@@ -85,6 +85,14 @@ var sampleEvents = map[string]TimelineEvent{
 		To:       960000,
 		Detected: codecEpoch.Add(40 * time.Second),
 	},
+	"SegmentConcealed": SegmentConcealed{
+		ConfigID:  7,
+		Track:     "v0",
+		Position:  914,
+		Policy:    ConcealSplice,
+		Shortfall: 1_366_666_666 * time.Nanosecond,
+		Concealed: codecEpoch.Add(50 * time.Second),
+	},
 }
 
 func TestEveryTimelineEventRoundTrips(t *testing.T) {
@@ -132,25 +140,75 @@ func TestTheWireFormatIsStable(t *testing.T) {
 // TestInstantsAreNormalizedToUTC: two nodes writing the same occurrence must
 // produce the same bytes (HA-4), so the location a process happens to run in
 // must not reach the wire.
+//
+// It runs over every fixture and not over one variant, and that is the whole
+// improvement. The normalizers are hand-written per variant on purpose (see
+// spec's comment above), which is exactly the kind of code a new variant
+// forgets — and until this walked the table, dropping the .UTC() from any
+// variant but IntervalOpened changed nothing any test in this package could
+// see, nested instants included.
+//
+// Every instant in the fixture is moved two hours east and the payload must come
+// back byte-identical to the one the UTC fixture produces. The offset check is
+// there for the failure message; the byte comparison is the property.
 func TestInstantsAreNormalizedToUTC(t *testing.T) {
 	stockholm := time.FixedZone("CEST", 2*60*60)
-	local := IntervalOpened{
-		ConfigID:   1,
-		IntervalID: 1,
-		Anchor:     TimingAnchor{PTS: 900, At: codecEpoch.In(stockholm)},
-		Opened:     codecEpoch.In(stockholm),
-	}
+	for _, name := range sortedSampleNames() {
+		t.Run(name, func(t *testing.T) {
+			utc := sampleEvents[name]
+			local, ok := inZone(reflect.ValueOf(utc), stockholm).Interface().(TimelineEvent)
+			if !ok {
+				t.Fatalf("the localized %s is no longer a timeline event", name)
+			}
 
-	_, payload, err := MarshalEvent(local)
-	if err != nil {
-		t.Fatalf("MarshalEvent: %v", err)
+			_, payload, err := MarshalEvent(local)
+			if err != nil {
+				t.Fatalf("MarshalEvent: %v", err)
+			}
+			if strings.Contains(string(payload), "+02:00") {
+				t.Errorf("the payload carries a local offset: %s", payload)
+			}
+			_, want, err := MarshalEvent(utc)
+			if err != nil {
+				t.Fatalf("MarshalEvent(the UTC fixture): %v", err)
+			}
+			if !bytes.Equal(payload, want) {
+				t.Errorf("a writer in another zone produced different bytes\n got: %s\nwant: %s",
+					payload, want)
+			}
+		})
 	}
-	if strings.Contains(string(payload), "+02:00") {
-		t.Errorf("the payload carries a local offset: %s", payload)
+}
+
+// inZone returns v with every instant in it, at any depth, read in loc.
+//
+// It is reflective because the property is: an instant a variant forgot to
+// normalize is by definition one no hand-written helper here would have thought
+// to move either. Structs and slices are walked so that ConfigurationOpened's
+// grid and IntervalOpened's anchor are reached, and so that a variant that later
+// carries a slice of them is reached without this being rewritten.
+func inZone(v reflect.Value, loc *time.Location) reflect.Value {
+	out := reflect.New(v.Type()).Elem()
+	out.Set(v)
+
+	switch {
+	case v.Type() == reflect.TypeOf(time.Time{}):
+		instant, ok := v.Interface().(time.Time)
+		if ok {
+			out.Set(reflect.ValueOf(instant.In(loc)))
+		}
+	case v.Kind() == reflect.Struct:
+		for i := range v.NumField() {
+			if out.Field(i).CanSet() {
+				out.Field(i).Set(inZone(v.Field(i), loc))
+			}
+		}
+	case v.Kind() == reflect.Slice && !v.IsNil():
+		for i := range v.Len() {
+			out.Index(i).Set(inZone(v.Index(i), loc))
+		}
 	}
-	if want := codecEpoch.UTC().Format(time.RFC3339Nano); !strings.Contains(string(payload), want) {
-		t.Errorf("payload = %s, want it to carry %s", payload, want)
-	}
+	return out
 }
 
 // TestTheCodecCoversEverySealedVariant is the exhaustiveness gate. It walks this
