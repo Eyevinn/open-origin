@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.public.auth: field not allowed

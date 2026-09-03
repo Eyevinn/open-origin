@@ -1,0 +1,94 @@
+package monitor
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/Eyevinn/fluxpackr/internal/preview"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// previewChannelParameter is the query parameter the picture is asked for by. The
+// channel is a parameter rather than a path element because the route is
+// registered once, inside the guarded group, and a path pattern would put an
+// operator's free-text channel id into the router's tree — where chi would have to
+// escape it and where a mistyped id would 404 from the mux with no sentence
+// (MON-12 keeps operator free text out of anything structural).
+const previewChannelParameter = "channel"
+
+// previewJPEG is MON-4's `/preview.jpg`: the latest picture of one channel.
+//
+// It is a thin surface over internal/preview on purpose. Everything that makes
+// this endpoint safe to expose — the single decode permit, the deadline, the pixel
+// budget, the panic boundary, the skip-on-error rule — is in that package and
+// applies to every caller of it, so nothing here can weaken any of it by being
+// written differently. What lives here is only the mapping from a refusal onto a
+// status code, and the three refusals are genuinely different questions:
+//
+//   - 404 is a channel this node does not run. An operator's typo, and a different
+//     fact from a channel that is running and has not produced a picture yet.
+//   - 503 is a channel that is running and has no picture, or one whose decode was
+//     refused or failed. Try again; the next cadence tick may answer.
+//   - 501 is a codec with no in-process decoder. HEVC waits for hi265 in M3 and
+//     AV1 never gets one at all (ADR-0014, hiav1 is generator-only), so a retry
+//     changes nothing and the body names the codec rather than pretending.
+//
+// There is no placeholder image on any of those paths. A grey rectangle captioned
+// "no signal" is exactly the picture an operator would mistake for the channel
+// being on air with a grey rectangle, which is the confusion MON-4 exists to end.
+func (h *controlHandler) previewJPEG(w http.ResponseWriter, r *http.Request) {
+	channel := api.ChannelID(r.URL.Query().Get(previewChannelParameter))
+	if channel == "" {
+		writeText(w, http.StatusBadRequest,
+			"preview: name the channel, as ?"+previewChannelParameter+"=<id>\n")
+		return
+	}
+	if h.preview == nil {
+		writeText(w, http.StatusNotImplemented, "preview: this node runs no preview decoder\n")
+		return
+	}
+	if !h.runs(channel) {
+		writeText(w, http.StatusNotFound, "preview: this node does not run a channel called "+string(channel)+"\n")
+		return
+	}
+
+	picture, err := h.preview.JPEG(r.Context(), channel)
+	switch {
+	case err == nil:
+	case errors.Is(err, preview.ErrNoIDR):
+		writeText(w, http.StatusServiceUnavailable, err.Error()+"\n")
+		return
+	case preview.UnsupportedCodec(err):
+		writeText(w, http.StatusNotImplemented, err.Error()+"\n")
+		return
+	default:
+		writeText(w, http.StatusServiceUnavailable, err.Error()+"\n")
+		return
+	}
+
+	w.Header().Set("Content-Type", "image/jpeg")
+	// A preview is a picture of now. Caching it anywhere between this node and
+	// the operator would show them a channel's past and let them act on it, which
+	// is the one thing this endpoint must never do; the refresh throttle lives in
+	// the decoder, where it bounds the *decode* rather than the answer.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Last-Modified", picture.At.UTC().Format(http.TimeFormat))
+	w.WriteHeader(http.StatusOK)
+	// The response is committed; a write failure is the client hanging up.
+	_, _ = w.Write(picture.Bytes)
+}
+
+// runs reports whether this node has admitted a channel by that name.
+//
+// Rejected channels count. A channel this node refused for capacity or for shard
+// ownership is one an operator asked for and one /api/streams reports, so
+// answering 404 for it would say "no such channel" about a channel in their own
+// document; it gets the 503 with a reason instead, which is the truthful answer.
+func (h *controlHandler) runs(channel api.ChannelID) bool {
+	for _, state := range h.channels.Snapshot() {
+		if state.ID == channel {
+			return true
+		}
+	}
+	return false
+}

@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.control.auth.mode: a tokenRef is set but mode is "none", so the token would be resolved and never compared: set mode to "bearer", or drop the reference

@@ -34,8 +34,15 @@
 //	curl -s localhost:8080/metrics | grep -E 'track_missing|channel_state'
 
 listeners: {
-	public: port:  8081
-	control: port: 8080
+	public: port: 8081
+	control: {
+		// Loopback, because this example ships with no credential. A control
+		// listener on any other address needs one, and binding it without one is
+		// a startup refusal rather than a warning (MON-10) — see ha-profile.cue
+		// for the configuration a real deployment uses.
+		host: "127.0.0.1"
+		port: 8080
+	}
 	drainTimeout: "30s"
 }
 

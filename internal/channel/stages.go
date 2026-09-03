@@ -15,6 +15,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -86,6 +87,12 @@ type Options struct {
 	// generator; the composition root hands one over because the delivery origin
 	// regenerates past filler spans with the same instance (see Slates).
 	Slates *Slates
+
+	// Preview is the node's table of MON-4 IDR cells. Nil taps nothing, which is
+	// what every test that is not about the preview wants and what a node with
+	// the feature switched off runs as; the composition root hands over the same
+	// table internal/monitor reads /preview.jpg out of.
+	Preview *preview.Cells
 }
 
 // Slates is the node's table of channel slate generators: the one place a
@@ -202,6 +209,7 @@ func Stages(o Options) hub.Stages {
 			Filler:          fillerThresholds(stage.Config.Filler),
 			FrameRate:       declaredRate(stage.Config),
 			Slate:           slates.For(stage.ID, stage.Config),
+			Preview:         o.Preview.For(stage.ID),
 			Report:          announceRefusals(report, o.Logger, stage.ID),
 		})
 		return source, sink.Drain

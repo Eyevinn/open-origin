@@ -26,6 +26,14 @@ listeners: {
 		host: ""
 		port: 8080
 
+		// Unauthenticated by default, which only a loopback bind may stay:
+		// binding this listener anywhere else without a token is a startup
+		// refusal (MON-10). The default host above is every interface, so a
+		// node that keeps both defaults refuses to start until an operator has
+		// either narrowed the bind or given a token — the failure is loud and
+		// at startup rather than an open control plane nobody noticed.
+		auth: mode: "none"
+
 		readHeaderTimeout: "10s"
 		readTimeout:       "30s"
 		writeTimeout:      "30s"
@@ -62,9 +70,36 @@ node: {
 	}
 }
 
-// A node with no channels is a valid node: it binds both listeners, reports
-// itself ready (there is nothing that could fail to run), and waits for a
-// configuration that gives it work. Per-channel defaults cannot live here —
-// see #ChannelConfig for why.
+// policy is not restated here: its default is the `*` in the disjunction that
+// defines it, because which branch is the default is part of what the enum says
+// and splitting the two would put the meaning of "node" in one file and the fact
+// that it is the default in another. The bound has no such statement to belong
+// to, so it lives here with the rest of the built-in layer.
+//
+// Five segments at the 2s default grid. It has to clear one segment's assembly
+// plus the filler's own loss timeout (twice the grid), or an ordinary hiccup the
+// slate covered would flip readiness on a node reading the freshness policy; and
+// it has to stay short enough that a channel wedged in LIVE while producing
+// nothing is caught inside a deploy's patience. An operator running a longer grid
+// raises it — the loader refuses a bound below any channel's segmentDuration.
+readiness: freshnessBound: "10s"
+
+// MON-4's decode budget. The two durations and the pixel ceiling are all
+// justified against a measurement rather than chosen: internal/preview/budget.go
+// states what a 1080p IDR costs on the reference machine, commits the benchmarks
+// that produce the number, and derives the deadline from it as a stated multiple.
+// The cadence is ADR-0010's own ~10 s.
+preview: {
+	cadence:   "10s"
+	deadline:  "2s"
+	maxPixels: 8912896 // 4096x2176, DCI 4K rounded up to whole macroblocks
+}
+
+// A node with no channels is a valid node: it binds both listeners and waits for
+// a configuration that gives it work. It does not report itself ready while it
+// waits — nothing to serve is not readiness (MON-14) — so a node started with an
+// empty channel set stays out of rotation until one arrives, which is the same
+// answer it gives while its first channel is still coming up. Per-channel
+// defaults cannot live here — see #ChannelConfig for why.
 templates: {}
 channels: {}

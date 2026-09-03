@@ -1,0 +1,353 @@
+# fluxpackr's alarmable-condition set as Prometheus rules (MON-15).
+#
+# Every rule here is argued in docs/runbook.md, and the `runbook_url` annotation
+# names the section that argues it. That pairing is not decoration: a threshold
+# with no reason is a threshold nobody is ever willing to change, so the number
+# lives in one place and the prose that justifies it lives in another, joined by
+# an anchor a test resolves.
+#
+# Two things this file is checked for, by internal/monitor/alerts_test.go, on
+# every `make check`:
+#
+#   - every fluxpackr_* identifier in every expression exists in a freshly built
+#     registry, so renaming a series breaks the build instead of quietly
+#     disarming an alarm;
+#   - every rule carries a runbook_url whose fragment is a real heading in
+#     docs/runbook.md.
+#
+# Assumptions the `for:` durations are written against: a 15 s scrape interval,
+# a 1 m evaluation interval, and the schema's default 2 s grid. Section 1 of the
+# runbook says what to change when a deployment differs.
+
+groups:
+  # ---------------------------------------------------------------- recording
+  # Two SLIs the SLOs in section 8 are computed from. They are recorded rather
+  # than written inline in each rule because an SLO and the alert that protects
+  # it must be the same arithmetic; two spellings of one number is how a
+  # dashboard and a page come to disagree about whether last night was an
+  # incident.
+  - name: fluxpackr-sli
+    interval: 1m
+    rules:
+      - record: channel_track:fluxpackr_segment_late_seconds:max5m
+        expr: max_over_time(fluxpackr_segment_freshness_seconds[5m])
+
+      - record: channel:fluxpackr_available:min5m
+        expr: min by (channel) (max_over_time(fluxpackr_segment_freshness_seconds[5m]) < bool 12)
+
+  # -------------------------------------------------------------------- node
+  - name: fluxpackr-node
+    rules:
+      - alert: FluxpackrNodeDown
+        expr: up{job="fluxpackr"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "fluxpackr node {{ $labels.instance }} has not answered a scrape for two minutes"
+          description: >-
+            Every other rule in this file is a statement about a series this node
+            exports. A node that stops exporting fires none of them, so this is
+            the rule that makes silence loud.
+          runbook_url: "docs/runbook.md#a0-node-not-scraped"
+
+  # ---------------------------------------------------------------- liveness
+  - name: fluxpackr-liveness
+    rules:
+      - alert: FluxpackrChannelWhollyOnFiller
+        expr: fluxpackr_channel_state{state="FILLER"} == 1
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.channel }} has been publishing slate for two minutes"
+          description: >-
+            The channel is behaving correctly and the audience is seeing slate.
+            The fault is upstream. Do not restart the origin: it is producing,
+            and a restart drops the DVR window.
+          runbook_url: "docs/runbook.md#a1-channel-wholly-on-filler"
+
+      - alert: FluxpackrRenditionOnFiller
+        expr: >-
+          sum by (channel, track) (rate(fluxpackr_segments_filled_total[5m])) > 0
+          unless on (channel) fluxpackr_channel_state{state="FILLER"} == 1
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} is on slate while the rest of the channel is live"
+          description: >-
+            Partial loss. One leg of the ladder is generated and the others are
+            not, so the ladder is thinner rather than broken and no max-filler
+            deadline will ever fire on it.
+          runbook_url: "docs/runbook.md#a2-one-rendition-on-filler"
+
+      - alert: FluxpackrChannelDeclaredDead
+        expr: fluxpackr_filler_max_duration_exceeded == 1
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.channel }} has outrun its configured max-filler duration"
+          description: >-
+            The operator asked to be told when correct behaviour had gone on long
+            enough to be a dead channel, and it has. Slate does not stop.
+          runbook_url: "docs/runbook.md#a3-channel-declared-dead"
+
+      - alert: FluxpackrChannelOnFillerWithNoDeadline
+        expr: >-
+          fluxpackr_channel_state_time_seconds{state="FILLER"} > 3600
+          unless on (channel) fluxpackr_filler_max_duration_exceeded == 1
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.channel }} has been on slate for an hour and configured no deadline"
+          description: >-
+            filler.maxDuration defaults to never, so a channel that never set one
+            has no dead-channel declaration of its own. This is the fallback.
+          runbook_url: "docs/runbook.md#a4-on-filler-with-no-deadline"
+
+      - alert: FluxpackrTrackNotProducing
+        expr: fluxpackr_segment_freshness_seconds > 12
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} has published nothing for six segment durations"
+          description: >-
+            On a fillable channel the generator writes the position whether or not
+            the input is there, so freshness climbing means the packager stopped,
+            not the encoder. This is the rule that fires when filler itself is
+            broken.
+          runbook_url: "docs/runbook.md#a5-a-track-stopped-producing"
+
+  # ------------------------------------------------------------------- holes
+  - name: fluxpackr-holes
+    rules:
+      - alert: FluxpackrUnfillableDeadlineMisses
+        expr: increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} has positions the filler could not cover"
+          description: >-
+            Since GEN-4 this counter is only the set the fill could not reach.
+            Every unit of it is a position advertised EXT-X-GAP that answers 404.
+            Read the runbook before acting: on an AVC/AAC channel at the derived
+            loss timeout this counter is flat through a total input loss.
+          runbook_url: "docs/runbook.md#a6-unfillable-deadline-misses"
+
+      - alert: FluxpackrSpansRefused
+        expr: increase(fluxpackr_segments_refused_total[15m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} produced spans the archive would not take"
+          description: >-
+            The input opened a span contradicting what the storage key already
+            held. Corruption upstream, not a fault here; the channel dropped the
+            span and kept running, so this counter is the only evidence.
+          runbook_url: "docs/runbook.md#a7-spans-the-archive-refused"
+
+      - alert: FluxpackrImplausibleTimestamps
+        expr: increase(fluxpackr_pts_implausible_total[15m]) > 10
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} is delivering timestamps the grid cannot place"
+          description: >-
+            The plausibility clamp refused these units. A handful is the clamp
+            doing its job on corrupt packets; a run of them is a ladder leg whose
+            encoder restarted alone.
+          runbook_url: "docs/runbook.md#a8-implausible-timestamps"
+
+  # ------------------------------------------------------------------- edges
+  - name: fluxpackr-edges
+    rules:
+      - alert: FluxpackrTrunkDroppedUnits
+        expr: increase(fluxpackr_dropped_units_total{edge="demux-trunk"}[15m]) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.channel }} dropped units below the demux merge"
+          description: >-
+            NFR-3 forbids dropping on this edge. Any non-zero reading is a defect
+            in this node, not a network fault, and belongs in an issue.
+          runbook_url: "docs/runbook.md#a9-units-dropped-below-the-merge"
+
+      - alert: FluxpackrIngestLossSustained
+        expr: rate(fluxpackr_dropped_units_total{edge="ingest-demux"}[5m]) > 3
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }} is losing more than three units a second on the wire"
+          description: >-
+            This edge drops by design, so a non-zero count is normal. A sustained
+            rate is a contribution path that has stopped being good enough to
+            carry the channel. This is the one threshold in the runbook that is
+            anchored to an assumed bitrate rather than to a measurement, and on a
+            plain-UDP input it is close to blind; retune it per deployment.
+          runbook_url: "docs/runbook.md#a10-sustained-ingest-loss"
+
+  # ----------------------------------------------------------------- storage
+  - name: fluxpackr-storage
+    rules:
+      - alert: FluxpackrSpillRefusingPacks
+        expr: increase(fluxpackr_spill_packs_refused_total[30m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} is losing seekable depth on the disk tier"
+          description: >-
+            The quota is full or the write failed. Liveness is unaffected and the
+            RAM ring keeps serving the hot tail; what is being lost is how far
+            back a viewer can seek.
+          runbook_url: "docs/runbook.md#a11-spill-tier-refusing-packs"
+
+      - alert: FluxpackrTimeShiftDepthShort
+        expr: fluxpackr_time_shift_depth_seconds < 60
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }} can answer for less history than its manifests advertise"
+          description: >-
+            Depth is always at least the configured window by the janitor's own
+            rounding margin, so a reading below it means a seek inside the
+            advertised window will 404.
+          runbook_url: "docs/runbook.md#a12-time-shift-depth-below-the-window"
+
+  # ------------------------------------------------------------- supervision
+  - name: fluxpackr-supervision
+    rules:
+      - alert: FluxpackrChannelRestartStorm
+        expr: increase(fluxpackr_channel_restarts_total[10m]) >= 3
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }} has restarted three times inside its storm window"
+          description: >-
+            Two more and the supervisor gives up for good. This is the warning
+            that arrives while the channel is still retrying.
+          runbook_url: "docs/runbook.md#a13-restart-storm"
+
+      - alert: FluxpackrChannelFailed
+        expr: fluxpackr_channel_lifecycle{lifecycle="failed"} == 1
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.channel }} has stopped retrying and is off air"
+          description: >-
+            Terminal. The channel exceeded its restart-storm limit and will not
+            come back on its own; recovery is a SIGHUP reapply.
+          runbook_url: "docs/runbook.md#a14-channel-given-up"
+
+      - alert: FluxpackrReadinessFlapping
+        expr: changes((max by (instance) (fluxpackr_channel_state{state="LIVE"}))[30m:1m]) > 4
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.instance }} has crossed the readiness boundary five times in half an hour"
+          description: >-
+            Each crossing moves the node in or out of the load balancer's pool
+            and drains the players on it. This is the shadow of /readyz under the
+            default node policy, which reads LIVE only: a node all-on-filler with
+            dead inputs is not ready (MON-14). On nodes configured with
+            readiness.policy freshness, drop the state term instead.
+          runbook_url: "docs/runbook.md#a15-readiness-flapping"
+
+  # ------------------------------------------------------------------ timing
+  - name: fluxpackr-timing
+    rules:
+      - alert: FluxpackrIngestClockSkew
+        expr: abs(fluxpackr_ingest_clock_skew_seconds) > 5
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} is more than five seconds off wall clock"
+          description: >-
+            PTS-derived grid time against arrival time. Ordinary encoder
+            buffering, mux jitter and NTP-class skew stay under a couple of
+            seconds; this is past that and heading for the clamp.
+          runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
+
+      - alert: FluxpackrIngestClockSkewNearClamp
+        expr: abs(fluxpackr_ingest_clock_skew_seconds) > 30
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} is halfway to having its units refused"
+          description: >-
+            The plausibility clamp refuses a unit at 60 s. This is the last point
+            at which an operator can act before content starts being dropped.
+          runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
+
+      - alert: FluxpackrAVDriftHigh
+        expr: fluxpackr_av_drift_seconds > 0.1
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }} has 100 ms between its audio and video anchoring skews"
+          description: >-
+            A coarse instrument for a lipsync question. It says the two reference
+            tracks disagree about when they arrived, which is where a lipsync
+            fault would start; confirming one needs a player.
+          runbook_url: "docs/runbook.md#a17-audio-video-drift"
+
+      - alert: FluxpackrReanchorChurn
+        expr: increase(fluxpackr_reanchors_total[1h]) > 6
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }} has re-anchored more than six times in an hour"
+          description: >-
+            Each re-anchor is an Interval boundary and a discontinuity every
+            player has to absorb. One is an encoder restart; seven is a
+            contribution path that is restarting.
+          runbook_url: "docs/runbook.md#a18-re-anchor-churn"
+
+      - alert: FluxpackrFormatChurn
+        expr: increase(fluxpackr_format_changes_total[1h]) > 3
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} changed its parameter sets four times in an hour"
+          description: >-
+            The rendition's identity is unstable. Each change risks a new
+            Configuration, which is a new grid and a new storage namespace.
+          runbook_url: "docs/runbook.md#a19-format-churn"
+
+  # ---------------------------------------------------------------- delivery
+  - name: fluxpackr-delivery
+    rules:
+      - alert: FluxpackrDeliveryServerErrors
+        expr: >-
+          sum by (instance) (rate(fluxpackr_delivery_requests_total{code=~"5.."}[5m]))
+          /
+          sum by (instance) (rate(fluxpackr_delivery_requests_total[5m]))
+          > 0.01
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.instance }} is failing more than one delivery request in a hundred"
+          description: >-
+            A 5xx on the public listener is the origin failing a player. Note
+            that a 404 on a media segment is not necessarily a fault: a marked
+            gap answers 404 by design.
+          runbook_url: "docs/runbook.md#a20-delivery-server-errors"
+
+      - alert: FluxpackrControlServerErrors
+        expr: sum by (instance) (rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.instance }} is returning server errors on the control listener"
+          description: >-
+            503 is excluded deliberately: /readyz answers 503 by design while a
+            node is draining or holding readiness down, so a rule that included
+            it would fire on every deploy.
+          runbook_url: "docs/runbook.md#a21-control-listener-errors"

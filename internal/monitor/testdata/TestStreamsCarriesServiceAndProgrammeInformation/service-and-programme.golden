@@ -1,0 +1,64 @@
+{
+  "node": {
+    "role": "all-in-one",
+    "ha_profile": "standalone",
+    "generation": 1
+  },
+  "channels": [
+    {
+      "id": "ch-named",
+      "lifecycle": "running",
+      "state": "STOPPED",
+      "healthy": false,
+      "restarts": 0,
+      "service": {
+        "service_id": 1,
+        "name": "Kanal Ett",
+        "provider": "Eyevinn",
+        "observed_at": "2026-08-14T10:59:58Z",
+        "stale": false
+      },
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z"
+    },
+    {
+      "id": "ch-scheduled",
+      "lifecycle": "running",
+      "state": "STOPPED",
+      "healthy": false,
+      "restarts": 0,
+      "service": {
+        "service_id": 42,
+        "name": "Kanal Två",
+        "provider": "Eyevinn",
+        "observed_at": "2026-08-14T10:59:59Z",
+        "stale": false
+      },
+      "programme": {
+        "now": {
+          "title": "Nyheterna",
+          "start": "2026-08-14T10:30:00Z",
+          "duration_ms": 2700000
+        },
+        "next": {
+          "title": "Vädret",
+          "start": "2026-08-14T11:15:00Z",
+          "duration_ms": 900000
+        },
+        "observed_at": "2026-08-14T10:59:59Z",
+        "stale": false
+      },
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z"
+    },
+    {
+      "id": "ch-quiet",
+      "lifecycle": "running",
+      "state": "STOPPED",
+      "healthy": false,
+      "restarts": 0,
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z"
+    }
+  ]
+}

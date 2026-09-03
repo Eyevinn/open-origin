@@ -1,0 +1,3 @@
+invalid configuration:
+  listeners.control.auth.tokenRef.file: field not allowed
+  listeners.control.auth.tokenRef.file: invalid value "secrets/control-token" (out of bound =~"^/")

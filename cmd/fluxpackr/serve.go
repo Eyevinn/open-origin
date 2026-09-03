@@ -27,6 +27,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -96,6 +97,17 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		"role", cfg.Node.Role, "started_at", started.UTC().Format(time.RFC3339))
 	warnIfHAConfigured(logger, cfg)
 
+	// MON-10, resolved before anything else is constructed. Two things happen
+	// here and both belong this early: the control token is read from its
+	// env-or-file reference once, so no request ever reads one; and a control
+	// listener that would open on a non-loopback address with no credential
+	// ends the run rather than opening. A refusal is only useful before there
+	// is a pipeline to unwind.
+	controlAuth, err := monitor.NewAuth(cfg.Listeners.Control, logger)
+	if err != nil {
+		return err
+	}
+
 	configs := config.NewStore(cfg)
 	readiness := &monitor.Readiness{}
 	metrics := monitor.NewMetrics()
@@ -154,6 +166,23 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// and the origin below regenerates a past one with it (channel.Slates).
 	slates := channel.NewSlates()
 
+	// MON-4's preview: one table of IDR cells written by the channels and read by
+	// the control listener, and one decoder over it. Both are node-scoped and both
+	// are built here, because the decode permit the decoder holds is node-wide —
+	// two decoders would be two permits, which is the one thing MON-4 says there
+	// must not be.
+	previews := preview.NewCells()
+	previewer := preview.New(preview.Options{
+		Cells:   previews,
+		Clock:   clock,
+		Cadence: cfg.Preview.Cadence.Duration(),
+		Budget: preview.Budget{
+			Deadline:  cfg.Preview.Deadline.Duration(),
+			MaxPixels: cfg.Preview.MaxPixels,
+		},
+	})
+	metrics.RegisterPreview(previewer)
+
 	channels := hub.New(hub.Options{
 		Config: cfg,
 		Clock:  clock,
@@ -164,6 +193,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Health:   health,
 			Logger:   logger,
 			Slates:   slates,
+			Preview:  previews,
 			// A served node reads live sources: it binds the sockets an encoder
 			// is sending to, in real time, on the one SystemClock above. Nothing
 			// below here can derive that — a replay harness binds the same kind
@@ -183,10 +213,13 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	control := monitor.NewControlHandler(monitor.Options{
 		Store:     configs,
 		Channels:  channels,
+		Health:    health,
+		Preview:   previewer,
 		Readiness: readiness,
 		Metrics:   metrics,
 		Clock:     clock,
 		Logger:    logger,
+		Auth:      controlAuth,
 	})
 
 	origin, err := newOrigin(segments, events, clock, configs, slates, metrics)

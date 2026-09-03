@@ -15,8 +15,8 @@ import (
 // showing up as a silently ignored setting in production.
 //
 // The fixture below must exercise every field in the schema, including the
-// optional postgres block — a field inside a block no fixture opens is a field
-// this test cannot see.
+// optional postgres block and the optional control-auth tokenRef — a field
+// inside a block no fixture opens is a field this test cannot see.
 
 const roundTripFixture = `
 listeners: {
@@ -35,6 +35,10 @@ listeners: {
 		readTimeout:       "8s"
 		writeTimeout:      "8s"
 		idleTimeout:       "60s"
+		auth: {
+			mode: "bearer"
+			tokenRef: env: "FLUXPACKR_CONTROL_TOKEN"
+		}
 	}
 	drainTimeout: "17s"
 }
@@ -60,6 +64,15 @@ node: {
 		dsn: file: "/run/secrets/fluxpackr-dsn"
 		leaseTTL: "11s"
 	}
+}
+readiness: {
+	policy:         "strict"
+	freshnessBound: "12s"
+}
+preview: {
+	cadence:   "7s"
+	deadline:  "3s"
+	maxPixels: 2097152
 }
 templates: {
 	fast: heartbeatInterval: "2s"

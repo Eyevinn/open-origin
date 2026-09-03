@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -12,7 +13,10 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
+	"github.com/Eyevinn/fluxpackr/internal/testroutes"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
@@ -55,6 +59,10 @@ func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
 		"/channels/ch-a",
 		"/channels/ch-a/hls/index.m3u",
 		"/channel/1/video/42.m4s",
+		// MON-15's thumbnail is a control-plane surface behind auth, not a
+		// delivery URL. Naming it here while it does not exist yet is the
+		// point: the assertion is in place on the commit that adds it.
+		"/preview.jpg",
 	} {
 		if got := status(t, listeners.PublicAddr(), path); got != http.StatusNotFound {
 			t.Errorf("public %s = %d, want %d — the delivery port answers for media routes only",
@@ -308,3 +316,131 @@ func port(t *testing.T, addr string) int {
 	}
 	return n
 }
+
+// --- SEC-1, walked rather than listed ------------------------------------
+//
+// The two tests above name paths, and naming paths is what they are for: they
+// pin the four surfaces SEC-1 was written about and the delivery shapes the
+// public port answers with. What they cannot do is notice a route nobody
+// thought to add to them, and that is the failure mode SEC-1 actually has —
+// not a control route deliberately published on the delivery port, but one
+// registered on the wrong handler in a commit about something else.
+//
+// So the two below assert a property over every route each listener ended up
+// with, walked out of the router's own tree by internal/testroutes. They are
+// deliberately not counts: a colleague adding a legitimate route must not turn
+// them red, and a count would. What they say is which listener a route is on.
+
+// deliveryPrefix is the one mount point the delivery origin registers under.
+// Every public route lives beneath it, which is not an accident of the current
+// route set — a top-level public path would be a URL no channel owns.
+const deliveryPrefix = "/channels/"
+
+// deliveryDocuments are the extensions OUT-1's four document classes are
+// addressed by. A control route ending in one of them is media delivery on the
+// control listener however it got there, which is the half of SEC-1 that is
+// easy to forget: the requirement is a split, and a split has two sides.
+var deliveryDocuments = []string{".mpd", ".m3u8", ".m4s", ".mp4"}
+
+// TestEveryRouteOnThePublicListenerIsADeliveryRoute is SEC-1 read forwards.
+//
+// A control route reaches the delivery port only by being passed as the public
+// handler at the composition root — that is what internal/output buys by taking
+// two handlers and sharing no router. This is the assertion that the property
+// still holds over the handler Bind was actually given, rather than over the
+// one a reader assumes it was given.
+func TestEveryRouteOnThePublicListenerIsADeliveryRoute(t *testing.T) {
+	listeners := start(t, realControlRoutes(t), mediaRoutes(t))
+
+	for _, route := range routesOn(t, listeners.public.server.Handler) {
+		if !strings.HasPrefix(route.Pattern, deliveryPrefix) {
+			t.Errorf("the public listener registers %s, which is not under %s: "+
+				"a non-delivery route is on the delivery port (SEC-1)", route, deliveryPrefix)
+		}
+	}
+}
+
+// TestNoDeliveryRouteIsRegisteredOnTheControlListener is the same split read
+// backwards. It is the weaker direction — media on the control port leaks
+// nothing — but it is the one that says the two handlers still mean what their
+// names say, and a delivery route that answered on the control port would be a
+// URL no CDN could ever reach.
+func TestNoDeliveryRouteIsRegisteredOnTheControlListener(t *testing.T) {
+	listeners := start(t, realControlRoutes(t), mediaRoutes(t))
+
+	for _, route := range routesOn(t, listeners.control.server.Handler) {
+		if strings.HasPrefix(route.Pattern, deliveryPrefix) {
+			t.Errorf("the control listener registers %s, under the origin's own mount point %s (SEC-1)",
+				route, deliveryPrefix)
+		}
+		for _, extension := range deliveryDocuments {
+			if strings.HasSuffix(route.Pattern, extension) {
+				t.Errorf("the control listener registers %s, which addresses a %s delivery document (SEC-1)",
+					route, extension)
+			}
+		}
+	}
+}
+
+// routesOn walks the tree behind the handler a listener was bound with.
+//
+// *Origin owns a chi router rather than being one — NewOrigin returns a
+// finished handler precisely so that nothing can register a route on it later —
+// so the walk is handed the router it delegates to. Anything else goes to
+// testroutes.Of untouched, which errors rather than reporting an empty list: a
+// walk that quietly saw nothing would make both tests above vacuous, which is
+// the one way a route-coverage test can be worse than no test.
+func routesOn(t *testing.T, handler http.Handler) []testroutes.Route {
+	t.Helper()
+	if origin, ok := handler.(*Origin); ok {
+		handler = origin.handler
+	}
+	routes, err := testroutes.Of(handler)
+	if err != nil {
+		t.Fatalf("walking a listener's routes: %v", err)
+	}
+	return routes
+}
+
+// realControlRoutes builds the control handler the composition root builds, not
+// a stand-in. controlRoutes() above is a ServeMux and answers the question it
+// was written for; it has no route tree to walk, and a walk over a fixture
+// would only ever prove things about the fixture.
+func realControlRoutes(t *testing.T) http.Handler {
+	t.Helper()
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("loading the built-in configuration: %v", err)
+	}
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// Loopback with no token is the one unguarded shape MON-10 allows, and it
+	// keeps this fixture from needing a credential to answer a question about
+	// route registration.
+	auth, err := monitor.NewAuth(config.ListenerConfig{Host: "127.0.0.1", Port: 8080}, discard)
+	if err != nil {
+		t.Fatalf("monitor.NewAuth: %v", err)
+	}
+
+	channels := noChannels{}
+	metrics := monitor.NewMetrics()
+	metrics.RegisterChannels(channels)
+
+	return monitor.NewControlHandler(monitor.Options{
+		Store:     config.NewStore(cfg),
+		Channels:  channels,
+		Readiness: &monitor.Readiness{},
+		Metrics:   metrics,
+		Clock:     timing.NewScriptedClock(time.Date(2026, time.September, 3, 11, 0, 0, 0, time.UTC)),
+		Logger:    discard,
+		Auth:      auth,
+	})
+}
+
+// noChannels is a node with nothing admitted. Which routes exist does not
+// depend on what is running, and a fixture that started a channel would make
+// this file's question harder to read than it is.
+type noChannels struct{}
+
+func (noChannels) Snapshot() []hub.State { return nil }

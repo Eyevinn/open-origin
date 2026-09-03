@@ -1,0 +1,2 @@
+invalid configuration:
+  preview.maxPixels: invalid value 1024 (out of bound >=4096)

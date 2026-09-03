@@ -1,0 +1,737 @@
+//go:build live
+
+package live
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// This file is NFR-13, and the live suite is the only lane it can be asserted
+// in: a graceful drain is a property of a process that received a signal, and
+// `make check` starts no process. Everything below therefore runs the shipped
+// binary, signals it the way an orchestrator does, and reads the answers off
+// the two listeners and the process's own exit status.
+//
+// The requirement has an *order* in it — fail readiness first, so a load
+// balancer stops sending work before the process stops taking it — and an
+// ordering claim is the easiest kind of assertion to write so that it passes
+// for the wrong reason. Two things make the order here real rather than
+// incidental:
+//
+//   - The scenario holds a delivery request open, so the window it observes is
+//     not a race it has to win. output.Listeners.Shutdown drains the public
+//     server *before* the control server, so for as long as a segment response
+//     is unfinished the control listener is still answering — which is what
+//     gives /readyz a window to be read in at all. A drain with nothing in
+//     flight is over in five milliseconds, and a poll against that is not an
+//     observation of an order, it is a race against a node that has gone.
+//
+//   - It insists /readyz says *draining*, not merely that it says 503.
+//     supervise.drain stops the channels a moment after it flips readiness, and
+//     a node with no channel on the grid answers 503 by itself. Moving the
+//     readiness flip to after the listener shutdown was run as a mutation, and
+//     what came back was this:
+//
+//     503 not ready: policy "node": no admitted channel is on the grid (ladder is STOPPED)
+//
+//     Every second of the drain, in good faith, for the wrong reason. A
+//     scenario that accepted any 503 would have called that a pass.
+
+// drainDeadline must match hack/live/drain.cue.tmpl's listeners.drainTimeout.
+// It is deliberately not the schema's own 30s default; requireConfiguredDrainDeadline
+// reads the running node's effective configuration back and fails if either
+// half of that claim stops being true.
+const drainDeadline = 6 * time.Second
+
+// schemaDrainDefault is defaults.cue's drainTimeout. Named here so the
+// non-default claim is asserted against the value it is a claim about, rather
+// than left to a reader to remember.
+const schemaDrainDefault = 30 * time.Second
+
+// heldFetchVolume is how many bytes of delivery response the held connection
+// asks for and never reads. It is the whole trick: nothing here can make the
+// origin's handler slow, so instead it is given more to write than any socket
+// can hold, and the handler blocks mid-write. A connection whose handler is
+// still running is in http.Server's active set, which is what keeps
+// Listeners.Shutdown waiting on it.
+//
+// The obvious technique — one request over a socket opened with a tiny
+// SO_RCVBUF — was written first and does not survive contact with macOS, whose
+// TCP resets the receive buffer to its own auto-tuned size the moment the
+// socket connects (measured: a 2048-byte request came back as 326640, and a
+// 470 KiB segment went out in full without the client reading a byte). Volume
+// does not depend on a socket option being honoured, and 16 MiB is far past any
+// plausible pair of send and receive buffers.
+const heldFetchVolume = 16 << 20
+
+// heldFetchFloor is a sanity bar on the reference segment, not a requirement of
+// the technique: a "segment" of a few hundred bytes would mean this scenario is
+// measuring an error page rather than media, and would ask for tens of
+// thousands of requests to reach the volume above.
+const heldFetchFloor = 64 << 10
+
+// heldQuiet is how long the delivery counter must stand still before the origin
+// is taken to be blocked mid-response rather than merely between responses.
+// It is an observation and not a wait: a counter that has moved and then stops
+// moving is the product saying it has stopped finishing requests.
+const heldQuiet = 200 * time.Millisecond
+
+// heldStillDraining is how long after the signal the scenario insists the node
+// is *still* draining. It is the anti-vacuity check, and it is the reason the
+// happy path cannot pass for the wrong reason: a drain with nothing in flight
+// finishes in single-digit milliseconds — measured at 5.2ms on this repository
+// — so a node still up, still answering, and still refusing new connections a
+// second later is a node whose shutdown is genuinely waiting on a delivery
+// response. Two hundred times the margin, rather than a race to win.
+const heldStillDraining = time.Second
+
+// TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment is NFR-13's
+// happy path, asserted in the order the requirement states it.
+func TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "drain")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	requireConfiguredDrainDeadline(t, h)
+
+	segment := settledSegment(t, h, "v1080")
+	reference := referenceBytes(t, h, segment)
+
+	baseline, _, err := mediaRequestsServed(h)
+	if err != nil {
+		t.Fatalf("reading the delivery counter: %v", err)
+	}
+	held := holdSegmentFetch(t, h, segment, reference)
+	defer held.Close()
+	opening := held.readSome(t, 1)
+	blocked := requireTheOriginIsBlocked(t, h, baseline)
+
+	signalled := time.Now()
+	if err := h.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signalling the node: %v", err)
+	}
+
+	// (1) Readiness fails, and fails *while the delivery request is still
+	// unfinished*. Both halves are the assertion: a drain that failed readiness
+	// only after the last response had gone out would have told the load
+	// balancer nothing it could act on.
+	readinessAt := requireDrainingReadiness(t, h, signalled)
+
+	// (2) The listener stops accepting. This is a second observation and not a
+	// restatement of the first: readiness is advice to a load balancer, and
+	// what actually stops new sessions is the listener closing.
+	refusedAt := requireThePublicListenerStoppedAccepting(t, h, signalled)
+	if refusedAt < readinessAt {
+		t.Errorf("the public listener stopped accepting after %s but readiness only failed after %s; "+
+			"NFR-13 fails readiness first so a load balancer can act before connections are refused",
+			refusedAt, readinessAt)
+	}
+
+	// (3) The node is still here, still draining, a full second later. This is
+	// what makes (1) and (2) claims about a drain that waited for something,
+	// rather than about polls that outran a node exiting in milliseconds.
+	requireStillDraining(t, h, signalled)
+
+	// (4) The responses that were under way finish, and finish whole. Byte
+	// identity against a reference fetch of the same position is what makes
+	// "completes successfully" mean more than "did not return an error".
+	whole := held.finish(t, opening, reference)
+
+	// (5) The process exits, inside the deadline, and says which of NFR-13's two
+	// outcomes it had.
+	elapsed := requireExit(t, h, signalled, drainDeadline+5*time.Second)
+	if elapsed > drainDeadline {
+		t.Errorf("the node took %s to exit, past its configured drainTimeout of %s", elapsed, drainDeadline)
+	}
+	if err := h.node.exitStatus(); err != nil {
+		t.Errorf("a completed drain exited %v; a clean shutdown is not a failed run", err)
+	}
+	log := processText(h.node)
+	if !strings.Contains(log, "msg=drained") {
+		t.Errorf("the node never logged the finished outcome\n%s", log)
+	}
+	if strings.Contains(log, "drain deadline expired") {
+		t.Errorf("a drain that finished logged the overrun outcome as well; NFR-13's two outcomes are logged apart\n%s", log)
+	}
+
+	h.persistReport("drain-ordering", map[string]any{
+		"drainTimeout":         drainDeadline.String(),
+		"segment":              segment,
+		"segmentBytes":         len(reference),
+		"pipelinedRequests":    held.requests,
+		"servedBeforeBlocking": blocked - baseline,
+		"responsesServedWhole": whole,
+		"readinessFailedAt":    readinessAt.String(),
+		"connectionsRefusedAt": refusedAt.String(),
+		"exitedAfter":          elapsed.String(),
+		"signalledAt":          signalled.UTC(),
+	})
+}
+
+// TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero is the other
+// outcome, and the reason NFR-13 asks for a deadline at all.
+//
+// A supervisor reads two things when a process goes away: how long it took, and
+// what it exited with. An overrun that exited non-zero would make every busy
+// shutdown indistinguishable from a crash — restart backoff, alert, page — for
+// a process that did exactly what it was asked. So the overrun is a log line
+// and nothing else, and that is what this asserts: the distinct line is there,
+// and the status is still zero.
+func TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "drain")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	requireConfiguredDrainDeadline(t, h)
+
+	held := holdControlRequest(t, h)
+	defer held.Close()
+
+	signalled := time.Now()
+	if err := h.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signalling the node: %v", err)
+	}
+
+	elapsed := requireExit(t, h, signalled, drainDeadline+10*time.Second)
+	if elapsed < drainDeadline {
+		t.Fatalf("the node exited after %s, inside its %s deadline; nothing overran and this scenario "+
+			"is not measuring the overrun path", elapsed, drainDeadline)
+	}
+	if err := h.node.exitStatus(); err != nil {
+		t.Errorf("an overrunning drain exited %v; a busy shutdown must not look like a crash to a supervisor (NFR-13)", err)
+	}
+
+	log := processText(h.node)
+	if !strings.Contains(log, "drain deadline expired with requests still in flight") {
+		t.Errorf("the overrun was not logged as its own outcome; a process that exits the same way in "+
+			"both cases has told an operator nothing (NFR-13)\n%s", log)
+	}
+	if strings.Contains(log, "msg=drained") {
+		t.Errorf("an overrunning drain also logged the finished outcome\n%s", log)
+	}
+
+	h.persistReport("drain-overrun", map[string]any{
+		"drainTimeout": drainDeadline.String(),
+		"exitedAfter":  elapsed.String(),
+	})
+}
+
+// holdControlRequest opens a request the drain has to wait for and can never
+// finish, by leaving a declared request body unsent.
+//
+// It is on the control listener and blocked on a *read*, and both halves are
+// deliberate.
+//
+// A read, because the delivery-side hold this file's happy path uses does not
+// survive six seconds. Holding a response open means leaving a socket's receive
+// window at zero, and a connection parked that way is released by the operating
+// system, not by the test: measured on macOS, three runs of an earlier version
+// of this scenario released at 4.81s, 4.75s and never, against a six-second
+// deadline. A server blocked reading a body that will not arrive depends on no
+// timer at all.
+//
+// The control listener, because output.Listeners.Shutdown drains public first
+// and control second, so a request held there overruns the deadline without
+// also holding the delivery port open -- which keeps this scenario about the
+// deadline and nothing else. NFR-13's overrun outcome is a property of the
+// drain, not of one listener: what it promises is that a node which ran out of
+// time says so distinctly and still exits zero.
+//
+// Expect: 100-continue is what makes the hold observable rather than assumed.
+// net/http sends the interim response when the handler first reads the body, so
+// receiving it is the server saying "your request is being served" -- and a
+// request being served is a connection Shutdown must wait for. Without it the
+// signal could land before the request line had been read, and a connection
+// that is merely open is one Shutdown closes immediately.
+type heldControlRequest struct{ conn net.Conn }
+
+func holdControlRequest(t *testing.T, h *Harness) *heldControlRequest {
+	t.Helper()
+
+	addr := fmt.Sprintf("127.0.0.1:%d", h.ports.Control)
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dialling the control listener: %v", err)
+	}
+
+	// The dry run reads its document and changes nothing, which is what makes it
+	// the honest endpoint to be slow at: an operator's client that stalled
+	// mid-upload leaves no trace beyond the drain it delayed.
+	request := "POST /api/config/validate HTTP/1.1\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"Content-Length: 64\r\n" +
+		"Expect: 100-continue\r\n\r\n"
+	if _, err := io.WriteString(conn, request); err != nil {
+		_ = conn.Close()
+		t.Fatalf("writing the held control request: %v", err)
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		_ = conn.Close()
+		t.Fatalf("setting a deadline on the held control request: %v", err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("waiting for the handler to start reading the held request: %v", err)
+	}
+	if !strings.Contains(line, "100 Continue") {
+		_ = conn.Close()
+		t.Fatalf("the control listener answered %q rather than 100 Continue, so nothing is holding the drain open", line)
+	}
+	return &heldControlRequest{conn: conn}
+}
+
+func (h *heldControlRequest) Close() { _ = h.conn.Close() }
+
+// TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt pins an
+// open finding rather than a property, and is here so that the finding cannot
+// quietly stop being true.
+//
+// NFR-13 asks for two things on SIGTERM: keep serving in-window segments, and
+// **complete in-flight LL chunks**. The scenarios above assert the first, and
+// they assert something adjacent to the second — a delivery response already
+// under way finishes byte for byte. What this one records is that the *segment*
+// being produced does not finish. supervise.drain stops the channels before it
+// drains the listeners, and stopping a channel concludes the position it was
+// writing under the packager's concealment policy: `short`, published as a
+// timeline event, in the same millisecond as the readiness flip and long before
+// the deadline it was given.
+//
+// Whether that is wrong is a product question, filed as #45 with three options
+// and none of them chosen. What is not in question is that it should not change
+// by accident, which is what this asserts: a run in which the in-flight
+// position is no longer concealed short is a run where somebody changed the
+// drain, and this lane should say so.
+func TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "drain")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+
+	signalled := time.Now()
+	if err := h.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signalling the node: %v", err)
+	}
+	requireExit(t, h, signalled, drainDeadline+5*time.Second)
+
+	log := processText(h.node)
+	shutdown := strings.Index(log, `msg="shutting down"`)
+	if shutdown < 0 {
+		t.Fatalf("the node never logged the signal it was sent\n%s", log)
+	}
+	drained := strings.Index(log, "msg=drained")
+	if drained < 0 {
+		t.Fatalf("the node never logged a finished drain\n%s", log)
+	}
+
+	// The timeline event goes through the package's own codec on its way to the
+	// log, so this matches the bytes an external timeline adapter would store —
+	// the escaping is the text handler's, not this test's invention.
+	const concealedShort = `\"policy\":\"short\"`
+	concealed := strings.Index(log[shutdown:], concealedShort)
+	if concealed < 0 {
+		t.Fatalf("no position was concealed short during the drain. That is #45 resolved, or the drain "+
+			"reordered: NFR-13's in-flight segment now finishes, and this scenario has outlived the "+
+			"finding it records — delete it and say so in docs/internal/m2-operability-verification.md\n%s", log)
+	}
+	if shutdown+concealed > drained {
+		t.Errorf("the position was concealed after the drain finished, which is not the ordering #45 records")
+	}
+
+	h.persistReport("drain-conceals-in-flight-segment", map[string]any{
+		"finding": "#45: channels stop before the listeners drain, so the in-flight segment is closed short",
+	})
+}
+
+// requireConfiguredDrainDeadline reads the deadline back off the running node
+// and holds it to two claims: it is what this file signals against, and it is
+// not the schema default. The second is what makes the scenario a test of the
+// configuration path rather than of a constant that happens to agree with it.
+func requireConfiguredDrainDeadline(t *testing.T, h *Harness) {
+	t.Helper()
+
+	body, status, err := h.get(h.control, h.controlBase+"/api/config")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET /api/config: status=%d err=%v\n%s", status, err, body)
+	}
+	var response struct {
+		Effective struct {
+			Listeners struct {
+				DrainTimeout string `json:"drainTimeout"`
+			} `json:"listeners"`
+		} `json:"effective"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatalf("parsing /api/config: %v\n%s", err, body)
+	}
+
+	configured, err := time.ParseDuration(response.Effective.Listeners.DrainTimeout)
+	if err != nil {
+		t.Fatalf("the node reports drainTimeout %q, which is not a duration: %v",
+			response.Effective.Listeners.DrainTimeout, err)
+	}
+	if configured == schemaDrainDefault {
+		t.Fatalf("the node is running the schema default of %s, so this scenario would prove the "+
+			"default rather than that the drain reads a configured deadline; hack/live/drain.cue.tmpl "+
+			"has lost its drainTimeout", schemaDrainDefault)
+	}
+	if configured != drainDeadline {
+		t.Fatalf("the node is running drainTimeout %s but this scenario asserts against %s; "+
+			"hack/live/drain.cue.tmpl and drainDeadline have drifted apart", configured, drainDeadline)
+	}
+}
+
+// settledSegment names a position the channel has finished writing: the one
+// before the live edge. The edge itself is still being appended to, and a
+// reference fetch of it would block until it completed, which would measure the
+// segment duration rather than the drain.
+func settledSegment(t *testing.T, h *Harness, track string) string {
+	t.Helper()
+
+	var chosen string
+	h.WaitFor(30*time.Second, "a settled position behind the live edge", func() (bool, string, error) {
+		positions, body, err := mediaPositions(h, track)
+		if err != nil {
+			return false, body, err
+		}
+		if len(positions) < 3 {
+			return false, body, nil
+		}
+		settled := positions[len(positions)-2]
+		if settled.Gap {
+			return false, body, nil
+		}
+		parsed, err := url.Parse(settled.URI)
+		if err != nil {
+			return false, body, err
+		}
+		chosen = parsed.RequestURI()
+		return true, body, nil
+	})
+	return chosen
+}
+
+// referenceBytes fetches the whole segment the ordinary way, so the held fetch
+// below has something exact to be compared against, and so this file fails by
+// name if the encoder's output ever drops below what the held fetch needs.
+func referenceBytes(t *testing.T, h *Harness, segment string) []byte {
+	t.Helper()
+
+	body, status, err := h.get(h.public, h.publicBase+segment)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("GET %s: status=%d err=%v", segment, status, err)
+	}
+	if len(body) < heldFetchFloor {
+		t.Fatalf("%s is %d bytes, under the %d-byte floor this scenario needs to hold a response open: "+
+			"a segment that fits inside one socket's buffers is served before the signal can arrive, and "+
+			"every assertion here would be about a request that was never in flight",
+			segment, len(body), heldFetchFloor)
+	}
+	return body
+}
+
+// heldFetch is the delivery traffic this scenario controls the completion of.
+//
+// It is spoken by hand rather than through http.Client for two reasons a client
+// does not give up: pipelining several requests onto one connection without
+// waiting for the answers, and stopping reading a response mid-body without
+// cancelling the request. A cancelled request is not an in-flight one — it is a
+// client that went away, which is the case NFR-13 is not about.
+//
+// The requests are all for the same position, because what is being held open
+// is the *connection*, and one position that is already whole makes the "it
+// finished, byte for byte" assertion exact.
+type heldFetch struct {
+	conn     net.Conn
+	reader   *bufio.Reader
+	first    *http.Response
+	requests int
+}
+
+func holdSegmentFetch(t *testing.T, h *Harness, segment string, reference []byte) *heldFetch {
+	t.Helper()
+
+	addr := fmt.Sprintf("127.0.0.1:%d", h.ports.Public)
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dialling the public listener: %v", err)
+	}
+
+	// No Connection header: HTTP/1.1 keeps the connection alive by default, and
+	// asking for a close would have the origin serve one request and stop
+	// reading the rest.
+	requests := heldFetchVolume/len(reference) + 1
+	var pipeline strings.Builder
+	for range requests {
+		fmt.Fprintf(&pipeline, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", segment, addr)
+	}
+	if _, err := io.WriteString(conn, pipeline.String()); err != nil {
+		_ = conn.Close()
+		t.Fatalf("writing %d held requests: %v", requests, err)
+	}
+
+	// A small reader for the same reason nothing reads the bodies: every byte
+	// buffered here is a byte the origin managed to hand off.
+	reader := bufio.NewReaderSize(conn, 1024)
+	//nolint:bodyclose // heldFetch.Close closes it; holding a response open past
+	// the call that read its headers is the whole technique.
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("reading the first held response's headers: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = conn.Close()
+		t.Fatalf("GET %s over the held connection = %d, want 200", segment, response.StatusCode)
+	}
+	return &heldFetch{conn: conn, reader: reader, first: response, requests: requests}
+}
+
+// readSome takes the first n bytes of the first body, which is what makes the
+// exchange observably under way rather than merely dispatched: the origin has
+// read a request and started answering it.
+func (f *heldFetch) readSome(t *testing.T, n int) []byte {
+	t.Helper()
+	body := make([]byte, n)
+	if _, err := io.ReadFull(f.first.Body, body); err != nil {
+		t.Fatalf("reading the first %d bytes of the held response: %v", n, err)
+	}
+	return body
+}
+
+// finish reads every answer the origin still has for this connection and holds
+// each one to being whole.
+//
+// A draining http.Server finishes the response it is writing and then closes
+// the connection rather than picking up the next pipelined request, so the read
+// loop ending in an error is the expected shape and is not itself a failure.
+// What would be a failure is a *body* that ends early: that is the drain having
+// dropped a response it had already begun, which is the one thing NFR-13
+// promises it will not do.
+func (f *heldFetch) finish(t *testing.T, opening, reference []byte) int {
+	t.Helper()
+
+	rest, err := io.ReadAll(f.first.Body)
+	if err != nil {
+		t.Fatalf("the in-flight segment response did not finish: %v "+
+			"(NFR-13 completes responses that were already under way)", err)
+	}
+	served := make([]byte, 0, len(opening)+len(rest))
+	served = append(served, opening...)
+	served = append(served, rest...)
+	if !bytes.Equal(served, reference) {
+		t.Fatalf("the held response was truncated by the drain: %d bytes of %d (NFR-13)",
+			len(served), len(reference))
+	}
+
+	whole := 1
+	for whole < f.requests {
+		response, err := http.ReadResponse(f.reader, nil)
+		if err != nil {
+			// The draining server closed the connection rather than answering
+			// the requests it had not started. That is stopping new work, not
+			// dropping work in progress.
+			break
+		}
+		body, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if readErr != nil {
+			t.Fatalf("response %d of %d ended mid-body (%v); the drain cut off a response it had begun (NFR-13)",
+				whole+1, f.requests, readErr)
+		}
+		if response.StatusCode != http.StatusOK || !bytes.Equal(body, reference) {
+			t.Fatalf("response %d of %d came back %d with %d bytes, want 200 with %d",
+				whole+1, f.requests, response.StatusCode, len(body), len(reference))
+		}
+		whole++
+	}
+	return whole
+}
+
+func (f *heldFetch) Close() {
+	_ = f.first.Body.Close()
+	_ = f.conn.Close()
+}
+
+// requireTheOriginIsBlocked waits until the origin has stopped finishing
+// delivery requests, which is how this scenario knows the held connection is
+// mid-response rather than between responses.
+//
+// The distinction is not academic, and it is what the first draft of this file
+// got wrong. http.Server marks a connection idle in the gap between one
+// pipelined response and the next, and Shutdown closes every connection that is
+// idle at the instant it is called — so a signal that lands in that gap drops
+// the remaining requests, the drain finds nothing to wait for, and every
+// ordering assertion downstream measures a node that exited in two
+// milliseconds. Signalling only once the counter has gone quiet closes that
+// window with an observed product fact rather than with a sleep.
+func requireTheOriginIsBlocked(t *testing.T, h *Harness, baseline float64) float64 {
+	t.Helper()
+
+	var served float64
+	h.WaitFor(20*time.Second, "the origin to stop finishing delivery requests", func() (bool, string, error) {
+		before, text, err := mediaRequestsServed(h)
+		if err != nil {
+			return false, text, err
+		}
+		time.Sleep(heldQuiet)
+		after, text, err := mediaRequestsServed(h)
+		if err != nil {
+			return false, text, err
+		}
+		served = after
+		observation := fmt.Sprintf("baseline=%.0f before=%.0f after=%.0f", baseline, before, after)
+		return after > baseline && after == before, observation, nil
+	})
+	return served
+}
+
+// mediaRequestsServed sums MON-2's delivery counter over the media route class.
+// Summed rather than read at one label set, because the status code is a label:
+// a scenario that named code="200" would go blind the moment anything answered
+// differently, and "has the origin stopped finishing requests" is a question
+// about all of them.
+func mediaRequestsServed(h *Harness) (float64, string, error) {
+	body, err := h.metrics()
+	if err != nil {
+		return 0, string(body), err
+	}
+	var total float64
+	found := false
+	for key, value := range ParseMetrics(body) {
+		if strings.HasPrefix(key, "fluxpackr_delivery_requests_total{") && strings.Contains(key, `kind="media"`) {
+			total += value
+			found = true
+		}
+	}
+	if !found {
+		return 0, string(body), fmt.Errorf("no fluxpackr_delivery_requests_total series for the media route class")
+	}
+	return total, string(body), nil
+}
+
+// requireStillDraining is the assertion that keeps the happy path from passing
+// for the wrong reason.
+//
+// Everything else in that scenario is an "eventually", and every one of them
+// would also hold against a node that had nothing in flight at all and simply
+// exited very fast — the polls would win by microseconds and report a drain
+// that never waited for anything. So the scenario stops and looks: a full
+// second after the signal, is this node still here, still saying it is
+// draining, and still refusing new delivery connections? A drain with nothing
+// to wait for is over in milliseconds, so only a genuinely held response can
+// answer yes.
+func requireStillDraining(t *testing.T, h *Harness, signalled time.Time) {
+	t.Helper()
+
+	remaining := heldStillDraining - time.Since(signalled)
+	if remaining > 0 {
+		select {
+		case <-h.node.done:
+			t.Fatalf("the node exited %s after SIGTERM with a delivery response still unfinished; "+
+				"nothing was held open and every ordering assertion in this scenario was vacuous\n%s",
+				time.Since(signalled), h.diagnostics("early exit", nil))
+		case <-time.After(remaining):
+		}
+	}
+	if h.node.hasExited() {
+		t.Fatalf("the node exited inside %s of SIGTERM with a delivery response still unfinished\n%s",
+			heldStillDraining, h.diagnostics("early exit", nil))
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	body, status, err := h.get(client, h.controlBase+"/readyz")
+	if err != nil {
+		t.Fatalf("the control listener stopped answering %s into the drain (%v); it is drained after the "+
+			"public listener, so a delivery response still in flight should be holding it open\n%s",
+			heldStillDraining, err, h.diagnostics("readyz", err))
+	}
+	if status != http.StatusServiceUnavailable || !strings.HasPrefix(string(body), "draining") {
+		t.Fatalf("/readyz %s into the drain = %d %q, want 503 draining", heldStillDraining, status, body)
+	}
+}
+
+// requireDrainingReadiness polls /readyz until it reports the drain, and
+// reports how long that took.
+//
+// It insists on the body as well as the status. "not ready: ..." is the same
+// 503 a node returns when its channels are no longer producing, and
+// supervision.drain stops the channels a moment after it flips readiness — so a
+// scenario that accepted any 503 would pass against a drain that never touched
+// readiness at all, which is precisely the mutation this file exists to catch.
+//
+// A control listener that stops answering is not a slower answer, it is the
+// wrong order: it means the listeners were shut down before readiness failed,
+// so the node left rotation by refusing connections rather than by saying it
+// was leaving.
+func requireDrainingReadiness(t *testing.T, h *Harness, signalled time.Time) time.Duration {
+	t.Helper()
+
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	var last string
+	for time.Since(signalled) < drainDeadline {
+		body, status, err := h.get(client, h.controlBase+"/readyz")
+		if err != nil {
+			t.Fatalf("the control listener stopped answering /readyz after %s (%v) and readiness had "+
+				"never reported the drain; the last answer was %q. NFR-13 fails readiness first, before "+
+				"any listener stops accepting\n%s",
+				time.Since(signalled), err, last, h.diagnostics(last, err))
+		}
+		last = fmt.Sprintf("status=%d body=%q", status, body)
+		if status == http.StatusServiceUnavailable && strings.HasPrefix(string(body), "draining") {
+			return time.Since(signalled)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("/readyz never reported the drain within %s of SIGTERM; last answer %s\n%s",
+		drainDeadline, last, h.diagnostics(last, nil))
+	return 0
+}
+
+// requireThePublicListenerStoppedAccepting polls the delivery port until a
+// fresh connection is refused, and reports how long that took. It is a TCP
+// connect and not a request: what NFR-13 asks for is that no *new session*
+// starts, and a listener that still completes a handshake has started one.
+func requireThePublicListenerStoppedAccepting(t *testing.T, h *Harness, signalled time.Time) time.Duration {
+	t.Helper()
+
+	addr := fmt.Sprintf("127.0.0.1:%d", h.ports.Public)
+	for time.Since(signalled) < drainDeadline {
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			return time.Since(signalled)
+		}
+		_ = conn.Close()
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the public listener was still accepting connections %s after SIGTERM; a draining node "+
+		"must stop taking new sessions (NFR-13)\n%s", drainDeadline, h.diagnostics("still accepting", nil))
+	return 0
+}
+
+// requireExit waits for the node to go away and reports how long the whole
+// drain took, measured from the signal rather than from this call: what NFR-13
+// bounds is the interval between SIGTERM and exit, and a scenario that spent
+// part of that interval asserting other things would otherwise report a shorter
+// drain than the one the operator waited through.
+func requireExit(t *testing.T, h *Harness, signalled time.Time, within time.Duration) time.Duration {
+	t.Helper()
+
+	select {
+	case <-h.node.done:
+		return time.Since(signalled)
+	case <-time.After(within - time.Since(signalled)):
+		t.Fatalf("the node was still running %s after SIGTERM\n%s", within, h.diagnostics("no exit", nil))
+		return 0
+	}
+}

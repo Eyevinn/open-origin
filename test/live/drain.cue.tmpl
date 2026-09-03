@@ -1,0 +1,27 @@
+// Runtime media scratch: @SEGDIR@
+//
+// ladder.cue.tmpl's topology with one field changed: drainTimeout is stated,
+// and stated at a value the schema's defaults.cue does not carry. NFR-13's
+// drain is bounded by a configured deadline, and a scenario run at the default
+// would prove the default rather than the config path -- the node would behave
+// identically if it read the deadline from a constant. The Go scenario reads
+// this value back off /api/config before it signals anything, so the two
+// cannot drift apart silently.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	drainTimeout: "6s"
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: {
+		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]}
+		mid: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}, tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]}
+		lo: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_LO_PORT@}, tracks: [{name: "v540", kind: "video", bandwidth: 900000}]}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}

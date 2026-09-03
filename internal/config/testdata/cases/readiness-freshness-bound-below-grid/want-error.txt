@@ -1,0 +1,2 @@
+invalid configuration:
+  readiness.freshnessBound: is 4s, which is not longer than channels.news.segmentDuration (6s): a track's freshness reaches one segment duration between every pair of segments, so this node could never report itself ready

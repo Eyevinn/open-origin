@@ -9,6 +9,15 @@
 // at all — the grid anchors on arrival time, so only its discontinuity bit is
 // read.
 //
+// Of that last group it reads two rather than merely routing them. The SDT and
+// the EIT present/following table are the only tables outside the PAT/PMT pair
+// this package parses, because a service name and a now/next readout are answers
+// to "which service is this?" — and only the PAT can pose that question, so only
+// something holding the PAT can pick this program's row out of a table that
+// describes the whole multiplex (DEMUX-6, MON-5, serviceinfo.go). It stops
+// there: the instant of each observation travels with it and how old is too old
+// is internal/monitor's rule, decided at the surface that renders it.
+//
 // It also owns the *detection* of discontinuity (DEMUX-10, ADR-0008). Exactly two
 // of the five sources reach api.MediaUnit.Discontinuity from here: a signalled PCR
 // discontinuity indicator, and a continuity-counter break. Both are reported on

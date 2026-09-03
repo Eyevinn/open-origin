@@ -13,6 +13,9 @@
       "control": {
         "host": "",
         "port": 9090,
+        "auth": {
+          "mode": "none"
+        },
         "readHeaderTimeout": "10s",
         "readTimeout": "30s",
         "writeTimeout": "30s",
@@ -36,6 +39,15 @@
         "maxIn": 5,
         "window": "10m"
       }
+    },
+    "readiness": {
+      "policy": "node",
+      "freshnessBound": "10s"
+    },
+    "preview": {
+      "cadence": "10s",
+      "deadline": "2s",
+      "maxPixels": 8912896
     },
     "templates": {},
     "channels": {}

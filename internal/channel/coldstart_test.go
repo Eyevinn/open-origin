@@ -244,6 +244,84 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 	}
 }
 
+// TestARestartWithAnEditedDeclarationMintsANewConfiguration is the negative
+// half of the test above, and it is what makes that test mean anything.
+//
+// "A restart reuses the namespace" is only a claim about restarts if something
+// stops it being a claim about everything: a projection that answered "the same
+// Configuration" unconditionally would pass the test above while writing an
+// edited channel's media into a namespace whose stored init and published grid
+// describe the channel before the edit. So the same two runs are repeated here
+// with one field of the declaration changed between them — the segment duration,
+// which is the grid itself (TIME-1) — and the projection has to reach the
+// opposite answer: a new ConfigID, and a new Interval opened under it.
+//
+// The edit is a *grid* edit rather than a coded-size one on purpose. ADR-0004's
+// comparison has three arms — grid, track set, parameter sets — and a resolution
+// change only exercises the third, which
+// TestMediaInAnotherFormatIsACleanConfigurationBoundary already covers from the
+// media side. A segment-duration change is the arm no other test in this package
+// reaches, and it is the one an operator is most likely to type: it renumbers
+// every position, so a namespace silently reused across it would leave the
+// previous run's segments addressable under numbers that now mean a different
+// span of wall-clock time.
+//
+// It is a unit test rather than a live one because the fact it pins is a
+// property of the *projection*, and the projection can only decide anything when
+// it has a log to read. In the standalone profile the timeline is in-process
+// (internal/timeline's InProcess), so a real restarted node projects an empty
+// log and answers ConfigID 1 whatever the operator edited — the shared events
+// here are the durable log HA-1's cluster profile configures, and the contract
+// this states is the one that holds the moment there is a database behind it.
+// Section 9.4 of docs/user-guide.md states both halves for an operator.
+func TestARestartWithAnEditedDeclarationMintsANewConfiguration(t *testing.T) {
+	segments, events := store.NewMemory(store.Options{}), newEvents(t)
+
+	first := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
+	first.starve(3 * sinkSegment)
+	if err := first.stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+
+	edited := func(o *SinkOptions) { o.SegmentDuration = 2 * sinkSegment }
+	second := startDeclaredOn(t, segments, events, edited)
+	second.starve(3 * sinkSegment)
+	if err := second.stop(); err != nil {
+		t.Fatalf("the second run: %v", err)
+	}
+
+	configs := configurations(t, second)
+	if len(configs) != 2 {
+		t.Fatalf("two runs of one edited channel recorded %d ConfigurationOpened rows, want 2",
+			len(configs))
+	}
+	if configs[1].ConfigID == configs[0].ConfigID {
+		t.Fatalf("both runs opened Configuration %d; an edited segment duration renumbers every "+
+			"position, so reusing the namespace writes the new grid over the old one (ADR-0004)",
+			configs[1].ConfigID)
+	}
+	if configs[1].Grid.SegmentDuration == configs[0].Grid.SegmentDuration {
+		t.Errorf("the second run published segment duration %d, the same as the first; the "+
+			"ConfigID moved but the grid under it did not",
+			configs[1].Grid.SegmentDuration)
+	}
+
+	// And an Interval under the new ConfigID, because a Configuration nothing
+	// opened an Interval on is a namespace with no anchor — a Period the
+	// renderers would truncate away, which would make the new ConfigID above a
+	// number that changed and nothing else.
+	opened := false
+	for _, event := range channelEvents(t, second.events) {
+		if interval, ok := event.(api.IntervalOpened); ok && interval.ConfigID == configs[1].ConfigID {
+			opened = true
+		}
+	}
+	if !opened {
+		t.Errorf("Configuration %d opened no Interval; the edited grid has no anchor to place a "+
+			"Period or floor a playlist at", configs[1].ConfigID)
+	}
+}
+
 // TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange is
 // GEN-5's third criterion. The encoder finally starts, sends exactly the format
 // the channel declared, and nothing about the Configuration moves: one ConfigID,

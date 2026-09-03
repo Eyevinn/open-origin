@@ -8,8 +8,9 @@ listeners: {
 		idleTimeout:       "120s"
 	}
 	control: {
-		host:              ""
-		port:              8080
+		host: ""
+		port: 8080
+		auth: mode: "none"
 		readHeaderTimeout: "10s"
 		readTimeout:       "30s"
 		writeTimeout:      "30s"
@@ -37,6 +38,15 @@ node: {
 		dsn: env: "FLUXPACKR_POSTGRES_DSN"
 		leaseTTL: "12s"
 	}
+}
+readiness: {
+	policy:         "node"
+	freshnessBound: "10s"
+}
+preview: {
+	cadence:   "10s"
+	deadline:  "2s"
+	maxPixels: 8912896
 }
 templates: {}
 channels: {}

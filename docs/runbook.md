@@ -1,0 +1,882 @@
+# fluxpackr — Alerting Runbook
+
+What to alarm on, what number to alarm at, why that number, and what to do when it fires (MON-15).
+
+The rules themselves are `deploy/alerts.yaml`. Every one of them carries a `runbook_url` annotation
+pointing at its section here, and `internal/monitor/alerts_test.go` fails `make check` if any of
+three things stops being true: an expression names a series no collector exports, a rule loses its
+annotation, or an annotation points at a heading that no longer exists. That is deliberate. A rule
+whose expression names a renamed series does not fail and does not warn — it evaluates to an empty
+vector forever, which is indistinguishable from health.
+
+This document is about the packager-health SLIs (MON-11), not about HTTP request metrics. Request
+histograms stay green while a channel is silently dead; that is the whole reason MON-11 exists, and
+it is why almost nothing below is a request rate.
+
+---
+
+## 1. Read this before you write a threshold
+
+Three facts change what these series mean. Two of them will produce a rule that is silently wrong.
+
+### The missed-deadline trap
+
+**M2's first half changed what `fluxpackr_segments_missed_deadline_total` means, and the change
+inverts the rule most people write first.**
+
+Before GEN-4 the counter was the packager's own admission that a position had gone unwritten. Since
+GEN-4 it counts only the positions **the filler could not cover**: an unfillable codec, a refused
+generator, or a position older than the fill's backfill bound. On a fillable channel the fill runs
+before the deadline backstop on the same tick — that ordering is the no-hole property, not an
+accident — so the position is written before the backstop can give up on it.
+
+The consequence is stark, and it is the single most important sentence in this document:
+
+> **A rule that alerts on `fluxpackr_segments_missed_deadline_total` alone sees no outage at all on
+> an AVC/AAC channel.** The counter stays flat straight through a total input loss, because every
+> position the input did not deliver was filled with slate.
+
+This was measured, not deduced. M2's verification record has it at three runs of three, and it turned
+an M1 regression test red on the way (`docs/internal/m2-verification.md`, "PKG-5's missed-deadline SLI
+no longer moves on an ordinary outage").
+
+The ordinary outage is watched on three series together:
+
+```promql
+# per track: the generator is producing this rendition instead of the ingest
+rate(fluxpackr_segments_filled_total[5m]) > 0
+
+# per channel: every declared track is on slate
+fluxpackr_channel_state{state="FILLER"} == 1
+
+# per channel: the operator's own dead-channel threshold has elapsed
+fluxpackr_filler_max_duration_exceeded == 1
+```
+
+The missed-deadline counter keeps a job of its own — it is now a *defect* signal rather than an
+outage signal, and section [A6](#a6-unfillable-deadline-misses) says what it means when it moves.
+Two entirely legitimate reasons for it to move are listed there, so read that section before filing
+an issue against a channel that has it.
+
+### The eviction trap
+
+`fluxpackr_partition_evictions_total` climbs **continuously and harmlessly** on any node with a
+spill tier configured. It counts segments the janitor dropped from the RAM ring by evicting a whole
+partition, and with a disk tier underneath the ring only ever holds the hot tail — so the counter
+advances on every partition roll, twice a minute at the default 2 s grid, while every one of those
+segments stays served from disk.
+
+Alerting on it is a false-positive generator that fires on healthy nodes and never stops.
+
+`fluxpackr_spill_packs_refused_total` is the series that says depth is actually being lost, and
+section [A11](#a11-spill-tier-refusing-packs) is its rule. `fluxpackr_partition_resident_segments`
+is a memory graph, not an alarm.
+
+### The 503 trap
+
+`/readyz` answers **503 by design** — while the node is draining (NFR-13 fails readiness first, on
+purpose, so the load balancer stops sending work before the process stops taking it) and while a
+channel is holding readiness down. It is the only route on the control listener that produces one.
+
+A control-plane error rule written as `code=~"5.."` therefore fires on every rolling deploy. The
+rule in [A21](#a21-control-listener-errors) excludes 503 explicitly and says so in its own
+annotation.
+
+### What the numbers below assume
+
+Every `for:` duration and every absolute threshold in this document is written against:
+
+| Assumption | Value | Where it comes from |
+|---|---|---|
+| Scrape interval | 15 s | deployment convention; nothing in the product depends on it |
+| Rule evaluation interval | 1 m | deployment convention |
+| Segment duration `d` | 2 s | `channel.segmentDuration`, schema default |
+| Loss timeout | 4 s = 2·`d` | `filler.lossTimeout`, derived from the grid |
+| Hysteresis | 5 s | `filler.hysteresis`, schema default |
+| Live window | 60 s | `channel.window`, schema default |
+| Restart storm limit | 5 restarts in 10 m | `node.restart.maxIn` / `node.restart.window` |
+
+Three thresholds are written in seconds and are functions of `d`: A5's 12 s is 6·`d`, and the
+recording rule that computes availability uses the same number. A deployment on a 6 s grid must
+multiply those by three. This is stated rather than derived because a Prometheus rule cannot read
+the channel document — there is no series carrying a channel's configured segment duration, and
+inventing one to make an alert self-tuning would be adding a metric to make a rule prettier.
+
+---
+
+## 2. Severity, and what each one means here
+
+| Severity | Meaning | Response |
+|---|---|---|
+| `page` | The audience is affected now, or is about to be, and no automatic recovery is running | Wake someone |
+| `ticket` | Something is degraded, wrong, or heading somewhere bad, and the channel is still serving | Next working hours |
+
+There is no `info` tier. A signal nobody responds to is a dashboard panel, and section
+[7](#7-watched-but-not-alarmed) lists the ones this document deliberately declines to alarm on.
+
+---
+
+## 3. Liveness: is the channel producing, and is it producing the programme?
+
+### A0 node not scraped
+
+```promql
+up{job="fluxpackr"} == 0
+```
+
+`for: 2m`, **page**.
+
+**Why 2 m.** Eight consecutive missed scrapes at 15 s. One missed scrape is a scrape; two is
+probably a scrape; eight is the node.
+
+**What it means.** Every other rule in this file is a statement about a series *this node exports*.
+A node that stops exporting fires none of them, and a Prometheus with no data for a channel looks
+exactly like a Prometheus with a healthy channel. This is the rule that makes silence loud, and it
+is first for that reason.
+
+**What to do.** Check the process, then the control listener's bind, then the network path from the
+scraper. Note that `/healthz` deliberately stays 200 through a drain — a liveness probe that failed
+during shutdown would get the process killed mid-drain — so a node that answers `/healthz` and not
+`/metrics` is a listener problem, not a process one.
+
+### A1 channel wholly on filler
+
+```promql
+fluxpackr_channel_state{state="FILLER"} == 1
+```
+
+`for: 2m`, **page**.
+
+**Why 2 m.** The machine's own recovery arithmetic bounds how short a filler span can be and still
+be real: `lossTimeout` (4 s) to enter, plus `hysteresis` (5 s) of sustained real media to leave, so
+nothing under about 9 s ever reaches this state at all. What 2 m excludes is the next tier up — an
+encoder restart, a contribution-path failover, an operator bouncing a mux — which resolve in tens of
+seconds. What it includes is everything that is not going to fix itself. Two minutes of slate on a
+24/7 channel is an incident; two minutes is also short enough that the page arrives while the
+outage is still fresh.
+
+**What it means.** The channel is behaving correctly. Every declared track is being fed by the
+generator, the manifest is advancing, players are not stalling, and the audience is seeing slate.
+The fault is upstream, at the encoder or on the contribution path.
+
+**What to do.** Investigate upstream. **Do not restart the origin.** It is producing; a restart
+drops the DVR window and buys nothing. If the feed demonstrably came back and the channel did not,
+the number to look at is `hysteresis` — the fill ends a full window after real media resumes, by
+design, and that is the price of not flapping the audience between two sources at the rate of the
+fault.
+
+The detector's own edge is late by up to half a segment: `channel_state` was measured reaching
+FILLER at 4.09, 4.22, 4.24, 4.31 and 5.03 s against a 2·`d` of 4 s, because the deadline check is
+polled twice a segment. **Nothing is lost by it** — the fill backfills from where the media stopped
+rather than from the tick that noticed — so the lateness is in the metric's edge, not in the output.
+
+### A2 one rendition on filler
+
+```promql
+sum by (channel, track) (rate(fluxpackr_segments_filled_total[5m])) > 0
+unless on (channel) fluxpackr_channel_state{state="FILLER"} == 1
+```
+
+`for: 10m`, **ticket**.
+
+**Why 10 m, and why a ticket rather than a page.** Partial loss is what ADR-0012 was written for: a
+player that cannot fetch one rendition falls back to another, so a thinner ladder is a quality
+regression and not an outage. That earns it a longer fuse and a lower severity than A1. Ten minutes
+is above the time a single leg's encoder takes to restart and below the time an operator would be
+embarrassed to have not noticed.
+
+**Why it excludes the wholly-filled channel.** Without the `unless`, every whole-channel outage
+would also fire this rule once per rendition, so one incident would page once and ticket four times.
+A1 is the whole-channel statement; this is the one that is only true when the channel as a whole is
+still live.
+
+**What it means.** One leg of the ladder lost its input and is being generated while the others
+carry real programme. The channel-level state reads `DEGRADED`.
+
+**What to do.** `fluxpackr_track_missing{channel=…}` names the rendition; fix that leg's encoder.
+Note that `filler.maxDuration` **never** fires on a partial loss however long it lasts — the
+dead-channel declaration measures the *wholly*-on-filler span, which is a deliberate reading of
+GEN-7 and the one worth disagreeing with if your channels are audio-led.
+
+### A3 channel declared dead
+
+```promql
+fluxpackr_filler_max_duration_exceeded == 1
+```
+
+No `for:`, **page**.
+
+**Why no `for:`.** The threshold is already the operator's own. `filler.maxDuration` is a number
+written in the channel document precisely to say when correct behaviour has gone on long enough to
+be a dead channel, and a `for:` here would be a second number that has to be kept in step with the
+first. The gauge was measured rising at 31.0 s and 31.1 s against a 30 s deadline — within one
+evaluation tick — so the tick *is* the delay, and adding another is padding a number the operator
+already chose.
+
+**What it means.** Exactly what the operator asked to be told. Slate does not stop: the state stays
+`FILLER`, because slate is still what is going out, and a channel does not stop serving media
+because a threshold elapsed. There is no fifth channel state — this alarm is the whole of the
+dead-channel declaration.
+
+**What to do.** A1's investigation, escalated. If the channel has been dead long enough that slate
+is worse than nothing, taking it off air is an operator act and not something the node will do.
+
+### A4 on filler with no deadline
+
+```promql
+fluxpackr_channel_state_time_seconds{state="FILLER"} > 3600
+unless on (channel) fluxpackr_filler_max_duration_exceeded == 1
+```
+
+No `for:`, **page**.
+
+**Why this rule exists at all.** `filler.maxDuration` defaults to `"0s"`, which means *never* — the
+right default for a 24/7 FAST channel, where an unattended slate beats dead air. But it means a
+channel that never set one has no dead-channel declaration, and A3 can never fire on it. This is the
+fallback for every channel on the default.
+
+**Why one hour.** It has to be longer than everything that legitimately puts a channel on slate for
+a while: a programme junction, a satellite rain fade, a contribution-path failover, a scheduled
+encoder maintenance window. Those are minutes. It has to be shorter than a shift, so that a channel
+that went to slate at 23:00 is not discovered at 07:00. An hour is the widest number that still
+satisfies the second constraint, which is why it is an hour and not two.
+
+**Why the `unless`.** A channel that configured a deadline and exceeded it fires A3. Without this
+clause it would fire both, and the operator would be reading two pages about one channel.
+
+**What to do.** A1's investigation. Then consider whether this channel should have a
+`filler.maxDuration` of its own, which is the number this rule is standing in for.
+
+### A5 a track stopped producing
+
+```promql
+fluxpackr_segment_freshness_seconds > 12
+```
+
+`for: 1m`, **page**.
+
+**Why 12 s.** It is 6·`d`. Freshness is `now − the instant this track last completed a segment`, so
+on a healthy track it sawtooths between 0 and `d` and is read at whatever phase the scrape lands on.
+On a *filled* track it does the same thing, because a filled channel is still producing — that is
+the point of filling. So the healthy ceiling is `d` plus scrape phase, and a scrape at 15 s samples
+a 2 s sawtooth without ever seeing its true maximum. Six segment durations is far enough above that
+sampling noise that a reading there is not a phase artefact, and it is still under the 60 s live
+window, so the alert arrives before the channel's own manifest starts advertising positions it
+cannot serve.
+
+**Why `for: 1m` on top.** One scrape above the line could be a stalled scrape rather than a stalled
+track. Four consecutive cannot. The page therefore arrives about seventy seconds into the stall,
+which is on the order of one live window (60 s) — roughly the time a stalled channel's advertised
+window takes to age out entirely. It is not faster than that, and it could not usefully be: below
+6·`d` the rule starts reading the scrape's own phase.
+
+**What it means, and this is the part that matters.** On a fillable channel the generator writes the
+position whether or not the input is there. So freshness climbing does **not** mean the encoder
+died — A1 is that alarm. It means the *packager* stopped: the fill did not run, or the store refused
+the write, or the channel's stage chain is wedged. **This is the rule that fires when filler itself
+is broken**, and it is the only one that does.
+
+**What to do.** This is a node fault, not an upstream one. Check `/api/streams` for the channel's
+lifecycle, check for a restart storm ([A13](#a13-restart-storm)), and check whether the channel's
+codec is fillable at all — a HEVC or AV1 channel has no in-process generator until M3, so on those
+this rule and [A6](#a6-unfillable-deadline-misses) fire together on an ordinary outage and mean
+exactly what A1 means on an AVC channel.
+
+---
+
+## 4. Holes: positions the timeline cannot answer for
+
+### A6 unfillable deadline misses
+
+```promql
+increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+```
+
+No `for:`, **ticket**.
+
+**Why zero tolerance.** Read section [1](#the-missed-deadline-trap) first if you have not. Since
+GEN-4 every unit of this counter is a position the fill could not cover, which means a position
+advertised `EXT-X-GAP` in HLS and absent from the DASH timeline, answering 404 to any player that
+asks for it anyway. On an AVC/AAC channel at the derived loss timeout the counter is flat *by
+construction* — so a threshold above zero would be a threshold on a counter that is meant never to
+move, and the right threshold on such a counter is zero.
+
+**Why a ticket and not a page.** A hole is honestly marked and never unmarked; a player skips it or
+falls back to another rendition. It is a quality defect, not an outage. It becomes a page when it
+arrives together with A5 on a channel whose codec has no generator.
+
+**Two entirely legitimate reasons it moves. Read these before filing an issue.**
+
+1. **The channel's codec has no in-process slate.** HEVC and AV1 are refused by the generator by
+   name rather than being filled with something the live init cannot decode, so on those channels
+   *every* outage produces this counter — the M1 behaviour, unchanged. hi265 slate is GEN-2 and
+   hiav1 slate is GEN-9, both M3. On such a channel this rule is the outage alarm, and A1 is not.
+2. **`filler.lossTimeout` was written down above 2·`d`.** The deadline backstop rules a position
+   missing once the clock is two positions past it, and the fill will not write below what the
+   backstop has already judged. A longer timeout hands the positions in between to the backstop
+   first. The count is arithmetic, not luck: exactly `(lossTimeout − 2·d)/d + 2` positions per track
+   per outage — five per track at `lossTimeout: "10s"` on a 2 s grid, measured and asserted in
+   `TestAGapIsNeverTakenBackAtAnyLossTimeout`. If your channel has a written-down timeout, expect a
+   fixed burst per outage and size the rule's tolerance to it, or return the timeout to its derived
+   default.
+
+**What to do otherwise.** A non-zero reading on an AVC/AAC channel at the derived timeout is a
+defect. Capture the channel, the track, and the ten-minute window, and file it — the guarantee it
+falsifies is that a fillable channel produces no holes.
+
+### A7 spans the archive refused
+
+```promql
+increase(fluxpackr_segments_refused_total[15m]) > 0
+```
+
+No `for:`, **ticket**.
+
+**Why zero tolerance.** The archive refused a span because the unit that opened it contradicted what
+the storage key already held — a regressed segment number, or a rewrite of completed bytes with
+different ones. That is corruption upstream, and it is not something a healthy input does at any
+rate. The channel drops the span and keeps running (ING-12 forbids hostile input from restarting a
+channel), so this counter is the *only* evidence the span existed.
+
+**Why 15 m.** Long enough that a single burst of corruption produces one alert rather than three.
+
+**What to do.** Look at the source. This and [A8](#a8-implausible-timestamps) are the same reading
+caught one layer apart: A8 is the timing stage refusing to place a unit, this is the store refusing
+to take the span it opened.
+
+### A8 implausible timestamps
+
+```promql
+increase(fluxpackr_pts_implausible_total[15m]) > 10
+```
+
+No `for:`, **ticket**.
+
+**Why 10 and not 0**, when A7 next to it is zero-tolerance. The plausibility clamp is a hostile-input
+guard and it is *supposed* to fire on corrupt packets — refusing one unit and letting the channel
+run is the clamp working, not the channel failing. What is not ordinary is a *run* of them, and a
+run is what the counter shows: when the timing stage refuses a corroborated run it counts every unit
+in it, so a real event — one ladder leg whose encoder restarted alone, its units mapping onto grid
+positions this Configuration has already written — is tens of units, not one. Ten in fifteen minutes
+sits above the single-packet noise floor and below anything that could be called a run.
+
+**What to do.** Identify the track. A single leg is the common shape, and it means that leg's encoder
+restarted without the others; the leg produces nothing until it re-anchors, which shows as `DEGRADED`
+and as a gap in that rendition's playlist.
+
+---
+
+## 5. Edges, storage and supervision
+
+### A9 units dropped below the merge
+
+```promql
+increase(fluxpackr_dropped_units_total{edge="demux-trunk"}[15m]) > 0
+```
+
+No `for:`, **page**.
+
+**Why zero tolerance.** NFR-3 gives the two pipeline edges opposite policies, and this one's policy
+is that dropping is forbidden: the demux-to-packager edge must block or switch to filler, never
+discard. The series exists to make that assertion checkable. **A non-zero reading is a defect in
+this node**, not a network fault and not an upstream problem, and the threshold is zero because the
+promise is absolute.
+
+**What to do.** File it, with the channel and the window. Then look at whether the consumer below
+the merge is wedged — the drop is the symptom of something downstream not taking units.
+
+### A10 sustained ingest loss
+
+```promql
+rate(fluxpackr_dropped_units_total{edge="ingest-demux"}[5m]) > 3
+```
+
+`for: 15m`, **ticket**.
+
+**Why not zero, unlike A9.** This is the other edge, and its policy is the opposite one: a bounded
+reorder window drops with gap accounting (ING-11), so a non-zero count on a lossy network is normal
+operation. A zero-tolerance rule here would fire on every deployment with a real network under it.
+
+**Why 3 a second, and three caveats that matter more than the number.** This is the weakest
+threshold in the document and the first one a deployment should retune. It is not derived from a
+measurement or from a constant in the code, only from arithmetic:
+
+1. **There is no counter of units received**, so this cannot be a loss *ratio*. It is a rate, and a
+   rate has to be anchored to a bitrate. A 6 Mbit/s HD transport stream carried as 7-packet RTP
+   datagrams is about 570 datagrams a second (7 × 188 × 8 = 10,528 bits each), so three a second is
+   roughly half a percent of the stream. **A channel materially away from ~6 Mbit/s needs this
+   recomputed** — at 1.5 Mbit/s it wants to be under one a second.
+2. **The unit is not uniform.** A datagram lost in the reorder window counts once and takes seven
+   transport packets with it; a transport packet the demux could not use counts once and takes one.
+   The counter mixes two granularities that differ by a factor of seven, so its absolute value is a
+   signal of trend rather than a measurement of loss.
+3. **On plain UDP this rule is close to blind.** UDP carries no sequence number, so the reorder
+   window has nothing to detect loss *by* and counts nothing at all; what remains on a UDP channel
+   is malformed datagrams and demux errors. Network loss on UDP shows up one layer down as
+   continuity-counter errors, and eventually as concealment or a marked gap — not here.
+
+**Why 15 m.** A burst of loss is weather. A quarter of an hour of it is a path.
+
+**What to do.** Look at the contribution network, not at the node. `fluxpackr_ingest_jitter_seconds`
+and `fluxpackr_ingest_reordered_packets_total` are the two series that say whether the loss is
+bursty or steady, and whether reordering is recovering any of it.
+
+### A11 spill tier refusing packs
+
+```promql
+increase(fluxpackr_spill_packs_refused_total[30m]) > 0
+```
+
+No `for:`, **ticket**.
+
+**Why this series and not `fluxpackr_partition_evictions_total`.** Read section
+[1](#the-eviction-trap). Evictions climb continuously and harmlessly on any node with a spill tier;
+this is the series that says depth is being lost.
+
+**Why zero tolerance.** Reaching the quota refuses the pack being written rather than evicting a
+resident one — eviction order belongs to `window`, and a quota that evicted would be a second
+retention policy competing with the first. So a refusal is not a tuning signal that arrives
+gradually; it is the moment the tier stopped being able to do its job.
+
+**Why 30 m.** Once the quota is full, refusals arrive on every partition roll. A long window turns a
+continuous fault into one alert.
+
+**What it means.** Liveness is unaffected and no player watching the live edge notices anything: the
+RAM ring keeps serving its hot tail and the channel keeps packaging. What is being lost is **how far
+back a viewer can seek**.
+
+**What to do.** Raise `node.segdirQuota`, or shorten `channel.window`, or add volume. Then check
+[A12](#a12-time-shift-depth-below-the-window), which is the same fault seen from the manifest's side.
+
+### A12 time shift depth below the window
+
+```promql
+fluxpackr_time_shift_depth_seconds < 60
+```
+
+`for: 15m`, **ticket**.
+
+**Why 60.** It is `channel.window`'s schema default, and this rule is a comparison against it. Depth
+is always **at least** the configured window by the janitor's own rounding margin, so any reading
+below it is a claim the node cannot back: the manifest advertises a `timeShiftBufferDepth` the
+tiers cannot answer for, and a seek inside the advertised window will 404. **A deployment that
+changed `window` must change this number with it** — the same limitation as A5's, and for the same
+reason: there is no series carrying a channel's configured window.
+
+**Why 15 m.** Depth moves on the next partition roll rather than at the moment a `SIGHUP` changes
+`window`, while the manifest's own `timeShiftBufferDepth` moves immediately. So there is a legitimate
+window after a reapply during which the two disagree, and this fuse is longer than it.
+
+**What to do.** If it followed a config reapply, wait one roll. Otherwise it is A11's fault seen
+from the other end.
+
+### A13 restart storm
+
+```promql
+increase(fluxpackr_channel_restarts_total[10m]) >= 3
+```
+
+No `for:`, **ticket**.
+
+**Why 3 in 10 m.** Both numbers come from the supervisor's own policy rather than from taste.
+`node.restart.window` is 10 m and `node.restart.maxIn` is 5, so this rule uses the supervisor's own
+window and fires at three of the five restarts it allows — leaving two attempts of warning before
+the channel is given up on for good. A rule at 5 would arrive at the same instant as
+[A14](#a14-channel-given-up) and tell nobody anything new.
+
+**Why the counter and not the gauge.** The counter *stops moving* when the channel reaches the storm
+limit, which is exactly what makes a flapping channel and a given-up one distinguishable. That is
+this rule's subject: a channel that is still retrying.
+
+**What to do.** `/api/streams` carries the failure reason. A channel that restarts on a schedule is
+usually a configuration fault — a wrong port, a typo'd multicast group — rather than a transient.
+
+### A14 channel given up
+
+```promql
+fluxpackr_channel_lifecycle{lifecycle="failed"} == 1
+```
+
+No `for:`, **page**.
+
+**Why a gauge here and a counter in A13.** `failed` is terminal. The channel exceeded its storm
+limit, stopped retrying, and is off air; the restart counter has stopped moving, so nothing rate-
+based can see this state. What an operator pages on is a channel that *is* failed, not one that once
+restarted, and only the gauge says that.
+
+**Why no `for:`.** The state is already the product of five restarts across ten minutes. The delay
+has been served.
+
+**What to do.** Recovery is an operator act, by design: a permanently misconfigured channel and a
+transiently failing one have to look different in every signal, and retry-forever makes them
+identical. Fix the cause, then `SIGHUP` to re-admit.
+
+### A15 readiness flapping
+
+```promql
+changes((max by (instance) (fluxpackr_channel_state{state="LIVE"}))[30m:1m]) > 4
+```
+
+No `for:`, **ticket**.
+
+**What this expression is, and what it is not.** `/readyz` is an endpoint, not a series, so this is
+the metric *shadow* of it: under the default `node` policy, readiness is the node having at least one
+channel `LIVE` and inside `readiness.freshnessBound`, and `max by (instance)` over the live state is
+the first half of that predicate. It is not a measurement of the endpoint. If your load balancer's
+probe results are themselves scraped, those are the better signal and this is the fallback.
+
+**Why `FILLER` is not in the selector.** A channel serving slate is on the grid and answering for its
+positions, and it is still not a channel to send viewers to: a node all-on-filler with dead inputs
+must not report ready (MON-14). Readiness reads `LIVE` only under `node` and `strict`. The one policy
+that would put `FILLER` back in this selector is `freshness`, which reads the grid and not the state
+— if that is what `readiness.policy` says on these nodes, add it back and drop the state term
+entirely.
+
+**The half this expression leaves out.** The bound catches a channel wedged in `LIVE` while producing
+nothing, which the state alone cannot see. Alert on it directly rather than folding it in here:
+`max by (instance, channel) (fluxpackr_segment_freshness_seconds) > 10` for a node on the built-in
+10s bound — see [A5](#a5-a-track-stopped-producing), which is that rule at its own threshold.
+
+**Why 4 in 30 m.** Each crossing moves the node in or out of the load balancer's pool and drains the
+players on it, so the cost of a crossing is paid by the audience. The machine's own flap guard
+already bounds transitions — M2's flap criterion is at most six for a 500 ms input toggle over 30 s,
+and the measured results were 0 transitions on a healthy input and 2 on a filling one — so at the
+node level, half an hour should contain zero or one crossing. Five
+is well past anything the guard explains.
+
+**What to do.** Find the channel whose production is intermittent. A node with one channel inherits
+that channel's stability directly, which is worth knowing before concluding the node is at fault.
+
+---
+
+## 6. Timing and delivery
+
+### A16 ingest clock skew
+
+```promql
+abs(fluxpackr_ingest_clock_skew_seconds) > 5     # for: 10m, ticket
+abs(fluxpackr_ingest_clock_skew_seconds) > 30    # for: 2m,  page
+```
+
+**Where both numbers come from.** The timing stage's plausibility clamp refuses a unit whose PTS
+implies a grid position more than **60 s** from its wall-clock arrival, and that constant carries its
+own argument: ordinary encoder buffering, mux jitter and NTP-class clock skew all stay under a few
+seconds in practice, so 60 s is two orders of magnitude past ordinary jitter. Both thresholds here
+are derived from that one number rather than invented beside it.
+
+- **5 s** is the first reading that is not explainable as ordinary jitter. `for: 10m` because a
+  drifting clock drifts steadily and a momentary excursion is not drift.
+- **30 s** is half the clamp: the last point at which an operator can act before units start being
+  refused outright and content starts being dropped. `for: 2m`, because at half the clamp the
+  remaining margin is measured in minutes.
+
+**What to do.** Check NTP on the encoder and on this node, in that order. If the skew is already
+climbing past 30 s, expect [A8](#a8-implausible-timestamps) next, and expect the affected track to
+go missing when it fires.
+
+### A17 audio video drift
+
+```promql
+fluxpackr_av_drift_seconds > 0.1
+```
+
+`for: 10m`, **ticket**.
+
+**Why 100 ms, and why this is the weakest number in the document.** The broadcast reference for
+audio/video sync is EBU R37 / ITU-R BT.1359: audio no more than about +40 ms ahead of video and
+−60 ms behind before the error is perceptible. But this series is not a lipsync measurement — it is
+the absolute difference between the *anchoring skews* of the reference audio and video tracks, i.e.
+how differently the two tracks' PTS-versus-arrival relationship behaves at the grid. It is measured
+where the packager places units, not where a viewer perceives them, and it is coarser than the
+perceptual limits by an amount nobody here has quantified.
+
+So 100 ms is set deliberately **above** the tighter perceptual limit rather than at it: at 40 ms this
+rule would alarm on its own instrument's noise. A reading over 100 ms means the two tracks disagree
+about when they arrived by more than any encoder pipeline should, which is where a lipsync fault
+would *start*. Confirming one needs a player, and this rule's job is to tell you to go look.
+
+**What to do.** Play the channel. If the picture and sound are in sync, the number to change is this
+one, and changing it is a legitimate outcome.
+
+### A18 re-anchor churn
+
+```promql
+increase(fluxpackr_reanchors_total[1h]) > 6
+```
+
+No `for:`, **ticket**.
+
+**Why 6 an hour.** A re-anchor is an Interval boundary — an encoder restart, a PTS wrap, a PCR break
+absorbed as a re-anchor rather than as a reconfiguration — and every one of them is a discontinuity
+that every player has to absorb, plus a timeline event, plus a new Interval row. One an hour is a
+fact of life on a contribution path. Seven is a path that is restarting, and the audience is paying
+for each one.
+
+**What to do.** The encoder or the contribution link. Each re-anchor is logged with its interval ID,
+so the timeline says exactly when they happened and whether they are periodic.
+
+### A19 format churn
+
+```promql
+increase(fluxpackr_format_changes_total[1h]) > 3
+```
+
+No `for:`, **ticket**.
+
+**Why 3 an hour.** A parameter-set change after a track's opening epoch is an encoder reconfiguring
+mid-stream. A reconnect's restated opening epoch is explicitly *not* counted, so every unit of this
+counter is a genuine change. Some of them can be absorbed inband; the ones that cannot open a new
+**Configuration**, which is a new grid, a new storage namespace, and a new `configID` in every URL.
+Four an hour means the rendition's identity is not stable, and an unstable identity fragments the
+archive.
+
+**What to do.** Pin the encoder's output format. This is nearly always a configuration problem at the
+source rather than a fault.
+
+### A20 delivery server errors
+
+```promql
+  sum by (instance) (rate(fluxpackr_delivery_requests_total{code=~"5.."}[5m]))
+/ sum by (instance) (rate(fluxpackr_delivery_requests_total[5m]))
+> 0.01
+```
+
+`for: 10m`, **page**.
+
+**Why a ratio and not a rate.** The public listener's request volume varies with the audience by
+orders of magnitude, so an absolute rate would be a different threshold at every hour of the day.
+
+**Why 1 %.** A 5xx on the delivery listener is the origin failing a player outright — not a gap the
+manifest warned about, not a fallback the player can make, a failure. One in a hundred is already
+visible in a session's error rate, and the origin has no legitimate source of 5xx at all.
+
+**Why 404 is not in it.** A position the manifest marked `EXT-X-GAP` answers 404 **by design** — the
+marking is honest and is never withdrawn — so a 404 rate on media is a measure of how much of the
+timeline is holed, not of how broken the origin is. [A6](#a6-unfillable-deadline-misses) is the rule
+for that, measured at the source rather than inferred from the audience.
+
+**What to do.** Look at the node, not upstream. Check the logs for the failing route class; the
+`kind` label (`manifest` / `init` / `media`) narrows it immediately.
+
+### A21 control listener errors
+
+```promql
+sum by (instance) (rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])) > 0
+```
+
+No `for:`, **ticket**.
+
+**Why 503 is excluded.** Read section [1](#the-503-trap). `/readyz` answers 503 by design while
+draining and while a channel is holding readiness down; a rule that included it would fire on every
+rolling deploy and would be silenced within a week, taking the real signal with it.
+
+**Why zero tolerance on what is left.** The control listener serves five routes to operators and
+probes. None of them has a legitimate 5xx.
+
+**What to do.** The logs. Note that this rule is currently also the only signal for the
+thumbnail-decode failure condition — see section [7](#7-watched-but-not-alarmed).
+
+---
+
+## 7. Watched but not alarmed
+
+Series that belong on a dashboard and not in a rule, with the reason.
+
+| Series | Why it is not a rule |
+|---|---|
+| `fluxpackr_partition_evictions_total` | Climbs continuously and harmlessly with a spill tier configured. Section [1](#the-eviction-trap). |
+| `fluxpackr_partition_resident_segments` | A memory graph. With a spill tier it is the hot tail and does not follow `window`, so it has no fixed healthy value. |
+| `fluxpackr_spill_packs_total` | One per partition roll, so it is a cadence, not a condition. Its *absence* of growth is what A11 catches. |
+| `fluxpackr_spill_resident_bytes` | A capacity graph. The condition worth alarming on is the refusal, not the level. |
+| `fluxpackr_queue_depth` | Non-zero depth is the buffer doing its job. There is no bound to compare against that is not already expressed as a drop on the same edge. |
+| `fluxpackr_channel_heartbeat_age_seconds` | At M0/M1 the source's heartbeat carries no content signal; freshness (A5) is the liveness question, and this would be a second answer to it. |
+| `fluxpackr_channel_anchor_nondeterministic` | **Constantly 1 on every channel in M2.** Arrival-time is the only anchor source this build implements, so the series is a statement about the milestone rather than about a channel. It becomes alarmable when a deterministic source lands (`cmaf-ingest-tfdt`, M3, ADR-0002). |
+| `fluxpackr_segments_produced_total` | A rate, useful beside `segments_filled_total` for "what share of today was slate". The liveness question it could answer is A5's, expressed better. |
+| `fluxpackr_ingest_jitter_seconds`, `fluxpackr_ingest_reordered_packets_total` | Diagnostics for A10, not conditions. Both are absent for plain UDP. |
+| `fluxpackr_control_request_duration_milliseconds`, `fluxpackr_delivery_request_duration_milliseconds` | Latency histograms. Necessary for a dashboard and insufficient for an alarm — a request histogram stays green while a channel is silently dead, which is why MON-11 exists. |
+
+---
+
+## 8. Conditions that cannot fire in M2
+
+MON-15 names conditions this milestone cannot express. They are listed rather than omitted, because
+an absent rule and a rule that cannot fire look identical from a dashboard, and the next person to
+read this file needs to know which of the two they are looking at.
+
+| Condition | Status in M2 | Lands with |
+|---|---|---|
+| **DRM key-fetch failure** | Cannot fire. M2 ships Clear Key for CI (DRM-5) and no key provider that can fail: there is no CPIX/SPEKE fetch, so DRM-10's fail-closed behaviour has nothing to fail closed on. | **M4** (DRM-1..4, DRM-10) |
+| **DRM key-rotation failure** | Cannot fire. Key periods are per-Interval by ADR-0005 and the rotation orchestration does not exist. | **M7** (DRM-6) |
+| **Certificate-renewal failure** | Cannot fire. The node terminates no TLS at all — see section [9](#9-security-posture) — so there is no certificate to renew and no ACME account to rate-limit. | **M3** (MON-8) |
+| **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-4) |
+| **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; M2's ABR ladder is pre-encoded and packaged, never generated here. | **M9** (TRANS-1/2) |
+| **Thumbnail decode failure rate** | **Not expressible today.** M2's thumbnail decoder is **in-process** — hi264's intra decoder, called on this node's own goroutine — so there is no subprocess to crash-loop and the classic crash-loop rule has no subject. The failure modes it does have (budget refusal, recovered panic, decode error, unsupported codec) are counted by MON-4's own per-reason counter, which lands with `/preview.jpg` in issue #32. Until then the only signal is [A21](#a21-control-listener-errors), which is coarse: it sees a 5xx on the control listener without knowing it came from the preview route. | **#32**, this epic |
+| **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes. | **M3** (OPS-2) |
+
+**The thumbnail rule is deliberately not written here as a placeholder.** A commented-out rule
+naming a counter that does not exist yet is invisible to the name-check test — comments are not
+parsed — so it would be the one expression in this repository that could rot silently. #32 must add
+the counter and its rule in the same commit, and the test is what forces the rule's name to be real
+on the day it is written.
+
+---
+
+## 9. Security posture
+
+State this plainly, because the rules above assume a scrape reaches `/metrics` and that assumption
+has a shape.
+
+**The control listener is separate, and that is structural.** SEC-1 is expressed as a type: a node
+has a public delivery listener and a control listener, and there is no way to write a configuration
+that gives them one port. `/metrics`, `/healthz`, `/readyz` and `/api/*` are mounted on control and
+nowhere else, enforced by handing each server its own handler and asserted by a negative test. The
+public listener on `:8081` serves players and nothing else.
+
+**The control listener has bearer authentication** as of MON-10 (issue #29, landing in this epic).
+
+**It has no TLS.** Not in M2. TLS modes are MON-8 and land in **M3**: terminated-TLS behind a load
+balancer, static cert/key, or ACME via certmagic, chosen per deployment rather than "TLS everywhere".
+Until then a bearer token on the control listener travels in cleartext, and so does everything
+`/api/config` returns.
+
+**So the control listener assumes a trusted management network, or a TLS-terminating proxy in front
+of it.** That is a deployment requirement, not a nice-to-have: binding `:8080` to an interface
+reachable from anywhere untrusted exposes the token and the effective configuration to anyone on the
+path. Bind it to a management interface — `listeners.control.host` takes one — or put a terminating
+proxy in front and let the node bind loopback.
+
+Prometheus scrapes the control listener, so the scrape carries the token and inherits all of the
+above.
+
+---
+
+## 10. SLOs
+
+Three objectives, each with the window it is measured over and the error budget that follows from
+it. All three are stated for a **single-node standalone deployment**, which is M2's only profile —
+multi-node HA is Milestone HA, and the availability number in particular is one a second node would
+change substantially.
+
+The measurement window is **28 days, rolling**, for all three. Twenty-eight days is four whole weeks,
+so a weekly maintenance pattern contributes the same number of events to every evaluation of the
+window — a calendar month does not have that property, and an SLO whose value depends on which month
+it is measured in is an SLO nobody trusts.
+
+### SLO 1 — channel availability
+
+**A channel is available at an evaluation instant if every declared track's worst freshness over the
+preceding five minutes stayed under 12 s** — the same 6·`d` bound [A5](#a5-a-track-stopped-producing)
+pages on. Slate counts as available: the manifest advances, the player does not stall, and the
+audience is being served, and an outage upstream is not this node failing. Rules evaluate once a
+minute, so 28 days is 40,320 evaluations.
+
+Measured from the recording rule in `deploy/alerts.yaml`:
+
+```promql
+channel:fluxpackr_available:min5m
+  = min by (channel) (max_over_time(fluxpackr_segment_freshness_seconds[5m]) < bool 12)
+```
+
+| | |
+|---|---|
+| **Target** | 99.9 % of evaluations over 28 days |
+| **Window** | 28 days, rolling |
+| **Error budget** | 40 minutes 19 seconds — 40 bad evaluations out of 40,320 |
+
+**Why 99.9 % and not 99.99 %.** Broadcast playout contracts are routinely written at four nines
+(≈52 minutes a year). This node cannot honestly promise that in M2, and the reason is arithmetic
+rather than modesty: there is no second node. A rolling deploy on a standalone node costs the drain
+window (`listeners.drainTimeout`, 30 s by default) plus process start — a cold start to a channel in
+FILLER with both tracks filling was measured at 11 s from the process starting — so roughly 45
+seconds of budget per deploy. Forty minutes affords about **53 deploys in 28 days**, which is a real release cadence with room left for one genuine
+incident. At four nines the same budget would be four minutes and a single deploy would spend a
+tenth of it. Promise 99.99 % when Milestone HA lands a second node and a deploy costs nothing.
+
+### SLO 2 — segment-availability latency
+
+**How long after a segment's nominal end on the wall-clock grid the origin will answer 200 for it.**
+
+It reads the same series SLO 1 does, at a tighter bar, and the pair is deliberate: 12 s asks *is this
+channel producing at all*, 4 s asks *is it producing on time*. A channel can miss this objective for
+a week without missing the one above it, and that is exactly the distinction — a late origin and a
+dead one are different incidents with different responses.
+
+| | |
+|---|---|
+| **Target** | 99 % of five-minute windows with `max_over_time(freshness) ≤ 4 s` (2·`d`) |
+| **Window** | 28 days, rolling |
+| **Error budget** | 1 % of windows — 80 bad five-minute windows out of 8,064 |
+
+**Why 2·`d` is the outer bound.** It is not a number chosen for the SLO. `timing.DeadlineGraceSegments`
+gives a position two segment durations of grace before the deadline backstop rules it missing, and
+that same constant is what stops a gap ever being advertised over bytes the origin serves. So a
+position not readable at 2·`d` is, by the product's own definition, late — the SLO adopts the
+product's threshold rather than inventing a competing one.
+
+**Why 99 % and not more, and the honest caveat about the instrument.** `fluxpackr_segment_freshness_seconds`
+is a gauge read at scrape time, and a 15 s scrape samples a 2 s sawtooth roughly every seventh cycle.
+`max_over_time` over a five-minute window sees about twenty samples of it, which **underestimates the
+true maximum**: this SLI cannot see a single late segment, only a stretch of them. It is the right
+instrument for "is this channel late" and the wrong one for "was that one segment late". A stricter
+definition — time from a segment's nominal end to the moment it is first readable — needs a series
+that does not exist, and adding one is MON-11's business, not this task's.
+
+### SLO 3 — time to recover to slate
+
+**From the last real media unit on a track to the first published filler segment standing in for
+it.** This is the objective that says how quickly a dead input stops being a dead channel.
+
+| | |
+|---|---|
+| **Target** | 99 % of filler spans open within 6 s (3·`d`) |
+| **Window** | 28 days, rolling |
+| **Error budget** | 1 % of spans |
+
+**Why 3·`d`.** The machine's own arithmetic is `lossTimeout` (2·`d`) plus up to one detector tick,
+and the detector polls twice a segment, so the worst case is 2.5·`d` = 5 s. That is not a
+derivation from first principles — it was measured, at 4.09, 4.22, 4.24, 4.31 and 5.03 s against a
+2·`d` of 4 s, and the 5.03 s reading is 2.5·`d` almost exactly. Three segment durations leaves half a
+segment of headroom over the worst measured reading, and is still well inside a player's buffer.
+
+**What this SLO does not mean.** It is about how fast the *signal* recovers, not about whether
+anything was lost. Nothing is: the fill backfills from where the media stopped rather than from the
+tick that noticed, so the timeline span is dated at the loss instant — measured 4.04 s to 4.91 s
+*before* the decision that opened it — and at the derived loss timeout the published output contains
+no hole at all. A breach of this SLO is a slow detector, not a gap.
+
+**How it is measured, and this is a real limitation.** Not from Prometheus. `channel_state` reaching
+`FILLER` is a scrape-quantised edge and the objective is finer than the scrape interval. The
+measurement is the timeline: `filler.opened` carries a grid-boundary instant, the last real unit is
+recoverable from the preceding `segments_produced` cadence, and the difference is the number. **This
+objective cannot be turned into an alerting rule from the M2 metric surface**, which is why no rule
+above claims to protect it. [A1](#a1-channel-wholly-on-filler) protects the outcome — a channel that
+did not recover to slate reads `DEGRADED` and trips [A5](#a5-a-track-stopped-producing) — but not the
+latency.
+
+---
+
+## 11. Deploying the rules
+
+```bash
+promtool check rules deploy/alerts.yaml     # syntax and PromQL, offline
+```
+
+`make check` runs the name-check tests in `internal/monitor/alerts_test.go`, which are about names
+rather than syntax; `promtool` is the complement and is deliberately not in the gate, because
+requiring a Prometheus binary for `make check` would put a tool nobody in this tree otherwise needs
+between a clean clone and a green build.
+
+Point Prometheus at the control listener, and remember that the scrape carries the bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: fluxpackr          # the job label A0 matches on
+    scrape_interval: 15s
+    authorization:
+      credentials_file: /etc/fluxpackr/control-token
+    static_configs:
+      - targets: ["fluxpackr-1.internal:8080"]
+```
+
+The `job_name` matters to exactly one rule: [A0](#a0-node-not-scraped) matches `up{job="fluxpackr"}`.
+Change it and change that rule.

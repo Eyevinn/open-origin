@@ -20,8 +20,10 @@ import (
 // jitter arrives as a seeded, injected source so the traces stay reproducible.
 //
 // failed is terminal. A channel that exceeds the storm limit stops retrying and
-// says so — metric, log, lifecycle "failed" in /api/streams, and /readyz stays
-// 503. Retry-forever was rejected because a permanently misconfigured channel
+// says so — metric, log, lifecycle "failed" in /api/streams, and a channel that
+// publishes nothing, which under the strict and freshness readiness policies is
+// a node that stays 503 (MON-14). Retry-forever was rejected because a
+// permanently misconfigured channel
 // and a transiently failing one would then look identical in every signal we
 // expose.
 

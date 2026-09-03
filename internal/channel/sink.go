@@ -9,6 +9,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -187,6 +188,18 @@ type SinkOptions struct {
 
 	// Report receives the MON-11 SLIs. Nil reports nothing.
 	Report monitor.Reporter
+
+	// Preview is MON-4's IDR tap: the single-slot cell this channel's newest
+	// random-access video unit is copied into on its way to the packager. Nil
+	// taps nothing, which is every test that is not about the preview and every
+	// node that runs without one.
+	//
+	// It is the media stream and never the store (AD-3). Reading an init and a
+	// media segment back out of api.SegmentStore and reassembling them would let
+	// a monitoring feature influence delivery and eviction, and would make
+	// /preview.jpg answer differently depending on whether the segment was in
+	// RAM, on spill, or already gone.
+	Preview *preview.Cell
 }
 
 // ChannelTimeline is the timeline as this package uses it: the frozen seam —
@@ -1049,12 +1062,68 @@ func (s *Sink) deliver(placed timing.GridUnit, seenAt time.Time) error {
 	// content that exists, and it is not made until every track this
 	// Configuration describes has made it (see generation.wrote).
 	s.presence.saw(placed.Unit.TrackID, placed.Segment, seenAt)
+	s.tapPreview(placed, seenAt)
 	s.current.wrote[placed.Unit.TrackID] = true
 	if len(s.current.wrote) == s.current.tracks &&
 		(s.occupied == unoccupied || s.current.handover > s.occupied) {
 		s.occupied = s.current.handover
 	}
 	return s.publishState()
+}
+
+// tapPreview copies a random-access video unit into the channel's preview cell
+// (MON-4). It is the whole of the media path's knowledge of the preview: one
+// pointer check, one comparison, and a lock-free store.
+//
+// It runs here — after the packager accepted the unit — for the same reason
+// presence does. A unit the packager refused was never produced, and showing an
+// operator a frame that no client can be served is showing them the wrong thing
+// at the one moment they most need the right thing.
+//
+// It taps the *delivered* stream and so it sees generated units as well as
+// ingested ones, which is not an accident of where the call sits: AD-1's whole
+// claim is that the two are indistinguishable below this point, and an operator
+// looking at a channel in filler wants to see "No input 00:01:23" rather than the
+// last live frame from four minutes ago.
+//
+// One video track, not the ladder. ADR-0010 generates from one video variant, and
+// previewing every rendition would multiply the decode budget by the ladder's
+// width to show N pictures of one picture.
+func (s *Sink) tapPreview(placed timing.GridUnit, seenAt time.Time) {
+	if s.options.Preview == nil || !placed.Unit.RandomAccess {
+		return
+	}
+	track := placed.Unit.TrackID
+	if track != s.previewTrack() {
+		return
+	}
+	sets, described := s.observed.sets[track]
+	if !described {
+		// Unreachable through push, which observes before it delivers, but the
+		// cell must never be handed an access unit whose parameter sets nobody
+		// has: the decoder refuses a sample it cannot bound the picture size of,
+		// and a cell full of undecodable bytes is a preview that is permanently
+		// 503 with the wrong reason.
+		return
+	}
+	s.options.Preview.Put(sets.Codec, sets.Records, placed.Unit.Payload, seenAt)
+}
+
+// previewTrack is the declared video track the preview is taken from: the first
+// one, in declaration order.
+//
+// Declaration order and not "the highest bitrate", because the answer has to be
+// the same on every node and across every restart — an operator comparing two
+// nodes' previews is comparing two pictures, and a rule that reads a bandwidth
+// hint would silently change which rendition it showed when the operator edited
+// one number in the ladder.
+func (s *Sink) previewTrack() api.TrackID {
+	for _, declared := range s.options.Tracks {
+		if declared.kind == paramsets.KindVideo {
+			return declared.id
+		}
+	}
+	return ""
 }
 
 // reconfigureIfChanged folds a unit's paramset epoch into the reconfiguration

@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.control.auth.tokenRef: mode is "bearer" but no token reference is given: add {env: "VARIABLE"} or {file: "/path/to/secret"} (OPS-5)

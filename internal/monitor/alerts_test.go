@@ -1,0 +1,338 @@
+package monitor
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"cuelang.org/go/cue/cuecontext"
+	cueyaml "cuelang.org/go/encoding/yaml"
+
+	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// MON-15's rules file is the one artefact in this repository whose correctness
+// is entirely a question of names matching. A rule whose expression names a
+// series this node stopped exporting does not fail, does not warn, and does not
+// fire — it evaluates to an empty vector forever, which looks exactly like
+// health. That is the failure mode this file exists to make impossible.
+//
+// So the check is deliberately not "the rules file mentions the metrics we
+// expect". A hand-kept list of expected names is the thing that goes stale, and
+// a test built on one would go stale in the same commit as the alarm it was
+// protecting. Instead every fluxpackr_* identifier is lifted out of every
+// expression and resolved against a registry built here, now, from the same
+// collectors the control listener mounts. Rename a series and this test names
+// the rule that still asks for the old one.
+//
+// The YAML is read with cuelang.org/go/encoding/yaml rather than a YAML library
+// of its own: cue is already a direct dependency, it is what the config plane
+// parses operator documents with, and one decoder in the tree is one decoder to
+// be surprised by.
+
+const (
+	alertsPath  = "../../deploy/alerts.yaml"
+	runbookPath = "../../docs/runbook.md"
+)
+
+// rulesFile is the subset of Prometheus's rule-file schema this test reads. It
+// is deliberately not the whole schema: `labels`, `interval` and the templating
+// in `summary` are Prometheus's business, and a decoder that insisted on knowing
+// about them would fail on the next field Prometheus adds.
+type rulesFile struct {
+	Groups []struct {
+		Name  string `json:"name"`
+		Rules []struct {
+			Alert       string            `json:"alert"`
+			Record      string            `json:"record"`
+			Expr        string            `json:"expr"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"rules"`
+	} `json:"groups"`
+}
+
+// metricNamePattern is what a fluxpackr series looks like inside an expression.
+// It matches identifiers only — a label *value* like job="fluxpackr" has no
+// underscore after the prefix and is not one.
+var metricNamePattern = regexp.MustCompile(`fluxpackr_[a-z0-9_]+`)
+
+// exprLinePattern counts the expressions in the raw bytes, which is the guard on
+// the decoder itself. A parser that silently read half the file would pass every
+// assertion below by having nothing to check. The optional dash is there because
+// `- expr:` as a list item's first key is legal YAML and would otherwise be
+// counted as no expression at all — the guard has to be at least as tolerant as
+// the decoder it is guarding.
+var exprLinePattern = regexp.MustCompile(`(?m)^\s*-?\s*expr:`)
+
+// suffixes Prometheus appends to a histogram's own family name. An expression
+// may legitimately name fluxpackr_delivery_request_duration_milliseconds_bucket;
+// the registry exports the family without the suffix.
+var histogramSuffixes = []string{"_bucket", "_sum", "_count"}
+
+func TestEveryAlertExpressionNamesAMetricTheRegistryExports(t *testing.T) {
+	rules := loadRules(t)
+	exported := exportedMetricNames(t)
+
+	seen := 0
+	for _, group := range rules.Groups {
+		for _, rule := range group.Rules {
+			for _, name := range metricNamePattern.FindAllString(rule.Expr, -1) {
+				seen++
+				if _, ok := exported[resolveFamily(name, exported)]; !ok {
+					t.Errorf("%s in group %q names %s, which no collector exports.\n"+
+						"Either the series was renamed and this rule is now disarmed, or the rule has a typo.\n"+
+						"exported: %s",
+						ruleName(rule.Alert, rule.Record), group.Name, name, strings.Join(sortedKeys(exported), " "))
+				}
+			}
+		}
+	}
+
+	// A run that resolved nothing proves nothing. The floor is not a count of
+	// the rules we happen to have today — that would be the stale list again —
+	// only that the extraction did any work at all.
+	if seen == 0 {
+		t.Fatalf("no fluxpackr_* identifier was extracted from %s; the expression reader is broken", alertsPath)
+	}
+}
+
+// TestEveryRuleCarriesARunbookAnchorThatResolves: MON-15 asks for thresholds
+// with reasons, and a reason nobody can reach from the page is a reason nobody
+// reads. The annotation is checked against the runbook's actual headings rather
+// than merely for being present, because a section that gets retitled is exactly
+// as silent a failure as a metric that gets renamed.
+func TestEveryRuleCarriesARunbookAnchorThatResolves(t *testing.T) {
+	rules := loadRules(t)
+	anchors := runbookAnchors(t)
+
+	for _, group := range rules.Groups {
+		for _, rule := range group.Rules {
+			if rule.Record != "" {
+				// A recording rule computes an SLI; it pages nobody, so there is
+				// no operator standing in front of it needing a section.
+				continue
+			}
+			url := rule.Annotations["runbook_url"]
+			if url == "" {
+				t.Errorf("%s in group %q has no runbook_url annotation", ruleName(rule.Alert, rule.Record), group.Name)
+				continue
+			}
+			file, fragment, ok := strings.Cut(url, "#")
+			if !ok || file != "docs/runbook.md" {
+				t.Errorf("%s: runbook_url %q is not docs/runbook.md#<section>", rule.Alert, url)
+				continue
+			}
+			if !anchors[fragment] {
+				t.Errorf("%s: runbook_url points at #%s, which is not a heading in %s.\nheadings: %s",
+					rule.Alert, fragment, runbookPath, strings.Join(sortedSet(anchors), " "))
+			}
+		}
+	}
+}
+
+// TestTheRuleReaderSeesEveryExpressionInTheFile is the decoder's own guard. The
+// two tests above are only as strong as the set of rules they were handed, and a
+// reader that quietly dropped a group would make both of them vacuous while
+// staying green.
+func TestTheRuleReaderSeesEveryExpressionInTheFile(t *testing.T) {
+	raw, err := os.ReadFile(alertsPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", alertsPath, err)
+	}
+
+	rules := loadRules(t)
+	decoded := 0
+	for _, group := range rules.Groups {
+		for _, rule := range group.Rules {
+			if rule.Expr == "" {
+				t.Errorf("a rule in group %q has no expression", group.Name)
+			}
+			decoded++
+		}
+	}
+
+	if raw := len(exprLinePattern.FindAllIndex(raw, -1)); raw != decoded {
+		t.Errorf("%s holds %d expressions and the reader decoded %d; the reader is dropping rules",
+			alertsPath, raw, decoded)
+	}
+}
+
+func loadRules(t *testing.T) rulesFile {
+	t.Helper()
+
+	file, err := cueyaml.Extract(alertsPath, nil)
+	if err != nil {
+		t.Fatalf("reading %s as YAML: %v", alertsPath, err)
+	}
+
+	value := cuecontext.New().BuildFile(file)
+	if err := value.Err(); err != nil {
+		t.Fatalf("building %s: %v", alertsPath, err)
+	}
+
+	var rules rulesFile
+	if err := value.Decode(&rules); err != nil {
+		t.Fatalf("decoding %s: %v", alertsPath, err)
+	}
+	if len(rules.Groups) == 0 {
+		t.Fatalf("%s declares no rule groups", alertsPath)
+	}
+	return rules
+}
+
+// resolveFamily maps a name as written in an expression onto the family the
+// registry exports: a histogram is scraped as _bucket/_sum/_count and gathered
+// under the bare name.
+func resolveFamily(name string, exported map[string]bool) string {
+	if exported[name] {
+		return name
+	}
+	for _, suffix := range histogramSuffixes {
+		if base := strings.TrimSuffix(name, suffix); base != name && exported[base] {
+			return base
+		}
+	}
+	return name
+}
+
+// exportedMetricNames builds the registry the control listener would build and
+// drives every reporter method, so that a series which is absent until its first
+// occurrence — freshness, filled, refused, evictions, packs — is present here.
+// That absence rule is deliberate in collectors.go and it means an empty node
+// exports about half this surface; a name-check against an empty node would call
+// half the rules broken.
+func exportedMetricNames(t *testing.T) map[string]bool {
+	t.Helper()
+
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	const channel api.ChannelID = "ch-a"
+	const track api.TrackID = "v720"
+	ref := api.TrackRef{Channel: channel, ConfigID: 1, Track: track}
+
+	reporter := health.Channel(channel)
+	reporter.SegmentProduced(track, 1, healthEpoch)
+	reporter.SegmentRefused(track, 1, os.ErrInvalid)
+	reporter.State(ChannelLive)
+	reporter.TrackMissing(track, false)
+	reporter.SegmentFilled(track, 1)
+	reporter.FillerExceeded(false)
+	reporter.Anchored("arrival-time")
+	reporter.Dropped(EdgeIngestDemux, 1)
+	reporter.QueueDepth(EdgeIngestDemux, 1)
+	reporter.PTSImplausible(track, 1)
+	reporter.SegmentMissed(track, 1)
+	reporter.Reanchored(1)
+	reporter.IngestClockSkew(track, time.Millisecond)
+	reporter.AVDrift(time.Millisecond)
+	reporter.IngestJitter("in-a", time.Millisecond)
+	reporter.Reordered("in-a", 1)
+	reporter.FormatChanged(track, 1)
+
+	health.PartitionEvicted(ref, 1, 1)
+	health.Resident(ref, 1)
+	health.TimeShiftDepth(channel, time.Minute)
+	health.SpillResident(ref, 1)
+	health.PackWritten(ref, 1, 1)
+	health.PackRefused(ref, 1)
+
+	metrics := NewMetrics()
+	metrics.RegisterHealth(health)
+	metrics.RegisterChannels(fixedChannels{{
+		ID:            channel,
+		Lifecycle:     hub.LifecycleRunning,
+		Restarts:      1,
+		LastHeartbeat: healthEpoch,
+		HeartbeatAge:  time.Second,
+	}})
+
+	// The two request families have no series until something is served, and a
+	// gathered registry only reports families that have children. One request
+	// through each listener's middleware is what puts them there.
+	served := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for _, middleware := range []func(http.Handler) http.Handler{
+		metrics.Delivery(clock, KindMedia, api.ProtocolDASH),
+		metrics.middleware(clock),
+	} {
+		middleware(served).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	}
+
+	families, err := metrics.Registry().Gather()
+	if err != nil {
+		t.Fatalf("gathering the registry: %v", err)
+	}
+
+	names := map[string]bool{}
+	for _, family := range families {
+		names[family.GetName()] = true
+	}
+	return names
+}
+
+// fixedChannels is a ChannelStates over a fixed snapshot.
+type fixedChannels []hub.State
+
+func (c fixedChannels) Snapshot() []hub.State { return c }
+
+// runbookAnchors renders the runbook's headings the way a Markdown viewer links
+// them: lowercased, punctuation dropped, spaces hyphenated.
+func runbookAnchors(t *testing.T) map[string]bool {
+	t.Helper()
+
+	raw, err := os.ReadFile(runbookPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", runbookPath, err)
+	}
+
+	anchors := map[string]bool{}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		heading := strings.TrimLeft(line, "#")
+		if heading == line || !strings.HasPrefix(heading, " ") {
+			continue
+		}
+		anchors[anchorFor(strings.TrimSpace(heading))] = true
+	}
+	if len(anchors) == 0 {
+		t.Fatalf("%s has no headings; the anchor reader is broken", runbookPath)
+	}
+	return anchors
+}
+
+func anchorFor(heading string) string {
+	var out strings.Builder
+	for _, r := range strings.ToLower(heading) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			out.WriteRune(r)
+		case r == ' ':
+			out.WriteRune('-')
+		}
+	}
+	return out.String()
+}
+
+func ruleName(alert, record string) string {
+	if alert != "" {
+		return "alert " + alert
+	}
+	return "recording rule " + record
+}
+
+func sortedKeys(set map[string]bool) []string { return sortedSet(set) }
+
+func sortedSet(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for key := range set {
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
+}

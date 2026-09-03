@@ -8,7 +8,13 @@
     {
       "id": "ch-a",
       "lifecycle": "running",
+      "state": "LIVE",
+      "healthy": true,
       "restarts": 3,
+      "freshness_seconds": {
+        "a-en": 0.7,
+        "v1080": 1.5
+      },
       "heartbeat_age_ms": 412,
       "config_hash": "a12f9c04",
       "since": "2026-08-14T11:02:03Z"
@@ -16,7 +22,13 @@
     {
       "id": "ch-b",
       "lifecycle": "running",
+      "state": "LIVE",
+      "healthy": false,
       "restarts": 0,
+      "freshness_seconds": {
+        "a-en": 0.4,
+        "v1080": 42
+      },
       "heartbeat_age_ms": 2000,
       "config_hash": "7f3b1d55",
       "since": "2026-08-14T11:02:04Z"

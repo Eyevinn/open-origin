@@ -12,8 +12,23 @@
 // leader election arrives.
 
 listeners: {
-	public: port:  8081
-	control: port: 8080
+	public: port: 8081
+	control: {
+		// A production node's control listener is reachable from a management
+		// network, so it carries a credential (MON-10). Separation from the public
+		// origin is SEC-1's job and is not authentication: the effective
+		// configuration is the most sensitive document this node holds.
+		//
+		// The token is referenced, never written here (OPS-5). It is resolved once
+		// at startup, so a request never reads the environment or the filesystem.
+		// Binding a non-loopback address with no token refuses to start.
+		host: "0.0.0.0"
+		port: 8080
+		auth: {
+			mode: "bearer"
+			tokenRef: env: "FLUXPACKR_CONTROL_TOKEN"
+		}
+	}
 	drainTimeout: "30s"
 }
 

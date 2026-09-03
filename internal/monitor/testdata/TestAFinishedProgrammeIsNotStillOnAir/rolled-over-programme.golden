@@ -1,0 +1,45 @@
+{
+  "node": {
+    "role": "all-in-one",
+    "ha_profile": "standalone",
+    "generation": 1
+  },
+  "channels": [
+    {
+      "id": "ch-rolled",
+      "lifecycle": "running",
+      "state": "STOPPED",
+      "healthy": false,
+      "restarts": 0,
+      "programme": {
+        "now": {
+          "title": "Vädret",
+          "start": "2026-08-14T10:00:00Z",
+          "duration_ms": 5400000
+        },
+        "observed_at": "2026-08-14T10:59:58Z",
+        "stale": false
+      },
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z"
+    },
+    {
+      "id": "ch-ended",
+      "lifecycle": "running",
+      "state": "STOPPED",
+      "healthy": false,
+      "restarts": 0,
+      "programme": {
+        "next": {
+          "title": "Vädret",
+          "start": "2026-08-14T11:30:00Z",
+          "duration_ms": 900000
+        },
+        "observed_at": "2026-08-14T10:59:58Z",
+        "stale": false
+      },
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z"
+    }
+  ]
+}

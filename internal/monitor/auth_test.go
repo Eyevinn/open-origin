@@ -1,0 +1,407 @@
+package monitor
+
+import (
+	"bytes"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/testroutes"
+)
+
+// theToken is the credential the guarded fixtures below are built with. It is
+// long enough that a prefix of it is a plausible near-miss and short enough to
+// read in a failure message.
+const theToken = "a-control-plane-bearer-token"
+
+// TestEveryControlRouteButHealthzIsGuarded is the point of this file.
+//
+// It walks the router's own route tree rather than naming paths, so a route
+// registered outside the guarded group fails here on the commit that adds it
+// rather than at the next audit. A hand-written list would say what its author
+// knew in September; the tree says what the binary does.
+func TestEveryControlRouteButHealthzIsGuarded(t *testing.T) {
+	handler, _ := guardedControl(t, io.Discard)
+
+	routes, err := testroutes.Of(handler)
+	if err != nil {
+		t.Fatalf("walking the control router: %v", err)
+	}
+	if len(routes) < 5 {
+		t.Fatalf("the control router walked to only %d routes (%v); the walk is not seeing the tree",
+			len(routes), routes)
+	}
+
+	for _, route := range routes {
+		response := request(t, handler, route, "")
+		if route.Pattern == "/healthz" {
+			if response.Code != http.StatusOK {
+				t.Errorf("%s unauthenticated = %d, want %d: liveness must not need a credential",
+					route, response.Code, http.StatusOK)
+			}
+			continue
+		}
+		if response.Code != http.StatusUnauthorized {
+			t.Errorf("%s unauthenticated = %d, want %d — a control route was registered outside the guarded group",
+				route, response.Code, http.StatusUnauthorized)
+		}
+	}
+}
+
+// TestEveryControlRouteAnswersWithTheToken is the walk's other half: a guard
+// that rejected everything would pass the test above and serve nobody.
+func TestEveryControlRouteAnswersWithTheToken(t *testing.T) {
+	handler, _ := guardedControl(t, io.Discard)
+
+	routes, err := testroutes.Of(handler)
+	if err != nil {
+		t.Fatalf("walking the control router: %v", err)
+	}
+	for _, route := range routes {
+		if got := request(t, handler, route, theToken).Code; got == http.StatusUnauthorized {
+			t.Errorf("%s with the configured token = %d, want anything but %d",
+				route, got, http.StatusUnauthorized)
+		}
+	}
+}
+
+// TestAnUnguardedNodeStillServesEveryRoute pins the loopback case. The
+// middleware is mounted whether or not a credential is configured — a router
+// with two shapes is a router whose developer-facing shape nobody tests — so
+// "no token configured" has to mean "let through", not "reject".
+func TestAnUnguardedNodeStillServesEveryRoute(t *testing.T) {
+	handler, _ := controlWith(t, config.Load, nil, unguardedAuth(t, io.Discard))
+
+	routes, err := testroutes.Of(handler)
+	if err != nil {
+		t.Fatalf("walking the control router: %v", err)
+	}
+	for _, route := range routes {
+		if got := request(t, handler, route, "").Code; got == http.StatusUnauthorized {
+			t.Errorf("%s on an unauthenticated node = %d; nothing configured a credential", route, got)
+		}
+	}
+}
+
+// TestA401NamesTheSchemeAndSaysNothingElse: WWW-Authenticate is what makes the
+// answer a 401 rather than a 403, and the body is empty because there is no
+// detail an unauthenticated caller has earned.
+func TestA401NamesTheSchemeAndSaysNothingElse(t *testing.T) {
+	handler, _ := guardedControl(t, io.Discard)
+
+	response := do(t, handler, http.MethodGet, "/api/config", nil)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("/api/config unauthenticated = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+	if got := response.Header().Get("WWW-Authenticate"); got != "Bearer" {
+		t.Errorf("WWW-Authenticate = %q, want %q", got, "Bearer")
+	}
+	if body := response.Body.String(); body != "" {
+		t.Errorf("the 401 body is %q, want empty", body)
+	}
+}
+
+// TestOnlyTheExactTokenIsAccepted covers the near-misses a comparison bug lets
+// through. The prefix and the extension are the cases that matter: a comparison
+// that stopped at the shorter of the two lengths would accept the first, and
+// one that only compared a prefix would accept the second.
+func TestOnlyTheExactTokenIsAccepted(t *testing.T) {
+	handler, _ := guardedControl(t, io.Discard)
+
+	presented := map[string]string{
+		"the token itself":         theToken,
+		"a prefix of the token":    theToken[:len(theToken)-1],
+		"the token plus a suffix":  theToken + "x",
+		"the same length, one bit": theToken[:len(theToken)-1] + "X",
+		"empty":                    "",
+		"whitespace-padded":        theToken + " ",
+	}
+	for name, token := range presented {
+		t.Run(name, func(t *testing.T) {
+			got := do(t, handler, http.MethodGet, "/api/config",
+				nil, "Authorization", "Bearer "+token).Code
+
+			want := http.StatusUnauthorized
+			if token == theToken {
+				want = http.StatusOK
+			}
+			if got != want {
+				t.Errorf("/api/config with %s = %d, want %d", name, got, want)
+			}
+		})
+	}
+}
+
+// TestOnlyTheBearerSchemeIsAccepted. The scheme is matched case-insensitively
+// because RFC 7235 says schemes are; everything else about the header is not
+// negotiable.
+func TestOnlyTheBearerSchemeIsAccepted(t *testing.T) {
+	handler, _ := guardedControl(t, io.Discard)
+
+	headers := map[string]int{
+		"Bearer " + theToken: http.StatusOK,
+		"bearer " + theToken: http.StatusOK,
+		"BEARER " + theToken: http.StatusOK,
+		"Basic " + theToken:  http.StatusUnauthorized,
+		theToken:             http.StatusUnauthorized,
+		"Bearer":             http.StatusUnauthorized,
+		"Bearer ":            http.StatusUnauthorized,
+		"":                   http.StatusUnauthorized,
+	}
+	for header, want := range headers {
+		got := do(t, handler, http.MethodGet, "/api/config", nil, "Authorization", header).Code
+		if got != want {
+			t.Errorf("Authorization: %q = %d, want %d", header, got, want)
+		}
+	}
+}
+
+// TestARejectionLogsTheRouteAndPeerAndNeitherCredential is the logging half of
+// MON-10: an operator needs to know that something was refused, where, and by
+// whom, and must never learn from the log what either side's token was — the
+// log is the place a leaked credential lives longest.
+func TestARejectionLogsTheRouteAndPeerAndNeitherCredential(t *testing.T) {
+	var logged bytes.Buffer
+	handler, _ := guardedControl(t, &logged)
+
+	wrongToken := "the-wrong-token-entirely"
+	do(t, handler, http.MethodGet, "/api/config", nil, "Authorization", "Bearer "+wrongToken)
+
+	line := logged.String()
+	for _, want := range []string{"/api/config", "192.0.2.10"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the rejection log does not mention %q:\n%s", want, line)
+		}
+	}
+	for name, secret := range map[string]string{
+		"the expected token":             theToken,
+		"a prefix of the expected token": theToken[:8],
+		"the presented token":            wrongToken,
+		"a prefix of the presented one":  wrongToken[:8],
+	} {
+		if strings.Contains(line, secret) {
+			t.Errorf("the rejection log leaks %s:\n%s", name, line)
+		}
+	}
+}
+
+// TestNewAuthRefusesANonLoopbackBindWithNoToken is MON-10's startup refusal.
+// An open control plane found by an operator reading a WARN line they were not
+// looking for is an open control plane; found by the node refusing to start, it
+// is a five-minute fix.
+func TestNewAuthRefusesANonLoopbackBindWithNoToken(t *testing.T) {
+	for _, host := range []string{"", "0.0.0.0", "10.1.2.3", "::", "example.internal"} {
+		if _, err := NewAuth(config.ListenerConfig{Host: host, Port: 8080}, discardLogger()); err == nil {
+			t.Errorf("NewAuth on host %q with no token succeeded; it must refuse to start", host)
+			continue
+		} else if !strings.Contains(err.Error(), "tokenRef") {
+			t.Errorf("NewAuth on host %q says %q, which does not name the missing token", host, err)
+		}
+	}
+}
+
+// TestNewAuthAllowsLoopbackWithNoTokenAndSaysSo: the audience of 127.0.0.1 is
+// already the host, so making a developer configure a token to run the binary
+// buys nothing — but it is still a fact worth a line in the log.
+func TestNewAuthAllowsLoopbackWithNoTokenAndSaysSo(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
+		var logged bytes.Buffer
+		auth, err := NewAuth(config.ListenerConfig{Host: host, Port: 8080}, logger(&logged))
+		if err != nil {
+			t.Errorf("NewAuth on loopback host %q: %v", host, err)
+			continue
+		}
+		if auth.required {
+			t.Errorf("NewAuth on loopback host %q produced a guard; nothing configured one", host)
+		}
+		if !strings.Contains(logged.String(), "unauthenticated") {
+			t.Errorf("NewAuth on loopback host %q logged nothing about being unauthenticated:\n%s",
+				host, logged.String())
+		}
+		if !strings.Contains(logged.String(), "WARN") {
+			t.Errorf("NewAuth on loopback host %q did not log at WARN:\n%s", host, logged.String())
+		}
+	}
+}
+
+// TestNewAuthResolvesTheReferenceOnce covers both reference forms and the
+// trailing newline every `echo secret > file` and secret mount leaves behind —
+// a token that differs from the intended one by a "\n" fails in the least
+// diagnosable way there is.
+func TestNewAuthResolvesTheReferenceOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(theToken+"\n"), 0o600); err != nil {
+		t.Fatalf("writing the token file: %v", err)
+	}
+	t.Setenv("FLUXPACKR_TEST_CONTROL_TOKEN", theToken)
+
+	refs := map[string]config.SecretRef{
+		"env":  {Env: "FLUXPACKR_TEST_CONTROL_TOKEN"},
+		"file": {File: path},
+	}
+	for name, ref := range refs {
+		t.Run(name, func(t *testing.T) {
+			auth, err := NewAuth(bearerListener(ref), discardLogger())
+			if err != nil {
+				t.Fatalf("NewAuth: %v", err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+			request.Header.Set("Authorization", "Bearer "+theToken)
+			if ok, reason := auth.Verify(request); !ok {
+				t.Errorf("the resolved token does not accept itself: %s", reason)
+			}
+		})
+	}
+}
+
+// TestNewAuthRefusesAReferenceItCannotResolve. Every message names the
+// reference and never a value: the reference is what an operator has to fix,
+// and the value is the one thing that must not reach a log.
+func TestNewAuthRefusesAReferenceItCannotResolve(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+		t.Fatalf("writing the empty token file: %v", err)
+	}
+	t.Setenv("FLUXPACKR_TEST_EMPTY_TOKEN", "")
+
+	refs := map[string]config.SecretRef{
+		"an unset variable": {Env: "FLUXPACKR_TEST_UNSET_TOKEN"},
+		"an empty variable": {Env: "FLUXPACKR_TEST_EMPTY_TOKEN"},
+		"a missing file":    {File: filepath.Join(t.TempDir(), "absent")},
+		"a whitespace file": {File: empty},
+	}
+	for name, ref := range refs {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewAuth(bearerListener(ref), discardLogger())
+			if err == nil {
+				t.Fatalf("NewAuth with %s succeeded; an unresolvable reference must refuse", name)
+			}
+			if !strings.Contains(err.Error(), ref.String()) {
+				t.Errorf("the failure does not name the reference %s: %v", ref, err)
+			}
+		})
+	}
+}
+
+// TestAControlHandlerWithNoGuardIsNotAShape. A nil Auth is a composition-root
+// mistake with two possible discovery points: this one, and the first guarded
+// request in production after the node reported itself healthy. The test exists
+// because the tempting third option — treating nil as "no credential" — would
+// turn a forgotten field into a silently open control plane.
+func TestAControlHandlerWithNoGuardIsNotAShape(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("NewControlHandler accepted a nil Auth; a handler with no guard must not be constructible")
+		}
+	}()
+	NewControlHandler(Options{})
+}
+
+// guardedControl builds the control handler behind a real bearer credential,
+// logging to w.
+func guardedControl(t *testing.T, w io.Writer) (http.Handler, dependencies) {
+	t.Helper()
+	t.Setenv("FLUXPACKR_TEST_CONTROL_TOKEN", theToken)
+
+	auth, err := NewAuth(bearerListener(config.SecretRef{Env: "FLUXPACKR_TEST_CONTROL_TOKEN"}), logger(w))
+	if err != nil {
+		t.Fatalf("NewAuth: %v", err)
+	}
+	return controlWith(t, config.Load, nil, auth)
+}
+
+// unguardedAuth is what a loopback node with no configured token runs with.
+func unguardedAuth(t *testing.T, w io.Writer) *Auth {
+	t.Helper()
+
+	auth, err := NewAuth(config.ListenerConfig{Host: "127.0.0.1", Port: 8080}, logger(w))
+	if err != nil {
+		t.Fatalf("NewAuth on loopback with no token: %v", err)
+	}
+	return auth
+}
+
+// bearerListener is a control listener guarded by ref. The host is loopback so
+// that the startup refusal is not what the test ends up measuring.
+func bearerListener(ref config.SecretRef) config.ListenerConfig {
+	return config.ListenerConfig{
+		Host: "127.0.0.1",
+		Port: 8080,
+		Auth: &config.AuthConfig{Mode: config.AuthModeBearer, TokenRef: &ref},
+	}
+}
+
+func logger(w io.Writer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func discardLogger() *slog.Logger { return logger(io.Discard) }
+
+// request drives one walked route, filling in its parameters and presenting
+// token when one is given.
+func request(t *testing.T, handler http.Handler, route testroutes.Route, token string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	// chi enumerates a Handle() registration as one route per method, so
+	// route.Method is always a real method and /metrics is walked fourteen
+	// times. That is not waste: a guard mounted on one verb and not another is
+	// a bug this loop is the only thing looking for.
+	var headers []string
+	if token != "" {
+		headers = []string{"Authorization", "Bearer " + token}
+	}
+	return do(t, handler, route.Method, route.Target(), nil, headers...)
+}
+
+// TestEveryShippedExampleStarts is the gate the examples were missing.
+//
+// Two tests already run every file under examples/ — TestExampleConfigsLoad
+// through config.Load, and TestValidateEndpointAcceptsEveryShippedExample
+// through the dry run an operator would use. Both pass on a document that makes
+// the process refuse to start, because MON-10's rule is deliberately not in the
+// loader: putting it there would reject every example and make /api/config/validate
+// refuse configurations that are perfectly good for a loopback node.
+//
+// The consequence was a getting-started path that exited non-zero while
+// `make check` stayed green. What was missing is not another validation — it is
+// the startup path, which is the one thing an operator actually runs and the one
+// thing no test did with these files. This closes that, and it closes it for the
+// next startup-time rule as well as for this one.
+func TestEveryShippedExampleStarts(t *testing.T) {
+	// ha-profile.cue is the example that demonstrates the credential rather than
+	// avoiding it, so resolving it is part of what this test proves.
+	t.Setenv("FLUXPACKR_CONTROL_TOKEN", theToken)
+
+	const dir = "../../examples"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading %s: %v", dir, err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	found := 0
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".cue" {
+			continue
+		}
+		found++
+		t.Run(e.Name(), func(t *testing.T) {
+			cfg, err := config.Load(config.FromFile(filepath.Join(dir, e.Name())))
+			if err != nil {
+				t.Fatalf("%s does not load:\n%v", e.Name(), err)
+			}
+			if _, err := NewAuth(cfg.Listeners.Control, logger); err != nil {
+				t.Errorf("%s loads but the node refuses to start:\n%v", e.Name(), err)
+			}
+		})
+	}
+	if found == 0 {
+		t.Errorf("no example configurations under %s", dir)
+	}
+}

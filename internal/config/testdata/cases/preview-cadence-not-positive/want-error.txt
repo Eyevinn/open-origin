@@ -1,0 +1,2 @@
+invalid configuration:
+  preview.cadence: must be a positive duration, got 0s

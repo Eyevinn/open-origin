@@ -1,2 +1,2 @@
 invalid configuration:
-  node.postgres.dsn: a secret must be given by reference, not as a literal: use {env: "VARIABLE"} or {file: "/path/to/secret"}
+  node.postgres.dsn: a secret must be given by reference, not as a literal (OPS-5): use {env: "VARIABLE"} or {file: "/path/to/secret"}

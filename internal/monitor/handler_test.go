@@ -39,12 +39,18 @@ func TestHealthzStaysUpWhileDraining(t *testing.T) {
 	}
 }
 
-func TestReadyzIsTriviallyReadyWithNoChannels(t *testing.T) {
+// TestReadyzRefusesANodeWithNothingToServe reverses M0's answer, deliberately.
+// A node with no channels was trivially ready then, on the reasoning that
+// nothing could fail to run; readiness is whether to send this node traffic, and
+// there is no traffic it can serve (MON-14). The whole set of readiness
+// assertions lives in readiness_test.go — this one stays here because it is the
+// answer /readyz gives before any channel exists to have a policy applied to it.
+func TestReadyzRefusesANodeWithNothingToServe(t *testing.T) {
 	handler, _ := control(t, config.Load, nil)
 
-	if got := do(t, handler, http.MethodGet, "/readyz", nil).Code; got != http.StatusOK {
-		t.Errorf("/readyz = %d, want %d — a node with nothing to run has nothing that could fail to run",
-			got, http.StatusOK)
+	if got := do(t, handler, http.MethodGet, "/readyz", nil).Code; got != http.StatusServiceUnavailable {
+		t.Errorf("/readyz = %d, want %d — a node with nothing to serve is not a node to send traffic to",
+			got, http.StatusServiceUnavailable)
 	}
 }
 
@@ -265,6 +271,11 @@ type dependencies struct {
 	Readiness *Readiness
 	Metrics   *Metrics
 	Clock     *timing.ScriptedClock
+
+	// Health is the real SLI store, not a fake, driven through the same
+	// Reporter the media stages write through — so a test that scripts a
+	// channel onto slate exercises the path a channel on slate takes.
+	Health *Health
 }
 
 // control builds the real control handler over a scripted clock, a
@@ -272,6 +283,17 @@ type dependencies struct {
 // body below is a deterministic function of its inputs.
 func control(
 	t *testing.T, load func(...config.Source) (*config.Config, error), channels scripted,
+) (http.Handler, dependencies) {
+	t.Helper()
+	// The bodies below are about what the control surface says, not about who
+	// may hear it, so they run the shape a loopback node runs: the guard is
+	// mounted and lets everything through. The credential is varied in
+	// auth_test.go, which is where MON-10's questions are asked.
+	return controlWith(t, load, channels, unguardedAuth(t, io.Discard))
+}
+
+func controlWith(
+	t *testing.T, load func(...config.Source) (*config.Config, error), channels scripted, auth *Auth,
 ) (http.Handler, dependencies) {
 	t.Helper()
 
@@ -285,26 +307,42 @@ func control(
 		Metrics:   NewMetrics(),
 		Clock:     timing.NewScriptedClock(time.Date(2026, 8, 14, 11, 0, 0, 0, time.UTC)),
 	}
+	deps.Health = NewHealth(deps.Clock)
 	deps.Metrics.RegisterChannels(channels)
 
 	handler := NewControlHandler(Options{
 		Store:     deps.Store,
 		Channels:  channels,
+		Health:    deps.Health,
 		Readiness: deps.Readiness,
 		Metrics:   deps.Metrics,
 		Clock:     deps.Clock,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:      auth,
 	})
 	return handler, deps
 }
 
-func do(t *testing.T, handler http.Handler, method, target string, body []byte) *httptest.ResponseRecorder {
+// do drives one request. headers are name/value pairs; the peer address is
+// fixed at a documentation-range address (RFC 5737) so a test can assert that a
+// rejection names the peer without asserting on httptest's own default.
+func do(
+	t *testing.T, handler http.Handler, method, target string, body []byte, headers ...string,
+) *httptest.ResponseRecorder {
 	t.Helper()
+	if len(headers)%2 != 0 {
+		t.Fatalf("do: %d header arguments; they are name/value pairs", len(headers))
+	}
 	var reader io.Reader
 	if body != nil {
 		reader = strings.NewReader(string(body))
 	}
+	request := httptest.NewRequest(method, target, reader)
+	request.RemoteAddr = "192.0.2.10:54321"
+	for i := 0; i < len(headers); i += 2 {
+		request.Header.Set(headers[i], headers[i+1])
+	}
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(method, target, reader))
+	handler.ServeHTTP(recorder, request)
 	return recorder
 }

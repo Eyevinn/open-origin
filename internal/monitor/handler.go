@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
@@ -25,8 +26,9 @@ const maxConfigDocument = 1 << 20 // 1 MiB
 
 // Readiness is the drain half of the /readyz answer. It is a type rather than a
 // bool because it is written by the signal handler and read by the HTTP
-// handler, and because the other half — the lifecycle of every admitted channel
-// — is read from the hub's snapshot at request time rather than mirrored here.
+// handler, and because the other half — what every admitted channel is actually
+// producing — is read from the hub's and the health store's snapshots at request
+// time rather than mirrored here.
 type Readiness struct {
 	draining atomic.Bool
 }
@@ -50,10 +52,27 @@ type Options struct {
 	// Channels is the running channel set, read and never mutated.
 	Channels ChannelStates
 
+	// Health is the packager-health store the media stages report through
+	// (MON-11). Readiness reads its snapshot rather than taking a signal of its
+	// own: everything /readyz needs is already reported here, and a second tap
+	// would be a second answer to the same question (AD-2).
+	Health *Health
+
+	// Preview is MON-4's hardened decoder, behind /preview.jpg. Nil answers 501
+	// on that route and changes nothing else: a node may run without an
+	// in-process decoder, and every other control route is unaffected.
+	Preview *preview.Decoder
+
 	Readiness *Readiness
 	Metrics   *Metrics
 	Clock     timing.Clock
 	Logger    *slog.Logger
+
+	// Auth guards every route but /healthz (MON-10). It is resolved once at
+	// startup — see NewAuth — and is required rather than optional: a nil here
+	// would be an unguarded control plane produced by forgetting a field, which
+	// is the failure this whole surface exists to make impossible.
+	Auth *Auth
 }
 
 // NewControlHandler builds the control listener's router: liveness, readiness,
@@ -62,10 +81,30 @@ type Options struct {
 // It returns an http.Handler and not a mux a caller can add to. Routes belong
 // where their handlers live, and the one thing SEC-1 cannot survive is a control
 // route being registered somewhere that also knows about the public listener.
+//
+// The shape below is the contract, not an arrangement: /healthz is registered
+// before the guarded group and every other route inside it, so adding a route
+// means adding a line inside the group and a route added anywhere else is
+// caught by the route-tree walk in auth_test.go rather than at the next audit.
 func NewControlHandler(o Options) http.Handler {
+	if o.Auth == nil {
+		// Deliberately here and not inside the middleware. A nil Auth is a
+		// composition-root mistake, and the two places it could surface are
+		// this one — at startup, deterministically, before a port is bound —
+		// and the first guarded request, which is in production, on the
+		// control plane, after the node has already reported itself healthy.
+		// Nothing is gained by letting it reach the second. Guarding by
+		// treating nil as "no credential" was the other option and is worse
+		// than either: a forgotten field would silently open the control plane
+		// (MON-10).
+		panic("monitor: Options.Auth is nil; build it with NewAuth — a control handler without a guard is not a shape this package has")
+	}
+
 	h := &controlHandler{
 		store:     o.Store,
 		channels:  o.Channels,
+		health:    o.Health,
+		preview:   o.Preview,
 		readiness: o.Readiness,
 		logger:    o.Logger,
 	}
@@ -73,18 +112,35 @@ func NewControlHandler(o Options) http.Handler {
 	router := chi.NewRouter()
 	router.Use(o.Metrics.middleware(o.Clock))
 
+	// /healthz is outside the group, and it is the only route that is. A
+	// liveness probe answers the question "is this process still there", and a
+	// liveness probe that needs a credential fails when the credential is
+	// wrong, missing, or rotated — at which point the orchestrator kills a
+	// process that was working. The exemption is a deliberate trade: the fact
+	// that a process is running is not a secret worth that failure mode
+	// (MON-6, MON-10).
+	//
+	// /readyz is inside the group by the same argument read the other way. A
+	// readiness probe with the wrong credential takes the node out of rotation,
+	// which is recoverable and visible; it does not kill anything.
 	router.Get("/healthz", h.healthz)
-	router.Get("/readyz", h.readyz)
-	router.Handle("/metrics", promhttp.HandlerFor(o.Metrics.Registry(), promhttp.HandlerOpts{
-		ErrorLog:      slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
-		ErrorHandling: promhttp.HTTPErrorOnError,
-	}))
-	// The parameter is not called api: this package imports pkg/api, and a route
-	// group that shadows a package name is a trap for the next reader.
-	router.Route("/api", func(control chi.Router) {
-		control.Get("/config", h.getConfig)
-		control.Post("/config/validate", h.validateConfig)
-		control.Get("/streams", h.getStreams)
+
+	router.Group(func(guarded chi.Router) {
+		guarded.Use(o.Auth.middleware)
+
+		guarded.Get("/readyz", h.readyz)
+		guarded.Get("/preview.jpg", h.previewJPEG)
+		guarded.Handle("/metrics", promhttp.HandlerFor(o.Metrics.Registry(), promhttp.HandlerOpts{
+			ErrorLog:      slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
+			ErrorHandling: promhttp.HTTPErrorOnError,
+		}))
+		// The parameter is not called api: this package imports pkg/api, and a
+		// route group that shadows a package name is a trap for the next reader.
+		guarded.Route("/api", func(control chi.Router) {
+			control.Get("/config", h.getConfig)
+			control.Post("/config/validate", h.validateConfig)
+			control.Get("/streams", h.getStreams)
+		})
 	})
 	return router
 }
@@ -92,6 +148,8 @@ func NewControlHandler(o Options) http.Handler {
 type controlHandler struct {
 	store     *config.Store
 	channels  ChannelStates
+	health    *Health
+	preview   *preview.Decoder
 	readiness *Readiness
 	logger    *slog.Logger
 }
@@ -103,18 +161,27 @@ func (h *controlHandler) healthz(w http.ResponseWriter, _ *http.Request) {
 	writeText(w, http.StatusOK, "ok\n")
 }
 
-// readyz is whether this node should receive traffic: not draining, and every
-// channel running.
+// readyz is whether this node should receive traffic: not draining, and enough
+// of its admitted channels actually on the grid to satisfy the configured
+// policy (MON-14, see notReady).
 //
 // The drain is checked first and answers immediately, because NFR-13's ordering
 // is that readiness fails before anything else begins — a load balancer has to
-// be told to stop sending work before the process stops taking it.
+// be told to stop sending work before the process stops taking it. No channel is
+// consulted on a draining node: a node on its way out is not ready however
+// healthy its content is, and asking would only make the answer slower and able
+// to disagree.
+//
+// The policy is read per request from the current configuration rather than
+// captured when the handler was built, so a SIGHUP that changes it changes the
+// next probe's answer.
 func (h *controlHandler) readyz(w http.ResponseWriter, _ *http.Request) {
 	if !h.readiness.Ready() {
 		writeText(w, http.StatusServiceUnavailable, "draining\n")
 		return
 	}
-	if holding := notReady(h.channels.Snapshot()); holding != "" {
+	cfg, _ := h.store.Current()
+	if holding := notReady(cfg.Readiness, h.channels.Snapshot(), h.health.Content()); holding != "" {
 		writeText(w, http.StatusServiceUnavailable, "not ready: "+holding+"\n")
 		return
 	}

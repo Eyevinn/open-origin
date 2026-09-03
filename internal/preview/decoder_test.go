@@ -1,0 +1,570 @@
+package preview
+
+import (
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"image/jpeg"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// MON-4 names four hardening properties, and this file is one assertion per
+// property plus the picture itself. Each of them is written against the mechanism
+// rather than against the symptom, because each of them is a mutation somebody
+// will one day make while cleaning something up: raise the token capacity to two,
+// drop the deadline, move the pixel check after the decode, delete the recover,
+// let a poisoned frame be retried. Every test below fails for exactly one of those.
+
+// harness is a decoder with a scriptable unit of work in place of hi264, so the
+// machinery around the decode can be driven into states a bitstream cannot be
+// crafted to produce on demand — a decode that never returns, one that panics,
+// one that fails forever.
+type harness struct {
+	*Decoder
+	cells *Cells
+	clock *timing.ScriptedClock
+	calls atomic.Int64
+}
+
+func newHarness(t *testing.T, work func(*IDR, Budget) ([]byte, error)) *harness {
+	t.Helper()
+
+	cells := NewCells()
+	clock := timing.NewScriptedClock(epoch)
+	h := &harness{cells: cells, clock: clock}
+	h.Decoder = New(Options{Cells: cells, Clock: clock, Budget: Budget{Deadline: 200 * time.Millisecond}})
+	h.work = func(idr *IDR, budget Budget) ([]byte, error) {
+		h.calls.Add(1)
+		return work(idr, budget)
+	}
+	return h
+}
+
+// put delivers an access unit the way the media path would.
+func (h *harness) put(channel api.ChannelID) {
+	h.cells.For(channel).Put(api.CodecAVC, [][]byte{{0x67}}, []byte{0, 0, 0, 1, 0x65}, h.clock.Now())
+}
+
+func reasonOf(t *testing.T, err error) Reason {
+	t.Helper()
+	var failure *Failure
+	if !errors.As(err, &failure) {
+		t.Fatalf("error %v is not a preview.Failure, so it carries no bounded reason", err)
+	}
+	return failure.Reason
+}
+
+// --- Property 1: at most one decode node-wide -------------------------------
+
+// TestAtMostOneDecodeRunsNodeWide is the capacity-one token, asserted by
+// instrumentation and never by timing: peak is written at the instant a second
+// decode would have been running, so the test either observed one or it did not.
+//
+// The channels are deliberately different. A per-channel lock would pass a
+// single-channel version of this test and still let a node with fifty channels run
+// fifty decodes at once, which is the failure MON-4 is actually about.
+func TestAtMostOneDecodeRunsNodeWide(t *testing.T) {
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		// Long enough that overlapping callers would overlap, short enough that
+		// forty of them finish inside the test. Nothing is asserted about it.
+		time.Sleep(time.Millisecond)
+		return []byte("jpeg"), nil
+	})
+	h.budget.Deadline = 30 * time.Second
+
+	const channels, callers = 8, 5
+	for c := range channels {
+		h.put(api.ChannelID(string(rune('a' + c))))
+	}
+
+	var wg sync.WaitGroup
+	for c := range channels {
+		for range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = h.JPEG(t.Context(), api.ChannelID(string(rune('a'+c))))
+			}()
+		}
+	}
+	wg.Wait()
+
+	if peak := h.Peak(); peak != 1 {
+		t.Fatalf("%d decodes ran at once across %d channels; MON-4 allows one node-wide", peak, channels)
+	}
+	if h.Peak() == 0 {
+		t.Fatal("no decode ever ran, so the concurrency counter proves nothing")
+	}
+}
+
+// --- Property 2: hard budgets ----------------------------------------------
+
+// TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited pins the wall-clock
+// half. The work here never returns, which is the shape of the input this budget
+// exists for: a decoder that spins is indistinguishable from a healthy quiet node
+// unless something stops waiting for it.
+func TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		<-release
+		return nil, nil
+	})
+	h.put("ch-a")
+
+	answered := make(chan error, 1)
+	go func() {
+		_, err := h.JPEG(t.Context(), "ch-a")
+		answered <- err
+	}()
+
+	select {
+	case err := <-answered:
+		if got := reasonOf(t, err); got != ReasonBudget {
+			t.Fatalf("a decode that never returned was reported as %q, want %q", got, ReasonBudget)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a decode that never returns was waited on forever: the deadline is not on the goroutine boundary")
+	}
+}
+
+// TestAnOversizedPictureIsRefusedBeforeTheSliceIsDecoded is the pixel half, and it
+// is written so that "before" is what is actually asserted.
+//
+// The sample carries a well-formed SPS for a picture larger than the budget and a
+// slice body that has been corrupted past decoding. If the budget is read off the
+// SPS first, the answer is `budget`. If the slice is decoded first and the size
+// checked afterwards — the mutation — the decoder reaches the corrupt bytes and
+// the answer is `decode`. One input, two distinguishable answers, and only one of
+// them is MON-4's.
+func TestAnOversizedPictureIsRefusedBeforeTheSliceIsDecoded(t *testing.T) {
+	records, payload := generatedIDR(t, 1280, 720)
+	corrupt := bytes.Clone(payload)
+	for i := len(corrupt) / 2; i < len(corrupt); i++ {
+		corrupt[i] ^= 0xFF
+	}
+
+	budget := Budget{Deadline: time.Second, MaxPixels: 320 * 240}
+	_, err := decodeAVC(&IDR{Codec: api.CodecAVC, Records: records, Payload: corrupt}, budget)
+	if err == nil {
+		t.Fatal("a 1280x720 picture was admitted under a 320x240 budget")
+	}
+	if got := reasonOf(t, err); got != ReasonBudget {
+		t.Fatalf("an oversized picture was refused as %q, want %q — the size was read after the slice was decoded, not before",
+			got, ReasonBudget)
+	}
+
+	// And the same bytes under a budget that admits them reach the decoder and
+	// fail there, which is what makes the discriminator above meaningful rather
+	// than a refusal that happens to have the right name.
+	budget.MaxPixels = defaultMaxPixels
+	if _, err := decodeAVC(&IDR{Codec: api.CodecAVC, Records: records, Payload: corrupt}, budget); err == nil {
+		t.Fatal("a corrupted slice decoded cleanly, so the test above cannot tell the two paths apart")
+	} else if got := reasonOf(t, err); got != ReasonDecode && got != ReasonPanic {
+		t.Fatalf("a corrupted slice under a sufficient budget failed as %q, want %q", got, ReasonDecode)
+	}
+}
+
+// TestASequenceParameterSetCannotAskForAHundredTerabytes is the allocation half of
+// the budget, and it is the same crafted set internal/demux committed as a fuzz
+// crasher: mp4ff v0.55.0 reads num_ref_frames_in_pic_order_cnt_cycle unbounded and
+// allocates a slice of that many words.
+//
+// It matters here for a reason it does not matter there. The demux refuses this at
+// the edge of the process, but /preview.jpg reaches the same parser over the same
+// class of bytes, and a hardening boundary that relies on somebody upstream having
+// checked is not a boundary. Note also that the refusal has to arrive *before*
+// mp4ff sees the set — a recover cannot save a process from an allocation the
+// kernel answers with a kill.
+func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
+	// The seed verbatim, as the NAL unit inside it: internal/demux/es's committed
+	// crasher testdata/fuzz/FuzzAVCAccessUnit/706a43f10995be73. It asks for
+	// 13,245,881,256,971 reference frames, and mp4ff allocates one word each.
+	crafted, err := hex.DecodeString("277a30308c8c8c8c00002f00000000000000303030303030303058000030")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := boundSPS(crafted); err == nil {
+		t.Fatal("a crafted sequence parameter set passed the allocation bound; it asks mp4ff for 105 TB")
+	}
+
+	// Through admit, over a sample that is otherwise well formed, so that what
+	// is being asserted is the order of the checks and not a refusal that would
+	// have happened for some other reason. Removing boundSPS from admit does not
+	// make this test fail — it makes it kill the test binary, which is exactly
+	// what the check exists to prevent and why it must run before mp4ff and not
+	// behind a recover.
+	_, payload := generatedIDR(t, 320, 240)
+	if _, err := DefaultBudget().admit(&IDR{
+		Codec:   api.CodecAVC,
+		Records: [][]byte{crafted},
+		Payload: payload,
+	}); err == nil {
+		t.Fatal("a crafted sequence parameter set was admitted for decoding")
+	} else if got := reasonOf(t, err); got != ReasonBudget {
+		t.Errorf("the crafted set was refused as %q, want %q", got, ReasonBudget)
+	}
+}
+
+// TestAPictureCannotBeDecodedWithoutItsSizeHavingBeenRead is the strong form of the
+// rule: the pixel budget is required, not merely applied when a parameter set
+// happens to be present.
+func TestAPictureCannotBeDecodedWithoutItsSizeHavingBeenRead(t *testing.T) {
+	_, payload := generatedIDR(t, 320, 240)
+
+	_, err := DefaultBudget().admit(&IDR{Codec: api.CodecAVC, Payload: payload})
+	if err == nil {
+		t.Fatal("an access unit with no sequence parameter set was admitted, so its picture size was never bounded")
+	}
+	if got := reasonOf(t, err); got != ReasonDecode {
+		t.Errorf("an unmeasurable access unit was refused as %q, want %q", got, ReasonDecode)
+	}
+}
+
+// --- Property 3: panic recovery at the goroutine boundary -------------------
+
+// TestAPanicInTheDecoderNeverLeavesItsGoroutine also asserts the thing a missing
+// recover would silently take with it: the decode permit. A panic that unwound
+// past the boundary would either kill the process or, with a recover somewhere
+// less careful, leave the token held and every later preview blocked.
+func TestAPanicInTheDecoderNeverLeavesItsGoroutine(t *testing.T) {
+	var panics atomic.Int64
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		if panics.Add(1) == 1 {
+			panic("a crafted macroblock indexed past the frame")
+		}
+		return []byte("jpeg"), nil
+	})
+	h.put("ch-a")
+
+	_, err := h.JPEG(t.Context(), "ch-a")
+	if err == nil {
+		t.Fatal("a panicking decode reported success")
+	}
+	if got := reasonOf(t, err); got != ReasonPanic {
+		t.Fatalf("a panicking decode was reported as %q, want %q", got, ReasonPanic)
+	}
+
+	// The permit came back, so the node is not dead. A second channel, a second
+	// access unit, and the ordinary path works.
+	h.put("ch-b")
+	if _, err := h.JPEG(t.Context(), "ch-b"); err != nil {
+		t.Fatalf("the decode after a panic failed: %v — the panicking goroutine kept the decode permit", err)
+	}
+}
+
+// --- Property 4: skip-on-error, no retry loop -------------------------------
+
+// TestAMalformedAccessUnitCostsExactlyOneDecode is MON-4's no-retry rule stated
+// as arithmetic: one decode for those bytes, however many requests and however
+// many cadence ticks arrive while they are the newest thing the channel produced.
+func TestAMalformedAccessUnitCostsExactlyOneDecode(t *testing.T) {
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		return nil, failed(ReasonDecode, "this access unit will never decode")
+	})
+	h.put("ch-a")
+
+	for range 3 {
+		if _, err := h.JPEG(t.Context(), "ch-a"); err == nil {
+			t.Fatal("a permanently malformed access unit decoded")
+		}
+	}
+	if got := h.calls.Load(); got != 1 {
+		t.Fatalf("three requests inside one cadence window cost %d decodes, want 1", got)
+	}
+
+	// Ten cadence periods later, with the channel stalled on the same bytes,
+	// still one decode: not one per request and not one per tick.
+	for range 10 {
+		h.clock.Advance(2 * defaultCadence)
+		if _, err := h.JPEG(t.Context(), "ch-a"); err == nil {
+			t.Fatal("a permanently malformed access unit decoded")
+		}
+	}
+	if got := h.calls.Load(); got != 1 {
+		t.Fatalf("ten cadence ticks over one malformed access unit cost %d decodes, want 1", got)
+	}
+
+	// A new access unit is a new fact, and the next tick tries it.
+	h.put("ch-a")
+	h.clock.Advance(2 * defaultCadence)
+	if _, err := h.JPEG(t.Context(), "ch-a"); err == nil {
+		t.Fatal("a permanently malformed access unit decoded")
+	}
+	if got := h.calls.Load(); got != 2 {
+		t.Fatalf("a fresh access unit after a failure cost %d decodes in total, want 2", got)
+	}
+}
+
+// --- The cadence throttle and the answers with no picture -------------------
+
+func TestARequestInsideTheCadenceWindowProvokesNoDecode(t *testing.T) {
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) { return []byte("jpeg"), nil })
+	h.put("ch-a")
+
+	if _, err := h.JPEG(t.Context(), "ch-a"); err != nil {
+		t.Fatalf("the first request failed: %v", err)
+	}
+	// A fresh access unit every time, so nothing but the window can be what
+	// stops the decode.
+	for range 50 {
+		h.put("ch-a")
+		h.clock.Advance(defaultCadence / 100)
+		if _, err := h.JPEG(t.Context(), "ch-a"); err != nil {
+			t.Fatalf("a cached request failed: %v", err)
+		}
+	}
+	if got := h.calls.Load(); got != 1 {
+		t.Fatalf("fifty requests inside one %s window cost %d decodes, want 1", defaultCadence, got)
+	}
+
+	h.clock.Advance(defaultCadence)
+	if _, err := h.JPEG(t.Context(), "ch-a"); err != nil {
+		t.Fatalf("the request after the window failed: %v", err)
+	}
+	if got := h.calls.Load(); got != 2 {
+		t.Fatalf("the request after the window cost %d decodes in total, want 2", got)
+	}
+}
+
+func TestAChannelWithNoIDRHasNoPictureAndNoPlaceholder(t *testing.T) {
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) { return []byte("jpeg"), nil })
+
+	picture, err := h.JPEG(t.Context(), "ch-a")
+	if !errors.Is(err, ErrNoIDR) {
+		t.Fatalf("a channel with no IDR answered %v, want ErrNoIDR", err)
+	}
+	if picture.Bytes != nil {
+		t.Error("a channel with no IDR was given a placeholder image")
+	}
+	if got := h.calls.Load(); got != 0 {
+		t.Errorf("a channel with no IDR cost %d decodes", got)
+	}
+}
+
+func TestACodecWithNoInProcessDecoderIsNamedAndCostsNoPermit(t *testing.T) {
+	for _, codec := range []api.CodecID{api.CodecHEVC, api.CodecAV1} {
+		h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+			t.Fatal("an unsupported codec reached the decoder")
+			return nil, nil
+		})
+		h.cells.For("ch-a").Put(codec, nil, []byte{1}, epoch)
+
+		_, err := h.JPEG(t.Context(), "ch-a")
+		if !UnsupportedCodec(err) {
+			t.Fatalf("%s answered %v, want an unsupported-codec failure", codec, err)
+		}
+		if !bytes.Contains([]byte(err.Error()), []byte(codec)) {
+			t.Errorf("%s's refusal does not name the codec: %v", codec, err)
+		}
+		if h.Peak() != 0 {
+			t.Errorf("%s took the node's decode permit; a standing answer must not queue behind one", codec)
+		}
+	}
+}
+
+// --- The picture, and the metric contract -----------------------------------
+
+// TestTheLatestIDRComesBackAsADecodableJPEG is the feature itself, end to end over
+// real hi264 rather than the harness: bytes into the cell, a JPEG out, at the
+// channel's own resolution.
+func TestTheLatestIDRComesBackAsADecodableJPEG(t *testing.T) {
+	records, payload := generatedIDR(t, 640, 360)
+
+	cells := NewCells()
+	clock := timing.NewScriptedClock(epoch)
+	d := New(Options{Cells: cells, Clock: clock})
+	cells.For("ch-a").Put(api.CodecAVC, records, payload, epoch)
+
+	picture, err := d.JPEG(t.Context(), "ch-a")
+	if err != nil {
+		t.Fatalf("decoding a generated 640x360 IDR: %v", err)
+	}
+	if !picture.At.Equal(epoch) {
+		t.Errorf("the picture is stamped %v, want the access unit's arrival %v", picture.At, epoch)
+	}
+
+	image, err := jpeg.Decode(bytes.NewReader(picture.Bytes))
+	if err != nil {
+		t.Fatalf("the answer is not a JPEG: %v", err)
+	}
+	// 360 is not a whole number of macroblocks, so the coded picture is 368 rows
+	// and that is what the channel's decoder reconstructs and what an operator is
+	// shown. Pinned rather than glossed: a preview that silently cropped would be
+	// a preview that disagreed with the stream.
+	if got := image.Bounds(); got.Dx() != 640 || got.Dy() != 368 {
+		t.Errorf("the picture is %v, want 640x368", got)
+	}
+}
+
+func TestEveryFailureCountsUnderABoundedReason(t *testing.T) {
+	permitted := map[string]bool{}
+	for _, reason := range Reasons() {
+		permitted[string(reason)] = true
+	}
+
+	h := newHarness(t, func(idr *IDR, _ Budget) ([]byte, error) {
+		switch idr.Payload[0] {
+		case 1:
+			return nil, failed(ReasonDecode, "no")
+		case 2:
+			panic("no")
+		default:
+			return nil, errors.New("an error from outside this package's taxonomy")
+		}
+	})
+
+	for _, marker := range []byte{1, 2, 3} {
+		h.cells.For("ch-a").Put(api.CodecAVC, [][]byte{{0x67}}, []byte{marker}, epoch)
+		h.clock.Advance(2 * defaultCadence)
+		if _, err := h.JPEG(t.Context(), "ch-a"); err == nil {
+			t.Fatal("a failing decode reported success")
+		}
+	}
+	h.cells.For("ch-a").Put(api.CodecAV1, nil, []byte{9}, epoch)
+	h.clock.Advance(2 * defaultCadence)
+	_, _ = h.JPEG(t.Context(), "ch-a")
+
+	labels := gatheredReasons(t, h.Decoder)
+	if len(labels) == 0 {
+		t.Fatal("four failures produced no counter samples")
+	}
+	for _, label := range labels {
+		if !permitted[label] {
+			t.Errorf("the failure counter carries the label %q, which is not one of MON-12's bounded set %v",
+				label, Reasons())
+		}
+	}
+}
+
+// gatheredReasons reads the reason labels the failure counter actually emitted,
+// through a registry rather than through the struct, so what is asserted is what a
+// scrape would see.
+func gatheredReasons(t *testing.T, d *Decoder) []string {
+	t.Helper()
+
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(d.Collectors()...)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatalf("gathering: %v", err)
+	}
+
+	var labels []string
+	for _, family := range families {
+		if family.GetName() != "fluxpackr_preview_failures_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, pair := range metric.GetLabel() {
+				if pair.GetName() != "reason" {
+					t.Errorf("the failure counter carries a %q label; MON-12 allows only \"reason\"", pair.GetName())
+					continue
+				}
+				labels = append(labels, pair.GetValue())
+			}
+		}
+	}
+	return labels
+}
+
+// TestOnlyTheFirstIDRInAnAccessUnitIsDecoded pins the choice of hi264 entry point,
+// which is a budget decision rather than a convenience one. DecodeIDRAVC decodes
+// every IDR in the buffer and appends a picture for each, so a crafted access unit
+// carrying a thousand slices would allocate a thousand pictures under a budget
+// that measured one — the pixel budget bounds a frame, and nothing bounds the
+// count.
+//
+// The discriminator is the second slice: it is corrupt, so a decoder that walked
+// past the first would fail on it. DecodeAVC returns at the first and succeeds.
+func TestOnlyTheFirstIDRInAnAccessUnitIsDecoded(t *testing.T) {
+	records, payload := generatedIDR(t, 320, 240)
+
+	corrupt := bytes.Clone(payload)
+	for i := len(corrupt) / 2; i < len(corrupt); i++ {
+		corrupt[i] ^= 0xFF
+	}
+
+	image, err := decodeAVC(&IDR{
+		Codec:   api.CodecAVC,
+		Records: records,
+		Payload: append(bytes.Clone(payload), corrupt...),
+	}, DefaultBudget())
+	if err != nil {
+		t.Fatalf("an access unit whose second IDR is corrupt failed to decode: %v — every IDR in the buffer is being decoded, not just the first", err)
+	}
+	if len(image) == 0 {
+		t.Fatal("no picture came back")
+	}
+}
+
+// TestAnAccessUnitCannotCarryAnUnboundedNumberOfNALUnits is the walk's own bound:
+// a crafted sample of four-byte prefixes is cheap to write and not free to walk,
+// and the slice that holds the result is this package's allocation, not hi264's.
+func TestAnAccessUnitCannotCarryAnUnboundedNumberOfNALUnits(t *testing.T) {
+	var crafted []byte
+	for range maxAccessUnitNALUs + 1 {
+		crafted = append(crafted, 0, 0, 0, 1, 0x09)
+	}
+
+	if _, err := splitAVC(crafted); err == nil {
+		t.Fatalf("an access unit of %d NAL units was walked without complaint", maxAccessUnitNALUs+1)
+	}
+	if _, err := splitAVC(crafted[:5*maxAccessUnitNALUs]); err != nil {
+		t.Errorf("an access unit of exactly %d NAL units was refused: %v", maxAccessUnitNALUs, err)
+	}
+}
+
+// TestASecondCallerForOneChannelIsRefusedRatherThanHandedNothing is the defect this
+// test was written against, found by reading the concurrent path rather than by a
+// failure: tried is marked *before* the decode and the cached answer is written
+// *after* it, so between those two instants a second caller for the same channel
+// found an access unit already marked tried and a cached answer that did not exist
+// yet — and was handed the zero Picture with a nil error, which the HTTP surface
+// serves as a 200 with an empty body. An operator would see a blank image for a
+// channel that was working perfectly.
+//
+// It is deliberately a refusal and not a wait. Queueing the second caller behind a
+// decode that may be about to hit its deadline buys them a slower version of the
+// same nothing, and the next cadence tick has a real answer for both of them.
+func TestASecondCallerForOneChannelIsRefusedRatherThanHandedNothing(t *testing.T) {
+	inside, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	var once sync.Once
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		once.Do(func() { close(inside) })
+		<-release
+		return []byte("jpeg"), nil
+	})
+	h.budget.Deadline = 30 * time.Second
+	h.put("ch-a")
+
+	go func() { _, _ = h.JPEG(t.Context(), "ch-a") }()
+	<-inside
+
+	picture, err := h.JPEG(t.Context(), "ch-a")
+	if err == nil {
+		t.Fatalf("a second caller was handed a %d-byte picture with no error while the first decode was still running",
+			len(picture.Bytes))
+	}
+	if got := reasonOf(t, err); got != ReasonBudget {
+		t.Errorf("the second caller was refused as %q, want %q", got, ReasonBudget)
+	}
+	if picture.Bytes != nil {
+		t.Error("a refused caller was given an image")
+	}
+	if got := h.calls.Load(); got != 1 {
+		t.Errorf("two concurrent callers for one channel cost %d decodes, want 1", got)
+	}
+}

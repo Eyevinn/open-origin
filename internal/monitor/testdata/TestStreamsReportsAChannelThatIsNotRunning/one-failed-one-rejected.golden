@@ -8,7 +8,12 @@
     {
       "id": "ch-a",
       "lifecycle": "running",
+      "state": "FILLER",
+      "healthy": false,
       "restarts": 0,
+      "freshness_seconds": {
+        "v1080": 0.9
+      },
       "heartbeat_age_ms": 100,
       "config_hash": "a12f9c04",
       "since": "2026-08-14T11:02:03Z"
@@ -16,6 +21,8 @@
     {
       "id": "ch-y",
       "lifecycle": "failed",
+      "state": "STOPPED",
+      "healthy": false,
       "reason": "hub: pipeline stage panicked in the sink: nil map",
       "restarts": 5,
       "config_hash": "0c4419ae",
@@ -24,6 +31,8 @@
     {
       "id": "ch-z",
       "lifecycle": "rejected",
+      "state": "STOPPED",
+      "healthy": false,
       "reason": "at_capacity",
       "restarts": 0,
       "config_hash": "d3391f70",

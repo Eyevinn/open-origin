@@ -1,0 +1,417 @@
+package preview
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Eyevinn/hi264/pkg/decoder"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// defaultCadence is how often a channel's preview may cost a decode (MON-4,
+// ADR-0010's "~10 s"). A request inside the window is answered from the cached
+// picture and provokes no decode at all, so the cost of `/preview.jpg` is a
+// function of the number of channels and this number — never of how many
+// operators, dashboards, or scrapers are pointed at it.
+const defaultCadence = 10 * time.Second
+
+// Options are the decoder's dependencies. Every one is passed in: nothing here
+// constructs a clock or a registry, so a test drives the same object the process
+// does.
+type Options struct {
+	// Cells is the table internal/channel writes IDRs into.
+	Cells *Cells
+
+	// Budget is MON-4's hard limit on one decode. Zero fields take the built-in
+	// defaults; there is no value that means "no limit".
+	Budget Budget
+
+	// Cadence throttles refresh. Zero takes defaultCadence.
+	Cadence time.Duration
+
+	// Clock is what the cadence window is measured on, so a test can step past
+	// it without sleeping. It is deliberately *not* what the decode deadline is
+	// measured on — see decode.
+	Clock timing.Clock
+}
+
+// Picture is one answer to `/preview.jpg`.
+type Picture struct {
+	// Bytes is the encoded JPEG.
+	Bytes []byte
+
+	// At is when the media path delivered the access unit this was decoded from
+	// — the age of the *picture*, not of the cached copy of it.
+	At time.Time
+}
+
+// Decoder is MON-4's hardened decode path and the only thing that reads the
+// preview cells.
+//
+// The four properties MON-4 names are each structural here, which is the whole
+// reason this type exists rather than a function in internal/monitor:
+//
+//   - One decode node-wide, held by a capacity-one channel. Not a mutex and a
+//     comment: a token that a goroutine takes and returns is a thing a reviewer
+//     can count, and the counting is also done at runtime (see peak).
+//   - A wall-clock deadline and a pixel budget, the second of them applied to the
+//     sequence parameter set before any slice is decoded (budget.go).
+//   - A recover on the decoding goroutine's own boundary, so a panic inside
+//     hi264 becomes a counted, skipped decode and never reaches the HTTP handler,
+//     the channel, or the process.
+//   - Skip-on-error with no retry: a failed decode marks *those bytes* tried and
+//     the same access unit is never decoded again.
+type Decoder struct {
+	cells   *Cells
+	budget  Budget
+	cadence time.Duration
+	clock   timing.Clock
+
+	// token is the single decode permit for the whole node. It is taken by the
+	// caller and released by the decoding goroutine, never the other way round:
+	// a caller that has given up on a slow decode must not let a second one
+	// start beside it, and the goroutine is the only thing that knows the first
+	// has actually stopped.
+	token chan struct{}
+
+	// inflight and peak are the instrumentation the concurrency claim is
+	// asserted by. A test hammers this from many goroutines and requires peak to
+	// have stayed at one — a fact about what happened, not about how long it
+	// took, so there is no timing in the assertion and none to be flaky.
+	inflight atomic.Int64
+	peak     atomic.Int64
+
+	decodes  prometheus.Counter
+	failures *prometheus.CounterVec
+	duration prometheus.Histogram
+
+	mu    sync.Mutex
+	state map[api.ChannelID]*attempt
+
+	// work is the decode itself, behind a field so that the tests of the
+	// machinery around it — the token, the deadline, the recover, the skip —
+	// can drive a decode that hangs, panics or fails on demand without having to
+	// craft a bitstream that does. Production is decodeAVC and nothing sets it
+	// otherwise outside this package.
+	work func(*IDR, Budget) ([]byte, error)
+}
+
+// attempt is one channel's cached answer and what it was decoded from.
+type attempt struct {
+	// answered is when the cached answer was produced, on the injected clock.
+	// Zero means no request has been answered yet.
+	answered time.Time
+
+	// tried is the IDR.Seq of the last access unit a decode was *started* on. It
+	// is written before the decode runs, so a panic, a timeout and a plain error
+	// all leave the same mark: MON-4's rule is that a failed decode marks those
+	// bytes tried, and bytes that hung the decoder are the ones it matters most
+	// for.
+	tried uint64
+
+	// answered above says when; this says whether. The two are not the same
+	// question, because tried is written before the decode and answered is
+	// written after it — so between those two instants a second caller finds an
+	// access unit already marked tried and a cached answer that does not exist
+	// yet. Without this flag that caller would be handed the zero Picture with a
+	// nil error, which the HTTP surface would serve as a 200 with an empty body:
+	// an operator shown a blank image for a channel that is working.
+	have bool
+
+	picture Picture
+	err     error
+}
+
+// errDecodeInFlight is what a second caller gets while the first one's decode of
+// the same access unit is still running. It is a refusal and not a wait: waiting
+// would queue callers behind a decode that may be about to hit its deadline, and
+// the next cadence tick is a few seconds away with an answer for everybody.
+var errDecodeInFlight = &Failure{
+	Reason: ReasonBudget,
+	Detail: "a decode of this channel's newest access unit is already running",
+}
+
+// New builds the node's decoder. There is one per process: the single decode
+// permit is node-wide, and two of these would be two permits.
+func New(o Options) *Decoder {
+	if o.Clock == nil {
+		o.Clock = timing.SystemClock{}
+	}
+	if o.Cadence <= 0 {
+		o.Cadence = defaultCadence
+	}
+	return &Decoder{
+		cells:   o.Cells,
+		budget:  o.Budget.withDefaults(),
+		cadence: o.Cadence,
+		clock:   o.Clock,
+		token:   make(chan struct{}, 1),
+		state:   map[api.ChannelID]*attempt{},
+		work:    decodeAVC,
+		decodes: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: "fluxpackr",
+			Subsystem: "preview",
+			Name:      "decodes_total",
+			Help:      "Preview decodes actually run, which is at most one per channel per cadence period.",
+		}),
+		failures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "fluxpackr",
+			Subsystem: "preview",
+			Name:      "failures_total",
+			Help:      "Preview decodes refused or failed, by cause.",
+			// One label with four possible values, and no channel id: the
+			// inputs are attacker-controlled bitstreams and channel ids are
+			// operator free text, so neither may reach a label (MON-12).
+		}, []string{"reason"}),
+		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Namespace: "fluxpackr",
+			Subsystem: "preview",
+			Name:      "decode_duration_milliseconds",
+			Help:      "Time one preview decode took, whether it succeeded or failed.",
+			// The interesting region is the tens-to-hundreds of milliseconds a
+			// real intra frame costs, with the top bucket at the default budget
+			// so an overrun is visible as the +Inf bucket filling.
+			Buckets: []float64{10, 25, 50, 100, 250, 500, 1000, 2000},
+		}),
+	}
+}
+
+// Collectors are the series this decoder exports, for the registry
+// internal/monitor owns.
+func (d *Decoder) Collectors() []prometheus.Collector {
+	return []prometheus.Collector{d.decodes, d.failures, d.duration}
+}
+
+// Peak is the highest number of decodes this node ever had running at once. It is
+// the concurrency claim as an observable fact, and it is exported so the assertion
+// can be made from outside the package as well as inside it.
+func (d *Decoder) Peak() int64 { return d.peak.Load() }
+
+// JPEG answers one request.
+//
+// The order of the three refusals is the design. The cadence window is checked
+// first, so a burst of requests inside one period costs nothing at all — not a
+// lock held across a decode, not a queued decode, nothing. The cell is read next,
+// so a channel with no picture yet is a cheap ErrNoIDR. The tried mark is checked
+// last, and it is what turns a permanently malformed IDR into exactly one decode:
+// the bytes that failed are never handed to the decoder a second time, and the
+// next cadence tick looks at whatever the cell holds *then*.
+func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, error) {
+	d.mu.Lock()
+	state := d.state[channel]
+	if state == nil {
+		state = &attempt{}
+		d.state[channel] = state
+	}
+
+	if state.have && d.clock.Since(state.answered) < d.cadence {
+		picture, err := state.picture, state.err
+		d.mu.Unlock()
+		return picture, err
+	}
+
+	latest := d.cells.Latest(channel)
+	if latest == nil {
+		state.answer(d.clock.Now(), Picture{}, ErrNoIDR)
+		d.mu.Unlock()
+		return Picture{}, ErrNoIDR
+	}
+
+	if latest.Seq == state.tried {
+		// These exact bytes have already been through the decoder once. The
+		// window is refreshed so the *next* tick asks again, but nothing is
+		// decoded now: MON-4's no-retry-loop rule is that a malformed access
+		// unit costs one decode while it is the newest one, not one per tick.
+		if !state.have {
+			// The first caller is still inside the decode of these very bytes.
+			d.mu.Unlock()
+			return Picture{}, errDecodeInFlight
+		}
+		state.answered = d.clock.Now()
+		picture, err := state.picture, state.err
+		d.mu.Unlock()
+		return picture, err
+	}
+	state.tried = latest.Seq
+	d.mu.Unlock()
+
+	image, err := d.decode(ctx, latest)
+
+	picture := Picture{}
+	if err == nil {
+		picture = Picture{Bytes: image, At: latest.At}
+	}
+
+	d.mu.Lock()
+	state.answer(d.clock.Now(), picture, err)
+	d.mu.Unlock()
+
+	return picture, err
+}
+
+// answer records a channel's cached answer. Picture and error are written
+// together with the flag that says one exists, because "there is an answer" and
+// "this is the answer" being separate assignments is exactly how the empty 200
+// above became possible.
+func (a *attempt) answer(at time.Time, picture Picture, err error) {
+	a.answered, a.picture, a.err, a.have = at, picture, err, true
+}
+
+// decode runs one decode under the whole of MON-4's budget.
+//
+// The deadline is measured with a real timer and not with the injected clock,
+// and the split is deliberate: the cadence is *policy* and a test scripts it, but
+// the deadline is a watchdog over real compute on real bytes, and a scripted clock
+// cannot make hi264 finish. The two knobs answer different questions and only one
+// of them can honestly be pinned.
+//
+// One deadline covers the whole attempt — the wait for the permit and the decode
+// behind it — so a request can never take longer than the budget however busy the
+// node is. When it expires the caller stops waiting and the goroutine keeps the
+// permit until it actually returns. That is the deliberate trade: a decode that
+// overran cannot be joined by a second one, so the worst case is that this node's
+// previews stop until the first finishes, with the budget counter saying so, and
+// never that a stuck decode is multiplied by every request behind it. Nothing in
+// the media path is touched either way.
+func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
+	// Before the permit, not behind it. A codec with no in-process decoder is a
+	// standing answer, and standing answers must not queue behind the node's one
+	// decode slot on every cadence tick of every AV1 channel.
+	if err := supported(latest.Codec); err != nil {
+		return nil, d.fail(err)
+	}
+
+	deadline := time.NewTimer(d.budget.Deadline)
+	defer deadline.Stop()
+
+	select {
+	case d.token <- struct{}{}:
+	case <-ctx.Done():
+		return nil, d.fail(failed(ReasonBudget, "the request was cancelled waiting for the decode permit"))
+	case <-deadline.C:
+		return nil, d.fail(failed(ReasonBudget,
+			"another decode held the node's single decode permit for the whole %s budget", d.budget.Deadline))
+	}
+
+	done := make(chan outcome, 1)
+	go func() {
+		// LIFO, so this runs last: the permit is returned only once the
+		// goroutine has genuinely stopped, panic included.
+		defer func() { <-d.token }()
+
+		d.enter()
+		defer d.leave()
+		// Counted where the work starts and not where the caller collects it: a
+		// decode that overran the deadline still ran, and a counter that only
+		// saw the ones somebody waited for would under-report exactly the case
+		// this budget exists for.
+		d.decodes.Inc()
+
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				// The panic ends here and nowhere else. It does not reach the
+				// HTTP handler, it does not reach the channel, and it does not
+				// take the node down; it becomes a counted, skipped decode.
+				done <- outcome{err: failed(ReasonPanic, "the decoder panicked: %v", recovered)}
+			}
+		}()
+
+		started := time.Now()
+		image, err := d.work(latest, d.budget)
+		d.duration.Observe(float64(time.Since(started)) / float64(time.Millisecond))
+		// Buffered, so this send cannot block even when the caller gave up on
+		// the deadline and stopped listening. An unbuffered channel here would
+		// leak the goroutine and the permit with it.
+		done <- outcome{image: image, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		if result.err != nil {
+			return nil, d.fail(result.err)
+		}
+		return result.image, nil
+	case <-ctx.Done():
+		return nil, d.fail(failed(ReasonBudget, "the request was cancelled while the decode ran"))
+	case <-deadline.C:
+		return nil, d.fail(failed(ReasonBudget,
+			"the decode did not finish inside the %s budget", d.budget.Deadline))
+	}
+}
+
+type outcome struct {
+	image []byte
+	err   error
+}
+
+// fail counts a failure under its bounded reason and returns the error unchanged.
+// Anything that is not one of this package's Failures is counted as a decode
+// error rather than given a label of its own, because the label set is closed.
+func (d *Decoder) fail(err error) error {
+	reason := ReasonDecode
+	var failure *Failure
+	if errors.As(err, &failure) {
+		reason = failure.Reason
+	}
+	d.failures.WithLabelValues(string(reason)).Inc()
+	return err
+}
+
+// enter and leave maintain the concurrency instrumentation. peak is a
+// compare-and-swap maximum rather than a counter, so the assertion it exists for
+// — "this never exceeded one" — is a fact recorded at the instant it would have
+// been violated, not a sample that a test might miss.
+func (d *Decoder) enter() {
+	running := d.inflight.Add(1)
+	for {
+		highest := d.peak.Load()
+		if running <= highest || d.peak.CompareAndSwap(highest, running) {
+			return
+		}
+	}
+}
+
+func (d *Decoder) leave() { d.inflight.Add(-1) }
+
+// decodeAVC is the work: admit the bytes under the budget, reconstruct one frame,
+// encode it.
+//
+// A fresh hi264 decoder per call, deliberately. It carries parameter-set maps and
+// a reference frame, and reusing one across channels would let a crafted stream on
+// one channel decide how another channel's picture is reconstructed — for the sake
+// of an allocation that is a rounding error beside the frame it produces.
+//
+// DecodeAVC and not DecodeIDRAVC: the second decodes *every* IDR in the buffer and
+// appends a frame for each, so a crafted access unit carrying a thousand slices
+// would allocate a thousand pictures inside a budget that only measured one. The
+// first returns after the first IDR, which is the only one a preview wants anyway.
+func decodeAVC(latest *IDR, budget Budget) ([]byte, error) {
+	sample, err := budget.admit(latest)
+	if err != nil {
+		return nil, err
+	}
+
+	picture, err := decoder.New().DecodeAVC(sample)
+	if err != nil {
+		return nil, failed(ReasonDecode, "decoding the access unit: %s", err)
+	}
+	if picture == nil {
+		return nil, failed(ReasonDecode, "the decoder returned no picture and no error")
+	}
+	return encodeJPEG(picture)
+}
+
+// UnsupportedCodec reports whether an error is a codec with no in-process decoder,
+// which is the one failure the HTTP surface answers differently: 501, naming the
+// codec, because no retry and no restart will change the answer (ADR-0010,
+// ADR-0014).
+func UnsupportedCodec(err error) bool {
+	var failure *Failure
+	return errors.As(err, &failure) && failure.Reason == ReasonUnsupported
+}

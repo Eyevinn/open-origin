@@ -88,9 +88,28 @@ type Session struct {
 	pat *psi.Accumulator
 	pmt *psi.Accumulator
 
+	// sdt and eit reassemble the two DVB service-information tables, which ride
+	// fixed PIDs and so need no announcement to be followed (serviceinfo.go).
+	sdt *psi.Accumulator
+	eit *psi.Accumulator
+
 	// pmtPID is the PID the PAT announced for the program this session follows,
 	// or -1 before a PAT arrived.
 	pmtPID int
+
+	// program is that program's program_number, or -1 before a PAT arrived. It
+	// is the service_id an SDT row and an EIT section have to carry to be about
+	// this session rather than about a neighbour in the same multiplex.
+	program int
+
+	// The service information last published for that program, and whether any
+	// has been. Nothing here expires: how old is too old is the rendering
+	// surface's rule, decided against the instant travelling in each fact.
+	service            ServiceInfo
+	haveService        bool
+	present, following ProgrammeInfo
+	havePresent        bool
+	haveFollowing      bool
 
 	// pmtVersion is the version of the section in force, so a change to it is
 	// detectable rather than merely re-parsed.
@@ -167,7 +186,10 @@ func New(o Options) (*Session, error) {
 		log:        log.With("input", o.Input),
 		pat:        psi.NewAccumulator(limits.MaxSectionLen),
 		pmt:        psi.NewAccumulator(limits.MaxSectionLen),
+		sdt:        psi.NewAccumulator(limits.MaxSectionLen),
+		eit:        psi.NewAccumulator(limits.MaxSectionLen),
 		pmtPID:     -1,
+		program:    -1,
 		pcrPID:     -1,
 		pmtVersion: -1,
 		streams:    map[int]*stream{},
@@ -223,6 +245,10 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 		return s.feedPAT(payload, start)
 	case s.pmtPID:
 		return s.feedPMT(payload, start)
+	case psi.SDTPID:
+		return s.feedSDT(payload, start, arrival)
+	case psi.EITPID:
+		return s.feedEIT(payload, start, arrival)
 	default:
 		return s.feedElementary(pid, payload, start, arrival, discontinuity, &tsPacket, out)
 	}
@@ -298,6 +324,10 @@ func (s *Session) reset(pid int) {
 		s.pat.Reset()
 	case s.pmtPID:
 		s.pmt.Reset()
+	case psi.SDTPID:
+		s.sdt.Reset()
+	case psi.EITPID:
+		s.eit.Reset()
 	default:
 		if st, known := s.streams[pid]; known && st.assembler != nil {
 			st.assembler.Reset()
@@ -340,6 +370,16 @@ func (s *Session) feedPAT(payload []byte, start bool) error {
 				"programs", len(parsed.Programs), "program", parsed.Programs[0].Number)
 		}
 		chosen := parsed.Programs[0]
+		if s.program != chosen.Number {
+			// A different program is being followed, so everything the service
+			// information said is about a service this session is no longer on.
+			// Keeping it would leave a neighbour's name on an operator's screen
+			// with nothing to say it had moved (DEMUX-6).
+			s.program = chosen.Number
+			s.service, s.haveService = ServiceInfo{}, false
+			s.present, s.havePresent = ProgrammeInfo{}, false
+			s.following, s.haveFollowing = ProgrammeInfo{}, false
+		}
 		if s.pmtPID != chosen.PMTPID {
 			s.pmt.Reset()
 			s.pmtPID, s.pmtVersion, s.havePMT = chosen.PMTPID, -1, false

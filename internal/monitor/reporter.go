@@ -1,8 +1,11 @@
 package monitor
 
 import (
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -211,6 +214,32 @@ type Reporter interface {
 	// to disagree by exactly this much.
 	SegmentFilled(track api.TrackID, seg int64)
 
+	// ServiceObserved reports the service description an SDT published for this
+	// channel's stream: the service_id, and the two names beside it (DEMUX-6,
+	// MON-5).
+	//
+	// The instant is a parameter rather than a clock read here for the reason
+	// SegmentProduced's is: it is the producer's, so freshness is measured on
+	// the same time source the channel runs on. It matters more here than
+	// anywhere else on this interface, because a stream that stops carrying an
+	// SDT leaves its last section behind and the instant is the only thing that
+	// separates "the service is called this" from "was called this".
+	//
+	// The names are free text off the network. They are bounded and stripped of
+	// control characters on their way in (sanitise), and they never become a
+	// metric label: this interface is the seam a stage reports through, and what
+	// becomes a series is this package's decision, which is the whole of MON-12.
+	ServiceObserved(id uint16, name, provider string, at time.Time)
+
+	// ProgrammeObserved reports one half of the EIT present/following readout:
+	// the event on now (following false) or the one after it (MON-5, DEMUX-12).
+	//
+	// Two calls rather than one carrying a pair, because a multiplex sends two
+	// sections and they arrive separately. An empty title with a zero window is
+	// the multiplex withdrawing the slot — a fact with an instant, distinct from
+	// a slot it has never spoken about, which produces no call at all.
+	ProgrammeObserved(following bool, title string, start time.Time, window time.Duration, at time.Time)
+
 	// FillerExceeded reports whether the channel has been wholly on filler for
 	// longer than its configured maximum (GEN-7), which is the point the channel
 	// is declared dead.
@@ -340,6 +369,23 @@ type channelHealth struct {
 	spillResident map[api.TrackID]int64
 	packs         map[api.TrackID]int64
 	packsRefused  map[api.TrackID]int64
+
+	// service, present and following are what the multiplex publishes about this
+	// channel — the SDT's identity and names, and the two halves of the EIT
+	// present/following readout (DEMUX-6, MON-5).
+	//
+	// Pointers, because "no SDT has ever arrived on this channel" and "an SDT
+	// arrived saying nothing" are different facts and only the second one has an
+	// instant. That is the same absent-beats-zero rule produced and refused are
+	// on, drawn one level up: a zero-valued struct here would surface as a
+	// present-and-empty block, which is precisely what /api/streams must not
+	// serve.
+	//
+	// Nothing expires them. How old is too old is a rendering decision, made
+	// against the instant each carries and the instant the snapshot was taken —
+	// never against a clock read while the response is being written.
+	service            *ServiceReading
+	present, following *ProgrammeReading
 
 	// timeShiftDepth is the janitor's one channel-scoped series: the history
 	// the ring can currently still answer for. hasTimeShiftDepth gates it the
@@ -571,4 +617,218 @@ func (h *Health) PackWritten(ref api.TrackRef, _ int64, _ int64) {
 // merely stops growing, which is also what a quiet channel looks like.
 func (h *Health) PackRefused(ref api.TrackRef, _ int64) {
 	h.edit(ref.Channel, func(c *channelHealth) { c.packsRefused[ref.Track]++ })
+}
+
+// ContentHealth is one channel's content axis at one instant: what it is
+// producing, and how long ago each of its tracks last landed a segment on the
+// grid.
+//
+// It is the whole of what readiness reads (MON-14). Both halves have existed
+// since M1 as Prometheus series and nothing in the product read either to decide
+// anything; this type is what makes them a decision rather than a graph, and it
+// deliberately adds no signal — AD-2 — because everything readiness needs was
+// already being reported by the stages that report these two.
+//
+// The two halves disagree, and that is the point of carrying both. A channel on
+// slate is FILLER with perfectly fresh segments: the state says the input is
+// gone and the freshness says bytes are landing, and which of those readiness
+// believes is exactly what the policy chooses. A channel whose every track has
+// died is DEGRADED — not LIVE, see the constant above — with freshness climbing
+// on every track, and there the two agree.
+type ContentHealth struct {
+	// State is the channel's content condition, ChannelStopped for a channel no
+	// stage has reported on yet.
+	State api.ChannelState
+
+	// Freshness is now minus each track's last completed segment, measured on
+	// the injected clock at the instant Content was called. A track with no
+	// entry has never completed a segment, which is a different fact from a
+	// freshness of zero and is kept different here for the reason the series
+	// keeps it different: before the first segment, a zero would read as
+	// perfectly fresh.
+	Freshness map[api.TrackID]time.Duration
+
+	// At is the instant this reading was taken, on the injected clock. It is
+	// what the service and programme blocks are judged stale against, and what a
+	// finished programme's window is compared with — so every channel in one
+	// response is judged at one instant, and re-rendering the same snapshot
+	// twice cannot produce two answers (MON-5).
+	At time.Time
+
+	// Service is what the multiplex last published about this channel's service,
+	// nil when no SDT has been read on any of its inputs. Present, Following are
+	// the two halves of the EIT readout, each nil until that half arrives.
+	Service            *ServiceReading
+	Present, Following *ProgrammeReading
+}
+
+// Content returns the content axis for every channel the stages have reported
+// on, computed against the injected clock — the same snapshot-at-read-time
+// discipline the collector is on, and for the same two reasons: an answer cannot
+// go stale, and a scripted clock that has not moved reports a freshness of zero
+// rather than however long the test itself took.
+//
+// A nil receiver returns nil rather than panicking. Readiness then reads every
+// channel as stopped and never fresh, which is the honest answer for a node
+// whose composition root has no health store at all.
+func (h *Health) Content() map[api.ChannelID]ContentHealth {
+	if h == nil {
+		return nil
+	}
+	now := h.clk.Now()
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	content := make(map[api.ChannelID]ContentHealth, len(h.channels))
+	for id, channel := range h.channels {
+		reading := ContentHealth{
+			State:     channel.state,
+			At:        now,
+			Service:   channel.service,
+			Present:   channel.present,
+			Following: channel.following,
+		}
+		if len(channel.produced) > 0 {
+			reading.Freshness = make(map[api.TrackID]time.Duration, len(channel.produced))
+			for track, at := range channel.produced {
+				reading.Freshness[track] = now.Sub(at)
+			}
+		}
+		content[id] = reading
+	}
+	return content
+}
+
+// ServiceReading is what an SDT last published about a channel's service: the
+// DVB identity, and the two operator-visible names beside it (DEMUX-6).
+//
+// The identity travels with the names because it is what makes them checkable.
+// An operator running twenty channels off one multicast group is asking whether
+// the program the channel demuxed is the service they meant, and a name alone
+// cannot answer that — only the service_id, which is the same number as the
+// PAT's program_number for the same service, can.
+//
+// Name and Provider are bounded, control-free text: they arrive from the network
+// and are sanitised on their way in here (see sanitise), so every consumer of
+// this type — the JSON body, and the page #34 renders from the same snapshot —
+// gets the same string rather than each applying its own idea of safe.
+type ServiceReading struct {
+	ID       uint16
+	Name     string
+	Provider string
+
+	// At is when the section carrying this was parsed, on the injected clock the
+	// ingest branch stamped it with. Staleness is measured against it and is
+	// decided in streams.go, which is the surface that has to say something
+	// about it.
+	At time.Time
+}
+
+// ProgrammeReading is one half of the EIT present/following readout: one event,
+// and when the multiplex said it (MON-5, DEMUX-12).
+//
+// A reading with no title is a slot the multiplex explicitly emptied, which is a
+// different fact from one it never filled — the second has no reading at all.
+type ProgrammeReading struct {
+	Title    string
+	Start    time.Time
+	Duration time.Duration
+	At       time.Time
+}
+
+// Ended reports whether this programme's window closed before the given instant.
+//
+// A zero Start or a zero Duration is never ended: the multiplex did not state
+// the window, and inventing an end for it would retire a programme that may well
+// still be on air (psi.Event says why the two zeroes mean "unknown" rather than
+// "instantaneous").
+func (p ProgrammeReading) Ended(at time.Time) bool {
+	if p.Start.IsZero() || p.Duration <= 0 {
+		return false
+	}
+	return !p.Start.Add(p.Duration).After(at)
+}
+
+// Started reports whether this programme's window had opened by the given
+// instant. A zero Start has not: an event with no stated start cannot be shown
+// to have begun, and promoting it would be a guess dressed as a readout.
+func (p ProgrammeReading) Started(at time.Time) bool {
+	return !p.Start.IsZero() && !p.Start.After(at)
+}
+
+func (r channelReporter) ServiceObserved(id uint16, name, provider string, at time.Time) {
+	r.edit(func(c *channelHealth) {
+		c.service = &ServiceReading{
+			ID:       id,
+			Name:     sanitise(name),
+			Provider: sanitise(provider),
+			At:       at,
+		}
+	})
+}
+
+func (r channelReporter) ProgrammeObserved(
+	following bool, title string, start time.Time, window time.Duration, at time.Time,
+) {
+	reading := &ProgrammeReading{Title: sanitise(title), Start: start, Duration: window, At: at}
+	r.edit(func(c *channelHealth) {
+		if following {
+			c.following = reading
+			return
+		}
+		c.present = reading
+	})
+}
+
+// maxNameRunes bounds a service or programme name on its way into the published
+// state.
+//
+// A DVB text field is at most 255 bytes, so nothing legal is near this; what the
+// bound is for is a field that decodes to far more runes than it had bytes, and
+// for the general rule that a string off the network gets a length before it
+// gets a reader. Sixty-four is a screen's worth — the SDT names real multiplexes
+// carry are under twenty characters — and it is deliberately not so generous
+// that an operator would have to scroll a name to see the channel next to it.
+const maxNameRunes = 64
+
+// ellipsis marks a name this package shortened. It is one character rather than
+// none for the reason psi.serviceNames refuses a name whose length field
+// overruns instead of clamping it: a silently clamped name is still a name, it
+// would be displayed, and it would be wrong. A visible mark makes the loss part
+// of the answer.
+const ellipsis = "…"
+
+// sanitise makes one free-text field off the network safe to put in a JSON body
+// and on a page.
+//
+// Two things are done to it and nothing else. Control characters are dropped —
+// the decoder in internal/demux/psi already maps most of the DVB control range
+// to a replacement character, but the UTF-8 and UTF-16 selectors pass code
+// points through unchanged, so a service name really can arrive carrying a NUL,
+// an escape, or a bidirectional override that reverses the operator's line. And
+// the field is bounded, visibly.
+//
+// It happens here rather than at parse time deliberately. The parser's job is to
+// report what the multiplex sent, and its own doc comments argue that a name's
+// length is the last true thing left about an unreadable one — a bound applied
+// there would destroy evidence the fuzz corpus and the demux tests depend on.
+// This is the boundary where the fact stops being a parse and starts being
+// something a person reads, and both surfaces that read it — the response body
+// and the page #34 renders — read it from here (ING-12, MON-12).
+func sanitise(text string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		// Cf is the format class: the zero-width joiners, the byte-order mark,
+		// and the bidirectional overrides that can reverse a line of an
+		// operator's screen without leaving a visible character behind.
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(text, string(utf8.RuneError)))
+
+	if utf8.RuneCountInString(cleaned) <= maxNameRunes {
+		return cleaned
+	}
+	return string([]rune(cleaned)[:maxNameRunes]) + ellipsis
 }

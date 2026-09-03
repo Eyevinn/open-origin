@@ -192,7 +192,14 @@ func (a *Accumulator) consume(payload []byte) ([][]byte, error) {
 			if len(a.buf) < sectionHeaderLen {
 				return sections, nil
 			}
-			declared := int(a.buf[1]&0x03)<<8 | int(a.buf[2])
+			// section_length is twelve bits, not ten. Ten is enough for a
+			// PAT or a PMT — nothing but a private section may exceed 1021
+			// bytes — but EN 300 468 lets an EIT section reach 4093, and
+			// masking off the top two would read such a section as a much
+			// shorter one and then reject the mismatch. The bound below is
+			// what keeps a large claim from being believed; the mask is only
+			// meant to drop the reserved bits above the field.
+			declared := int(a.buf[1]&0x0F)<<8 | int(a.buf[2])
 			if declared < minSectionLen {
 				a.Reset()
 				return sections, fmt.Errorf("psi: a section declares %d bytes, fewer than the %d its own fields need",
@@ -362,20 +369,9 @@ func ParsePMT(section []byte, maxStreams int) (PMT, error) {
 				pid, infoLen, end-at)
 		}
 
-		var descriptors []Descriptor
-		for loop := section[at : at+infoLen]; len(loop) > 0; {
-			if len(loop) < 2 {
-				return PMT{}, fmt.Errorf("psi: PID %d's descriptor loop ends inside a descriptor header", pid)
-			}
-			tag, length := loop[0], int(loop[1])
-			if 2+length > len(loop) {
-				return PMT{}, fmt.Errorf("psi: PID %d carries a descriptor 0x%02x of %d bytes with %d left",
-					pid, tag, length, len(loop)-2)
-			}
-			payload := make([]byte, length)
-			copy(payload, loop[2:2+length])
-			descriptors = append(descriptors, Descriptor{Tag: tag, Payload: payload})
-			loop = loop[2+length:]
+		descriptors, err := parseDescriptors(section[at:at+infoLen], fmt.Sprintf("PID %d", pid))
+		if err != nil {
+			return PMT{}, err
 		}
 		if len(out.Streams) == maxStreams {
 			return PMT{}, fmt.Errorf("psi: the PMT announces more elementary streams than the %d allowed",
@@ -402,20 +398,36 @@ const pmtFixedLen = 12
 // Accepting a longer buffer would mean the caller had concatenated two sections
 // and this function silently read one; accepting a shorter one is the underflow
 // that walks off the end.
-func validate(section []byte, wantTable uint8) error {
+//
+// wantTables is variadic because a table is not always one table_id. SDT is 0x42
+// when it describes this transport stream and 0x46 when it describes another,
+// and EIT present/following is 0x4E and 0x4F the same way; both are the same
+// syntax and the same parser, and which one arrived is a field of the result
+// rather than a reason to have two functions.
+func validate(section []byte, wantTables ...uint8) error {
 	if len(section) < sectionHeaderLen+minSectionLen {
 		return fmt.Errorf("%w: %d bytes is too short to be a section at all", ErrShortSection, len(section))
 	}
-	if section[0] != wantTable {
-		return fmt.Errorf("psi: table_id 0x%02x is not the 0x%02x this PID announced", section[0], wantTable)
+	if !slices.Contains(wantTables, section[0]) {
+		return fmt.Errorf("psi: table_id 0x%02x is not one of the 0x%02x this PID announced",
+			section[0], wantTables)
 	}
-	declared := int(section[1]&0x03)<<8 | int(section[2])
+	declared := int(section[1]&0x0F)<<8 | int(section[2])
 	if declared < minSectionLen {
 		return fmt.Errorf("psi: the section declares %d bytes, fewer than the %d its own fields need",
 			declared, minSectionLen)
 	}
 	if got, want := len(section), sectionHeaderLen+declared; got != want {
 		return fmt.Errorf("%w: %d bytes arrived for a section that declares %d", ErrShortSection, got, want)
+	}
+	// Every long-form section carries these two at the same offset, and a
+	// section that numbers itself past the last one its own table declares is
+	// self-contradictory: there is no table it can be a part of. Refusing it
+	// keeps a caller from adopting one section of a table it can never finish
+	// assembling — which for an EIT present/following means the following
+	// event installed in the present slot.
+	if section[6] > section[7] {
+		return fmt.Errorf("psi: section %d of a table whose last section is %d", section[6], section[7])
 	}
 	// Last, because it is the only check that needs the whole section to be
 	// present, and because the three above name a more specific fault when they
@@ -424,6 +436,35 @@ func validate(section []byte, wantTable uint8) error {
 		return fmt.Errorf("%w: table_id 0x%02x, %d bytes", ErrBadCRC, section[0], len(section))
 	}
 	return nil
+}
+
+// parseDescriptors walks one descriptor loop, bounded by the bytes that actually
+// arrived rather than by what the loop says about itself.
+//
+// It is shared by every table in this package because the failure it prevents is
+// the same in all of them: a descriptor length is an inner claim the section's
+// own length and CRC cannot vouch for, so it is free to overrun into the CRC or
+// into the next entry inside a section that is otherwise exactly as long as it
+// says (ING-12). owner names the entry the loop hangs off, so the error says
+// which stream, service or event lied.
+func parseDescriptors(loop []byte, owner string) ([]Descriptor, error) {
+	var descriptors []Descriptor
+
+	for len(loop) > 0 {
+		if len(loop) < 2 {
+			return nil, fmt.Errorf("psi: %s's descriptor loop ends inside a descriptor header", owner)
+		}
+		tag, length := loop[0], int(loop[1])
+		if 2+length > len(loop) {
+			return nil, fmt.Errorf("psi: %s carries a descriptor 0x%02x of %d bytes with %d left",
+				owner, tag, length, len(loop)-2)
+		}
+		payload := make([]byte, length)
+		copy(payload, loop[2:2+length])
+		descriptors = append(descriptors, Descriptor{Tag: tag, Payload: payload})
+		loop = loop[2+length:]
+	}
+	return descriptors, nil
 }
 
 // withPointerField prefixes the zero pointer field the gots parsers expect. They

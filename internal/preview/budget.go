@@ -1,0 +1,416 @@
+package preview
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/bits"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// Reason is a failed decode's cause, and the only label any preview metric
+// carries (MON-12).
+//
+// It is a closed set of four constants rather than an error string because a
+// counter's label space has to be bounded by construction: the inputs here are
+// attacker-controlled bitstreams, so a label taken from an error message is a
+// label an attacker writes, and one crafted stream per request is an unbounded
+// series in a scrape nobody can query afterwards. The sentence an operator needs
+// still exists — it goes in the HTTP body and the log line, where cardinality
+// costs nothing.
+type Reason string
+
+// The four causes MON-4 names, and nothing else may be one.
+const (
+	// ReasonBudget is a decode refused before it began, or abandoned when the
+	// wall-clock deadline expired.
+	ReasonBudget Reason = "budget"
+
+	// ReasonPanic is a panic recovered at the decoding goroutine's boundary.
+	ReasonPanic Reason = "panic"
+
+	// ReasonDecode is the decoder returning an error over bytes it accepted.
+	ReasonDecode Reason = "decode"
+
+	// ReasonUnsupported is a codec with no in-process decoder — HEVC until
+	// hi265 lands in M3, AV1 forever (ADR-0014).
+	ReasonUnsupported Reason = "unsupported"
+)
+
+// Reasons lists the label values in a stable order, so the metric contract can be
+// asserted against a list rather than against whatever the tests happened to
+// exercise.
+func Reasons() []Reason {
+	return []Reason{ReasonBudget, ReasonPanic, ReasonDecode, ReasonUnsupported}
+}
+
+// ErrNoIDR is a channel that has not produced a random-access video unit yet. It
+// is not a failure and increments no failure counter: nothing was decoded, and a
+// channel that started four seconds ago is behaving correctly.
+var ErrNoIDR = errors.New("preview: the channel has produced no IDR yet")
+
+// Failure is a decode that was refused or that did not finish. The Reason is what
+// the metric carries; the Detail is what a person reads.
+type Failure struct {
+	Reason Reason
+	Detail string
+}
+
+func (f *Failure) Error() string { return "preview: " + f.Detail }
+
+func failed(reason Reason, format string, args ...any) *Failure {
+	return &Failure{Reason: reason, Detail: fmt.Sprintf(format, args...)}
+}
+
+// supported is the codec gate, checked twice on purpose. The decoder checks it
+// before it takes the node's single decode permit, so an AV1 channel scraped every
+// ten seconds costs nothing and blocks nobody; admit checks it again because admit
+// is the fuzz target's entry point and a hardening claim that depends on a caller
+// having checked first is not a hardening claim.
+//
+// HEVC is a "not yet" — hi265 lands in M3 — and AV1 is a "never": hiav1 is
+// generator-only by design, so ADR-0014's answer for AV1 thumbnails is the
+// external avcodec subprocess, and until that exists the preview degrades while
+// the channel does not (OPS-2).
+func supported(codec api.CodecID) error {
+	if codec == api.CodecAVC {
+		return nil
+	}
+	return failed(ReasonUnsupported, "%s has no in-process decoder on this node", codec)
+}
+
+// Budget is MON-4's hard limit on one decode: how long it may run and how large a
+// picture it may be asked to reconstruct.
+//
+// Both are checked structurally rather than trusted to a caller. The deadline
+// lives on the decoding goroutine's own boundary (see decoder.go), and the pixel
+// budget is read off the sequence parameter set *before* any slice is decoded, so
+// an oversized bitstream is refused rather than half-reconstructed and then
+// noticed.
+type Budget struct {
+	// Deadline bounds one decode end to end — parse, reconstruct, and JPEG
+	// encode — on the wall clock.
+	Deadline time.Duration
+
+	// MaxPixels bounds the coded picture the SPS may ask for, in luma samples.
+	MaxPixels int
+}
+
+// The defaults, and why they are these numbers.
+//
+// Reference machine: Apple M3 Pro, Go 1.26, hi264 v0.10.0, measured by
+// BenchmarkDecode1080p and BenchmarkJPEG1080p in this package. A 1920x1088
+// intra frame — 8160 macroblocks, the coded size of a 1080p channel — costs
+//
+//	25 ms to decode  +  46 ms to JPEG-encode  =  71 ms end to end
+//
+// The JPEG half being the larger one is not a typo and is worth knowing before
+// anybody tunes this: the decode is hi264's, the encode is image/jpeg over a full
+// YUV-to-RGB conversion of the same frame, and it dominates from 720p upward.
+//
+//   - defaultDeadline is 2 s: twenty-eight times that measured 71 ms, and about
+//     seven times what a picture at the pixel ceiling below costs. The multiple is
+//     deliberately generous because the deadline exists to stop an *unbounded*
+//     decode, not to police a slow one — an operator's node is a contended
+//     container on hardware that is not this laptop, and a budget that fires on a
+//     busy box turns a working preview into a metric that alarms. It is also well
+//     inside the 10 s cadence, so a decode that overruns cannot still be running
+//     when the next tick would start another.
+//
+//   - defaultMaxPixels is 4096x2176 = 8,912,896 luma samples: DCI 4K rounded up to
+//     whole macroblocks, which covers every channel fluxpackr packages today with
+//     room above UHD and refuses everything past it. The number that matters is
+//     what it costs to hold: a frame is 1.5 bytes per luma sample across the three
+//     planes, so the ceiling is a 12.75 MiB allocation, and the SPS field it
+//     bounds is a variable-length integer that can otherwise ask for a picture
+//     larger than addressable memory.
+const (
+	defaultDeadline  = 2 * time.Second
+	defaultMaxPixels = 4096 * 2176
+)
+
+// DefaultBudget is the built-in configuration layer's values (ADR-0011).
+func DefaultBudget() Budget {
+	return Budget{Deadline: defaultDeadline, MaxPixels: defaultMaxPixels}
+}
+
+// withDefaults fills a zero field from the built-in. A zero deadline or a zero
+// pixel budget is a caller that did not say, never "no limit": there is no way to
+// switch either of these off, which is the point of them being structural.
+func (b Budget) withDefaults() Budget {
+	if b.Deadline <= 0 {
+		b.Deadline = defaultDeadline
+	}
+	if b.MaxPixels <= 0 {
+		b.MaxPixels = defaultMaxPixels
+	}
+	return b
+}
+
+// maxAccessUnitNALUs bounds the walk below. A real access unit carries a handful
+// of NAL units; a crafted one can carry a million four-byte ones, and while each
+// is cheap the walk over them is not free and neither is the slice that holds
+// them. It is a bound on this package's own work before hi264 sees anything.
+const maxAccessUnitNALUs = 1024
+
+// admit is the whole of "check the budget before the slice decode begins".
+//
+// It returns the exact byte slice the decoder will be handed, having already
+// parsed every sequence parameter set inside it and measured the picture each one
+// asks for. That identity is the point: measuring the cell's parameter sets and
+// then decoding a payload that carries its own, larger SPS would be a budget on
+// bytes nobody decodes. hi264 uses the last SPS it parses before the slice, so
+// every SPS in this buffer is one that could decide the allocation, and every one
+// of them is checked.
+//
+// A sample with no SPS at all is refused rather than decoded, which is the strong
+// form of the rule: the pixel budget is not merely applied when it can be, it is
+// required. There is no path here on which a picture is reconstructed without its
+// size having been read and admitted first.
+func (b Budget) admit(idr *IDR) ([]byte, error) {
+	if err := supported(idr.Codec); err != nil {
+		return nil, err
+	}
+
+	sample := avcSample(idr.Records, idr.Payload)
+	nalus, err := splitAVC(sample)
+	if err != nil {
+		return nil, failed(ReasonDecode, "%s", err)
+	}
+
+	sets, slices := 0, 0
+	for _, nalu := range nalus {
+		switch avc.GetNaluType(nalu[0]) {
+		case avc.NALU_SPS:
+			if err := b.admitSPS(nalu); err != nil {
+				return nil, err
+			}
+			sets++
+		case avc.NALU_IDR:
+			slices++
+		}
+	}
+	switch {
+	case sets == 0:
+		return nil, failed(ReasonDecode,
+			"the access unit carries no sequence parameter set, so the picture it asks for cannot be measured")
+	case slices == 0:
+		return nil, failed(ReasonDecode, "the access unit carries no IDR slice")
+	}
+	return sample, nil
+}
+
+// admitSPS bounds one sequence parameter set and measures the picture it declares.
+func (b Budget) admitSPS(nalu []byte) error {
+	if err := boundSPS(nalu); err != nil {
+		return failed(ReasonBudget, "%s", err)
+	}
+	// Safe only because boundSPS ran: see its comment.
+	sps, err := avc.ParseSPSNALUnit(nalu, false)
+	if err != nil {
+		return failed(ReasonDecode, "parsing the sequence parameter set: %s", err)
+	}
+
+	// These two numbers and not a size of this package's own choosing: hi264
+	// builds its macroblock grid and its frame from exactly avc.SPS.Width and
+	// avc.SPS.Height, so a budget computed any other way would be a budget on a
+	// picture nobody allocates.
+	//
+	// The arithmetic is unsigned and the dimensions are bounded one at a time
+	// before they are multiplied, because both fields are attacker-reachable in
+	// two directions at once. picWidthInMbs is an unbounded exponential-Golomb
+	// value that mp4ff multiplies by sixteen, and the frame-cropping offsets are
+	// then *subtracted* from the result on a uint — so a crop larger than the
+	// picture underflows to something near 2^64, and a product taken before the
+	// bound would wrap back into a number that passes.
+	width, height := uint64(sps.Width), uint64(sps.Height)
+	switch {
+	case width == 0 || height == 0:
+		return failed(ReasonDecode, "the sequence parameter set declares a %dx%d picture", width, height)
+	case width > maxCodedDimension || height > maxCodedDimension:
+		return failed(ReasonBudget,
+			"the sequence parameter set declares a %dx%d picture; no AVC level reaches %d in one dimension",
+			width, height, maxCodedDimension)
+	case width*height > uint64(b.MaxPixels):
+		return failed(ReasonBudget,
+			"the sequence parameter set asks for a %d-sample picture, past this node's %d-sample budget",
+			width*height, b.MaxPixels)
+	}
+	return nil
+}
+
+// maxCodedDimension bounds one side of the picture before the two are multiplied.
+// AVC level 6.2 tops out at 8192 samples wide; twice that refuses no bitstream any
+// encoder produces, and keeps the product below 2^32 so it cannot wrap.
+const maxCodedDimension = 16384
+
+// avcSample frames the epoch's parameter sets the way a sample carries them and
+// puts the access unit behind them.
+//
+// The sets are prepended even though a TS-ingested access unit normally repeats
+// them inline, because an `avc1` stream carries them out of band and would
+// otherwise reach the decoder with nothing to decode against. A duplicate is
+// harmless — hi264 keys its parameter-set maps by id and the second parse
+// replaces the first with the same value.
+func avcSample(records [][]byte, payload []byte) []byte {
+	size := len(payload)
+	for _, record := range records {
+		size += 4 + len(record)
+	}
+
+	out := make([]byte, 0, size)
+	for _, record := range records {
+		if len(record) == 0 {
+			continue
+		}
+		out = binary.BigEndian.AppendUint32(out, uint32(len(record)))
+		out = append(out, record...)
+	}
+	return append(out, payload...)
+}
+
+// splitAVC walks four-byte-length-prefixed NAL units, which is how internal/demux
+// frames an access unit and how hi264 reads one.
+//
+// It is this package's own walk rather than hi264's because the budget has to be
+// applied to the same bytes the decoder will read, and hi264's extractor is
+// unexported. Empty NAL units are dropped rather than refused: a zero-length one
+// carries no header to dispatch on, and hi264 skips it too.
+func splitAVC(sample []byte) ([][]byte, error) {
+	var nalus [][]byte
+	for offset := 0; offset < len(sample); {
+		if offset+4 > len(sample) {
+			return nil, fmt.Errorf("the access unit ends inside a length prefix at byte %d", offset)
+		}
+		length := int(binary.BigEndian.Uint32(sample[offset:]))
+		offset += 4
+		if length < 0 || length > len(sample)-offset {
+			return nil, fmt.Errorf("a NAL unit of %d bytes overruns the %d bytes left in the access unit",
+				length, len(sample)-offset)
+		}
+		if length > 0 {
+			if len(nalus) == maxAccessUnitNALUs {
+				return nil, fmt.Errorf("the access unit carries more than %d NAL units", maxAccessUnitNALUs)
+			}
+			nalus = append(nalus, sample[offset:offset+length])
+		}
+		offset += length
+	}
+	if len(nalus) == 0 {
+		return nil, errors.New("the access unit carries no NAL units")
+	}
+	return nalus, nil
+}
+
+// The bound mp4ff's sequence-parameter-set parser does not have.
+//
+// avc.ParseSPSNALUnit reads num_ref_frames_in_pic_order_cnt_cycle as an unbounded
+// exponential-Golomb value and immediately allocates a slice of that many words,
+// so a hand-crafted thirty-byte SPS asks for a hundred terabytes. It is reachable
+// from here for the same reason it is reachable from the demux — these are
+// attacker-controlled bytes and this package parses them — so the same walk sits
+// in front of the same parser. ISO 14496-10 puts the field in [0, 255], so
+// refusing anything larger refuses no legal bitstream.
+//
+// It is deliberately a second copy of internal/demux/es/sps.go rather than a
+// shared one. Sharing would put the MPEG-2 TS elementary-stream demuxer on the
+// monitor's import path — a package the control listener has no business
+// depending on — to reuse sixty lines of bit walking. If a third caller ever
+// needs it, the shared home is internal/paramsets, which already owns every
+// mp4ff parse in the tree; two is not yet three.
+const maxRefFramesInPicOrderCntCycle = 255
+
+var errMalformedSPS = errors.New("the sequence parameter set does not parse")
+
+func boundSPS(nalu []byte) error {
+	if len(nalu) < 4 {
+		return fmt.Errorf("%w: %d bytes", errMalformedSPS, len(nalu))
+	}
+
+	reader := bits.NewEBSPReader(bytes.NewReader(nalu[1:]))
+
+	profile := reader.Read(8)
+	reader.Read(8)         // constraint flags and reserved bits
+	reader.Read(8)         // level_idc
+	reader.ReadExpGolomb() // seq_parameter_set_id
+
+	if highProfile(profile) {
+		chroma := reader.ReadExpGolomb()
+		if chroma == 3 {
+			reader.Read(1) // separate_colour_plane_flag
+		}
+		reader.ReadExpGolomb() // bit_depth_luma_minus8
+		reader.ReadExpGolomb() // bit_depth_chroma_minus8
+		reader.Read(1)         // qpprime_y_zero_transform_bypass_flag
+		if reader.Read(1) == 1 {
+			lists := 8
+			if chroma == 3 {
+				lists = 12
+			}
+			for i := range lists {
+				if reader.Read(1) == 0 {
+					continue
+				}
+				size := 16
+				if i >= 6 {
+					size = 64
+				}
+				skipScalingList(reader, size)
+			}
+		}
+	}
+
+	reader.ReadExpGolomb() // log2_max_frame_num_minus4
+	if reader.ReadExpGolomb() != 1 {
+		// Only pic_order_cnt_type 1 reaches the unbounded field.
+		return spsError(reader)
+	}
+
+	reader.Read(1)            // delta_pic_order_always_zero_flag
+	reader.ReadSignedGolomb() // offset_for_non_ref_pic
+	reader.ReadSignedGolomb() // offset_for_top_to_bottom_field
+
+	count := reader.ReadExpGolomb()
+	if err := spsError(reader); err != nil {
+		return err
+	}
+	if count > maxRefFramesInPicOrderCntCycle {
+		return fmt.Errorf(
+			"the sequence parameter set asks for %d reference frames in the picture-order cycle, "+
+				"more than the %d the format allows", count, maxRefFramesInPicOrderCntCycle)
+	}
+	return nil
+}
+
+func spsError(reader *bits.EBSPReader) error {
+	if err := reader.AccError(); err != nil {
+		return fmt.Errorf("%w: %w", errMalformedSPS, err)
+	}
+	return nil
+}
+
+func highProfile(profile uint) bool {
+	switch profile {
+	case 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135:
+		return true
+	default:
+		return false
+	}
+}
+
+func skipScalingList(reader *bits.EBSPReader, size int) {
+	last, next := 8, 8
+	for range size {
+		if next != 0 {
+			next = (last + reader.ReadSignedGolomb() + 256) % 256
+		}
+		if next != 0 {
+			last = next
+		}
+	}
+}

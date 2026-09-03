@@ -4,6 +4,8 @@ package live
 
 import (
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +107,190 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		"reanchorBefore":   before,
 		"reanchorAfter":    before + 1,
 		"availability":     report,
+	})
+	h.Close()
+}
+
+// availabilityStartTimeAttribute lifts DASH's availabilityStartTime out of an MPD
+// exactly as it was serialised, quotes and all.
+//
+// As bytes rather than as a parsed instant, and that is the whole point of the
+// assertion it serves. Two documents that both mean "the epoch" but render it as
+// `1970-01-01T00:00:00Z` and `1970-01-01T00:00:00.000Z` have not agreed on
+// anything a CDN can cache or a two-node byte-identity gate can pass, and a
+// comparison that reformats both sides before comparing them would call that
+// agreement. So the raw substring is what travels.
+var availabilityStartTimeAttribute = regexp.MustCompile(`availabilityStartTime="[^"]*"`)
+
+// epochGridAvailabilityStartTime is the attribute every manifest this build
+// publishes carries. It is a literal rather than a value read once and compared
+// against itself, because a restart cannot tell the difference: both sides of a
+// before/after comparison move together, so a build whose grid counted from some
+// other instant would publish two identical wrong documents and pass. The literal
+// is what catches that, and it is what a second node's document will be held
+// against when Milestone HA's byte-identity gate exists (blocked on #16, the mfhd
+// running counter, which is out of scope here).
+const epochGridAvailabilityStartTime = `availabilityStartTime="1970-01-01T00:00:00Z"`
+
+// publishedGrid fetches the MPD and returns the availabilityStartTime attribute
+// as published, with the document beside it for evidence.
+func publishedGrid(t *testing.T, h *Harness, label string) (string, []byte) {
+	t.Helper()
+	body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/dash/manifest.mpd")
+	if err != nil || status != 200 {
+		t.Fatalf("%s MPD status=%d err=%v\n%s", label, status, err, body)
+	}
+	attribute := availabilityStartTimeAttribute.FindString(string(body))
+	if attribute == "" {
+		t.Fatalf("%s MPD carries no availabilityStartTime\n%s", label, body)
+	}
+	return attribute, body
+}
+
+// gridPositionAt is TIME-1's arithmetic and nothing else: the grid counts from
+// the Unix epoch, so the position an instant falls in is the elapsed time divided
+// by d. It is written here rather than imported so the assertion is a statement
+// about the published numbers rather than a re-run of the product's own function.
+func gridPositionAt(at time.Time, d time.Duration) int64 { return at.UnixNano() / int64(d) }
+
+// TestANodeRestartRepublishesTheSameGrid is OUT-8's positive half, over a channel
+// with no spill tier: the node is stopped and started under an untouched feed,
+// and what it publishes afterwards has to be the same grid rather than a
+// plausible new one.
+//
+// Four separate claims, because three of them pass on their own for the wrong
+// reasons:
+//
+//   - The availabilityStartTime is byte-identical across the restart *and* is the
+//     epoch literal. The first alone cannot fail on a moved grid — both sides move
+//     together — and the second is what makes the comparison transferable to a
+//     second node.
+//   - The numbering continues. Both the pre- and post-restart live edges are the
+//     position TIME-1's arithmetic puts "now" in, which is the assertion a
+//     perturbed epoch actually fails, and the first position after the restart is
+//     past the last one before it rather than a counter starting again.
+//   - The manifest a player fetches after the restart is internally consistent. A
+//     correct availabilityStartTime over an empty timeline is a broken restart
+//     that this file's other claims would all pass, so the post-restart document
+//     has to carry a Period and a SegmentTemplate, and every position it
+//     advertises has to fetch.
+//   - The DVR window is gone. Without a spill directory the ring left with the
+//     process, so a URL a player held from before the restart is a 404 and the
+//     advertised depth is what has been rebuilt since. This is the half
+//     TestASpilledWindowSurvivesANodeRestart contradicts with segdir configured,
+//     and neither is a contract without the other.
+func TestANodeRestartRepublishesTheSameGrid(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "ladder")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+
+	// A window deep enough that losing it is visible. ladder.cue.tmpl advertises
+	// 20 s at d = 2 s, so ten positions is full; eight is full enough to make
+	// "shrank to the live edge" a measurement rather than a rounding.
+	var before []Position
+	h.WaitFor(40*time.Second, "a RAM window deep enough for its loss to be measurable",
+		func() (bool, string, error) {
+			positions, body, err := mediaPositions(h, "v1080")
+			before = positions
+			return err == nil && len(positions) >= 8, fmt.Sprintf("%v\n%s", positionNumbers(positions), body), err
+		})
+	beforeAttribute, beforeMPD := publishedGrid(t, h, "pre-restart")
+	oldest := before[0]
+	baseline, baselineStatus, baselineErr := h.get(h.public, oldest.URI)
+	if baselineErr != nil || baselineStatus != 200 || len(baseline) == 0 {
+		t.Fatalf("the oldest advertised position did not serve before the restart: status=%d err=%v",
+			baselineStatus, baselineErr)
+	}
+	liveEdge := before[len(before)-1].Number
+	if want := gridPositionAt(time.Now(), ladderSegmentDuration); liveEdge < want-2 || liveEdge > want {
+		t.Fatalf("the pre-restart live edge is position %d and the epoch grid puts now at %d; "+
+			"the numbering is not the wall clock over d", liveEdge, want)
+	}
+
+	h.stopNode(os.Interrupt)
+	restartedAt := time.Now()
+	h.restartNode()
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+
+	afterAttribute, afterMPD := publishedGrid(t, h, "post-restart")
+	if afterAttribute != beforeAttribute {
+		t.Fatalf("availabilityStartTime is %s after the restart and was %s before it; the grid "+
+			"origin moved across a restart (TIME-1)\nbefore:\n%s\nafter:\n%s",
+			afterAttribute, beforeAttribute, beforeMPD, afterMPD)
+	}
+	if afterAttribute != epochGridAvailabilityStartTime {
+		t.Fatalf("availabilityStartTime is %s, want the epoch literal %s; a restart cannot detect "+
+			"a moved grid on its own because both sides move with it\n%s",
+			afterAttribute, epochGridAvailabilityStartTime, afterMPD)
+	}
+
+	// Bounded by two segment durations plus the margin one completion needs: the
+	// first post-restart position cannot exist before the boundary it covers has
+	// passed, and until it does the playlist is legitimately a correct header with
+	// nothing under it. That transient is the reason this waits for positions
+	// rather than reading them once — and the reason it then requires them to
+	// fetch, because the header alone was never the claim.
+	var after []Position
+	var report AvailabilityReport
+	h.WaitFor(3*ladderSegmentDuration+10*time.Second,
+		"an internally consistent manifest after the restart: a Period, a template, and positions that serve",
+		func() (bool, string, error) {
+			positions, playlist, err := mediaPositions(h, "v1080")
+			if err != nil || len(positions) == 0 {
+				return false, playlist, err
+			}
+			mpd, status, mpdErr := h.get(h.public, h.publicBase+"/channels/ladder/dash/manifest.mpd")
+			if mpdErr != nil || status != 200 ||
+				!strings.Contains(string(mpd), "<Period") ||
+				!strings.Contains(string(mpd), "<SegmentTemplate") {
+				return false, fmt.Sprintf("mpd status=%d\n%s", status, mpd), mpdErr
+			}
+			probe, probeErr := ProbeAvailability(t.Context(), h.public, positions)
+			if probeErr != nil || probe.Plain404 != 0 || len(probe.Unexpected) != 0 {
+				return false, fmt.Sprintf("%v probe=%+v\n%s", positionNumbers(positions), probe, playlist), probeErr
+			}
+			after, report = positions, probe
+			return true, fmt.Sprintf("%v probe=%+v", positionNumbers(positions), probe), nil
+		})
+	requireCompleteAvailability(t, "post-restart v1080", after, report, nil)
+
+	first, last := after[0].Number, after[len(after)-1].Number
+	if resumed := gridPositionAt(restartedAt, ladderSegmentDuration); first < resumed {
+		t.Errorf("the first position after the restart is %d and the grid puts the restart at %d; "+
+			"the numbering did not resume where the wall clock says it should", first, resumed)
+	}
+	if first <= liveEdge {
+		t.Errorf("the first position after the restart is %d and the last before it was %d; a "+
+			"restart that renumbers is a restart a player cannot ride through", first, liveEdge)
+	}
+	if want := gridPositionAt(time.Now(), ladderSegmentDuration); last < want-2 || last > want {
+		t.Errorf("the post-restart live edge is position %d and the epoch grid puts now at %d; "+
+			"the recomputed numbering is not the wall clock over d", last, want)
+	}
+
+	// The DVR half. Without segdir the ring went with the process, so the URL a
+	// player was holding is a 404 and the depth starts again from the live edge.
+	lost, lostStatus, lostErr := h.get(h.public, oldest.URI)
+	if lostErr != nil || lostStatus != 404 {
+		t.Errorf("position %d served status=%d err=%v after a restart with no spill tier; the RAM "+
+			"window cannot survive the process that held it", oldest.Number, lostStatus, lostErr)
+	}
+	if len(after) >= len(before) {
+		t.Errorf("the advertised window is %d positions after the restart and was %d before it; "+
+			"without segdir it has to shrink to what has been rebuilt since",
+			len(after), len(before))
+	}
+
+	h.persistReport("node-restart-grid", map[string]any{
+		"availabilityStartTime": afterAttribute,
+		"windowBefore":          positionNumbers(before),
+		"windowAfter":           positionNumbers(after),
+		"liveEdgeBefore":        liveEdge,
+		"restartedAtPosition":   gridPositionAt(restartedAt, ladderSegmentDuration),
+		"lostPosition":          oldest.Number,
+		"lostStatus":            lostStatus,
+		"lostBaselineBytes":     len(lost) + len(baseline),
+		"availability":          report,
 	})
 	h.Close()
 }

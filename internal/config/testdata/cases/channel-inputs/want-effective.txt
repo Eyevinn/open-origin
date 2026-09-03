@@ -8,8 +8,9 @@ listeners: {
 		idleTimeout:       "120s"
 	}
 	control: {
-		host:              ""
-		port:              8080
+		host: ""
+		port: 8080
+		auth: mode: "none"
 		readHeaderTimeout: "10s"
 		readTimeout:       "30s"
 		writeTimeout:      "30s"
@@ -34,9 +35,17 @@ node: {
 		window:    "10m"
 	}
 }
+readiness: {
+	policy:         "node"
+	freshnessBound: "10s"
+}
+preview: {
+	cadence:   "10s"
+	deadline:  "2s"
+	maxPixels: 8912896
+}
 templates: {}
 channels: news: {
-	heartbeatInterval: "5s"
 	inputs: {
 		hi: {
 			address: {
@@ -80,11 +89,12 @@ channels: news: {
 			}]
 		}
 	}
-	segmentDuration: "4s"
-	chunkDuration:   "1s"
-	window:          "5m"
-	startPolicy:     "strict"
-	anchorSource:    "arrival-time"
+	segmentDuration:   "4s"
+	chunkDuration:     "1s"
+	window:            "5m"
+	heartbeatInterval: "5s"
+	startPolicy:       "strict"
+	anchorSource:      "arrival-time"
 	filler: {
 		lossTimeout: "8s"
 		hysteresis:  "5s"

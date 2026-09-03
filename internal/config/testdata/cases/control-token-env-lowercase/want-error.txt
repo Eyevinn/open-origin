@@ -1,0 +1,3 @@
+invalid configuration:
+  listeners.control.auth.tokenRef.env: field not allowed
+  listeners.control.auth.tokenRef.env: invalid value "fluxpackr_control_token" (out of bound =~"^[A-Z_][A-Z0-9_]*$")

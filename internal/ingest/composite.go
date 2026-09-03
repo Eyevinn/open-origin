@@ -228,6 +228,14 @@ type branch struct {
 	haveRTPTransit        bool
 	rtpJitter             float64
 	reportedFormatChanges map[api.TrackID]int
+
+	// reportedService and reportedProgrammes are the instants of the last
+	// service-information facts forwarded, so a table repeating every two
+	// seconds is forwarded once per section rather than once per datagram. The
+	// instant is the comparison and not the content: an unchanged SDT
+	// re-announced is exactly the freshness evidence a staleness rule reads.
+	reportedService    time.Time
+	reportedProgrammes [2]time.Time
 }
 
 func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, events chan<- api.SourceEvent) *branch {
@@ -477,6 +485,43 @@ func (b *branch) demux(session *demux.Session, datagram []byte, arrival time.Tim
 		}
 	}
 	b.reportFormatChanges(session)
+	b.reportServiceInformation(session)
+}
+
+// serviceInformationSource is the demux's half of DEMUX-6, declared here for the
+// reason Reporter is declared in this package: it is the documentation of what a
+// branch reads off a session, and it is what lets the test drive one without a
+// transport stream.
+type serviceInformationSource interface {
+	ServiceInfo() (demux.ServiceInfo, bool)
+	Programmes() []demux.ProgrammeInfo
+}
+
+// reportServiceInformation forwards what the multiplex last published about this
+// input's service, once per section rather than once per datagram.
+//
+// It is a pull off the session, exactly like reportFormatChanges above, and not a
+// channel or a callback the demux would have to be handed. A second edge from
+// the demux to monitoring would need its own lifetime, its own back-pressure
+// answer and its own test harness, and it would let a service name and the
+// channel state it describes be read at two different instants (AD-7).
+func (b *branch) reportServiceInformation(source serviceInformationSource) {
+	if service, known := source.ServiceInfo(); known && service.At.After(b.reportedService) {
+		b.reportedService = service.At
+		b.report.ServiceObserved(service.ID, service.Name, service.Provider, service.At)
+	}
+	for _, programme := range source.Programmes() {
+		slot := 0
+		if programme.Following {
+			slot = 1
+		}
+		if !programme.At.After(b.reportedProgrammes[slot]) {
+			continue
+		}
+		b.reportedProgrammes[slot] = programme.At
+		b.report.ProgrammeObserved(
+			programme.Following, programme.Title, programme.Start, programme.Duration, programme.At)
+	}
 }
 
 type formatChangeCounter interface {

@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,16 @@ type Config struct {
 	Listeners ListenersConfig `json:"listeners"`
 	Logging   LoggingConfig   `json:"logging"`
 	Node      NodeConfig      `json:"node"`
+
+	// Readiness is what /readyz answers under (MON-14). It is read per request
+	// from the current snapshot rather than captured at startup, so a SIGHUP
+	// that changes the policy changes the next probe's answer.
+	Readiness ReadinessConfig `json:"readiness"`
+
+	// Preview is MON-4's decode budget for /preview.jpg. It is node-scoped
+	// because the resource it bounds is: one decode permit for the whole
+	// process.
+	Preview PreviewConfig `json:"preview"`
 
 	// Templates are the reusable ChannelConfigs channels were built from
 	// (ADR-0011). They are already applied to Channels below; they are kept so
@@ -59,11 +70,61 @@ type ListenerConfig struct {
 	ReadTimeout       Duration `json:"readTimeout"`
 	WriteTimeout      Duration `json:"writeTimeout"`
 	IdleTimeout       Duration `json:"idleTimeout"`
+
+	// Auth is the credential guarding this listener, and it is nil on the
+	// public one. The schema is what makes that a fact rather than a habit:
+	// only #ControlListener declares an auth field, so a document cannot ask
+	// for a credential on the delivery origin (SEC-1, MON-10). One Go type
+	// still serves both listeners because everything else about them is the
+	// same, and internal/output binds them through one function.
+	Auth *AuthConfig `json:"auth,omitempty"`
 }
 
 // Address is the host:port form net.Listen takes.
 func (l ListenerConfig) Address() string {
 	return fmt.Sprintf("%s:%d", l.Host, l.Port)
+}
+
+// Loopback reports whether this listener is reachable only from the machine it
+// runs on. It is what decides whether an unauthenticated control plane is
+// defensible (MON-10): a control listener on 127.0.0.1 is already behind the
+// host's own boundary, and one on any other address is not.
+//
+// The empty host is not loopback: it binds every interface, which is the
+// container default and the most exposed answer of all. A name other than
+// "localhost" is not loopback either — resolving it would make the answer
+// depend on a DNS lookup at startup, and a rule that fails open when the
+// resolver is slow is not a rule. The conservative reading is the safe one: an
+// address this cannot prove is loopback is treated as public.
+func (l ListenerConfig) Loopback() bool {
+	if l.Host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(l.Host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// Auth mode values. They are the two the schema permits, stated here so that
+// internal/monitor and cmd/fluxpackr compare against a constant rather than
+// against a string literal repeated in three places.
+const (
+	// AuthModeNone serves the control routes to anything that can reach the
+	// listener. It is only permitted on a loopback bind.
+	AuthModeNone = "none"
+
+	// AuthModeBearer requires a bearer token on every control route but
+	// /healthz.
+	AuthModeBearer = "bearer"
+)
+
+// AuthConfig is the control listener's credential (MON-10).
+type AuthConfig struct {
+	Mode string `json:"mode"`
+
+	// TokenRef is nil unless the document set one. It points at the expected
+	// token and never carries it (OPS-5); the process resolves it once, at
+	// startup, so a request never reads an environment variable or a file.
+	TokenRef *SecretRef `json:"tokenRef,omitempty"`
 }
 
 // LoggingConfig is MON-1's posture: stdlib slog, structured, UTC.
@@ -157,6 +218,63 @@ func (n NodeConfig) HAProfile() string {
 		return HAProfileStandalone
 	}
 	return HAProfileConfiguredInert
+}
+
+// Readiness policy values (MON-14, PRD A-1). They are constants here rather
+// than string literals in internal/monitor for the reason the auth modes above
+// are: the schema names the set, and one package owning the words is what keeps
+// a policy from being spelt two ways in two files.
+const (
+	// ReadinessPolicyNode is ready when any admitted channel is live and on the
+	// grid. It is the default: a node serving four of five channels is a node
+	// worth sending traffic to, and taking it out of rotation moves the viewers
+	// of the four onto a node that is no better.
+	ReadinessPolicyNode = "node"
+
+	// ReadinessPolicyStrict is ready only when every admitted channel is live and
+	// on the grid — the right reading when a neighbour can serve the channel this
+	// node lost, and the wrong one when nobody can.
+	ReadinessPolicyStrict = "strict"
+
+	// ReadinessPolicyFreshness reads the grid and not the state: every admitted
+	// channel is publishing, whatever is in the segments. It is the only policy
+	// under which a channel on slate is ready, because slate is bytes on the
+	// grid and this is the delivery-shaped question.
+	ReadinessPolicyFreshness = "freshness"
+)
+
+// ReadinessPolicies lists the policies the schema permits, in schema order. It
+// is stated here rather than derived from the CUE value so a reader gets the set
+// without evaluating a schema; readiness_test.go compares the two, so they cannot
+// drift.
+func ReadinessPolicies() []string {
+	return []string{ReadinessPolicyNode, ReadinessPolicyStrict, ReadinessPolicyFreshness}
+}
+
+// ReadinessConfig is the operator's answer to what /readyz means here.
+type ReadinessConfig struct {
+	Policy string `json:"policy"`
+
+	// FreshnessBound is how long a track may go without completing a segment
+	// before its channel stops counting as on-grid. Every policy reads it: the
+	// content state alone cannot see a channel wedged in LIVE while producing
+	// nothing, which is the failure MON-14 exists to catch.
+	FreshnessBound Duration `json:"freshnessBound"`
+}
+
+// PreviewConfig is what /preview.jpg is allowed to cost (MON-4). Every field is a
+// bound and none of them is a switch: there is no value here that turns the
+// hardening off, only values that move it.
+type PreviewConfig struct {
+	// Cadence is how often one channel's preview may cost a decode.
+	Cadence Duration `json:"cadence"`
+
+	// Deadline bounds one decode end to end on the wall clock.
+	Deadline Duration `json:"deadline"`
+
+	// MaxPixels bounds the coded picture a sequence parameter set may ask for,
+	// checked before any slice is decoded.
+	MaxPixels int `json:"maxPixels"`
 }
 
 // PostgresConfig is the HA profile's connection settings: accepted, validated,

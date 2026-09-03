@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -127,6 +128,14 @@ func (m *Metrics) RegisterChannels(channels ChannelStates) {
 // metrics with no channels at all.
 func (m *Metrics) RegisterHealth(health *Health) {
 	m.registry.MustRegister(newHealthCollector(health))
+}
+
+// RegisterPreview installs /preview.jpg's decode counters (MON-4). It is a
+// separate call for the same reason RegisterChannels and RegisterHealth are: the
+// decoder is built beside the channel cells it reads and after the metrics the
+// control handler needs, and a node may export request metrics without one.
+func (m *Metrics) RegisterPreview(decoder *preview.Decoder) {
+	m.registry.MustRegister(decoder.Collectors()...)
 }
 
 // observe is the request middleware both listeners share: a counter increment

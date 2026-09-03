@@ -6,9 +6,14 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// Lifecycle is supervision's axis, and the only one /readyz reads. Content
-// health (LIVE/DEGRADED, ADR-0012) is monitor.ChannelState's, published by
-// internal/channel's presence tracking — deliberately not a second enum here.
+// Lifecycle is supervision's axis. Content health (LIVE/FILLER/DEGRADED, ADR-0012)
+// is monitor.ChannelState's, published by internal/channel's presence tracking —
+// deliberately not a second enum here.
+//
+// Readiness reads the content axis and not this one (MON-14): a channel
+// generating slate for a dead input is running, and a node of those is not a node
+// to send viewers to. The one thing /readyz still takes from here is which
+// channels are this node's to answer for — see LifecycleRejected.
 type Lifecycle string
 
 // The lifecycle values, in state-machine order.

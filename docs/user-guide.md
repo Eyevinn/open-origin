@@ -625,7 +625,13 @@ byte-identical frame rate every time. (The test restarts the node twelve times b
 build declared three different frame rates across twelve restarts of one unchanged 25 fps feed —
 while every unit test stayed green.)
 
-**Tests.** Live: `TestTwelveStartsDeclareOneFrameRate` (`internal/live/repeat_live_test.go`).
+What "changes nothing" covers, and what it does not, is section 9: the grid and
+`availabilityStartTime` come back identical because they were never stored, while the DVR window
+comes back empty unless `node.segdir` gave it somewhere to live. Read that section before a rolling
+deploy.
+
+**Tests.** Live: `TestTwelveStartsDeclareOneFrameRate` (`internal/live/repeat_live_test.go`) and
+`TestANodeRestartRepublishesTheSameGrid` (`internal/live/restart_live_test.go`).
 
 ### Resolution change
 
@@ -792,3 +798,135 @@ The metrics to alert on, in order of usefulness:
 - `fluxpackr_track_missing` — per-track input presence; the ladder's early warning.
 - `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total` — upstream encoder health.
 - `fluxpackr_spill_resident_bytes`, `fluxpackr_time_shift_depth_seconds` — the DVR tier.
+
+## 9. Restarting a node: what survives, what does not
+
+Section 1 claims restarts are free. That claim is true and it is also narrower than it sounds, and
+the difference is exactly what an operator planning a rolling deploy needs to know before draining
+the first node. **The grid survives a restart because it was never stored. The window does not,
+unless you gave it somewhere to live.** Those are two independent facts about two different things,
+and configuring `segdir` changes the second one and not the first.
+
+### 9.1 The grid is arithmetic, so it comes back identical
+
+`availabilityStartTime` is not a value the node computes at startup and remembers. It is the Unix
+epoch, which is where the grid counts from (TIME-1), so every manifest this build has ever published
+carries the same attribute, byte for byte:
+
+```xml
+availabilityStartTime="1970-01-01T00:00:00Z"
+```
+
+Segment numbering follows from the same origin: segment `N` covers `[d·N, d·(N+1))` measured from
+that epoch, so the number a restarted node publishes is `floor(now / d)` and nothing else. Restart a
+node under an untouched feed with 2-second segments and the first position it advertises is
+`unix_seconds / 2` for the second it came back in — continuing the sequence the process before it
+was publishing, because both processes were reading the same clock against the same grid rather than
+handing a counter between them.
+
+That is why the interesting assertion is on **bytes and not on values**. Two nodes that agree a
+manifest starts "at the epoch" but render it as `1970-01-01T00:00:00.000Z` and
+`1970-01-01T00:00:00Z` have not agreed on anything a CDN can cache or a byte-identity gate can pass,
+and a test that parses both sides into a `time.Time` before comparing would call that agreement.
+`TestANodeRestartRepublishesTheSameGrid` therefore compares the raw `availabilityStartTime="…"`
+substring lifted out of the two documents.
+
+### 9.2 The DVR window is memory, so it comes back empty
+
+Everything a player can seek back into lives in the node's RAM ring, and a process that exits takes
+it with it. With no `segdir` configured that is the whole story: **after a restart the only depth
+the channel has is the depth it has rebuilt since the restart**, growing at one segment per `d`
+until it reaches the configured `window` again. On a 20-second window and 2-second segments that is
+twenty seconds of a channel whose advertised time-shift depth is visibly short of what the
+configuration asks for.
+
+Configure `node.segdir` and the committed packs are still on the volume when the new process starts.
+It does not scan them into an index — it does not need to. Because the log the ConfigID is projected
+from is in-process (section 9.4), a restarted channel begins again at ConfigID 1, and segment
+numbers are wall-clock arithmetic, so **the previous run's packs sit at exactly the paths the new
+run addresses**. A startup sweep keeps every pack that carries a commit footer and belongs to a
+channel this node still has configured, credits their bytes against `segdirQuota`, and lets the
+ordinary window policy retire them later; it unlinks the footer-less remains of a crash
+mid-partition, and it deletes packs under channels the configuration no longer names.
+`internal/store/reclaim.go` argues that rule at length, and the `.fluxpackr-segdir` marker in the
+directory itself states it for whoever finds the volume without this document.
+
+### 9.3 What a player actually sees
+
+**A live-edge request succeeds either way.** Within one segment duration of the node reporting
+`fluxpackr serving`, the first post-restart position completes and is advertised, and it serves. A
+player sitting at the live edge sees a stall no longer than the restart plus one segment.
+
+There is a moment inside that window worth expecting rather than being surprised by: the media
+playlist answers `200` with a correct header, a correct `EXT-X-MEDIA-SEQUENCE` at the recomputed
+live-edge number, and **no positions at all**, because nothing has completed yet. A correct
+`availabilityStartTime` over an empty timeline is not a successful restart, which is why the tests
+below check that the advertised positions arrive and fetch, not only that the header is right.
+
+**A request into the DVR window is where `segdir` decides the answer.** Without it, a URL a player
+held from before the restart is a `404`: the bytes were in the ring. With it, that same URL serves
+the identical bytes it served before the restart, and the MPD goes on advertising the full
+configured `timeShiftBufferDepth` because the node can still back the claim.
+
+One asymmetry to know about, because it is visible to clients and this build does not hide it. DASH
+hands a client arithmetic — an `availabilityStartTime`, a duration and a depth — so a DASH player
+can address a pre-restart segment and, with spill, get it. HLS enumerates instead, and the media
+playlist a restarted node renders begins at the position the new Interval took its numbering over
+at. So **immediately after a restart a DASH client keeps its seekable range and an HLS client does
+not**, even with `segdir` configured; the HLS window refills from the live edge in both cases. The
+bytes are there either way — it is the enumeration that starts short.
+
+### 9.4 Which of these are single-node facts
+
+Sections 9.1 to 9.3 describe the **standalone** profile from HA-1: no database, a RAM ring and
+optionally `segdir`. Two of the mechanisms above change under HA-1..8, and they change in opposite
+directions.
+
+**The grid does not change, and that is the point of computing it rather than storing it.** A
+follower does not recompute `availabilityStartTime` and hope to match; it **adopts the leader's
+published Timing lock** (HA-4) — the Configuration, its grid, its track set and its inits, read back
+off the shared log. Recomputing locally and adopting a published lock happen to agree on a grid
+whose origin is the epoch, but they are different contracts: the first is arithmetic each node does
+for itself, the second is a fact one node published and the other is forbidden to have an opinion
+about. Retention is deliberately the other way round — two nodes have two rings and two volumes, so
+each advertises the depth it actually holds and nobody publishes a shared answer.
+
+**The ConfigID does change, because it is projected from the log rather than counted.** The
+projection asks what Configuration the log already holds and compares it against what the stream
+revealed: the same grid, track set and parameter sets is a resumption and reuses the namespace, and
+anything else mints `ConfigID + 1` and a new Interval (ADR-0004). In the standalone profile the log
+is in-process, so a restarted node projects an empty log and answers ConfigID 1 every time — which
+is what makes the spill packs land back under paths this run addresses, and is also the reason a
+restart with an **edited** `segmentDuration` or track set does not mint a new namespace the way an
+in-flight change would. Clear `segdir` when you change either, or the previous run's packs stay
+addressable under a grid that no longer describes them. With a database configured the log outlives
+the process, the projection has something to compare against, and a changed configuration across a
+restart lands where a changed configuration in flight already lands: a new ConfigID, a new Interval,
+a new storage namespace. `TestARestartWithAnEditedDeclarationMintsANewConfiguration` is that
+negative case, and it is what makes the positive one — a restart that changed nothing reusing the
+namespace — mean anything at all.
+
+**Byte-identity between two nodes is not yet a gate this build could pass**, and the blocker is
+known: issue **#16**, the `mfhd` sequence number, is a running counter per track rather than a
+function of the grid position, so two nodes packaging the same segment write different bytes in that
+one field. It is out of scope for the restart contract — a single node restarting recomputes the
+same counter start the same way — and it is the first thing Milestone HA's two-node byte-identity
+gate will have to fix.
+
+### 9.5 The rolling-deploy decision, in one paragraph
+
+If viewers are at the live edge and your window is short, restart without `segdir` and accept that
+the advertised depth is thin for one window's worth of time. If viewers seek — a DVR product, a
+catch-up product, anything where the scrubber is part of the offer — configure `node.segdir` with a
+`segdirQuota` the volume can actually hold **before** the deploy, not during it, because the packs
+that survive a restart are the packs the previous run already committed. Drain one node at a time
+either way: the grid guarantees the two processes agree about segment numbers, which is what makes a
+CDN in front of them coherent, and it guarantees nothing about their depths.
+
+**Tests.** Live: `TestANodeRestartRepublishesTheSameGrid` (`internal/live/restart_live_test.go`) for
+the byte-identical `availabilityStartTime`, the continued numbering, the internally consistent
+post-restart manifest and the DVR loss without spill; `TestASpilledWindowSurvivesANodeRestart`
+(`internal/live/spill_live_test.go`) for the same restart keeping its depth with `segdir`
+configured. Unit: `TestTheDeclaredConfigurationIsTheSameOneAfterARestart` and
+`TestARestartWithAnEditedDeclarationMintsANewConfiguration` (`internal/channel/coldstart_test.go`)
+for the projection either side of the decision.

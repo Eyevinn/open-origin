@@ -9,8 +9,9 @@
 //
 // Every channel is reported as lifecycle "rejected" with reason
 // "role_does_not_run_channels", and the log says the same thing per channel at
-// startup. /readyz is 200, because a view node with no channels to run has
-// nothing that could fail to run.
+// startup. /readyz is 503: readiness is whether to send this node traffic
+// (MON-14), and a node with no admitted channel has none to send — "nothing
+// could fail to run" was true and the wrong question.
 //
 // Why the channels are configured here at all: in a fleet, one document
 // describes the channels and every node reads it. A view node serving manifests
@@ -22,8 +23,15 @@
 // the pipeline milestones. What is real today is the role's effect on admission.
 
 listeners: {
-	public: port:  8081
-	control: port: 8080
+	public: port: 8081
+	control: {
+		// Loopback, because this example ships with no credential. A control
+		// listener on any other address needs one, and binding it without one is
+		// a startup refusal rather than a warning (MON-10) — see ha-profile.cue
+		// for the configuration a real deployment uses.
+		host: "127.0.0.1"
+		port: 8080
+	}
 	drainTimeout: "30s"
 }
 

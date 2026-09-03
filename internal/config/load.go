@@ -156,7 +156,13 @@ func Load(sources ...Source) (*Config, error) {
 	if err := checkDurations(cfg); err != nil {
 		return nil, err
 	}
+	if err := checkListeners(cfg); err != nil {
+		return nil, err
+	}
 	if err := checkNode(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkReadiness(cfg); err != nil {
 		return nil, err
 	}
 	if err := checkChannels(cfg); err != nil {
@@ -497,7 +503,7 @@ func collapseDisjunction(msgs []string) (string, bool) {
 			// position is, by construction, the operator having pasted a real
 			// credential — and this message is about to be logged and returned
 			// over HTTP (OPS-5, DRM-8).
-			return "a secret must be given by reference, not as a literal: " +
+			return "a secret must be given by reference, not as a literal (OPS-5): " +
 				`use {env: "VARIABLE"} or {file: "/path/to/secret"}`, true
 		}
 		return fmt.Sprintf("invalid value %s (must be one of: %s)",
@@ -510,7 +516,7 @@ func collapseDisjunction(msgs []string) (string, bool) {
 // a failed unification against them. Recognizing the shape is what lets the
 // message drop the offending value; if the definition changes, the message
 // degrades to the generic one rather than breaking.
-var secretRefBranches = []string{"{env:string}", "{file:string}"}
+var secretRefBranches = []string{`{env:=~"^[A-Z_][A-Z0-9_]*$"}`, `{file:=~"^/"}`}
 
 func isSecretRef(alternatives []string) bool {
 	sorted := slices.Clone(alternatives)
@@ -551,6 +557,9 @@ func checkDurations(cfg *Config) error {
 		{"node.restart.base", cfg.Node.Restart.Base},
 		{"node.restart.cap", cfg.Node.Restart.Cap},
 		{"node.restart.window", cfg.Node.Restart.Window},
+		{"readiness.freshnessBound", cfg.Readiness.FreshnessBound},
+		{"preview.cadence", cfg.Preview.Cadence},
+		{"preview.deadline", cfg.Preview.Deadline},
 	}
 	if cfg.Node.Postgres != nil {
 		bounds = append(bounds, bound{"node.postgres.leaseTTL", cfg.Node.Postgres.LeaseTTL})
@@ -599,6 +608,53 @@ func checkDurations(cfg *Config) error {
 	return out
 }
 
+// checkListeners holds the control listener's two cross-field rules, here for
+// checkNode's reason: CUE can only state a relation between two fields of one
+// struct as a hidden assertion, and a failed assertion names the assertion
+// instead of the field the operator wrote.
+//
+// mode and tokenRef are one decision written as two fields, and either one
+// alone is a document whose author believes something the node will not do.
+// "bearer" with no reference is a listener nothing can authenticate against; a
+// reference under "none" is a token that is read at startup and then never
+// compared, which is the worse of the two because it looks guarded.
+//
+// The third rule — a non-loopback bind needs a token — is deliberately *not*
+// here. It is a property of the socket this process is about to open rather
+// than of the document: POST /api/config/validate must not reject a document
+// that is perfectly sound for a node bound on 127.0.0.1, and the flag layer can
+// still move the address after the file was written. It lives in
+// cmd/fluxpackr's startup path (MON-10).
+func checkListeners(cfg *Config) error {
+	auth := cfg.Listeners.Control.Auth
+	if auth == nil {
+		// Unreachable through Load — the schema makes control.auth required —
+		// but a zero Config reaches here from a test, and a nil dereference is
+		// a worse answer than none.
+		return nil
+	}
+
+	out := &Error{}
+	switch {
+	case auth.Mode == AuthModeBearer && auth.TokenRef == nil:
+		out.Fields = append(out.Fields, FieldError{
+			Path: "listeners.control.auth.tokenRef",
+			Msg: `mode is "bearer" but no token reference is given: ` +
+				`add {env: "VARIABLE"} or {file: "/path/to/secret"} (OPS-5)`,
+		})
+	case auth.Mode != AuthModeBearer && auth.TokenRef != nil:
+		out.Fields = append(out.Fields, FieldError{
+			Path: "listeners.control.auth.mode",
+			Msg: fmt.Sprintf("a tokenRef is set but mode is %q, so the token would be resolved and never compared: "+
+				"set mode to %q, or drop the reference", auth.Mode, AuthModeBearer),
+		})
+	}
+	if len(out.Fields) == 0 {
+		return nil
+	}
+	return out
+}
+
 // checkNode holds the node constraint that is a relation between two fields, so
 // CUE is the wrong place for it for checkChannels' reason: a hidden assertion
 // bounding one optional field against another reports the assertion's own name,
@@ -626,6 +682,46 @@ func checkNode(cfg *Config) error {
 			Msg: fmt.Sprintf("is required when node.segdirQuota is set: %s bounds nothing without a directory to spill into",
 				cfg.Node.SegDirQuota),
 		})
+	}
+	if len(out.Fields) == 0 {
+		return nil
+	}
+	return out
+}
+
+// checkReadiness bounds the readiness policy against the grids it will be applied
+// to. It runs after checkDurations for filler.lossTimeout's reason: both fields
+// are already known positive here, so the message below is about the relation an
+// operator got wrong and never about a zero they have already been told about.
+//
+// The relation is that a freshness bound at or below a channel's segmentDuration
+// is a bound no channel can ever satisfy — a track completes a segment once per
+// grid period, so its freshness sweeps from zero to one segment duration in
+// ordinary operation and the probe would see it out of bound on every scrape it
+// caught late. The node would never be ready, which is a rolling deploy that
+// never completes: the loudest possible failure expressed as the quietest
+// possible symptom. The bound is node-scoped and segmentDuration is per channel,
+// so the check is against the longest grid on the node.
+func checkReadiness(cfg *Config) error {
+	bound := cfg.Readiness.FreshnessBound
+	if bound <= 0 {
+		// Already reported by checkDurations; a second message about the same
+		// field would be noise.
+		return nil
+	}
+
+	out := &Error{}
+	for _, id := range cfg.ChannelIDs() {
+		grid := cfg.Channels[id].SegmentDuration
+		if grid > 0 && bound <= grid {
+			out.Fields = append(out.Fields, FieldError{
+				Path: "readiness.freshnessBound",
+				Msg: fmt.Sprintf("is %s, which is not longer than channels.%s.segmentDuration (%s): "+
+					"a track's freshness reaches one segment duration between every pair of segments, "+
+					"so this node could never report itself ready", bound, id, grid),
+			})
+			break
+		}
 	}
 	if len(out.Fields) == 0 {
 		return nil

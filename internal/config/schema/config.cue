@@ -20,6 +20,17 @@ import "time"
 
 	node: #Node
 
+	// readiness is what /readyz answers under (MON-14). It is beside node rather
+	// than inside it because it is a statement about what is in front of the
+	// node — the load balancer's question — and not about the node's own sizing.
+	readiness: #Readiness
+
+	// preview is MON-4's decode budget for /preview.jpg. It is node-scoped
+	// because the thing it bounds is node-scoped: there is one decode permit for
+	// the whole process, and a per-channel budget would be N budgets over one
+	// resource.
+	preview: #Preview
+
 	// templates are reusable ChannelConfigs (ADR-0011). A channel names one and
 	// gets its fields underneath its own.
 	templates: [string]: #ChannelTemplate
@@ -49,5 +60,14 @@ import "time"
 // #SecretRef is the only way a secret enters the configuration: by reference,
 // never as a literal (OPS-5, DRM-8). A literal in a #SecretRef position fails
 // validation, so the effective-config rendering can show an operator where a
-// secret comes from without the process ever having to redact its value.
-#SecretRef: {env: string} | {file: string}
+// secret comes from without the process ever having to redact its value — and
+// the loader's message for that failure never echoes the offending value, which
+// is by construction the credential the operator has just pasted.
+//
+// Both branches are constrained, not merely typed, because a reference the node
+// cannot resolve is a startup failure and the cheapest place to catch it is
+// here. An environment variable is named the way the environment names one, and
+// a file reference is absolute: a relative path resolves against whatever
+// directory the process happened to be started in, which is not a property any
+// deployment manifest states.
+#SecretRef: {env: =~"^[A-Z_][A-Z0-9_]*$"} | {file: =~"^/"}

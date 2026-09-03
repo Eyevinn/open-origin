@@ -1,0 +1,2 @@
+invalid configuration:
+  readiness.policy: invalid value "any" (must be one of: "freshness", "node", "strict")

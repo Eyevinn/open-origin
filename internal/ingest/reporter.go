@@ -40,6 +40,31 @@ type Reporter interface {
 
 	// FormatChanged reports parameter-set changes after a track's opening epoch.
 	FormatChanged(track api.TrackID, n int)
+
+	// ServiceObserved reports what the multiplex published about this input's
+	// service: the service_id, and the two names beside it (DEMUX-6, MON-5).
+	//
+	// The instant is a parameter and not a clock read on the far side, for the
+	// reason psi.SDT carries one: a stream that stops carrying an SDT leaves its
+	// last section behind, and how long ago the multiplex said it is the only
+	// thing that separates "the service is called this" from "the service was
+	// called this". The consumer decides how much staleness is too much; this
+	// side only says when.
+	//
+	// The names are free text off the network. They are body and page content
+	// and never a metric label (MON-12) — internal/monitor holds that line, and
+	// the primitives here are what keep this package from having an opinion
+	// about a screen.
+	ServiceObserved(id uint16, name, provider string, at time.Time)
+
+	// ProgrammeObserved reports one half of the EIT present/following readout:
+	// the event that is on now (following false) or the one after it.
+	//
+	// One half per call because that is how the multiplex sends it — two
+	// sections, separately, each with its own instant. An empty title with a
+	// zero window is the multiplex withdrawing the slot, which is a fact with an
+	// instant rather than an absence.
+	ProgrammeObserved(following bool, title string, start time.Time, window time.Duration, at time.Time)
 }
 
 // report is a Reporter that may be absent, so no call site needs a nil check.
@@ -72,5 +97,19 @@ func (r report) IngestJitter(input string, jitter time.Duration) {
 func (r report) FormatChanged(track api.TrackID, n int) {
 	if r.to != nil && n > 0 {
 		r.to.FormatChanged(track, n)
+	}
+}
+
+func (r report) ServiceObserved(id uint16, name, provider string, at time.Time) {
+	if r.to != nil {
+		r.to.ServiceObserved(id, name, provider, at)
+	}
+}
+
+func (r report) ProgrammeObserved(
+	following bool, title string, start time.Time, window time.Duration, at time.Time,
+) {
+	if r.to != nil {
+		r.to.ProgrammeObserved(following, title, start, window, at)
 	}
 }

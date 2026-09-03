@@ -11,6 +11,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // The channel states below are scripted rather than produced by a running hub.
@@ -22,7 +23,7 @@ import (
 var stateEpoch = time.Date(2026, time.August, 14, 11, 2, 3, 0, time.UTC)
 
 func TestStreamsReturnsTheChannelSnapshotAsJSON(t *testing.T) {
-	handler, _ := control(t, config.Load, scripted{
+	handler, deps := control(t, config.Load, scripted{
 		{
 			ID: "ch-a", Lifecycle: hub.LifecycleRunning,
 			Restarts: 3, ConfigHash: "a12f9c04", Since: stateEpoch,
@@ -33,6 +34,21 @@ func TestStreamsReturnsTheChannelSnapshotAsJSON(t *testing.T) {
 			ConfigHash: "7f3b1d55", Since: stateEpoch.Add(time.Second),
 			LastHeartbeat: stateEpoch.Add(time.Minute), HeartbeatAge: 2 * time.Second,
 		},
+	})
+
+	// The content axis beside the supervision one, and the case that makes the
+	// two worth carrying separately: both channels are lifecycle running and
+	// state LIVE, and only one of them is on the grid. ch-b's video track last
+	// completed a segment forty-two seconds ago — a channel wedged in LIVE while
+	// producing nothing, which is the reading MON-14 exists to catch and the one
+	// the state alone cannot make.
+	producing(deps, "ch-a", ChannelLive, map[api.TrackID]time.Duration{
+		"v1080": 1500 * time.Millisecond,
+		"a-en":  700 * time.Millisecond,
+	})
+	producing(deps, "ch-b", ChannelLive, map[api.TrackID]time.Duration{
+		"v1080": 42 * time.Second,
+		"a-en":  400 * time.Millisecond,
 	})
 
 	response := do(t, handler, http.MethodGet, "/api/streams", nil)
@@ -47,7 +63,7 @@ func TestStreamsReturnsTheChannelSnapshotAsJSON(t *testing.T) {
 // A rejected channel stays visible with its reason rather than silently absent —
 // "why isn't my channel running?" must not require reading logs.
 func TestStreamsReportsAChannelThatIsNotRunning(t *testing.T) {
-	handler, _ := control(t, config.Load, scripted{
+	handler, deps := control(t, config.Load, scripted{
 		{
 			ID: "ch-a", Lifecycle: hub.LifecycleRunning,
 			ConfigHash: "a12f9c04", Since: stateEpoch,
@@ -62,6 +78,15 @@ func TestStreamsReportsAChannelThatIsNotRunning(t *testing.T) {
 			ID: "ch-z", Lifecycle: hub.LifecycleRejected,
 			Reason: "at_capacity", ConfigHash: "d3391f70", Since: stateEpoch,
 		},
+	})
+
+	// ch-a is the M2 shape this whole task exists for: lifecycle running,
+	// state FILLER, segments landing on the grid on time, and not healthy —
+	// slate for a dead input is a channel doing the right thing and not a
+	// channel to send viewers to. The two channels that never started carry no
+	// freshness at all rather than a zero.
+	producing(deps, "ch-a", ChannelFiller, map[api.TrackID]time.Duration{
+		"v1080": 900 * time.Millisecond,
 	})
 
 	response := do(t, handler, http.MethodGet, "/api/streams", nil)
@@ -86,88 +111,6 @@ func TestStreamsCarriesTheNodeFacts(t *testing.T) {
 		if !strings.Contains(body, fact) {
 			t.Errorf("/api/streams does not report %s:\n%s", fact, body)
 		}
-	}
-}
-
-// TestReadyzIgnoresRejectedChannels: a channel refused for shard ownership —
-// normal under HA — or for capacity — an operator sizing error — is not this
-// node's to run. Holding readiness down for it would take a healthy node out of
-// rotation over a configuration line meant for its neighbour.
-func TestReadyzIgnoresRejectedChannels(t *testing.T) {
-	handler, _ := control(t, config.Load, scripted{
-		{ID: "ch-a", Lifecycle: hub.LifecycleRunning},
-		{ID: "ch-z", Lifecycle: hub.LifecycleRejected, Reason: "at_capacity"},
-	})
-
-	response := do(t, handler, http.MethodGet, "/readyz", nil)
-	if response.Code != http.StatusOK {
-		t.Errorf("/readyz = %d with one rejected channel, want %d: %s",
-			response.Code, http.StatusOK, response.Body)
-	}
-
-	// It is still visible, with its reason — readiness ignores it, monitoring
-	// does not.
-	body := do(t, handler, http.MethodGet, "/api/streams", nil).Body.String()
-	if !strings.Contains(body, `"reason": "at_capacity"`) {
-		t.Errorf("/api/streams does not carry the rejection reason:\n%s", body)
-	}
-}
-
-// TestReadyzStaysDownForAFailedChannel is the other side of the same rule: a
-// channel this node was supposed to run and gave up on holds readiness down
-// until an operator acts.
-func TestReadyzStaysDownForAFailedChannel(t *testing.T) {
-	handler, _ := control(t, config.Load, scripted{
-		{ID: "ch-a", Lifecycle: hub.LifecycleRunning},
-		{ID: "ch-y", Lifecycle: hub.LifecycleFailed, Reason: "restart storm"},
-	})
-
-	if got := do(t, handler, http.MethodGet, "/readyz", nil).Code; got != http.StatusServiceUnavailable {
-		t.Errorf("/readyz = %d with a failed channel, want %d", got, http.StatusServiceUnavailable)
-	}
-}
-
-func TestReadyzWaitsForEveryChannelToBeRunning(t *testing.T) {
-	cases := []struct {
-		name   string
-		states scripted
-		want   int
-	}{
-		{"no channels", nil, http.StatusOK},
-		{"all running", scripted{
-			{ID: "ch-a", Lifecycle: hub.LifecycleRunning},
-			{ID: "ch-b", Lifecycle: hub.LifecycleRunning},
-		}, http.StatusOK},
-		{"one still admitted", scripted{
-			{ID: "ch-a", Lifecycle: hub.LifecycleRunning},
-			{ID: "ch-b", Lifecycle: hub.LifecycleAdmitted},
-		}, http.StatusServiceUnavailable},
-		{"one failed", scripted{
-			{ID: "ch-a", Lifecycle: hub.LifecycleFailed},
-		}, http.StatusServiceUnavailable},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			handler, _ := control(t, config.Load, c.states)
-			if got := do(t, handler, http.MethodGet, "/readyz", nil).Code; got != c.want {
-				t.Errorf("/readyz = %d, want %d", got, c.want)
-			}
-		})
-	}
-}
-
-// TestReadyzNamesWhatIsHoldingItDown: a probe that only says 503 sends an
-// operator to the logs for something the response could have told them.
-func TestReadyzNamesWhatIsHoldingItDown(t *testing.T) {
-	handler, _ := control(t, config.Load, scripted{
-		{ID: "ch-a", Lifecycle: hub.LifecycleRunning},
-		{ID: "ch-b", Lifecycle: hub.LifecycleRestarting},
-	})
-
-	body := do(t, handler, http.MethodGet, "/readyz", nil).Body.String()
-	if !strings.Contains(body, "ch-b") || !strings.Contains(body, "restarting") {
-		t.Errorf("/readyz body = %q, want it to name ch-b and its lifecycle", body)
 	}
 }
 
@@ -226,6 +169,21 @@ func TestTheChannelCollectorFollowsTheSnapshot(t *testing.T) {
 }
 
 // --- fixtures -------------------------------------------------------------
+
+// producing scripts one channel's content axis: the state its presence tracker
+// would report, and how long ago each track last completed a segment.
+//
+// It writes through the Reporter the media stages write through rather than
+// filling a fake, so what a test sets up is what a channel on slate actually
+// does to the SLI store — and it reads the same scripted clock the handler
+// does, so an age of 1.5s is 1.5s in the response and no test has to sleep.
+func producing(deps dependencies, id api.ChannelID, state api.ChannelState, ages map[api.TrackID]time.Duration) {
+	reporter := deps.Health.Channel(id)
+	reporter.State(state)
+	for track, age := range ages {
+		reporter.SegmentProduced(track, 1, deps.Clock.Now().Add(-age))
+	}
+}
 
 // scripted is a fixed set of channel states standing in for a running hub.
 type scripted []hub.State

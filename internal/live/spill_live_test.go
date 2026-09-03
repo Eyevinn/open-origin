@@ -96,10 +96,15 @@ func packFiles(root string) ([]string, error) {
 	return packs, err
 }
 
-func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, "spill")
-	waitForLive(t, h, "v1080", "a-main")
+// waitForEvictedSpillPosition waits until an advertised position has genuinely
+// left RAM for a committed pack on disk, and returns the pack and the position.
+//
+// It is shared by the two scenarios that need a position the ring no longer
+// holds — read-through, and the restart below — because "on disk" is the whole
+// premise of both and a position that happened to still be resident would let
+// either of them pass on the ring's memory rather than on the volume.
+func waitForEvictedSpillPosition(t *testing.T, h *Harness) (string, Position) {
+	t.Helper()
 	var pack string
 	var selected Position
 	// 45 s, and the figure is arithmetic rather than taste. The fact this waits
@@ -160,6 +165,14 @@ func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
 		}
 		return false, fmt.Sprintf("livePartition=%d need<=%d positions=%v packs=%v", livePartition, livePartition-2, positionNumbers(positions), packs), err
 	})
+	return pack, selected
+}
+
+func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "spill")
+	waitForLive(t, h, "v1080", "a-main")
+	pack, selected := waitForEvictedSpillPosition(t, h)
 	body, status, err := h.get(h.public, selected.URI)
 	if err != nil || status != 200 {
 		t.Fatalf("baseline spill fetch status=%d err=%v", status, err)
@@ -308,5 +321,100 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 		dir := h.persistReport("crash-recovery-mismatch", map[string]any{"before": before, "after": after, "openPath": openPath, "committed": committed, "segment": selected, "digestBefore": fmt.Sprintf("%x", digest), "digestAfter": fmt.Sprintf("%x", restoredDigest), "statusAfter": restoredStatus, "errorAfter": fmt.Sprint(restoredErr)})
 		t.Fatalf("crash recovery footerlessGone=%t committedPresent=%t status=%d digestEqual=%t err=%v; evidence in %s", footerlessGone, committedPresent, restoredStatus, restoredDigest == digest, restoredErr, dir)
 	}
+	h.Close()
+}
+
+// TestASpilledWindowSurvivesANodeRestart is OUT-8's other half, and it is the
+// one an operator planning a rolling deploy is actually asking about:
+// TestANodeRestartRepublishesTheSameGrid measured a RAM-only node losing its
+// DVR window across a restart, and this is the same restart with `segdir`
+// configured, where it must not.
+//
+// The position it holds the claim on is one the ring has already evicted, so
+// "it still serves" cannot be the ring answering. The bytes are compared by
+// digest rather than by status, because a 200 carrying something else is the
+// failure a status check would call a pass. And the MPD's advertised
+// timeShiftBufferDepth is checked alongside, because the node's claim about its
+// depth and its ability to answer that claim are two facts and a restart could
+// break either: a node still advertising a minute of DVR it cannot serve is the
+// defect the retention floor exists to prevent, and one that quietly advertises
+// less has lost the window in the only sense a player can observe.
+//
+// The kept-packs log line is required too. Without it the digest could match
+// because the eviction had not actually happened, or because some future
+// startup path re-derived the media rather than adopting what was on the
+// volume; requiring the sentence names the sweep as the mechanism.
+func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "spill")
+	waitForLive(t, h, "v1080", "a-main")
+	_, selected := waitForEvictedSpillPosition(t, h)
+
+	body, status, err := h.get(h.public, selected.URI)
+	if err != nil || status != 200 || len(body) == 0 {
+		t.Fatalf("baseline spill fetch status=%d err=%v", status, err)
+	}
+	want := sha256.Sum256(body)
+	beforeAttribute, beforeMPD := publishedGrid(t, h, "pre-restart")
+	// The window spill.cue.tmpl configures, as the MPD spells it.
+	const configuredDepth = `timeShiftBufferDepth="PT1M"`
+	if !strings.Contains(string(beforeMPD), configuredDepth) {
+		t.Fatalf("the pre-restart MPD does not advertise the configured %s\n%s", configuredDepth, beforeMPD)
+	}
+
+	h.stopNode(syscall.SIGINT)
+	h.restartNode()
+	waitForLive(t, h, "v1080", "a-main")
+
+	afterAttribute, afterMPD := publishedGrid(t, h, "post-restart")
+	if afterAttribute != beforeAttribute || afterAttribute != epochGridAvailabilityStartTime {
+		t.Fatalf("availabilityStartTime is %s after the restart, was %s before it, want the epoch "+
+			"literal %s\n%s", afterAttribute, beforeAttribute, epochGridAvailabilityStartTime, afterMPD)
+	}
+
+	restored, restoredStatus, restoredErr := h.get(h.public, selected.URI)
+	restoredDigest := sha256.Sum256(restored)
+	if restoredErr != nil || restoredStatus != 200 || restoredDigest != want {
+		dir := h.persistReport("spill-restart-lost-window", map[string]any{
+			"position": selected, "status": restoredStatus,
+			"digestBefore": fmt.Sprintf("%x", want), "digestAfter": fmt.Sprintf("%x", restoredDigest),
+			"error": fmt.Sprint(restoredErr), "mpd": string(afterMPD),
+		})
+		t.Fatalf("position %d served status=%d digestEqual=%t err=%v after a restart with segdir "+
+			"configured; the committed packs are on the volume and the window must not shrink to "+
+			"the live edge; evidence in %s",
+			selected.Number, restoredStatus, restoredDigest == want, restoredErr, dir)
+	}
+	if !strings.Contains(string(afterMPD), configuredDepth) {
+		t.Errorf("the post-restart MPD no longer advertises the configured %s; a node that can "+
+			"still serve the depth must still claim it\n%s", configuredDepth, afterMPD)
+	}
+	if kept := "kept a previous run's committed packs"; !strings.Contains(processText(h.node), kept) {
+		t.Errorf("the restarted node never logged %q, so the window above survived by some route "+
+			"the startup sweep did not take:\n%s", kept, processText(h.node))
+	}
+
+	// And the live edge, because a node that serves its history and stopped
+	// producing is not a restart anyone would accept.
+	var positions []Position
+	var report AvailabilityReport
+	h.WaitFor(3*ladderSegmentDuration+10*time.Second, "post-restart positions that serve",
+		func() (bool, string, error) {
+			listed, playlist, listErr := mediaPositions(h, "v1080")
+			if listErr != nil || len(listed) == 0 {
+				return false, playlist, listErr
+			}
+			probe, probeErr := ProbeAvailability(t.Context(), h.public, listed)
+			positions, report = listed, probe
+			return probeErr == nil && probe.Plain404 == 0 && len(probe.Unexpected) == 0,
+				fmt.Sprintf("%v probe=%+v\n%s", positionNumbers(listed), probe, playlist), probeErr
+		})
+	requireCompleteAvailability(t, "post-restart spill v1080", positions, report, nil)
+
+	h.persistReport("spill-restart", map[string]any{
+		"position": selected, "digest": fmt.Sprintf("%x", want),
+		"availabilityStartTime": afterAttribute, "windowAfter": positionNumbers(positions),
+		"availability": report,
+	})
 	h.Close()
 }

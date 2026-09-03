@@ -13,7 +13,7 @@ package schema
 
 	// control carries /healthz, /readyz, /metrics and /api/*. It is the listener
 	// an operator and a scrape target reach, and it is never public.
-	control: #Listener
+	control: #ControlListener
 
 	// drainTimeout bounds graceful shutdown (NFR-13): on SIGTERM readiness fails
 	// first, then the process has this long to finish in-flight responses. An
@@ -23,6 +23,44 @@ package schema
 	// passed, so every shutdown would report the overrun NFR-13 exists to make
 	// exceptional; the loader bounds it (see checkDurations).
 	drainTimeout: #Duration
+}
+
+// #ControlListener is the control listener: an ordinary listener plus the
+// credential that guards it (MON-10). auth is declared here and not on
+// #Listener so that the split SEC-1 draws is also a type distinction — a
+// document that puts an auth block on the public origin is a validation error
+// ("field not allowed") rather than a setting the node accepts and ignores.
+//
+// Separation is not authentication. SEC-1 keeps /metrics and the effective
+// configuration off the public port; it says nothing about who may reach the
+// control port, and the effective configuration is the most sensitive document
+// the node holds.
+#ControlListener: {
+	#Listener
+
+	auth: #Auth
+}
+
+// #Auth is how the control listener is guarded.
+//
+// The cross-field rules — "bearer" needs a tokenRef, a tokenRef needs "bearer",
+// and a non-loopback bind needs both — are not expressible here: the first two
+// are relations between two fields of one struct, which CUE can only state as a
+// hidden assertion that reports its own name instead of the operator's field,
+// and the third is a rule over a parsed address. They live in the loader
+// (checkListeners) and in the startup path (cmd/fluxpackr). What CUE holds is
+// the part it holds well: the *shape* of the reference, which is what keeps a
+// literal credential out of the document at all (OPS-5).
+#Auth: {
+	// mode is "none" or "bearer". "none" is only defensible on a loopback
+	// address, and binding elsewhere without a token is a startup refusal
+	// rather than a warning — see cmd/fluxpackr/serve.go.
+	mode: *"none" | "bearer"
+
+	// tokenRef points at the expected bearer token; it never carries it
+	// (OPS-5). It is resolved once, at startup, so a request never reads an
+	// environment variable or touches the filesystem.
+	tokenRef?: #SecretRef
 }
 
 #Listener: {
