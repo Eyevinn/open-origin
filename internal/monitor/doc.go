@@ -1,7 +1,14 @@
 // Package monitor owns what the node says about itself: /healthz, /readyz,
-// /metrics, and the read-only /api/* control surface, plus the Prometheus
-// collectors behind them (MON-1, MON-2, MON-6, MON-14). Everything it serves is
-// mounted on the control listener and nowhere else (SEC-1).
+// /metrics, /preview.jpg, the read-only /api/* control surface, and the
+// operator page over all of it, plus the Prometheus collectors behind them
+// (MON-1, MON-2, MON-3, MON-4, MON-6, MON-14). Everything it serves is mounted
+// on the control listener and nowhere else (SEC-1).
+//
+// The page and /api/streams are rendered from one snapshot() call: the body and
+// the page are two encodings of one value, so a field on one and not the other
+// is a template that fails to execute rather than a surface that has drifted.
+// The HTML encoding lives in internal/monitor/ui; the value, and every rule
+// about what it says, lives here.
 //
 // It does not own any state it reports. It reads the configuration store and
 // the hub's channel snapshots, and it never mutates either: the control API has
@@ -28,8 +35,8 @@
 // constructor-injected, which is what keeps a request from moving a channel's
 // grid.
 //
-// Governed by: MON-1, MON-2, MON-5, MON-6, MON-7, MON-12, MON-14, SEC-1, NFR-13,
-// OPS-5;
+// Governed by: MON-1, MON-2, MON-3, MON-4, MON-5, MON-6, MON-7, MON-12, MON-14,
+// SEC-1, NFR-13, OPS-5;
 // ADR-0011, ADR-0013.
 //
 // Vocabulary (CONTEXT.md): what /api/streams reports per channel is a

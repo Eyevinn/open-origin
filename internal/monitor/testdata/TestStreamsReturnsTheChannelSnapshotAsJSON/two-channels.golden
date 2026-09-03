@@ -2,7 +2,8 @@
   "node": {
     "role": "all-in-one",
     "ha_profile": "standalone",
-    "generation": 1
+    "generation": 1,
+    "at": "2026-08-14T11:00:00Z"
   },
   "channels": [
     {
@@ -17,7 +18,8 @@
       },
       "heartbeat_age_ms": 412,
       "config_hash": "a12f9c04",
-      "since": "2026-08-14T11:02:03Z"
+      "since": "2026-08-14T11:02:03Z",
+      "state_since": "2026-08-14T11:00:00Z"
     },
     {
       "id": "ch-b",
@@ -31,7 +33,8 @@
       },
       "heartbeat_age_ms": 2000,
       "config_hash": "7f3b1d55",
-      "since": "2026-08-14T11:02:04Z"
+      "since": "2026-08-14T11:02:04Z",
+      "state_since": "2026-08-14T11:00:00Z"
     }
   ]
 }

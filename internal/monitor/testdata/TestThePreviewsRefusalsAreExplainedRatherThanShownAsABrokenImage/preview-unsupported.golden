@@ -1,0 +1,64 @@
+
+<meta http-equiv="refresh" content="5">
+<title>fluxpackr — ch-hevc</title>
+<link rel="stylesheet" href="/ui.css">
+
+<header>
+  <h1><a href="/">fluxpackr</a> <span class="sep">/</span> ch-hevc</h1>
+  <dl class="node">
+    <dt>role</dt><dd>all-in-one</dd>
+    <dt>HA profile</dt><dd>standalone</dd>
+    <dt>generation</dt><dd>1</dd>
+    <dt>read at</dt><dd>2026-08-14 11:00:00Z</dd>
+  </dl>
+</header>
+
+<main>
+
+<section class="summary">
+  <dl>
+    <dt>lifecycle</dt>
+    <dd><span class="lifecycle running">running</span> since 2026-08-14 10:00:00Z (1h00m ago)</dd>
+    <dt>content</dt>
+    <dd><span class="state STOPPED">STOPPED</span>
+        — no stage has reported on this channel</dd>
+    <dt>readiness</dt>
+    <dd><span class="verdict no">not ready</span></dd>
+    <dt>restarts</dt><dd class="n">0</dd>
+    <dt>config hash</dt><dd><code>7f3b1d55</code></dd>
+    <dt>heartbeat</dt>
+    <dd><span class="never">the source has never reported</span></dd>
+  </dl>
+</section>
+
+<section class="preview">
+  <h2>picture</h2>
+    <p class="explain"><b>No picture: 501.</b> preview: hevc has no in-process decoder on this node. This will not change on a retry — the channel is unaffected and is packaging normally; only the picture is unavailable.</p>
+</section>
+
+<section class="inputs">
+  <h2>input</h2>
+  <p class="empty">No input has delivered a full measurement window yet.</p>
+</section>
+
+<section class="tracks">
+  <h2>tracks</h2>
+  <p class="empty">No Configuration has opened on this channel, so it declares no tracks yet.</p>
+</section>
+
+<section class="service">
+  <h2>service and programme</h2>
+  <p class="empty">No SDT has been read on this channel's inputs.</p>
+  <p class="empty">No EIT has been read on this channel's inputs.</p>
+</section>
+
+<section class="history">
+  <h2>recent events</h2>
+  <p class="empty">This node keeps no timeline, so it has no event history to show.</p>
+</section>
+</main>
+
+<footer>
+  This page is read-only. Editing a channel config is MON-9's transactional,
+  CUE-validated path and is not in this build. Refreshes every 5s.
+</footer>

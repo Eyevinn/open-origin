@@ -385,6 +385,7 @@ type recordingReporter struct {
 	drops    map[string]int
 	depths   map[string]int
 	jitter   map[string]time.Duration
+	rates    map[string]rateReading
 	formats  map[api.TrackID]int
 	reorders map[string]int
 
@@ -449,6 +450,23 @@ func (r *recordingReporter) IngestJitter(input string, jitter time.Duration) {
 		r.jitter = map[string]time.Duration{}
 	}
 	r.jitter[input] = jitter
+}
+
+func (r *recordingReporter) IngestRate(input string, bits, packets float64, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rates == nil {
+		r.rates = map[string]rateReading{}
+	}
+	r.rates[input] = rateReading{bits: bits, packets: packets, at: at}
+}
+
+// rateReading is one published arrival reading, kept whole: the two numbers and
+// the instant belong together, and a test that asserted on a rate without the
+// instant it was measured at would be asserting on half the fact.
+type rateReading struct {
+	bits, packets float64
+	at            time.Time
 }
 
 func (r *recordingReporter) FormatChanged(track api.TrackID, n int) {

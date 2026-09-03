@@ -1,6 +1,8 @@
 package monitor
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -193,6 +195,13 @@ type Reporter interface {
 	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
 	IngestJitter(input string, jitter time.Duration)
 
+	// IngestRate reports what is arriving on one input over the meter's window:
+	// bits per second, datagrams per second, and the instant the window closed
+	// (MON-3). The instant travels with the numbers because a silent input
+	// publishes no further reading and the last one stands — which is what
+	// separates an input arriving at zero from an input that is not arriving.
+	IngestRate(input string, bits, packets float64, at time.Time)
+
 	// Reordered reports RTP packets recovered by the bounded reorder window.
 	Reordered(input string, n int)
 
@@ -345,6 +354,12 @@ type channelHealth struct {
 	ingestJitter map[string]time.Duration
 	reordered    map[string]int64
 
+	// ingestRate is the last arrival reading per input, with the instant its
+	// window closed. It is a reading and not a rate held live: nothing here
+	// re-derives it against a second clock, for the reason fillerExceeded is a
+	// bool rather than an instant to subtract from.
+	ingestRate map[string]InputRate
+
 	// A format change is detected by one input's demux session on one track.
 	// Keeping that scope identifies which independently encoded ladder leg moved.
 	formatChanges map[api.TrackID]int64
@@ -423,6 +438,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			missed:        map[api.TrackID]int64{},
 			clockSkew:     map[api.TrackID]time.Duration{},
 			ingestJitter:  map[string]time.Duration{},
+			ingestRate:    map[string]InputRate{},
 			reordered:     map[string]int64{},
 			formatChanges: map[api.TrackID]int64{},
 			resident:      map[api.TrackID]int64{},
@@ -544,6 +560,12 @@ func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
 	r.edit(func(c *channelHealth) { c.ingestJitter[input] = jitter })
 }
 
+func (r channelReporter) IngestRate(input string, bits, packets float64, at time.Time) {
+	r.edit(func(c *channelHealth) {
+		c.ingestRate[input] = InputRate{Name: input, Bits: bits, Packets: packets, At: at}
+	})
+}
+
 func (r channelReporter) Reordered(input string, n int) {
 	if n <= 0 {
 		return
@@ -640,6 +662,13 @@ type ContentHealth struct {
 	// stage has reported on yet.
 	State api.ChannelState
 
+	// StateSince is when it entered that condition, zero for a channel no stage
+	// has reported on. It is the instant and not the elapsed time, so every
+	// reader subtracts it from the one instant At carries rather than from a
+	// clock of its own — which is what stops two lines of one page disagreeing
+	// about how long a channel has been on slate.
+	StateSince time.Time
+
 	// Freshness is now minus each track's last completed segment, measured on
 	// the injected clock at the instant Content was called. A track with no
 	// entry has never completed a segment, which is a different fact from a
@@ -660,6 +689,40 @@ type ContentHealth struct {
 	// the two halves of the EIT readout, each nil until that half arrives.
 	Service            *ServiceReading
 	Present, Following *ProgrammeReading
+
+	// Declared is every track the channel's Configuration declares, with
+	// whether each is currently producing. It carries an entry from the moment a
+	// Configuration opens, so a declared track that has never produced is a
+	// present false rather than an absence — which is the whole question the
+	// page's "declared vs producing" line asks, and the one Freshness alone
+	// cannot answer, because a track that has never landed a segment is simply
+	// missing from it.
+	Declared map[api.TrackID]bool
+
+	// Filled is how many of each track's segments came from the generator rather
+	// than the ingest (GEN-4), absent until a track's first filled segment for
+	// the reason the series is: a zero on every healthy track would bury the one
+	// channel that is on slate.
+	Filled map[api.TrackID]int64
+
+	// Inputs is the last arrival reading per input, in a stable order by name.
+	// Empty for a channel whose inputs have never delivered a full window.
+	Inputs []InputRate
+}
+
+// InputRate is what one input was delivering when its meter's window last
+// closed: bits per second, datagrams per second, and when that was (MON-3).
+//
+// The instant is carried rather than turned into an age here for the reason
+// ServiceReading's is: staleness is a rendering decision, made against the
+// instant the snapshot was taken, and a reading judged against a clock read
+// while the response is being written would let two fields of one page disagree
+// about when they were read.
+type InputRate struct {
+	Name    string
+	Bits    float64
+	Packets float64
+	At      time.Time
 }
 
 // Content returns the content axis for every channel the stages have reported
@@ -675,7 +738,21 @@ func (h *Health) Content() map[api.ChannelID]ContentHealth {
 	if h == nil {
 		return nil
 	}
-	now := h.clk.Now()
+	return h.ContentAsOf(h.clk.Now())
+}
+
+// ContentAsOf is Content computed against an instant the caller already holds.
+//
+// It exists so a surface that renders more than one thing out of one snapshot
+// can pin every one of them to the same instant. /api/streams and the page
+// (MON-3) both do: the page states a channel's time-in-state beside the same
+// channel's freshness, and two clock reads a microsecond apart would let the two
+// be answered as of different moments. Content above is this with the store's
+// own clock read, which is what every caller that only needs one answer uses.
+func (h *Health) ContentAsOf(now time.Time) map[api.ChannelID]ContentHealth {
+	if h == nil {
+		return nil
+	}
 
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -683,11 +760,22 @@ func (h *Health) Content() map[api.ChannelID]ContentHealth {
 	content := make(map[api.ChannelID]ContentHealth, len(h.channels))
 	for id, channel := range h.channels {
 		reading := ContentHealth{
-			State:     channel.state,
+			State:      channel.state,
+			StateSince: channel.stateSince,
+
 			At:        now,
 			Service:   channel.service,
 			Present:   channel.present,
 			Following: channel.following,
+			Declared:  maps.Clone(channel.missing),
+			Filled:    maps.Clone(channel.filled),
+			Inputs:    inputRates(channel.ingestRate),
+		}
+		for track, missing := range reading.Declared {
+			// The store records "is this track missing", which is the negation
+			// of what a reader wants to know. Flipping it here rather than in
+			// every reader is what stops one of them getting it backwards.
+			reading.Declared[track] = !missing
 		}
 		if len(channel.produced) > 0 {
 			reading.Freshness = make(map[api.TrackID]time.Duration, len(channel.produced))
@@ -831,4 +919,16 @@ func sanitise(text string) string {
 		return cleaned
 	}
 	return string([]rune(cleaned)[:maxNameRunes]) + ellipsis
+}
+
+// inputRates is one channel's arrival readings, ordered by input name so the
+// page and the response body list them the same way on every read rather than
+// in whichever order the map handed them back.
+func inputRates(readings map[string]InputRate) []InputRate {
+	if len(readings) == 0 {
+		return nil
+	}
+	rates := slices.Collect(maps.Values(readings))
+	slices.SortFunc(rates, func(a, b InputRate) int { return strings.Compare(a.Name, b.Name) })
+	return rates
 }

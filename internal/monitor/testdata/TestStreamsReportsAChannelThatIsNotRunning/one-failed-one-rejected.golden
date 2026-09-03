@@ -2,7 +2,8 @@
   "node": {
     "role": "all-in-one",
     "ha_profile": "standalone",
-    "generation": 1
+    "generation": 1,
+    "at": "2026-08-14T11:00:00Z"
   },
   "channels": [
     {
@@ -16,7 +17,8 @@
       },
       "heartbeat_age_ms": 100,
       "config_hash": "a12f9c04",
-      "since": "2026-08-14T11:02:03Z"
+      "since": "2026-08-14T11:02:03Z",
+      "state_since": "2026-08-14T11:00:00Z"
     },
     {
       "id": "ch-y",

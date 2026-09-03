@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
@@ -63,6 +64,12 @@ type Options struct {
 	// in-process decoder, and every other control route is unaffected.
 	Preview *preview.Decoder
 
+	// Events is the read half of the node's timeline, behind the per-channel
+	// event history MON-3 asks for (page.go). Nil is a node that keeps no
+	// timeline: the history section says so rather than rendering an empty
+	// table, which would read as "nothing happened".
+	Events ChannelEvents
+
 	Readiness *Readiness
 	Metrics   *Metrics
 	Clock     timing.Clock
@@ -76,7 +83,8 @@ type Options struct {
 }
 
 // NewControlHandler builds the control listener's router: liveness, readiness,
-// metrics, and the read-only configuration surface.
+// metrics, the preview, the read-only configuration surface, and the operator
+// page over all of it (MON-3).
 //
 // It returns an http.Handler and not a mux a caller can add to. Routes belong
 // where their handlers live, and the one thing SEC-1 cannot survive is a control
@@ -105,7 +113,9 @@ func NewControlHandler(o Options) http.Handler {
 		channels:  o.Channels,
 		health:    o.Health,
 		preview:   o.Preview,
+		events:    o.Events,
 		readiness: o.Readiness,
+		clock:     o.Clock,
 		logger:    o.Logger,
 	}
 
@@ -130,10 +140,24 @@ func NewControlHandler(o Options) http.Handler {
 
 		guarded.Get("/readyz", h.readyz)
 		guarded.Get("/preview.jpg", h.previewJPEG)
-		guarded.Handle("/metrics", promhttp.HandlerFor(o.Metrics.Registry(), promhttp.HandlerOpts{
+
+		// MON-3's read-only page and its one stylesheet. Both are GET and both
+		// are inside the group: a page that told an unauthenticated caller
+		// which channels this node runs would be the control plane's inventory
+		// on the open internet (SEC-1, MON-10).
+		guarded.Get("/", h.page)
+		guarded.Get(ui.StylesheetPath, h.stylesheet)
+		// Get and not Handle. chi's Handle registers a pattern for *every*
+		// method, so /metrics answered a POST, a PUT and a DELETE identically —
+		// harmless, because promhttp reads a registry and writes nothing, and
+		// still a mutating verb the control listener accepted. It was found by
+		// the route walk in page_test.go, which asserts that nothing on this
+		// listener but the configuration dry run is anything but a GET; a
+		// scrape is a GET.
+		guarded.Get("/metrics", promhttp.HandlerFor(o.Metrics.Registry(), promhttp.HandlerOpts{
 			ErrorLog:      slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
 			ErrorHandling: promhttp.HTTPErrorOnError,
-		}))
+		}).ServeHTTP)
 		// The parameter is not called api: this package imports pkg/api, and a
 		// route group that shadows a package name is a trap for the next reader.
 		guarded.Route("/api", func(control chi.Router) {
@@ -150,8 +174,13 @@ type controlHandler struct {
 	channels  ChannelStates
 	health    *Health
 	preview   *preview.Decoder
+	events    ChannelEvents
 	readiness *Readiness
-	logger    *slog.Logger
+
+	// clock is read in exactly one place — snapshot() — and handed down from
+	// there, so every instant in one response comes from one reading (NFR-5).
+	clock  timing.Clock
+	logger *slog.Logger
 }
 
 // healthz is process liveness and nothing else. It must stay true through a

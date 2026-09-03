@@ -255,6 +255,42 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 	return picture, err
 }
 
+// Status is what `/preview.jpg` would answer for this channel, without decoding
+// anything: nil when a picture is expected, and otherwise the same error JPEG
+// would have returned.
+//
+// It exists because a page that renders every channel's preview as a bare
+// <img> teaches an operator to ignore a broken-image icon, and 501 and 503 are
+// both *normal* answers on a healthy node — a channel that started two seconds
+// ago has no IDR, and an HEVC channel never will (ADR-0010, ADR-0014). Each
+// needs its own sentence on the page, and a page cannot write one from a status
+// code it never sees.
+//
+// It takes no permit, runs no decode and starts no cadence window, which is the
+// property that makes it safe to call once per channel per page render. That
+// costs it one thing, stated rather than hidden: for a channel whose cadence
+// window has expired it can only say that the *bytes* are decodable, not that
+// the decode will succeed. A decode that then fails leaves the <img> broken for
+// one refresh, and the page's next render reads the cached failure here and
+// explains it. The alternative — decoding from the page render — would put the
+// node's single decode permit on the page's critical path and answer the same
+// question a refresh later anyway.
+func (d *Decoder) Status(channel api.ChannelID) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	// The cached answer first, for the reason JPEG checks it first: inside the
+	// cadence window it *is* the answer, including when it is a failure.
+	if state := d.state[channel]; state != nil && state.have && d.clock.Since(state.answered) < d.cadence {
+		return state.err
+	}
+	latest := d.cells.Latest(channel)
+	if latest == nil {
+		return ErrNoIDR
+	}
+	return supported(latest.Codec)
+}
+
 // answer records a channel's cached answer. Picture and error are written
 // together with the flag that says one exists, because "there is an answer" and
 // "this is the answer" being separate assignments is exactly how the empty 200

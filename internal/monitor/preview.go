@@ -8,8 +8,12 @@ import (
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// previewChannelParameter is the query parameter the picture is asked for by. The
-// channel is a parameter rather than a path element because the route is
+// previewChannelParameter is the query parameter a channel is named by on the
+// control listener — by the picture here, and by the operator page (page.go),
+// which spells it the same way because an operator who has one URL in their
+// hand should be able to edit it into the other.
+//
+// The channel is a parameter rather than a path element because the route is
 // registered once, inside the guarded group, and a path pattern would put an
 // operator's free-text channel id into the router's tree — where chi would have to
 // escape it and where a mistyped id would 404 from the mux with no sentence

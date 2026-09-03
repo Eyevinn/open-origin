@@ -215,6 +215,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Channels:  channels,
 		Health:    health,
 		Preview:   previewer,
+		Events:    events,
 		Readiness: readiness,
 		Metrics:   metrics,
 		Clock:     clock,

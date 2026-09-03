@@ -236,6 +236,10 @@ type branch struct {
 	// re-announced is exactly the freshness evidence a staleness rule reads.
 	reportedService    time.Time
 	reportedProgrammes [2]time.Time
+
+	// rate is this input's arrival meter (MON-3). It is accumulated on the read
+	// loop's own goroutine and published once a window, never per datagram.
+	rate rateMeter
 }
 
 func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, events chan<- api.SourceEvent) *branch {
@@ -301,6 +305,7 @@ func (b *branch) run(ctx context.Context) {
 		b.window.reset()
 		b.haveRTPTransit = false
 		b.rtpJitter = 0
+		b.rate = rateMeter{}
 		b.reportedFormatChanges = map[api.TrackID]int{}
 	}
 }
@@ -396,6 +401,9 @@ func (b *branch) read(ctx context.Context, conn *net.UDPConn, session *demux.Ses
 			return fmt.Errorf("ingest: reading %s: %w", b.input.Address, err)
 		}
 		arrival := b.options.Clock.Now()
+		if bits, packets, ready := b.rate.observe(read, arrival); ready {
+			b.report.IngestRate(b.input.Name, bits, packets, arrival)
+		}
 
 		units = units[:0]
 		for _, datagram := range b.depacketize(buffer[:read], arrival) {

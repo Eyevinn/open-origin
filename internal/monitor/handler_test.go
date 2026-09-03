@@ -283,17 +283,23 @@ type dependencies struct {
 // body below is a deterministic function of its inputs.
 func control(
 	t *testing.T, load func(...config.Source) (*config.Config, error), channels scripted,
+	tune ...func(*Options),
 ) (http.Handler, dependencies) {
 	t.Helper()
 	// The bodies below are about what the control surface says, not about who
 	// may hear it, so they run the shape a loopback node runs: the guard is
 	// mounted and lets everything through. The credential is varied in
 	// auth_test.go, which is where MON-10's questions are asked.
-	return controlWith(t, load, channels, unguardedAuth(t, io.Discard))
+	return controlWith(t, load, channels, unguardedAuth(t, io.Discard), tune...)
 }
 
+// controlWith builds the handler with a given guard, and with any number of
+// further adjustments to the Options — which is how a test that needs a preview
+// decoder or a timeline gets one without every other test growing a parameter
+// for it.
 func controlWith(
 	t *testing.T, load func(...config.Source) (*config.Config, error), channels scripted, auth *Auth,
+	tune ...func(*Options),
 ) (http.Handler, dependencies) {
 	t.Helper()
 
@@ -310,7 +316,7 @@ func controlWith(
 	deps.Health = NewHealth(deps.Clock)
 	deps.Metrics.RegisterChannels(channels)
 
-	handler := NewControlHandler(Options{
+	options := Options{
 		Store:     deps.Store,
 		Channels:  channels,
 		Health:    deps.Health,
@@ -319,8 +325,11 @@ func controlWith(
 		Clock:     deps.Clock,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:      auth,
-	})
-	return handler, deps
+	}
+	for _, adjust := range tune {
+		adjust(&options)
+	}
+	return NewControlHandler(options), deps
 }
 
 // do drives one request. headers are name/value pairs; the peer address is

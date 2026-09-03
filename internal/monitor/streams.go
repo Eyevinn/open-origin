@@ -3,6 +3,7 @@ package monitor
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,15 @@ type nodeFacts struct {
 	Role       string `json:"role"`
 	HAProfile  string `json:"ha_profile"`
 	Generation uint64 `json:"generation"`
+
+	// At is the instant this whole snapshot was read, on the injected clock. It
+	// is stated rather than left implicit because every relative age a reader
+	// computes — how long a channel has been on filler, how long since it
+	// entered its lifecycle — has to be measured from *this* instant and not
+	// from the reader's own clock. Two encodings of one snapshot (this body and
+	// the page MON-3 renders) that each read a clock of their own would be two
+	// snapshots that disagree about when they were taken.
+	At string `json:"at"`
 }
 
 type channelState struct {
@@ -88,6 +98,21 @@ type channelState struct {
 	// which is a different thing from an age of zero.
 	HeartbeatAgeMS *int64 `json:"heartbeat_age_ms,omitempty"`
 
+	// Tracks is the Configuration's declared track set with what each track is
+	// doing, ordered by track id. It is the question FreshnessSeconds above
+	// cannot answer: a declared track that has never produced is missing from
+	// that map entirely, indistinguishable there from a track the Configuration
+	// never declared — and "the ladder declares four renditions and three are
+	// producing" is the first thing an operator wants about a DEGRADED channel
+	// (MON-11). Empty until a Configuration opens, because before then the
+	// channel has no declared tracks to list.
+	Tracks []trackState `json:"tracks,omitempty"`
+
+	// Inputs is what is arriving on each of the channel's inputs, ordered by
+	// input name (MON-3). Empty until an input has delivered a full meter
+	// window.
+	Inputs []inputState `json:"inputs,omitempty"`
+
 	// Service is what the multiplex publishes about the service this channel's
 	// stream carries (DEMUX-6, MON-5). It is absent — not present and empty —
 	// until an SDT has been read, which is the same distinction HeartbeatAgeMS
@@ -100,7 +125,54 @@ type channelState struct {
 	Programme *programmeBlock `json:"programme,omitempty"`
 
 	ConfigHash string `json:"config_hash"`
+
+	// Since is when the channel entered its *lifecycle*; StateSince is when it
+	// entered its content State. The two are separate for the reason the two
+	// axes are: a channel that has been running for six hours and on slate for
+	// forty seconds has one answer to "since when" per axis, and the second is
+	// the one an operator is asking for. StateSince is absent for a channel no
+	// stage has reported on.
 	Since      string `json:"since"`
+	StateSince string `json:"state_since,omitempty"`
+}
+
+// trackState is one declared track: whether it is producing, and how much of
+// what it has produced came from the generator rather than the ingest.
+//
+// Freshness is deliberately not repeated here. It is already in the channel's
+// FreshnessSeconds map, keyed by exactly these ids, and one fact written twice
+// in one body is one fact that can be written two ways; the renderer that wants
+// both reads the map (see channelState.FreshnessOf).
+type trackState struct {
+	ID string `json:"id"`
+
+	// Producing is whether the track is currently landing media. Both values are
+	// carried, unlike freshness: the declared track set is known the moment a
+	// Configuration opens, so a present false is a fact and not an absence.
+	Producing bool `json:"producing"`
+
+	// Filled is how many of this track's segments the slate generator produced
+	// instead of the ingest (GEN-4), absent until the first one. Read beside the
+	// channel's state it is what a partial loss looks like from the outside:
+	// video's count climbing while audio's stays where it was.
+	Filled int64 `json:"filled,omitempty"`
+}
+
+// inputState is one input's last arrival reading (MON-3).
+//
+// The two rates travel with the instant they were measured at and with the
+// staleness verdict drawn from it, for the reason serviceBlock's do: an input
+// that goes silent publishes no further reading, so a rate served without its
+// age would leave a dead multicast group's last healthy number standing on a
+// screen as current.
+type inputState struct {
+	Name string `json:"name"`
+
+	BitsPerSecond      float64 `json:"bits_per_second"`
+	DatagramsPerSecond float64 `json:"datagrams_per_second"`
+
+	ObservedAt string `json:"observed_at"`
+	Stale      bool   `json:"stale"`
 }
 
 // serviceBlock is the SDT readout: who this stream says it is, when it last said
@@ -167,16 +239,44 @@ type programmeEntry struct {
 // them.
 const serviceStaleAfter = 30 * time.Second
 
+// rateStaleAfter is how long an input's arrival reading stands before it is
+// served with a stale flag.
+//
+// It is much shorter than serviceStaleAfter above because the thing being
+// measured repeats far faster: the meter closes a window every second, so five
+// is five consecutive windows with nothing in them — a quarter of the loss
+// timeout a channel switches to filler on, which is what keeps the page's
+// account of the input ahead of the channel's own reaction to it rather than
+// behind it.
+const rateStaleAfter = 5 * time.Second
+
 func (h *controlHandler) getStreams(w http.ResponseWriter, _ *http.Request) {
+	h.writeJSON(w, http.StatusOK, h.snapshot())
+}
+
+// snapshot is the node's read-only picture of itself, and it is deliberately one
+// function with two callers: /api/streams marshals it, and the page MON-3 asks
+// for renders it (page.go). The body and the page are two encodings of one
+// value, so a field that appears on one and not the other is a template that
+// does not compile rather than a surface that has quietly drifted.
+//
+// The clock is read exactly once, here, and handed to the health store rather
+// than read again inside it. Everything downstream that needs "now" — a
+// staleness verdict, a time in state, an age on a page — measures from this one
+// instant, which is what makes the answer reproducible under ?nowMS and what
+// stops one rendering of one snapshot contradicting itself.
+func (h *controlHandler) snapshot() streamsResponse {
 	cfg, generation := h.store.Current()
 	states := h.channels.Snapshot()
-	content := h.health.Content()
+	at := h.clock.Now()
+	content := h.health.ContentAsOf(at)
 
 	response := streamsResponse{
 		Node: nodeFacts{
 			Role:       cfg.Node.Role,
 			HAProfile:  cfg.Node.HAProfile(),
 			Generation: generation,
+			At:         at.UTC().Format(time.RFC3339),
 		},
 		Channels: make([]channelState, 0, len(states)),
 	}
@@ -184,8 +284,7 @@ func (h *controlHandler) getStreams(w http.ResponseWriter, _ *http.Request) {
 		response.Channels = append(response.Channels,
 			renderChannel(state, contentOf(content, state.ID), cfg.Readiness))
 	}
-
-	h.writeJSON(w, http.StatusOK, response)
+	return response
 }
 
 func renderChannel(state hub.State, content ContentHealth, policy config.ReadinessConfig) channelState {
@@ -199,6 +298,9 @@ func renderChannel(state hub.State, content ContentHealth, policy config.Readine
 		ConfigHash: state.ConfigHash,
 		Since:      state.Since.UTC().Format(time.RFC3339),
 	}
+	if !content.StateSince.IsZero() {
+		rendered.StateSince = content.StateSince.UTC().Format(time.RFC3339)
+	}
 	if len(content.Freshness) > 0 {
 		rendered.FreshnessSeconds = make(map[string]float64, len(content.Freshness))
 		for track, age := range content.Freshness {
@@ -209,9 +311,65 @@ func renderChannel(state hub.State, content ContentHealth, policy config.Readine
 		age := state.HeartbeatAge.Milliseconds()
 		rendered.HeartbeatAgeMS = &age
 	}
+	rendered.Tracks = renderTracks(content)
+	rendered.Inputs = renderInputs(content)
 	rendered.Service = renderService(content)
 	rendered.Programme = renderProgramme(content)
 	return rendered
+}
+
+// FreshnessOf is how long ago one track last completed a segment, or nil for a
+// track that never has.
+//
+// It is a method rather than something a renderer indexes the map with, because
+// indexing a Go map for a missing key yields a zero — and a freshness of zero is
+// "perfectly fresh", which is the exact opposite of what an absent entry means.
+// A pointer rather than a second boolean return for a duller reason: a template
+// cannot destructure two results, and this is the one caller.
+func (c channelState) FreshnessOf(track string) *float64 {
+	age, produced := c.FreshnessSeconds[track]
+	if !produced {
+		return nil
+	}
+	return &age
+}
+
+// renderTracks is the declared track set, ordered by id so the page and the body
+// list a ladder the same way on every read.
+func renderTracks(content ContentHealth) []trackState {
+	if len(content.Declared) == 0 {
+		return nil
+	}
+	tracks := make([]trackState, 0, len(content.Declared))
+	for track, producing := range content.Declared {
+		tracks = append(tracks, trackState{
+			ID:        string(track),
+			Producing: producing,
+			Filled:    content.Filled[track],
+		})
+	}
+	slices.SortFunc(tracks, func(a, b trackState) int { return strings.Compare(a.ID, b.ID) })
+	return tracks
+}
+
+// renderInputs is the arrival readings, judged stale against the snapshot's own
+// instant and never against a clock read while the response is being written —
+// the rule goneStale states for the service block, and for the same reason.
+func renderInputs(content ContentHealth) []inputState {
+	if len(content.Inputs) == 0 {
+		return nil
+	}
+	inputs := make([]inputState, 0, len(content.Inputs))
+	for _, rate := range content.Inputs {
+		inputs = append(inputs, inputState{
+			Name:               rate.Name,
+			BitsPerSecond:      rate.Bits,
+			DatagramsPerSecond: rate.Packets,
+			ObservedAt:         rate.At.UTC().Format(time.RFC3339),
+			Stale:              content.At.Sub(rate.At) > rateStaleAfter,
+		})
+	}
+	return inputs
 }
 
 // renderService is the SDT readout, or nil for a stream that has never carried
@@ -324,6 +482,24 @@ func contentOf(content map[api.ChannelID]ContentHealth, id api.ChannelID) Conten
 		reading.State = ChannelStopped
 	}
 	return reading
+}
+
+// snapshotInstant is when the snapshot was read, parsed back out of the node
+// block for the renderers that need to subtract from it.
+//
+// Parsed rather than carried alongside as a time.Time, deliberately: the string
+// in the body is what an operator reading the JSON sees, so anything the page
+// computes is computed from the same value, to the same second, and a page that
+// disagreed with the body about the instant would be a page rendered from
+// something other than this snapshot. A malformed value cannot occur — this
+// package writes it — and yields the zero instant, which renders as "unknown"
+// rather than as a wildly wrong age.
+func (s streamsResponse) snapshotInstant() time.Time {
+	at, err := time.Parse(time.RFC3339, s.Node.At)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
 }
 
 // notReady reports what is holding readiness down, or an empty string when this

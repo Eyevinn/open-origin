@@ -1,0 +1,78 @@
+
+<meta http-equiv="refresh" content="5">
+<title>fluxpackr — channels</title>
+<link rel="stylesheet" href="/ui.css">
+
+<header>
+  <h1><a href="/">fluxpackr</a></h1>
+  <dl class="node">
+    <dt>role</dt><dd>all-in-one</dd>
+    <dt>HA profile</dt><dd>standalone</dd>
+    <dt>generation</dt><dd>1</dd>
+    <dt>read at</dt><dd>2026-08-14 11:00:40Z</dd>
+  </dl>
+</header>
+
+<main>
+
+<section>
+<table class="channels">
+  <thead>
+    <tr>
+      <th>channel</th>
+      <th>lifecycle</th>
+      <th>content</th>
+      <th>in state</th>
+      <th>restarts</th>
+      <th>config</th>
+      <th>heartbeat</th>
+      <th>ready</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="/?channel=ch-a">ch-a</a></td>
+      <td><span class="lifecycle running">running</span></td>
+      <td><span class="state FILLER">FILLER</span></td>
+      <td class="age">40.0s ago</td>
+      <td class="n">2</td>
+      <td><code>a12f9c04</code></td>
+      <td class="age">412ms</td>
+      <td><span class="verdict no">not ready</span></td>
+    </tr>
+    <tr>
+      <td><a href="/?channel=ch-silent">ch-silent</a></td>
+      <td><span class="lifecycle running">running</span></td>
+      <td><span class="state STOPPED">STOPPED</span></td>
+      <td class="age">—</td>
+      <td class="n">0</td>
+      <td><code>7f3b1d55</code></td>
+      <td class="age"><span class="never">never</span></td>
+      <td><span class="verdict no">not ready</span></td>
+    </tr>
+    <tr>
+      <td><a href="/?channel=ch-z">ch-z</a></td>
+      <td><span class="lifecycle rejected">rejected</span></td>
+      <td><span class="state STOPPED">STOPPED</span></td>
+      <td class="age">—</td>
+      <td class="n">0</td>
+      <td><code>d3391f70</code></td>
+      <td class="age"><span class="never">never</span></td>
+      <td><span class="verdict no">not ready</span></td>
+    </tr>
+    <tr class="because"><td colspan="8"><span class="reason">ch-z: at_capacity: this node is configured for 4 channels and already runs 4</span></td></tr>
+  </tbody>
+</table>
+<p class="note">
+  <b>ready</b> is this channel's own verdict under the node's readiness policy,
+  not the node's answer — a channel to steer away from is not necessarily a node
+  to drain, and a rejected channel is not ready while holding nothing down
+  (MON-14).
+</p>
+</section>
+</main>
+
+<footer>
+  This page is read-only. Editing a channel config is MON-9's transactional,
+  CUE-validated path and is not in this build. Refreshes every 5s.
+</footer>

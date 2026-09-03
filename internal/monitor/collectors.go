@@ -104,6 +104,9 @@ type healthCollector struct {
 	clockSkew     *prometheus.Desc
 	avDrift       *prometheus.Desc
 	ingestJitter  *prometheus.Desc
+	ingestBitrate *prometheus.Desc
+	ingestPackets *prometheus.Desc
+	ingestRateAge *prometheus.Desc
 	reordered     *prometheus.Desc
 	formatChanges *prometheus.Desc
 
@@ -201,6 +204,21 @@ func newHealthCollector(health *Health) *healthCollector {
 		ingestJitter: prometheus.NewDesc(
 			"fluxpackr_ingest_jitter_seconds",
 			"RFC 3550 interarrival jitter estimate for an RTP input. Absent for plain UDP and before a second RTP packet.",
+			[]string{"channel", "input"}, nil,
+		),
+		ingestBitrate: prometheus.NewDesc(
+			"fluxpackr_ingest_bitrate_bps",
+			"What one input was delivering when its meter's window last closed, in bits per second. It is a reading and not a live rate: an input that goes silent publishes no further reading, so the series holds its last value and fluxpackr_ingest_rate_age_seconds beside it says how long ago that was. Absent until the input has delivered a full window.",
+			[]string{"channel", "input"}, nil,
+		),
+		ingestPackets: prometheus.NewDesc(
+			"fluxpackr_ingest_datagrams_per_second",
+			"Datagrams arriving on one input over the same window fluxpackr_ingest_bitrate_bps is measured on.",
+			[]string{"channel", "input"}, nil,
+		),
+		ingestRateAge: prometheus.NewDesc(
+			"fluxpackr_ingest_rate_age_seconds",
+			"How long ago the input's meter last closed a window, at scrape time. This is what separates an input arriving at zero bits per second from an input that is not arriving at all: the bitrate series alone cannot, because a silent input stops publishing rather than publishing a zero.",
 			[]string{"channel", "input"}, nil,
 		),
 		reordered: prometheus.NewDesc(
@@ -349,6 +367,12 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		if channel.hasAVDrift {
 			out <- prometheus.MustNewConstMetric(c.avDrift, prometheus.GaugeValue, channel.avDrift.Seconds(), name)
+		}
+		for input, rate := range channel.ingestRate {
+			out <- prometheus.MustNewConstMetric(c.ingestBitrate, prometheus.GaugeValue, rate.Bits, name, input)
+			out <- prometheus.MustNewConstMetric(c.ingestPackets, prometheus.GaugeValue, rate.Packets, name, input)
+			out <- prometheus.MustNewConstMetric(c.ingestRateAge, prometheus.GaugeValue,
+				now.Sub(rate.At).Seconds(), name, input)
 		}
 		for input, jitter := range channel.ingestJitter {
 			out <- prometheus.MustNewConstMetric(c.ingestJitter, prometheus.GaugeValue, jitter.Seconds(), name, input)

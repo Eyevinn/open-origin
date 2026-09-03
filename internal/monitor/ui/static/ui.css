@@ -1,0 +1,118 @@
+/* The one stylesheet. No font is fetched, no reset is imported, nothing here
+   comes from anywhere but this file: the page has to render identically on a
+   node with no route to the internet, which is the deployment SEC-1 describes.
+
+   The palette carries one meaning and one only: a colour on this page says
+   "this is not the ordinary case". LIVE and "ready" are deliberately plain,
+   because a page where everything is coloured is a page where nothing is. */
+
+:root {
+  color-scheme: light dark;
+  --ink: #16191d;
+  --dim: #667080;
+  --rule: #d8dde3;
+  --ground: #fbfcfd;
+  --panel: #ffffff;
+  --bad: #a3231b;
+  --warn: #8a5a00;
+  --good: #1c6b3a;
+  --accent: #1b4f8f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #e6e9ee;
+    --dim: #98a2b3;
+    --rule: #2b3138;
+    --ground: #14171b;
+    --panel: #1b1f24;
+    --bad: #ff8a80;
+    --warn: #ffc266;
+    --good: #7ee0a1;
+    --accent: #8fc0ff;
+  }
+}
+
+body {
+  margin: 0;
+  padding: 1.5rem;
+  background: var(--ground);
+  color: var(--ink);
+  font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+a { color: var(--accent); }
+
+h1 { font-size: 1.15rem; margin: 0 0 .5rem; }
+h1 a { text-decoration: none; }
+h1 .sep { color: var(--dim); }
+h2 { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
+     color: var(--dim); margin: 0 0 .5rem; font-weight: 600; }
+
+header { border-bottom: 1px solid var(--rule); padding-bottom: .75rem; margin-bottom: 1rem; }
+
+dl.node { display: flex; flex-wrap: wrap; gap: 0 1.5rem; margin: 0; }
+dl.node dt { color: var(--dim); }
+dl.node dt::after { content: ":"; }
+dl.node dd { margin: 0 0 0 .35rem; }
+dl.node dt, dl.node dd { display: inline-block; }
+
+section { background: var(--panel); border: 1px solid var(--rule); border-radius: 3px;
+          padding: .85rem 1rem; margin-bottom: 1rem; }
+
+/* Sized by content and not stretched to the panel. A table set to 100% width
+   spreads four columns across a screen, which puts a metre of whitespace
+   between an input's name and its bitrate — found by looking at the page. */
+table { border-collapse: collapse; width: auto; max-width: 100%; }
+th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid var(--rule);
+         vertical-align: top; }
+th { color: var(--dim); font-weight: 600; font-size: .78rem;
+     letter-spacing: .05em; text-transform: uppercase; }
+tbody tr:last-child td { border-bottom: 0; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+th, td.n, td.age { white-space: nowrap; }
+.verdict, .state, .lifecycle { white-space: nowrap; }
+
+/* An admission reason is a sentence, and a sentence in a column is a column as
+   wide as the sentence. It gets its own full-width row under the channel it
+   belongs to. */
+tr.because td { border-bottom: 1px solid var(--rule); padding-top: 0; }
+tr.because .reason { max-width: 60rem; display: inline-block; }
+
+/* Only the states that are not the ordinary case are coloured. FILLER is a
+   channel doing the right thing about a dead input, so it is a warning and not
+   an error; DEGRADED and STOPPED are neither. */
+.state, .lifecycle, .verdict, .kind {
+  font-weight: 600; letter-spacing: .04em; font-size: .8rem;
+}
+.state.FILLER, .lifecycle.starting { color: var(--warn); }
+.state.DEGRADED, .state.STOPPED, .lifecycle.failed, .lifecycle.rejected { color: var(--bad); }
+.verdict.no { color: var(--bad); }
+.verdict.yes { color: var(--good); }
+.kind { color: var(--dim); }
+
+.reason { color: var(--bad); font-size: .8rem; margin-top: .2rem; max-width: 46rem; }
+.never, .dim { color: var(--dim); }
+.warn { color: var(--warn); font-weight: 600; }
+tr.stale td, dl.stale dd, dl.stale dt { opacity: .65; }
+
+section.summary dl, section.service dl { display: grid;
+  grid-template-columns: max-content 1fr; gap: .2rem .9rem; margin: 0 0 .5rem; }
+section.summary dt, section.service dt { color: var(--dim); }
+section.summary dd, section.service dd { margin: 0; }
+
+/* Bounded. At full size the picture pushed every number on the page below the
+   fold, which is the wrong thing to put first on a page an operator opens
+   because something is wrong. */
+section.preview img { max-width: 32rem; width: 100%; border: 1px solid var(--rule); display: block; }
+
+/* The preview's own refusals get a sentence, never a broken-image icon: 501 and
+   503 are both normal answers on a healthy node (MON-4). */
+p.explain { margin: 0; max-width: 46rem; }
+p.explain b { color: var(--warn); }
+
+p.empty { color: var(--dim); margin: 0; max-width: 46rem; }
+p.note { color: var(--dim); font-size: .8rem; margin: .6rem 0 0; max-width: 52rem; }
+
+footer { color: var(--dim); font-size: .8rem; border-top: 1px solid var(--rule);
+         padding-top: .6rem; max-width: 52rem; }

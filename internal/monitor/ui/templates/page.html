@@ -1,0 +1,30 @@
+{{- /*
+The shell every view shares: the node's own identity, when the snapshot was
+read, and then either the channel list or one channel's detail.
+
+One file with a branch rather than two parsed template sets, because there are
+exactly two views and they share a header; a second set would be a second place
+to keep the header in step with itself.
+*/}}
+<meta http-equiv="refresh" content="{{refresh}}">
+<title>fluxpackr — {{if .Channel}}{{.Channel.ID}}{{else}}channels{{end}}</title>
+<link rel="stylesheet" href="{{css}}">
+
+<header>
+  <h1><a href="/">fluxpackr</a>{{if .Channel}} <span class="sep">/</span> {{.Channel.ID}}{{end}}</h1>
+  <dl class="node">
+    <dt>role</dt><dd>{{.Snapshot.Node.Role}}</dd>
+    <dt>HA profile</dt><dd>{{.Snapshot.Node.HAProfile}}</dd>
+    <dt>generation</dt><dd>{{.Snapshot.Node.Generation}}</dd>
+    <dt>read at</dt><dd>{{stamp .Snapshot.Node.At}}</dd>
+  </dl>
+</header>
+
+<main>
+{{if .Channel}}{{template "detail" .}}{{else}}{{template "list" .}}{{end}}
+</main>
+
+<footer>
+  This page is read-only. Editing a channel config is MON-9's transactional,
+  CUE-validated path and is not in this build. Refreshes every {{refresh}}s.
+</footer>

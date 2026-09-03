@@ -38,6 +38,17 @@ type Reporter interface {
 	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
 	IngestJitter(input string, jitter time.Duration)
 
+	// IngestRate reports what is arriving on one input, measured over the
+	// meter's own window: bits per second and datagrams per second, with the
+	// instant the window closed.
+	//
+	// The instant is a parameter for the reason ServiceObserved's is. An input
+	// that goes silent publishes no further reading, so the last one stands —
+	// and how long ago it was taken is the whole of what separates "arriving at
+	// zero" from "not arriving". The consumer decides how old is too old; this
+	// side only says when.
+	IngestRate(input string, bits, packets float64, at time.Time)
+
 	// FormatChanged reports parameter-set changes after a track's opening epoch.
 	FormatChanged(track api.TrackID, n int)
 
@@ -91,6 +102,12 @@ func (r report) Reordered(input string, n int) {
 func (r report) IngestJitter(input string, jitter time.Duration) {
 	if r.to != nil {
 		r.to.IngestJitter(input, jitter)
+	}
+}
+
+func (r report) IngestRate(input string, bits, packets float64, at time.Time) {
+	if r.to != nil {
+		r.to.IngestRate(input, bits, packets, at)
 	}
 }
 
