@@ -279,7 +279,11 @@ func Timescales(kind paramsets.TrackKind) int64 {
 // Once per track, like every other announcement on this path. A corrupt input
 // produces one refusal per segment, and a line per segment is a log nobody reads.
 func announceRefusals(report monitor.Reporter, log *slog.Logger, channel api.ChannelID) monitor.Reporter {
-	if log == nil {
+	// A node with no health store has nothing to forward to, and the packager's
+	// contract for a nil Reporter is already "nothing is reported". Wrapping the
+	// nil would promise more: every method the wrapper does not define becomes a
+	// call on a nil embedded interface.
+	if report == nil || log == nil {
 		return report
 	}
 	return &refusalAnnouncer{

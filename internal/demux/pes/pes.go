@@ -38,13 +38,6 @@ type Packet struct {
 	// PES packet.
 	Start bool
 
-	// RandomAccessIndicator is the adaptation field's random_access_indicator.
-	// It is a transport-level hint and deliberately not the last word: for video
-	// the authority on whether a decoder can start at an access unit is the
-	// bitstream, because an encoder is free to set the bit on a packet that
-	// carries no IDR.
-	RandomAccessIndicator bool
-
 	// Discontinuity is the adaptation field's discontinuity_indicator — the one
 	// spec bit that covers both a continuity-counter break and a PCR clock
 	// discontinuity (DEMUX-1).
@@ -66,10 +59,8 @@ type Frame struct {
 	// StreamID is the PES stream_id.
 	StreamID uint8
 
-	// RandomAccessIndicator and Discontinuity are the indicators from the packet
-	// that opened this frame.
-	RandomAccessIndicator bool
-	Discontinuity         bool
+	// Discontinuity is the indicator from the packet that opened this frame.
+	Discontinuity bool
 
 	// Payload is the PES packet's data — the header and its optional fields
 	// removed. It is this package's own memory and the caller may keep it.
@@ -87,7 +78,6 @@ type Assembler struct {
 
 	buf     []byte
 	open    bool
-	rai     bool
 	discont bool
 }
 
@@ -124,7 +114,7 @@ func (a *Assembler) Add(p Packet) (Frame, bool, error) {
 	frame, complete, err := a.close()
 
 	a.buf, a.open = a.buf[:0], true
-	a.rai, a.discont = p.RandomAccessIndicator, p.Discontinuity
+	a.discont = p.Discontinuity
 	if appendErr := a.append(p.Payload); appendErr != nil {
 		// The new frame is already over its bound. The closed one is still good
 		// and is handed over with the error beside it, because dropping a valid
@@ -146,7 +136,7 @@ func (a *Assembler) Flush() (Frame, bool, error) {
 // packaging them as one would put a corrupt frame on the grid rather than a
 // missing one.
 func (a *Assembler) Reset() {
-	a.buf, a.open, a.rai, a.discont = a.buf[:0], false, false, false
+	a.buf, a.open, a.discont = a.buf[:0], false, false
 }
 
 // Buffered is how many bytes the frame in progress holds. It is the queue depth
@@ -195,11 +185,10 @@ func (a *Assembler) close() (Frame, bool, error) {
 	}
 
 	frame := Frame{
-		StreamID:              header.StreamId(),
-		RandomAccessIndicator: a.rai,
-		Discontinuity:         a.discont,
-		HasPTS:                header.HasPTS(),
-		Payload:               header.Data(),
+		StreamID:      header.StreamId(),
+		Discontinuity: a.discont,
+		HasPTS:        header.HasPTS(),
+		Payload:       header.Data(),
 	}
 	if frame.HasPTS {
 		frame.PTS = int64(header.PTS() % uint64(ptsWrap))

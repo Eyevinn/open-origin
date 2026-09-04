@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"path"
 	"regexp"
@@ -660,6 +661,7 @@ func checkChannels(cfg *Config) error {
 		}
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
+		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
 	}
 	if len(out.Fields) == 0 {
 		return nil
@@ -764,6 +766,32 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 				continue
 			}
 			declaredOn[track.Name] = name
+		}
+	}
+	return out
+}
+
+// checkAddresses refuses a source allowlist on a unicast input.
+//
+// The allowlist is implemented as a source-specific multicast join (ING-3): the
+// kernel filters senders on the group. A unicast input performs no join, so the
+// field would be accepted, carried, and silently filter nothing — and an operator
+// who named sources would believe in a protection the socket does not have. The
+// group has to be a literal address for the same reason the join needs one.
+func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
+	var out []FieldError
+	for _, name := range channel.InputNames() {
+		address := channel.Inputs[name].Address
+		if len(address.AllowSources) == 0 {
+			continue
+		}
+		if ip := net.ParseIP(address.Host); ip == nil || !ip.IsMulticast() {
+			out = append(out, FieldError{
+				Path: prefix + "inputs." + name + ".address.allowSources",
+				Msg: fmt.Sprintf("names sources for %q, which is not a multicast group: the allowlist "+
+					"is a source-specific join the kernel filters, so on a unicast input it would "+
+					"silently filter nothing", address.Host),
+			})
 		}
 	}
 	return out

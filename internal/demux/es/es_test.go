@@ -103,6 +103,22 @@ func TestRepeatedParameterSetsDoNotOpenASecondEpoch(t *testing.T) {
 	}
 }
 
+func TestARepeatedParameterSetSubsetDoesNotOpenASecondEpoch(t *testing.T) {
+	parser := NewAVC(1 << 20)
+
+	var units []api.MediaUnit
+	if _, err := parser.Parse(videoFrame(annexB(aud, sps, pps, idr)), &units); err != nil {
+		t.Fatalf("the first access unit: %v", err)
+	}
+	sets, err := parser.Parse(videoFrame(annexB(aud, sps, idr)), &units)
+	if err != nil {
+		t.Fatalf("the access unit repeating only the SPS: %v", err)
+	}
+	if sets != nil || units[1].ParamSets != nil {
+		t.Error("an unchanged SPS repeated without the PPS opened a new epoch")
+	}
+}
+
 func TestAChangedSequenceParameterSetOpensANewEpoch(t *testing.T) {
 	parser := NewAVC(1 << 20)
 

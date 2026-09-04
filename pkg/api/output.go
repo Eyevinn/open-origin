@@ -9,14 +9,14 @@ import "time"
 //
 // ADR-0004's two boundary kinds land on opposite sides of that line, which is
 // the clearest test that it is cut in the right place. A new Interval — an
-// anchor break, a deliberate key rotation — is StartPeriod on the writer: same
+// anchor break, a deliberate key rotation — is StartInterval on the writer: same
 // grid, same storage namespace, a rendering decision. A new Configuration
 // changes the configID and therefore the store's key namespace: a storage
 // decision the writer surfaces but does not own, and one that ends its session.
 //
 // Rejected: making the packager write the store directly with OutputWriter as a
 // read-side view only. It matches ARC-4's stateless-view signature, but deletes
-// BeginSegment and StartPeriod from the write path, leaving protocol boundary
+// BeginSegment and StartInterval from the write path, leaving protocol boundary
 // decisions with no home.
 
 // Protocol names a delivery protocol. It is a string because it appears in
@@ -36,16 +36,17 @@ const (
 	ProtocolHLS  Protocol = "hls"
 )
 
-// PeriodBoundary is what the packager tells the writer when a new Interval
+// IntervalBoundary is what the packager tells the writer when a new Interval
 // begins: the new Interval's identity and anchor, and why the previous one
 // ended.
 //
-// The type is named for what a DASH manifest may render it as — a period — and
-// the name stops there deliberately. The underlying span is an Interval
-// (CONTEXT.md), and whether a boundary becomes a DASH Period, an HLS
-// discontinuity tag, or nothing visible at all is the writer's decision to make
-// per protocol: PKG-14 keeps ad breaks on the single-period grid, while DRM-6's
-// key rotation does produce a period in DASH.
+// The type is named for the span it bounds — CONTEXT.md's Interval — and not
+// for any protocol's rendering of it, because the rendering is the writer's
+// decision to make per protocol: a boundary may become a DASH Period, an HLS
+// discontinuity tag, or nothing visible at all. PKG-14 keeps ad breaks on the
+// single-period grid, DRM-6's key rotation does produce a period in DASH, and
+// this build's DASH documents mint their Periods at Configuration boundaries —
+// which is exactly why the signal cannot be named after one protocol's answer.
 //
 // Stability: frozen
 //
@@ -55,7 +56,7 @@ const (
 // AD-12 (program boundaries and blackout), DRM-6 (key rotation emits a period
 // change and a per-period PSSH), TIME-8 (a re-anchor is a boundary with a new
 // anchor), MEDIA-4 (the Interval model this signals).
-type PeriodBoundary struct {
+type IntervalBoundary struct {
 	// IntervalID is the Interval beginning at this boundary.
 	IntervalID IntervalID
 
@@ -98,9 +99,9 @@ type OutputWriter interface {
 	// segment until it is completed.
 	BeginSegment(track TrackID, seg int64) (SegmentWriter, error)
 
-	// StartPeriod signals a new Interval: the writer closes the open one on the
+	// StartInterval signals a new Interval: the writer closes the open one on the
 	// timeline, opens the new one, and decides what each protocol renders.
-	StartPeriod(boundary PeriodBoundary) error
+	StartInterval(boundary IntervalBoundary) error
 
 	// RemoveSegment drops a segment from what the manifests list and from the
 	// store.

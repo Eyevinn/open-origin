@@ -28,10 +28,14 @@ const (
 // datagramSize is 7 × 188, the standard transport-stream-over-UDP payload: seven
 // packets, and small enough that the datagram stays under a 1500-byte MTU. The read
 // buffer is larger so an oversized datagram is refused as one rather than silently
-// truncated into a stream that resumes mid-packet.
+// truncated into a stream that resumes mid-packet — and one byte past a multiple of
+// 188, because the kernel truncates to the buffer's length and a cut landing on a
+// whole number of packets would parse as a transport stream that happens to end
+// early. On the odd length the truncation is caught by the same check that refuses
+// a stray datagram.
 const (
 	datagramSize   = 7 * demux.PacketSize
-	readBufferSize = 4 * datagramSize
+	readBufferSize = 4*datagramSize + 1
 
 	// socketBuffer is the kernel receive buffer. It is large deliberately: a 6
 	// Mbps feed overruns the default within a scheduling hiccup, and the loss

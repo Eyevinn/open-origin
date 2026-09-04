@@ -850,9 +850,9 @@ func (w *recordingWriter) BeginSegment(track api.TrackID, seg int64) (api.Segmen
 	return &recordingSegmentWriter{recorded: recorded, writer: w, track: track, seg: seg}, nil
 }
 
-func (w *recordingWriter) StartPeriod(api.PeriodBoundary) error   { return nil }
-func (w *recordingWriter) RemoveSegment(api.TrackID, int64) error { return nil }
-func (w *recordingWriter) Close() error                           { return nil }
+func (w *recordingWriter) StartInterval(api.IntervalBoundary) error { return nil }
+func (w *recordingWriter) RemoveSegment(api.TrackID, int64) error   { return nil }
+func (w *recordingWriter) Close() error                             { return nil }
 func (w *recordingWriter) Manifest(api.Protocol, int64) ([]byte, string, error) {
 	return nil, "", nil
 }

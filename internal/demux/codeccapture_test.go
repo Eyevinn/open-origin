@@ -496,7 +496,7 @@ func (w *captureWriter) BeginSegment(_ api.TrackID, seg int64) (api.SegmentWrite
 	return captured, nil
 }
 
-func (w *captureWriter) StartPeriod(api.PeriodBoundary) error { return nil }
+func (w *captureWriter) StartInterval(api.IntervalBoundary) error { return nil }
 func (w *captureWriter) RemoveSegment(api.TrackID, int64) error {
 	return nil
 }

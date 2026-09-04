@@ -134,9 +134,6 @@ func (p *AVC) epoch(sps, pps [][]byte) (*api.ParamSets, error) {
 	if len(sps) == 0 && len(pps) == 0 {
 		return nil, nil
 	}
-	if p.announced && slices.EqualFunc(sps, p.sps, bytes.Equal) && slices.EqualFunc(pps, p.pps, bytes.Equal) {
-		return nil, nil
-	}
 
 	// A change to one half is still a change, but a first epoch needs both: an
 	// init segment cannot be written from an SPS with no PPS.
@@ -148,6 +145,15 @@ func (p *AVC) epoch(sps, pps [][]byte) (*api.ParamSets, error) {
 		next.pps = p.pps
 	}
 	if len(next.sps) == 0 || len(next.pps) == 0 {
+		return nil, nil
+	}
+
+	// Compared after the carry-forward, not before: an access unit repeating one
+	// unchanged half is the epoch in force restated, not a change. The HEVC path
+	// orders it the same way.
+	if p.announced &&
+		slices.EqualFunc(next.sps, p.sps, bytes.Equal) &&
+		slices.EqualFunc(next.pps, p.pps, bytes.Equal) {
 		return nil, nil
 	}
 

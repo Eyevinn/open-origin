@@ -64,8 +64,8 @@ type ProgramID string
 //
 // Stability: frozen
 //
-// Designed against: ARC-3 (channel state change is one of the nine event
-// kinds a manifest regeneration depends on), MON-11 (state transitions are
+// Designed against: ARC-3 (channel state change is one of the event kinds a
+// manifest regeneration depends on), MON-11 (state transitions are
 // observable), GEN-7 (input-loss switchover is a state change a view has to be
 // able to read).
 type ChannelState string
@@ -323,21 +323,21 @@ const (
 	EventSegmentsMissing EventType = "segments.missing"
 )
 
-// EventKind is the coarse ARC-3 taxonomy: the nine families the eleven event
-// types fall into, for a consumer that wants "every key event" without
-// enumerating which types those are.
+// EventKind is the coarse ARC-3 taxonomy: the families the event types fall
+// into, for a consumer that wants "every key event" without enumerating which
+// types those are.
 //
 // It is derived from the type rather than stored beside it (see KindOf), so a
 // row cannot carry a kind that disagrees with its type.
 //
 // Stability: frozen
 //
-// Designed against: ARC-3 (the nine occurrence families a manifest
-// regeneration depends on), ARC-4 (a view service filters the log before
+// Designed against: ARC-3 (the occurrence families a manifest regeneration
+// depends on), ARC-4 (a view service filters the log before
 // rendering), MON-11 (a monitor subscribes to one family).
 type EventKind string
 
-// The nine event families.
+// The event families.
 const (
 	// KindConfiguration is the packaging-identity family.
 	KindConfiguration EventKind = "configuration"
@@ -574,7 +574,7 @@ func (e ProgramEntry) isTimelineEvent() {}
 //
 // Stability: frozen
 //
-// Designed against: ARC-3 (channel state change is one of the nine occurrence
+// Designed against: ARC-3 (channel state change is one of the occurrence
 // families), MON-11 (state transitions are observable), MON-14 (a view or load
 // balancer reads channel state), GEN-7 (a switchover is a state change).
 type StateChange struct {

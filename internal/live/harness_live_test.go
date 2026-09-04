@@ -79,6 +79,13 @@ type Harness struct {
 	rtp                                                bool
 	taps                                               map[string]*udpPTSTap
 	closed                                             bool
+
+	// encoder is the feed's -c:v flag set, resolved once per harness by
+	// videoEncoder (encoder_test.go holds the choice and its unit tests). It is
+	// per-harness rather than per-process so the chosen encoder is named in the
+	// log of every scenario that produced evidence, not only the first one.
+	encoderOnce sync.Once
+	encoder     []string
 }
 
 var portAllocation sync.Mutex
@@ -244,6 +251,30 @@ func (p *Process) hasExited() bool {
 	}
 }
 
+// videoEncoder is the encoder half of this harness's feed command, resolved on
+// first use and logged, so a scenario's persisted evidence names the encoder
+// that produced it rather than leaving it to be inferred from the machine.
+//
+// A machine with neither encoder fails here, at the point the choice is made
+// and with both names in the message. The alternative is what an unresolvable
+// choice used to look like: ffmpeg exits immediately on an option it does not
+// know, the harness waits out its full 15 s feed-progress deadline, and the
+// scenario reports a timeout — a symptom that names neither the cause nor the
+// fix.
+func (h *Harness) videoEncoder() []string {
+	h.encoderOnce.Do(func() {
+		chosen, err := chooseVideoEncoder(os.Getenv(videoEncoderVar), func(name string) bool {
+			return ffmpegEncoders()[name]
+		})
+		if err != nil {
+			h.t.Fatalf("choosing the feed's video encoder: %v", err)
+		}
+		h.t.Logf("feed video encoder: %s", chosen)
+		h.encoder = videoEncoderArgs(chosen)
+	})
+	return h.encoder
+}
+
 func (h *Harness) startFeed() {
 	if h.rtp {
 		h.feed = startProcess(h.t, "tsfeed RTP", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
@@ -252,7 +283,9 @@ func (h *Harness) startFeed() {
 		return
 	}
 	if h.multicastGroup != "" {
-		args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-f", "mpegts", fmt.Sprintf("udp://%s:%d?pkt_size=1316&localaddr=%s", h.multicastGroup, h.ports.Hi, h.multicastLocal), "-progress", "pipe:1", "-nostats"}
+		args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-map", "0:v", "-map", "1:a"}
+		args = append(args, h.videoEncoder()...)
+		args = append(args, "-c:a", "aac", "-f", "mpegts", fmt.Sprintf("udp://%s:%d?pkt_size=1316&localaddr=%s", h.multicastGroup, h.ports.Hi, h.multicastLocal), "-progress", "pipe:1", "-nostats")
 		h.feed = startProcess(h.t, "ffmpeg multicast", "ffmpeg", args...)
 		return
 	}
@@ -260,10 +293,18 @@ func (h *Harness) startFeed() {
 }
 
 func (h *Harness) startFeedWithSizes(hi, mid, lo string) {
-	args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
-		"-map", "0:v", "-map", "1:a", "-s:v", hi, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "96k", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayHi),
-		"-map", "0:v", "-map", "1:a", "-s:v", mid, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "96k", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayMid),
-		"-map", "0:v", "-map", "1:a", "-s:v", lo, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "96k", "-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayLo), "-progress", "pipe:1", "-nostats"}
+	encoder := h.videoEncoder()
+	leg := func(size string, port int) []string {
+		args := []string{"-map", "0:v", "-map", "1:a", "-s:v", size}
+		args = append(args, encoder...)
+		return append(args, "-c:a", "aac", "-b:a", "96k", "-f", "mpegts",
+			fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", port))
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"}
+	args = append(args, leg(hi, h.ports.RelayHi)...)
+	args = append(args, leg(mid, h.ports.RelayMid)...)
+	args = append(args, leg(lo, h.ports.RelayLo)...)
+	args = append(args, "-progress", "pipe:1", "-nostats")
 	h.feed = startProcess(h.t, "ffmpeg", "ffmpeg", args...)
 }
 

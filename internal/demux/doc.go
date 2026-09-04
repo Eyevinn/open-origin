@@ -1,9 +1,13 @@
 // Package demux owns what the bytes mean: PAT/PMT/PES reconstruction and
 // continuity checking, codec detection by stream type refined by descriptors,
-// the parameter-set state machine for AVC, HEVC, and AV1, PCR/PTS/DTS wrap-aware
-// arithmetic, audio frame parsing, and the routing of everything that is not
-// video or audio — SCTE-35 sections, SDT and EIT, teletext and DVB-sub PES,
-// CTA-608/708 payloads, SMPTE-2038 VANC (DEMUX-1..14).
+// the parameter-set state machine for AVC and HEVC, PTS/DTS read on their
+// 33-bit modulus, audio frame parsing, and the routing of everything that is
+// not video or audio — SCTE-35 sections, SDT and EIT, teletext and DVB-sub
+// PES, CTA-608/708 payloads, SMPTE-2038 VANC (DEMUX-1..14). A timestamp wrap
+// is deliberately not unwound anywhere: internal/timing classifies it as the
+// break it is (see stage.go's rollover note), and the PCR's value is not kept
+// at all — the grid anchors on arrival time, so only its discontinuity bit is
+// read.
 //
 // It also owns the *detection* of discontinuity (DEMUX-10, ADR-0008). Exactly two
 // of the five sources reach api.MediaUnit.Discontinuity from here: a signalled PCR

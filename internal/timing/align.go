@@ -55,8 +55,8 @@ func GOPDividesSegment(g Grid, gop int64) error {
 		renderTicks(gop, g.cfg.Timescale), renderTicks(g.cfg.SegmentDuration, g.cfg.Timescale))
 }
 
-// SegmentInstantsAgree is PKG-6 as a check: the same media sequence number must
-// name the same wall-clock instant in every variant.
+// SegmentInstantsAgree is PKG-6 as a check: the same grid position must name
+// the same wall-clock instant in every variant.
 //
 // It is what makes a ladder switchable. A player that drops from v1080 to v540
 // fetches the same segment number from the new rendition and expects the media to

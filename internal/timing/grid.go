@@ -178,7 +178,7 @@ func SegmentAt(grid api.GridConfig, at time.Time) int64 {
 		return 0
 	}
 	ticks := TicksIn(at.Sub(grid.AvailabilityStart), grid.Timescale)
-	return floorDiv(ticks, grid.SegmentDuration)
+	return Grid{cfg: grid}.Segment(ticks)
 }
 
 // InstantOfSegment is SegmentAt inverted: the wall-clock instant grid position

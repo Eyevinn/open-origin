@@ -81,7 +81,8 @@ Follow one video frame:
 `internal/config` (the only package importing CUE) sits beside the pipeline, and
 `internal/testgolden` and `internal/testsupport` exist purely to be imported by other packages'
 tests. There are no placeholder packages: the eight code-free charters reserved for later milestones
-(`internal/ads`, `internal/crypto`, `internal/ha`, `internal/moq`, …) were removed at `7b3f59b`, and
+(`internal/ads`, `internal/crypto`, `internal/ha`, `internal/moq`, …) were removed at `7b3f59b`
+(pre-squash history, tag `m1-pipeline-history`), and
 each returns in the milestone that has a consumer — the same rule `pkg/api` holds itself to.
 
 **Charters are load-bearing.** Every package under `internal/` carries a `doc.go` stating what it

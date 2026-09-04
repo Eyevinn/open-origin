@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.main.address.allowSources: names sources for "10.0.0.9", which is not a multicast group: the allowlist is a source-specific join the kernel filters, so on a unicast input it would silently filter nothing

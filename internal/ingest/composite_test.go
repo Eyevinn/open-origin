@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net"
@@ -99,6 +100,45 @@ func TestALoopbackUDPInputProducesAccessUnitsOnEveryDeclaredTrack(t *testing.T) 
 	}
 }
 
+// A datagram larger than the read buffer is truncated by the kernel, and the
+// buffer's own size is what decides whether that is detectable: a cut at a
+// multiple of 188 parses as a transport stream that happens to end early, and
+// the demuxer resumes mid-stream on the next datagram with nothing counted.
+// The refusal has to be visible as exactly one drop (ING-12).
+func TestAnOversizedDatagramIsRefusedAsOneRatherThanSilentlyTruncated(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	clock := timing.NewScriptedClock(epoch)
+	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	reporter := &recordingReporter{}
+
+	units, drained := runComposite(t, clock, address, reporter, func(conn net.Conn) {
+		datagrams := captureDatagrams(t)
+
+		// Five joined datagrams: 35 packets, comfortably past the read buffer.
+		oversized := bytes.Join(datagrams[:5], nil)
+		if _, err := conn.Write(oversized); err != nil {
+			t.Errorf("writing the oversized datagram: %v", err)
+			return
+		}
+		for _, datagram := range datagrams[:sentDatagrams] {
+			if _, err := conn.Write(datagram); err != nil {
+				t.Errorf("writing a datagram: %v", err)
+				return
+			}
+		}
+	})
+	<-drained
+	assertNoGoroutineGrowth(t, baseline)
+
+	if len(units) == 0 {
+		t.Fatal("the well-formed datagrams after the oversized one produced nothing")
+	}
+	if dropped := reporter.dropped(edge); dropped != 1 {
+		t.Errorf("an oversized datagram counted %d drops, want exactly 1", dropped)
+	}
+}
+
 // TestALoopbackRTPInputAccountsForEveryDatagramItDidNotGet is ING-11's accounting.
 // The sequence numbers are what make it possible: a datagram that never arrived is
 // a hole in the sequence, so the drop is a counter rather than a guess.
@@ -166,8 +206,12 @@ func TestASourceWithNoInputsCarriesNothingAndStopsCleanly(t *testing.T) {
 	}
 
 	select {
-	case unit := <-units:
-		t.Errorf("a source with no inputs produced a unit on track %q", unit.TrackID)
+	case unit, open := <-units:
+		// With no branches, merge returns at once and closes units, so this
+		// receive can win with the zero value. Only an open channel carried a unit.
+		if open {
+			t.Errorf("a source with no inputs produced a unit on track %q", unit.TrackID)
+		}
 	default:
 	}
 
@@ -540,8 +584,9 @@ func TestThreeInputsBecomeOneStreamWithNothingDroppedBelowTheMerge(t *testing.T)
 		inputs[i].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	}
 	reporter := &recordingReporter{}
+	expect := []api.TrackID{"v1080", "v540", "a-main"}
 
-	units, drained := runLadder(t, inputs, reporter, func(conns []net.Conn) {
+	units, drained := runLadder(t, inputs, expect, reporter, func(conns []net.Conn) {
 		// Every input gets the same capture. What differs is what each one's
 		// configuration claims from it, which is exactly how a ladder of separate
 		// single-program streams is declared.
@@ -561,7 +606,7 @@ func TestThreeInputsBecomeOneStreamWithNothingDroppedBelowTheMerge(t *testing.T)
 	for _, unit := range units {
 		byTrack[unit.TrackID]++
 	}
-	for _, track := range []api.TrackID{"v1080", "v540", "a-main"} {
+	for _, track := range expect {
 		if byTrack[track] == 0 {
 			t.Errorf("track %s produced no access units; three inputs did not merge into one stream", track)
 		}
@@ -598,7 +643,8 @@ func TestOneBranchDyingLeavesTheChannelRunningOnTheRest(t *testing.T) {
 	}
 
 	reporter := &recordingReporter{}
-	units, drained := runLadder(t, inputs, reporter, func(conns []net.Conn) {
+	expect := []api.TrackID{"v1080", "v540"}
+	units, drained := runLadder(t, inputs, expect, reporter, func(conns []net.Conn) {
 		// Only the two healthy inputs are fed. Nothing is listening on the third
 		// port, so writing to it would fail the send rather than the branch, which
 		// is the opposite of what this test is about.
@@ -618,7 +664,7 @@ func TestOneBranchDyingLeavesTheChannelRunningOnTheRest(t *testing.T) {
 	for _, unit := range units {
 		byTrack[unit.TrackID]++
 	}
-	for _, track := range []api.TrackID{"v1080", "v540"} {
+	for _, track := range expect {
 		if byTrack[track] == 0 {
 			t.Errorf("track %s stopped producing because a different input died", track)
 		}
@@ -692,8 +738,15 @@ func TestTheGoroutineBudgetIsThreePerBranchPlusTwo(t *testing.T) {
 // branch that cannot bind at all is a case this helper covers rather than a
 // deadlock: a bind failure reports SourceLost, which is still that branch saying it
 // has tried.
+//
+// It judges once wantUnits have arrived and every track in expect has delivered at
+// least one, not on the count alone. Three branches feed one unbuffered trunk, and
+// a Linux runner under the race detector will let two of them carry forty units
+// before the third has forwarded any; a helper that cancelled on the count would
+// then judge a merge that had not finished starting. expect is the tracks the test
+// feeds, so a branch that is meant to stay silent is still a case this covers.
 func runLadder(
-	t *testing.T, inputs []InputSpec, reporter Reporter, send func([]net.Conn),
+	t *testing.T, inputs []InputSpec, expect []api.TrackID, reporter Reporter, send func([]net.Conn),
 ) ([]api.MediaUnit, <-chan struct{}) {
 	t.Helper()
 
@@ -737,16 +790,26 @@ func runLadder(
 	var (
 		mu        sync.Mutex
 		collected []api.MediaUnit
+		seen      = map[api.TrackID]int{}
 		enough    = make(chan struct{})
 		once      sync.Once
 	)
+	represented := func() bool {
+		for _, track := range expect {
+			if seen[track] == 0 {
+				return false
+			}
+		}
+		return true
+	}
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
 		for unit := range units {
 			mu.Lock()
 			collected = append(collected, unit)
-			if len(collected) >= wantUnits {
+			seen[unit.TrackID]++
+			if len(collected) >= wantUnits && represented() {
 				once.Do(func() { close(enough) })
 			}
 			mu.Unlock()
@@ -774,7 +837,8 @@ func runLadder(
 		<-drained
 		mu.Lock()
 		defer mu.Unlock()
-		t.Fatalf("%d access units arrived in ten seconds, want %d", len(collected), wantUnits)
+		t.Fatalf("%d access units arrived in ten seconds as %v, want %d with every one of %v represented",
+			len(collected), seen, wantUnits, expect)
 	}
 
 	cancel()

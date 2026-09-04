@@ -145,7 +145,13 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 			}(each)
 			go func(b *branch) {
 				defer running.Done()
-				b.beat(ctx)
+				// Guarded here rather than inside beat because there is nothing
+				// above it to catch one: run's panics become a SourceLost the
+				// branch reports and retries, and this goroutine has no such
+				// loop to return into (guard.go).
+				if err := guarded("the heartbeat for "+b.input.Name, func() { b.beat(ctx) }); err != nil {
+					b.log.Error("the heartbeat stopped", "error", err)
+				}
 			}(each)
 		}
 
@@ -162,7 +168,16 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 		// forbids dropping, so it forwards by blocking and never by discarding.
 		go func() {
 			defer close(units)
-			merge(ctx, branches, units, report{to: o.Report}, o.TrunkEdge)
+			// The whole merge, not only the per-branch forwarders inside it:
+			// merge zeroes the trunk gauge after the last forwarder stops, and
+			// that call runs here rather than in any forwarder's guard. A panic
+			// on this goroutine would take the node down with close(units)
+			// already deferred — the tidiest possible crash (guard.go).
+			if err := guarded("the merge for "+string(o.Channel), func() {
+				merge(ctx, branches, units, report{to: o.Report}, o.TrunkEdge)
+			}); err != nil {
+				log.Error("the merge stopped", "error", err)
+			}
 		}()
 
 		return units, events, nil
@@ -242,7 +257,21 @@ func (b *branch) run(ctx context.Context) {
 
 	bound := false
 	for ctx.Err() == nil {
-		err := b.session(ctx, &bound)
+		// Everything downstream of the socket runs inside this call — the read
+		// loop, the reorder window, and the whole demuxer. It is the surface
+		// ING-12 calls adversarial, and it is on the far side of the boundary
+		// internal/hub can reach, so the recover that keeps one malformed
+		// datagram from taking down every channel on the node is this one
+		// (guard.go).
+		//
+		// A contained panic leaves by the same door a dead socket does: a
+		// SourceLost carrying the cause, then a rebind. That is deliberate. The
+		// session builds a fresh demuxer every time, so the state a poison
+		// datagram corrupted does not survive into the retry, and a defect that
+		// is not input-shaped becomes a once-a-second SourceLost with a stack in
+		// the log rather than a silent stop — visible to the heartbeat, the
+		// channel state, and the restart policy that already watch this edge.
+		err := guard("the "+b.input.Name+" input", func() error { return b.session(ctx, &bound) })
 		if ctx.Err() != nil {
 			return
 		}
@@ -513,19 +542,20 @@ func merge(ctx context.Context, branches []*branch, out chan<- api.MediaUnit, to
 		forwarding.Add(1)
 		go func(b *branch) {
 			defer forwarding.Done()
-			for unit := range b.out {
-				if edge != "" {
-					to.QueueDepth(edge, int(waiting.Add(1)))
-				}
-				select {
-				case <-ctx.Done():
-					// Drain rather than return: the branch owns its channel and
-					// closes it, and abandoning the receive would leave it
-					// blocked on a send nobody takes.
-				case out <- unit:
-				}
-				if edge != "" {
-					to.QueueDepth(edge, int(waiting.Add(-1)))
+			// The trunk edge forwards values it does not parse, so the defect
+			// this contains is not an input one: it is the injected Reporter,
+			// somebody else's code called on the media path. A monitoring bug
+			// must cost metrics, never the node (guard.go).
+			if err := guarded("the trunk edge for "+b.input.Name, func() {
+				forwardBranch(ctx, b, out, to, edge, &waiting)
+			}); err != nil {
+				b.log.Error("the trunk edge stopped", "error", err)
+				// The branch owns b.out and is still sending into it, so the
+				// receive has to continue even though the forwarding has
+				// stopped. Abandoning it would leave the branch blocked on a
+				// send nobody takes, which is the one way to turn a contained
+				// panic back into the wedged channel it was contained to avoid.
+				for range b.out {
 				}
 			}
 		}(each)
@@ -533,5 +563,28 @@ func merge(ctx context.Context, branches []*branch, out chan<- api.MediaUnit, to
 	forwarding.Wait()
 	if edge != "" {
 		to.QueueDepth(edge, 0)
+	}
+}
+
+// forwardBranch is one branch's half of the trunk edge, lifted out of merge so
+// the guard there has a named function to call rather than a closure spanning
+// the whole loop body.
+func forwardBranch(
+	ctx context.Context, b *branch, out chan<- api.MediaUnit, to report, edge string, waiting *atomic.Int64,
+) {
+	for unit := range b.out {
+		if edge != "" {
+			to.QueueDepth(edge, int(waiting.Add(1)))
+		}
+		select {
+		case <-ctx.Done():
+			// Drain rather than return: the branch owns its channel and closes
+			// it, and abandoning the receive would leave it blocked on a send
+			// nobody takes.
+		case out <- unit:
+		}
+		if edge != "" {
+			to.QueueDepth(edge, int(waiting.Add(-1)))
+		}
 	}
 }

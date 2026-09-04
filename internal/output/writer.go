@@ -15,12 +15,12 @@ import (
 )
 
 // One writer is one Configuration. The frozen surface already draws that line:
-// api.WriteScope is stated once per store session, and api.PeriodBoundary carries
+// api.WriteScope is stated once per store session, and api.IntervalBoundary carries
 // an IntervalID with no ConfigID — so an Interval boundary is expressible on a
 // live writer and a Configuration boundary is not.
 //
 // Which makes the two boundary kinds two different operations rather than an
-// interleaving. StartPeriod closes one Interval and opens the next on the same
+// interleaving. StartInterval closes one Interval and opens the next on the same
 // session under the same namespace; a Configuration boundary closes this writer
 // and opens another (ADR-0004). No component ever holds state for two
 // Configurations at once, which is the property that lets "boundaries land exactly
@@ -492,10 +492,10 @@ func (w *Writer) BeginSegment(track api.TrackID, seg int64) (api.SegmentWriter, 
 	return &segmentWriter{session: w.segments, writer: w, track: track, seg: seg}, nil
 }
 
-// StartPeriod closes the open Interval and opens the boundary's. Both are appends:
+// StartInterval closes the open Interval and opens the boundary's. Both are appends:
 // the span that ended keeps its opening row, which is what makes the log replayable
 // (HA-4).
-func (w *Writer) StartPeriod(boundary api.PeriodBoundary) error {
+func (w *Writer) StartInterval(boundary api.IntervalBoundary) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 

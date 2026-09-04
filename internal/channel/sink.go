@@ -325,6 +325,21 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit) error {
 		return fmt.Errorf("channel: starting %s's anchoring stage: %w", s.options.Channel, err)
 	}
 
+	// The generation closes on every exit from here, including the one nobody
+	// plans for. internal/hub recovers a stage panic (ErrStagePanic) and the
+	// supervisor restarts the channel, so a panic below this point leaves the
+	// process alive and the channel coming back — and an unclosed write session
+	// belonging to the dead generation holding every reader parked at its live
+	// edge, forever. Nothing below the store bounds that wait: store.segment's
+	// ReadAt takes no deadline by design (OUT-3/OUT-7), and the public
+	// listener's writeTimeout is 0s for the same reason.
+	//
+	// closeGeneration is idempotent — it nils s.current — so on the ordinary
+	// path the explicit call below runs first and this is a no-op. It is a
+	// safety net, not the close, which is why the error path still reads from
+	// the call rather than from here.
+	defer func() { _ = s.closeGeneration() }()
+
 	consumed := s.consume(ctx, placed)
 	closed := s.closeGeneration()
 
@@ -971,7 +986,7 @@ func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) er
 // and opening a second one on top of it would record an Interval with no content
 // in it.
 //
-// StartPeriod on the live writer, not a new one: the grid, the storage namespace
+// StartInterval on the live writer, not a new one: the grid, the storage namespace
 // and the ConfigID all stay, and only the map from the encoder's timeline onto
 // the grid moves (TIME-1). availabilityStartTime cannot move here because it is
 // the grid's, and the grid is the writer's — which is the whole reason ADR-0004's
@@ -983,7 +998,7 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 	}
 
 	next := s.current.interval + 1
-	err := s.current.writer.StartPeriod(api.PeriodBoundary{
+	err := s.current.writer.StartInterval(api.IntervalBoundary{
 		IntervalID: next,
 		Anchor:     anchor,
 		Reason:     api.IntervalAnchorBroken,

@@ -540,12 +540,14 @@ func (s *Session) feedElementary(
 		st.previous, st.started = st.started, arrival
 	}
 
-	rai := packet.ContainsAdaptationField(pkt) && adaptationfield.IsRandomAccess(pkt)
+	// The adaptation field's random_access_indicator is deliberately not read:
+	// it is a transport-level hint an encoder may set on a packet carrying no
+	// IDR, so api.MediaUnit.RandomAccess is derived from the bitstream instead
+	// (an IDR slice for AVC, an IRAP unit for HEVC).
 	frame, complete, err := st.assembler.Add(pes.Packet{
-		Payload:               payload,
-		Start:                 start,
-		RandomAccessIndicator: rai,
-		Discontinuity:         discontinuity,
+		Payload:       payload,
+		Start:         start,
+		Discontinuity: discontinuity,
 	})
 	if !complete {
 		return err

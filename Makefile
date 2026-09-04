@@ -37,10 +37,33 @@ LIVE_CORRUPTION_SECONDS ?= 48
 # both the scenario duration and go test's deadline from this one knob.
 LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
 # How many live harnesses may run at once: every live scenario calls
-# t.Parallel(), and each harness owns three libx264 ultrafast encodes at
-# <=360p. 4 keeps a small CI box's encoder contention from pushing product
-# facts past WaitFor deadlines; LIVE_PARALLEL=1 is the sequential lane.
+# t.Parallel(), and each harness owns three <=360p encodes. 4 keeps a small CI
+# box's encoder contention from pushing product facts past WaitFor deadlines;
+# LIVE_PARALLEL=1 is the sequential lane.
+#
+# The 4 is sized for the software encoder, which is the contended case: on a Mac
+# the legs run on VideoToolbox's media engine (LIVE_VIDEO_ENCODER, below) and
+# leave the cores to the node under test, so the ceiling this defends is not the
+# one being hit. Lower it, never raise it, on a box falling back to libx264.
 LIVE_PARALLEL ?= 4
+
+# Which H.264 encoder the live lane's generated feed uses. `auto` prefers
+# VideoToolbox where this ffmpeg has it — the hardware encoder on the Macs the
+# lane is normally run on — and falls back to libx264. Naming one pins it, and a
+# pin this ffmpeg cannot honour fails the run rather than silently using the
+# other: internal/live/encoder_test.go carries the choice, the two flag sets, and
+# why they are not interchangeable flag-for-flag.
+#
+# This is the live lane's own feed only. The committed captures under
+# internal/channel/testdata are byte-exact fixtures and stay libx264 — see
+# `make fixtures`.
+#
+# Exported rather than threaded per recipe like LIVE_REPEAT and friends: those
+# are each meaningful to one or two targets, and this one is meaningful to every
+# target that starts a feed. Exporting it is also what keeps a live target added
+# later from silently missing it.
+LIVE_VIDEO_ENCODER ?= auto
+export LIVE_VIDEO_ENCODER
 
 # The player lane defaults to sequential and carries its own `go test -timeout`:
 # every player harness also owns a Chrome, and the committed evidence was
