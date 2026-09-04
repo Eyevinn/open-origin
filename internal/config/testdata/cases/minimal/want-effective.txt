@@ -8,7 +8,7 @@ listeners: {
 		idleTimeout:       "120s"
 	}
 	control: {
-		host: ""
+		host: "127.0.0.1"
 		port: 9090
 		auth: mode: "none"
 		readHeaderTimeout: "10s"

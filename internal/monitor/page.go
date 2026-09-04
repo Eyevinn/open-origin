@@ -278,7 +278,7 @@ func describe(event api.TimelineEvent) eventEntry {
 	case api.SegmentConcealed:
 		entry.Detail = fmt.Sprintf("track %s position %d fell %s short and was concealed (%s)",
 			e.Track, e.Position, e.Shortfall, e.Policy)
-	case api.ProgramEntry:
+	case api.ProgrammeEntry:
 		entry.Detail = fmt.Sprintf("programme %q from %s to %s",
 			e.Title, e.From.UTC().Format(time.RFC3339), e.To.UTC().Format(time.RFC3339))
 	default:

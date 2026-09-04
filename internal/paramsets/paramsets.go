@@ -128,6 +128,12 @@ func SplitHEVC(records [][]byte) (vps, sps, pps [][]byte, err error) {
 // codec identity the way internal/packager's describeVideo does, and refuses
 // anything it cannot describe by name — which is how an AV1 track is stopped at
 // the manifest with a sentence rather than rendered with numbers nobody parsed.
+//
+// Every number it returns has been through boundedDimensions, and that is a
+// contract of this function rather than a detail of it: the records it reads are
+// the ones internal/demux captured off the wire, so the two integers below are
+// attacker-influenced, and they reach the MPD's @width, @height and @bandwidth,
+// the HLS RESOLUTION attribute, and internal/slate's macroblock grid.
 func VideoDimensions(sets api.ParamSets) (width, height int, err error) {
 	switch sets.Codec {
 	case api.CodecHEVC:
@@ -136,7 +142,7 @@ func VideoDimensions(sets api.ParamSets) (width, height int, err error) {
 			return 0, 0, err
 		}
 		w, h := parsed.ImageSize()
-		return int(w), int(h), nil
+		return boundedDimensions(sets.Codec, uint64(w), uint64(h))
 	case api.CodecAVC:
 		sps, _, err := SplitAVC(sets.Records)
 		if err != nil {
@@ -146,10 +152,63 @@ func VideoDimensions(sets api.ParamSets) (width, height int, err error) {
 		if err != nil {
 			return 0, 0, fmt.Errorf("paramsets: parsing the SPS: %w", err)
 		}
-		return int(parsed.Width), int(parsed.Height), nil
+		return boundedDimensions(sets.Codec, uint64(parsed.Width), uint64(parsed.Height))
 	default:
 		return 0, 0, fmt.Errorf("paramsets: codec %q has no video dimension reader", sets.Codec)
 	}
+}
+
+// maxCodedDimension bounds one side of the coded picture, and it is deliberately
+// far above every level either codec defines. ISO 14496-10 A.3.1 and ISO 23008-2
+// A.4.1 both cap a picture side at Sqrt(MaxLumaPs * 8), which at level 6.2 is
+// 16888 samples for AVC and for HEVC alike; twice the next power of two above
+// that refuses no bitstream any encoder produces, and keeps the product of two
+// admitted sides below 2^30 so nothing downstream that multiplies them can wrap.
+//
+// A bound that refused a conforming stream would be worse than the defect it
+// exists for, which is why the headroom is this generous: the job here is to
+// separate "a picture" from "an underflowed uint", not to enforce a level.
+const maxCodedDimension = 32768
+
+// boundedDimensions is the check mp4ff's two sequence-parameter-set parsers do
+// not have, applied once for both codecs on the way out of this package.
+//
+// mp4ff v0.55.0 subtracts the frame crop from the coded size without checking
+// that it fits — avc/sps.go:234 on a uint, and hevc/sps.go's SPS.ImageSize on a
+// uint32 — and all of the offsets involved are exponential-Golomb values read
+// straight off the bitstream. A crop larger than the picture therefore underflows
+// to something near 2^64 or 2^32, and neither parser returns an error for it
+// (NFR-10: an upstream's sharp edge is blunted in the adapter that wraps it, not
+// discovered in a manifest). HEVC has a second door to the same room:
+// pic_width_in_luma_samples is itself unbounded and merely truncated to uint32,
+// so it needs no crop at all to state four billion.
+//
+// What makes this worth an error rather than a clamp is where the numbers land.
+// int(underflowed uint) is negative on a 64-bit platform, and these two integers
+// become the MPD's @width and @height, the HLS RESOLUTION attribute, the
+// macroblock grid internal/slate allocates a background plane from, and — through
+// timing.NominalVideoBandwidth — the MPD's @bandwidth, which is what every
+// player's ABR selection reads. A garbage bandwidth is not a cosmetic manifest
+// defect; it steers rendition choice. Refusing the track by name leaves an
+// operator a sentence about the bitstream, which is the outcome every other
+// refusal in this file was written for.
+//
+// It is not internal/preview's budget and does not replace it. That one is a
+// configurable per-node ceiling in luma samples whose outcomes carry MON-12
+// metric labels, and it has to run in front of the decoder's allocator rather
+// than in front of an int conversion. See internal/preview/budget.go.
+func boundedDimensions(codec api.CodecID, width, height uint64) (int, int, error) {
+	switch {
+	case width == 0 || height == 0:
+		return 0, 0, fmt.Errorf("paramsets: the %s sequence parameter set declares a %dx%d picture",
+			codec, width, height)
+	case width > maxCodedDimension || height > maxCodedDimension:
+		return 0, 0, fmt.Errorf(
+			"paramsets: the %s sequence parameter set declares a %dx%d picture; "+
+				"no level of either codec reaches %d samples in one dimension",
+			codec, width, height, maxCodedDimension)
+	}
+	return int(width), int(height), nil
 }
 
 // VideoCodecString is the RFC 6381 codecs value for a video track: avc1 followed

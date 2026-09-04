@@ -216,6 +216,13 @@ func TestAClosedPeriodStatesTheDeclarationRatherThanTheLiveLaddersMeasurement(t 
 // document that also lists the Configuration before it would collapse
 // @timeShiftBufferDepth to one segment while the S runs go on covering a full
 // window. A manifest contradicting itself is what the clamp exists to prevent.
+//
+// PT40S and not the configured PT1M, because this channel is forty seconds old:
+// the older Period's handover is where the whole document's content begins, and
+// #39 stopped an MPD advertising depth behind it. The number to fail on is still
+// the ten seconds the live Configuration's own floor would give — the two are
+// thirty seconds apart, so spending the floor on a two-Period document is a
+// different literal rather than a rounding.
 func TestTheAdvertisedDepthCoversEveryPeriodTheDocumentLists(t *testing.T) {
 	in := reconfigured(reconfigureEpoch.Add(40 * time.Second))
 	in.RetainedFrom = map[api.TrackID]int64{
@@ -223,7 +230,7 @@ func TestTheAdvertisedDepthCoversEveryPeriodTheDocumentLists(t *testing.T) {
 		"a-main": reconfigureHandover,
 	}
 
-	if body := mustRender(t, in); !strings.Contains(body, `timeShiftBufferDepth="PT1M"`) {
+	if body := mustRender(t, in); !strings.Contains(body, `timeShiftBufferDepth="PT40S"`) {
 		t.Errorf("the depth was clamped to the live Configuration's floor:\n%s", body)
 	}
 }

@@ -75,8 +75,8 @@ func TestQueryChannelIsOrderedByEventTimeAndBounded(t *testing.T) {
 	appender := openAppender(t, log, 0)
 
 	mustAppend(t, appender,
-		api.ProgramEntry{
-			ProgramID: "prog-1", Title: "Later",
+		api.ProgrammeEntry{
+			ProgrammeID: "prog-1", Title: "Later",
 			From: epoch.Add(time.Hour), To: epoch.Add(2 * time.Hour),
 		},
 		api.ConfigurationOpened{ConfigID: 1, Opened: epoch},
@@ -97,7 +97,7 @@ func TestQueryChannelIsOrderedByEventTimeAndBounded(t *testing.T) {
 		t.Errorf("second event = %s, want %s", got, want)
 	}
 
-	// The upper bound is exclusive, so the program at exactly epoch+1h is out.
+	// The upper bound is exclusive, so the programme at exactly epoch+1h is out.
 	if all, allErr := log.QueryChannel(channelA, epoch, epoch.Add(2*time.Hour)); allErr != nil {
 		t.Fatalf("QueryChannel: %v", allErr)
 	} else if len(all) != 3 {

@@ -69,7 +69,7 @@ simplicity holds *within* a configuration.
 **HA:** the leader opens configurations and intervals, assigns their IDs, and publishes them (with the
 Timing lock) to the timeline; followers adopt. Deterministic across nodes (extends ADR-0003).
 
-**EVENT / EPG-program** is a semantic overlay — usually aligned to configuration/interval boundaries
+**EVENT / EPG-programme** is a semantic overlay — usually aligned to configuration/interval boundaries
 but a separate concept (an event may span several intervals or configurations).
 
 ## Consequences

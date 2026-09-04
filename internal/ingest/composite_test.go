@@ -193,6 +193,68 @@ func TestALoopbackRTPInputAccountsForEveryDatagramItDidNotGet(t *testing.T) {
 	}
 }
 
+// TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet is the negative
+// half of the test above, and it exists because that asymmetry is documented to
+// operators. fluxpackr_dropped_units_total's help text tells whoever reads
+// /metrics that on a plain-UDP input this series does not see wire loss —
+// ING-1 buys no sequence number, so depacketize has nothing to count by and
+// returns the datagram untouched. Nothing else would notice if that stopped
+// being true, and a counter that quietly began counting on UDP would make the
+// help text a lie without failing a build.
+//
+// So the assertion is the zero, over exactly the gap the RTP test counts as
+// one: the same capture, the same missing datagram, a different transport. The
+// loss is not invisible — the demuxer finds the continuity break and marks the
+// unit after it — it is merely not this edge's to count.
+func TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	clock := timing.NewScriptedClock(epoch)
+	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
+	reporter := &recordingReporter{}
+
+	const missing = 20
+
+	units, drained := runComposite(t, clock, address, reporter, func(conn net.Conn) {
+		for i, datagram := range captureDatagrams(t)[:sentDatagrams] {
+			if i == missing {
+				continue
+			}
+			if _, err := conn.Write(datagram); err != nil {
+				t.Errorf("writing a datagram: %v", err)
+				return
+			}
+		}
+	})
+	<-drained
+	assertNoGoroutineGrowth(t, baseline)
+
+	if len(units) == 0 {
+		t.Fatal("a UDP input over loopback produced no access units")
+	}
+	if dropped := reporter.dropped(edge); dropped != 0 {
+		t.Errorf("the edge reports %d dropped over a plain-UDP gap, want 0: plain UDP carries no "+
+			"sequence number, and fluxpackr_dropped_units_total's help text says so", dropped)
+	}
+	if reordered := reporter.reordered("main"); reordered != 0 {
+		t.Errorf("the input reports %d recovered by reordering on a transport with nothing to "+
+			"reorder by, want 0", reordered)
+	}
+
+	// Without this the zero above would also be satisfied by a gap that never
+	// reached the pipeline at all — a capture too short to skip into, say.
+	discontinuous := 0
+	for _, unit := range units {
+		if unit.Discontinuity {
+			discontinuous++
+		}
+	}
+	if discontinuous == 0 {
+		t.Error("no access unit is marked discontinuous, so the skipped datagram never reached " +
+			"the demuxer and the zero above proves nothing")
+	}
+}
+
 func TestASourceWithNoInputsCarriesNothingAndStopsCleanly(t *testing.T) {
 	baseline := goroutineBaseline(t)
 
@@ -550,6 +612,12 @@ func (r *recordingReporter) maxDepth(edge string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.depths[edge]
+}
+
+func (r *recordingReporter) reordered(input string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reorders[input]
 }
 
 var _ Reporter = (*recordingReporter)(nil)

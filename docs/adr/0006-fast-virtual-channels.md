@@ -8,7 +8,7 @@ a live-linear channel.
 ## Decision
 
 - **A FAST channel is a channel whose timeline is written by a scheduler (future) instead of by
-  ingest (live).** The scheduler places programs (assets) and ad pods on the wall-clock grid as
+  ingest (live).** The scheduler places programmes (assets) and ad pods on the wall-clock grid as
   Configurations/Intervals in the same Postgres timeline; stateless views resolve manifests by
   referencing asset storage. No packager, no ingest for the asset parts.
 - **Presented as live, one segment at a time.** Even though the bytes pre-exist as VOD, the channel
@@ -17,10 +17,10 @@ a live-linear channel.
   advertised only once `now ≥` its grid time). Manifests/playlists update in real time. This is the
   stateless live view (ARC-4 / OUT-6 `?nowMS`) applied to scheduled asset segments.
 - **Config uniformity — both supported, uniform is advantageous.** A **uniform channel Configuration**
-  (and, at minimum, a **uniform segment duration `d`**) makes program-to-program joins seamless and —
+  (and, at minimum, a **uniform segment duration `d`**) makes programme-to-programme joins seamless and —
   crucially — makes **live insertion into the middle of the channel** simple (one shared grid). The
-  asset conditioner conditions assets to the channel profile. **Per-program native configs remain
-  possible** at the cost of a discontinuity / Period per program (cheaper conditioning). Prefer
+  asset conditioner conditions assets to the channel profile. **Per-programme native configs remain
+  possible** at the cost of a discontinuity / Period per programme (cheaper conditioning). Prefer
   uniform for channels that mix live and VOD or need a seamless linear look.
 - **Live insertion (AD-9 V2L↔LIVE↔VOD):** the timeline freely mixes asset-backed and real (live
   packager) intervals — e.g. **VOD pre-roll → LIVE event → VOD post-roll**, all presented as one

@@ -677,3 +677,98 @@ func TestIsDecimalNameAcceptsOnlyWhatThisTierWrites(t *testing.T) {
 		}
 	}
 }
+
+// TestTheHighestSpilledConfigIDIsReadBackFromTheDirectoryNames is the durable
+// half of ADR-0004's numbering: what a restarted node can still learn about the
+// ConfigIDs a previous run of this channel spent, when the log that recorded
+// them died with the process.
+//
+// Four claims, and each of them is a way the wrong answer would still look
+// plausible:
+//
+//   - The comparison is numeric. "3" sorts above "12" as text and below it as a
+//     number, so a floor built on a string compare would answer 3 over a volume
+//     holding a namespace 12 and hand the next Configuration a number that is
+//     already occupied.
+//   - The floor is per channel. Another channel's numbering says nothing about
+//     this one's, and a walk over the whole of segdir would answer 40 here.
+//   - A name that is not a decimal integer is left alone, exactly as the sweep
+//     leaves a foreign entry — including "099", which parses as a number larger
+//     than every real namespace here but is not a name this tier ever wrote.
+//   - A channel with no directory answers zero and no error, because a fresh
+//     volume is not a failure and is what every node that has never spilled for
+//     this channel is looking at.
+func TestTheHighestSpilledConfigIDIsReadBackFromTheDirectoryNames(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, "ladder", "1", "v720", 0, 2)
+	seedCommittedPack(t, dir, "ladder", "12", "v720", 0, 2)
+	seedCommittedPack(t, dir, "ladder", "3", "v720", 0, 2)
+	seedCommittedPack(t, dir, "other", "40", "v720", 0, 2)
+	for _, foreign := range []string{"cfg-9", "099", "+7"} {
+		if err := os.MkdirAll(filepath.Join(dir, "ladder", foreign, "v720"), spillDirMode); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", foreign, err)
+		}
+	}
+
+	spill := newSpillIn(t, dir)
+
+	highest, err := spill.HighestConfigID("ladder")
+	if err != nil {
+		t.Fatalf("HighestConfigID(ladder): %v", err)
+	}
+	if highest != 12 {
+		t.Errorf("segdir holds ladder namespaces 1, 3 and 12 and the floor is %d, want 12; a "+
+			"Configuration minted at or below it writes a second format into a namespace the "+
+			"previous run's packs are already addressed under (ADR-0004)", highest)
+	}
+
+	other, err := spill.HighestConfigID("other")
+	if err != nil {
+		t.Fatalf("HighestConfigID(other): %v", err)
+	}
+	if other != 40 {
+		t.Errorf("the floor for the channel `other` is %d, want 40; the floor is per channel, "+
+			"which is the same reason the projection queries one channel's rows", other)
+	}
+
+	fresh, err := spill.HighestConfigID("never-spilled")
+	if err != nil {
+		t.Errorf("HighestConfigID over a channel with no directory: %v; a fresh volume is not a "+
+			"failure", err)
+	}
+	if fresh != 0 {
+		t.Errorf("the floor for a channel with no directory is %d, want 0", fresh)
+	}
+}
+
+// TestASegDirThatWillNotBeReadIsNotAFloor is the other posture: a floor this
+// tier could not establish is reported rather than defaulted to zero.
+//
+// It is the opposite of the sweep's own answer to a broken volume — where a disk
+// problem costs depth and never liveness — and the difference is what the two
+// failures cost. A sweep that cannot read a corner of segdir leaves some bytes
+// uncounted. A floor that reads zero over a directory it could not open says
+// "this channel has never spilled" about a channel that has, and the next
+// Configuration mints straight into an occupied namespace.
+func TestASegDirThatWillNotBeReadIsNotAFloor(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, "ladder", "4", "v720", 0, 2)
+	spill := newSpillIn(t, dir)
+
+	// A file where the channel's directory should be: ReadDir on it fails with
+	// something that is not ErrNotExist, which is the shape any unreadable
+	// segdir presents.
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), spillFileMode); err != nil {
+		t.Fatalf("WriteFile(%s): %v", blocked, err)
+	}
+
+	highest, err := spill.HighestConfigID("blocked")
+	if err == nil {
+		t.Fatalf("HighestConfigID over an unreadable channel directory answered %d and no error; "+
+			"a floor nobody could read must not read as zero", highest)
+	}
+	if highest != 0 {
+		t.Errorf("HighestConfigID answered %d alongside its error, want 0", highest)
+	}
+}

@@ -402,11 +402,12 @@ type channelHealth struct {
 	service            *ServiceReading
 	present, following *ProgrammeReading
 
-	// timeShiftDepth is the janitor's one channel-scoped series: the history
-	// the ring can currently still answer for. hasTimeShiftDepth gates it the
-	// way anchor's own emptiness does — absent until eviction is configured
-	// for this channel and at least one partition has rolled, because before
-	// that there is no depth to report, predicted or otherwise.
+	// timeShiftDepth is the janitor's one channel-scoped series: the depth its
+	// retention arithmetic keeps the node to, which is not a reading of what
+	// the tiers hold. hasTimeShiftDepth gates it the way anchor's own emptiness
+	// does — absent until eviction is configured for this channel and at least
+	// one partition has rolled, because before that there is no depth to
+	// report, predicted or otherwise.
 	timeShiftDepth    time.Duration
 	hasTimeShiftDepth bool
 }
@@ -607,11 +608,12 @@ func (h *Health) Resident(ref api.TrackRef, segments int) {
 	h.edit(ref.Channel, func(c *channelHealth) { c.resident[ref.Track] = int64(segments) })
 }
 
-// TimeShiftDepth records the depth this channel can currently still answer for
-// across its tiers. It is channel-scoped, not per-track, because it is the
-// number a SIGHUP-driven window change is verified against as one figure per
-// channel — the same granularity the manifest's own timeShiftBufferDepth
-// reports at.
+// TimeShiftDepth records the depth this channel's retention arithmetic keeps
+// the node to across its tiers — what window bought, not what the tiers were
+// able to hold, so a refused pack does not move it. It is channel-scoped, not
+// per-track, because it is the number a SIGHUP-driven window change is verified
+// against as one figure per channel — the same granularity the manifest's own
+// timeShiftBufferDepth reports at.
 func (h *Health) TimeShiftDepth(channel api.ChannelID, depth time.Duration) {
 	h.edit(channel, func(c *channelHealth) {
 		c.timeShiftDepth = depth

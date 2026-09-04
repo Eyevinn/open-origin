@@ -141,8 +141,13 @@ cover:
 ## conventions: the tree-shape rules — every internal package's doc.go is a
 ## charter (owns / does not own / Governed by / Vocabulary), the config plane
 ## never says Configuration/Profile/Settings outside comments (ADR-0011: those
-## words belong to the media plane), and pkg/api's two requirement-ID
-## allowlist copies agree. Each is a grep; the property is the contract.
+## words belong to the media plane), the standards' own spelling of "program" is
+## never anglicised — MPEG's `program_number` and single-program transport
+## stream, and HLS's EXT-X-PROGRAM-DATE-TIME tag, which is a wire literal in
+## internal/hls and three goldens (CONTEXT.md: since the timeline says
+## `programme`, the spelling is the only thing separating the schedule entry from
+## the multiplex), and pkg/api's two requirement-ID allowlist copies agree. Each
+## is a grep; the property is the contract.
 conventions:
 	@fail=0; \
 	for d in internal/*/; do \
@@ -158,6 +163,10 @@ conventions:
 		hits=$$(sed 's|//.*||' "$$f" | grep -nwE '(Configuration|Profile|Settings)' || true); \
 		[ -z "$$hits" ] || { echo "$$f uses a media-plane word as an identifier:"; echo "$$hits"; fail=1; }; \
 	done; \
+	anglicised=$$(grep -rIn -e 'programme_number' -e 'single-programme' -e 'EXT-X-PROGRAMME-DATE-TIME' --exclude-dir=.git --exclude=Makefile . || true); \
+	[ -z "$$anglicised" ] || { \
+		echo "the standards' own terms keep the American spelling (CONTEXT.md, Programme):"; \
+		echo "$$anglicised"; fail=1; }; \
 	[ "$$(grep -h 'notRequirements = \[\]string' pkg/api/freeze_test.go pkg/api/gen.go | sort -u | wc -l | tr -d ' ')" = 1 ] || { \
 		echo "pkg/api's two notRequirements copies disagree"; fail=1; }; \
 	exit $$fail

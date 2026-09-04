@@ -80,7 +80,7 @@ var eventTable = map[EventType]eventSpec{
 		e.To = e.To.UTC()
 		return e
 	}),
-	EventProgramEntry: spec(KindProgram, func(e ProgramEntry) ProgramEntry {
+	EventProgrammeEntry: spec(KindProgramme, func(e ProgrammeEntry) ProgrammeEntry {
 		e.From = e.From.UTC()
 		e.To = e.To.UTC()
 		return e
@@ -158,7 +158,7 @@ func EventTypes() []EventType {
 		EventIntervalClosed,
 		EventFillerOpened,
 		EventFillerClosed,
-		EventProgramEntry,
+		EventProgrammeEntry,
 		EventStateChange,
 		EventSegmentsMissing,
 		EventSegmentConcealed,
@@ -174,7 +174,7 @@ func unknownEventType(eventType EventType) error {
 // is the shared first step of every projection over the log — TimingLockAt is
 // the first one — and it sorts rather than trusting the caller because a
 // timeline legitimately carries future-dated rows: an EPG entry is appended when
-// it is learned and belongs where the program is.
+// it is learned and belongs where the programme is.
 //
 // The sort is stable, so two events at the same instant keep the order they were
 // appended in — which is what makes "the Interval opened after the Configuration

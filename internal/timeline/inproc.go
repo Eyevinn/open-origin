@@ -129,7 +129,7 @@ func (t *InProcess) fence(scope api.WriteScope) error {
 
 // QueryChannel returns one channel's events in [from, to), ordered by their
 // instant — the event's own time rather than the append order, because an EPG
-// entry is appended when it is learned and belongs where the program is. It is
+// entry is appended when it is learned and belongs where the programme is. It is
 // not part of api.Timeline: most event variants have no ChannelID field to
 // filter on, but a Record already holds the api.WriteScope the event was
 // appended under, so the scope is here to be read.

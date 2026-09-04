@@ -550,3 +550,81 @@ func isDecimalName(name string) bool {
 	}
 	return strconv.FormatInt(value, 10) == name
 }
+
+// HighestConfigID is the largest ConfigID this channel has a directory for
+// under segdir, or zero when it has none.
+//
+// It exists because the directory names are the only record of ADR-0004's
+// numbering that outlives the process. internal/timeline's standalone log is
+// in-process, so a restarted node projects an empty log, concludes the channel
+// has never run, and mints ConfigID 1 again — over a segdir that already holds
+// the previous run's packs under `1/`. If the declaration was edited across the
+// restart, that one namespace then holds two formats: a player holding a
+// pre-restart URL is served bytes, and they are the wrong bytes for that
+// position. internal/channel's nextConfigID reads this and mints strictly above
+// it, so the two runs never share a namespace.
+//
+// **Reading a ConfigID back out of a directory name is exact**, and that is
+// worth saying here because adoptLocked warns a few lines above that
+// "pathComponent is not injective". That warning is about channel and track
+// ids, which are operator free text. A ConfigID is not: packPath writes it with
+// %d and isLayoutDir accepts at this level only the names strconv.FormatInt
+// produces, so name -> ConfigID -> name is the identity on every entry this
+// answers for.
+//
+// **The floor is per channel**, never per node — another channel's numbering
+// says nothing about this one's, which is the same reason the projection queries
+// one channel's rows. The channel directory is found through pathComponent,
+// which *is* the non-injective half, so two channels whose ids differ only in
+// characters pathComponent folds would share a floor. Config validation bounds
+// that, and the direction it fails in is the safe one: a shared floor mints too
+// high, never too low.
+//
+// **It stays true after the packs age out.** EvictPartition and dropKeptLocked
+// unlink pack files and never their directories, so `{channel}/{configID}/`
+// survives an emptied window and goes on being read here. The sweep above is
+// what eventually removes it, at the next start, once every pack under it is
+// gone — and a namespace with no bytes left on the volume is exactly the one
+// there is nothing to collide with, so the floor may forget it. That is the
+// property the whole mechanism rests on: **the guard is as durable as the
+// hazard, and no more.**
+//
+// A channel with no directory at all answers zero and no error: a fresh volume,
+// which is every node that has never spilled for it. Any other read failure is
+// returned rather than swallowed — a floor this tier could not establish is not
+// a floor, and minting over an unreadable segdir is the collision this exists to
+// close.
+//
+// It takes no lock, for Get's reason rather than by omission: s.dir is fixed at
+// construction and the answer is a fact about the volume, not about this tier's
+// books, so there is nothing here that s.mu protects.
+func (s *Spill) HighestConfigID(channel api.ChannelID) (api.ConfigID, error) {
+	dir := filepath.Join(s.dir, pathComponent(string(channel)))
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return 0, nil
+	case err != nil:
+		return 0, fmt.Errorf("store: reading %s for the ConfigIDs it already holds: %w", dir, err)
+	}
+
+	var highest api.ConfigID
+	for _, entry := range entries {
+		// A name that is not a decimal integer is not this scheme's business,
+		// and is left exactly as the sweep leaves a foreign entry.
+		if !isLayoutDir(entry, configLevel) {
+			continue
+		}
+		value, parseErr := strconv.ParseUint(entry.Name(), 10, 64)
+		if parseErr != nil {
+			// Unreachable behind isLayoutDir, which parses the same name, and
+			// stated rather than ignored: a ConfigID above math.MaxInt64 is one
+			// isLayoutDir rejects and this would otherwise silently floor at 0.
+			continue
+		}
+		if api.ConfigID(value) > highest {
+			highest = api.ConfigID(value)
+		}
+	}
+	return highest, nil
+}

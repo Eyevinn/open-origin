@@ -116,24 +116,6 @@ func TestTheWindowWrapsWithTheSequenceNumber(t *testing.T) {
 	}
 }
 
-func TestFlushingReleasesWhatIsHeldAndCountsTheRest(t *testing.T) {
-	w := newWindow(8)
-
-	if _, lost, _ := release(w, []uint16{100, 103, 104}); lost != 0 {
-		t.Fatalf("%d datagrams were lost before the flush", lost)
-	}
-	released, lost := w.flush()
-	if len(released) != 2 {
-		t.Errorf("the flush released %d datagrams, want the two held", len(released))
-	}
-	if lost != 2 {
-		t.Errorf("the flush counted %d lost, want the two that never arrived", lost)
-	}
-	if w.depth() != 0 {
-		t.Errorf("the window holds %d datagrams after a flush", w.depth())
-	}
-}
-
 // TestAResetForgetsTheSequenceRatherThanReportingAWindowOfLoss is why a redial
 // resets: the numbers on the far side of a reconnect are a different sender's.
 func TestAResetForgetsTheSequenceRatherThanReportingAWindowOfLoss(t *testing.T) {

@@ -32,6 +32,14 @@ func TestBuiltinDefaultsAloneAreAValidConfiguration(t *testing.T) {
 	if got, want := cfg.Listeners.Control.Port, 8080; got != want {
 		t.Errorf("control port = %d, want the built-in %d", got, want)
 	}
+	// The control bind is loopback, which is what makes "valid configuration"
+	// and "configuration a node will start on" the same sentence: the control
+	// plane is unauthenticated by default and only loopback may stay that way
+	// (MON-10, #44). Binding elsewhere without a token is still a refusal, and
+	// internal/monitor/auth_test.go is where that half is pinned.
+	if got, want := cfg.Listeners.Control.Host, "127.0.0.1"; got != want {
+		t.Errorf("control host = %q, want the built-in %q", got, want)
+	}
 	if got, want := cfg.Listeners.Public.Port, 8081; got != want {
 		t.Errorf("public port = %d, want the built-in %d", got, want)
 	}

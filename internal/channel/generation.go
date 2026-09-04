@@ -295,6 +295,23 @@ func (t trackSpec) timescaleOn(grid timing.Grid) int64 {
 // asked twice — "what is already in front of us" — and reading them apart would
 // be two passes over one log that could disagree about which row is the prior
 // one.
+//
+// Every ConfigID it *mints* is then raised above what the spill directory shows
+// this channel has already spent (aboveSpilled). The projection is correct given
+// its input, and in the standalone profile its input is not: internal/timeline's
+// log lives in the process, so a restarted node reads an empty log, concludes the
+// channel has never run, and answers 1 — whatever the operator edited in between.
+// The directory names under segdir are the record that survived, and reading them
+// is what keeps one namespace from holding two formats.
+//
+// A *resumption* is the one answer the floor is not applied to, and that is the
+// whole of the difference between this being a fix and being a second defect. The
+// same Configuration continuing is not minting anything: the packs under its
+// namespace are its own, written by this same declaration on this same grid, and
+// raising it above them would move a channel nobody edited to a new namespace on
+// every restart — which is exactly the property synthesise's doc comment names as
+// stable across restarts, and losing it would strand a whole window of media per
+// restart under a number no manifest ever mentions again.
 func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 	events, err := s.options.Timeline.QueryChannel(s.options.Channel, time.Time{}, time.Time{})
 	if err != nil {
@@ -303,10 +320,14 @@ func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 
 	prior, err := api.TimingLockAt(events, s.options.Clock.Now())
 	if errors.Is(err, api.ErrNoTimingLock) {
-		// The channel has never run. ConfigID 1 rather than 0: a configID appears
-		// in storage keys, where a leading zero reads as "unset" to the first
-		// person who greps for one.
-		return 1, unoccupied, nil
+		// The channel has never run, as far as this log knows. ConfigID 1 rather
+		// than 0: a configID appears in storage keys, where a leading zero reads
+		// as "unset" to the first person who greps for one. In the standalone
+		// profile this is also the answer a restarted node gets for a channel that
+		// has run for a week, which is why the floor below is consulted here at
+		// all.
+		minted, floorErr := s.aboveSpilled(1)
+		return minted, unoccupied, floorErr
 	}
 	if err != nil {
 		return 0, unoccupied, fmt.Errorf("channel: projecting %s's timeline: %w", s.options.Channel, err)
@@ -322,7 +343,67 @@ func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 		// numbers (ADR-0004), and that is a different rule at a different layer.
 		return prior.ConfigID, unoccupied, nil
 	}
-	return prior.ConfigID + 1, priorHandover(events, prior), nil
+	minted, floorErr := s.aboveSpilled(prior.ConfigID + 1)
+	if floorErr != nil {
+		return 0, unoccupied, floorErr
+	}
+	return minted, priorHandover(events, prior), nil
+}
+
+// spilledConfigIDs is the half of a store that can say which ConfigIDs a
+// previous run of a channel already spent. internal/store's RAM tier implements
+// it over the local disk tier beneath it, and answers zero when there is none.
+//
+// It is declared here rather than added to api.SegmentStore because it is not a
+// question about a segment: it asks how a store is *composed*, and the answer is
+// a property of the volume rather than of the frozen delivery surface
+// (pkg/api/store.go). A store that cannot answer simply does not implement it,
+// which is a stronger statement than a method returning a number it invented —
+// and it keeps every test in this package that drives the sink over a bare
+// store.Memory saying exactly what it said before.
+type spilledConfigIDs interface {
+	// HighestConfigID is the largest ConfigID this channel already has a
+	// namespace for on the durable tier, or zero for a channel that has none.
+	HighestConfigID(channel api.ChannelID) (api.ConfigID, error)
+}
+
+// aboveSpilled raises a freshly minted ConfigID above every one this channel's
+// spill directory shows it has already used.
+//
+// **The guard is exactly as durable as the hazard, and that is the shape of the
+// whole thing.** Without segdir there is no directory to read — and without
+// segdir no bytes survive the restart either, so there is nothing to collide
+// with. With a durable timeline behind it (HA-1) the projection is right on its
+// own and this raises nothing, because the log already counted past the floor.
+// The mechanism exists precisely where the problem does, and nowhere else.
+//
+// A store that cannot answer leaves the minted number alone. A store that
+// answers with an error fails the open, which is deliberately not the posture
+// internal/store's startup sweep takes toward a bad volume ("a disk problem costs
+// depth, never liveness"): a sweep that cannot read a corner of segdir loses
+// depth, while a floor that cannot be read loses the *invariant* — this run would
+// mint into a namespace it cannot see the contents of, which is the collision
+// this function exists to close. The projection's own failure is handled the same
+// way one line up, for the same reason: both are inputs to one number that has to
+// be right.
+func (s *Sink) aboveSpilled(minted api.ConfigID) (api.ConfigID, error) {
+	durable, ok := s.options.Store.(spilledConfigIDs)
+	if !ok {
+		return minted, nil
+	}
+
+	highest, err := durable.HighestConfigID(s.options.Channel)
+	if err != nil {
+		return 0, fmt.Errorf("channel: reading the ConfigIDs %s has already spilled under: %w",
+			s.options.Channel, err)
+	}
+	if highest >= minted {
+		// Strictly above, never equal: the packs under `highest` were written by
+		// a run whose declaration this one cannot see, so the only safe reading
+		// of that namespace is "occupied".
+		return highest + 1, nil
+	}
+	return minted, nil
 }
 
 // handoverFloor is the position the Configuration about to open has to take its

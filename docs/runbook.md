@@ -82,6 +82,45 @@ A control-plane error rule written as `code=~"5.."` therefore fires on every rol
 rule in [A21](#a21-control-listener-errors) excludes 503 explicitly and says so in its own
 annotation.
 
+### Watching a drain
+
+A drain is three phases inside one `listeners.drainTimeout`, and the order is what makes it
+watchable rather than merely fast:
+
+| Phase | What finishes | Log |
+|---|---|---|
+| 1 delivery | the segment responses already going out | `readiness failing; draining` opens the window |
+| 2 channels | the channels stop | `timeline event … interval.closed reason=channel-stopped` |
+| 3 control | the control listener itself | `drained`, or `drain deadline expired` |
+
+**The control listener is drained last, and that is a promise you can use.** `/readyz`, `/metrics`
+and `/api/streams` keep answering through phases 1 and 2, so a draining node can be *polled* rather
+than inferred from its disappearance. Do not expect a long window: a drain with nothing in flight is
+over in well under a millisecond. The window exists because something is holding a response open,
+not because a poll was quick — which is exactly why readiness is *advice to a load balancer* and not
+something to poll for during a deploy.
+
+**When the deadline expires, read the phase.** The overrun is a `WARN`, not a failure — the process
+still exits zero, because a busy shutdown that exited non-zero would look like a crash to every
+supervisor — and it names which of the three spent the deadline:
+
+```text
+level=WARN msg="drain deadline expired" phase=control error="…" deadline=6s elapsed=6.001s
+```
+
+- `phase=delivery` — a client is reading a segment response very slowly, or not at all, and the
+  public listener's `writeTimeout` defaults to `0s` on purpose: LL delivery holds a response open
+  by design, so nothing cuts a stalled reader off before the deadline does. Raising `drainTimeout`
+  buys that reader more time and the deploy less; it is a trade, not a fix.
+- `phase=channels` — a channel did not finish stopping. Check [A13](#a13-restart-storm) and
+  [A14](#a14-channel-given-up) on the node that is going away; a channel that hangs on stop is a
+  channel that was already unwell.
+- `phase=control` — an operator's own client is mid-request against the control listener, most
+  often a stalled `POST /api/config`. Harmless, and the shortest thing to fix.
+
+Without the phase the only available reading is "raise `drainTimeout`", and in two of the three
+cases that is the wrong move.
+
 ### What the numbers below assume
 
 Every `for:` duration and every absolute threshold in this document is written against:
@@ -445,8 +484,9 @@ continuous fault into one alert.
 RAM ring keeps serving its hot tail and the channel keeps packaging. What is being lost is **how far
 back a viewer can seek**.
 
-**What to do.** Raise `node.segdirQuota`, or shorten `channel.window`, or add volume. Then check
-[A12](#a12-time-shift-depth-below-the-window), which is the same fault seen from the manifest's side.
+**What to do.** Raise `node.segdirQuota`, or shorten `channel.window`, or add volume. This counter
+is the only place the degradation shows: [A12](#a12-time-shift-depth-below-the-window) is the
+retention *policy* and does not move when a pack is refused.
 
 ### A12 time shift depth below the window
 
@@ -456,19 +496,44 @@ fluxpackr_time_shift_depth_seconds < 60
 
 `for: 15m`, **ticket**.
 
-**Why 60.** It is `channel.window`'s schema default, and this rule is a comparison against it. Depth
-is always **at least** the configured window by the janitor's own rounding margin, so any reading
-below it is a claim the node cannot back: the manifest advertises a `timeShiftBufferDepth` the
-tiers cannot answer for, and a seek inside the advertised window will 404. **A deployment that
-changed `window` must change this number with it** — the same limitation as A5's, and for the same
-reason: there is no series carrying a channel's configured window.
+**What this series is.** The janitor's own retention arithmetic, per channel: resident partitions
+times the effective partition size, derived from `channel.window` and the grid's segment duration.
+It is **at least** the configured window by construction — the rounding margin `residentPartitions`
+banks, never less — so it states the depth the node is keeping *to*, not the depth it has managed to
+keep.
 
-**Why 15 m.** Depth moves on the next partition roll rather than at the moment a `SIGHUP` changes
-`window`, while the manifest's own `timeShiftBufferDepth` moves immediately. So there is a legitimate
-window after a reapply during which the two disagree, and this fuse is longer than it.
+**Why 60, and what a firing means.** 60 is `channel.window`'s schema default, and this rule is a
+comparison against it. Since the series cannot read below the configured window, the only way it
+goes under 60 is that the window itself is under 60: a reapply that shortened it, or a deployment
+whose window was never a minute. **A deployment that changed `window` must change this number with
+it** — the same limitation as A5's, and for the same reason: there is no series carrying a channel's
+configured window. Read a firing as *the retention policy in force is shorter than the minute this
+document assumes*, not as a measurement of history that went missing.
 
-**What to do.** If it followed a config reapply, wait one roll. Otherwise it is A11's fault seen
-from the other end.
+**What it does not watch.** Not the bytes: a tier that stops holding what the policy promises does
+not move this gauge at all, because resident partitions go on being computed from `window` whether
+or not a pack reached the volume. That is why [A11](#a11-spill-tier-refusing-packs) alerts on the
+refusal counter — the degradation is visible there and nowhere else. And not the manifest:
+`@timeShiftBufferDepth` is clamped on its own terms, to the retention floor while the oldest Period
+is the Configuration in force and, since #39, to where this process's own timeline begins.
+
+**The gap nothing watches.** After a restart those clamps part company from this gauge. The policy
+is unchanged and, with a spill tier, the previous process's packs are still on the volume and still
+fetchable by a URL that names them — so this reads the full window as soon as a partition rolls and
+stays quiet, while both manifests advertise only as far back as this process has run: seconds after
+the restart, climbing towards the configured window as the process ages. Nobody is told the depth is
+there, and **no rule in this document sees the disagreement.** The restart is the only clue —
+[A13](#a13-restart-storm), or the process's own uptime.
+
+**Why 15 m.** The gauge moves on the next partition roll rather than at the moment a `SIGHUP`
+changes `window`, while the manifests re-render against the new window on their next refresh. So
+there is a legitimate window after a reapply during which the two disagree, and this fuse is longer
+than it.
+
+**What to do.** Compare the channel's configured `window` against this rule's 60. If a reapply
+shortened it deliberately, retune the rule; if not, the config in force is not the one intended, and
+one roll is how long it takes the gauge to follow a correction. Lost bytes are A11's fault and are
+not visible here.
 
 ### A13 restart storm
 
@@ -786,9 +851,12 @@ channel:fluxpackr_available:min5m
 **Why 99.9 % and not 99.99 %.** Broadcast playout contracts are routinely written at four nines
 (≈52 minutes a year). This node cannot honestly promise that in M2, and the reason is arithmetic
 rather than modesty: there is no second node. A rolling deploy on a standalone node costs the drain
-window (`listeners.drainTimeout`, 30 s by default) plus process start — a cold start to a channel in
-FILLER with both tracks filling was measured at 11 s from the process starting — so roughly 45
-seconds of budget per deploy. Forty minutes affords about **53 deploys in 28 days**, which is a real release cadence with room left for one genuine
+plus process start — a cold start to a channel in FILLER with both tracks filling was measured at
+11 s from the process starting. Budget the drain at its deadline (`listeners.drainTimeout`, 30 s by
+default) rather than at what it usually takes: the drain itself is milliseconds when nothing is in
+flight and is bounded by the slowest delivery response still going out, so a node with one stalled
+reader spends the whole deadline and a node with none spends none of it. That is roughly 45 seconds
+of budget per deploy at the pessimistic end. Forty minutes affords about **53 deploys in 28 days**, which is a real release cadence with room left for one genuine
 incident. At four nines the same budget would be four minutes and a single deploy would spend a
 tenth of it. Promise 99.99 % when Milestone HA lands a second node and a deploy costs nothing.
 

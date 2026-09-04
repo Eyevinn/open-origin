@@ -49,7 +49,7 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   independent oracle, including B-frame/reordered content.
 - Delivery: **DASH** (both `$Number$`-template and SegmentTimeline manifests) and **HLS**
   (multivariant + media playlists) from the same segment bytes, on one public HTTP port.
-- **ABR ladders without transcoding**: you feed N pre-encoded renditions of the same program (from
+- **ABR ladders without transcoding**: you feed N pre-encoded renditions of the same piece of content (from
   one encoder), fluxpackr verifies they are aligned and serves them as one ladder.
 - **Encoder restart and resolution change mid-stream**: the stream re-anchors or starts a new
   Configuration, and both Chrome players and Safari play through it without a fatal error. This is
@@ -557,7 +557,7 @@ timeline rather than from a metric's history.
 A live origin proves itself in the awkward moments, not on the happy path. This section covers the
 eight situations Milestone 1 set out to survive:
 
-1. serving an **ABR ladder** (several quality levels of one program),
+1. serving an **ABR ladder** (several quality levels of one piece of content),
 2. an **encoder restart** mid-stream,
 3. a **packager restart** under a running feed,
 4. a **resolution change** mid-stream,
@@ -583,7 +583,7 @@ measured.
 
 ### ABR ladder
 
-**Scenario.** Streaming at scale means serving several quality levels of one program so a player
+**Scenario.** Streaming at scale means serving several quality levels of one piece of content so a player
 can switch with the viewer's bandwidth. fluxpackr does not transcode: the encoder produces the
 renditions (three UDP streams in `examples/abr-ladder.cue`), and fluxpackr packages them into one
 coherent ladder — verifying they are genuinely aligned rather than trusting it. By hand: run the
@@ -841,15 +841,23 @@ twenty seconds of a channel whose advertised time-shift depth is visibly short o
 configuration asks for.
 
 Configure `node.segdir` and the committed packs are still on the volume when the new process starts.
-It does not scan them into an index — it does not need to. Because the log the ConfigID is projected
-from is in-process (section 9.4), a restarted channel begins again at ConfigID 1, and segment
-numbers are wall-clock arithmetic, so **the previous run's packs sit at exactly the paths the new
-run addresses**. A startup sweep keeps every pack that carries a commit footer and belongs to a
-channel this node still has configured, credits their bytes against `segdirQuota`, and lets the
-ordinary window policy retire them later; it unlinks the footer-less remains of a crash
-mid-partition, and it deletes packs under channels the configuration no longer names.
-`internal/store/reclaim.go` argues that rule at length, and the `.fluxpackr-segdir` marker in the
-directory itself states it for whoever finds the volume without this document.
+It does not scan them into an index — it does not need to. A startup sweep keeps every pack that
+carries a commit footer and belongs to a channel this node still has configured, credits their bytes
+against `segdirQuota`, and lets the ordinary window policy retire them later; it unlinks the
+footer-less remains of a crash mid-partition, and it deletes packs under channels the configuration
+no longer names. `internal/store/reclaim.go` argues that rule at length, and the `.fluxpackr-segdir`
+marker in the directory itself states it for whoever finds the volume without this document.
+
+**The new run writes beside those packs rather than into them.** The log the ConfigID is projected
+from is in-process (section 9.4), so a restarted node reads an empty log and would answer ConfigID 1
+for a channel that has run for a week. The directory names under `segdir` are the record that
+survived, and every ConfigID the sink mints is raised above the highest one they show — so a channel
+restarting over a populated volume comes back as ConfigID 2, and the previous run's packs keep their
+own prefix. Segment numbers are wall-clock arithmetic either way, so what changes across the restart
+is the namespace and never the numbering.
+
+What all of that buys is the bytes and not the advertised window, which is §9.3's distinction and
+the one an operator plans a deploy around.
 
 ### 9.3 What a player actually sees
 
@@ -863,18 +871,32 @@ live-edge number, and **no positions at all**, because nothing has completed yet
 `availabilityStartTime` over an empty timeline is not a successful restart, which is why the tests
 below check that the advertised positions arrive and fetch, not only that the header is right.
 
-**A request into the DVR window is where `segdir` decides the answer.** Without it, a URL a player
-held from before the restart is a `404`: the bytes were in the ring. With it, that same URL serves
-the identical bytes it served before the restart, and the MPD goes on advertising the full
-configured `timeShiftBufferDepth` because the node can still back the claim.
+**A request into the DVR window is where `segdir` decides the answer, and it decides it for the
+bytes rather than for the manifest.** Without it, a URL a player held from before the restart is a
+`404`: the bytes were in the ring. With it, that same URL serves the identical bytes it served
+before the restart. What neither document does is go on *advertising* that depth: the MPD's
+`timeShiftBufferDepth` and the media playlist both start at what this process has produced, and both
+refill from the live edge at one segment per `d`.
 
-One asymmetry to know about, because it is visible to clients and this build does not hide it. DASH
-hands a client arithmetic — an `availabilityStartTime`, a duration and a depth — so a DASH player
-can address a pre-restart segment and, with spill, get it. HLS enumerates instead, and the media
-playlist a restarted node renders begins at the position the new Interval took its numbering over
-at. So **immediately after a restart a DASH client keeps its seekable range and an HLS client does
-not**, even with `segdir` configured; the HLS window refills from the live edge in both cases. The
-bytes are there either way — it is the enumeration that starts short.
+Those surviving segments are **fetchable rather than playable**, and the difference is one a
+client feels. They sit under the previous run's ConfigID (§9.2) and init segments live in RAM, so
+the init that describes them went with the process: a player or a CDN that already holds the init
+gets media it can decode, and one that arrives afterwards gets bytes it cannot initialise. Nothing
+the restarted node publishes mentions that ConfigID, so nothing sends a new client there.
+
+That is a deliberate under-promise, and until #39 it was an asymmetry instead. DASH hands a client
+arithmetic — an `availabilityStartTime`, a duration and a depth — so a restarted node could keep
+advertising the whole configured depth on the strength of the packs on the volume, while HLS
+enumerates and its media playlist began at the position the new Interval took its numbering over at.
+One segment set, two documents, two different answers to "how far back may I seek", and the
+disagreement was invisible until somebody restarted a node. A depth rebuilt from disk is real only
+for the tracks and positions the startup sweep actually adopted, and `timeShiftBufferDepth` has no
+way to say "this much, but only here" — so the MPD is clamped to the timeline this process opened,
+which is where the playlist already started. **After a restart both clients see the same window, and
+both see it begin at the live edge.** The spilled bytes stay fetchable by direct URL for anyone
+holding one; they are no longer offered as seekable range. A node that has *not* restarted is
+untouched by this: its Configuration was opened further back than any window it has been running
+longer than, so it advertises the depth its operator configured.
 
 ### 9.4 Which of these are single-node facts
 
@@ -895,16 +917,22 @@ each advertises the depth it actually holds and nobody publishes a shared answer
 projection asks what Configuration the log already holds and compares it against what the stream
 revealed: the same grid, track set and parameter sets is a resumption and reuses the namespace, and
 anything else mints `ConfigID + 1` and a new Interval (ADR-0004). In the standalone profile the log
-is in-process, so a restarted node projects an empty log and answers ConfigID 1 every time — which
-is what makes the spill packs land back under paths this run addresses, and is also the reason a
-restart with an **edited** `segmentDuration` or track set does not mint a new namespace the way an
-in-flight change would. Clear `segdir` when you change either, or the previous run's packs stay
-addressable under a grid that no longer describes them. With a database configured the log outlives
-the process, the projection has something to compare against, and a changed configuration across a
-restart lands where a changed configuration in flight already lands: a new ConfigID, a new Interval,
-a new storage namespace. `TestARestartWithAnEditedDeclarationMintsANewConfiguration` is that
+is in-process, so a restarted node projects an empty log and has nothing to compare against: the
+projection on its own answers ConfigID 1 every time, whatever the operator edited in between. What
+corrects that is the volume rather than the log — every ConfigID a sink *mints* is raised above the
+highest namespace `segdir` already holds for that channel, so a node restarting over a populated
+volume comes back as ConfigID 2 and a restart with an **edited** `segmentDuration` or track set
+lands on a prefix of its own instead of writing a second format into the first one. **Do not clear
+`segdir` to arrange that**: clearing it is what removes the high-water mark and puts the collision
+back. With a database configured the log outlives the process, the projection has something to
+compare against and the floor raises nothing, and a changed configuration across a restart lands
+where a changed configuration in flight already lands: a new ConfigID, a new Interval, a new storage
+namespace. `TestARestartWithAnEditedDeclarationMintsANewConfiguration` is that
 negative case, and it is what makes the positive one — a restart that changed nothing reusing the
-namespace — mean anything at all.
+namespace — mean anything at all;
+`TestAStandaloneRestartMintsAboveTheNamespacesOnTheVolume` and
+`TestARestartOverASurvivingLogResumesItsConfigIDDespiteTheFloor`
+(`internal/channel/spilledfloor_test.go`) are the two halves of the floor above it.
 
 **Byte-identity between two nodes is not yet a gate this build could pass**, and the blocker is
 known: issue **#16**, the `mfhd` sequence number, is a running counter per track rather than a
@@ -915,9 +943,14 @@ gate will have to fix.
 
 ### 9.5 The rolling-deploy decision, in one paragraph
 
-If viewers are at the live edge and your window is short, restart without `segdir` and accept that
-the advertised depth is thin for one window's worth of time. If viewers seek — a DVR product, a
-catch-up product, anything where the scrubber is part of the offer — configure `node.segdir` with a
+The advertised depth is thin for one window's worth of time either way, and `segdir` does not change
+that — both manifests restart at the live edge and refill from it. What `segdir` changes is whether
+the bytes behind the URLs already in flight still exist: with it, a player mid-seek, a CDN holding
+objects and anything else addressing a pre-restart position keeps getting bytes rather than a `404`;
+without it those positions are gone for good — with the caveat §9.3 states, that the surviving
+bytes are only playable by a client that already holds their init. So if viewers seek — a DVR
+product, a catch-up product, anything where the scrubber is part of the offer — configure
+`node.segdir` with a
 `segdirQuota` the volume can actually hold **before** the deploy, not during it, because the packs
 that survive a restart are the packs the previous run already committed. Drain one node at a time
 either way: the grid guarantees the two processes agree about segment numbers, which is what makes a
@@ -926,7 +959,7 @@ CDN in front of them coherent, and it guarantees nothing about their depths.
 **Tests.** Live: `TestANodeRestartRepublishesTheSameGrid` (`internal/live/restart_live_test.go`) for
 the byte-identical `availabilityStartTime`, the continued numbering, the internally consistent
 post-restart manifest and the DVR loss without spill; `TestASpilledWindowSurvivesANodeRestart`
-(`internal/live/spill_live_test.go`) for the same restart keeping its depth with `segdir`
-configured. Unit: `TestTheDeclaredConfigurationIsTheSameOneAfterARestart` and
+(`internal/live/spill_live_test.go`) for the same restart keeping its *bytes* with `segdir`
+configured while both manifests restart at the live edge. Unit: `TestTheDeclaredConfigurationIsTheSameOneAfterARestart` and
 `TestARestartWithAnEditedDeclarationMintsANewConfiguration` (`internal/channel/coldstart_test.go`)
 for the projection either side of the decision.

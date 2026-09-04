@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/dash-mpd/mpd"
+
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -264,5 +266,139 @@ func TestARingOnlyOriginStillAdvertisesTheWholeWindow(t *testing.T) {
 	// and the playlist is the window's, unchanged by the floor being read at all.
 	if got, want := len(listedSegments(string(body))), int(evictionWindow/(2*time.Second)); got != want {
 		t.Errorf("a ring-only origin lists %d positions, want the configured %d:\n%s", got, want, body)
+	}
+}
+
+// The two renderers describe one window, and this is the only package that can
+// say so. internal/dash cannot see a media playlist and internal/hls cannot see
+// an MPD; internal/output imports both, and until now the claim that the MPD's
+// advertised depth and the playlist's first listed position agree lived only in
+// the live gate — where it costs a three-minute run and names a scenario rather
+// than a function.
+//
+// The property is not that the two documents carry the same literal. They cannot:
+// one is an ISO-8601 attribute and the other is a list of URIs. It is that the
+// instant the depth reaches back to is the position the playlist starts listing
+// at — the same window, spelled the two ways the two protocols spell it.
+
+// afterARestart is #39's fixture: a log that begins `age` before the view
+// instant, a window still asking for a minute, and a retention floor a whole
+// minute back because `segdir` swept the previous process's committed packs
+// back in. A restart is exactly that — the standalone profile keeps the log in
+// process — so a node twenty seconds past one is indistinguishable from a
+// channel twenty seconds old.
+//
+// The floor sits *below* the handover on purpose. It is the other clamp on the
+// same attribute, and a fixture that put it above would let the two rescue each
+// other: a handover floor broken in the widening direction still lands on the
+// right position if a retention floor happens to sit there.
+func afterARestart(at time.Time, age time.Duration) api.ManifestInput {
+	grid := api.GridConfig{
+		SegmentDuration:   2 * timing.VideoTimescale,
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}
+	restart := at.Add(-age)
+	spilled := timing.SegmentAt(grid, at.Add(-time.Minute))
+	return api.ManifestInput{
+		Grid: grid,
+		Inits: map[api.TrackID]api.InitRef{
+			"v720":   {Track: "v720", Version: 1, ParamSets: videoParamSets},
+			"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets},
+		},
+		Events: []api.TimelineEvent{
+			api.ConfigurationOpened{
+				ConfigID: 1,
+				Grid:     grid,
+				Tracks:   []api.TrackID{"a-main", "v720"},
+				Opened:   restart,
+			},
+			api.IntervalOpened{
+				ConfigID:   1,
+				IntervalID: 1,
+				Anchor:     api.TimingAnchor{PTS: 0, At: restart},
+				Opened:     restart,
+			},
+		},
+		RetainedFrom: map[api.TrackID]int64{"v720": spilled, "a-main": spilled},
+		Window:       api.Window{From: at.Add(-time.Minute)},
+		Protocol:     api.ProtocolDASH,
+		NowMS:        at.UnixMilli(),
+	}
+}
+
+// advertisedDepth is @timeShiftBufferDepth as a duration, read out of the
+// rendered document rather than off the value that produced it: what a $Number$
+// client has to decide how far back it may seek is the attribute in the bytes.
+func advertisedDepth(t *testing.T, document string) time.Duration {
+	t.Helper()
+
+	_, after, found := strings.Cut(document, `timeShiftBufferDepth="`)
+	if !found {
+		t.Fatalf("the MPD carries no timeShiftBufferDepth:\n%s", document)
+	}
+	value, _, found := strings.Cut(after, `"`)
+	if !found {
+		t.Fatalf("timeShiftBufferDepth is unterminated:\n%s", document)
+	}
+	depth, err := mpd.ParseDuration(value)
+	if err != nil {
+		t.Fatalf("timeShiftBufferDepth=%q does not parse as a duration: %v", value, err)
+	}
+	return depth
+}
+
+// TestTheAdvertisedDepthAndThePlaylistFloorAreOneWindow is that claim, from one
+// api.ManifestInput rendered twice.
+//
+// Both sides hold it for one reason, and that reason is what makes this test
+// bite: internal/dash's timeShiftBufferDepth and internal/hls's mediaRuns each
+// floor at the Configuration's handover. Take the floor out of either one and
+// that document falls back to the start of the window its operator configured
+// while the other stays at the handover — which is precisely the disagreement
+// #39 found, arriving through whichever half regressed.
+func TestTheAdvertisedDepthAndThePlaylistFloorAreOneWindow(t *testing.T) {
+	view := originEpoch.Add(time.Hour).Add(1300 * time.Millisecond)
+	in := afterARestart(view, 20*time.Second)
+
+	ladder, _, err := api.RenderManifest(in)
+	if err != nil {
+		t.Fatalf("rendering the MPD: %v", err)
+	}
+
+	// A per-track document is the same input with Inits narrowed to one track —
+	// that narrowing is the whole of the origin's track selector, which is why
+	// api.ManifestInput needs no field for it (Origin.manifestInput). So this
+	// really is one input rendered twice, and not two fixtures that agree.
+	perTrack := in
+	perTrack.Protocol = protocolHLSMedia
+	perTrack.Inits = map[api.TrackID]api.InitRef{"v720": in.Inits["v720"]}
+	playlist, _, err := api.RenderManifest(perTrack)
+	if err != nil {
+		t.Fatalf("rendering the media playlist: %v", err)
+	}
+
+	listed := listedSegments(string(playlist))
+	if len(listed) == 0 {
+		t.Fatalf("the playlist lists nothing at all:\n%s", playlist)
+	}
+
+	// The fixture is only evidence if the handover is doing work on this side.
+	// A playlist that started where the configured window starts would agree
+	// with an unclamped depth just as happily, and the agreement would mean
+	// nothing.
+	windowFloor := timing.SegmentAt(in.Grid, in.Window.From)
+	if listed[0] <= windowFloor {
+		t.Fatalf("the playlist starts at %d, at or below the position the configured window alone "+
+			"asks for (%d): the run is not floored at the handover, so there is no narrowed window "+
+			"left for the MPD to agree with:\n%s", listed[0], windowFloor, playlist)
+	}
+
+	depth := advertisedDepth(t, string(ladder))
+	if reach := timing.SegmentAt(in.Grid, view.Add(-depth)); reach != listed[0] {
+		t.Errorf("the MPD advertises %v of depth, reaching back to position %d, while the media "+
+			"playlist begins at %d — one segment set, two documents, two answers to how far back a "+
+			"client may seek:\n%s", depth, reach, listed[0], ladder)
 	}
 }

@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -121,23 +122,211 @@ func TestBindFailsWhenAPortIsTaken(t *testing.T) {
 	}
 }
 
-// TestBindReleasesTheFirstPortWhenTheSecondFails: a half-bound start would leave
-// a port held by a process that is not running, which looks like a running node
-// to anything that probes the port.
-func TestBindReleasesTheControlPortWhenThePublicPortIsTaken(t *testing.T) {
-	taken := start(t, http.NewServeMux(), http.NewServeMux())
+// TestAFailedBindHoldsNeitherPort: a half-bound start leaves a port held by a
+// process that is not running, which looks like a running node to anything that
+// probes the port and which the node started in its place cannot then have.
+//
+// It replaces a test that could not fail. That one let the control port be
+// ephemeral and said so — "a leaked listener would not show up here" — which
+// made it a test of the panic-free path wearing the name of the cleanup. Here
+// the surviving port is one the test picked, so a listener still holding it is
+// something the test can go and look at.
+//
+// The two subtests are the same claim from both directions, and only one of
+// them exercises the unwind: under the order Bind binds in today, the second is
+// true because the public listener was never reached. That is deliberate. Which
+// subtest carries the weight is a function of the bind order, so swapping the
+// order moves the weight from one to the other instead of quietly disarming the
+// pair — the failure mode this test exists to have stopped having.
+func TestAFailedBindHoldsNeitherPort(t *testing.T) {
+	for _, occupied := range []string{"public", "control"} {
+		t.Run("the "+occupied+" port is taken", func(t *testing.T) {
+			taken := start(t, http.NewServeMux(), http.NewServeMux())
 
-	cfg := loopback(t)
-	cfg.Public.Port = port(t, taken.PublicAddr())
-	cfg.Control.Port = 0
+			cfg := loopback(t)
+			cfg.Public.Port, cfg.Control.Port = freePort(t), freePort(t)
+			if occupied == "public" {
+				cfg.Public.Port = port(t, taken.PublicAddr())
+			} else {
+				cfg.Control.Port = port(t, taken.ControlAddr())
+			}
 
-	if _, err := Bind(cfg, http.NewServeMux(), http.NewServeMux()); err == nil {
-		t.Fatal("binding an occupied public port succeeded")
+			_, err := Bind(cfg, http.NewServeMux(), http.NewServeMux())
+			if err == nil {
+				t.Fatalf("binding an occupied %s port succeeded", occupied)
+			}
+			if !strings.Contains(err.Error(), occupied) {
+				t.Fatalf("Bind failed for some other reason than the port under test: %v", err)
+			}
+
+			for name, number := range map[string]int{"public": cfg.Public.Port, "control": cfg.Control.Port} {
+				if name == occupied {
+					continue
+				}
+				requirePortIsFree(t, name, number)
+			}
+			// A leaked listener is what the loop above catches; a leaked
+			// goroutine or a panic on the unwind shows up as a start that no
+			// longer works, which is the claim the replaced test could make.
+			start(t, http.NewServeMux(), http.NewServeMux())
+		})
 	}
-	// The control port was ephemeral, so the only observable is that a second
-	// attempt on a fresh pair still works — a leaked listener would not show up
-	// here, but a leaked *goroutine* or a panic would.
-	start(t, http.NewServeMux(), http.NewServeMux())
+}
+
+// requirePortIsFree binds the port and gives it straight back. A failed Bind
+// that kept it would fail here with "address already in use".
+func requirePortIsFree(t *testing.T, name string, number int) {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(number)))
+	if err != nil {
+		t.Fatalf("the %s port %d is still held after Bind failed: %v — a failed start "+
+			"must leave no port behind, or it looks like a running node to anything that probes it",
+			name, number, err)
+	}
+	_ = listener.Close()
+}
+
+// freePort asks the kernel for a port and hands it back, so a test can name a
+// port that was free a moment ago. Nothing can promise it is still free — that
+// is why the running fixtures above take their ports from a listener they hold
+// — but the tests that need this need a *number*, and an ephemeral port only
+// becomes a number once something has already taken it.
+func freePort(t *testing.T) int {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("asking the kernel for a port: %v", err)
+	}
+	number := port(t, listener.Addr().String())
+	if err := listener.Close(); err != nil {
+		t.Fatalf("releasing port %d: %v", number, err)
+	}
+	return number
+}
+
+// TestBothPortsAnswerRequestsMadeBeforeServeWasCalled is why the order Serve
+// starts its two listeners in is arbitrary rather than merely undocumented.
+//
+// Neither listener comes up in Serve. Bind took both ports, and a bound socket
+// accepts — the kernel finishes the handshake and queues the connection —
+// before anything calls Serve on it. So both requests below are written while
+// Serve has not been called at all, and both are answered once it is: the
+// listener Serve gets to second does not refuse anything, it answers what was
+// waiting for it. There is no window in which one port is reachable and the
+// other is not, which is what a start order would have to produce to be worth
+// preserving, and reversing the two names in Serve leaves this test green on
+// purpose.
+//
+// The connection is dialled and the request bytes written by this goroutine, in
+// order, rather than by a helper racing Serve, because "the request predates
+// Serve" is the whole claim and a sleep would only make it likely.
+func TestBothPortsAnswerRequestsMadeBeforeServeWasCalled(t *testing.T) {
+	listeners, err := Bind(loopback(t), controlRoutes(), controlRoutes())
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	pending := map[string]*bufio.Reader{}
+	for name, addr := range map[string]string{
+		"control": listeners.ControlAddr(),
+		"public":  listeners.PublicAddr(),
+	} {
+		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err != nil {
+			t.Fatalf("dialling the %s listener before Serve was called: %v — a bound socket "+
+				"accepts from Bind, so a refusal here means the port only exists once Serve runs", name, err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatalf("setting a deadline on the %s connection: %v", name, err)
+		}
+		request := "GET /readyz HTTP/1.1\r\nHost: " + addr + "\r\nConnection: close\r\n\r\n"
+		if _, err := io.WriteString(conn, request); err != nil {
+			t.Fatalf("writing to the %s listener before Serve was called: %v", name, err)
+		}
+		pending[name] = bufio.NewReader(conn)
+	}
+
+	served := make(chan error, 1)
+	go func() { served <- listeners.Serve() }()
+
+	for name, reader := range pending {
+		resp, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatalf("the %s listener never answered a request made before Serve: %v — whichever "+
+				"listener Serve reaches second still has to answer what the kernel queued for it", name, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("the %s listener answered %d to a request made before Serve, want %d",
+				name, resp.StatusCode, http.StatusOK)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := drainBoth(ctx, listeners); err != nil {
+		t.Errorf("draining: %v", err)
+	}
+	if err := <-served; err != nil {
+		t.Errorf("Serve returned %v after a clean shutdown", err)
+	}
+}
+
+// TestOneListenerFailingStopsTheOther is the failure path Serve's comment
+// promises, and the other half of why the start order cannot matter.
+//
+// A listener that stops accepting — an Accept that fails, not a Shutdown — has
+// to take the other one with it: a node answering /readyz while delivering
+// nothing is a node monitoring reports as healthy. The part worth pinning is
+// that Serve then *returns*, and returning means hearing from both goroutines.
+// close() shuts the surviving http.Server down rather than only its listener,
+// so a Serve entered after that close returns ErrServerClosed instead of
+// parking on Accept — which is what makes the failure path indifferent to which
+// goroutine had got going first. Take the close away and this test does not
+// fail, it hangs, so it carries its own deadline and says what the hang means.
+func TestOneListenerFailingStopsTheOther(t *testing.T) {
+	listeners, served := startServing(t, controlRoutes(), controlRoutes())
+
+	publicAddr := listeners.PublicAddr()
+	if got := status(t, publicAddr, "/readyz"); got != http.StatusOK {
+		t.Fatalf("the public listener answered %d before the failure; the fixture is not serving", got)
+	}
+
+	// The failure a node actually meets: the socket under a running server goes
+	// away and Accept starts returning errors.
+	if err := listeners.control.listener.Close(); err != nil {
+		t.Fatalf("closing the control listener out from under its server: %v", err)
+	}
+
+	select {
+	case err := <-served:
+		if err == nil {
+			t.Fatal("Serve returned nil after the control listener failed; " +
+				"a listener that stops accepting is not a deliberate shutdown")
+		}
+		if !strings.Contains(err.Error(), "control") {
+			t.Errorf("Serve returned %v, which does not say which listener failed", err)
+		}
+		// And it accuses only that one. The public listener was stopped on
+		// purpose, so it has no failure to report — which is the visible half of
+		// close() shutting the http.Server down rather than pulling its socket
+		// away: an operator reading this line should not have to work out which
+		// of two named listeners was the cause and which was the consequence.
+		if strings.Contains(err.Error(), "public") {
+			t.Errorf("Serve returned %v, which reports the listener it shut down deliberately as a failure too", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Serve never returned after the control listener failed: the surviving listener " +
+			"was never brought down, so the node keeps half-running and monitoring calls it healthy")
+	}
+
+	if conn, err := net.DialTimeout("tcp", publicAddr, 2*time.Second); err == nil {
+		_ = conn.Close()
+		t.Error("the public listener still accepts connections after the control listener failed")
+	}
 }
 
 func TestShutdownReturnsWhenNothingIsInFlight(t *testing.T) {
@@ -146,8 +335,8 @@ func TestShutdownReturnsWhenNothingIsInFlight(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := listeners.Shutdown(ctx); err != nil {
-		t.Errorf("Shutdown: %v", err)
+	if err := drainBoth(ctx, listeners); err != nil {
+		t.Errorf("draining: %v", err)
 	}
 	if err := <-served; err != nil {
 		t.Errorf("Serve returned %v after a clean shutdown; a deliberate stop is not a failure", err)
@@ -176,13 +365,156 @@ func TestShutdownReportsADeadlineOverrunAsItsOwnOutcome(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	err := listeners.Shutdown(ctx)
+	err := listeners.DrainControl(ctx)
 	close(release)
 
 	if !errors.Is(err, ErrDrainDeadline) {
-		t.Errorf("Shutdown = %v, want ErrDrainDeadline", err)
+		t.Errorf("DrainControl = %v, want ErrDrainDeadline", err)
 	}
+	// The delivery listener is drained too, so Serve can return: an overrun in
+	// one phase does not excuse the node from stopping the other listener.
+	_ = listeners.DrainDelivery(ctx)
 	<-served
+}
+
+// TestTheControlPlaneOutlivesDeliveryDuringADrain pins the guarantee the drain
+// is split in two for, which internal/live's NFR-13 scenario depends on and does
+// not test for: under a swap that scenario fails as an unreachable /readyz,
+// which reads as a broken harness rather than as a broken guarantee. This is the
+// assertion that says which one it is.
+//
+// The guarantee got stronger when the drain grew a third phase. It used to be
+// that the control plane outlived *delivery*; it now outlives everything, and
+// the reason is that the middle phase — the channels stopping — is the part of a
+// drain worth watching. So the scenario runs the phases the composition root
+// runs, and looks at the control listener twice:
+//
+//   - while a delivery response is still going out, which is the old claim, and
+//   - once the whole delivery phase has finished and the public port is gone,
+//     which is the new one. That second window is where supervision.drain stops
+//     the channels, and a control plane that ended with delivery would leave it
+//     dark.
+//
+// Both are live requests rather than recorded call order, because being *up* is
+// the part an operator can observe: a pair of shutdowns issued concurrently
+// would keep the calls in order and still fail the second question, and it is
+// the second that MON-14 is about.
+func TestTheControlPlaneOutlivesDeliveryDuringADrain(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	public := http.NewServeMux()
+	public.HandleFunc("/segment", func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	})
+
+	listeners, served := startServing(t, controlRoutes(), public)
+
+	go func() { _, _ = getStatus(listeners.PublicAddr(), "/segment") }()
+	<-entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	delivery := make(chan error, 1)
+	go func() { delivery <- listeners.DrainDelivery(ctx) }()
+
+	// (1) With a segment still going out, a load balancer polling readiness
+	// still gets an answer.
+	requireControlAnswers(t, listeners, release,
+		"while delivery was still draining, so nothing could observe this drain (MON-14)")
+
+	close(release)
+	if err := <-delivery; err != nil {
+		t.Fatalf("DrainDelivery: %v", err)
+	}
+
+	// (2) The delivery phase is over — the public port no longer accepts, which
+	// is what says phase one really finished rather than merely started — and
+	// the control plane is still answering. This is the window supervision.drain
+	// stops the channels in, and it exists only because the two halves are two
+	// calls: a single Shutdown would have taken the control listener with it.
+	if conn, err := net.DialTimeout("tcp", listeners.PublicAddr(), 2*time.Second); err == nil {
+		_ = conn.Close()
+		t.Error("the public listener still accepts connections after DrainDelivery returned")
+	}
+	requireControlAnswers(t, listeners, nil,
+		"after the delivery phase had finished; the control plane must outlive the whole drain, "+
+			"because the phase that follows it — the channels stopping — is the part worth watching (MON-14)")
+
+	if err := listeners.DrainControl(ctx); err != nil {
+		t.Errorf("DrainControl: %v", err)
+	}
+	if _, err := getStatus(listeners.ControlAddr(), "/readyz"); err == nil {
+		t.Error("the control listener still answers after DrainControl; the drain never ended")
+	}
+	if err := <-served; err != nil {
+		t.Errorf("Serve returned %v after a clean shutdown", err)
+	}
+}
+
+// TestADeliveryOverrunLeavesTheControlPlaneStanding is the same guarantee on the
+// path that used to break it.
+//
+// A delivery drain that runs out of time gives up on its sockets and closes
+// them, and when both listeners were closed together that close took the control
+// plane down as a side effect of the *other* listener's overrun — the one moment
+// an operator most wants to read /readyz. Each phase now closes only what it
+// gave up on.
+func TestADeliveryOverrunLeavesTheControlPlaneStanding(t *testing.T) {
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	public := http.NewServeMux()
+	public.HandleFunc("/segment", func(w http.ResponseWriter, r *http.Request) {
+		close(blocked)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	})
+
+	listeners, served := startServing(t, controlRoutes(), public)
+	go func() { _, _ = getStatus(listeners.PublicAddr(), "/segment") }()
+	<-blocked
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	if err := listeners.DrainDelivery(ctx); !errors.Is(err, ErrDrainDeadline) {
+		close(release)
+		t.Fatalf("DrainDelivery = %v, want ErrDrainDeadline", err)
+	}
+	requireControlAnswers(t, listeners, release,
+		"after the delivery phase overran its deadline; an overrun in one phase must not take "+
+			"the control plane down with it (MON-14)")
+	close(release)
+
+	// The overrun does not excuse the node from stopping the other listener.
+	_ = listeners.DrainControl(ctx)
+	<-served
+}
+
+// requireControlAnswers holds the control listener to answering /readyz now.
+// release, when non-nil, is closed before failing: a fatal that left a handler
+// parked would hang the test binary rather than report the failure.
+func requireControlAnswers(t *testing.T, listeners *Listeners, release chan struct{}, when string) {
+	t.Helper()
+
+	code, err := getStatus(listeners.ControlAddr(), "/readyz")
+	if err == nil && code == http.StatusOK {
+		return
+	}
+	if release != nil {
+		close(release)
+	}
+	if err != nil {
+		t.Fatalf("GET /readyz on the control listener %s: %v", when, err)
+	}
+	t.Fatalf("/readyz = %d %s, want %d", code, when, http.StatusOK)
+}
+
+// drainBoth runs the two phases in the order supervision.drain runs them, for
+// the tests and fixtures whose subject is not the order.
+func drainBoth(ctx context.Context, listeners *Listeners) error {
+	return errors.Join(listeners.DrainDelivery(ctx), listeners.DrainControl(ctx))
 }
 
 // --- fixtures -------------------------------------------------------------
@@ -244,7 +576,7 @@ func start(t *testing.T, control, public http.Handler) *Listeners {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = listeners.Shutdown(ctx)
+		_ = drainBoth(ctx, listeners)
 		<-served
 	})
 	return listeners

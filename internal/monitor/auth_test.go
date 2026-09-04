@@ -195,6 +195,15 @@ func TestARejectionLogsTheRouteAndPeerAndNeitherCredential(t *testing.T) {
 // An open control plane found by an operator reading a WARN line they were not
 // looking for is an open control plane; found by the node refusing to start, it
 // is a five-minute fix.
+//
+// Every host below is one an operator wrote down, and since #44 moved the
+// built-in bind to loopback that is the whole of the rule: the refusal is aimed
+// at the deliberate act of binding wide, not at a document that said nothing.
+// The empty host is in the list for the same reason as the other four and no
+// longer because it is the default — TestTheBuiltInDefaultsStartUnguarded is
+// what pins that half now. A change to a default is exactly the kind that
+// widens a guard quietly, so the two are read together or neither means
+// anything.
 func TestNewAuthRefusesANonLoopbackBindWithNoToken(t *testing.T) {
 	for _, host := range []string{"", "0.0.0.0", "10.1.2.3", "::", "example.internal"} {
 		if _, err := NewAuth(config.ListenerConfig{Host: host, Port: 8080}, discardLogger()); err == nil {
@@ -227,6 +236,40 @@ func TestNewAuthAllowsLoopbackWithNoTokenAndSaysSo(t *testing.T) {
 		if !strings.Contains(logged.String(), "WARN") {
 			t.Errorf("NewAuth on loopback host %q did not log at WARN:\n%s", host, logged.String())
 		}
+	}
+}
+
+// TestTheBuiltInDefaultsStartUnguarded is #44's decision, asserted against the
+// same constructor that would refuse it.
+//
+// `fluxpackr serve` with no configuration file is the smallest smoke test the
+// binary has, and for a while it exited non-zero: the built-in control bind was
+// every interface, the built-in auth mode was "none", and NewAuth turned the
+// combination away (#43, #44). The fix was the bind, not the rule — so this
+// requires both halves at once. The default has to be loopback, which is the
+// value; NewAuth has to accept it and say out loud that nothing is guarding it,
+// which is the behaviour. Loading the real defaults rather than writing
+// "127.0.0.1" here is the point: a schema edit that reopened the bind would
+// fail here and not only in a golden file.
+func TestTheBuiltInDefaultsStartUnguarded(t *testing.T) {
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() with no sources: %v", err)
+	}
+	if got, want := cfg.Listeners.Control.Address(), "127.0.0.1:8080"; got != want {
+		t.Errorf("the built-in control bind is %q, want %q", got, want)
+	}
+
+	var logged bytes.Buffer
+	auth, err := NewAuth(cfg.Listeners.Control, logger(&logged))
+	if err != nil {
+		t.Fatalf("a node keeping every built-in default refuses to start: %v", err)
+	}
+	if auth.required {
+		t.Error("the built-in defaults produced a guard; nothing configured one")
+	}
+	if !strings.Contains(logged.String(), "unauthenticated") {
+		t.Errorf("a node on the built-in defaults does not say it is unauthenticated:\n%s", logged.String())
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,70 @@ func publishedGrid(t *testing.T, h *Harness, label string) (string, []byte) {
 		t.Fatalf("%s MPD carries no availabilityStartTime\n%s", label, body)
 	}
 	return attribute, body
+}
+
+// advertisedDepth is @timeShiftBufferDepth read off a published MPD. The depth
+// is truncated to whole grid positions before it is written, so on this
+// harness's two-second grid it always spells as whole minutes and whole seconds;
+// the seconds are parsed as a decimal anyway, because a grid whose d is not a
+// whole number of seconds would legitimately produce a fraction and a parse that
+// refused one would be diagnosing the wrong thing.
+func advertisedDepth(t *testing.T, document []byte) time.Duration {
+	t.Helper()
+	match := advertisedDepthAttribute.FindStringSubmatch(string(document))
+	if match == nil {
+		t.Fatalf("the MPD carries no timeShiftBufferDepth this build could have written\n%s", document)
+	}
+	var depth time.Duration
+	if match[1] != "" {
+		minutes, err := strconv.Atoi(match[1])
+		if err != nil {
+			t.Fatalf("timeShiftBufferDepth minutes %q: %v", match[1], err)
+		}
+		depth += time.Duration(minutes) * time.Minute
+	}
+	if match[2] != "" {
+		seconds, err := strconv.ParseFloat(match[2], 64)
+		if err != nil {
+			t.Fatalf("timeShiftBufferDepth seconds %q: %v", match[2], err)
+		}
+		depth += time.Duration(seconds * float64(time.Second))
+	}
+	return depth
+}
+
+var advertisedDepthAttribute = regexp.MustCompile(`timeShiftBufferDepth="PT(?:(\d+)M)?(?:([0-9]+(?:\.[0-9]+)?)S)?"`)
+
+// requireOneAdvertisedWindow is #39's claim, measured: the MPD's depth and the
+// media playlist's oldest position have to describe the same window, from the
+// same segment set, at the same moment. Before the clamp they differed by a
+// whole configured window after a restart — the MPD went on offering a minute
+// the playlist had never listed — so the tolerance below has thirty positions of
+// room to be wrong in and needs two.
+//
+// Two positions of slack, because the two documents are two requests: the depth
+// is a duration measured at the MPD's publishTime and the playlist's oldest is
+// an integer, so one position comes from the rounding between them, and the
+// other from the playlist's produced-through watermark holding its edge one
+// below the MPD's predictive one.
+func requireOneAdvertisedWindow(t *testing.T, h *Harness, label string) {
+	t.Helper()
+	_, document := publishedGrid(t, h, label+" window-agreement")
+	listed, playlist, err := mediaPositions(h, "v1080")
+	if err != nil || len(listed) == 0 {
+		t.Fatalf("no media playlist to compare the advertised depth against: %v\n%s", err, playlist)
+	}
+
+	depth := advertisedDepth(t, document)
+	positions := int64((depth + ladderSegmentDuration - 1) / ladderSegmentDuration)
+	edge := listed[len(listed)-1].Number
+	reach := edge + 1 - positions
+	if drift := listed[0].Number - reach; drift < -2 || drift > 2 {
+		t.Errorf("%s: the MPD advertises %v of depth, which reaches back to position %d, and the "+
+			"media playlist starts at %d — %d positions apart. The two documents describe one "+
+			"segment set and must not disagree about how far back a client may seek (#39)\n%s\n%s",
+			label, depth, reach, listed[0].Number, drift, document, playlist)
+	}
 }
 
 // gridPositionAt is TIME-1's arithmetic and nothing else: the grid counts from

@@ -66,11 +66,11 @@ var sampleEvents = map[string]TimelineEvent{
 		ConfigID: 7,
 		To:       codecEpoch.Add(9 * time.Second),
 	},
-	"ProgramEntry": ProgramEntry{
-		ProgramID: "prog-8814",
-		From:      codecEpoch.Add(time.Hour),
-		To:        codecEpoch.Add(2 * time.Hour),
-		Title:     "Kvällsnytt",
+	"ProgrammeEntry": ProgrammeEntry{
+		ProgrammeID: "prog-8814",
+		From:        codecEpoch.Add(time.Hour),
+		To:          codecEpoch.Add(2 * time.Hour),
+		Title:       "Kvällsnytt",
 	},
 	"StateChange": StateChange{
 		ChannelID: "ch-a",

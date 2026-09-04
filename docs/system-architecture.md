@@ -27,7 +27,7 @@ should be a component of, and where the seams go.
 | Live edge (DASH/HLS/LL) | ✅ core | unchanged |
 | Time-shift window | in-memory ring, minutes–hours, lost on restart (OUT-2/OUT-8) | durable 24 h+ window, survives restart, shared across nodes |
 | Catch-up / start-over | ❌ | EPG-addressed retrieval of any past interval as VOD-style or seekable-live manifests |
-| Live-to-VOD | ❌ | "harvest" a program/event interval into a permanent VOD asset |
+| Live-to-VOD | ❌ | "harvest" a programme/event interval into a permanent VOD asset |
 | nPVR | ❌ | per-user recording entitlements over the same archive (policy: common-copy vs private-copy) |
 | VOD asset store | ❌ (FAST clips only, AD-9) | first-class conditioned asset library |
 | FAST channels | AD-9 (P2, V2L assembler) | scheduler + virtual channels over the asset store |
@@ -51,7 +51,7 @@ this means:
   (`floor(epochTime/d)`; TIME-7's UTC-modulo group IDs are the identical formula).
 - An EPG entry `{start, end}` *is* a segment range. Catch-up manifest generation needs **no
   per-segment database rows** — only the timeline *exceptions* (discontinuities, format-adoption
-  version switches, DRM key periods, SCTE-35 events, program boundaries).
+  version switches, DRM key periods, SCTE-35 events, programme boundaries).
 - Two packagers, or a packager restarted at any time, produce the same keys and (with DRM-9
   deterministic IVs) the same bytes → writes to shared storage are **idempotent**; active/active
   falls out of the design instead of being an HA feature.
@@ -98,10 +98,10 @@ differ in **which seams become process/network boundaries**.
 
 **Metadata plane**
 5. **Timeline service** — append-only log of per-channel events: discontinuity/re-anchor,
-   format-adoption version switch, DRM key period, SCTE-35 (break/program/blackout), EPG program
+   format-adoption version switch, DRM key period, SCTE-35 (break/program/blackout), EPG programme
    boundaries (EIT/DEMUX-12 or external XMLTV), channel state (LIVE/FILLER). The system of record
    from which any manifest for any interval is regenerable.
-6. **Catalog** — channels, EPG programs, VOD assets, recordings (nPVR entitlements), FAST schedules.
+6. **Catalog** — channels, EPG programmes, VOD assets, recordings (nPVR entitlements), FAST schedules.
 
 **Control plane**
 7. **Views (manifest service)** — stateless: `(channel|asset|recording, interval, protocol,
@@ -127,7 +127,7 @@ type SegmentStore interface {
 
 // Timeline: the metadata system of record.
 type Timeline interface {
-    Append(ch ChannelID, ev TimelineEvent) error               // typed: Discontinuity|Version|KeyPeriod|Scte35|Program|State
+    Append(ch ChannelID, ev TimelineEvent) error               // typed: Discontinuity|Version|KeyPeriod|Scte35|Programme|State
     Query(ch ChannelID, from, to time.Time) ([]TimelineEvent, error)
     Watch(ch ChannelID) (<-chan TimelineEvent, error)          // views cache + follow
 }
@@ -169,7 +169,7 @@ contribution ──▶ [ fluxpackr node ]─────────────
 
 **Cons**
 - Channel count, window depth, and retrieval load all compete for one node's disk/CPU/NIC;
-  catch-up read storms (popular program) hit the same node that must never miss a segment deadline.
+  catch-up read storms (popular programme) hit the same node that must never miss a segment deadline.
 - Archive dies with the node (or needs node-level replication bolted on later).
 - VOD/FAST/harvest workloads don't belong on a real-time node; they'll be added there anyway
   because that's where the data is — the classic monolith gravity well.
@@ -216,7 +216,7 @@ Key mechanics:
   bounded playlist. Start-over: same, with a live tail. 24 h DVR live: DASH is *free* (constant
   MPD, `timeShiftBufferDepth=24h`, `$Number$`); HLS needs delta playlists
   (`CAN-SKIP-UNTIL`/`EXT-X-SKIP`) — a 2 s-segment 24 h playlist is ~43 200 entries (megabytes), so
-  cap plain-HLS DVR (e.g. 4 h) and serve deeper time-shift as program-bounded catch-up playlists.
+  cap plain-HLS DVR (e.g. 4 h) and serve deeper time-shift as programme-bounded catch-up playlists.
 - **Harvest by copy, never by reference:** a VOD asset is a *copy* of the interval's segments
   (optionally concatenated into one progressive fMP4 + sidx per track — which is directly a
   DASH-on-demand/HLS-byterange asset). The window store stays a pure time-evicted ring with zero
@@ -404,7 +404,7 @@ three costs the grid design eliminates:
    for information the grid computes for free (§2.1).
 2. **Lookup-based reads with expiring presigned URLs** (`GET /segments?timerange=`): a metadata
    round trip in manifest-generation and origin-miss paths, and poor CDN cacheability; a 2 h
-   catch-up program enumerates ~47 k URLs across tracks.
+   catch-up programme enumerates ~47 k URLs across tracks.
 3. **Per-object async deletion plus reference tracking**: copy-by-reference — a headline TAMS
    feature — means media objects are shared by multiple flow segments, i.e. exactly the
    refcounting that design rule 2 (§5) forbids in the window store. The AWS tools' "Loop Recorder"
@@ -435,7 +435,7 @@ cheap moves capture it behind the ARC-1 seam without touching the delivery path:
 
 ## 6. Metadata: timeline + catalog, in a boring database
 
-- **Postgres** as system of record: channels, EPG programs (EIT/XMLTV ingest), assets, recordings,
+- **Postgres** as system of record: channels, EPG programmes (EIT/XMLTV ingest), assets, recordings,
   FAST schedules, DRM **key-period history** (KID + period ↔ time range; the keys themselves stay
   in the KMS/CPIX domain, never in this DB), and the **timeline event log** per channel
   (discontinuity/re-anchor, `v{n}` format adoption, SCTE-35 in/out + program + blackout, channel
@@ -469,8 +469,8 @@ with tracking metadata. One asset store, one format, one conditioning pipeline.
 
 ### 7.2 FAST channels = virtual channels (metadata-only)
 With B's seams, a FAST channel needs **no packager and no ingest**: the scheduler writes *future
-timeline* — program N = asset X starting at grid time T, ad pods at breaks — and the view layer
-resolves manifests over asset segments (DASH: period per program pointing into asset storage;
+timeline* — programme N = asset X starting at grid time T, ad pods at breaks — and the view layer
+resolves manifests over asset segments (DASH: period per programme pointing into asset storage;
 HLS: discontinuity + URIs into the asset store). This is channel-engine's manifest-stitching
 model, made robust by every asset being pre-conditioned to the same format. SGAI (AD-5/6) covers
 ads identically for linear and virtual channels. The V2L↔LIVE↔VOD state machine (AD-9) is then

@@ -58,7 +58,7 @@ _Avoid_: "gap" (a filler span is filled, not a hole), "slate" (that is the *cont
 A semantic, scheduled span of a channel (e.g. a football match) with its own start and stop. An
 overlay on the timeline — usually aligned to configuration/interval boundaries but distinct from them:
 one Event may span several intervals or configurations.
-_Avoid_: "interval", "configuration", "program" (reserve for EPG entries)
+_Avoid_: "interval", "configuration", "programme" (reserve for EPG entries)
 
 **Timing anchor**:
 The map from an interval's inbound media PTS onto the wall-clock grid, established when the interval
@@ -89,18 +89,27 @@ post-roll). A uniform segment duration across its assets is advantageous, especi
 insertion.
 _Avoid_: "playlist channel", "loop" (a FAST channel is a scheduled timeline presented live, not a static list)
 
-**Program**:
+**Programme**:
 An EPG entry — a titled time-range on the channel wall-clock, ingested from EIT or external XMLTV
-(DEMUX-12) and recorded as a timeline overlay. Programs are the unit that recording rules target and
+(DEMUX-12) and recorded as a timeline overlay. Programmes are the unit that recording rules target and
 that recordings are trimmed to. A semantic overlay like an Event; distinct from a Configuration or
 Interval (which are about media format, not schedule).
-_Avoid_: "show", "asset" (a Program is a schedule entry, not the media)
+_Avoid_: "show", "asset" (a Programme is a schedule entry, not the media)
+_Avoid_ above all the American spelling: "program" is MPEG's word for a multiplexed set of elementary
+streams — `program_number`, a single-program transport stream — and that sense keeps it, unanglicised,
+because it is the standards' own. The two senses meet in the same files and sometimes the same
+paragraph (`internal/config/channel.go`, `internal/monitor/streams.go`), so the spelling is what says
+which one is meant: `programme` is the schedule entry, `program` is the multiplex. Since #53 that line
+is load-bearing rather than advisory: `pkg/api` spells the schedule entry `ProgrammeEntry` /
+`ProgrammeID` and puts `programme.entry`, `programme` and `programmeID` on the wire, so every remaining
+"program" in this repository is MPEG's. Anglicising one of them — `internal/demux/`, or a "single-program
+transport stream" — does not merely read oddly; it removes the only thing that tells the two apart.
 
 **Recording**:
-A durable, deletable copy-or-entitlement of a Program's span, kept per recording rules while the rest
-of the channel stays transient time-shift. Trimmed to the program boundaries and usually rebased to a
+A durable, deletable copy-or-entitlement of a Programme's span, kept per recording rules while the rest
+of the channel stays transient time-shift. Trimmed to the programme boundaries and usually rebased to a
 zero-based presentation timeline. Realized either by **retaining the span in place** (durable tiers)
-or **exporting** it (copy-out) to a recording store; common-copy (one shared copy per program + per-user
+or **exporting** it (copy-out) to a recording store; common-copy (one shared copy per programme + per-user
 entitlement rows), never a per-user media copy.
 _Avoid_: "clip" (implies editing), "DVR" (that is the transient time-shift window)
 

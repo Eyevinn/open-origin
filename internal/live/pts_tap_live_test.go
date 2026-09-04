@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 )
 
 // This file is a transparent relay-and-tap: it sits between the feed and the
@@ -28,6 +29,18 @@ type udpPTSTap struct {
 	mu     sync.Mutex
 	media  []mediaPESObservation
 	done   chan struct{}
+
+	// armed and returned are how a scenario timestamps "the input came back".
+	// The next datagram this tap reads is stamped, once, and the stamp is taken
+	// before the packet is parsed and before it is forwarded — so it is strictly
+	// earlier than the instant the node under test can record as that media's
+	// arrival, and a floor measured from it is the floor rather than less.
+	//
+	// A tap is armed from birth, because the tap restoreLeg puts back is itself
+	// the return; armReturn is for the case where the tap never went away and the
+	// encoder behind it did.
+	armed    bool
+	returned time.Time
 }
 
 type mediaPESObservation struct {
@@ -36,14 +49,23 @@ type mediaPESObservation struct {
 	PTS90k   uint64 `json:"pts90k"`
 }
 
+// adoptUDPPTSTap starts a tap on a socket that is already bound, which is how
+// the harness hands a leg its port: the reservation held that socket from the
+// kernel `:0` that chose it, so no one else could be given the number in
+// between. newUDPPTSTap is the bind-it-here path, left for restoreLeg, where
+// cutLeg has already closed the socket and there is nothing to adopt.
+func adoptUDPPTSTap(conn *net.UDPConn, targetPort int) *udpPTSTap {
+	t := &udpPTSTap{conn: conn, target: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: targetPort}, done: make(chan struct{}), armed: true}
+	go t.run()
+	return t
+}
+
 func newUDPPTSTap(listenPort, targetPort int) (*udpPTSTap, error) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: listenPort})
 	if err != nil {
 		return nil, err
 	}
-	t := &udpPTSTap{conn: conn, target: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: targetPort}, done: make(chan struct{})}
-	go t.run()
-	return t, nil
+	return adoptUDPPTSTap(conn, targetPort), nil
 }
 
 func (t *udpPTSTap) run() {
@@ -54,6 +76,12 @@ func (t *udpPTSTap) run() {
 		if err != nil {
 			return
 		}
+		read := time.Now()
+		t.mu.Lock()
+		if t.armed {
+			t.returned, t.armed = read, false
+		}
+		t.mu.Unlock()
 		body := buf[:n]
 		for at := 0; at+188 <= len(body); at += 188 {
 			if observation, ok := mediaPESPTS(body[at : at+188]); ok {
@@ -111,6 +139,21 @@ func (t *udpPTSTap) firstVideoAfter(mark int) (mediaPESObservation, bool) {
 		}
 	}
 	return mediaPESObservation{}, false
+}
+
+// armReturn makes this tap forget any return it has already stamped and stamp
+// the next datagram instead.
+func (t *udpPTSTap) armReturn() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.armed, t.returned = true, time.Time{}
+}
+
+// returnedAt is when this tap read the first datagram since it was armed.
+func (t *udpPTSTap) returnedAt() (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.returned, !t.returned.IsZero()
 }
 func (t *udpPTSTap) String() string {
 	t.mu.Lock()

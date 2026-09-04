@@ -291,6 +291,30 @@ func (m *Memory) ReadInit(track api.TrackRef, version int) ([]byte, error) {
 	return bytes.Clone(data), nil
 }
 
+// HighestConfigID hands on the durable tier's answer: the largest ConfigID this
+// channel already has a namespace for on the volume. A tier chain with no local
+// disk under it answers zero, which is the literal truth rather than a default —
+// a RAM-only node loses its bytes with the process, so a restart has no previous
+// numbering to collide with.
+//
+// It reaches through m.durable rather than through a field of its own, for the
+// reason NewMemory discovers m.durable in the first place: read-back, eviction
+// and this are all statements about the one tier that keeps bytes across a
+// process, and a second field would be one more thing a composition root can
+// wire inconsistently.
+//
+// It is deliberately not part of api.SegmentStore. It is a question about how a
+// store happens to be composed rather than about a segment, so internal/channel
+// asks it through a one-method interface it declares itself — and a store with
+// no answer needs no method at all rather than a stub returning a number it
+// invented.
+func (m *Memory) HighestConfigID(channel api.ChannelID) (api.ConfigID, error) {
+	if m.durable == nil {
+		return 0, nil
+	}
+	return m.durable.HighestConfigID(channel)
+}
+
 // namespace returns the track's state, creating it on first write.
 func (m *Memory) namespace(key trackKey) *trackState {
 	state, known := m.tracks[key]

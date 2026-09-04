@@ -53,7 +53,7 @@ const (
 // Designed against: OUT-4 (period/discontinuity boundary signalling on the
 // writer), AD-3 (SCTE-35 signalled on the single-period grid), AD-10
 // (multi-period SSAI fallback is the one case that does split the timeline),
-// AD-12 (program boundaries and blackout), DRM-6 (key rotation emits a period
+// AD-12 (programme boundaries and blackout), DRM-6 (key rotation emits a period
 // change and a per-period PSSH), TIME-8 (a re-anchor is a boundary with a new
 // anchor), MEDIA-4 (the Interval model this signals).
 type IntervalBoundary struct {
@@ -87,7 +87,7 @@ type IntervalBoundary struct {
 // partial-readable, period/discontinuity boundaries, segment removal, Manifest —
 // the full downstream set, so M0 does not freeze a happy-path interface), OUT-3
 // (chunked transfer of an in-progress segment needs chunk granularity here),
-// AD-3/AD-10/AD-12 (ad-break and program boundaries), DRM-6 (key-rotation period
+// AD-3/AD-10/AD-12 (ad-break and programme boundaries), DRM-6 (key-rotation period
 // change), PKG-7 (several renditions grouped under one grid and one writer),
 // ARC-3 (the writer appends the boundary events), OUT-6 (view time is the nowMS
 // argument, never a clock the writer reads).

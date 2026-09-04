@@ -14,6 +14,7 @@ import (
 
 	"github.com/Eyevinn/hi264/pkg/decoder"
 	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/bits"
 
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
@@ -558,5 +559,83 @@ func TestASynthesisedConfigurationRefusesWhatItCannotCode(t *testing.T) {
 					"caller has one categorical test for %q", err, unfillable.reason)
 			}
 		})
+	}
+}
+
+// craftAVCSPS writes a Baseline-profile AVC sequence parameter set for a
+// 1920x1088 picture cropped by the given bottom offset, through mp4ff's own EBSP
+// writer.
+//
+// It is built rather than transcribed because the point of the fixture is that
+// mp4ff *accepts* it: a hand-typed hostile set that mp4ff rejects for some
+// unrelated reason makes a test that passes while asserting nothing. The
+// assertion below therefore checks mp4ff's own answer first, and only then what
+// this package does with it.
+func craftAVCSPS(cropBottom uint) []byte {
+	var out bytes.Buffer
+	w := bits.NewEBSPWriter(&out)
+	w.Write(0x67, 8) // nal_ref_idc 3, nal_unit_type 7
+	w.Write(66, 8)   // profile_idc, Baseline
+	w.Write(0, 8)    // constraint flags and reserved bits
+	w.Write(31, 8)   // level_idc
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0)   // log2_max_frame_num_minus4
+	w.WriteExpGolomb(2)   // pic_order_cnt_type
+	w.WriteExpGolomb(1)   // max_num_ref_frames
+	w.Write(0, 1)         // gaps_in_frame_num_value_allowed_flag
+	w.WriteExpGolomb(119) // pic_width_in_mbs_minus1, 1920 samples
+	w.WriteExpGolomb(67)  // pic_height_in_map_units_minus1, 1088 samples
+	w.Write(1, 1)         // frame_mbs_only_flag
+	w.Write(1, 1)         // direct_8x8_inference_flag
+	w.Write(1, 1)         // frame_cropping_flag
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(cropBottom)
+	w.Write(0, 1) // vui_parameters_present_flag
+	w.WriteRbspTrailingBits()
+	if err := w.AccError(); err != nil {
+		panic("slate: the test's AVC SPS does not encode: " + err.Error())
+	}
+	return out.Bytes()
+}
+
+// TestASPSCroppedPastItsOwnSizeIsRefusedRatherThanAllocatedFrom is #48 on this
+// path, and it is not a manifest-cosmetics problem here.
+//
+// A slate target's parameter sets are the live records themselves — internal/channel's
+// slateTarget hands over what the demux captured, because sharing the live init
+// is the whole of GEN-4 — so these bytes are as attacker-influenced as any other
+// part of the transport stream. mp4ff subtracts the frame crop from an unsigned
+// width without checking that it fits, so a crop larger than the picture arrives
+// here as a negative int, and a negative macroblock count reaches yuv's grid as a
+// negative slice length: a panic on the fill path rather than a wrong number in a
+// playlist.
+func TestASPSCroppedPastItsOwnSizeIsRefusedRatherThanAllocatedFrom(t *testing.T) {
+	crafted := craftAVCSPS(1000)
+
+	// Proven hostile before it is used.
+	parsed, err := avc.ParseSPSNALUnit(crafted, false)
+	if err != nil {
+		t.Fatalf("mp4ff refused the crafted SPS, so the fixture proves nothing: %v", err)
+	}
+	if int(parsed.Height) >= 0 {
+		t.Fatalf("the crafted SPS reports a height of %d, which has not underflowed", int(parsed.Height))
+	}
+
+	target := liveTarget()
+	target.ParamSets.Records = [][]byte{crafted, live720PPS}
+
+	if New(Options{}).Supports(target) {
+		t.Error("the generator claims it can fill a track whose SPS declares a negative height")
+	}
+	units, err := New(Options{}).Generate(target, api.SlateSpan{
+		FirstSegment: 900, Segments: 1, Elapsed: 12 * time.Second,
+	})
+	if err == nil {
+		t.Fatalf("a crop past the picture generated %d units instead of a refusal", len(units))
+	}
+	if !errors.Is(err, api.ErrUnsupportedCodec) {
+		t.Errorf("the refusal does not wrap ErrUnsupportedCodec, so the channel errors rather than degrading: %v", err)
 	}
 }

@@ -30,12 +30,13 @@ import (
 // incidental:
 //
 //   - The scenario holds a delivery request open, so the window it observes is
-//     not a race it has to win. output.Listeners.Shutdown drains the public
-//     server *before* the control server, so for as long as a segment response
-//     is unfinished the control listener is still answering — which is what
-//     gives /readyz a window to be read in at all. A drain with nothing in
-//     flight is over in five milliseconds, and a poll against that is not an
-//     observation of an order, it is a race against a node that has gone.
+//     not a race it has to win. supervise.drain runs three phases — delivery,
+//     then the channels, then the control plane — so for as long as a segment
+//     response is unfinished the control listener is still answering, and it
+//     goes on answering through the channel stop after that. That is what gives
+//     /readyz a window to be read in at all. A drain with nothing in flight is
+//     over in five milliseconds, and a poll against that is not an observation
+//     of an order, it is a race against a node that has gone.
 //
 //   - It insists /readyz says *draining*, not merely that it says 503.
 //     supervise.drain stops the channels a moment after it flips readiness, and
@@ -160,6 +161,18 @@ func TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment(t *testing
 	if !strings.Contains(log, "msg=drained") {
 		t.Errorf("the node never logged the finished outcome\n%s", log)
 	}
+
+	// (6) The channels stopped *after* delivery had drained, which is the whole
+	// of what #45 reordered. The held response is not released until step (4),
+	// which requireStillDraining puts a full second after the signal, so a
+	// channel stop inside half of that is a channel stopped before delivery
+	// finished — the pre-#45 order, in which the deadline was never spent on
+	// anything the requirement asks for.
+	stoppedAfter := logInstant(t, log, channelStoppedEvent).Sub(logInstant(t, log, drainBegunLine))
+	if floor := heldStillDraining / 2; stoppedAfter < floor {
+		t.Errorf("the channels stopped %s into the drain, inside the %s floor: they are phase two of "+
+			"three and delivery had not finished (NFR-13, #45)\n%s", stoppedAfter, floor, log)
+	}
 	if strings.Contains(log, "drain deadline expired") {
 		t.Errorf("a drain that finished logged the overrun outcome as well; NFR-13's two outcomes are logged apart\n%s", log)
 	}
@@ -211,17 +224,39 @@ func TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero(t *testing.T) {
 	}
 
 	log := processText(h.node)
-	if !strings.Contains(log, "drain deadline expired with requests still in flight") {
-		t.Errorf("the overrun was not logged as its own outcome; a process that exits the same way in "+
-			"both cases has told an operator nothing (NFR-13)\n%s", log)
+	// The phase is asserted with the message rather than beside it. With three
+	// things able to spend one deadline, "the drain ran out of time" on its own
+	// sends an operator to lengthen a deadline that was not the problem (#50) —
+	// and this scenario is the only one that knows which phase it held open.
+	if !strings.Contains(log, `msg="drain deadline expired" phase=control`) {
+		t.Errorf("the overrun was not logged as its own outcome, naming the phase that spent the "+
+			"deadline; a process that exits the same way in both cases has told an operator nothing, "+
+			"and one that will not say which of three phases overran has told them nearly as little "+
+			"(NFR-13)\n%s", log)
 	}
 	if strings.Contains(log, "msg=drained") {
 		t.Errorf("an overrunning drain also logged the finished outcome\n%s", log)
 	}
 
+	// The channels stopped promptly rather than at the deadline, and that is the
+	// assertion that pins phase three *as* phase three. Nothing is in flight on
+	// the delivery side here, so a correctly ordered drain reaches the channel
+	// stop within a millisecond of the readiness flip and only then blocks on the
+	// held control request. Drain the control plane before the channels — the
+	// naive reordering #45 warns about, which would leave the interesting part of
+	// a drain unobservable — and the channels do not stop until the deadline
+	// expires, six seconds later.
+	stoppedAfter := logInstant(t, log, channelStoppedEvent).Sub(logInstant(t, log, drainBegunLine))
+	if ceiling := drainDeadline / 2; stoppedAfter > ceiling {
+		t.Errorf("the channels stopped %s into the drain, past the %s ceiling, so something ahead of "+
+			"them held the deadline: the control plane is drained last, after the channels, so that a "+
+			"draining node can be watched while they stop (NFR-13, MON-14)\n%s", stoppedAfter, ceiling, log)
+	}
+
 	h.persistReport("drain-overrun", map[string]any{
 		"drainTimeout": drainDeadline.String(),
 		"exitedAfter":  elapsed.String(),
+		"phase":        "control",
 	})
 }
 
@@ -239,10 +274,11 @@ func TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero(t *testing.T) {
 // deadline. A server blocked reading a body that will not arrive depends on no
 // timer at all.
 //
-// The control listener, because output.Listeners.Shutdown drains public first
-// and control second, so a request held there overruns the deadline without
-// also holding the delivery port open -- which keeps this scenario about the
-// deadline and nothing else. NFR-13's overrun outcome is a property of the
+// The control listener, because it is the last of the drain's three phases, so
+// a request held there overruns the deadline without also holding the delivery
+// port open or delaying the channel stop -- which keeps this scenario about the
+// deadline and nothing else, and makes the phase the overrun is attributed to a
+// known answer rather than a race. NFR-13's overrun outcome is a property of the
 // drain, not of one listener: what it promises is that a node which ran out of
 // time says so distinctly and still exits zero.
 //
@@ -302,17 +338,23 @@ func (h *heldControlRequest) Close() { _ = h.conn.Close() }
 // **complete in-flight LL chunks**. The scenarios above assert the first, and
 // they assert something adjacent to the second — a delivery response already
 // under way finishes byte for byte. What this one records is that the *segment*
-// being produced does not finish. supervise.drain stops the channels before it
-// drains the listeners, and stopping a channel concludes the position it was
-// writing under the packager's concealment policy: `short`, published as a
-// timeline event, in the same millisecond as the readiness flip and long before
-// the deadline it was given.
+// being produced does not finish.
 //
-// Whether that is wrong is a product question, filed as #45 with three options
-// and none of them chosen. What is not in question is that it should not change
-// by accident, which is what this asserts: a run in which the in-flight
-// position is no longer concealed short is a run where somebody changed the
-// drain, and this lane should say so.
+// #45 reordered the drain and left this standing, which is the fact worth
+// recording. The channels now stop *after* delivery has drained rather than
+// before, and the position is still concealed short — because the reorder buys
+// the channel only as much extra life as the delivery drain takes, and a
+// delivery drain with nothing in flight takes microseconds. What concludes the
+// position is not when the channel is stopped but how: hub.Channel.Stop cancels
+// the pipeline context, channel.Sink.consume returns on <-ctx.Done(), and
+// closeGeneration runs packager.Close over every open position. Cancellation
+// concludes a position short wherever in the drain it lands.
+//
+// So what is still owed is a graceful stop — "finish this position, then stop",
+// carried separately from the context that also stops the source, bounded by the
+// same deadline. Until that exists this stays. A run in which the in-flight
+// position is no longer concealed short is a run where somebody built it, and
+// this lane should say so.
 func TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "drain")
@@ -340,17 +382,55 @@ func TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt(t *testin
 	const concealedShort = `\"policy\":\"short\"`
 	concealed := strings.Index(log[shutdown:], concealedShort)
 	if concealed < 0 {
-		t.Fatalf("no position was concealed short during the drain. That is #45 resolved, or the drain "+
-			"reordered: NFR-13's in-flight segment now finishes, and this scenario has outlived the "+
-			"finding it records — delete it and say so in docs/internal/m2-operability-verification.md\n%s", log)
+		t.Fatalf("no position was concealed short during the drain. That is #45 finished: NFR-13's "+
+			"in-flight segment now completes, the channel stop has grown a graceful path, and this "+
+			"scenario has outlived the finding it records — delete it, assert the completion in its "+
+			"place, and say so in docs/internal/m2-operability-verification.md\n%s", log)
 	}
 	if shutdown+concealed > drained {
 		t.Errorf("the position was concealed after the drain finished, which is not the ordering #45 records")
 	}
 
 	h.persistReport("drain-conceals-in-flight-segment", map[string]any{
-		"finding": "#45: channels stop before the listeners drain, so the in-flight segment is closed short",
+		"finding": "#45: stopping a channel cancels it, so the in-flight segment is closed short " +
+			"wherever in the drain the stop lands; the three-phase reorder did not change it",
 	})
+}
+
+// drainBegunLine and channelStoppedEvent are the two log lines the phase
+// ordering is read off. The first is supervise.drain's own; the second is the
+// timeline event a channel publishes when it is stopped, which is the only
+// thing either listener's drain cannot fake.
+const (
+	drainBegunLine      = `msg="readiness failing; draining"`
+	channelStoppedEvent = `\"reason\":\"channel-stopped\"`
+)
+
+// logInstant reports when the node logged the first line carrying marker.
+//
+// It reads the node's own clock rather than the test's, because both endpoints
+// of the interval being measured are the node's: a duration built from one of
+// each would be measuring the round trip as well as the drain.
+func logInstant(t *testing.T, log, marker string) time.Time {
+	t.Helper()
+
+	for line := range strings.SplitSeq(log, "\n") {
+		if !strings.Contains(line, marker) {
+			continue
+		}
+		stamp, found := strings.CutPrefix(line, "time=")
+		if !found {
+			t.Fatalf("the line carrying %s does not begin with a timestamp: %q", marker, line)
+		}
+		stamp, _, _ = strings.Cut(stamp, " ")
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			t.Fatalf("parsing the timestamp on the line carrying %s: %v (%q)", marker, err, line)
+		}
+		return at
+	}
+	t.Fatalf("the node never logged %s\n%s", marker, log)
+	return time.Time{}
 }
 
 // requireConfiguredDrainDeadline reads the deadline back off the running node
@@ -652,8 +732,8 @@ func requireStillDraining(t *testing.T, h *Harness, signalled time.Time) {
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	body, status, err := h.get(client, h.controlBase+"/readyz")
 	if err != nil {
-		t.Fatalf("the control listener stopped answering %s into the drain (%v); it is drained after the "+
-			"public listener, so a delivery response still in flight should be holding it open\n%s",
+		t.Fatalf("the control listener stopped answering %s into the drain (%v); it is drained last of "+
+			"the three phases, so a delivery response still in flight should be holding it open\n%s",
 			heldStillDraining, err, h.diagnostics("readyz", err))
 	}
 	if status != http.StatusServiceUnavailable || !strings.HasPrefix(string(body), "draining") {

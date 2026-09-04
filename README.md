@@ -66,9 +66,9 @@ ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 
 A node binds **two** listeners, and the split is structural rather than conventional (SEC-1):
 
-| | Port | Serves |
+| | Default bind | Serves |
 |---|---|---|
-| **control** | `:8080` | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate` |
+| **control** | `127.0.0.1:8080` | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate` |
 | **public delivery** | `:8081` | `/channels/{ch}/dash/manifest.mpd` · `…/dash/timeline.mpd` · `…/hls/index.m3u8` · `…/hls/{track}.m3u8` · `…/{configID}/{track}/init-{v}.mp4` · `…/{number}.m4s` · `…/time/{time}.m4s` |
 
 ```sh
@@ -206,7 +206,7 @@ DASH-IF CMAF-Ingest; MoQT later. Every length field bounds-checked, per-source r
 continuous fuzzing of the depacketizers in CI, a `recover()` boundary per channel. A malformed
 packet must not panic the process and must not amplify memory.
 
-**ABR without transcoding.** N pre-encoded renditions of one program — optionally arriving as
+**ABR without transcoding.** N pre-encoded renditions of one piece of content — optionally arriving as
 *separate* input streams — are packaged into one coherent ladder. Cross-rendition GOP/IDR/timestamp
 alignment is *verified* at ingest and alarmed on mismatch. Transcoding exists only as an optional,
 supervised subprocess plugin, never as the path to ABR.

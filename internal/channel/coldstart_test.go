@@ -199,6 +199,30 @@ func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
 	}
 }
 
+// restartInstantAfter is when the run that follows this one starts, and the reason
+// these two tests state it instead of starting both runs at sinkEpoch is that
+// the projection they are about is asked a question with an instant in it.
+// Sink.nextConfigID reads api.TimingLockAt(events, Clock.Now()), which considers
+// only the rows dated at or before that instant — so a second run whose clock
+// begins where the first one's did is asking what the log held *before the first
+// run ran*, and the answer it deserves is "nothing". A real restart cannot ask
+// that; a scripted clock rewound to the same epoch can.
+//
+// Measured, because it is not hypothetical and it was not rare. Both runs
+// normally open their Configuration at sinkEpoch+5s, so the whole thing rested
+// on eventsBefore including a row dated exactly *at* the instant asked about.
+// When the first run's fill slipped one poll — 6s instead of 5s, which is what
+// contention does to a scripted tick — its ConfigurationOpened was in the second
+// run's future and invisible to it, and the second run minted ConfigID 1 over
+// the first: 5 failures in 1000 `-race` runs on 2026-09-04, every one of them
+// "both runs opened Configuration 1" with the rows arriving 4s/5s and 5s/6s.
+//
+// A segment of downtime rather than none, because a restart takes time and
+// because zero would leave the two runs separated by nothing but that tie-break.
+func restartInstantAfter(run *starvedRun) time.Time {
+	return run.clock.Now().Add(sinkSegment)
+}
+
 // TestTheDeclaredConfigurationIsTheSameOneAfterARestart is GEN-5's stability
 // criterion, and it is the one that makes a synthesised Configuration safe to
 // serve at all.
@@ -221,7 +245,7 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 	}
 	before := readInit(t, segments, "v720")
 
-	second := startDeclaredOn(t, segments, events, func(*SinkOptions) {})
+	second := startDeclaredAtOn(t, restartInstantAfter(first), segments, events, func(*SinkOptions) {})
 	second.starve(3 * sinkSegment)
 	if err := second.stop(); err != nil {
 		t.Fatalf("the second run: %v", err)
@@ -284,7 +308,7 @@ func TestARestartWithAnEditedDeclarationMintsANewConfiguration(t *testing.T) {
 	}
 
 	edited := func(o *SinkOptions) { o.SegmentDuration = 2 * sinkSegment }
-	second := startDeclaredOn(t, segments, events, edited)
+	second := startDeclaredAtOn(t, restartInstantAfter(first), segments, events, edited)
 	second.starve(3 * sinkSegment)
 	if err := second.stop(); err != nil {
 		t.Fatalf("the second run: %v", err)

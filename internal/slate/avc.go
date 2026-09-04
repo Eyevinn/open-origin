@@ -126,8 +126,22 @@ func prepareAVC(o Options, target api.SlateTarget) (*avcBackend, error) {
 		return nil, err
 	}
 
-	mbWidth := (int(sps.Width) + macroblock - 1) / macroblock
-	mbHeight := (int(sps.Height) + macroblock - 1) / macroblock
+	// The dimensions come back through paramsets rather than off sps.Width and
+	// sps.Height directly, because the two mp4ff fields are unsigned and it
+	// subtracts the frame crop from them without checking that it fits (#48).
+	// A crop larger than the picture converts to a *negative* int here, and a
+	// negative macroblock count reaches yuv's grid allocation as a negative
+	// slice length — a panic on the fill path, taking the channel with it.
+	//
+	// This target's parameter sets are the live records themselves and not the
+	// operator's declaration (see internal/channel's slateTarget), so they are
+	// exactly as attacker-influenced as anything else the demux captured.
+	width, height, err := paramsets.VideoDimensions(target.ParamSets)
+	if err != nil {
+		return nil, fmt.Errorf("slate: %w: %w", err, api.ErrUnsupportedCodec)
+	}
+	mbWidth := (width + macroblock - 1) / macroblock
+	mbHeight := (height + macroblock - 1) / macroblock
 	space, valueRange := colorimetry(sps)
 
 	background, err := backgroundPlane(o, mbWidth*2, mbHeight*2, space, valueRange)

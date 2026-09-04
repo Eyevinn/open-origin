@@ -40,5 +40,7 @@
 // never "segment". "Filler span" — never "gap" (it is filled, not a hole) and
 // never "slate" (slate is the content, not the span). "Configuration" here is
 // the media one (configID, ADR-0004), never the operator's ChannelConfig.
-// "Program" is an EPG entry only.
+// "Programme" is the EPG schedule entry, and it is the only sense this package
+// has; "program" — MPEG's multiplexed elementary-stream set — is the demux's word
+// and keeps the American spelling there.
 package timeline

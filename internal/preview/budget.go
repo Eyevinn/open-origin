@@ -228,6 +228,20 @@ func (b Budget) admitSPS(nalu []byte) error {
 	// then *subtracted* from the result on a uint — so a crop larger than the
 	// picture underflows to something near 2^64, and a product taken before the
 	// bound would wrap back into a number that passes.
+	//
+	// internal/paramsets now bounds the same underflow for the two manifest
+	// writers and for internal/slate (#48), and this stays a separate check
+	// rather than a call into it, for two reasons. It is a budget and not a
+	// sanity bound: the ceiling is a per-node configuration value, and each of
+	// the three outcomes below carries a different MON-12 label — a degenerate
+	// picture is a decode failure, an oversized one is a budget refusal —
+	// where the manifest side wants one plain refusal naming the codec. And the
+	// ceilings honestly differ: preview decodes AVC and nothing else, so it
+	// bounds a side at twice AVC level 6.2, while paramsets has to leave room
+	// for HEVC too. What this package does duplicate deliberately is boundSPS
+	// below, and that is unchanged — it has to run in front of mp4ff's
+	// allocator, not in front of an int conversion, so it could not move even
+	// if it wanted to.
 	width, height := uint64(sps.Width), uint64(sps.Height)
 	switch {
 	case width == 0 || height == 0:

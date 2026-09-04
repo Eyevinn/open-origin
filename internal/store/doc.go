@@ -9,9 +9,14 @@
 // owner of this package rather than a new package: it attaches as the local
 // half of the one WriteThrough a Memory is given, so a caller keeps addressing
 // a segment rather than a tier. The eventual archive adapter attaches the same
-// way and satisfies only the write-only half (ReadInit's own doc comment
-// already makes the write-only argument for inits; an object-store archive is
-// the same argument for segments).
+// way and satisfies only the write-only half: WriteThrough is a Put and nothing
+// else, and NewMemory reaches past the ring for a read only when the tier it was
+// given is the local disk one (memory.go's durable), so a tier that cannot
+// answer a read is still a tier this chain can carry. Inits are the sharper case
+// and they cut the other way — api.SegmentStore.ReadInit exists precisely so a
+// stateless view can render an init it did not write — which is why the argument
+// is made here from WriteThrough's own shape rather than borrowed from that
+// comment.
 //
 // It does not own protocol shape. When a segment begins, when a period breaks,
 // and which segments a playlist still lists are internal/output's decisions —

@@ -197,22 +197,40 @@ func configIDInForce(t *testing.T, h *Harness, track string) string {
 // the first would have failed for a correct channel.
 func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 	t.Parallel()
+	// restore answers with the instant the input came back, and both arms read it
+	// off the taps rather than off a clock beside the restore. Neither arm could
+	// be trusted to do otherwise: the encoder arm had only ffmpeg's `frame=`
+	// progress line to go on, which is written on ffmpeg's cadence and lags the
+	// first packet by more as the machine gets busier, and the tap arm's
+	// `time.Now()` sat on a goroutine that had just blocked handing a socket over
+	// and could be scheduled back long after the taps beside it had forwarded.
+	// Both errors run one way — later than the truth — and every millisecond of
+	// them comes off the hysteresis measured below. See armLegReturns in
+	// harness_live_test.go for the measurements.
 	for _, arm := range []struct {
 		name            string
 		lose            func(*Harness)
-		restore         func(*Harness)
+		restore         func(*Harness) time.Time
 		wantNewInterval bool
 	}{
 		{
 			"a reopened tap under a running encoder",
 			func(h *Harness) { h.cutLeg("hi"); h.cutLeg("mid") },
-			func(h *Harness) { h.restoreLeg("hi"); h.restoreLeg("mid") },
+			func(h *Harness) time.Time {
+				h.restoreLeg("hi")
+				h.restoreLeg("mid")
+				return h.legsReturnedAt("hi", "mid")
+			},
 			false,
 		},
 		{
 			"an encoder that died and returned",
 			func(h *Harness) { h.stopFeed() },
-			func(h *Harness) { h.restartFeed() },
+			func(h *Harness) time.Time {
+				h.armLegReturns("hi", "mid")
+				h.restartFeed()
+				return h.legsReturnedAt("hi", "mid")
+			},
 			true,
 		},
 	} {
@@ -305,8 +323,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			report, err := ProbeAvailability(t.Context(), h.public, filled)
 			requireCompleteAvailability(t, "filled v720", filled, report, err)
 
-			arm.restore(h)
-			restored := time.Now()
+			restored := arm.restore(h)
 			waitForLive(t, h, "v720", "a-main")
 			var closed []timelineRecord
 			h.WaitFor(30*time.Second, "a filler.closed record", func() (bool, string, error) {
@@ -421,6 +438,45 @@ func assertPublishedBytesAreStable(t *testing.T, h *Harness, gap time.Duration, 
 		t.Fatalf("no position was readable twice, so nothing was compared")
 	}
 	t.Logf("%d positions unchanged across two reads %s apart", len(first), gap)
+}
+
+// waitForFilledSegments polls until the slate generator has produced for every
+// named track, and it is the precondition observeAcrossSpan's *first* sample
+// owes a filler span.
+//
+// channel_state = FILLER is not that precondition. The state is set on the
+// detector tick that decides the input is gone, and on that tick the fill has
+// not yet completed a segment on every track — so the first scrape after
+// waitForFillerState can read a freshness that is the age of the track's last
+// *live* completion, which is the loss timeout plus a tick, and on this grid
+// that is around 4.7 s against a d + d/4 bound of 2.5 s. It is the loss timeout
+// doing its job, read as if it were the fill falling behind.
+//
+// Measured: twelve parallel runs of TestAMinuteOfFillerIsContinuous produced two
+// failures at 4.696 s and 4.715 s, and instrumenting every poll above the bound
+// showed both of them at poll 0 and nothing above 2.0 s for the remaining ~128
+// polls of the span. Under the default LIVE_PARALLEL it does not appear at all.
+//
+// The two sibling scenarios in this file never had the problem because they
+// already wait on segments_filled_total before they start observing; this is
+// that same wait, named, for the one that did not.
+func waitForFilledSegments(t *testing.T, h *Harness, tracks ...string) {
+	t.Helper()
+	h.WaitFor(30*time.Second, "the slate generator producing on every named track", func() (bool, string, error) {
+		body, err := h.metrics()
+		if err != nil {
+			return false, string(body), err
+		}
+		values := ParseMetrics(body)
+		ready := true
+		observed := make([]string, 0, len(tracks))
+		for _, track := range tracks {
+			filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="`+track+`"}`]
+			ready = ready && filled > 0
+			observed = append(observed, fmt.Sprintf("%s filled=%.0f", track, filled))
+		}
+		return ready, strings.Join(observed, " "), nil
+	})
 }
 
 // spanObservation is what observeAcrossSpan accumulates while a scenario runs:
@@ -614,6 +670,7 @@ func TestAMinuteOfFillerIsContinuous(t *testing.T) {
 	h := newHarness(t, "filler")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
+	waitForCompletedSegments(t, h, "v720", "a-main")
 	segment := 2 * time.Second
 	configID := configIDInForce(t, h, "v720")
 	initBefore := map[string][32]byte{
@@ -623,6 +680,7 @@ func TestAMinuteOfFillerIsContinuous(t *testing.T) {
 	h.cutLeg("hi")
 	h.cutLeg("mid")
 	waitForFillerState(t, h)
+	waitForFilledSegments(t, h, "v720", "a-main")
 
 	observation := observeAcrossSpan(t, h, 65*time.Second, "v720", "a-main")
 	low, high, hole, ok := observation.contiguous()
@@ -780,6 +838,7 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 	h := newHarness(t, "filler")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
+	waitForCompletedSegments(t, h, "v720", "a-main")
 	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v720"}`
 	// Waited for rather than read once: a first advertised position is not a
 	// first *completed* one, and segments_produced_total is absent until a
@@ -969,6 +1028,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		h := newHarness(t, "filler-deadline")
 		waitForLive(t, h, "v720", "a-main")
 		waitForPublishedHLSPlaylists(t, h)
+		waitForCompletedSegments(t, h, "v720", "a-main")
 		h.cutLeg("mid")
 		var opened timelineRecord
 		h.WaitFor(30*time.Second, "audio filled while the picture stays live", func() (bool, string, error) {

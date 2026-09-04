@@ -117,8 +117,15 @@ func renderPeriods(
 }
 
 // timeShiftBufferDepth is how far back the manifest says a client may seek: the
-// window the caller asked for, narrowed to what the node can still serve, and
-// floored at one segment so a depth of zero can never be advertised.
+// window the caller asked for, narrowed to what this document can stand behind,
+// and floored at one segment so a depth of zero can never be advertised.
+//
+// Two floors narrow it, and they answer two different questions. The
+// Configuration's handover answers "how far back has anything been produced at
+// all", which is a fact the timeline states per Configuration. The retention
+// floor answers "how far back can the bytes still be fetched", which is a fact
+// the local tiers state per track. The deeper of the two wins, because a depth
+// has to be true of both.
 //
 // @timeShiftBufferDepth is an MPD-level attribute, so unlike the per-track
 // bounds the two renderers apply to their segment runs it has no
@@ -135,19 +142,55 @@ func renderPeriods(
 // all — the same distinction api.ManifestInput.PackagedThrough draws for the
 // other end of the window.
 //
-// It is also clamped by the oldest Period's own start, because a depth reaching
-// behind the first Period in the document is a depth naming presentation time no
-// Period covers. That clamp is free on a single-Configuration channel — the
-// oldest Configuration in the log takes over at the grid origin, which is before
-// any window — and it is the whole of the answer once the document's oldest
-// Period is a Configuration that started an hour ago.
+// It is also clamped by the oldest Period's *handover* — the position that
+// Period's Configuration took its numbering over at, which is where its content
+// begins — and not by its @start, which for the oldest Configuration in the log
+// is the grid origin decades before anything was written. That clamp is the one
+// #39 closes, and it is the same bound internal/hls's mediaRuns and this
+// package's own timelineWindow already put on their segment runs; stating it
+// here too is what makes an MPD's depth and a playlist's enumeration describe
+// one window rather than two.
+//
+// The clamp is deliberately *not* read off the store. RetainedFrom is what the
+// node can still serve, which after a restart with `segdir` includes a previous
+// process's spilled packs — genuinely fetchable bytes, which is why a direct URL
+// into them still works. It is not what this document can stand behind: the
+// timeline the renderer projects from began at the restart, the depth would be
+// real only for the tracks and positions the startup sweep actually adopted, and
+// @timeShiftBufferDepth has no way to say "this much, but only here". So a
+// restart shortens the advertised window on both protocols at once, and the
+// spilled bytes stay reachable by anyone who kept a URL. Two manifests that
+// agree and under-promise is a better contract than one that over-promises and
+// one that under-reports.
+//
+// A node that has *not* restarted pays nothing for it: its handover is where the
+// channel started, which is below any window it has been running longer than,
+// and the clamp is free. Where it does bite besides a restart is the first
+// window of a channel's life, where it is the same correction — a channel six
+// seconds old advertised a minute of depth over six seconds of content, and its
+// media playlist listed three segments.
+//
+// The result is truncated to whole grid positions, and that is the clamps'
+// doing rather than a nicety. A depth measured from the window the caller asked
+// for is a constant — Window.From is `now` minus the window, so the subtraction
+// gives back exactly what the operator configured — but a depth measured from a
+// handover or a floor is measured from a *fixed* grid instant, so it would grow
+// by a millisecond every millisecond and no two refreshes of one channel would
+// carry the same attribute. Everything else in this document is quantised
+// already: publishTime is written to the second, and the positions a client may
+// seek to are d apart. A depth reaching into the middle of a position promises
+// no extra position anyway, so truncating costs nothing and keeps two nodes
+// serving one second from disagreeing about a document neither of them was
+// asked for at a particular millisecond.
 //
 // The retention floor applies only when the oldest Period *is* the Configuration
 // in force. api.ManifestInput's floors describe that Configuration alone, and a
 // floor of ~the reconfiguration instant is exactly what a fresh Configuration
 // reports — so applying it to a document that also lists the Configuration
 // before it would collapse the advertised depth to one segment at every
-// reconfiguration, on a document that goes on listing a full window.
+// reconfiguration, on a document that goes on listing a full window. The
+// handover clamp has no such restriction: it is read from the log, about the
+// very Period it bounds, whichever Configuration that is.
 func timeShiftBufferDepth(
 	in api.ManifestInput, spans []periodSpan, now time.Time, segment time.Duration,
 ) time.Duration {
@@ -161,7 +204,7 @@ func timeShiftBufferDepth(
 
 	oldest := spans[0]
 	earliest := in.Window.From
-	if at := timing.InstantOfSegment(oldest.Grid, oldest.start); at.After(earliest) {
+	if at := timing.InstantOfSegment(oldest.Grid, oldest.Handover); at.After(earliest) {
 		earliest = at
 	}
 	if floor, claimed := worstRetainedFrom(in); claimed && oldest.Current {
@@ -169,7 +212,7 @@ func timeShiftBufferDepth(
 			earliest = at
 		}
 	}
-	if depth := upper.Sub(earliest); depth > segment {
+	if depth := upper.Sub(earliest).Truncate(segment); depth > segment {
 		return depth
 	}
 	return segment

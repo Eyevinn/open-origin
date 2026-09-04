@@ -40,8 +40,8 @@ func fixtureLog() []TimelineEvent {
 	}
 
 	return []TimelineEvent{
-		ProgramEntry{
-			ProgramID: "prog-1", Title: "Sena nyheter",
+		ProgrammeEntry{
+			ProgrammeID: "prog-1", Title: "Sena nyheter",
 			From: lockEpoch.Add(2 * time.Hour), To: lockEpoch.Add(3 * time.Hour),
 		},
 		ConfigurationOpened{

@@ -22,11 +22,11 @@ import (
 
 // This file is the reusable harness every `//go:build live` scenario builds
 // on; it owns no test of its own. Harness owns the temporary runtime
-// directory, an isolated set of ports allocated through kernel `:0` binds and
-// released just before the owning process starts (retried with freshly
-// reserved ports and a freshly rendered config on a startup collision —
-// whether the node's bind or a PTS tap's lost the race — never worked around
-// by editing a committed port), the feed/node child processes and their captured
+// directory, an isolated set of ports held bound by portReservation from the
+// kernel `:0` that picked them until their owner takes them (retried with
+// freshly reserved ports and a freshly rendered config on a startup collision
+// — whether the node's bind or a PTS tap's lost the race — never worked
+// around by editing a committed port), the feed/node child processes and their captured
 // logs, and cleanup: Close terminates every owned process, waits for it, and
 // persistReport copies evidence to LIVE_REPORT_DIR/<test>-<timestamp>/ before
 // the temporary directory is removed, so a failed or diagnostic run stays
@@ -78,6 +78,8 @@ type Harness struct {
 	multicastGroup, multicastLocal, multicastInterface string
 	rtp                                                bool
 	taps                                               map[string]*udpPTSTap
+	reservation                                        *portReservation
+	nodePorts                                          []int
 	closed                                             bool
 
 	// encoder is the feed's -c:v flag set, resolved once per harness by
@@ -88,39 +90,238 @@ type Harness struct {
 	encoder     []string
 }
 
-var portAllocation sync.Mutex
+// portReservation is one scenario's claim on the eight ports it may use, and it
+// keeps every one of them bound for as long as nothing else holds it.
+//
+// The idiom it replaces left a hole open. Binding `:0`, reading the number the
+// kernel picked and closing the socket hands back a port that *nothing holds*:
+// from that close until its real owner binds, the kernel is free to give the
+// same number to another harness's `:0` — or to the source port of an ffmpeg
+// UDP output, which draws from the same pool. At `-parallel 4` it does. The
+// loser is not always the harness that lost the bind, either: Close checks that
+// the ports this harness owned were let go, so a stranger sitting on a number
+// this harness never gave to anyone is reported there as `remains bound`, a
+// leak that never happened.
+//
+// The widest version of that window was not the milliseconds around a bind but
+// whole tests. A template that names one input — quota, spill, watermark, rtp,
+// multicast — leaves INPUT_MID_PORT and INPUT_LO_PORT with no owner at all, and
+// the rtp and multicast shapes start no PTS taps, so their three relay numbers
+// were free from reservation to Close. Those are the ports a thief had the best
+// odds of taking, and they are the ones the reservation now never lets go of.
+//
+// A port therefore leaves the reservation only at the instant its owner takes
+// it: takeUDP hands a live socket straight to a PTS tap with no window at all,
+// and yield closes the node's own ports a few instructions before exec, under
+// the read side of portHandover.
+//
+// A port whose owner deliberately goes away mid-scenario comes back the same
+// way: cutLeg hands its relay port to reclaimUDP the instant the tap's socket
+// closes, because a leg that stays cut for a minute is a minute of a number
+// sitting free, and over one run those cuts left almost as many free
+// port-seconds as the ports no template ever named.
+//
+// The one window left open is stopNode to restartNode, and it is left open on
+// purpose: the node's ports include the control and public ones, and a control
+// port that accepts a connection instead of refusing it while the node is down
+// is a different fact from the one the restart scenarios assert. That gap keeps
+// the loud handling it always had — a lost bind says "address already in use",
+// and newHarness retries with fresh ports.
+type portReservation struct {
+	ports Ports
+	mu    sync.Mutex
+	tcp   map[int]net.Listener
+	udp   map[int]*net.UDPConn
+	sinks map[int]chan struct{}
+}
 
-func reservePorts(t *testing.T) Ports {
+// portHandover orders reservations against hand-overs, which is the one thing
+// the plain sync.Mutex this replaced never did: that lock serialised callers
+// *inside* reservePorts, but every port was released before use, so two
+// sequential callers could still be handed the same number. Hand-overs are
+// compatible with one another — they touch disjoint port sets — but every one
+// of them must exclude the kernel `:0` calls that could be handed a number
+// mid-flight, so a hand-over takes the read side and a reservation the write
+// side. Every hand-over here is a handful of instructions; none of them waits
+// on a child, because a read lock held across a process start would serialise
+// this suite's harnesses behind each other's boots.
+var portHandover sync.RWMutex
+
+func reservePorts(t *testing.T) *portReservation {
 	t.Helper()
-	portAllocation.Lock()
-	defer portAllocation.Unlock()
-	listeners := make([]net.Listener, 0, 2)
+	portHandover.Lock()
+	defer portHandover.Unlock()
+	r := &portReservation{tcp: make(map[int]net.Listener, 2), udp: make(map[int]*net.UDPConn, 6), sinks: map[int]chan struct{}{}}
+	control := make([]int, 0, 2)
 	for range 2 {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		listeners = append(listeners, listener)
+		port := listener.Addr().(*net.TCPAddr).Port
+		r.tcp[port] = listener
+		control = append(control, port)
 	}
-	ports := make([]int, 0, 5)
-	for i, listener := range listeners {
-		_ = i
-		ports = append(ports, listener.Addr().(*net.TCPAddr).Port)
-		_ = listener.Close()
-	}
-	sockets := make([]*net.UDPConn, 0, 6)
+	datagram := make([]int, 0, 6)
 	for range 6 {
 		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 		if err != nil {
 			t.Fatal(err)
 		}
-		sockets = append(sockets, socket)
+		port := socket.LocalAddr().(*net.UDPAddr).Port
+		r.udp[port] = socket
+		datagram = append(datagram, port)
 	}
-	for _, socket := range sockets {
-		ports = append(ports, socket.LocalAddr().(*net.UDPAddr).Port)
+	r.ports = Ports{control[0], control[1], datagram[0], datagram[1], datagram[2], datagram[3], datagram[4], datagram[5]}
+	return r
+}
+
+// takeUDP gives the caller the reservation's own live socket for a port, so that
+// a PTS tap starts listening on the very socket the kernel picked — at the start
+// of a scenario, or the one cutLeg reclaimed — rather than re-binding a number
+// that was free in between. nil means the reservation is not holding it, which
+// after a cut means the reclaim lost its bind; that caller binds it the old way
+// and retries.
+func (r *portReservation) takeUDP(port int) *net.UDPConn {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	socket, sink := r.udp[port], r.sinks[port]
+	delete(r.udp, port)
+	delete(r.sinks, port)
+	r.mu.Unlock()
+	if sink == nil {
+		return socket
+	}
+	// A reclaimed socket is being read by a sink goroutine. Wake it with a
+	// deadline in the past, wait for it to be gone, and hand over a socket that
+	// no one else will ever read a packet from.
+	_ = socket.SetReadDeadline(time.Now())
+	<-sink
+	_ = socket.SetReadDeadline(time.Time{})
+	return socket
+}
+
+// yield releases ports whose owner is a child process, which cannot be handed
+// an open socket. Callers hold portHandover's read side across this and the
+// exec that follows it.
+func (r *portReservation) yield(ports ...int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, port := range ports {
+		if listener, held := r.tcp[port]; held {
+			_ = listener.Close()
+			delete(r.tcp, port)
+		}
+		if socket, held := r.udp[port]; held {
+			_ = socket.Close()
+			delete(r.udp, port)
+		}
+	}
+}
+
+func (r *portReservation) holdsTCP(port int) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, held := r.tcp[port]
+	return held
+}
+
+func (r *portReservation) holdsUDP(port int) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, held := r.udp[port]
+	return held
+}
+
+// reclaimUDP binds a port back into the reservation the moment its owner lets go
+// of it, so that a scenario which cuts a leg for a minute is not offering that
+// number to the kernel's pool for a minute. It is best effort by design: losing
+// this bind means someone was handed the number in the microseconds it was
+// free, which is the case restoreLeg's retry already exists for.
+//
+// The sink goroutine is not decoration. A bound socket nobody reads collects
+// what the feed keeps sending, and this machine's receive buffer holds around
+// four hundred kilobytes — one to two seconds of a leg. The tap that adopted
+// such a socket forwarded all of it the instant the leg came back, and the node
+// dated its recovery from that stale burst: the reopened-tap arm of
+// TestALostInputFillsAndComesBackWithoutOverlappingANumber read the span closing
+// 4.9s after the input returned, inside the 5s hysteresis it asserts, in four
+// runs out of eleven. Reading and discarding for as long as the port is
+// reclaimed is what makes "the harness holds this port" and "nothing reaches the
+// node through it" the same statement.
+func (r *portReservation) reclaimUDP(port int) {
+	if r == nil {
+		return
+	}
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
+	if err != nil {
+		return
+	}
+	sink := make(chan struct{})
+	r.mu.Lock()
+	r.udp[port] = socket
+	r.sinks[port] = sink
+	r.mu.Unlock()
+	go func() {
+		defer close(sink)
+		buf := make([]byte, 64<<10)
+		for {
+			if _, _, err := socket.ReadFromUDP(buf); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// release drops everything still held: the ports this scenario never handed to
+// anyone, at Close, and the whole set when a startup collision sends newHarness
+// back for a fresh reservation. Closing a socket ends its sink goroutine's read,
+// so the sinks need no separate stop.
+func (r *portReservation) release() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for port, listener := range r.tcp {
+		_ = listener.Close()
+		delete(r.tcp, port)
+	}
+	for port, socket := range r.udp {
 		_ = socket.Close()
+		delete(r.udp, port)
 	}
-	return Ports{ports[0], ports[1], ports[2], ports[3], ports[4], ports[5], ports[6], ports[7]}
+}
+
+// nodeOwnedPorts is the subset of this harness's ports that the rendered
+// configuration will tell the node to bind. It is read from the template rather
+// than assumed, because most templates name a single input: INPUT_MID_PORT and
+// INPUT_LO_PORT appear only in the ladder-shaped ones, and a port no
+// configuration mentions has nobody to hand it to. Yielding one of those would
+// put an unowned number back in the kernel's pool for the length of the test,
+// which is the window this whole type exists to close.
+func (h *Harness) nodeOwnedPorts(template []byte) []int {
+	ports := []int{h.ports.Control, h.ports.Public}
+	for _, input := range []struct {
+		placeholder string
+		port        int
+	}{{"INPUT_HI_PORT", h.ports.Hi}, {"INPUT_MID_PORT", h.ports.Mid}, {"INPUT_LO_PORT", h.ports.Lo}} {
+		if bytes.Contains(template, []byte(input.placeholder)) {
+			ports = append(ports, input.port)
+		}
+	}
+	return ports
 }
 
 func newHarness(t *testing.T, template string) *Harness {
@@ -144,7 +345,10 @@ func newHarness(t *testing.T, template string) *Harness {
 	configPath := filepath.Join(h.tmp, "scenario.cue")
 	h.configPath = configPath
 	for attempt := 1; attempt <= 3; attempt++ {
-		h.ports = reservePorts(t)
+		h.reservation.release()
+		h.reservation = reservePorts(t)
+		h.ports = h.reservation.ports
+		h.nodePorts = h.nodeOwnedPorts(body)
 		h.controlBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Control)
 		h.publicBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Public)
 		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconv.Quote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface}
@@ -169,8 +373,7 @@ func newHarness(t *testing.T, template string) *Harness {
 			log := processText(h.feed)
 			return strings.Contains(log, "frame=") || h.rtp && strings.Contains(log, "-> clean"), log, nil
 		})
-		h.startNode()
-		if h.waitForNodeStartup(10 * time.Second) {
+		if h.startNode(10 * time.Second) {
 			return h
 		}
 		log := processText(h.node)
@@ -186,13 +389,25 @@ func newHarness(t *testing.T, template string) *Harness {
 	return nil
 }
 
-func (h *Harness) startNode() {
-	h.node = startProcess(h.t, "fluxpackr", os.Getenv("FLUXPACKR_BIN"), "serve", "-config", h.configPath)
+// startNode hands the node the ports its own configuration names and starts it.
+// The release and the exec happen under the hand-over read lock and nothing
+// else does: the lock is not held across the wait, because a read lock held for
+// a whole startup would put every other harness's reservation behind this
+// node's boot, and this suite measures things in tenths of a second. What is
+// left uncovered is the child's own bind latency, which is the case the
+// three-attempt retry in newHarness was written for and reports by name.
+func (h *Harness) startNode(timeout time.Duration) bool {
+	func() {
+		portHandover.RLock()
+		defer portHandover.RUnlock()
+		h.reservation.yield(h.nodePorts...)
+		h.node = startProcess(h.t, "fluxpackr", os.Getenv("FLUXPACKR_BIN"), "serve", "-config", h.configPath)
+	}()
+	return h.waitForNodeStartup(timeout)
 }
 
 func (h *Harness) restartNode() {
-	h.startNode()
-	if !h.waitForNodeStartup(10 * time.Second) {
+	if !h.startNode(10 * time.Second) {
 		h.t.Fatalf("restarted fluxpackr did not become ready\n%s", h.diagnostics("restart", nil))
 	}
 }
@@ -322,6 +537,66 @@ func (h *Harness) restartFeed() {
 	})
 }
 
+// armLegReturns and legsReturnedAt are how a scenario timestamps "the input
+// returned" without asking a clock on its own goroutine.
+//
+// The instant matters because a recovery is measured against a floor, and every
+// millisecond between the media coming back and the reading being taken is
+// subtracted from that recovery. Two things spend those milliseconds, and this
+// suite has been bitten by both. ffmpeg's `-progress pipe:1` writes `frame=` on
+// its own cadence, so a scenario that restarts an encoder and reads the clock
+// when the first progress line lands is timing the logging: isolated margins of
+// 5.29-5.35 s against a hard 5 s floor, and 4.29 s under a full suite. And a
+// `time.Now()` after restoreLeg sits on a goroutine that has just blocked handing
+// a socket over — takeUDP waits for the reclaim sink to exit — so on a loaded
+// machine it can be scheduled back long after the taps beside it have forwarded:
+// measured at 94 ms on 2026-09-04, which put the same 5 s floor at 4.906 s on the
+// arm that never touches ffmpeg's stdout at all.
+//
+// The tap has neither problem. It stamps the datagram when it reads it, before
+// parsing and before forwarding, so its instant is strictly earlier than the one
+// the node can record as that media's arrival, and a floor measured from it is
+// the floor rather than less. The datagram and not the first PES header in it:
+// a leg carries up to a frame of continuation packets before the next header,
+// and those milliseconds run the wrong way too.
+//
+// The earliest across the named legs, because a whole-channel outage recovers per
+// track: every track's window is measured from an arrival no earlier than its
+// leg's first datagram here, so the earliest of these is at or before anything
+// the product could be counting from. A hysteresis that shrank still fails.
+//
+// A leg with no tap is skipped rather than refused: cutLeg deleted it and the tap
+// restoreLeg puts back arms itself, because that tap's first datagram *is* the
+// return.
+func (h *Harness) armLegReturns(legs ...string) {
+	for _, leg := range legs {
+		if tap := h.taps[leg]; tap != nil {
+			tap.armReturn()
+		}
+	}
+}
+
+func (h *Harness) legsReturnedAt(legs ...string) time.Time {
+	h.t.Helper()
+	var returned time.Time
+	for _, leg := range legs {
+		tap := h.taps[leg]
+		if tap == nil {
+			h.t.Fatalf("no %s tap to time the input's return from", leg)
+		}
+		var at time.Time
+		h.WaitFor(20*time.Second, "a first datagram on the restored "+leg+" leg", func() (bool, string, error) {
+			instant, ok := tap.returnedAt()
+			at = instant
+			return ok, fmt.Sprintf("%s returned=%t", leg, ok), nil
+		})
+		if returned.IsZero() || at.Before(returned) {
+			returned = at
+		}
+	}
+	return returned
+}
+
 func (h *Harness) stopNode(signal os.Signal) {
 	if h.node == nil {
 		return
@@ -362,19 +637,28 @@ func (h *Harness) legPorts(leg string) (relay, input int) {
 // positions therefore could not produce one, and read the healthy feed it was
 // actually watching as a changed signature.
 func (h *Harness) cutLeg(leg string) {
-	if tap := h.taps[leg]; tap != nil {
-		tap.Close()
-		delete(h.taps, leg)
+	tap := h.taps[leg]
+	if tap == nil {
+		return
 	}
+	// The close and the reclaim run under one hand-over read lock, so the relay
+	// port passes from the tap back to the reservation without ever being a
+	// number the kernel could hand to anybody else.
+	portHandover.RLock()
+	defer portHandover.RUnlock()
+	tap.Close()
+	delete(h.taps, leg)
+	relay, _ := h.legPorts(leg)
+	h.reservation.reclaimUDP(relay)
 }
 
 func (h *Harness) restoreLeg(leg string) {
-	// The listen port was owned by this harness and released by cutLeg, so
-	// a bind failure here is a transient thief: under t.Parallel() another
-	// harness's reservePorts can hold this number for the moment between its
-	// kernel `:0` bind and the Close right after. That socket is gone within
-	// milliseconds, so a brief retry is the honest response; a port still
-	// taken after two seconds is a real defect and fails by name.
+	// startTap adopts the socket cutLeg reclaimed, so the usual path here binds
+	// nothing and cannot fail. The retry covers the one case that is left: the
+	// reclaim itself lost, and the number is held by a stranger. That is worth
+	// waiting out but not worth waiting out for long — a reservation that took
+	// it keeps it for the whole of its own scenario, so a port still taken after
+	// two seconds is reported by name rather than waited for.
 	relay, input := h.legPorts(leg)
 	var err error
 	for attempt := 0; attempt < 20; attempt++ {
@@ -403,6 +687,15 @@ func (h *Harness) startTaps() error {
 }
 
 func (h *Harness) startTap(name string, listen, target int) error {
+	// The reservation has held this port bound since the kernel picked it, so
+	// the tap adopts that socket instead of re-binding a number that was free
+	// in between. Only restoreLeg arrives with nothing to adopt: cutLeg closed
+	// the tap's socket, and the port has been free since — which is why that
+	// caller, and not this one, carries a retry.
+	if socket := h.reservation.takeUDP(listen); socket != nil {
+		h.taps[name] = adoptUDPPTSTap(socket, target)
+		return nil
+	}
 	tap, err := newUDPPTSTap(listen, target)
 	if err != nil {
 		return fmt.Errorf("start %s PTS tap: %w", name, err)
@@ -490,8 +783,14 @@ func (h *Harness) Close() {
 	stopProcess(h.node)
 	stopProcess(h.feed)
 	h.stopTaps()
+	// What these two loops check is that the processes this harness started let
+	// go of the ports it handed them — not that the numbers are free, which is a
+	// fact about the whole machine and none of this test's business. A port the
+	// reservation still holds was never handed to anything and has nothing to
+	// answer for, and skipping it is also what stops this check from reporting
+	// the reservation's own socket as somebody else's leak.
 	for _, port := range []int{h.ports.Control, h.ports.Public} {
-		if port == 0 {
+		if port == 0 || h.reservation.holdsTCP(port) {
 			continue
 		}
 		listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
@@ -502,7 +801,7 @@ func (h *Harness) Close() {
 		_ = listener.Close()
 	}
 	for _, port := range []int{h.ports.Hi, h.ports.Mid, h.ports.Lo, h.ports.RelayHi, h.ports.RelayMid, h.ports.RelayLo} {
-		if port == 0 {
+		if port == 0 || h.reservation.holdsUDP(port) {
 			continue
 		}
 		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
@@ -512,6 +811,7 @@ func (h *Harness) Close() {
 		}
 		_ = socket.Close()
 	}
+	h.reservation.release()
 	if h.t.Failed() {
 		h.persistReport("failure", nil)
 	}

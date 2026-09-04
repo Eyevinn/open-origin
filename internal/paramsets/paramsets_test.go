@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/Eyevinn/mp4ff/aac"
+	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/bits"
+	"github.com/Eyevinn/mp4ff/hevc"
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -200,5 +203,243 @@ func TestKindOfMapsTheCodecIdentitiesBothRenderersGroupBy(t *testing.T) {
 		if got := KindOf(api.ParamSets{Codec: codec}); got != want {
 			t.Errorf("KindOf(%s) is %q, want %q", codec, got, want)
 		}
+	}
+}
+
+// The hostile side of the same two readers.
+//
+// Both sequence parameter sets below are written with mp4ff's own EBSP writer
+// rather than transcribed as bytes, for one reason worth stating: a
+// hand-transcribed hostile fixture that mp4ff rejects for some unrelated reason
+// produces a test that passes while asserting nothing, and there is no way to
+// see that from the test. Building the bitstream field by field means the same
+// builder produces the conforming case and the crafted one, differing only in
+// the offsets under test — and every assertion below first checks that mp4ff
+// *accepted* the crafted set and produced the out-of-range number, so a fixture
+// that stopped being hostile fails loudly rather than quietly.
+
+// craftAVCSPS writes an AVC sequence parameter set for a picture of the given
+// size in macroblocks, cropped by the given offsets. Baseline profile with
+// pic_order_cnt_type 2 keeps the syntax to the fields that matter here; the crop
+// units for 4:2:0 progressive are 2 horizontally and 2 vertically, which is what
+// mp4ff multiplies these offsets by (avc/sps.go:216).
+func craftAVCSPS(widthInMbs, heightInMbs uint, crop bool, left, right, top, bottom uint) []byte {
+	var out bytes.Buffer
+	w := bits.NewEBSPWriter(&out)
+	w.Write(0x67, 8) // nal_ref_idc 3, nal_unit_type 7
+	w.Write(66, 8)   // profile_idc, Baseline
+	w.Write(0, 8)    // constraint flags and reserved bits
+	w.Write(31, 8)   // level_idc
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0) // log2_max_frame_num_minus4
+	w.WriteExpGolomb(2) // pic_order_cnt_type
+	w.WriteExpGolomb(1) // max_num_ref_frames
+	w.Write(0, 1)       // gaps_in_frame_num_value_allowed_flag
+	w.WriteExpGolomb(widthInMbs - 1)
+	w.WriteExpGolomb(heightInMbs - 1)
+	w.Write(1, 1) // frame_mbs_only_flag
+	w.Write(1, 1) // direct_8x8_inference_flag
+	if crop {
+		w.Write(1, 1)
+		w.WriteExpGolomb(left)
+		w.WriteExpGolomb(right)
+		w.WriteExpGolomb(top)
+		w.WriteExpGolomb(bottom)
+	} else {
+		w.Write(0, 1)
+	}
+	w.Write(0, 1) // vui_parameters_present_flag
+	w.WriteRbspTrailingBits()
+	if err := w.AccError(); err != nil {
+		panic("paramsets: the test's AVC SPS does not encode: " + err.Error())
+	}
+	return out.Bytes()
+}
+
+// craftHEVCSPS writes an HEVC sequence parameter set for a picture of the given
+// size in luma samples, with the given conformance window. Main profile, one
+// temporal sub-layer, 4:2:0 — so mp4ff's SPS.ImageSize multiplies each offset
+// pair by two (hevc/sps.go:493).
+func craftHEVCSPS(picWidth, picHeight uint, window bool, left, right, top, bottom uint) []byte {
+	var out bytes.Buffer
+	w := bits.NewEBSPWriter(&out)
+	w.Write(0x42, 8) // nal_unit_type 33
+	w.Write(0x01, 8) // nuh_layer_id 0, nuh_temporal_id_plus1 1
+	w.Write(0, 4)    // sps_video_parameter_set_id
+	w.Write(0, 3)    // sps_max_sub_layers_minus1
+	w.Write(1, 1)    // sps_temporal_id_nesting_flag
+
+	// profile_tier_level, no sub-layers.
+	w.Write(0, 2)           // general_profile_space
+	w.Write(0, 1)           // general_tier_flag
+	w.Write(1, 5)           // general_profile_idc, Main
+	w.Write(0x60000000, 32) // general_profile_compatibility_flags
+	w.Write(0, 24)          // general constraint indicator flags, first half
+	w.Write(0, 24)          // and second
+	w.Write(93, 8)          // general_level_idc
+
+	w.WriteExpGolomb(0) // sps_seq_parameter_set_id
+	w.WriteExpGolomb(1) // chroma_format_idc, 4:2:0
+	w.WriteExpGolomb(picWidth)
+	w.WriteExpGolomb(picHeight)
+	if window {
+		w.Write(1, 1)
+		w.WriteExpGolomb(left)
+		w.WriteExpGolomb(right)
+		w.WriteExpGolomb(top)
+		w.WriteExpGolomb(bottom)
+	} else {
+		w.Write(0, 1)
+	}
+	w.WriteExpGolomb(0) // bit_depth_luma_minus8
+	w.WriteExpGolomb(0) // bit_depth_chroma_minus8
+	w.WriteExpGolomb(4) // log2_max_pic_order_cnt_lsb_minus4
+	w.Write(1, 1)       // sps_sub_layer_ordering_info_present_flag
+	w.WriteExpGolomb(1) // sps_max_dec_pic_buffering_minus1
+	w.WriteExpGolomb(0) // sps_max_num_reorder_pics
+	w.WriteExpGolomb(0) // sps_max_latency_increase_plus1
+	w.WriteExpGolomb(0) // log2_min_luma_coding_block_size_minus3
+	w.WriteExpGolomb(3) // log2_diff_max_min_luma_coding_block_size
+	w.WriteExpGolomb(0) // log2_min_luma_transform_block_size_minus2
+	w.WriteExpGolomb(3) // log2_diff_max_min_luma_transform_block_size
+	w.WriteExpGolomb(0) // max_transform_hierarchy_depth_inter
+	w.WriteExpGolomb(0) // max_transform_hierarchy_depth_intra
+	w.Write(0, 1)       // scaling_list_enabled_flag
+	w.Write(1, 1)       // amp_enabled_flag
+	w.Write(1, 1)       // sample_adaptive_offset_enabled_flag
+	w.Write(0, 1)       // pcm_enabled_flag
+	w.WriteExpGolomb(0) // num_short_term_ref_pic_sets
+	w.Write(0, 1)       // long_term_ref_pics_present_flag
+	w.Write(1, 1)       // sps_temporal_mvp_enabled_flag
+	w.Write(1, 1)       // strong_intra_smoothing_enabled_flag
+	w.Write(0, 1)       // vui_parameters_present_flag
+	w.Write(0, 1)       // sps_extension_present_flag
+	w.WriteRbspTrailingBits()
+	if err := w.AccError(); err != nil {
+		panic("paramsets: the test's HEVC SPS does not encode: " + err.Error())
+	}
+	return out.Bytes()
+}
+
+func craftedAVCSets(sps []byte) api.ParamSets {
+	return api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{sps, testPPS}}
+}
+
+func craftedHEVCSets(sps []byte) api.ParamSets {
+	return api.ParamSets{Codec: api.CodecHEVC, Records: [][]byte{testHEVCVPS, sps, testHEVCPPS}}
+}
+
+// TestAConformingCropIsStillReadExactly is the half of the bound that would be
+// easy to lose: 1920x1088 cropped to 1920x1080 is what every 1080p AVC encoder
+// emits, and a bound that refused it would be worse than the underflow it exists
+// for. The HEVC pair is the same picture through the conformance window.
+func TestAConformingCropIsStillReadExactly(t *testing.T) {
+	width, height, err := VideoDimensions(craftedAVCSets(craftAVCSPS(120, 68, true, 0, 0, 0, 4)))
+	if err != nil {
+		t.Fatalf("a conforming AVC crop was refused: %v", err)
+	}
+	if width != 1920 || height != 1080 {
+		t.Errorf("the cropped AVC picture is %dx%d, want 1920x1080", width, height)
+	}
+
+	width, height, err = VideoDimensions(craftedHEVCSets(craftHEVCSPS(1920, 1088, true, 0, 0, 0, 4)))
+	if err != nil {
+		t.Fatalf("a conforming HEVC conformance window was refused: %v", err)
+	}
+	if width != 1920 || height != 1080 {
+		t.Errorf("the windowed HEVC picture is %dx%d, want 1920x1080", width, height)
+	}
+}
+
+// TestACropLargerThanThePictureIsRefusedByName is the defect itself. mp4ff
+// subtracts the crop from the coded size on an unsigned type and returns no
+// error, so the reader has to be the one that notices — before the number
+// reaches an MPD's @width, an HLS RESOLUTION, or the @bandwidth that
+// timing.NominalVideoBandwidth derives from it.
+func TestACropLargerThanThePictureIsRefusedByName(t *testing.T) {
+	// Proven hostile before it is used: mp4ff accepts this set and reports a
+	// height that has wrapped past the largest picture there is. If mp4ff ever
+	// starts refusing it, this fails here rather than passing on downstream.
+	crafted := craftAVCSPS(120, 68, true, 0, 0, 0, 1000)
+	parsed, err := avc.ParseSPSNALUnit(crafted, false)
+	if err != nil {
+		t.Fatalf("mp4ff refused the crafted AVC SPS, so the fixture proves nothing: %v", err)
+	}
+	if parsed.Height <= maxCodedDimension {
+		t.Fatalf("the crafted AVC SPS reports a %d-sample height, which has not underflowed",
+			parsed.Height)
+	}
+	if int(parsed.Height) >= 0 {
+		t.Errorf("mp4ff's underflowed height converts to %d, expected a negative int",
+			int(parsed.Height))
+	}
+
+	if _, _, err := VideoDimensions(craftedAVCSets(crafted)); err == nil {
+		t.Error("an AVC picture cropped past its own size was described anyway")
+	} else if !strings.Contains(err.Error(), "avc") {
+		t.Errorf("the refusal does not name the codec: %v", err)
+	}
+
+	// The codec string reads the profile, constraint and level bytes and never
+	// touches a dimension, so the same hostile set still describes its own codec.
+	// That is asserted rather than assumed: it is the reason VideoCodecString
+	// needs no bound of its own.
+	codec, err := VideoCodecString(craftedAVCSets(crafted))
+	if err != nil {
+		t.Fatalf("the AVC codec string: %v", err)
+	}
+	if codec != "avc1.42001F" {
+		t.Errorf("the AVC codec string is %q, want avc1.42001F", codec)
+	}
+}
+
+// TestTheHEVCReaderIsBoundedInBothOfItsDirections. HEVC's arithmetic is uint32
+// rather than uint, so its underflow is a large positive int rather than a
+// negative one — and it has a second door the AVC path does not: mp4ff truncates
+// pic_width_in_luma_samples to uint32 without bounding it, so an HEVC set can
+// state four billion samples with no conformance window at all.
+func TestTheHEVCReaderIsBoundedInBothOfItsDirections(t *testing.T) {
+	for name, crafted := range map[string][]byte{
+		"a conformance window larger than the picture": craftHEVCSPS(1920, 1088, true, 0, 0, 0, 1000),
+		"an unbounded pic_width_in_luma_samples":       craftHEVCSPS(4000000000, 720, false, 0, 0, 0, 0),
+	} {
+		parsed, err := hevc.ParseSPSNALUnit(crafted)
+		if err != nil {
+			t.Fatalf("mp4ff refused %s, so the fixture proves nothing: %v", name, err)
+		}
+		width, height := parsed.ImageSize()
+		if width <= maxCodedDimension && height <= maxCodedDimension {
+			t.Fatalf("%s reports %dx%d, which is in range", name, width, height)
+		}
+
+		if _, _, err := VideoDimensions(craftedHEVCSets(crafted)); err == nil {
+			t.Errorf("%s was described anyway", name)
+		} else if !strings.Contains(err.Error(), "hevc") {
+			t.Errorf("the refusal for %s does not name the codec: %v", name, err)
+		}
+
+		// hevc.CodecString reads only the profile/tier/level structure, so it is
+		// unaffected for the AVC path's reason.
+		if _, err := VideoCodecString(craftedHEVCSets(crafted)); err != nil {
+			t.Errorf("the HEVC codec string for %s: %v", name, err)
+		}
+	}
+}
+
+// TestADegenerateSPSIsRefusedRatherThanRendered. Zero is the other end of the
+// same bound: a 0x0 picture is not a resolution, and it reaches
+// timing.NominalVideoBandwidth as a zero-pixel rendition.
+func TestADegenerateSPSIsRefusedRatherThanRendered(t *testing.T) {
+	// 120 macroblocks wide cropped by exactly 120*16/2 units is nothing left.
+	crafted := craftAVCSPS(120, 68, true, 0, 960, 0, 0)
+	parsed, err := avc.ParseSPSNALUnit(crafted, false)
+	if err != nil {
+		t.Fatalf("mp4ff refused the crafted AVC SPS, so the fixture proves nothing: %v", err)
+	}
+	if parsed.Width != 0 {
+		t.Fatalf("the crafted AVC SPS reports a %d-sample width, want 0", parsed.Width)
+	}
+	if _, _, err := VideoDimensions(craftedAVCSets(crafted)); err == nil {
+		t.Error("a 0-sample-wide picture was described anyway")
 	}
 }

@@ -210,11 +210,13 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: "{{ $labels.channel }} can answer for less history than its manifests advertise"
+          summary: "{{ $labels.channel }} is keeping to a live window shorter than a minute"
           description: >-
-            Depth is always at least the configured window by the janitor's own
-            rounding margin, so a reading below it means a seek inside the
-            advertised window will 404.
+            This is the janitor's retention arithmetic, not what the tiers still
+            hold: it is at least the configured window by construction, so a
+            reading below 60 means the configured window itself is. Bytes lost
+            from a tier show on the pack-refusal counter instead, and the depth
+            the manifests advertise is clamped separately.
           runbook_url: "docs/runbook.md#a12-time-shift-depth-below-the-window"
 
   # ------------------------------------------------------------- supervision

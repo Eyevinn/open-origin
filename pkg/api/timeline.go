@@ -45,15 +45,15 @@ import (
 // Configuration), DRM-13 (the at-rest key period is the Interval).
 type IntervalID uint64
 
-// ProgramID identifies an EPG entry — a titled span on the channel wall clock,
+// ProgrammeID identifies an EPG entry — a titled span on the channel wall clock,
 // ingested from EIT or XMLTV. It is the unit recording rules target.
 //
 // Stability: frozen
 //
-// Designed against: ARC-5 (rule-based recordings are program-scoped), DEMUX-12
-// (EIT/XMLTV ingest produces these), ARC-3 (a Program is a timeline overlay, not
+// Designed against: ARC-5 (rule-based recordings are programme-scoped), DEMUX-12
+// (EIT/XMLTV ingest produces these), ARC-3 (a Programme is a timeline overlay, not
 // a media boundary).
-type ProgramID string
+type ProgrammeID string
 
 // ChannelState is a channel's published condition as the timeline records it.
 // It is a string because it is a wire value read by dashboards and by a view
@@ -344,9 +344,9 @@ const (
 	// Configuration ending under it.
 	EventFillerClosed EventType = "filler.closed"
 
-	// EventProgramEntry is an EPG entry: a titled span on the channel wall
+	// EventProgrammeEntry is an EPG entry: a titled span on the channel wall
 	// clock, which is schedule metadata rather than a media boundary.
-	EventProgramEntry EventType = "program.entry"
+	EventProgrammeEntry EventType = "programme.entry"
 
 	// EventStateChange is the channel's published condition changing.
 	EventStateChange EventType = "state.change"
@@ -384,8 +384,8 @@ const (
 	// KindFiller is the dead-air family.
 	KindFiller EventKind = "filler"
 
-	// KindProgram is the EPG family.
-	KindProgram EventKind = "program"
+	// KindProgramme is the EPG family.
+	KindProgramme EventKind = "programme"
 
 	// KindState is the channel-state family.
 	KindState EventKind = "state"
@@ -594,38 +594,38 @@ func (e FillerClosed) At() time.Time { return e.To }
 
 func (e FillerClosed) isTimelineEvent() {}
 
-// ProgramEntry is an EPG entry: a titled span on the channel wall clock. It is a
+// ProgrammeEntry is an EPG entry: a titled span on the channel wall clock. It is a
 // schedule overlay, distinct from a Configuration or an Interval, and it is the
 // unit recording rules target and recordings are trimmed to.
 //
-// Its At is the program's start, not the instant the entry was learned, because
+// Its At is the programme's start, not the instant the entry was learned, because
 // every consumer of the log orders by media time — an entry announced hours in
-// advance belongs where the program is, not where the announcement was.
+// advance belongs where the programme is, not where the announcement was.
 //
 // Stability: frozen
 //
-// Designed against: ARC-5 (rule-based recordings target Programs), DEMUX-12
-// (EIT and XMLTV ingest), ARC-3 (program boundaries are timeline occurrences),
-// AD-12 (program start/end drive blackout enforcement).
-type ProgramEntry struct {
-	// ProgramID identifies the entry.
-	ProgramID ProgramID `json:"programID"`
+// Designed against: ARC-5 (rule-based recordings target Programmes), DEMUX-12
+// (EIT and XMLTV ingest), ARC-3 (programme boundaries are timeline occurrences),
+// AD-12 (programme start/end drive blackout enforcement).
+type ProgrammeEntry struct {
+	// ProgrammeID identifies the entry.
+	ProgrammeID ProgrammeID `json:"programmeID"`
 
-	// From and To bound the program on the channel wall clock.
+	// From and To bound the programme on the channel wall clock.
 	From time.Time `json:"from"`
 	To   time.Time `json:"to"`
 
-	// Title is the program's title as the schedule gave it.
+	// Title is the programme's title as the schedule gave it.
 	Title string `json:"title"`
 }
 
 // Type implements TimelineEvent.
-func (e ProgramEntry) Type() EventType { return EventProgramEntry }
+func (e ProgrammeEntry) Type() EventType { return EventProgrammeEntry }
 
 // At implements TimelineEvent.
-func (e ProgramEntry) At() time.Time { return e.From }
+func (e ProgrammeEntry) At() time.Time { return e.From }
 
-func (e ProgramEntry) isTimelineEvent() {}
+func (e ProgrammeEntry) isTimelineEvent() {}
 
 // StateChange records the channel's published condition changing. It is on the
 // timeline rather than only in the metrics because a view service rendering a

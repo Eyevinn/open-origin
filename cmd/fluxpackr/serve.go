@@ -398,12 +398,36 @@ func (s supervision) reconcile(next *config.Config) {
 		"channels", len(plan), "rebuilt", rebuilt, "updated", updated, "untouched", untouched)
 }
 
-// drain is NFR-13: fail readiness first so a load balancer stops sending work,
-// then wind down the channels, then stop the listeners — all inside one
-// deadline, because the deadline is a promise about the node and not about each
-// thing in it. The two outcomes — finished, or ran out of time — are logged
-// apart, because a process that exits the same way in both cases has told an
-// operator nothing.
+// The three phases of NFR-13's drain, named because the overrun line names the
+// one that spent the deadline. They are the log's vocabulary rather than the
+// code's — nothing branches on them — so they are strings and not a type.
+const (
+	drainDelivery = "delivery"
+	drainChannels = "channels"
+	drainControl  = "control"
+)
+
+// drain is NFR-13, and it has three phases inside one deadline.
+//
+// Readiness fails first, so a load balancer stops sending work before the
+// process stops taking it. Then delivery drains, so the responses already going
+// out finish. Then the channels stop. Then the control plane drains — last, so
+// /readyz, /metrics and /api/streams are still answering while all of the above
+// happens and a draining node can be watched rather than inferred (MON-14).
+//
+// This is the only place the order is written down as an order. Everything it
+// calls is deliberately ignorant of what comes before and after it, which is
+// what keeps the sequencing a composition-root decision rather than something
+// spread across three packages that each know a little of it.
+//
+// The deadline is one promise about the node rather than one per phase, so
+// three things can now spend it. Which one did is a field on the overrun line:
+// "the drain ran out of time" without naming the phase sends an operator to
+// lengthen a deadline that was not the problem, and with three phases there are
+// now three wrong answers to reach for.
+//
+// The two outcomes — finished, or ran out of time — are logged apart, because a
+// process that exits the same way in both cases has told an operator nothing.
 func (s supervision) drain() error {
 	cfg, _ := s.configs.Current()
 	deadline := cfg.Listeners.DrainTimeout.Duration()
@@ -415,17 +439,25 @@ func (s supervision) drain() error {
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 
-	if err := s.channels.Stop(ctx); err != nil {
-		s.logger.Warn("channels did not finish draining", "error", err,
-			"elapsed", s.clock.Since(begun).String())
+	phase, err := drainDelivery, s.listeners.DrainDelivery(ctx)
+	if err == nil {
+		if stopped := s.channels.Stop(ctx); stopped != nil {
+			phase, err = drainChannels, stopped
+		}
 	}
-
-	err := s.listeners.Shutdown(ctx)
+	// The control listener is drained whatever the two phases above did with the
+	// deadline. A phase that overran leaves it nothing, and it then closes its
+	// sockets rather than waiting on them — but a listener left accepting
+	// connections after a drain is worse than a slow exit, and the first
+	// failure is the one an operator wants named.
+	if control := s.listeners.DrainControl(ctx); err == nil && control != nil {
+		phase, err = drainControl, control
+	}
 	served := <-s.served
 
 	switch {
-	case errors.Is(err, output.ErrDrainDeadline):
-		s.logger.Warn("drain deadline expired with requests still in flight",
+	case errors.Is(err, output.ErrDrainDeadline), errors.Is(err, context.DeadlineExceeded):
+		s.logger.Warn("drain deadline expired", "phase", phase, "error", err,
 			"deadline", deadline.String(), "elapsed", s.clock.Since(begun).String())
 		// The process did what it was asked: it stopped. The overrun is an
 		// operational fact for the log and the deadline setting, not a failed

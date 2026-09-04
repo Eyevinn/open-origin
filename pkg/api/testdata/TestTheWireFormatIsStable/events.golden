@@ -3,7 +3,7 @@ filler	filler.closed	{"configID":7,"to":"2026-08-14T11:22:42.456789Z"}
 filler	filler.opened	{"configID":7,"from":"2026-08-14T11:22:35.456789Z"}
 interval	interval.closed	{"configID":7,"intervalID":12,"reason":"anchor-broken","closed":"2026-08-14T11:22:35.456789Z"}
 interval	interval.opened	{"configID":7,"intervalID":12,"anchor":{"pts":8100900,"at":"2026-08-14T11:22:34.456789Z"},"opened":"2026-08-14T11:22:34.456789Z"}
-program	program.entry	{"programID":"prog-8814","from":"2026-08-14T12:22:33.456789Z","to":"2026-08-14T13:22:33.456789Z","title":"Kvällsnytt"}
+programme	programme.entry	{"programmeID":"prog-8814","from":"2026-08-14T12:22:33.456789Z","to":"2026-08-14T13:22:33.456789Z","title":"Kvällsnytt"}
 concealed	segment.concealed	{"configID":7,"track":"v0","position":914,"policy":"splice","shortfall":1366666666,"concealed":"2026-08-14T11:23:23.456789Z"}
 missing	segments.missing	{"configID":7,"track":"v0","from":480000,"to":960000,"detected":"2026-08-14T11:23:13.456789Z"}
 state	state.change	{"channelID":"ch-a","state":"running","reason":"restart 2 after a stage panicked","changed":"2026-08-14T11:23:03.456789Z"}

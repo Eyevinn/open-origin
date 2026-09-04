@@ -103,6 +103,9 @@ func packFiles(root string) ([]string, error) {
 // holds — read-through, and the restart below — because "on disk" is the whole
 // premise of both and a position that happened to still be resident would let
 // either of them pass on the ring's memory rather than on the volume.
+//
+// It returns the *newest* position that qualifies, not the oldest; the loop
+// below says why.
 func waitForEvictedSpillPosition(t *testing.T, h *Harness) (string, Position) {
 	t.Helper()
 	var pack string
@@ -144,7 +147,19 @@ func waitForEvictedSpillPosition(t *testing.T, h *Harness) (string, Position) {
 			return false, playlist, nil
 		}
 		livePartition := positions[len(positions)-1].Number / livePartitionPositions
-		for _, position := range positions {
+		// Newest-first, so the position returned is the *youngest* one the ring
+		// has let go of rather than the oldest one still advertised. Both
+		// satisfy "on disk, not in RAM", which is all this helper's callers ask
+		// for, but they sit at opposite ends of the disk tier's own window: the
+		// oldest advertised position is the one sitting exactly on the
+		// retention floor, one partition roll away from being unlinked, and
+		// walking the playlist forwards returned precisely that. #55 is what
+		// that costs — a scenario holding a claim on a floor position has no
+		// margin at all, so any delay between taking the claim and using it is
+		// a coin flip against the next roll. Newest-first hands back a position
+		// two partitions behind the live edge, which is four above the floor.
+		for i := len(positions) - 1; i >= 0; i-- {
+			position := positions[i]
 			if position.Number/livePartitionPositions > livePartition-2 {
 				continue
 			}
@@ -328,39 +343,106 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 // one an operator planning a rolling deploy is actually asking about:
 // TestANodeRestartRepublishesTheSameGrid measured a RAM-only node losing its
 // DVR window across a restart, and this is the same restart with `segdir`
-// configured, where it must not.
+// configured, where the bytes must survive it.
 //
 // The position it holds the claim on is one the ring has already evicted, so
 // "it still serves" cannot be the ring answering. The bytes are compared by
 // digest rather than by status, because a 200 carrying something else is the
-// failure a status check would call a pass. And the MPD's advertised
-// timeShiftBufferDepth is checked alongside, because the node's claim about its
-// depth and its ability to answer that claim are two facts and a restart could
-// break either: a node still advertising a minute of DVR it cannot serve is the
-// defect the retention floor exists to prevent, and one that quietly advertises
-// less has lost the window in the only sense a player can observe.
+// failure a status check would call a pass.
+//
+// What `segdir` guarantees is that the bytes survive, and not that the
+// advertised seekable window does. That is #39's decision and it is the half of
+// this test that changed: the surviving packs are genuinely fetchable by
+// whatever URL a player, a CDN or this test already holds, and the manifests
+// stop offering them as seekable range, because the depth is real only for the
+// tracks and positions the startup sweep actually adopted and
+// @timeShiftBufferDepth has no way to say "this much, but only here". So the
+// MPD is measured twice here rather than once. Before the restart it must
+// advertise the whole configured minute — the node has been up longer than its
+// window, and a clamp that cost a running node its DVR would be a worse defect
+// than the one #39 reported. After it, it must advertise less, and the media
+// playlist beside it must describe the same window rather than a shorter one.
 //
 // The kept-packs log line is required too. Without it the digest could match
 // because the eviction had not actually happened, or because some future
 // startup path re-derived the media rather than adopting what was on the
 // volume; requiring the sentence names the sweep as the mechanism.
+//
+// **The claim is taken last, a moment before the stop, and that ordering is the
+// scenario rather than a detail of how it is written.** What is being measured
+// is a restart, so the interval between "this position serves" and "the node is
+// gone" has to be short enough that nothing else can account for a later 404.
+// It was not. The claim used to be taken as soon as a position had been evicted
+// into a committed pack, which is about twenty seconds in and is always the
+// *first* partition the run wrote — and the two depth readings above then hold
+// the node up for another forty-odd seconds, which is longer than the sixty
+// second window this template configures. The spill tier keeps
+// residentPartitions(60s, 2s, 5) = ceil(60/10) + 1 = 7 partitions, so its floor
+// is `current - 6` and a pack is unlinked once the live partition stands seven
+// above it. Measured over nine runs, the live partition stood exactly six above
+// the claimed one in eight of them and seven in the remaining one, decided by
+// nothing but where the run happened to start against the wall-clock grid — and
+// that one run reported ordinary time-based eviction, in the still-running first
+// node, as a restart losing the window (#55). Taken here the position is two
+// partitions behind the live edge at the stop, four inside the floor, and the
+// restart is the only thing standing between the two fetches.
 func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "spill")
 	waitForLive(t, h, "v1080", "a-main")
-	_, selected := waitForEvictedSpillPosition(t, h)
+	// The negative case, and the one that would silently cost every running node
+	// its DVR if the clamp below never released: a process that has been up
+	// longer than the window it is configured with advertises that window in
+	// full. It is waited for rather than asserted outright because this node has
+	// only just come up — the depth climbs to the configured minute as the
+	// process passes it, and stops there.
+	const configuredDepth = `timeShiftBufferDepth="PT1M"`
+	h.WaitFor(75*time.Second, "a node older than its configured window advertising all of it",
+		func() (bool, string, error) {
+			document, status, getErr := h.get(h.public, h.publicBase+"/channels/ladder/dash/manifest.mpd")
+			if getErr != nil || status != 200 {
+				return false, fmt.Sprintf("mpd status=%d", status), getErr
+			}
+			return strings.Contains(string(document), configuredDepth), string(document), nil
+		})
+	// And it stays there, which is a second claim and not a restatement. The
+	// configured window is a *ceiling*: a clamp that narrowed the depth to this
+	// process's age and never released would sail through the wait above on the
+	// single poll where that age happened to be a minute, and go on climbing.
+	// Measured: without this second read, that mutation passes. So the depth is
+	// read again with the live edge demonstrably moved, which is what tells a
+	// ceiling from a coincidence.
+	settled, playlist, err := mediaPositions(h, "v1080")
+	if err != nil || len(settled) == 0 {
+		t.Fatalf("no pre-restart media playlist to time the second reading against: %v\n%s", err, playlist)
+	}
+	edge := settled[len(settled)-1].Number
+	h.WaitFor(3*ladderSegmentDuration+10*time.Second, "three more positions past the configured window",
+		func() (bool, string, error) {
+			listed, body, listErr := mediaPositions(h, "v1080")
+			if listErr != nil || len(listed) == 0 {
+				return false, body, listErr
+			}
+			return listed[len(listed)-1].Number >= edge+3, body, nil
+		})
+	if _, document := publishedGrid(t, h, "pre-restart-settled"); !strings.Contains(string(document), configuredDepth) {
+		t.Fatalf("the depth left the configured %s three positions after reaching it; a configured "+
+			"window is a ceiling and this one is still climbing\n%s", configuredDepth, document)
+	}
 
+	requireOneAdvertisedWindow(t, h, "pre-restart")
+
+	beforeAttribute, _ := publishedGrid(t, h, "pre-restart")
+
+	// The claim, on the far side of every reading above rather than before them:
+	// see the ordering argument in this test's own comment. Nothing may wait
+	// between here and the stop.
+	_, selected := waitForEvictedSpillPosition(t, h)
 	body, status, err := h.get(h.public, selected.URI)
 	if err != nil || status != 200 || len(body) == 0 {
-		t.Fatalf("baseline spill fetch status=%d err=%v", status, err)
+		t.Fatalf("baseline spill fetch of %d status=%d err=%v", selected.Number, status, err)
 	}
 	want := sha256.Sum256(body)
-	beforeAttribute, beforeMPD := publishedGrid(t, h, "pre-restart")
-	// The window spill.cue.tmpl configures, as the MPD spells it.
-	const configuredDepth = `timeShiftBufferDepth="PT1M"`
-	if !strings.Contains(string(beforeMPD), configuredDepth) {
-		t.Fatalf("the pre-restart MPD does not advertise the configured %s\n%s", configuredDepth, beforeMPD)
-	}
 
 	h.stopNode(syscall.SIGINT)
 	h.restartNode()
@@ -385,9 +467,14 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 			"the live edge; evidence in %s",
 			selected.Number, restoredStatus, restoredDigest == want, restoredErr, dir)
 	}
-	if !strings.Contains(string(afterMPD), configuredDepth) {
-		t.Errorf("the post-restart MPD no longer advertises the configured %s; a node that can "+
-			"still serve the depth must still claim it\n%s", configuredDepth, afterMPD)
+	if strings.Contains(string(afterMPD), configuredDepth) {
+		t.Errorf("the post-restart MPD still advertises the configured %s over a timeline this "+
+			"process opened at the restart; the position above is fetchable and it is not this "+
+			"process's seekable window (#39)\n%s", configuredDepth, afterMPD)
+	}
+	if depth := advertisedDepth(t, afterMPD); depth < ladderSegmentDuration {
+		t.Errorf("the post-restart MPD advertises %v of depth; a live edge is always at least one "+
+			"segment deep\n%s", depth, afterMPD)
 	}
 	if kept := "kept a previous run's committed packs"; !strings.Contains(processText(h.node), kept) {
 		t.Errorf("the restarted node never logged %q, so the window above survived by some route "+
@@ -410,6 +497,7 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 				fmt.Sprintf("%v probe=%+v\n%s", positionNumbers(listed), probe, playlist), probeErr
 		})
 	requireCompleteAvailability(t, "post-restart spill v1080", positions, report, nil)
+	requireOneAdvertisedWindow(t, h, "post-restart")
 
 	h.persistReport("spill-restart", map[string]any{
 		"position": selected, "digest": fmt.Sprintf("%x", want),

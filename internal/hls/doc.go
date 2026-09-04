@@ -2,7 +2,7 @@
 // playlists over hls-m3u8, EXT-X-MAP for the CMAF init, the sliding window and
 // its version auto-calculation, EXT-X-MEDIA rendition groups, LL-HLS parts with
 // preload hints and blocking reload, interstitials and DATERANGE cue
-// signalling, and the discontinuity markers a re-anchor or a program boundary
+// signalling, and the discontinuity markers a re-anchor or a programme boundary
 // produces (PKG-5, PKG-10, AD-4, AD-6, SUB-7, SUB-9).
 //
 // One structural rule is HLS-specific and easy to lose: the rendition set is

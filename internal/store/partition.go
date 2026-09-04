@@ -228,17 +228,22 @@ type Reporter interface {
 	// hot tail rather than the window once a durable tier is attached.
 	Resident(ref api.TrackRef, segments int)
 
-	// TimeShiftDepth reports the history this channel can currently still
-	// answer for across every tier it has — resident partitions times the
-	// effective partition size, which is the number the SIGHUP verification
-	// watches move. It is the node's depth and not the ring's: with a durable
-	// tier attached the ring holds only the hot tail (Decision 11), and a
-	// series that reported the ring's two partitions while a viewer could
-	// seek an hour back would answer a question nobody asked. It is
-	// greater than or equal to the configured window by construction — the
-	// same rounding margin residentPartitions banks — never less, because a
-	// depth a client could seek into and 404 against would be a worse
-	// statement than an honest one that occasionally overshoots.
+	// TimeShiftDepth reports the depth this channel's retention arithmetic
+	// keeps this node to across every tier it has — resident partitions times
+	// the effective partition size, which is the number the SIGHUP
+	// verification watches move. It is what window bought and not a reading of
+	// what the tiers hold: both factors are derived from Retention alone, so a
+	// pack the durable tier refused does not move it at all — that degradation
+	// is PackRefused's, below, and nowhere else's.
+	//
+	// It is the node's depth and not the ring's: with a durable tier attached
+	// the ring holds only the hot tail (Decision 11), and a series that
+	// reported the ring's two partitions while a viewer could seek an hour
+	// back would answer a question nobody asked. It is greater than or equal
+	// to the configured window by construction — the same rounding margin
+	// residentPartitions banks — never less, because a depth a client could
+	// seek into and 404 against would be a worse statement than an honest one
+	// that occasionally overshoots.
 	TimeShiftDepth(channel api.ChannelID, depth time.Duration)
 
 	// SpillResident reports how many bytes the spill tier currently holds on

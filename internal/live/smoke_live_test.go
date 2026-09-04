@@ -129,6 +129,58 @@ func waitForPublishedHLSPlaylists(t *testing.T, h *Harness) {
 	})
 }
 
+// waitForCompletedSegments polls until every named track has completed a
+// segment, and it is the precondition any scenario owes the freshness gauges
+// before it starts reading them.
+//
+// It is the third of these siblings and the narrowest, because the gap it
+// closes is one neither of the other two spans. waitForLive reads metrics —
+// LIVE plus track_missing 0 — and neither implies a completed segment.
+// waitForPublishedHLSPlaylists is stronger and still not this: a first
+// *advertised* position is not a first *completed* one, which is the same fact
+// TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive already had
+// to write down for segments_produced_total. segment_freshness_seconds is
+// documented absent until the track's first segment
+// (internal/monitor/collectors.go), and observeAcrossSpan fatals on the first
+// poll that cannot read it — so a scenario that cuts its input inside that
+// window proceeds from a state satisfying its gates and not its first
+// assertion.
+//
+// It was measured. Twelve parallel runs of TestAMinuteOfFillerIsContinuous on
+// an eleven-core machine produced two failures with one signature: the channel
+// reached LIVE, both playlists advertised, the legs were cut inside the same
+// second, and the span's first poll found no freshness series for the audio
+// track. The metrics dump names v720 twice — segments_produced_total 2,
+// segments_filled_total 2 — and a-main not at all, so audio had never completed
+// a segment. The node log of 2026-09-04T17:55:00Z is one of the two: LIVE at
+// 01.676 and the media stopping at 02.000, with the grid's first boundary after
+// the Configuration opened falling between them.
+//
+// The series is per track and sticky: once a track has completed a segment it
+// has a freshness reading for the life of the process. That is why this is a
+// scenario's own gate rather than a clause added to waitForLive — on every
+// caller but the first this would wait for something already true, and on
+// waitForLive's forty-odd callers it would erase the very gap
+// TestWatermarkTracksCompletedPositions exists to state.
+func waitForCompletedSegments(t *testing.T, h *Harness, tracks ...string) {
+	t.Helper()
+	h.WaitFor(30*time.Second, "a first completed segment on every named track", func() (bool, string, error) {
+		body, err := h.metrics()
+		if err != nil {
+			return false, string(body), err
+		}
+		values := ParseMetrics(body)
+		ready := true
+		observed := make([]string, 0, len(tracks))
+		for _, track := range tracks {
+			freshness, present := values[`fluxpackr_segment_freshness_seconds{channel="ladder",track="`+track+`"}`]
+			ready = ready && present
+			observed = append(observed, fmt.Sprintf("%s present=%t freshness=%.3f", track, present, freshness))
+		}
+		return ready, strings.Join(observed, " "), nil
+	})
+}
+
 // waitForMeasuredAverageBandwidth waits until every variant in the multivariant
 // playlist declares AVERAGE-BANDWIDTH, which is the packager saying every
 // rendition in that variant now has a measured average

@@ -2,23 +2,23 @@
 
 **Status:** accepted — builds on ADR-0004 (intervals/harvest) and ADR-0005; refines ARC-2, DEMUX-12
 
-Beyond the transient time-shift window, operators/users want durable **recordings** of programs,
+Beyond the transient time-shift window, operators/users want durable **recordings** of programmes,
 chosen by EPG-driven rules, deletable later, and presented as clean VOD.
 
 ## Decision
 
-- **EPG programs are timeline entities.** Program start/end (from EIT or external XMLTV — DEMUX-12) are
+- **EPG programmes are timeline entities.** Programme start/end (from EIT or external XMLTV — DEMUX-12) are
   recorded on the channel wall-clock timeline as a semantic overlay (alongside configurations,
   intervals, events). They are the unit that recording rules target.
 - **Recording is rule-driven.** A recording configuration decides what is **kept as a recording** vs
-  left as **transient time-shift** — by program, series, keyword, time, or channel. Anything not
+  left as **transient time-shift** — by programme, series, keyword, time, or channel. Anything not
   matched is evicted with the window.
-- **A recording is a program-scoped asset/entitlement**, **trimmed to the program boundaries**
+- **A recording is a programme-scoped asset/entitlement**, **trimmed to the programme boundaries**
   (presentation trim at the manifest level — media segments stay whole) and, in most cases, with its
   **presentation time-offset reset to 0** (a VOD-style zero-based timeline via
   `presentationTimeOffset`/edit-list — the gapless rebasing of ADR-0004, no media rewrite).
 - **Realization is storage-dependent:**
-  - **Retain-in-place** — on a durable tier that supports retention extension, keep the program's span
+  - **Retain-in-place** — on a durable tier that supports retention extension, keep the programme's span
     in place (coarse boundaries + presentation trim) rather than copying.
   - **Export** — on a tight ring/window, or when the recording must move, **copy-out (harvest)** the
     span to a separate recording/asset store.
@@ -28,15 +28,15 @@ chosen by EPG-driven rules, deletable later, and presented as clean VOD.
   buffer** (not yet purged) — bounded by buffer depth — so "record what just aired / is airing" works.
 - **Removable:** recordings are deleted by retention policy or user action. On the asset store a
   recording is retained until its retention/entitlement lapses (entitlement-driven retention).
-- **Common-copy still holds:** N recordings of the same program share **one** stored copy; per-recording
+- **Common-copy still holds:** N recordings of the same programme share **one** stored copy; per-recording
   key isolation via a per-recording **delivery** key at transcryption (ADR-0005). Private-copy is out
   of scope.
 
 ## Consequences
 
-- The timeline gains **EPG program** entries (DEMUX-12 → timeline); the recording-rule engine runs
+- The timeline gains **EPG programme** entries (DEMUX-12 → timeline); the recording-rule engine runs
   over them.
-- Views support **trim-to-program** and **reset-to-0** as stateless manifest operations (ARC-4).
+- Views support **trim-to-programme** and **reset-to-0** as stateless manifest operations (ARC-4).
 - The store seam supports two recording realizations (retain-in-place / export); the window tier stays
   a pure time-ring.
 - A recording can be created over buffered-but-not-yet-purged content (retroactive), bounded by window

@@ -35,7 +35,7 @@ var ErrNoRenderer = errors.New("api: no manifest renderer is registered for this
 //
 // Two fields carry ARC-4's four uses. A live tail leaves To zero and is rendered
 // up to the view instant; a catch-up or start-over window sets both bounds;
-// trim-to-program sets them to a ProgramEntry's span; and reset-to-zero adds
+// trim-to-programme sets them to a ProgrammeEntry's span; and reset-to-zero adds
 // RebaseToZero, which a renderer implements as presentationTimeOffset or an edit
 // list. All four are manifest operations over one stored byte set — none of them
 // rewrites media, which is what makes common-copy retrieval possible (ARC-5).
@@ -43,10 +43,10 @@ var ErrNoRenderer = errors.New("api: no manifest renderer is registered for this
 // Stability: frozen
 //
 // Designed against: ARC-4 (a stateless view renders (window, protocol, now) and
-// must support trim-to-program and reset-to-zero as pure manifest operations),
+// must support trim-to-programme and reset-to-zero as pure manifest operations),
 // ARC-2 (a harvest reads whole time-partitioned ranges), ARC-5 (a recording is a
-// program-scoped window over the common copy, usually rebased to zero), OUT-2
-// (the live DVR window the ring bounds), AD-12 (a program boundary is a window
+// programme-scoped window over the common copy, usually rebased to zero), OUT-2
+// (the live DVR window the ring bounds), AD-12 (a programme boundary is a window
 // edge).
 type Window struct {
 	// From is the first instant the manifest covers.
@@ -127,7 +127,7 @@ type ManifestInput struct {
 
 	// Events are the timeline events covering Window, in ascending At order.
 	// They are the only source of boundaries: what a renderer knows about
-	// Intervals, filler spans, key periods, cues and programs, it knows from
+	// Intervals, filler spans, key periods, cues and programmes, it knows from
 	// here (ARC-3).
 	Events []TimelineEvent
 

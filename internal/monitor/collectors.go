@@ -163,7 +163,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		dropped: prometheus.NewDesc(
 			"fluxpackr_dropped_units_total",
-			"Units lost on the edge. NFR-3 gives the two edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug.",
+			"Units lost on the edge. NFR-3 gives the two edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug. On ingest-demux the unit is not uniform: the reorder window counts whole datagrams — a sequence number that never arrived, or one that arrived too late to be placed — and a datagram carries seven transport packets in the standard framing, while the demuxer below it counts one unusable transport packet, or one datagram that is not a transport stream at all, as one. Which of the two is climbing depends on which failure is occurring, so read the magnitude as a trend rather than as a measurement of loss. On a plain UDP input this series is close to blind to the wire: UDP carries no sequence number, so the reorder window has nothing to detect loss by and what is left here is malformed datagrams and demux errors. Packets the network dropped are found one layer down by the demuxer's continuity counters, which mark the units discontinuous and never reach this counter — so a zero here is not evidence of a clean UDP wire.",
 			[]string{"channel", "edge"}, nil,
 		),
 		depth: prometheus.NewDesc(
@@ -258,7 +258,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		timeShiftDepth: prometheus.NewDesc(
 			"fluxpackr_time_shift_depth_seconds",
-			"The depth of history this channel can currently still answer for across its tiers, per channel — resident partitions times the effective partition size, always >= the configured window by the janitor's own rounding margin. It is the node's depth and not the ring's: with a spill tier the ring holds two partitions while the window lives in packs. This is the series a SIGHUP that changes window is verified against, and it moves on the next partition roll rather than at the reapply — the manifest's own timeShiftBufferDepth moves immediately. Absent until eviction is configured for the channel and the first partition has rolled.",
+			"The janitor's retention arithmetic for this channel — resident partitions times the effective partition size, derived from channel.window and the segment duration and never less than the window itself by the rounding margin residentPartitions banks. So it states the depth the node is keeping *to*, not the depth it has managed to keep: a pack the disk tier refused does not move it at all, and fluxpackr_spill_packs_refused_total is the series that says seekable depth is being lost. It is the node's figure and not the ring's: with a spill tier the ring holds two partitions while the rest of the window lives in packs. This is the series a SIGHUP that changes window is verified against, and it moves on the next partition roll rather than at the reapply, while the manifests re-render against the new window on their next refresh and clamp @timeShiftBufferDepth on their own terms. Absent until eviction is configured for the channel and the first partition has rolled.",
 			[]string{"channel"}, nil,
 		),
 	}

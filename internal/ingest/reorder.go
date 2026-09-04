@@ -112,20 +112,19 @@ func (w *window) drain() [][]byte {
 	}
 }
 
-// flush releases everything held, in order, for a socket that is being closed.
-// What is left after it is loss, and the caller counts it.
-func (w *window) flush() ([][]byte, int) {
-	var (
-		released [][]byte
-		lost     int
-	)
-	for len(w.pending) > 0 {
-		next, dropped := w.forward()
-		released = append(released, next...)
-		lost += dropped
-	}
-	return released, lost
-}
+// There is deliberately no flush-on-close, and this is the note that stops it
+// being written again. A window that emptied itself when the socket went away
+// would have nowhere to empty into: both teardowns leave the branch with no
+// session to feed it. A redial has already returned from read and dropped its
+// demux.Session, and the next bind builds a fresh one whose PES and continuity
+// state would take the remainder as fragments with no start indicator; a
+// cancelled context has closed the unit channel's only writer, and the send
+// that would carry them is the one select abandons on ctx.Done. What is held at
+// teardown is at most size-1 datagrams — under 20 kB, tens of milliseconds —
+// and it sits behind either a redial delay or a stopping channel, so releasing
+// it recovers nothing a viewer could receive. Loss is permitted on this edge
+// (NFR-3, ING-11); what is required is that the reader never blocks and that
+// what the window gives up on is counted, and both are add's job above.
 
 // reset forgets the sequence entirely, for a redial: the sequence numbers on the
 // far side of a reconnect are a different sender's, and comparing them to the old
