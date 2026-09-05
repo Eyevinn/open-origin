@@ -51,15 +51,6 @@ type IDR struct {
 type Cell struct {
 	latest atomic.Pointer[IDR]
 	seq    atomic.Uint64
-
-	// dropped counts the access units this cell replaced. It counts every
-	// replacement and not only the unread ones, which is the honest thing to
-	// count: the cell has no idea whether a reader looked, and a counter that
-	// tried to guess would be a second piece of state on the write path. What it
-	// measures is the lossiness — with an IDR every two seconds and a read every
-	// ten, four in five are thrown away, which is the throttle working rather
-	// than media being lost.
-	dropped atomic.Uint64
 }
 
 // Put stores an access unit as the channel's latest, discarding whatever was
@@ -77,25 +68,19 @@ type Cell struct {
 // cell's lifetime to a Configuration's — including through the reconfiguration
 // that replaces it.
 func (c *Cell) Put(codec api.CodecID, records [][]byte, payload []byte, at time.Time) {
-	next := &IDR{
+	c.latest.Store(&IDR{
 		Seq:     c.seq.Add(1),
 		Codec:   codec,
 		Records: cloneRecords(records),
 		Payload: slices.Clone(payload),
 		At:      at,
-	}
-	if previous := c.latest.Swap(next); previous != nil {
-		c.dropped.Add(1)
-	}
+	})
 }
 
 // Latest returns the newest access unit, or nil when the channel has not
 // produced one yet. The returned value is never mutated by the cell, so a reader
 // may hold it across a decode that takes a second.
 func (c *Cell) Latest() *IDR { return c.latest.Load() }
-
-// Dropped reports how many access units were overwritten unread.
-func (c *Cell) Dropped() uint64 { return c.dropped.Load() }
 
 func cloneRecords(records [][]byte) [][]byte {
 	if len(records) == 0 {

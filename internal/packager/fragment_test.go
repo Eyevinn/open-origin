@@ -287,6 +287,90 @@ func TestAMediaSegmentIsAGolden(t *testing.T) {
 	testgolden.Assert(t, "audio-segment", audio)
 }
 
+// TestAPositionIsNumberedTheSameWhateverThePackagerHasWrittenBefore is the
+// two-node property PKG-15 and HA-8 want, measured on one node by giving the
+// second packager a different past instead of a different host.
+//
+// The fragment sequence number was a running counter, so the same position
+// packaged by a fragmenter that had already written two segments carried
+// different bytes from one packaged by a fragmenter that had written none —
+// four bytes per fragment, in a field nothing else in the segment depends on,
+// which is why it survived every golden in this tree. Everything else the two
+// runs compute is already a function of the grid: the tfdt, the durations, the
+// composition offsets, the payloads. This asserts the whole segment is.
+func TestAPositionIsNumberedTheSameWhateverThePackagerHasWrittenBefore(t *testing.T) {
+	warm := packageFixture(t)
+
+	from := firstSegment + 2
+	cold := newRecordingWriter()
+	media := mustPackager(t, cold, nil)
+	for _, unit := range fixtureUnits() {
+		if unit.Segment < from {
+			continue
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		for seg := from; seg < firstSegment+wholeSegments; seg++ {
+			after, complete := warm.segment(track, seg)
+			if !complete {
+				t.Fatalf("%s segment %d never completed on the run that starts before it", track, seg)
+			}
+			first, complete := cold.segment(track, seg)
+			if !complete {
+				t.Fatalf("%s segment %d never completed on the run that starts at it", track, seg)
+			}
+			if !bytes.Equal(after, first) {
+				t.Errorf("%s segment %d: %d bytes packaged after two segments, %d packaged as the first, "+
+					"and they differ — the position's bytes depend on the packager's uptime (PKG-15, HA-8)",
+					track, seg, len(after), len(first))
+			}
+		}
+	}
+}
+
+// TestASegmentsFragmentsAreNumberedInOrderWithinIt is the chunked half of the
+// same derivation, and the half a grid-position-only number would get wrong: a
+// segment is many fragments, so the position fixes where a segment's numbers
+// start and the fragment index has to carry the rest.
+//
+// Both directions are asserted, because each one alone has a wrong answer that
+// satisfies it. Numbering every fragment of a position alike is monotonic across
+// positions; restarting the count inside each position is monotonic within one.
+func TestASegmentsFragmentsAreNumberedInOrderWithinIt(t *testing.T) {
+	written := packageFixture(t)
+
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		previous := uint32(0)
+		for seg := firstSegment; seg < firstSegment+wholeSegments; seg++ {
+			bytesWritten, complete := written.segment(track, seg)
+			if !complete {
+				t.Fatalf("%s segment %d never completed", track, seg)
+			}
+			fragments := mustParseSegment(t, bytesWritten).Segments[0].Fragments
+			if len(fragments) < 2 {
+				t.Fatalf("%s segment %d is %d fragment(s); this test needs a chunked one", track, seg, len(fragments))
+			}
+
+			for i, fragment := range fragments {
+				got := fragment.Moof.Mfhd.SequenceNumber
+				if i > 0 && got != previous+1 {
+					t.Errorf("%s segment %d fragment %d is numbered %d, want %d — the numbers inside "+
+						"a position must step by one (PKG-2)", track, seg, i, got, previous+1)
+				}
+				if i == 0 && seg > firstSegment && got <= previous {
+					t.Errorf("%s segment %d opens at %d, which the previous position had already "+
+						"reached (%d) — a position's numbers reach into the next one", track, seg, got, previous)
+				}
+				previous = got
+			}
+		}
+	}
+}
+
 // TestASegmentIsOneMoofAndMdatPerChunk is PKG-2, read off the bytes. A segment that
 // was one big moof would play, which is why nothing but a box reading catches it.
 func TestASegmentIsOneMoofAndMdatPerChunk(t *testing.T) {
@@ -2254,3 +2338,101 @@ func (c *steppedClock) Now() time.Time                  { return c.at }
 func (c *steppedClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
 
 var _ timing.Clock = (*steppedClock)(nil)
+
+// TestAPositionsNumbersNeverReachTheNextPositions is the layout's own claim,
+// asserted where the prediction it rests on is false.
+//
+// sequenceNumber lays each position's fragments out on a stride frozen from the
+// first sample duration the track measured. That is a claim about how many
+// fragments a position will hold, and the default grid leaves it twenty per cent
+// of headroom — plenty for jitter, and not for a stream whose frame rate actually
+// changes without a new parameter set behind it. When the claim is wrong the
+// index runs past its block, and the two ways to be wrong are not equally wrong:
+// a number repeated inside one segment is visible in one fragment run, while a
+// number that reached into the next position is two different segments claiming
+// one fragment — invisible to anything assembling them, and the exact collision
+// the stride exists to prevent.
+//
+// The fixture doubles the frame rate mid-Configuration, which puts a hundred
+// samples where the stride budgeted for sixty. The assertion is the containment
+// and not the repeat: no number is allowed to appear under two positions.
+func TestAPositionsNumbersNeverReachTheNextPositions(t *testing.T) {
+	written := newRecordingWriter()
+	media := mustPackager(t, written, nil)
+	for _, unit := range acceleratingUnits() {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	owner := map[uint32]int64{}
+	fragments := 0
+	for seg := firstSegment; seg < firstSegment+wholeSegments; seg++ {
+		bytesWritten, complete := written.segment("v720", seg)
+		if !complete {
+			t.Fatalf("v720 segment %d never completed", seg)
+		}
+		for _, fragment := range mustParseSegment(t, bytesWritten).Segments[0].Fragments {
+			fragments++
+			number := fragment.Moof.Mfhd.SequenceNumber
+			if previous, taken := owner[number]; taken && previous != seg {
+				t.Fatalf("sequence number %d is carried by both position %d and position %d: two "+
+					"different segments claim one fragment, which is the collision the stride is "+
+					"laid out to make impossible (PKG-15, HA-8)", number, previous, seg)
+			}
+			owner[number] = seg
+		}
+	}
+
+	// The scenario has to have overrun the stride, or it is asserting nothing:
+	// four positions of five fragments would fit inside it and pass either way.
+	if want := wholeSegments * 5; fragments <= want {
+		t.Fatalf("the fixture produced %d fragments over %d positions, which the frozen stride still "+
+			"has room for; this test only means something past %d", fragments, wholeSegments, want)
+	}
+}
+
+// acceleratingUnits is one video track whose frame rate doubles after its first
+// two samples: long enough for emitHeld to freeze framesPer and chunksPer off the
+// slow rate, and then a hundred samples per position where sixty were budgeted.
+//
+// The grid stays the declared 25 fps one, because a grid is a Configuration's and
+// this is deliberately a stream that changed under it — which is what makes the
+// frozen stride a prediction rather than a measurement.
+func acceleratingUnits() []timing.GridUnit {
+	grid, err := timing.NewGrid(api.GridConfig{
+		SegmentDuration:   2 * timing.VideoTimescale,
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}, 500*time.Millisecond)
+	if err != nil {
+		panic("packager: the accelerating fixture's grid: " + err.Error())
+	}
+
+	anchor := timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: packagerEpoch}
+	video, _ := grid.Track(timing.VideoTimescale)
+
+	var units []timing.GridUnit
+	for pts, frame := int64(0), 0; pts < int64(wholeSegments+1)*2*timing.VideoTimescale; frame++ {
+		units = append(units, timing.GridUnit{
+			Unit: api.MediaUnit{
+				TrackID:      "v720",
+				Payload:      payload(0x21, 64+frame),
+				PTS:          pts,
+				DTS:          pts,
+				ArrivalTS:    packagerEpoch.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
+				RandomAccess: frame%50 == 0,
+			},
+			Grid:    grid,
+			Anchor:  anchor,
+			Segment: video.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale)),
+		})
+		if frame < 2 {
+			pts += videoStep
+			continue
+		}
+		pts += videoStep / 2
+	}
+	return units
+}

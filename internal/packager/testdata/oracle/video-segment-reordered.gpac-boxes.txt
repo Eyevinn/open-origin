@@ -6,7 +6,7 @@
 <BrandEntry AlternateBrand="msdh"/>
 </SegmentTypeBox>
 <MovieFragmentBox Size="280" Type="moof" Specification="p12" Container="file" TrackFragments="1">
-<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="1">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="171795706">
 </MovieFragmentHeaderBox>
 <TrackFragmentBox Size="256" Type="traf" Specification="p12" Container="moof" >
 <TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">
@@ -32,7 +32,7 @@
 <MediaDataBox Size="81531" Type="mdat" Specification="p12" Container="file" dataSize="81523">
 </MediaDataBox>
 <MovieFragmentBox Size="280" Type="moof" Specification="p12" Container="file" TrackFragments="1">
-<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="2">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="171795707">
 </MovieFragmentHeaderBox>
 <TrackFragmentBox Size="256" Type="traf" Specification="p12" Container="moof" >
 <TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">
@@ -58,7 +58,7 @@
 <MediaDataBox Size="54591" Type="mdat" Specification="p12" Container="file" dataSize="54583">
 </MediaDataBox>
 <MovieFragmentBox Size="328" Type="moof" Specification="p12" Container="file" TrackFragments="1">
-<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="3">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="171795708">
 </MovieFragmentHeaderBox>
 <TrackFragmentBox Size="304" Type="traf" Specification="p12" Container="moof" >
 <TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">
@@ -87,7 +87,7 @@
 <MediaDataBox Size="73917" Type="mdat" Specification="p12" Container="file" dataSize="73909">
 </MediaDataBox>
 <MovieFragmentBox Size="264" Type="moof" Specification="p12" Container="file" TrackFragments="1">
-<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="4">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="171795709">
 </MovieFragmentHeaderBox>
 <TrackFragmentBox Size="240" Type="traf" Specification="p12" Container="moof" >
 <TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">

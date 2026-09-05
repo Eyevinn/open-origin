@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	cueyaml "cuelang.org/go/encoding/yaml"
 
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -246,6 +248,7 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 
 	metrics := NewMetrics()
 	metrics.RegisterHealth(health)
+	metrics.RegisterPreview(previewWithOneFailure(t, clock))
 	metrics.RegisterChannels(fixedChannels{{
 		ID:            channel,
 		Lifecycle:     hub.LifecycleRunning,
@@ -276,6 +279,28 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	}
 	return names
 }
+
+// previewWithOneFailure builds MON-4's decoder and drives exactly one failure
+// through it, for the reason the reporter methods above are driven: the failure
+// counter is a vector, and a vector with no children is a family the registry
+// does not report. An unsupported codec is the cheapest of the four reasons to
+// stage — it is refused before the permit, so nothing is decoded and no budget
+// is spent — and which reason lands is immaterial here, because the label set is
+// closed and the family name is what these tests resolve.
+func previewWithOneFailure(t *testing.T, clock timing.Clock) *preview.Decoder {
+	t.Helper()
+
+	cells := preview.NewCells()
+	cells.For(previewProbeChannel).Put(api.CodecHEVC, nil, []byte{0}, healthEpoch)
+
+	decoder := preview.New(preview.Options{Cells: cells, Clock: clock})
+	if _, err := decoder.JPEG(context.Background(), previewProbeChannel); err == nil {
+		t.Fatal("an HEVC picture decoded on a node with no HEVC decoder; the failure counter was not fed")
+	}
+	return decoder
+}
+
+const previewProbeChannel api.ChannelID = "preview-probe"
 
 // fixedChannels is a ChannelStates over a fixed snapshot.
 type fixedChannels []hub.State
@@ -335,4 +360,110 @@ func sortedSet(set map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook is the assertion in the
+// other direction, and it is the one this file was missing.
+//
+// The three tests above all start from the rules file: they can prove that every
+// expression names a real series, and they are structurally blind to a series
+// that no expression names. That is not a hypothetical gap. MON-4's three preview
+// families shipped in #32 and reached a running node with no rule, no
+// "deliberately not alarmed" row and no runbook section, and nothing here
+// noticed for a whole epic (#67). An absent rule and a rule that cannot fire look
+// identical from a dashboard, which is the confusion sections 7 and 8 of the
+// runbook exist to prevent — so the check is that every family has been *decided
+// about*, in one of the three places a decision is recorded.
+//
+// It deliberately does not ask that every family be alarmed. Most should not be;
+// the runbook argues each one. It asks only that the name appear somewhere a
+// reader would look, so that shipping a series without deciding what it is for
+// costs a red gate rather than a quiet one.
+func TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook(t *testing.T) {
+	rules := loadRules(t)
+
+	named := map[string]bool{}
+	for _, group := range rules.Groups {
+		for _, rule := range group.Rules {
+			for _, name := range metricNamePattern.FindAllString(rule.Expr, -1) {
+				named[name] = true
+			}
+			named[rule.Record] = true
+		}
+	}
+
+	runbook, err := os.ReadFile(runbookPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", runbookPath, err)
+	}
+	for _, name := range metricNamePattern.FindAllString(string(runbook), -1) {
+		named[name] = true
+	}
+
+	for _, family := range sortedKeys(exportedMetricNames(t)) {
+		// The Go and process collectors come with client_golang and are the
+		// runtime's series, not decisions this project made. Prometheus's own
+		// documentation is their runbook.
+		if !strings.HasPrefix(family, "fluxpackr_") || named[family] {
+			continue
+		}
+		// A histogram is written in prose and in expressions under any of its
+		// three scrape suffixes; the registry gathers it under the bare name.
+		suffixed := false
+		for _, suffix := range histogramSuffixes {
+			suffixed = suffixed || named[family+suffix]
+		}
+		if suffixed {
+			continue
+		}
+		t.Errorf("%s is exported by a collector and named by no rule expression, no recording rule "+
+			"and nowhere in %s.\nEither alarm it, or give it a row in section 7 saying why it is "+
+			"watched and not alarmed, or a row in section 8 saying it cannot fire yet.", family, runbookPath)
+	}
+}
+
+// alertHeadingPattern is an A-section heading in the runbook: "### A21 control
+// listener errors". Sections 7 and 8 are tables of series and conditions, not
+// A-sections, and are deliberately not matched.
+var alertHeadingPattern = regexp.MustCompile(`(?m)^### (A[0-9]+) [^\n]*`)
+
+// TestEveryRunbookAlertSectionHasARuleThatPointsAtIt is the converse of
+// TestEveryRuleCarriesARunbookAnchorThatResolves, and it exists because the
+// mutation round on the test above found the hole it fills: deleting a rule from
+// alerts.yaml while leaving its runbook section in place was invisible to every
+// check here, because the section's own promql block still names the series and
+// the family therefore still looked "decided about".
+//
+// That is the failure this file keeps meeting from a new direction. A rule and
+// its section are one artefact split across two files, and every check that
+// reads only one of the two ends up asserting that half of it is self-consistent.
+// So the pair is asserted in both directions: no rule without a section, and no
+// section without a rule.
+func TestEveryRunbookAlertSectionHasARuleThatPointsAtIt(t *testing.T) {
+	raw, err := os.ReadFile(runbookPath)
+	if err != nil {
+		t.Fatalf("reading %s: %v", runbookPath, err)
+	}
+
+	targeted := map[string]bool{}
+	for _, group := range loadRules(t).Groups {
+		for _, rule := range group.Rules {
+			if _, fragment, ok := strings.Cut(rule.Annotations["runbook_url"], "#"); ok {
+				targeted[fragment] = true
+			}
+		}
+	}
+
+	headings := alertHeadingPattern.FindAllStringSubmatch(string(raw), -1)
+	if len(headings) == 0 {
+		t.Fatalf("no ### A<n> heading was found in %s; the heading reader is broken", runbookPath)
+	}
+	for _, heading := range headings {
+		if anchor := anchorFor(strings.TrimSpace(strings.TrimLeft(heading[0], "#"))); !targeted[anchor] {
+			t.Errorf("%s documents %s, and no rule in %s carries runbook_url ...#%s.\n"+
+				"Either the rule was deleted and this section is now describing an alarm that "+
+				"cannot fire, or the section is new and its rule was never written.",
+				runbookPath, heading[1], alertsPath, anchor)
+		}
+	}
 }

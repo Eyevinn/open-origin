@@ -738,8 +738,47 @@ rolling deploy and would be silenced within a week, taking the real signal with 
 **Why zero tolerance on what is left.** The control listener serves five routes to operators and
 probes. None of them has a legitimate 5xx.
 
-**What to do.** The logs. Note that this rule is currently also the only signal for the
-thumbnail-decode failure condition — see section [7](#7-watched-but-not-alarmed).
+**What to do.** The logs. This rule sees a preview-route 5xx without knowing it came from the
+preview route; [A22](#a22-thumbnail-decoder-panic) is the specific one.
+
+---
+
+### A22 thumbnail decoder panic
+
+```promql
+increase(fluxpackr_preview_failures_total{reason="panic"}[1h]) > 0
+```
+
+No `for:`, **ticket**.
+
+**Why a contained panic still deserves a ticket.** It is contained — MON-4's decode runs on its own
+goroutine behind a capacity-1 permit, the `recover` is on that goroutine, and a panic becomes a
+counted failure and a 503 (AD-4, AD-5). Nothing downstream notices: not the packager, not delivery,
+not the channel. That is exactly why it needs a rule. A fault whose blast radius is one thumbnail
+produces no other symptom, so if this counter does not page a human, nobody ever learns that bytes
+arriving off the wire can panic the in-process decoder — and the next reader of the incident is
+whoever ships a second caller of that decoder.
+
+**Why the other three reasons are not here.** The `reason` label is a closed set of four, and the
+other three are statements about the *input or the configuration*, each with a better home:
+
+- `unsupported` — an HEVC or AV1 channel has no in-process decoder and never will on this build
+  (ADR-0010, ADR-0014). It is a **standing, correct** answer, and a rule on it would fire forever on
+  a healthy node. The UI says so per channel, which is what `Decoder.Status` exists for.
+- `budget` — the pixel ceiling and the decode deadline, both refusals rather than faults. A picture
+  that exceeds the ceiling is a configuration mismatch that is permanent and per channel; a deadline
+  overrun under load is the budget doing its job. Neither is a node-level condition.
+- `decode` — a bitstream the decoder rejected. On a corrupt contribution feed this rises with the
+  corruption, which [A9](#a9-units-dropped-below-the-merge) and [A10](#a10-sustained-ingest-loss)
+  already alarm at the edge where it can be acted on. A second alarm here would page for the same
+  cause with less information.
+
+**What to do.** The panic is in the log at the moment it was recovered, with the reason label and
+the channel. Take the bytes: the access unit that panicked is the newest IDR in that channel's
+preview cell at that instant, and `internal/preview`'s fuzz corpus is where a reduced case belongs
+once you have one. The preview stays broken for that channel only while those bytes are the newest —
+the tried-mark means they cost exactly one decode, so a recovery needs no intervention and is not
+evidence the defect is gone.
 
 ---
 
@@ -758,6 +797,8 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_channel_anchor_nondeterministic` | **Constantly 1 on every channel in M2.** Arrival-time is the only anchor source this build implements, so the series is a statement about the milestone rather than about a channel. It becomes alarmable when a deterministic source lands (`cmaf-ingest-tfdt`, M3, ADR-0002). |
 | `fluxpackr_segments_produced_total` | A rate, useful beside `segments_filled_total` for "what share of today was slate". The liveness question it could answer is A5's, expressed better. |
 | `fluxpackr_ingest_jitter_seconds`, `fluxpackr_ingest_reordered_packets_total` | Diagnostics for A10, not conditions. Both are absent for plain UDP. |
+| `fluxpackr_preview_decodes_total` | A cadence, not a condition. It is bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer, not whether anything is wrong. Its *absence* of growth is not a fault either: nobody looking at the UI is the normal state. |
+| `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — counted as `reason="budget"` — and not the distribution beneath it. Useful for choosing `preview.deadline`, which is what it is for. |
 | `fluxpackr_control_request_duration_milliseconds`, `fluxpackr_delivery_request_duration_milliseconds` | Latency histograms. Necessary for a dashboard and insufficient for an alarm — a request histogram stays green while a channel is silently dead, which is why MON-11 exists. |
 
 ---
@@ -775,14 +816,20 @@ read this file needs to know which of the two they are looking at.
 | **Certificate-renewal failure** | Cannot fire. The node terminates no TLS at all — see section [9](#9-security-posture) — so there is no certificate to renew and no ACME account to rate-limit. | **M3** (MON-8) |
 | **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-4) |
 | **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; M2's ABR ladder is pre-encoded and packaged, never generated here. | **M9** (TRANS-1/2) |
-| **Thumbnail decode failure rate** | **Not expressible today.** M2's thumbnail decoder is **in-process** — hi264's intra decoder, called on this node's own goroutine — so there is no subprocess to crash-loop and the classic crash-loop rule has no subject. The failure modes it does have (budget refusal, recovered panic, decode error, unsupported codec) are counted by MON-4's own per-reason counter, which lands with `/preview.jpg` in issue #32. Until then the only signal is [A21](#a21-control-listener-errors), which is coarse: it sees a 5xx on the control listener without knowing it came from the preview route. | **#32**, this epic |
 | **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes. | **M3** (OPS-2) |
 
-**The thumbnail rule is deliberately not written here as a placeholder.** A commented-out rule
-naming a counter that does not exist yet is invisible to the name-check test — comments are not
-parsed — so it would be the one expression in this repository that could rot silently. #32 must add
-the counter and its rule in the same commit, and the test is what forces the rule's name to be real
-on the day it is written.
+**The thumbnail row is gone from this table, and what happened to it is the argument for the table.**
+It sat here saying "not expressible today, lands with #32" for an entire epic *after* #32 shipped the
+counter — because #32 added the series and neither the rule nor this row, and every test over this
+file read only in the direction that could not see it (#67). The condition is now
+[A22](#a22-thumbnail-decoder-panic) for the one reason that describes this build, with the other
+three argued in section [7](#7-watched-but-not-alarmed).
+
+The lesson is kept as an assertion rather than as a sentence:
+`TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook` now fails `make check` if a `fluxpackr_*`
+family is exported and named by no rule, no recording rule and nowhere on this page. A series may
+still be deliberately unalarmed — most are — but it can no longer be *undecided*, which is the state
+that looked identical to health from a dashboard and identical to diligence from this file.
 
 ---
 
@@ -798,6 +845,29 @@ nowhere else, enforced by handing each server its own handler and asserted by a 
 public listener on `:8081` serves players and nothing else.
 
 **The control listener has bearer authentication** as of MON-10 (issue #29, landing in this epic).
+
+**A bearer token is a machine credential, and that decides how the UI is reached.** `Bearer` is not
+a scheme any browser prompts for — only `Basic` and `Digest` are — and this node has no login page,
+no session cookie and no `?token=` fallback. So on a node with a token configured, typing the
+address into a browser returns 401 for the page, for `/ui.css` and for the `<img src="/preview.jpg">`
+inside it. There are exactly two supported ways to open MON-3's UI, and they are the two this
+section already required for everything else:
+
+1. **Behind a proxy that authenticates the human** and sets `Authorization` on the way through. This
+   is the same proxy MON-8 will terminate TLS on, and it is where a login belongs: a session is a
+   human-facing concern with its own lifetime, its own CSRF surface and its own audit trail, and
+   putting one inside a media node would add all three to the process that packages the stream.
+2. **On a node whose control listener has no token** — the loopback default (#44), reached directly
+   or over a port-forward from a management host. This is the developer and single-operator case,
+   and it is why the default bind is loopback rather than all-interfaces.
+
+This was decided rather than inherited (#68). The alternative — a second credential path just for
+the browser — was rejected because AD-1's guarantee is that **one** middleware guards the whole
+control router and a route-tree walk proves it; a second scheme is a second thing that walk would
+have to prove, on the node that must never stop packaging while someone is logging in.
+
+The 401 says all of this in its body. That body is a constant, identical for a missing header and a
+wrong token alike, because a 401 that varies with what was presented is an oracle.
 
 **It has no TLS.** Not in M2. TLS modes are MON-8 and land in **M3**: terminated-TLS behind a load
 balancer, static cert/key, or ACME via certmagic, chosen per deployment rather than "TLS everywhere".

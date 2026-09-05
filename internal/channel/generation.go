@@ -166,6 +166,8 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		return nil, err
 	}
 
+	opened := s.options.Clock.Now()
+
 	// GEN-7's machine, built once for the sink rather than once per generation.
 	// It is seeded at the opening instant so that a channel nothing ever arrives
 	// on fills on the loss timeout after it opened rather than on the loss
@@ -173,8 +175,8 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// outage that a format change interrupts is one outage, and rebuilding here
 	// would end the fill and re-open it a tick later (see fill.go).
 	if s.detector == nil {
-		s.detector = newLossDetector(s.options.Filler, s.options.Report,
-			s.options.Tracks, s.options.Clock.Now())
+		s.detector = newLossDetector(s.options.Filler, s.options.Report, s.channelLog(),
+			s.options.Tracks, opened)
 	}
 
 	// The presence tracker is built before the writer because the writer needs the
@@ -182,7 +184,12 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// degraded from its first row, and a log that said LIVE and then DEGRADED at
 	// one instant would record a transition that never happened. A fill already in
 	// force is the same kind of opening condition, and it arrives the same way.
-	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled)
+	//
+	// The opening instant is the same one the detector is seeded at, and for the
+	// same reason one identity down: a tracker whose silence clock started at the
+	// epoch would never start it at all, because the clock is per track and a
+	// track that produces nothing here has no arrival to start it from.
+	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled, opened)
 
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,

@@ -3,8 +3,8 @@ package preview
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Eyevinn/hi264/pkg/decoder"
@@ -59,7 +59,7 @@ type Picture struct {
 //
 //   - One decode node-wide, held by a capacity-one channel. Not a mutex and a
 //     comment: a token that a goroutine takes and returns is a thing a reviewer
-//     can count, and the counting is also done at runtime (see peak).
+//     can count, and decoder_test.go counts it at runtime through the work seam.
 //   - A wall-clock deadline and a pixel budget, the second of them applied to the
 //     sequence parameter set before any slice is decoded (budget.go).
 //   - A recover on the decoding goroutine's own boundary, so a panic inside
@@ -79,13 +79,6 @@ type Decoder struct {
 	// start beside it, and the goroutine is the only thing that knows the first
 	// has actually stopped.
 	token chan struct{}
-
-	// inflight and peak are the instrumentation the concurrency claim is
-	// asserted by. A test hammers this from many goroutines and requires peak to
-	// have stayed at one — a fact about what happened, not about how long it
-	// took, so there is no timing in the assertion and none to be flaky.
-	inflight atomic.Int64
-	peak     atomic.Int64
 
 	decodes  prometheus.Counter
 	failures *prometheus.CounterVec
@@ -136,6 +129,36 @@ var errDecodeInFlight = &Failure{
 	Reason: ReasonBudget,
 	Detail: "a decode of this channel's newest access unit is already running",
 }
+
+// errCancelled is the caller giving up before there was a picture: a browser
+// navigating away from the operator page, a scrape that timed out, an operator
+// closing the tab.
+//
+// It is the one failure this package neither counts nor caches, and the reason is
+// that it is the only one that is not a fact about the bytes. Everything else
+// JPEG records is something the next caller would find out for itself; a
+// cancellation is something one caller did. Counting it would move
+// failures_total{reason="budget"} when somebody closes a tab, and caching it
+// would answer every other caller — and the operator page, through Status — with
+// "the request was cancelled" for the rest of the cadence period, about a request
+// that was not theirs.
+//
+// It is deliberately not a Failure. A Failure carries a MON-12 label, and there
+// is no label for this because there is no series it belongs in.
+//
+// The tried mark is left standing, which is the half that is not an oversight.
+// Rolling it back would be the generous reading — the decode was never finished
+// for anybody, so let the next tick try again — and it is the one thing here that
+// would be unsafe. The cadence window is what bounds this node's decode load, and
+// a cancellation refreshes neither the window nor the answer; a caller that
+// cancelled in a loop would then drive one decode per request over the node's
+// single permit, which is the abuse case MON-4's throttle exists to close. So the
+// bytes stay marked, and until the cell moves this channel answers
+// errDecodeInFlight — true while the goroutine is still on them, and a 503 an
+// operator retries either way once it is not.
+var errCancelled = errors.New("preview: the request was cancelled")
+
+func cancelled(where string) error { return fmt.Errorf("%w %s", errCancelled, where) }
 
 // New builds the node's decoder. There is one per process: the single decode
 // permit is node-wide, and two of these would be two permits.
@@ -188,11 +211,6 @@ func (d *Decoder) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{d.decodes, d.failures, d.duration}
 }
 
-// Peak is the highest number of decodes this node ever had running at once. It is
-// the concurrency claim as an observable fact, and it is exported so the assertion
-// can be made from outside the package as well as inside it.
-func (d *Decoder) Peak() int64 { return d.peak.Load() }
-
 // JPEG answers one request.
 //
 // The order of the three refusals is the design. The cadence window is checked
@@ -202,6 +220,10 @@ func (d *Decoder) Peak() int64 { return d.peak.Load() }
 // last, and it is what turns a permanently malformed IDR into exactly one decode:
 // the bytes that failed are never handed to the decoder a second time, and the
 // next cadence tick looks at whatever the cell holds *then*.
+//
+// Every answer this reaches is recorded as the channel's, failures included,
+// with one exception: a cancellation belongs to the caller that cancelled and is
+// neither counted nor cached (errCancelled).
 func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, error) {
 	d.mu.Lock()
 	state := d.state[channel]
@@ -242,6 +264,12 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 	d.mu.Unlock()
 
 	image, err := d.decode(ctx, latest)
+	if errors.Is(err, errCancelled) {
+		// Neither cached nor counted, and the cadence window is not refreshed
+		// either: see errCancelled. The next caller asks the same question of
+		// the same cell and gets its own answer.
+		return Picture{}, err
+	}
 
 	picture := Picture{}
 	if err == nil {
@@ -329,7 +357,7 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
 	select {
 	case d.token <- struct{}{}:
 	case <-ctx.Done():
-		return nil, d.fail(failed(ReasonBudget, "the request was cancelled waiting for the decode permit"))
+		return nil, cancelled("waiting for the node's decode permit")
 	case <-deadline.C:
 		return nil, d.fail(failed(ReasonBudget,
 			"another decode held the node's single decode permit for the whole %s budget", d.budget.Deadline))
@@ -341,8 +369,6 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
 		// goroutine has genuinely stopped, panic included.
 		defer func() { <-d.token }()
 
-		d.enter()
-		defer d.leave()
 		// Counted where the work starts and not where the caller collects it: a
 		// decode that overran the deadline still ran, and a counter that only
 		// saw the ones somebody waited for would under-report exactly the case
@@ -374,7 +400,7 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
 		}
 		return result.image, nil
 	case <-ctx.Done():
-		return nil, d.fail(failed(ReasonBudget, "the request was cancelled while the decode ran"))
+		return nil, cancelled("while the decode ran")
 	case <-deadline.C:
 		return nil, d.fail(failed(ReasonBudget,
 			"the decode did not finish inside the %s budget", d.budget.Deadline))
@@ -398,22 +424,6 @@ func (d *Decoder) fail(err error) error {
 	d.failures.WithLabelValues(string(reason)).Inc()
 	return err
 }
-
-// enter and leave maintain the concurrency instrumentation. peak is a
-// compare-and-swap maximum rather than a counter, so the assertion it exists for
-// — "this never exceeded one" — is a fact recorded at the instant it would have
-// been violated, not a sample that a test might miss.
-func (d *Decoder) enter() {
-	running := d.inflight.Add(1)
-	for {
-		highest := d.peak.Load()
-		if running <= highest || d.peak.CompareAndSwap(highest, running) {
-			return
-		}
-	}
-}
-
-func (d *Decoder) leave() { d.inflight.Add(-1) }
 
 // decodeAVC is the work: admit the bytes under the budget, reconstruct one frame,
 // encode it.

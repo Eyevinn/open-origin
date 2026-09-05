@@ -6,7 +6,7 @@
 <BrandEntry AlternateBrand="msdh"/>
 </SegmentTypeBox>
 <MovieFragmentBox Size="248" Type="moof" Specification="p12" Container="file" TrackFragments="1">
-<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="4">
+<MovieFragmentHeaderBox Size="16" Type="mfhd" Version="0" Flags="0" Specification="p12" Container="moof" FragmentSequenceNumber="171795711">
 </MovieFragmentHeaderBox>
 <TrackFragmentBox Size="224" Type="traf" Specification="p12" Container="moof" >
 <TrackFragmentHeaderBox Size="16" Type="tfhd" Version="0" Flags="131072" Specification="p12" Container="traf" TrackID="1" BaseDataOffset="moof">

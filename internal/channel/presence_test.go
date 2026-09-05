@@ -37,7 +37,7 @@ func newFillProbe(t *testing.T) *fillProbe {
 		{id: "v1", kind: kindOf("video"), timescale: timing.VideoTimescale},
 		{id: "a1", kind: kindOf("audio"), timescale: timing.AudioTimescale},
 	}
-	probe := &fillProbe{t: t, clock: clock, report: report, presence: newPresence(report, tracks, nil, nil)}
+	probe := &fillProbe{t: t, clock: clock, report: report, presence: newPresence(report, tracks, nil, nil, clock.Now())}
 	probe.saw("v1", "a1")
 	return probe
 }

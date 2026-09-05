@@ -218,7 +218,13 @@ func (s *boundServer) drain(ctx context.Context) error {
 		// Force this listener's sockets closed; Shutdown left them alive when it
 		// gave up. A listener left accepting connections after a drain is worse
 		// than a slow exit.
-		return errors.Join(ErrDrainDeadline, s.server.Close())
+		//
+		// The listener is named here and not only in the caller's phase field.
+		// One deadline is spent by three phases, so more than one of them can
+		// come back holding this error, and the phase field names the first —
+		// which leaves "did the others overrun too, or did they merely have no
+		// time left" a question only the joined errors can answer.
+		return errors.Join(fmt.Errorf("the %s listener: %w", s.name, ErrDrainDeadline), s.server.Close())
 	}
 	return fmt.Errorf("output: draining the %s listener: %w", s.name, err)
 }

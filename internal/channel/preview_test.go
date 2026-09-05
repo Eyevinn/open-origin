@@ -63,14 +63,11 @@ func TestThePreviewTapTakesTheChannelsIDRsFromTheMediaPath(t *testing.T) {
 	}
 
 	// Lossy by design, and the capture is long enough to prove it: the six-second
-	// clip carries several IDRs and nothing read the cell between them, so every
-	// one but the last was overwritten unread. Seq counts what arrived, Dropped
-	// what was replaced.
+	// clip carries several IDRs, nothing read the cell between them, and the cell
+	// holds one — the last. Seq counts what arrived, so a Seq above one over a
+	// single-slot cell is the overwriting having happened.
 	if latest.Seq < 2 {
 		t.Fatalf("the capture delivered %d IDRs; it carries more than one", latest.Seq)
-	}
-	if got, want := cells.For(options.Channel).Dropped(), latest.Seq-1; got != want {
-		t.Errorf("the cell dropped %d access units, want %d — one per IDR that arrived before the last", got, want)
 	}
 
 	// And it decodes. Every other test of the decoder in internal/preview feeds
@@ -147,8 +144,5 @@ func TestAFullPreviewCellNeverBlocksTheWriter(t *testing.T) {
 	}
 	if got := cell.Latest().Seq; got != 1000 {
 		t.Errorf("the cell holds sequence %d after a thousand writes, want 1000", got)
-	}
-	if got := cell.Dropped(); got != 999 {
-		t.Errorf("the cell dropped %d of a thousand unread writes, want 999", got)
 	}
 }

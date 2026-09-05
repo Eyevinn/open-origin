@@ -2,6 +2,7 @@ package preview
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"image/jpeg"
@@ -29,6 +30,7 @@ import (
 // one that fails forever.
 type harness struct {
 	*Decoder
+	*concurrency
 	cells *Cells
 	clock *timing.ScriptedClock
 	calls atomic.Int64
@@ -45,7 +47,55 @@ func newHarness(t *testing.T, work func(*IDR, Budget) ([]byte, error)) *harness 
 		h.calls.Add(1)
 		return work(idr, budget)
 	}
+	h.concurrency = watch(h.Decoder)
 	return h
+}
+
+// concurrency is how many units of work ran at once, and the highest that number
+// ever reached.
+//
+// It wraps the decoder's work seam rather than living on the Decoder itself.
+// Nothing in production reads this figure — the permit is the mechanism and this
+// is only the assertion that the mechanism holds — so counting here keeps two
+// atomics off the decode path for the sake of a test.
+type concurrency struct {
+	inflight, peak atomic.Int64
+}
+
+// watch wraps whatever unit of work the decoder currently holds. The wrapper runs
+// inside the permit, so what it counts is decodes that were actually admitted.
+func watch(d *Decoder) *concurrency {
+	c := &concurrency{}
+	work := d.work
+	d.work = func(idr *IDR, budget Budget) ([]byte, error) {
+		c.enter()
+		defer c.inflight.Add(-1)
+		return work(idr, budget)
+	}
+	return c
+}
+
+// Peak is the highest overlap ever observed. It is a compare-and-swap maximum
+// rather than a counter, so "this never exceeded one" is a fact recorded at the
+// instant it would have been violated, not a sample a test might miss.
+func (c *concurrency) Peak() int64 { return c.peak.Load() }
+
+func (c *concurrency) enter() {
+	running := c.inflight.Add(1)
+	for {
+		highest := c.peak.Load()
+		if running <= highest || c.peak.CompareAndSwap(highest, running) {
+			return
+		}
+	}
+}
+
+// reasons is MON-12's bounded label set, written out here rather than exported
+// from the package. Nothing in production ranges over it, and a test that read
+// the list from the package it is testing would be asserting the package against
+// itself.
+func reasons() []Reason {
+	return []Reason{ReasonBudget, ReasonPanic, ReasonDecode, ReasonUnsupported}
 }
 
 // put delivers an access unit the way the media path would.
@@ -205,7 +255,7 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 	// what the check exists to prevent and why it must run before mp4ff and not
 	// behind a recover.
 	_, payload := generatedIDR(t, 320, 240)
-	if _, err := DefaultBudget().admit(&IDR{
+	if _, err := (Budget{}).withDefaults().admit(&IDR{
 		Codec:   api.CodecAVC,
 		Records: [][]byte{crafted},
 		Payload: payload,
@@ -222,7 +272,7 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 func TestAPictureCannotBeDecodedWithoutItsSizeHavingBeenRead(t *testing.T) {
 	_, payload := generatedIDR(t, 320, 240)
 
-	_, err := DefaultBudget().admit(&IDR{Codec: api.CodecAVC, Payload: payload})
+	_, err := (Budget{}).withDefaults().admit(&IDR{Codec: api.CodecAVC, Payload: payload})
 	if err == nil {
 		t.Fatal("an access unit with no sequence parameter set was admitted, so its picture size was never bounded")
 	}
@@ -409,7 +459,7 @@ func TestTheLatestIDRComesBackAsADecodableJPEG(t *testing.T) {
 
 func TestEveryFailureCountsUnderABoundedReason(t *testing.T) {
 	permitted := map[string]bool{}
-	for _, reason := range Reasons() {
+	for _, reason := range reasons() {
 		permitted[string(reason)] = true
 	}
 
@@ -442,7 +492,7 @@ func TestEveryFailureCountsUnderABoundedReason(t *testing.T) {
 	for _, label := range labels {
 		if !permitted[label] {
 			t.Errorf("the failure counter carries the label %q, which is not one of MON-12's bounded set %v",
-				label, Reasons())
+				label, reasons())
 		}
 	}
 }
@@ -499,7 +549,7 @@ func TestOnlyTheFirstIDRInAnAccessUnitIsDecoded(t *testing.T) {
 		Codec:   api.CodecAVC,
 		Records: records,
 		Payload: append(bytes.Clone(payload), corrupt...),
-	}, DefaultBudget())
+	}, Budget{}.withDefaults())
 	if err != nil {
 		t.Fatalf("an access unit whose second IDR is corrupt failed to decode: %v — every IDR in the buffer is being decoded, not just the first", err)
 	}
@@ -566,5 +616,81 @@ func TestASecondCallerForOneChannelIsRefusedRatherThanHandedNothing(t *testing.T
 	}
 	if got := h.calls.Load(); got != 1 {
 		t.Errorf("two concurrent callers for one channel cost %d decodes, want 1", got)
+	}
+}
+
+// TestACancelledRequestIsNotTheChannelsAnswer separates the one failure that
+// belongs to a caller from the ones that belong to the bytes.
+//
+// Everything else JPEG records is a fact the next caller would discover for
+// itself, so caching it and counting it is right. A cancellation is not: it is
+// something one client did — a browser navigating away from the operator page,
+// a scrape that timed out, an operator closing the tab. Cached, it became the
+// channel's answer for the rest of the cadence period, which is what Status
+// hands the page, so one abandoned request rendered "the request was cancelled"
+// to everybody looking at a channel that was working. Counted, it moved
+// failures_total{reason="budget"} — the series MON-4's budget is alarmed on —
+// whenever somebody closed a tab.
+//
+// The work here never returns, so the cancellation is the only way out and the
+// decode is genuinely still running when the assertions are made.
+func TestACancelledRequestIsNotTheChannelsAnswer(t *testing.T) {
+	inside, release := make(chan struct{}), make(chan struct{})
+	// Released once, whether by the recovery step below or by a failure on the
+	// way to it: a t.Fatal that left the work parked would hang the binary.
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
+
+	var once sync.Once
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		once.Do(func() { close(inside) })
+		<-release
+		return []byte("jpeg"), nil
+	})
+	h.budget.Deadline = 30 * time.Second
+	h.put("ch-a")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	gone := make(chan error, 1)
+	go func() {
+		_, err := h.JPEG(ctx, "ch-a")
+		gone <- err
+	}()
+	<-inside
+	cancel()
+
+	err := <-gone
+	if err == nil {
+		t.Fatal("a cancelled request reported a picture")
+	}
+	if failure := (*Failure)(nil); errors.As(err, &failure) {
+		t.Errorf("a cancellation came back as a %q failure; it is not one of MON-12's causes, "+
+			"because there is no series it belongs in", failure.Reason)
+	}
+
+	// Nothing was counted. The caller went away; the node's budget did not move.
+	if labels := gatheredReasons(t, h.Decoder); len(labels) != 0 {
+		t.Errorf("a cancelled request wrote the failure counter under %v; the budget series is what "+
+			"MON-4 is alarmed on, and a closed tab must not move it", labels)
+	}
+
+	// Nothing was cached, so the page does not tell every other operator about
+	// one client's cancelled request.
+	if err := h.Status("ch-a"); err != nil {
+		t.Errorf("Status = %v after a cancelled request, want nil: the channel has decodable bytes, "+
+			"and what one caller did with its own context is not this channel's condition", err)
+	}
+
+	// And the channel recovers on its own. A fresh access unit is a fresh fact
+	// and the next tick decodes it, with no cached refusal in the way.
+	h.put("ch-a")
+	h.clock.Advance(2 * defaultCadence)
+	finish()
+	picture, err := h.JPEG(t.Context(), "ch-a")
+	if err != nil {
+		t.Fatalf("the tick after a cancelled request = %v, want a picture", err)
+	}
+	if !bytes.Equal(picture.Bytes, []byte("jpeg")) {
+		t.Errorf("the picture after a cancelled request is %q, want the decoded bytes", picture.Bytes)
 	}
 }

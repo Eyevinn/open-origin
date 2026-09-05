@@ -89,21 +89,66 @@ func TestAnUnguardedNodeStillServesEveryRoute(t *testing.T) {
 	}
 }
 
-// TestA401NamesTheSchemeAndSaysNothingElse: WWW-Authenticate is what makes the
-// answer a 401 rather than a 403, and the body is empty because there is no
-// detail an unauthenticated caller has earned.
-func TestA401NamesTheSchemeAndSaysNothingElse(t *testing.T) {
+// TestEvery401IsTheSameBytes is the property the 401 body has to keep, and it is
+// not "empty".
+//
+// It was empty until #68, on the reasoning that an unauthenticated caller has
+// earned no detail. The reasoning is right and the conclusion was too strong:
+// what an unauthenticated caller must not learn is anything that *varies* with
+// what it presented, because a body that differs between a bad header and a bad
+// token is an oracle in prose. A constant body leaks exactly as much as an empty
+// one — nothing — and MON-3's UI means the other reader of this response is a
+// human whose browser has just rendered it as the whole page.
+//
+// So the assertion is sameness across every shape of rejection, on more than one
+// route, rather than emptiness.
+func TestEvery401IsTheSameBytes(t *testing.T) {
 	handler, _ := guardedControl(t, io.Discard)
 
-	response := do(t, handler, http.MethodGet, "/api/config", nil)
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("/api/config unauthenticated = %d, want %d", response.Code, http.StatusUnauthorized)
+	rejections := map[string][]string{
+		"no header at all":         nil,
+		"no scheme":                {"Authorization", theToken},
+		"the wrong scheme":         {"Authorization", "Basic dXNlcjpwYXNz"},
+		"bearer with no token":     {"Authorization", "Bearer"},
+		"bearer with empty token":  {"Authorization", "Bearer "},
+		"a near-miss token":        {"Authorization", "Bearer " + theToken[:len(theToken)-1] + "X"},
+		"a token of another shape": {"Authorization", "Bearer " + strings.Repeat("z", 200)},
 	}
-	if got := response.Header().Get("WWW-Authenticate"); got != "Bearer" {
-		t.Errorf("WWW-Authenticate = %q, want %q", got, "Bearer")
+
+	var first string
+	for _, route := range []string{"/api/config", "/api/streams", "/", "/preview.jpg"} {
+		for name, header := range rejections {
+			response := do(t, handler, http.MethodGet, route, nil, header...)
+			if response.Code != http.StatusUnauthorized {
+				t.Errorf("%s with %s = %d, want %d", route, name, response.Code, http.StatusUnauthorized)
+				continue
+			}
+			if got := response.Header().Get("WWW-Authenticate"); got != "Bearer" {
+				t.Errorf("%s with %s: WWW-Authenticate = %q, want %q", route, name, got, "Bearer")
+			}
+
+			body := response.Body.String()
+			if first == "" {
+				first = body
+				continue
+			}
+			if body != first {
+				t.Errorf("%s with %s answered a different body than the first rejection did.\n"+
+					"A body that varies with what the caller presented is an oracle.\n got: %q\nwant: %q",
+					route, name, body, first)
+			}
+		}
 	}
-	if body := response.Body.String(); body != "" {
-		t.Errorf("the 401 body is %q, want empty", body)
+
+	// Emptiness is what this test used to assert, and the blank browser page it
+	// produced is #68. Pin the direction so a future "the body should carry
+	// nothing" reading has to argue with this line rather than with a comment.
+	if first == "" {
+		t.Fatal("every 401 carried an empty body; a human who types this node's address into a " +
+			"browser sees a blank page and is told neither what happened nor what to do (#68)")
+	}
+	if !strings.Contains(first, "bearer token") || !strings.Contains(first, "docs/runbook.md") {
+		t.Errorf("the 401 body names neither the credential nor where the access model is written:\n%s", first)
 	}
 }
 

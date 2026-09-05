@@ -76,6 +76,7 @@ func FuzzPreviewDecode(f *testing.F) {
 			Cadence: time.Second,
 		})
 		cells.For("ch").Put(latest.Codec, latest.Records, latest.Payload, epoch)
+		overlap := watch(decoder)
 
 		picture, err := decoder.JPEG(t.Context(), "ch")
 		if err != nil {
@@ -85,7 +86,7 @@ func FuzzPreviewDecode(f *testing.F) {
 			}
 			if !bytes.Contains([]byte(reasonList()), []byte(failure.Reason)) {
 				t.Fatalf("a failed decode reported reason %q, outside MON-12's bounded set %v",
-					failure.Reason, Reasons())
+					failure.Reason, reasons())
 			}
 			if picture.Bytes != nil {
 				t.Fatal("a failed decode still produced an image")
@@ -101,7 +102,7 @@ func FuzzPreviewDecode(f *testing.F) {
 			}
 		}
 
-		if peak := decoder.Peak(); peak > 1 {
+		if peak := overlap.Peak(); peak > 1 {
 			t.Fatalf("%d decodes ran at once for one request", peak)
 		}
 	})
@@ -109,7 +110,7 @@ func FuzzPreviewDecode(f *testing.F) {
 
 func reasonList() string {
 	var out []byte
-	for _, reason := range Reasons() {
+	for _, reason := range reasons() {
 		out = append(out, ' ')
 		out = append(out, reason...)
 	}

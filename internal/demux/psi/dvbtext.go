@@ -1,6 +1,7 @@
 package psi
 
 import (
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -104,11 +105,7 @@ func DecodeText(raw []byte) string {
 // and a UI showing one is indistinguishable from a field that held a single bad
 // character. Neither is readable; only one of them is honest about the loss.
 func unreadable(body []byte) string {
-	out := make([]rune, len(body))
-	for i := range out {
-		out[i] = replacement
-	}
-	return string(out)
+	return strings.Repeat(string(replacement), len(body))
 }
 
 // decodeSingleByte walks a field under one of the ISO 8859 high halves.

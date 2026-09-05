@@ -211,6 +211,7 @@ func Stages(o Options) hub.Stages {
 			Slate:           slates.For(stage.ID, stage.Config),
 			Preview:         o.Preview.For(stage.ID),
 			Report:          announceRefusals(report, o.Logger, stage.ID),
+			Logger:          o.Logger,
 		})
 		return source, sink.Drain
 	}

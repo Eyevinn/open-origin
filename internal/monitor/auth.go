@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -190,13 +191,40 @@ func (a *Auth) middleware(next http.Handler) http.Handler {
 			"route", requestedRoute(r), "peer", r.RemoteAddr, "reason", reason)
 
 		// WWW-Authenticate is what makes this a 401 rather than a 403: it names
-		// the scheme a caller should retry with. The body carries nothing —
-		// there is no detail here that an unauthenticated caller may have and
-		// none that an authenticated one needs.
+		// the scheme a caller should retry with.
 		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, unauthorized)
 	})
 }
+
+// unauthorized is what a rejected request is told, and the whole of its design
+// is that it is a constant.
+//
+// **Constant**, because Verify's reason must not reach the client: whether a
+// caller got the header shape wrong or the token wrong is one more bit than an
+// unauthenticated caller has earned, so every rejection this middleware writes
+// is byte-identical (#29, SEC-1).
+//
+// **Not empty**, because of what an empty one does to the other caller. MON-3
+// puts an operator UI on this listener, and a human who types the node's address
+// into a browser arrives here: `Bearer` is not a scheme any browser prompts for,
+// so the response *is* the page. With no body that page is blank, which is the
+// one outcome that tells a person neither what happened nor what to do (#68).
+//
+// Saying so discriminates nothing. That this is a control listener is in the
+// port; that it wants a bearer token is already in the header above; the access
+// model is in the documentation. The text is the difference between a dead end
+// and an instruction, and it is the same dead end for everyone.
+const unauthorized = "401 Unauthorized\n" +
+	"\n" +
+	"This is a fluxpackr control listener. It authenticates with a bearer token, which is a\n" +
+	"machine credential: no browser prompts for one and this node has no login page.\n" +
+	"\n" +
+	"To open the operator UI in a browser, either put a proxy in front that authenticates you\n" +
+	"and sets the Authorization header, or reach a node whose control listener is bound to a\n" +
+	"management interface with no token configured. See docs/runbook.md section 9.\n"
 
 // maxLoggedRoute bounds what a rejected request can write to the log. The path
 // is whatever the caller sent, and an unauthenticated stranger does not get to

@@ -211,6 +211,43 @@ func silenceBetween(units []fixtureUnit, track api.TrackID, from, to time.Durati
 	return out
 }
 
+// repeated plays the capture through n times end to end, which is how a fixture
+// test reaches a segment the six-second capture does not have.
+//
+// It is a continuation and not a restart: each track's timestamps advance by that
+// track's own span plus one of its own steps, so the seam carries exactly the step
+// the units either side of it carry and the anchoring stage sees no discontinuity.
+// Arrival advances by the whole fixture's span, so the four tracks stay interleaved
+// in the order a transport delivers them. The repeated units restate the same
+// parameter sets, which compares equal and mints nothing.
+//
+// The capture is three segments long, and every check that has to watch a track for
+// longer than one verdict — the persistent phase defect of sapMissesForDefect above
+// all — needs more segments than that before it can say anything at all.
+func repeated(units []fixtureUnit, n int) []fixtureUnit {
+	span, step := map[api.TrackID]int64{}, map[api.TrackID]int64{}
+	previous, arrival := map[api.TrackID]int64{}, time.Duration(0)
+	for _, unit := range units {
+		if seen, ok := previous[unit.track]; ok && step[unit.track] == 0 {
+			step[unit.track] = unit.pts - seen
+		}
+		previous[unit.track] = unit.pts
+		span[unit.track] = max(span[unit.track], unit.pts)
+		arrival = max(arrival, unit.arrivalOffset)
+	}
+
+	out := make([]fixtureUnit, 0, len(units)*n)
+	for pass := range n {
+		for _, unit := range units {
+			unit.pts += int64(pass) * (span[unit.track] + step[unit.track])
+			unit.dts += int64(pass) * (span[unit.track] + step[unit.track])
+			unit.arrivalOffset += time.Duration(pass) * arrival
+			out = append(out, unit)
+		}
+	}
+	return out
+}
+
 // withCadence re-marks one track's random-access points to every nth video unit of
 // that track, so a fixture can carry a rendition whose encoder used a different -g
 // from its siblings'.

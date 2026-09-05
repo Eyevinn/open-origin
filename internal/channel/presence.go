@@ -151,9 +151,23 @@ type presence struct {
 	at map[api.TrackID]int64
 
 	// lastSeen is the arrival time of the last unit the packager accepted for each
-	// track. Arrival time, rather than wall time at method entry, keeps this rule
-	// deterministic under the injected clock and includes units already buffered
-	// in the pipeline when an encoder process exits.
+	// track, seeded at the Configuration's opening instant. Arrival time, rather
+	// than wall time at method entry, keeps this rule deterministic under the
+	// injected clock and includes units already buffered in the pipeline when an
+	// encoder process exits.
+	//
+	// Seeded, and that is the whole of #63. Every declared track has an entry from
+	// the moment the tracker exists, so the silence clause is measured against
+	// *something* for a track that never produces here at all — which after a
+	// reconfiguration is every track, since a Configuration can open having
+	// received nothing: its handover is pushed past its predecessor's when the two
+	// collide in one cell (ADR-0004, timing.PushPast), and push then drops the
+	// very units that opened it. Without a seed the map was empty, checkStarvation
+	// walks it, and so a channel whose input died at a Configuration boundary read
+	// LIVE with every track present indefinitely — the detector 30 s past its loss
+	// timeout and gated shut behind a verdict that could never arrive, because
+	// starving() is this map and none of the three clauses can move without a
+	// first unit.
 	lastSeen map[api.TrackID]time.Time
 
 	// missing is what was last reported per track, so a report happens on a
@@ -193,7 +207,7 @@ type presence struct {
 // condition, and a writer or a packager that then failed to build would have left a
 // metric claiming a channel is live that never was. announce is the second half.
 func newPresence(report monitor.Reporter, tracks []trackSpec,
-	absent, filled map[api.TrackID]bool) *presence {
+	absent, filled map[api.TrackID]bool, opened time.Time) *presence {
 
 	p := &presence{
 		report:   report,
@@ -217,6 +231,7 @@ func newPresence(report monitor.Reporter, tracks []trackSpec,
 	// condition, exactly as the degraded start policy's absences do.
 	degraded, fills := false, 0
 	for _, track := range tracks {
+		p.lastSeen[track.id] = opened
 		p.filled[track.id] = filled[track.id]
 		p.missing[track.id] = absent[track.id] || filled[track.id]
 		degraded = degraded || p.missing[track.id]

@@ -76,21 +76,13 @@ type Event struct {
 	Start    time.Time
 	Duration time.Duration
 
-	// Name and Text are the short event descriptor's event_name and its
-	// one-line description, decoded per EN 300 468 Annex A, and Language is the
-	// ISO 639 code that descriptor declared them in.
+	// Name is the short event descriptor's event_name, decoded per EN 300 468
+	// Annex A.
 	//
-	// All three are empty when the event carries no short event descriptor. An
-	// event with a name this package could not read carries replacement
-	// characters instead, so the two stay distinguishable.
-	Name     string
-	Text     string
-	Language string
-
-	// RunningStatus is the event's running_status, on the same scale the SDT
-	// uses: 0 undefined, 1 not running, 2 starts in a few seconds, 3 pausing,
-	// 4 running, 5 service off-air.
-	RunningStatus uint8
+	// It is empty when the event carries no short event descriptor. An event
+	// with a name this package could not read carries replacement characters
+	// instead, so the two stay distinguishable.
+	Name string
 }
 
 // EIT is a parsed Event Information Table present/following section.
@@ -110,13 +102,10 @@ type EIT struct {
 	// can be stale.
 	Following bool
 
-	// ServiceID names the service these events belong to; with
-	// TransportStreamID and OriginalNetworkID it is the same globally unique
-	// service name the SDT carries, so an EIT and an SDT can be matched to each
-	// other rather than merely both being about "the stream".
-	ServiceID         uint16
-	TransportStreamID uint16
-	OriginalNetworkID uint16
+	// ServiceID names the service these events belong to. It is what a consumer
+	// matches against the program its session followed, so an EIT read off a
+	// multiplex carrying twenty services is known to be about this one.
+	ServiceID uint16
 
 	Version uint8
 	Current bool
@@ -160,15 +149,13 @@ func ParseEITPF(section []byte, at time.Time) (EIT, error) {
 	}
 
 	out := EIT{
-		Actual:            section[0] == tableIDEITPFActual,
-		Following:         section[6] == 1,
-		ServiceID:         uint16(section[3])<<8 | uint16(section[4]),
-		Version:           section[5] >> 1 & 0x1F,
-		Current:           section[5]&0x01 == 1,
-		TransportStreamID: uint16(section[8])<<8 | uint16(section[9]),
-		OriginalNetworkID: uint16(section[10])<<8 | uint16(section[11]),
-		Events:            nil,
-		At:                at,
+		Actual:    section[0] == tableIDEITPFActual,
+		Following: section[6] == 1,
+		ServiceID: uint16(section[3])<<8 | uint16(section[4]),
+		Version:   section[5] >> 1 & 0x1F,
+		Current:   section[5]&0x01 == 1,
+		Events:    nil,
+		At:        at,
 	}
 
 	for cursor := eitFixedLen; cursor < end; {
@@ -177,13 +164,10 @@ func ParseEITPF(section []byte, at time.Time) (EIT, error) {
 				end-cursor)
 		}
 		event := Event{
-			ID:            uint16(section[cursor])<<8 | uint16(section[cursor+1]),
-			Start:         decodeStartTime(section[cursor+2 : cursor+7]),
-			Duration:      decodeDuration(section[cursor+7 : cursor+10]),
-			Name:          "",
-			Text:          "",
-			Language:      "",
-			RunningStatus: section[cursor+10] >> 5,
+			ID:       uint16(section[cursor])<<8 | uint16(section[cursor+1]),
+			Start:    decodeStartTime(section[cursor+2 : cursor+7]),
+			Duration: decodeDuration(section[cursor+7 : cursor+10]),
+			Name:     "",
 		}
 		loopLen := int(section[cursor+10]&0x0F)<<8 | int(section[cursor+11])
 		cursor += eventEntryLen
@@ -197,7 +181,7 @@ func ParseEITPF(section []byte, at time.Time) (EIT, error) {
 		if err != nil {
 			return EIT{}, err
 		}
-		if event.Language, event.Name, event.Text, err = shortEvent(descriptors); err != nil {
+		if event.Name, err = shortEvent(descriptors); err != nil {
 			return EIT{}, fmt.Errorf("psi: event %d: %w", event.ID, err)
 		}
 
@@ -207,20 +191,20 @@ func ParseEITPF(section []byte, at time.Time) (EIT, error) {
 	return out, nil
 }
 
-// shortEvent pulls the language, name and description out of an event's
-// descriptor loop, or returns three empty strings if it carries no short event
-// descriptor.
+// shortEvent pulls the event name out of an event's descriptor loop, or returns
+// an empty string if it carries no short event descriptor.
 //
 // The first such descriptor wins. An event may carry one per language, and this
 // package has no basis for preferring one — the operator's language is a
 // configuration fact and this is a parser — so it takes what the multiplex put
-// first and says which language that was, which is enough for a consumer to
-// choose differently later without this function guessing now.
+// first.
 //
-// The two name lengths inside it are refused rather than clamped when they
-// overrun, for the reason serviceNames refuses its own: a clamped name is still
-// a name, and it would be displayed (ING-12).
-func shortEvent(descriptors []Descriptor) (language, name, text string, err error) {
+// The two lengths inside it are refused rather than clamped when they overrun,
+// for the reason serviceNames refuses its own: a clamped name is still a name,
+// and it would be displayed (ING-12). The description's length is checked even
+// though the text is not carried, because a descriptor whose second length
+// overruns is not the shape it claims and nothing in it can be trusted.
+func shortEvent(descriptors []Descriptor) (name string, err error) {
 	for _, descriptor := range descriptors {
 		if descriptor.Tag != descriptorTagShortEvent {
 			continue
@@ -230,29 +214,24 @@ func shortEvent(descriptors []Descriptor) (language, name, text string, err erro
 		// name, then a length-prefixed description.
 		payload := descriptor.Payload
 		if len(payload) < 4 {
-			return "", "", "", errors.New("the short event descriptor is too short to hold a name length")
+			return "", errors.New("the short event descriptor is too short to hold a name length")
 		}
 		nameLen := int(payload[3])
 		if 4+nameLen > len(payload) {
-			return "", "", "", fmt.Errorf("the short event descriptor claims a %d-byte name with %d bytes left",
+			return "", fmt.Errorf("the short event descriptor claims a %d-byte name with %d bytes left",
 				nameLen, len(payload)-4)
 		}
 		rest := payload[4+nameLen:]
 		if len(rest) < 1 {
-			return "", "", "", errors.New("the short event descriptor ends where its text length should be")
+			return "", errors.New("the short event descriptor ends where its text length should be")
 		}
-		textLen := int(rest[0])
-		if 1+textLen > len(rest) {
-			return "", "", "", fmt.Errorf("the short event descriptor claims %d bytes of text with %d left",
+		if textLen := int(rest[0]); 1+textLen > len(rest) {
+			return "", fmt.Errorf("the short event descriptor claims %d bytes of text with %d left",
 				textLen, len(rest)-1)
 		}
-		// The language code is three ISO 639 letters, not DVB text: it carries
-		// no character-table selector and never has, so decoding it as text
-		// would read its first letter as a selector on any code beginning below
-		// 0x20 — and would be wrong about what the field is regardless.
-		return string(payload[:3]), DecodeText(payload[4 : 4+nameLen]), DecodeText(rest[1 : 1+textLen]), nil
+		return DecodeText(payload[4 : 4+nameLen]), nil
 	}
-	return "", "", "", nil
+	return "", nil
 }
 
 // decodeStartTime reads the five-byte start_time: a sixteen-bit Modified Julian

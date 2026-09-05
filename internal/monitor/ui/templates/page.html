@@ -6,6 +6,16 @@ One file with a branch rather than two parsed template sets, because there are
 exactly two views and they share a header; a second set would be a second place
 to keep the header in step with itself.
 */}}
+<!DOCTYPE html>
+{{- /*
+The doctype, and it is the whole of what this line is for: without it every
+browser falls back to quirks mode, where width excludes padding and the box
+model is the one Netscape shipped. Nothing in ui.css depends on the difference
+today, which is exactly why it is worth writing down now — the first sized box
+somebody adds would otherwise be laid out one way in the golden and another way
+on the screen, and the cause would be a missing line at the top of a file nobody
+was looking at.
+*/}}
 <meta http-equiv="refresh" content="{{refresh}}">
 <title>fluxpackr — {{if .Channel}}{{.Channel.ID}}{{else}}channels{{end}}</title>
 <link rel="stylesheet" href="{{css}}">

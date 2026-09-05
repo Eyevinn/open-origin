@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
@@ -144,6 +145,9 @@ import (
 // fifth channel state applies verbatim — the two sides of dead-versus-not-dead
 // page the same operator with the same response, and the alarm is what pages.
 // The metric carries it, and the sink decides what to do about it (GEN-4, #7).
+// The log carries it too, because a gauge is a fact with no time attached and
+// the operator the alarm pages arrives at the log looking for one: see
+// declareDead.
 //
 // It measures the wholly-on-filler span, not the degraded one. A channel with
 // live video and filled audio is contributing real media and is DEGRADED; a
@@ -238,6 +242,11 @@ type lossDetector struct {
 	policy fillerPolicy
 	report fillReporter
 
+	// log is where the max-filler transition is announced. Nil discards, which
+	// is what every box-level test wants and what the sink hands over when its
+	// caller named no logger.
+	log *slog.Logger
+
 	// declared is the track set this generation opened with, and the
 	// denominator FILLER is defined against. A map for membership; the value is
 	// unused.
@@ -289,10 +298,13 @@ type lossDetector struct {
 // what makes a channel that never receives anything fill on the loss timeout
 // after it opened, instead of on the loss timeout after the epoch (GEN-5's cold
 // start, #9, arrives at the same answer from the other side).
-func newLossDetector(policy fillerPolicy, report fillReporter, tracks []trackSpec, at time.Time) *lossDetector {
+func newLossDetector(policy fillerPolicy, report fillReporter, log *slog.Logger,
+	tracks []trackSpec, at time.Time) *lossDetector {
+
 	d := &lossDetector{
 		policy:   policy,
 		report:   report,
+		log:      log,
 		declared: make(map[api.TrackID]struct{}, len(tracks)),
 		edge:     at,
 		lastReal: make(map[api.TrackID]time.Time, len(tracks)),
@@ -440,8 +452,10 @@ func (d *lossDetector) settled(track api.TrackID) bool {
 // bound applies the max-filler duration to the channel-level state.
 func (d *lossDetector) bound(state api.ChannelState) {
 	if state != monitor.ChannelFiller {
-		d.fillingSince = time.Time{}
+		// Cleared before the span is forgotten, in that order, so that the
+		// clearing line can still name the span it is clearing (see announce).
 		d.declareDead(false)
+		d.fillingSince = time.Time{}
 		return
 	}
 	if d.fillingSince.IsZero() {
@@ -453,7 +467,19 @@ func (d *lossDetector) bound(state api.ChannelState) {
 	d.declareDead(!d.edge.Before(d.fillingSince.Add(d.policy.MaxDuration)))
 }
 
-// declareDead reports the alarm when it changed.
+// declareDead reports the alarm when it changed, to the metric and to the log.
+//
+// To both, because a gauge flip is a fact with no time attached. MON-11 expects
+// an operator to alert on filler_max_duration_exceeded, and until this line
+// existed the page arrived with nothing in the log to correlate it against: the
+// alarm was the one channel-level transition the node made silently.
+//
+// A log line and not a timeline event, because the alarm changes nothing about
+// what is published — the state stays FILLER and the slate keeps going out — so
+// a view service regenerating this span from the log needs no row for it
+// (ARC-3), and pkg/api is frozen besides. A log line and not a hub trace,
+// because a TraceEvent carries one Detail string, and what announce has to say
+// would have to go into it as prose.
 func (d *lossDetector) declareDead(dead bool) {
 	if d.dead == dead {
 		return
@@ -462,6 +488,54 @@ func (d *lossDetector) declareDead(dead bool) {
 	if d.report != nil {
 		d.report.FillerExceeded(dead)
 	}
+	d.announce(dead)
+}
+
+// announce writes the transition: the span it is about, and how long that span
+// had run when the threshold was crossed.
+//
+// # The duration is the measurement, and the two instants are not
+//
+// The span is stated three times over — its start, its end, and its length —
+// which looks like one fact too many and is not. The bound is applied by
+// comparing two instants this package took from the injected clock (see bound),
+// and a Go instant taken from a clock carries a monotonic reading that its
+// comparisons prefer and that no rendering of it can show. So `elapsed` is the
+// quantity the threshold was actually applied to, and `at` and `since` are the
+// same span as the wall clock will admit it — which is what an operator needs to
+// line the alarm up against filler.opened, a segment's availability, or another
+// node's log.
+//
+// The two readings do not agree, and the difference is not noise. A wall clock
+// under NTP discipline is slewed against the monotonic one continuously: at the
+// few tens of ppm that is ordinary, a 30 s monotonic span renders as 30 s minus
+// a millisecond or so of wall clock. An observer subtracting the rendered
+// instants therefore finds the channel was declared dead *inside* its own
+// allowance, every time, by an amount that is far too small to see and far too
+// systematic to be jitter. That is #62, and `elapsed` is the answer to it: the
+// interval the node measured is a duration, and a duration is the only form of
+// it that survives being written down.
+//
+// Nanosecond precision on the instants for the neighbouring reason, rather than
+// the timeline's whole seconds: a bound stated in seconds cannot be correlated
+// against a granularity of one second.
+//
+// Both edges are warnings. An operator filtering to warnings would otherwise
+// see every alarm and no clearing, which is the one pair a log has to keep
+// together.
+func (d *lossDetector) announce(dead bool) {
+	if d.log == nil {
+		return
+	}
+	message := "the channel is no longer wholly on filler and is no longer declared dead"
+	if dead {
+		message = "the channel has been wholly on filler past its maximum and is declared dead"
+	}
+	d.log.Warn(message,
+		"at", d.edge.UTC().Format(time.RFC3339Nano),
+		"since", d.fillingSince.UTC().Format(time.RFC3339Nano),
+		"elapsed", d.edge.Sub(d.fillingSince),
+		"maxDuration", d.policy.MaxDuration)
 }
 
 // advance moves the leading edge, which never goes backwards. Out-of-order

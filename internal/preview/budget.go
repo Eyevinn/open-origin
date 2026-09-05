@@ -42,13 +42,6 @@ const (
 	ReasonUnsupported Reason = "unsupported"
 )
 
-// Reasons lists the label values in a stable order, so the metric contract can be
-// asserted against a list rather than against whatever the tests happened to
-// exercise.
-func Reasons() []Reason {
-	return []Reason{ReasonBudget, ReasonPanic, ReasonDecode, ReasonUnsupported}
-}
-
 // ErrNoIDR is a channel that has not produced a random-access video unit yet. It
 // is not a failure and increments no failure counter: nothing was decoded, and a
 // channel that started four seconds ago is behaving correctly.
@@ -133,11 +126,6 @@ const (
 	defaultDeadline  = 2 * time.Second
 	defaultMaxPixels = 4096 * 2176
 )
-
-// DefaultBudget is the built-in configuration layer's values (ADR-0011).
-func DefaultBudget() Budget {
-	return Budget{Deadline: defaultDeadline, MaxPixels: defaultMaxPixels}
-}
 
 // withDefaults fills a zero field from the built-in. A zero deadline or a zero
 // pixel budget is a caller that did not say, never "no limit": there is no way to

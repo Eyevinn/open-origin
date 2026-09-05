@@ -353,3 +353,18 @@ groups:
             node is draining or holding readiness down, so a rule that included
             it would fire on every deploy.
           runbook_url: "docs/runbook.md#a21-control-listener-errors"
+
+      - alert: FluxpackrPreviewDecoderPanicked
+        expr: increase(fluxpackr_preview_failures_total{reason="panic"}[1h]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.instance }}'s thumbnail decoder panicked on a picture off the wire"
+          description: >-
+            The panic was contained by design: MON-4 recovers on the decoding
+            goroutine, counts the attempt and answers 503, so a malformed picture
+            costs one preview and never the node. It is nonetheless the one
+            preview failure reason that describes this build rather than the
+            stream, and it is not self-clearing — the same defect is reachable
+            from the wire until someone fixes it.
+          runbook_url: "docs/runbook.md#a22-thumbnail-decoder-panic"

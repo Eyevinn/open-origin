@@ -102,8 +102,10 @@ paragraph (`internal/config/channel.go`, `internal/monitor/streams.go`), so the 
 which one is meant: `programme` is the schedule entry, `program` is the multiplex. Since #53 that line
 is load-bearing rather than advisory: `pkg/api` spells the schedule entry `ProgrammeEntry` /
 `ProgrammeID` and puts `programme.entry`, `programme` and `programmeID` on the wire, so every remaining
-"program" in this repository is MPEG's. Anglicising one of them — `internal/demux/`, or a "single-program
-transport stream" — does not merely read oddly; it removes the only thing that tells the two apart.
+"program" in this repository is a standard's own: MPEG's multiplex, SCTE-35's `Program Start`/`Program
+End` (0x10/0x11), or HLS's `EXT-X-PROGRAM-DATE-TIME`. Anglicising one of them — `internal/demux/`, or
+a "single-program transport stream" — does not merely read oddly; it removes the only thing that tells
+the two apart.
 
 **Recording**:
 A durable, deletable copy-or-entitlement of a Programme's span, kept per recording rules while the rest

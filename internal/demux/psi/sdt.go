@@ -64,19 +64,6 @@ type Service struct {
 	// an operator's screen.
 	Name     string
 	Provider string
-
-	// RunningStatus is the service's running_status: 0 undefined, 1 not
-	// running, 2 starts in a few seconds, 3 pausing, 4 running, 5 service
-	// off-air.
-	//
-	// It is carried because it is the difference between a service that is
-	// present in the multiplex and a service that is on air, and those are
-	// different answers to the operator's question. It costs nothing to read:
-	// it shares a byte with the descriptor-loop length this parser has to read
-	// anyway. service_type and free_CA_mode are read past and deliberately not
-	// carried — no requirement asks for them, and a field nothing consumes is a
-	// field nothing keeps honest.
-	RunningStatus uint8
 }
 
 // SDT is a parsed Service Description Table section.
@@ -84,14 +71,6 @@ type SDT struct {
 	// Actual reports whether this section describes the transport stream it
 	// arrived on (table_id 0x42) rather than another one (0x46).
 	Actual bool
-
-	// TransportStreamID and OriginalNetworkID identify the multiplex the
-	// services below belong to. Together with a service ID they are the
-	// globally unique name of a service in DVB, which is what makes "is this
-	// the channel I configured" answerable across a network rather than only
-	// within one stream.
-	TransportStreamID uint16
-	OriginalNetworkID uint16
 
 	// Version is the section's version_number and Current its
 	// current_next_indicator — the same two freshness fields a PMT carries, and
@@ -141,13 +120,11 @@ func ParseSDT(section []byte, at time.Time) (SDT, error) {
 	}
 
 	out := SDT{
-		Actual:            section[0] == tableIDSDTActual,
-		TransportStreamID: uint16(section[3])<<8 | uint16(section[4]),
-		Version:           section[5] >> 1 & 0x1F,
-		Current:           section[5]&0x01 == 1,
-		OriginalNetworkID: uint16(section[8])<<8 | uint16(section[9]),
-		Services:          nil,
-		At:                at,
+		Actual:   section[0] == tableIDSDTActual,
+		Version:  section[5] >> 1 & 0x1F,
+		Current:  section[5]&0x01 == 1,
+		Services: nil,
+		At:       at,
 	}
 
 	for cursor := sdtFixedLen; cursor < end; {
@@ -156,10 +133,9 @@ func ParseSDT(section []byte, at time.Time) (SDT, error) {
 				end-cursor)
 		}
 		service := Service{
-			ID:            uint16(section[cursor])<<8 | uint16(section[cursor+1]),
-			Name:          "",
-			Provider:      "",
-			RunningStatus: section[cursor+3] >> 5,
+			ID:       uint16(section[cursor])<<8 | uint16(section[cursor+1]),
+			Name:     "",
+			Provider: "",
 		}
 		loopLen := int(section[cursor+3]&0x0F)<<8 | int(section[cursor+4])
 		cursor += serviceEntryLen

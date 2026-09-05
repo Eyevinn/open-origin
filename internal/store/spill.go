@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -393,6 +395,85 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 	s.credit(key, -info.Size())
 	s.report(track)
 	return nil
+}
+
+// CommitOpenPacks writes the index and footer of every pack this tier still has
+// open and reports how many it sealed. It is what a process calls on its way
+// out, and it is the writer's half of the startup sweep's first rule.
+//
+// The rule reclaim.go states is that a pack with no commit footer is unlinked,
+// because it is provably unreadable. That is true of the file and used to be
+// read as true of the run: a footerless pack meant a crash. It did not. A pack
+// rolls when a segment arrives for the *next* partition, so a process that stops
+// deliberately leaves exactly one open pack per track — never rolled, never
+// footered — and the next process's sweep, which can only see the file, cannot
+// tell it from one a SIGKILL abandoned mid-write. It unlinks it, and a partition
+// of spilled media per track goes with it on every rolling deploy, at the newest
+// end of the window (#57). Only the writer knows it is exiting on purpose, so
+// only the writer can say so, and the footer is the sentence it says it in.
+//
+// **A partition that is not full commits exactly as a full one does**, and that
+// is a property of the format rather than a concession made here. The footer is
+// {magic, entries, indexCRC, indexOffset} — a commit record over the entries
+// that are present, with no expected count and no statement about the partition
+// it covers — and Get answers a position the index does not list with the same
+// ErrNotFound it answers a position that was never written with. So an early
+// footer needs no second representation: this is commitLocked, the same call a
+// partition roll makes, reached one segment earlier.
+//
+// **It is bounded, and by a context rather than by a count of packs**, because
+// the hazard is one stalled fsync rather than many slow ones: commitLocked syncs
+// twice and neither sync can be interrupted, so the only thing a drain can bound
+// is how long it *waits*. The work therefore runs on its own goroutine and this
+// returns when the deadline says so, leaving the volume to finish or not — a
+// pack whose footer never lands is a pack the next sweep reclaims, which is
+// where this started and is a cost paid in depth, never in a drain that will not
+// end (Decision 14).
+//
+// **It must not be called while a channel is still writing.** A sealed pack is
+// closed and out of the open map, so the next Put for that partition creates the
+// path again with O_TRUNC and destroys what was just committed. The composition
+// root calls this only after the channels have stopped, which is the one moment
+// the statement it makes — nobody is going to write here again — is true.
+func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
+	var sealed atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		// The keys are taken first because commitLocked deletes from the map it
+		// would otherwise be iterating, and refuseLocked puts one back.
+		keys := make([]trackKey, 0, len(s.open))
+		for key := range s.open {
+			keys = append(keys, key)
+		}
+		for _, key := range keys {
+			if ctx.Err() != nil {
+				return
+			}
+			open := s.open[key]
+			if open == nil {
+				continue
+			}
+			track := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
+			s.commitLocked(track, key, open)
+			// A refused pack has no file to seal — commitLocked only admits the
+			// hole — so counting it would report media kept that was already
+			// gone before the signal arrived.
+			if !open.refused {
+				sealed.Add(1)
+			}
+		}
+	}()
+
+	select {
+	case <-done:
+		return int(sealed.Load()), nil
+	case <-ctx.Done():
+		return int(sealed.Load()), fmt.Errorf("store: sealing the open packs in %s: %w", s.dir, ctx.Err())
+	}
 }
 
 // ContiguousFrom is the lowest partition this tier still holds every partition

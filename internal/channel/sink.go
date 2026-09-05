@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -189,6 +190,11 @@ type SinkOptions struct {
 	// Report receives the MON-11 SLIs. Nil reports nothing.
 	Report monitor.Reporter
 
+	// Logger is where the channel-level transitions this sink decides are
+	// announced — the max-filler alarm, which is the one MON-11 pages on. Nil
+	// discards, which is every box-level test.
+	Logger *slog.Logger
+
 	// Preview is MON-4's IDR tap: the single-slot cell this channel's newest
 	// random-access video unit is copied into on its way to the packager. Nil
 	// taps nothing, which is every test that is not about the preview and every
@@ -276,12 +282,21 @@ type Sink struct {
 	// for the wrong stream and then stop asking.
 	gopChecked map[api.TrackID]bool
 
-	// segmentOpened is the last grid position each track opened a segment at, and
-	// sapChecked the tracks whose segment starts have been judged. Together they
-	// answer "is this unit the first of a new segment for its track", which is the
-	// only moment the startWithSAP claim can be checked against the bytes.
+	// segmentOpened is the last grid position each track opened a segment at,
+	// sapChecked the tracks that have been found aligned, and sapMissed the run of
+	// consecutive segment starts each track has opened off a sync sample without an
+	// aligned one since. Together they answer "is this unit the first of a new
+	// segment for its track", which is the only moment the startWithSAP claim can
+	// be checked against the bytes, and "has it been wrong long enough to be the
+	// encoder rather than the moment".
+	//
+	// All three are per Configuration and are cleared by closeForReconfigure: the
+	// grid they were measured against is the Configuration's (ADR-0004), so a
+	// judgement carried across that boundary is a judgement about a grid that no
+	// longer exists.
 	segmentOpened map[api.TrackID]int64
 	sapChecked    map[api.TrackID]bool
+	sapMissed     map[api.TrackID]int
 
 	// occupied is the handover of the newest Configuration this sink has written
 	// a unit under, and unoccupied before it has written any. It outlives the
@@ -610,7 +625,7 @@ func (s *Sink) checkGOP(placed timing.GridUnit) error {
 }
 
 // checkSegmentStart judges whether a video track's segment boundaries fall on its
-// random access points, once per track.
+// random access points, once per track per Configuration.
 //
 // Every MPD this renders asserts startWithSAP="1" and every HLS media playlist is
 // read as if it were true: a client switching rendition fetches segment N from the
@@ -646,11 +661,22 @@ func (s *Sink) checkGOP(placed timing.GridUnit) error {
 //     mid-GOP: that is what an input coming back after a loss looks like, and
 //     ADR-0012 makes that degraded rather than fatal.
 //
-// The verdict is reached once per track, which is deliberately the narrow half of
-// the problem. A leg that drifts out of phase after minutes of correct output is an
-// anchor break rather than a misconfiguration, and it belongs with the re-anchor
-// that can close an Interval and open a new one rather than with a check that can
-// only refuse the channel.
+// A Configuration boundary is the third such case, and it used to be missed. The
+// grid is per Configuration (ADR-0004) — new d, new anchor, a handover that may
+// have been pushed — so a new Configuration's first segment start is a join by
+// every argument above, and the state that would have exempted it lives in
+// closeForReconfigure's hands rather than here.
+//
+// An aligned verdict is reached once per track per Configuration, which is
+// deliberately the narrow half of the problem. A leg that drifts out of phase after
+// minutes of correct output is an anchor break rather than a misconfiguration, and
+// it belongs with the re-anchor that can close an Interval and open a new one
+// rather than with a check that can only refuse the channel.
+//
+// A misaligned verdict is reached only after sapMissesForDefect consecutive
+// segments have opened off a sync sample, because that is the only reading of the
+// bytes that says "misconfiguration" rather than "moment" — see the constant, which
+// is where this check's half of a P0 classification is argued.
 func (s *Sink) checkSegmentStart(placed timing.GridUnit) error {
 	track := placed.Unit.TrackID
 	if !s.isVideo(track) {
@@ -670,19 +696,30 @@ func (s *Sink) checkSegmentStart(placed timing.GridUnit) error {
 	case s.sapChecked[track]:
 		return nil
 	case !seen || placed.Segment != previous+1:
-		// A join or a resumption, not a phase.
+		// A join or a resumption, not a phase. It is also not evidence against
+		// one: the run this counts is a run of *consecutive* segments, and a gap
+		// in the middle of it means the segments either side were opened by two
+		// different attachments to the input.
+		delete(s.sapMissed, track)
 		return nil
 	case placed.GOP == 0 || timing.GOPDividesSegment(placed.Grid, placed.GOP) != nil:
 		// The cadence is unknown or is itself the defect; checkGOP answers for it.
 		return nil
 	}
 
-	if s.sapChecked == nil {
-		s.sapChecked = map[api.TrackID]bool{}
-	}
-	s.sapChecked[track] = true
-
 	if placed.Unit.RandomAccess {
+		if s.sapChecked == nil {
+			s.sapChecked = map[api.TrackID]bool{}
+		}
+		s.sapChecked[track] = true
+		return nil
+	}
+
+	if s.sapMissed == nil {
+		s.sapMissed = map[api.TrackID]int{}
+	}
+	s.sapMissed[track]++
+	if s.sapMissed[track] < sapMissesForDefect {
 		return nil
 	}
 	return misalignedSegmentStart(track, placed.Segment)
@@ -864,7 +901,8 @@ func (s *Sink) coldStart(ctx context.Context, now time.Time) error {
 	}
 	s.observed = observed
 
-	s.detector = newLossDetector(s.options.Filler, s.options.Report, s.options.Tracks, now)
+	s.detector = newLossDetector(s.options.Filler, s.options.Report, s.channelLog(),
+		s.options.Tracks, now)
 	s.detector.coldStart()
 	return s.openWithHeld(ctx)
 }
@@ -1284,6 +1322,17 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 	return nil
 }
 
+// channelLog is this sink's logger, scoped to the channel, and nil when the
+// caller named none. The scope is here rather than at every call site because a
+// channel-level line an operator reads is not worth reading without the channel
+// on it.
+func (s *Sink) channelLog() *slog.Logger {
+	if s.options.Logger == nil {
+		return nil
+	}
+	return s.options.Logger.With("channel", string(s.options.Channel))
+}
+
 // publishState appends a StateChange row when the content condition moved.
 //
 // The metric is the presence tracker's to write and this row is the writer's, and
@@ -1323,6 +1372,11 @@ func (s *Sink) closeGeneration() error {
 // not, and the caller opens the next generation immediately after this
 // returns.
 func (s *Sink) closeForReconfigure() error {
+	// The segment-start judgement is the Configuration's, so it goes with it. See
+	// Sink.segmentOpened, and misalignedSegmentStart for why this is the line
+	// between a defect that is permanent and one that is not.
+	s.segmentOpened, s.sapChecked, s.sapMissed = nil, nil, nil
+
 	if s.current == nil {
 		return nil
 	}

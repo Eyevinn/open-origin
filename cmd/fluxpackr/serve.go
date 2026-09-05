@@ -260,6 +260,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		readiness: readiness,
 		channels:  channels,
 		listeners: listeners,
+		spill:     spill,
 		served:    served,
 	})
 }
@@ -303,7 +304,11 @@ type supervision struct {
 	readiness *monitor.Readiness
 	channels  *hub.Hub
 	listeners *output.Listeners
-	served    <-chan error
+	// spill is the disk tier, or the interface's own nil on a RAM-only node. The
+	// drain has one thing to ask of it and asks through the assertion below, the
+	// same way reclaimSegDir does at the other end of the process's life.
+	spill  store.WriteThrough
+	served <-chan error
 }
 
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
@@ -411,9 +416,12 @@ const (
 //
 // Readiness fails first, so a load balancer stops sending work before the
 // process stops taking it. Then delivery drains, so the responses already going
-// out finish. Then the channels stop. Then the control plane drains — last, so
-// /readyz, /metrics and /api/streams are still answering while all of the above
-// happens and a draining node can be watched rather than inferred (MON-14).
+// out finish. Then the channels stop — and their open spill packs are sealed,
+// which is the one thing in this sequence that is about the *next* process
+// rather than this one's clients (#57, sealOpenPacks). Then the control plane
+// drains — last, so /readyz, /metrics and /api/streams are still answering while
+// all of the above happens and a draining node can be watched rather than
+// inferred (MON-14).
 //
 // This is the only place the order is written down as an order. Everything it
 // calls is deliberately ignorant of what comes before and after it, which is
@@ -439,21 +447,41 @@ func (s supervision) drain() error {
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 
-	phase, err := drainDelivery, s.listeners.DrainDelivery(ctx)
-	if err == nil {
-		if stopped := s.channels.Stop(ctx); stopped != nil {
-			phase, err = drainChannels, stopped
-		}
+	// Every phase runs, whatever the one before it did with the deadline. A phase
+	// that overran leaves the next one nothing, and it then gives up immediately
+	// rather than waiting — which is the point: what each of them does with no
+	// time left is still the thing that has to happen.
+	//
+	// Channel.Stop cancels and then waits, so an expired context costs the wait
+	// and not the cancellation: every stage still ends. Skipping the call
+	// entirely was worse than either — the packs this run had open stayed
+	// unsealed, and the next start reads a footerless pack as a run that was
+	// killed or crashed (sealOpenPacks, reclaimSegDir), which is not what a slow
+	// delivery drain is. A listener left accepting connections after a drain is
+	// worse than a slow exit, for the neighbouring reason.
+	delivery := s.listeners.DrainDelivery(ctx)
+	stopped := s.channels.Stop(ctx)
+	if stopped == nil {
+		s.sealOpenPacks(ctx)
 	}
-	// The control listener is drained whatever the two phases above did with the
-	// deadline. A phase that overran leaves it nothing, and it then closes its
-	// sockets rather than waiting on them — but a listener left accepting
-	// connections after a drain is worse than a slow exit, and the first
-	// failure is the one an operator wants named.
-	if control := s.listeners.DrainControl(ctx); err == nil && control != nil {
-		phase, err = drainControl, control
-	}
+	control := s.listeners.DrainControl(ctx)
 	served := <-s.served
+
+	// Every failure is carried and the first one is named. The later ones are
+	// usually consequences of it — a deadline the delivery phase spent is a
+	// deadline the other two never had — so naming the first is what points an
+	// operator at the setting to change, and joining the rest is what keeps a
+	// control listener that would not shut down from vanishing behind it.
+	err := errors.Join(delivery, stopped, control)
+	var phase string
+	switch {
+	case delivery != nil:
+		phase = drainDelivery
+	case stopped != nil:
+		phase = drainChannels
+	case control != nil:
+		phase = drainControl
+	}
 
 	switch {
 	case errors.Is(err, output.ErrDrainDeadline), errors.Is(err, context.DeadlineExceeded):
@@ -471,6 +499,56 @@ func (s supervision) drain() error {
 		s.logger.Info("drained", "elapsed", s.clock.Since(begun).String())
 	}
 	return errors.Join(err, served)
+}
+
+// openPackSealer is the drain's half of the pair segDirReclaimer is the other
+// half of: one narrow slice of the disk tier, discovered by assertion on the
+// store.WriteThrough openSpill hands back, so a RAM-only node's nil says nothing
+// and needs no field of its own.
+type openPackSealer interface {
+	CommitOpenPacks(ctx context.Context) (int, error)
+}
+
+// sealOpenPacks finishes the spill packs the channels left open, so the next
+// start keeps their media instead of reclaiming it (#57).
+//
+// **It runs after the channels have stopped and only if they stopped**, which is
+// both halves of one condition rather than an ordering preference. A sealed pack
+// is closed and off the tier's open books, so a channel that is still writing
+// would create the same path again with O_TRUNC and destroy exactly the media
+// this call exists to keep; and a channels phase that overran its deadline has
+// not established that nobody is writing. In that case the packs stay footerless
+// and the next start reclaims them, which is the behaviour this whole change is
+// narrowing — narrowing it to the case where the process really did finish
+// stopping is the point, not a gap in it.
+//
+// **It never fails the drain.** A volume that will not take a footer costs
+// seekable depth on the next start and nothing else — Decision 14's trade, the
+// same one the tier makes when it refuses a pack while running — so this logs
+// and returns, and the phase and error the drain reports are the listeners' and
+// the channels' alone. A drain that exited non-zero over a pack footer would
+// make a full disk look like a crash to a supervisor.
+func (s supervision) sealOpenPacks(ctx context.Context) {
+	sealer, local := s.spill.(openPackSealer)
+	if !local {
+		return
+	}
+
+	sealed, err := sealer.CommitOpenPacks(ctx)
+	switch {
+	case err != nil:
+		s.logger.Warn("the drain could not finish sealing this run's open spill packs: the next start "+
+			"will read what is left unsealed as a crash and reclaim it, and that partition's depth "+
+			"goes with it",
+			"packs_sealed", sealed, "error", err)
+	case sealed > 0:
+		// Info and not Warn: this is the ordinary outcome of every clean stop.
+		// It is logged at all because it is the sentence that explains the *other*
+		// line an operator reads across a restart — the next start's kept-packs
+		// count is this number higher than a reader of the old behaviour expects.
+		s.logger.Info("sealed this run's open spill packs, so the next start keeps their media "+
+			"instead of reclaiming it", "packs", sealed)
+	}
 }
 
 // sources assembles ADR-0011's precedence chain above the built-in layer, which
@@ -704,6 +782,23 @@ func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, cfg *config.Con
 			"packs", done.Packs,
 			"bytes", done.Bytes,
 			"mib", mebibytes(done.Bytes))
+	}
+	if done.Unfinished > 0 {
+		// Warn, and not Error, and this is the crash-parity half of #57. A
+		// draining process seals its open packs, so a footerless one under a
+		// channel this node still runs is now evidence rather than routine: the
+		// previous run did not reach the end of its drain. That is worth a
+		// louder line than the reclamation above — but it must not be an error
+		// and must not stop anything, because a node whose predecessor was
+		// killed is the node that most needs to start, and the media it is
+		// mourning was unreadable either way.
+		logger.Warn("a previous run left spill packs with no commit footer, so it did not finish "+
+			"draining: it was killed, it crashed, or the volume refused a footer. The media in them "+
+			"was never readable and has been reclaimed; the depth it held is gone",
+			"segdir", cfg.Node.SegDir,
+			"packs", done.Unfinished,
+			"bytes", done.UnfinishedBytes,
+			"mib", mebibytes(done.UnfinishedBytes))
 	}
 	if done.Kept > 0 {
 		// The bytes are the point of this line. They are on the volume and they

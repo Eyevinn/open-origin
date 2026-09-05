@@ -263,8 +263,17 @@ func (h *controlHandler) getStreams(w http.ResponseWriter, _ *http.Request) {
 // The clock is read exactly once, here, and handed to the health store rather
 // than read again inside it. Everything downstream that needs "now" — a
 // staleness verdict, a time in state, an age on a page — measures from this one
-// instant, which is what makes the answer reproducible under ?nowMS and what
-// stops one rendering of one snapshot contradicting itself.
+// instant, which is what stops one rendering of one snapshot contradicting
+// itself and what lets a golden pin a whole page: there is one instant to
+// script, and scripting the handler's clock fixes every age in the document.
+//
+// That clock is the injected one and never a request's. ?nowMS is view time and
+// belongs to the delivery origin (monitor.ViewTime, OUT-6): it leaves that
+// function as an int64 on api.ManifestInput precisely so nothing can hand a
+// caller's instant to something that reads the node's own state. A control
+// surface that honoured it would be answering "how healthy was this node at an
+// instant of your choosing", which is not a question this node keeps the history
+// to answer.
 func (h *controlHandler) snapshot() streamsResponse {
 	cfg, generation := h.store.Current()
 	states := h.channels.Snapshot()

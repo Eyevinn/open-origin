@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -522,4 +523,133 @@ func TestADeepReadDoesNotWaitForTheLiveEdge(t *testing.T) {
 		}
 	}
 	readers.Wait()
+}
+
+// TestSealingAnOpenPackKeepsAPartlyFilledPartitionAcrossARestart is #57 in the
+// unit lane: the defect is not that a footerless pack is discarded — it is that
+// a process which stopped on purpose left one at all.
+//
+// A pack rolls when a segment arrives for the *next* partition, so the last
+// partition a run writes is never rolled and never footered. The three
+// assertions below are the three states that partition passes through, and the
+// middle one is the defect: before the seal a fresh tier over the same volume —
+// which is what the next process is — cannot read a position that is plainly on
+// the disk, because the format's answer to "no footer" is "not there"
+// (Decision 13). After the seal it can.
+//
+// The read is done through a *second* Spill rather than through the one that
+// wrote the pack, and that is the whole point rather than tidiness: the writing
+// tier holds the index in memory, so asking it would prove nothing about what
+// survives the process.
+func TestSealingAnOpenPackKeepsAPartlyFilledPartitionAcrossARestart(t *testing.T) {
+	memStore, spill, dir := spilling(t, 40*time.Second, 0, nil)
+	session := openSession(t, memStore, 0)
+	ref := refFor(trackV0, 1)
+
+	// Two whole partitions and three positions into a third, so the open pack
+	// holds a partition that is not full — which is the case the footer has to
+	// be able to represent at all.
+	const partial = 3
+	writeSegments(t, session, 2*testPartition+partial)
+
+	open := packPathIn(dir, 2)
+	if !exists(t, open) {
+		t.Fatalf("%s does not exist; the third partition was never opened", open)
+	}
+
+	next := newSpillIn(t, dir)
+	if _, err := next.Get(ref, 2*testPartition); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the next process read position %d out of an unsealed pack = %v, want %v; "+
+			"this test's premise is that it cannot", 2*testPartition, err, ErrNotFound)
+	}
+
+	sealed, err := spill.CommitOpenPacks(t.Context())
+	if err != nil || sealed != 1 {
+		t.Fatalf("CommitOpenPacks sealed %d packs, err=%v; want 1 and no error", sealed, err)
+	}
+
+	after := newSpillIn(t, dir)
+	for i := int64(0); i < partial; i++ {
+		seg := 2*testPartition + i
+		got, getErr := after.Get(ref, seg)
+		if want := bytesFor(seg); getErr != nil || string(got) != string(want) {
+			t.Fatalf("the next process read position %d = %q, %v; want %q and no error — "+
+				"a drained run's last partition is media, not debris", seg, got, getErr, want)
+		}
+	}
+	// And only what was written: an early footer is a commit record over the
+	// entries that are there, so the rest of the partition is absent rather than
+	// zero-filled.
+	if _, err = after.Get(ref, 2*testPartition+partial); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("position %d, which the run never wrote, reads back as %v; want %v",
+			2*testPartition+partial, err, ErrNotFound)
+	}
+
+	// The startup sweep is the caller that decides the pack's fate, so the claim
+	// is finished there rather than at Get: a sealed pack is one the next run
+	// keeps and counts, not one it reclaims.
+	markSegDir(t, dir)
+	done, err := newSpillIn(t, dir).ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	if done.Packs != 0 || done.Unfinished != 0 || done.Kept != 3 {
+		t.Fatalf("after a seal the next start reclaimed %d packs (%d unfinished) and kept %d; "+
+			"want 0, 0 and all three partitions", done.Packs, done.Unfinished, done.Kept)
+	}
+}
+
+// TestSealingIsIdempotentAndSaysNothingAboutARefusedPartition covers the two
+// open-map entries that are not media: a tier with nothing open, and a
+// partition the quota already refused.
+//
+// The refused one matters because its file is gone before the signal arrives —
+// refuseLocked closed and unlinked it — so counting it as sealed would report
+// depth kept that was already lost, in the one line an operator reads a drain's
+// spill outcome from.
+func TestSealingIsIdempotentAndSaysNothingAboutARefusedPartition(t *testing.T) {
+	// A quota that admits the first partition and refuses inside the second.
+	const segmentBytes = 4
+	quota := int64(testPartition*segmentBytes) + 2*segmentBytes
+	reporter := newRecordingReporter()
+	memStore, spill, dir := spilling(t, 40*time.Second, quota, reporter)
+	session := openSession(t, memStore, 0)
+
+	writeSegments(t, session, 2*testPartition-1)
+	if len(reporter.packsRefused()) == 0 {
+		t.Fatalf("the quota never refused a partition, so this test is not measuring what it says")
+	}
+	if exists(t, packPathIn(dir, 1)) {
+		t.Fatalf("%s is still on the volume; a refused partition is unlinked at the refusal",
+			packPathIn(dir, 1))
+	}
+
+	sealed, err := spill.CommitOpenPacks(t.Context())
+	if err != nil || sealed != 0 {
+		t.Fatalf("CommitOpenPacks over a refused partition sealed %d, err=%v; want 0 and no error",
+			sealed, err)
+	}
+	// Twice, because a drain that ran out of deadline and a reconcile that
+	// stopped everything are both ways to reach this call with nothing left to do.
+	if sealed, err = spill.CommitOpenPacks(t.Context()); err != nil || sealed != 0 {
+		t.Fatalf("a second CommitOpenPacks sealed %d, err=%v; want 0 and no error", sealed, err)
+	}
+}
+
+// TestSealingStopsWaitingWhenTheDeadlineIsGone is the bound the drain relies on.
+// The footer is a small write, but the volume it goes to is not this process's
+// to promise anything about, and a drain that could be held open by one stalled
+// fsync would be NFR-13's deadline defeated by a disk.
+func TestSealingStopsWaitingWhenTheDeadlineIsGone(t *testing.T) {
+	memStore, spill, _ := spilling(t, 40*time.Second, 0, nil)
+	session := openSession(t, memStore, 0)
+	writeSegments(t, session, testPartition+1)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	sealed, err := spill.CommitOpenPacks(ctx)
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("CommitOpenPacks under a dead deadline sealed %d, err=%v; want a context error",
+			sealed, err)
+	}
 }

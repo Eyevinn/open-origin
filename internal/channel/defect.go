@@ -53,8 +53,41 @@ func misalignedGOP(track api.TrackID, cause error) error {
 	return permanentDefect{fmt.Sprintf("track %s: %s", track, cause.Error())}
 }
 
+// sapMissesForDefect is how many consecutive segments a video track has to open off
+// a sync sample before the phase is called permanent.
+//
+// This constant is the line between the two halves of PKG-6's alignment contract,
+// and it is here rather than beside the check because what it decides is a
+// classification, not an arithmetic. Everything in this file is permanent because
+// nothing about it can be helped by trying again, and misalignedSegmentStart earns
+// that only under its own doc comment's word: it names a *misconfiguration*, an
+// encoder told to place its IDRs somewhere the grid does not have a boundary. Such
+// an encoder misses every boundary — it cannot do otherwise — so a run of them is
+// exactly the evidence the classification claims to rest on.
+//
+// One segment is not that evidence, and reading it as if it were is what #58 was: a
+// channel died forever, restarts_total 0, on a single sample that a foreign stream
+// on a reused UDP port had disturbed. ADR-0012's mid-stream posture is to continue
+// degraded rather than take a channel off air, and a lost IDR, a corrupt frame or a
+// stray transport packet all reach this check looking exactly like a
+// misconfiguration for one segment. None of them can hold for three.
+//
+// Three rather than two because two consecutive segments are still one disturbance:
+// a burst that spans a segment boundary — the shape a foreign stream, a reorder
+// window overflow, or a re-anchor produces — costs two segment starts and no more.
+// Three is the first count that cannot be one event.
+//
+// The cost is bounded and small: the run is consecutive segments, so a genuinely
+// misconfigured encoder is refused three segments — 6s at the default d — after the
+// first one this check is able to judge, instead of one. That is inside the ten
+// seconds startGraceSegments already spends deciding whether a declared track is
+// coming at all, so a channel that cannot go on air still says so while the
+// operator who started it is watching.
+const sapMissesForDefect = 3
+
 // misalignedSegmentStart is the PKG-6 phase defect: a video rendition whose random
-// access points do not fall on the grid's boundaries.
+// access points do not fall on the grid's boundaries — persistently, per
+// sapMissesForDefect, which is the whole of what makes it belong in this file.
 //
 // The reason names the rendition and the segment, because the two numbers an
 // operator needs are which encoder to look at and where to look in its output. It

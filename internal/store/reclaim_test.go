@@ -772,3 +772,36 @@ func TestASegDirThatWillNotBeReadIsNotAFloor(t *testing.T) {
 		t.Errorf("HighestConfigID answered %d alongside its error, want 0", highest)
 	}
 }
+
+// TestOnlyAConfiguredChannelsFooterlessPackIsCountedAsUnfinished is the
+// crash-parity half of #57 (cmd/fluxpackr's reclaimSegDir is where it is said
+// out loud).
+//
+// Since a draining process seals its own open packs, a footerless pack under a
+// channel this node still runs means the previous run did not finish draining —
+// which is worth a warning at the next start. A footerless pack under a channel
+// that has left the configuration means nothing of the sort: every pack there is
+// unlinked whatever its footer says, so its state says nothing about how the
+// previous process ended. The two are both Packs and only one is Unfinished,
+// which is what keeps the warning from firing on an operator doing exactly what
+// they meant to.
+func TestOnlyAConfiguredChannelsFooterlessPackIsCountedAsUnfinished(t *testing.T) {
+	dir := t.TempDir()
+	live := seedPreviousRun(t, dir, string(channelA), "1", string(trackV0), 1)
+	seedPreviousRun(t, dir, "ch-b", "1", string(trackV0), 1)
+	seedCommittedPack(t, dir, "ch-b", "1", string(trackV0), 2, 3)
+
+	done, err := newSpillIn(t, dir).ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+
+	if done.Packs != 3 {
+		t.Errorf("reclaimed %d packs, want 3 — ch-a's unfinished one and both of ch-b's", done.Packs)
+	}
+	if done.Unfinished != 1 || done.UnfinishedBytes != live {
+		t.Errorf("Unfinished = %d packs / %d bytes, want 1 / %d — only the configured channel's, "+
+			"because only that one is evidence of a run that did not drain",
+			done.Unfinished, done.UnfinishedBytes, live)
+	}
+}

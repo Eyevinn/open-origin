@@ -121,12 +121,29 @@ type Harness struct {
 // sitting free, and over one run those cuts left almost as many free
 // port-seconds as the ports no template ever named.
 //
-// The one window left open is stopNode to restartNode, and it is left open on
-// purpose: the node's ports include the control and public ones, and a control
-// port that accepts a connection instead of refusing it while the node is down
-// is a different fact from the one the restart scenarios assert. That gap keeps
-// the loud handling it always had — a lost bind says "address already in use",
-// and newHarness retries with fresh ports.
+// The window from stopNode to restartNode is left open for the node's *control
+// and public* ports and closed for its *input* ports, and the two halves are
+// left open and closed for the same reason.
+//
+// Open, for the control port: a control port that accepts a connection instead
+// of refusing it while the node is down is a different fact from the one the
+// restart scenarios assert, and holding it would fake the node's presence. That
+// gap keeps the loud handling it always had — a lost bind says "address already
+// in use", and newHarness retries with fresh ports.
+//
+// Closed, for the input ports, because nothing asserts anything about them
+// while the node is down. Nothing here reads them, nothing measures them
+// refusing, and a datagram sent to one during the gap is lost either way. What
+// the gap *did* buy was #58: the number goes back to the kernel's pool, another
+// harness's `:0` is handed it, and that harness's feed starts sending an
+// unrelated transport stream to it. The restarted node then binds it with
+// SO_REUSEPORT (ING-3, internal/ingest/reuseport_unix.go) — which on Darwin
+// does not load-balance at all: the *last* binder takes every datagram, measured
+// A=0 B=200. So the foreign stream is not a share of the input, it is the whole
+// of it, and the node sees another channel's parameter sets change under it. So
+// stopNode hands the input ports straight back to the reservation, whose sink
+// goroutine reads and discards for as long as it holds them, and startNode's
+// yield hands them back a few instructions before exec.
 type portReservation struct {
 	ports Ports
 	mu    sync.Mutex
@@ -220,6 +237,7 @@ func (r *portReservation) yield(ports ...int) {
 		if socket, held := r.udp[port]; held {
 			_ = socket.Close()
 			delete(r.udp, port)
+			delete(r.sinks, port)
 		}
 	}
 }
@@ -610,6 +628,20 @@ func (h *Harness) stopNode(signal os.Signal) {
 	}
 	h.retired = append(h.retired, h.node)
 	h.node = nil
+
+	// The node's input ports are unowned from here until restartNode, and an
+	// unowned UDP port is how one scenario's feed reaches another scenario's
+	// node — see portReservation for why that is total rather than partial on
+	// Darwin. The control and public ports stay free: something asserts what
+	// they do while the node is down.
+	portHandover.RLock()
+	defer portHandover.RUnlock()
+	for _, port := range h.nodePorts {
+		if port == h.ports.Control || port == h.ports.Public {
+			continue
+		}
+		h.reservation.reclaimUDP(port)
+	}
 }
 
 // legPorts is the port pair one leg's PTS tap bridges: the port ffmpeg sends

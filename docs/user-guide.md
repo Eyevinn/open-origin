@@ -781,8 +781,15 @@ LIVE_MULTICAST_LOCALADDR=$(ipconfig getifaddr en0) \
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate` |
+| `:8080` (control) | operators only | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `/` (the UI), `/ui.css`, `/preview.jpg` |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s` |
+
+**Opening the UI.** Everything on `:8080` except `/healthz` needs the bearer token when one is
+configured, and that includes the UI page, its stylesheet and its thumbnails. A browser cannot supply
+a bearer token on its own — there is no login page and no `?token=` — so either bind the control
+listener to loopback with no token and reach it directly or over a port-forward, which is the
+default, or put a proxy in front that authenticates you and sets the `Authorization` header. The 401
+you get otherwise says so. `docs/runbook.md` section 9 is the full posture.
 
 The metrics to alert on, in order of usefulness:
 

@@ -260,7 +260,12 @@ type fragmenter struct {
 	writer     api.SegmentWriter
 	wroteStyp  bool
 	tfdt       uint64
-	sequence   uint32
+
+	// frag is which fragment of the open segment is being accumulated, counted
+	// from zero and reset by openSegment. It is one half of the mfhd sequence
+	// number; the grid position is the other half, and neither half is a count
+	// of what this fragmenter has already written — see sequenceNumber.
+	frag int64
 
 	// chunk holds the samples of the fragment being accumulated. A fragment is
 	// flushed when it reaches framesPerChunk samples, so one moof plus mdat is
@@ -295,6 +300,18 @@ type fragmenter struct {
 	// from the stream rather than read off the grid.
 	chunkTicks int64
 	framesPer  int64
+
+	// segTicks is d in this track's timescale, and chunksPer is the most
+	// fragments a position can hold: ceil(segTicks / (framesPer · frameDuration)),
+	// derived from the same two numbers the cut itself uses and so exact rather
+	// than nominal. Nominal would be wrong by a whole fragment wherever the chunk
+	// target is not a whole number of frames — 500 ms at 25 fps floors to 12 of
+	// the 12.5 it asks for, so a 2 s position holds five fragments and not four.
+	//
+	// chunksPer is the stride the mfhd sequence numbers of consecutive positions
+	// are laid out on. See sequenceNumber.
+	segTicks  int64
+	chunksPer int64
 
 	// lastDuration is the most recent measured sample duration. It is the only
 	// fallback this file has, and it is used in exactly two places where no
@@ -848,6 +865,12 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 			// is not a chunk.
 			f.framesPer = 1
 		}
+		// The fragment count a position holds follows from the frame count a
+		// fragment holds, so it is frozen here rather than recomputed per
+		// position: a later sample measuring a different duration would move the
+		// stride under sequence numbers already written.
+		chunk := f.framesPer * duration
+		f.chunksPer = (f.segTicks + chunk - 1) / chunk
 	}
 
 	sample := *f.held
@@ -1013,6 +1036,8 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	}
 
 	f.writer, f.openSeg, f.wroteStyp = writer, seg, false
+	f.segTicks = trackGrid.SegmentDuration
+	f.frag = 0
 	f.tfdt = uint64(firstDTS)
 	f.chunk, f.chunkEnd = nil, 0
 	f.segEnd, f.segSamples, f.lastPayload = 0, 0, nil
@@ -1133,8 +1158,7 @@ func (f *fragmenter) flushChunk() error {
 		return nil
 	}
 
-	f.sequence++
-	fragment, err := mp4.CreateFragment(f.sequence, defaultTrackID)
+	fragment, err := mp4.CreateFragment(f.sequenceNumber(), defaultTrackID)
 	if err != nil {
 		return fmt.Errorf("packager: creating a fragment for %s: %w", f.spec.ID, err)
 	}
@@ -1161,8 +1185,73 @@ func (f *fragmenter) flushChunk() error {
 	}
 
 	f.tfdt += f.chunkDuration()
+	f.frag++
 	f.chunk, f.chunkEnd = nil, 0
 	return nil
+}
+
+// sequenceNumber is the mfhd sequence_number of the fragment about to be
+// written: a function of where its segment sits on the wall-clock grid and of
+// which fragment of that segment it is, and of nothing else.
+//
+// A running counter — what this was — makes the field a function of how many
+// fragments this fragmenter has already emitted, so two nodes producing the same
+// position emit different bytes and byte-identity fails at the CMAF wrapper
+// however exactly the media path agrees (PKG-15, HA-8). It is the same fact
+// ARC-3 needs from the other side: a position regenerated from the timeline over
+// an empty store is the position that was served live, and "except for four
+// bytes per fragment" is not a regeneration invariant, it is a caveat on one.
+//
+// Laying the numbers out on a stride of chunksPer per position gives the same
+// position the same numbers on any node, at any uptime, after any restart, while
+// leaving them increasing across the track the way ISO/IEC 14496-12 asks a
+// fragment sequence number to be. The stride is what makes those two properties
+// one thing rather than a trade: chunksPer bounds the fragments a position can
+// hold, so a position's numbers never reach the next position's.
+//
+// # The stride is a prediction, and the modulo is what happens when it is wrong
+//
+// chunksPer is frozen from the first sample duration this track measured (see
+// emitHeld), because a stride that moved would move the numbering under fragments
+// already written. So it is a claim about the future: this position holds at most
+// framesPer·chunksPer samples. At the default grid that is 60 against a nominal
+// 50 — twenty per cent of headroom, which no jitter reaches and which a genuine
+// frame-rate change would blow through. Such a change is supposed to be
+// unreachable from here, because the rate is in the SPS VUI and a new parameter
+// set opens a new Configuration with a new fragmenter; "supposed to be" is the
+// part this line does not rely on.
+//
+// The index is therefore reduced into the position's own block rather than
+// trusted to stay inside it. Both outcomes are wrong and they are not equally
+// wrong: a number repeated inside one segment is a defect a client meets while
+// reading one fragment run, and a number that reached into the next position is
+// two *different* segments claiming the same fragment — which is the collision
+// the whole layout exists to make impossible, and the one an assembler has no way
+// to see. Containing it costs one operator and no headroom, so the layout keeps
+// the property it advertises even where the prediction under it does not hold.
+//
+// It is deliberately not an error. Refusing the fragment would take a channel off
+// air over a metadata field nothing in the segment depends on, which is the trade
+// ADR-0012 answers in the other direction everywhere else in this tree.
+//
+// The field is 32 bits and a grid position is a wall-clock one — 2 s positions
+// counted from 1970 are past 8·10^8 already — so the layout rolls over, and it
+// is the position that is reduced rather than the product. That is what keeps the
+// numbers inside one segment increasing: reducing the product instead would put
+// the rollover wherever the multiplication happened to land, which is between two
+// chunks of one segment once per period.
+func (f *fragmenter) sequenceNumber() uint32 {
+	stride := f.chunksPer
+	if stride < 1 {
+		// No fragment has been measured yet, which is a position holding its
+		// whole media in one fragment. One per position is the honest stride.
+		stride = 1
+	}
+	positions := int64(math.MaxUint32) / stride
+	// Grid positions are signed: a stream anchored before the availability start
+	// legitimately sits below zero, and Go's % keeps that sign.
+	position := ((f.openSeg % positions) + positions) % positions
+	return uint32(position*stride+f.frag%stride) + 1
 }
 
 // defaultTrackID is the mp4 track ID every init segment's single trak carries.

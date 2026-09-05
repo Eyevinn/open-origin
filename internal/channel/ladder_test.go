@@ -387,7 +387,12 @@ func TestARenditionWhoseIDRsMissTheGridFailsTheChannel(t *testing.T) {
 	// other legs hold because a cadence is locked on two agreeing intervals, and
 	// three IDRs two seconds apart is most of a six-second capture: the fixture has
 	// to have segments left to open once the lock exists.
-	units := withCadencePhase(ladderFixture(readFixture(t)), "v540", 25, 12)
+	// Three passes of the capture, because the phase verdict is now a run of
+	// sapMissesForDefect consecutive segments and the capture is three segments
+	// long — of which the first is the join and the second is where the cadence
+	// locks. A misconfigured encoder misses every boundary, so the run costs it
+	// three more segments and no waiting beyond them.
+	units := withCadencePhase(repeated(ladderFixture(readFixture(t)), 3), "v540", 25, 12)
 
 	err := drainFixture(t, options, units)
 	if err == nil {

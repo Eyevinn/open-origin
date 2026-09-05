@@ -109,6 +109,56 @@ func payloadInstant(t *testing.T, record timelineRecord, field string) time.Time
 	return instant
 }
 
+// fillerAlarmLine is the max-filler transition the detector announces when it
+// declares a channel dead (internal/channel's declareDead).
+var fillerAlarmLine = regexp.MustCompile(
+	`msg="the channel has been wholly on filler past its maximum[^"]*" channel=(\S+) ` +
+		`at=(\S+) since=(\S+) elapsed=(\S+) `)
+
+// fillerAlarm is the newest max-filler alarm in the node's log: the span the
+// deadline was counted over, as an interval and as two instants.
+type fillerAlarm struct {
+	// At and Since are the span's ends as the wall clock will admit them, and
+	// they are what a reader correlates against filler.opened or another node's
+	// log. Their difference is *not* Elapsed — see Elapsed.
+	At, Since time.Time
+
+	// Elapsed is how long the channel had been wholly on filler, as the node
+	// measured it. It is the reading the deadline was applied to and the only
+	// one an assertion about the deadline may use: the detector compares two
+	// instants it took from its clock, Go's instants carry a monotonic reading
+	// that their comparisons prefer, and no rendering of an instant can show it.
+	// Subtracting At and Since instead measures the same span through a wall
+	// clock that NTP is slewing underneath it, which at the few tens of ppm that
+	// is ordinary comes out a millisecond or so short over 30 s — every time,
+	// far too small to see and far too systematic to be jitter. That is #62.
+	Elapsed time.Duration
+}
+
+// readFillerAlarm reads the newest max-filler alarm out of the node's log.
+//
+// A missing line is a retry rather than a failure: the gauge and the line are
+// written on one tick, but the gauge is scraped over HTTP and a scrape can land
+// between the two.
+func readFillerAlarm(t *testing.T, h *Harness) (alarm fillerAlarm, found bool) {
+	t.Helper()
+	for _, line := range strings.Split(processText(h.node), "\n") {
+		fields := fillerAlarmLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if fields == nil {
+			continue
+		}
+		at, atErr := time.Parse(time.RFC3339Nano, fields[2])
+		since, sinceErr := time.Parse(time.RFC3339Nano, fields[3])
+		elapsed, elapsedErr := time.ParseDuration(fields[4])
+		if atErr != nil || sinceErr != nil || elapsedErr != nil {
+			t.Fatalf("a max-filler alarm line did not parse (at=%v since=%v elapsed=%v):\n%s",
+				atErr, sinceErr, elapsedErr, line)
+		}
+		alarm, found = fillerAlarm{At: at, Since: since, Elapsed: elapsed}, true
+	}
+	return alarm, found
+}
+
 // waitForFillerState is the switchover observation, and it returns both readings
 // the criterion asks for: when the metric flipped, as this process saw it, and
 // the filler.opened record the channel wrote.
@@ -929,12 +979,29 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 // the deliberate limit beside it, in one file because the second is only
 // meaningful against the first.
 //
-// The alarm arm measures from filler.opened, which is the instant the deadline
-// is counted from, and bounds it above and below: a gauge that flipped early
-// would be alarming on a channel inside its allowance, and one that flipped
-// late is the alarm not working. The detector polls twice a segment, so the
-// window is [maxDuration, maxDuration + d/2] and the criterion's 30–32 s
-// contains it.
+// The alarm arm measures from the instant the channel went wholly on filler to
+// the instant the bound was reached, and bounds the interval above and below: a
+// gauge that flipped early would be alarming on a channel inside its allowance,
+// and one that flipped late is the alarm not working. The detector polls twice a
+// segment, so the window is [maxDuration, maxDuration + d/2] and the criterion's
+// 30–32 s contains it.
+//
+// The interval is the one the node reports having measured, off the alarm line
+// the detector writes, and not a subtraction this process performs (#62). It
+// used to be `time.Now()` minus the log instant of filler.opened, which added a
+// scrape of the gauge and a log write to a reading that was already wrong: the
+// deadline is applied to two instants the node took from its clock, Go compares
+// those on their monotonic readings, and every way of writing an instant down —
+// this test's, the timeline's, the log's — can only write the wall one. NTP
+// slews the two apart at a few tens of ppm, so a 30 s monotonic span reads back
+// as a millisecond short of 30 s of wall clock, every run. A tolerance wide
+// enough to absorb that would be a tolerance on the difference between two
+// clocks, and would grow with the deadline it was protecting.
+//
+// So the assertion is on the duration, and the instants the line carries beside
+// it are held to two things this process can check independently: the span
+// cannot have begun before filler.opened says it did, and the two of them have
+// to describe the interval the node reported to within far more than the slew.
 //
 // The partial arm asserts the thing #6 argued for and chose: max-filler
 // measures the *wholly* on-filler span, so a channel with live video and filled
@@ -960,8 +1027,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		h.cutLeg("hi")
 		h.cutLeg("mid")
 		_, opened := waitForFillerState(t, h)
-		openedAt := opened.Logged
-		var alarmedAt time.Time
+		var announced fillerAlarm
 		h.WaitFor(deadline+3*segment, "the max-filler alarm", func() (bool, string, error) {
 			alarm, ok, metrics, err := h.metric(alarmKey)
 			if err != nil || !ok {
@@ -970,21 +1036,40 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 			if alarm != 1 {
 				return false, fmt.Sprintf("alarm=%.0f", alarm), nil
 			}
-			// The alarm's own instant comes from the node's log rather than
-			// from this process's clock: the gauge is read by polling, and a
-			// poll interval added to a 30 s deadline is a measurement of the
-			// poll.
-			alarmedAt = time.Now()
+			var logged bool
+			if announced, logged = readFillerAlarm(t, h); !logged {
+				return false, "alarm=1 with no max-filler line logged yet", nil
+			}
 			return true, "alarm=1", nil
 		})
-		elapsed := alarmedAt.Sub(openedAt)
-		if elapsed < deadline {
-			t.Fatalf("the max-filler alarm fired %s after filler.opened, inside the %s allowance", elapsed, deadline)
+		// The floor under the span, and the one end of it this process can place
+		// without taking the node's word for it: the channel cannot have been
+		// declared wholly on filler before the span containing it opened. Without
+		// this the whole reading would be the detector's own, and a span start
+		// stamped at the wrong instant would read as a pass.
+		if announced.Since.Before(opened.At) {
+			t.Fatalf("the channel was wholly on filler at %s, before the span opened at %s",
+				announced.Since, opened.At)
 		}
-		if elapsed > deadline+2*segment {
-			t.Fatalf("the max-filler alarm fired %s after filler.opened, past %s", elapsed, deadline+2*segment)
+		// And the instants describe the interval. A second is four orders of
+		// magnitude above the wall-versus-monotonic slew this deliberately does
+		// not measure, so what it catches is an instant rendered wrongly rather
+		// than a clock disagreeing.
+		if rendered := announced.At.Sub(announced.Since); (rendered - announced.Elapsed).Abs() > time.Second {
+			t.Fatalf("the alarm reports %s on filler but its instants %s..%s span %s",
+				announced.Elapsed, announced.Since, announced.At, rendered)
 		}
-		t.Logf("the alarm fired %s after filler.opened (deadline %s, detector tick %s, poll 100ms)", elapsed, deadline, segment/2)
+		if announced.Elapsed < deadline {
+			t.Fatalf("the max-filler alarm fired %s after the channel went wholly on filler, inside the %s allowance",
+				announced.Elapsed, deadline)
+		}
+		if announced.Elapsed > deadline+2*segment {
+			t.Fatalf("the max-filler alarm fired %s after the channel went wholly on filler, past %s",
+				announced.Elapsed, deadline+2*segment)
+		}
+		t.Logf("the alarm fired %s after the channel went wholly on filler at %s (deadline %s, detector tick %s); its instants span %s and the filler span opened %s before it",
+			announced.Elapsed, announced.Since, deadline, segment/2,
+			announced.At.Sub(announced.Since), announced.Since.Sub(opened.At))
 
 		// No fifth state, by design: the channel is still publishing slate, so
 		// it stays FILLER and the gauge is what carries the verdict. This is

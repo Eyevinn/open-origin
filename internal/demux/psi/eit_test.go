@@ -174,26 +174,22 @@ func TestAPresentFollowingSectionNamesItsEvent(t *testing.T) {
 		t.Errorf("section 0 of table 0x4e is the present event of this transport stream, got actual=%v following=%v",
 			parsed.Actual, parsed.Following)
 	}
-	if parsed.ServiceID != 1 || parsed.TransportStreamID != 1 || parsed.OriginalNetworkID != 0xFF01 {
-		t.Errorf("the section names service %d on stream %d of network 0x%04x, want 1, 1, 0xff01",
-			parsed.ServiceID, parsed.TransportStreamID, parsed.OriginalNetworkID)
+	if parsed.ServiceID != 1 {
+		t.Errorf("the section names service %d, want 1", parsed.ServiceID)
 	}
 	if len(parsed.Events) != 1 {
 		t.Fatalf("the section carries %d events, want 1", len(parsed.Events))
 	}
 
 	event := parsed.Events[0]
-	if event.ID != 0x1234 || event.Name != "Rapport" || event.Text != "Nyheter" || event.Language != "swe" {
-		t.Errorf("event %d is %q / %q in %q", event.ID, event.Name, event.Text, event.Language)
+	if event.ID != 0x1234 || event.Name != "Rapport" {
+		t.Errorf("event %d is named %q, want 0x1234 \"Rapport\"", event.ID, event.Name)
 	}
 	if want := date(1982, time.September, 6).Add(20 * time.Hour); !event.Start.Equal(want) {
 		t.Errorf("the event starts %s, want %s", event.Start.Format(time.RFC3339), want.Format(time.RFC3339))
 	}
 	if event.Duration != 90*time.Minute {
 		t.Errorf("the event runs %v, want an hour and a half", event.Duration)
-	}
-	if event.RunningStatus != 4 {
-		t.Errorf("the event's running_status is %d, want 4 (running)", event.RunningStatus)
 	}
 	if !parsed.At.Equal(parsedAt) {
 		t.Errorf("the parse is stamped %v, want the instant it was handed", parsed.At)
@@ -216,8 +212,10 @@ func TestTheFollowingEventIsTheOtherSection(t *testing.T) {
 	if !parsed.Following {
 		t.Error("section 1 of a present/following table is the following event")
 	}
-	if parsed.Events[0].Text != "" {
-		t.Errorf("an event with no description has text %q", parsed.Events[0].Text)
+	// The descriptor above carries no description, and its name still comes
+	// through: the empty second length is walked past rather than refused.
+	if got := parsed.Events[0].Name; got != "Kulturnyheterna" {
+		t.Errorf("an event with no description is named %q, want \"Kulturnyheterna\"", got)
 	}
 }
 
@@ -415,7 +413,7 @@ func FuzzParseEITPF(f *testing.F) {
 			t.Fatalf("%d events came out of a %d-byte section", len(parsed.Events), len(section))
 		}
 		for _, event := range parsed.Events {
-			if len([]rune(event.Name))+len([]rune(event.Text)) > len(section) {
+			if len([]rune(event.Name)) > len(section) {
 				t.Fatalf("event %d's text is longer than the %d-byte section that carried it",
 					event.ID, len(section))
 			}

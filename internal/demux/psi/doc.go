@@ -48,5 +48,5 @@
 // than pretending to be both. An EIT event is an "Event" here only in the DVB
 // sense of the table's own field names; the timeline overlay CONTEXT.md calls an
 // Event is a different thing, and the schedule entry this table describes is a
-// "Program" there (DEMUX-12).
+// "Programme" there (DEMUX-12).
 package psi

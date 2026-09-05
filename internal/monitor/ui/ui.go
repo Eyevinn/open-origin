@@ -70,7 +70,6 @@ func Render(w io.Writer, data any) error {
 var funcs = template.FuncMap{
 	"ago":       ago,
 	"stamp":     stamp,
-	"seconds":   seconds,
 	"millis":    millis,
 	"freshness": freshness,
 	"bitrate":   bitrate,
@@ -121,7 +120,10 @@ func stamp(instant string) string {
 	return at.UTC().Format("2006-01-02 15:04:05Z")
 }
 
-// seconds renders a freshness or a duration already expressed in seconds.
+// seconds renders a duration already expressed in seconds. It is freshness's
+// body rather than a template function of its own: a template that reached a
+// raw seconds value would be a template rendering a zero the snapshot meant as
+// an absence.
 func seconds(value float64) string { return short(time.Duration(value * float64(time.Second))) }
 
 // freshness renders how long ago a track last completed a segment. It takes the

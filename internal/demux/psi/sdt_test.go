@@ -86,22 +86,12 @@ func TestACapturedSDTSectionNamesItsService(t *testing.T) {
 	if !parsed.Actual {
 		t.Error("table_id 0x42 describes the transport stream it arrived on")
 	}
-	if parsed.TransportStreamID != 1 || parsed.OriginalNetworkID != 0xFF01 {
-		t.Errorf("the section names transport stream %d on network 0x%04x, want 1 on 0xff01",
-			parsed.TransportStreamID, parsed.OriginalNetworkID)
-	}
 	if len(parsed.Services) != 1 {
 		t.Fatalf("the SDT names %d services, want 1", len(parsed.Services))
 	}
 	if got := parsed.Services[0]; got.ID != 1 || got.Provider != "FFmpeg" || got.Name != "Service01" {
 		t.Errorf("the SDT names service %d as %q from %q, want service 1 as \"Service01\" from \"FFmpeg\"",
 			got.ID, got.Name, got.Provider)
-	}
-	// 4 is "running". A monitor showing a service name for a service the
-	// multiplex says is off-air is answering a different question than the one
-	// it was asked (MON-5).
-	if got := parsed.Services[0].RunningStatus; got != 4 {
-		t.Errorf("the service's running_status is %d, want 4 (running)", got)
 	}
 	if !parsed.At.Equal(parsedAt) {
 		t.Errorf("the parse is stamped %v, want the instant it was handed", parsed.At)
@@ -123,10 +113,6 @@ func TestAnSDTNamesEveryServiceInItsLoop(t *testing.T) {
 	}
 	if parsed.Services[0].Name != "Kanal 1" || parsed.Services[1].Name != "Kanal 2" {
 		t.Errorf("the services are named %q and %q", parsed.Services[0].Name, parsed.Services[1].Name)
-	}
-	if parsed.Services[1].RunningStatus != 1 {
-		t.Errorf("the second service's running_status is %d, want 1 (not running)",
-			parsed.Services[1].RunningStatus)
 	}
 }
 

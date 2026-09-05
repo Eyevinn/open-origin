@@ -48,10 +48,14 @@ import (
 // So the rule is narrower than "delete what the log cannot vouch for", and it
 // is three rules rather than one:
 //
-//   - a pack with **no commit footer** is unlinked. It holds only positions the
-//     hot ring still has, no reader can address it (Decision 13), and a crash
-//     mid-partition needs an unlink rather than a repair pass. This is the half
-//     the first version already had right.
+//   - a pack with **no commit footer** is unlinked. No reader can address it
+//     (Decision 13), and an unfinished partition needs an unlink rather than a
+//     repair pass. This is the half the first version already had right. Since
+//     #57 it also *means* more than it did: a draining process seals its own
+//     open packs (Spill.CommitOpenPacks), so a footerless pack here is a run
+//     that did not finish draining rather than the ordinary residue of a clean
+//     stop — counted apart as Reclamation.Unfinished, and said out loud by the
+//     composition root, but still only unlinked.
 //   - a **committed** pack under a channel this node **still has configured** is
 //     kept: left on the volume so its positions keep serving, and its bytes
 //     credited to Spill.total so the ceiling stays true. It is then evicted by
@@ -108,9 +112,14 @@ Media below this file is written as {channel}/{configID}/{track}/{partition}.pac
 At startup fluxpackr keeps every pack that carries a commit footer and belongs to
 a channel this node still has configured: those packs go on being served, their
 bytes are counted against node.segdir_quota, and they leave later on the ordinary
-live-window policy. It deletes the rest — a pack with no footer, which is a crash
-mid-partition and holds nothing a reader can address, and any pack under a
-channel that is no longer in the configuration.
+live-window policy. It deletes the rest — a pack with no footer, which holds
+nothing a reader can address, and any pack under a channel that is no longer in
+the configuration.
+
+A process that drains on SIGTERM or SIGINT writes the footers of the packs it
+still had open, so a footerless pack under a configured channel means the
+previous run did not finish draining: it was killed, it crashed, or this volume
+refused the write. That is logged as a warning at the next start.
 
 fluxpackr deletes only files matching that layout, and only in a directory
 holding this marker. Do not keep anything else here.
@@ -135,6 +144,23 @@ type Reclamation struct {
 	// segment this run writes rather than from the first partition it rolls.
 	Kept      int
 	KeptBytes int64
+
+	// Unfinished is the subset of Packs that were unlinked for having no commit
+	// footer under a channel this node still has configured — as against the
+	// rest, which are the packs of a channel that has left the configuration and
+	// say nothing about how the previous run ended.
+	//
+	// It is counted apart because since #57 the two mean different things. A
+	// draining process seals its open packs (Spill.CommitOpenPacks), so a
+	// footerless pack is no longer the ordinary residue of a clean stop: it is
+	// evidence that the previous run did not reach the end of its drain — a
+	// SIGKILL, an OOM kill, a panic, or a volume that would not take a footer.
+	// That is worth saying out loud, and it is worth saying *only* about these
+	// packs; folded into Packs it would be said on every start that dropped a
+	// removed channel's media, which is an operator doing exactly what they
+	// meant to.
+	Unfinished      int
+	UnfinishedBytes int64
 
 	// Foreign is how many entries did not match the layout and were therefore
 	// left strictly alone. A non-zero count is worth an operator's attention
@@ -407,6 +433,12 @@ func (w *sweep) pack(path string, entry os.DirEntry) bool {
 		return false
 	}
 
+	// Whether this pack is evidence of a run that never finished draining, or
+	// merely media of a channel an operator removed. Only the first is a
+	// statement about the previous process, and only a channel this node still
+	// has configured can make it: under a removed channel every pack is unlinked
+	// whatever its footer says, so a footerless one there says nothing.
+	unfinished := false
 	if w.keepCommitted {
 		committed, commitErr := packCommitted(path)
 		if commitErr != nil {
@@ -421,6 +453,7 @@ func (w *sweep) pack(path string, entry os.DirEntry) bool {
 			w.keep(path, entry, info.Size())
 			return false
 		}
+		unfinished = true
 	}
 
 	if err = os.Remove(path); err != nil {
@@ -429,6 +462,10 @@ func (w *sweep) pack(path string, entry os.DirEntry) bool {
 	}
 	w.result.Packs++
 	w.result.Bytes += info.Size()
+	if unfinished {
+		w.result.Unfinished++
+		w.result.UnfinishedBytes += info.Size()
+	}
 	return true
 }
 
