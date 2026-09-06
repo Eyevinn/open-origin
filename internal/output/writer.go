@@ -514,9 +514,14 @@ func (w *Writer) RecordMissing(event api.SegmentsMissing) error {
 //
 // It is here for RecordMissing's reason and shares its posture exactly: the
 // frozen writer interface decides protocol shape, and a concealed position is a
-// channel-level fact about the packaging that no protocol renders. Nothing on
-// the read side reads these rows — a short position is legal in both manifest
-// views — so this is where the fact stops being only a counter.
+// channel-level fact about the packaging rather than a protocol's. No marker
+// renders from these rows — a short position is legal in both manifest views —
+// but internal/hls does read one number from them: a position concealed short
+// is listed at nominal minus the row's shortfall, because EXTINF is the
+// segment's duration and the grid's figure advertised a quarter second as 2 s
+// (#70). It reads the row through timing.Shortfalls and never the bytes, which
+// is what keeps the playlist a pure function of the log (ARC-3). This is where
+// the fact stops being only a counter.
 func (w *Writer) RecordConcealed(event api.SegmentConcealed) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -183,6 +184,65 @@ func (f *fragmenter) truncate(seg int64) error {
 	return nil
 }
 
+// loseHead answers for a position whose head was lost: a unit that would open a
+// segment and is not a sync sample (#70).
+//
+// Every video position starts on a sync sample — the anchor is an IDR, the
+// sink's checkSegmentStart judges the boundary units, and the demux derives
+// RandomAccess from the bitstream (an IDR for AVC, an IRAP for HEVC) — so a
+// non-sync unit that would open one means the position's head, its IDR
+// included, fell to datagram loss, and every unit from here to the next sync
+// sample references a picture that is not there. The sink lets a join or a
+// resumption through mid-GOP on purpose (ADR-0012: degraded rather than fatal),
+// and this is where degraded is decided. Audio never arrives here: every audio
+// unit is a sync sample, so the rule is video-only in effect with no kind check.
+//
+// Measured before this existed (#70, a 500 ms flap): the position opened on its
+// first surviving P-frame at .48, eleven undecodable frames were published ahead
+// of the slate's IDR, every boundary carried a 0.52 s hole, the shortfall was
+// recorded as 1.08 s over a position with nothing decodable in it, and hls.js
+// and dash.js both stalled.
+//
+// The whole position is dropped, a later sync sample included. Opening late on
+// one is the shape #70 measured as the stall — a hole at the boundary no HLS
+// tag can state and hls.js's maxBufferHole will not cross — and a decision taken
+// at the first unit is the same on every node (HA-4). What covers the position
+// is then the policy's, from the position's start:
+//
+//   - splice: the whole position from the generator. The segment is opened here
+//     with its tfdt at d·N and nothing covered, so conceal measures a shortfall
+//     of the whole position and lays the run from its start — one segment and one
+//     row, whose shortfall is d.
+//   - short, and pad, which has no picture *from this position* to hold: nothing
+//     decodable, so nothing is opened. The position is judged missing by whichever
+//     comes first — the next completion's jump-over rule or the deadline backstop
+//     (closeSegment, completeOverdue) — which is EXT-X-GAP and a 404 (PKG-5)
+//     rather than a corrupt segment: GEN-8's own rule for a position with nothing
+//     decodable.
+func (f *fragmenter) loseHead(gu timing.GridUnit) error {
+	f.damagedSeg = gu.Segment
+	if f.packager.policy != PolicySplice || f.packager.conceal == nil {
+		return nil
+	}
+
+	trackGrid, err := gu.Grid.Track(f.spec.Timescale)
+	if err != nil {
+		return fmt.Errorf("packager: placing segment %d of %s: %w", gu.Segment, f.spec.ID, err)
+	}
+	start := trackGrid.PresentationStart(gu.Segment)
+	if err := f.openSegment(gu, start); err != nil {
+		if !archiveRefused(err) {
+			return err
+		}
+		f.abandon(gu.Segment, err)
+		return nil
+	}
+	// openSegment clears the damage; this position is damaged from its start,
+	// and its covered-through instant is that start.
+	f.segEnd, f.segStart, f.damagedSeg = start, start, gu.Segment
+	return nil
+}
+
 // conceal applies the policy to the open segment, immediately before it is
 // completed. It is the whole of the decision point.
 //
@@ -192,11 +252,14 @@ func (f *fragmenter) truncate(seg int64) error {
 // reading would call every healthy B-frame segment short by the reorder depth.
 // segEnd is the running maximum the same arithmetic already keeps per chunk.
 func (f *fragmenter) conceal() error {
-	if f.segSamples == 0 {
+	if f.segSamples == 0 && f.damagedSeg != f.openSeg {
 		// Nothing decodable ever reached this position, so there is nothing to
-		// continue and nothing to be short of. It is completed empty rather than
-		// filled — an invented position is not a position — and the backstop
-		// records it as a missing span the way it records any other.
+		// continue and nothing to be short of. It is released unpublished rather
+		// than filled — an invented position is not a position — and the backstop
+		// records it as a missing span the way it records any other (see
+		// closeSegment). A position loseHead opened is the exception: it holds
+		// nothing *because* its head was lost, its segEnd is its own start, and
+		// the shortfall below is the whole of it.
 		return nil
 	}
 
@@ -206,8 +269,24 @@ func (f *fragmenter) conceal() error {
 		// failed loudly on. There is no boundary to measure against.
 		return nil
 	}
-	end := trackGrid.PresentationStart(f.openSeg) + trackGrid.SegmentDuration
-	if f.segEnd >= end {
+	start := trackGrid.PresentationStart(f.openSeg)
+	end := start + trackGrid.SegmentDuration
+
+	// Two shortfalls, one row. The tail is where the media stopped before the
+	// boundary, and it is what the policy covers. The head is where the media
+	// began after the boundary — a position whose opening frames were lost
+	// opens late, which every audio unit can do since every one is a sync
+	// sample — and no policy covers it, but the row states it: #70 read a row
+	// saying 0.72 s was missing over a segment holding 0.47 s, because only the
+	// tail had been counted. The head is judged the way lostFrames judges a
+	// step, against the measured frame duration, so audio's ordinary first
+	// frame a few ticks past d·N is not a head.
+	tail := max(end-f.segEnd, 0)
+	head := int64(0)
+	if f.segSamples > 0 && f.lastDuration > 0 && f.segStart-start >= f.lastDuration {
+		head = f.segStart - start
+	}
+	if head == 0 && tail == 0 {
 		return nil
 	}
 
@@ -219,10 +298,8 @@ func (f *fragmenter) conceal() error {
 	if policy == "" || f.packager.conceal == nil {
 		policy = PolicyShort
 	}
-	if err := f.recordConcealed(policy, end-f.segEnd); err != nil {
-		return err
-	}
-	if policy == PolicyShort {
+	f.stageConcealed(policy, head+tail)
+	if policy == PolicyShort || tail == 0 {
 		return nil
 	}
 
@@ -274,29 +351,44 @@ func (f *fragmenter) conceal() error {
 	return nil
 }
 
-// recordConcealed puts one concealed position on the timeline: the row that
-// makes GEN-8's choice visible instead of leaving it to a counter.
+// stageConcealed settles the row for the open position: the shortfall the
+// arithmetic measured and the answer that was applied to it, both of which are
+// decided here and not when the frames land. A generator that then hands back
+// fewer frames than the span needed has published short, which is what the
+// seam's own contract says returning nothing means, and the row already says
+// the media stopped this far short.
 //
-// It is appended before the concealing frames are asked for rather than after
-// they land, because what the row states is the shortfall the arithmetic
-// measured and the answer that was applied to it — both of which are settled
-// here. A generator that then hands back fewer frames than the span needed has
-// published short, which is what the seam's own contract says returning nothing
-// means, and the row already says the media stopped this far short.
+// Settled here, appended by recordConcealed once the archive has accepted the
+// completion. The two are apart because the row now renders — internal/hls
+// reads it for EXTINF (#70) — and a row for a completion the archive refuses
+// would state a duration for bytes the origin never serves: a real flicker
+// completing short behind a position the fill had already published was
+// exactly that, and the playlist advertised 0.6 s over two seconds of slate.
 //
 // The shortfall crosses into wall-clock time here and not on the wire, because
 // this is the one place that holds both the tick count and the timescale it is
 // counted in.
-func (f *fragmenter) recordConcealed(policy Policy, shortfall int64) error {
+func (f *fragmenter) stageConcealed(policy Policy, shortfall int64) {
 	if f.packager.concealed == nil || f.spec.Timescale <= 0 {
-		return nil
+		return
 	}
-	return f.packager.concealed.RecordConcealed(api.SegmentConcealed{
+	f.concealed = &api.SegmentConcealed{
 		ConfigID:  f.configID,
 		Track:     f.spec.ID,
 		Position:  f.openSeg,
 		Policy:    api.ConcealPolicy(policy),
 		Shortfall: time.Duration(shortfall) * time.Second / time.Duration(f.spec.Timescale),
-		Concealed: f.packager.clk.Now(),
-	})
+	}
+}
+
+// recordConcealed appends the staged row, if any, for a completion the archive
+// accepted. abandon drops the row with the segment.
+func (f *fragmenter) recordConcealed() error {
+	row := f.concealed
+	f.concealed = nil
+	if row == nil {
+		return nil
+	}
+	row.Concealed = f.packager.clk.Now()
+	return f.packager.concealed.RecordConcealed(*row)
 }

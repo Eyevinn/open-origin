@@ -172,12 +172,22 @@ import "time"
 	][0] | #Duration
 
 	// hysteresis is how long a recovered track must keep delivering before the
-	// fill ends (GEN-7's debounce). Without it a source that drops one segment in
-	// three flaps the channel between live and filler at the rate of the fault,
+	// fill ends (GEN-7's debounce), and the minimum spacing between one track's
+	// transitions in either direction. Without it a source that drops one segment
+	// in three flaps the channel between live and filler at the rate of the fault,
 	// and every transition is a timeline event, a metric edge and — for players
-	// that resynchronise on one — a visible glitch. Five seconds is longer than
-	// any grid this schema's defaults produce, which is the property that matters:
-	// a recovery has to survive at least one full segment before it is believed.
+	// that resynchronise on one — a visible glitch.
+	//
+	// The rule is that real media must have flowed for the whole window: the run
+	// is measured from the first unit stamped after it last broke — a frame the
+	// demux was holding when the input died, flushed at the resume with its
+	// pre-cut stamp, does not start it (#72) — and it is broken by any silence
+	// presence would report on a live track (d minus the poll interval), not only
+	// by a gap that has reached lossTimeout (#71). A return shorter than the
+	// window followed by silence therefore never ends the fill, whatever the gap
+	// between the two thresholds. Five seconds is longer than any grid this
+	// schema's defaults produce, so a recovery survives at least one full segment
+	// before it is believed.
 	//
 	// Zero is legal and means no debounce: the fill ends on the first real unit.
 	// It is a test-shaped value rather than an operational one, so it is permitted
@@ -200,14 +210,18 @@ import "time"
 	appearance: #FillerAppearance
 
 	// gopPolicy is what the packager does when a segment's GOP arrived broken —
-	// a missing reference frame, a PTS gap, a truncated boundary (GEN-8). It is
+	// a missing reference frame, a PTS gap, a truncated boundary, or a boundary
+	// IDR lost so the position has no decodable head (GEN-8, #70). It is
 	// deliberately not a clause of the loss detector above: this decision is made
 	// at segment completion, on a channel whose input is still live, and the only
 	// invariant it serves is that a segment is either valid or not published.
 	//
 	// short publishes what actually decodes and lets the segment be under its
 	// nominal duration; pad repeats the last good frame to the boundary; splice
-	// fills the remainder from the slate generator. short is the default because
+	// fills the remainder from the slate generator. A position with nothing
+	// decodable — its head lost — is slate from its start under splice and is not
+	// published under short or pad, marked missing rather than emitted corrupt.
+	// short is the default because
 	// it is the only one of the three that publishes nothing the encoder did not
 	// send — a short segment is legal in both manifest views, and a player that
 	// cannot tolerate one cannot tolerate a live edge either.

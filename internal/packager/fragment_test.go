@@ -2414,7 +2414,12 @@ func acceleratingUnits() []timing.GridUnit {
 	video, _ := grid.Track(timing.VideoTimescale)
 
 	var units []timing.GridUnit
-	for pts, frame := int64(0), 0; pts < int64(wholeSegments+1)*2*timing.VideoTimescale; frame++ {
+	for pts, frame, opened := int64(0), 0, int64(noSegment); pts < int64(wholeSegments+1)*2*timing.VideoTimescale; frame++ {
+		// A sync sample on every frame that opens a position, whatever the rate
+		// did: that is the closed-GOP contract the sink enforces and the packager
+		// relies on (#70). A position opened on anything else is a lost head, and
+		// is not published.
+		seg := video.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale))
 		units = append(units, timing.GridUnit{
 			Unit: api.MediaUnit{
 				TrackID:      "v720",
@@ -2422,12 +2427,13 @@ func acceleratingUnits() []timing.GridUnit {
 				PTS:          pts,
 				DTS:          pts,
 				ArrivalTS:    packagerEpoch.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale)),
-				RandomAccess: frame%50 == 0,
+				RandomAccess: seg != opened,
 			},
 			Grid:    grid,
 			Anchor:  anchor,
-			Segment: video.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale)),
+			Segment: seg,
 		})
+		opened = seg
 		if frame < 2 {
 			pts += videoStep
 			continue

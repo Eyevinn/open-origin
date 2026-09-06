@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -854,6 +857,11 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 			}
 			t.Logf("%d filler.opened, %d filler.closed, %d into FILLER, %d out of it, over 30s of 500 ms toggling; the state sequence was %v",
 				len(opened), len(closed), into, outOf, states)
+			// The criterion above was met exactly by a run on which both
+			// reference players froze (#70); this is the assertion that can
+			// see what they saw. Before the legs are restored, so the segments
+			// measured are the flap's own.
+			assertShortPositionsHoldTheirEXTINF(t, h, records, "v720", "a-main")
 			// Cut before restoring, because the toggle ends on whichever half of
 			// its cycle the clock ran out in. cutLeg is a no-op on a leg already
 			// cut; restoreLeg on a leg still bound is not — it re-binds a port
@@ -869,6 +877,126 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 			h.Close()
 		})
 	}
+}
+
+// assertShortPositionsHoldTheirEXTINF is #70's playback-shaped assertion, the
+// one the flap criterion could not make: a 500 ms flap met "zero transitions,
+// zero spans" exactly while both reference players froze, because every
+// position had been completed short under GEN-8's default policy and listed at
+// 2.000 over a quarter second of media. For each segment.concealed row
+// answered short whose position the track's playlist still lists, the bytes
+// are fetched behind their init and measured with ffprobe: the media duration
+// must be the URI's EXTINF within one frame, and a video segment's first
+// sample must be a sync sample — the head rule #70 states for the packager,
+// held here on every video segment fetched, because a segment that opens on a
+// non-sync frame is undecodable whatever its EXTINF says.
+//
+// ffprobe is the lane's own dependency (docs/developer-guide.md) and its
+// absence is reported by name rather than passed over, the way the encoder
+// probe treats a missing ffmpeg. A flap that left no short row still listed is
+// reported too: the arm has then measured nothing, and a pass it did not earn
+// would be the criterion's blindness back again.
+func assertShortPositionsHoldTheirEXTINF(t *testing.T, h *Harness, records []timelineRecord, tracks ...string) {
+	t.Helper()
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Logf("ffprobe is not on PATH; #70's media-duration arm measured nothing")
+		return
+	}
+	measured := 0
+	for _, track := range tracks {
+		positions, playlist, err := mediaPositions(h, track)
+		if err != nil {
+			t.Fatalf("reading %s playlist: %v\n%s", track, err, playlist)
+		}
+		listed := make(map[int64]Position, len(positions))
+		for _, position := range positions {
+			listed[position.Number] = position
+		}
+		for _, row := range recordsOfType(records, "segment.concealed") {
+			if row.Payload["track"] != track || row.Payload["policy"] != "short" {
+				continue
+			}
+			number, _ := row.Payload["position"].(float64)
+			position, still := listed[int64(number)]
+			if !still {
+				continue
+			}
+			// A time.Duration on the wire is its nanoseconds.
+			shortfall, _ := row.Payload["shortfall"].(float64)
+			probe := probeSegment(t, h, ffprobe, position)
+			measured++
+			if drift := (probe.duration - position.Duration).Abs(); drift > probe.frame {
+				t.Errorf("%s position %d: EXTINF %s over %s of media in %d samples (shortfall %s): %s apart, and one frame is %s",
+					track, position.Number, position.Duration, probe.duration, probe.samples,
+					time.Duration(shortfall), drift, probe.frame)
+			}
+			if probe.video && !probe.opensOnSync {
+				t.Errorf("%s position %d opens on a non-sync sample: the head of the position was lost and a segment was published on it anyway (#70)",
+					track, position.Number)
+			}
+			t.Logf("%s position %d: EXTINF %s, media %s in %d samples, shortfall %s, opens on a sync sample: %t",
+				track, position.Number, position.Duration, probe.duration, probe.samples, time.Duration(shortfall), probe.opensOnSync)
+		}
+	}
+	if measured == 0 {
+		t.Logf("the flap left no short-concealed position still listed; #70's media-duration arm measured nothing")
+	}
+}
+
+// segmentProbe is what ffprobe says about one segment behind its init: the
+// media duration as the sum of the sample durations — summed rather than
+// last-minus-first, because a reordered stream's packets arrive in decode
+// order — the longest single sample as "one frame", and whether the first
+// sample in decode order is a sync sample.
+type segmentProbe struct {
+	duration, frame time.Duration
+	samples         int
+	video           bool
+	opensOnSync     bool
+}
+
+func probeSegment(t *testing.T, h *Harness, ffprobe string, position Position) segmentProbe {
+	t.Helper()
+	var media []byte
+	for _, target := range []string{position.Init, position.URI} {
+		body, status, err := h.get(h.public, target)
+		if err != nil || status != 200 {
+			t.Fatalf("fetching %s: status=%d err=%v", target, status, err)
+		}
+		media = append(media, body...)
+	}
+	file := filepath.Join(t.TempDir(), fmt.Sprintf("%d.mp4", position.Number))
+	if err := os.WriteFile(file, media, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "packet=codec_type,duration_time,flags", "-of", "csv=p=0", file).Output()
+	if err != nil {
+		t.Fatalf("ffprobe on %s: %v", position.URI, err)
+	}
+	var probe segmentProbe
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Split(line, ",")
+		if len(fields) != 3 {
+			t.Fatalf("ffprobe packet line %q on %s, want codec_type,duration_time,flags", line, position.URI)
+		}
+		seconds, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			t.Fatalf("ffprobe duration %q on %s: %v", fields[1], position.URI, err)
+		}
+		sample := time.Duration(math.Round(seconds * float64(time.Second)))
+		if probe.samples == 0 {
+			probe.video = fields[0] == "video"
+			probe.opensOnSync = strings.Contains(fields[2], "K")
+		}
+		probe.samples++
+		probe.duration += sample
+		probe.frame = max(probe.frame, sample)
+	}
+	if probe.samples == 0 {
+		t.Fatalf("ffprobe found no sample in %s", position.URI)
+	}
+	return probe
 }
 
 // TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive is the

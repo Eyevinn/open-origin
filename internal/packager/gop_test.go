@@ -3,6 +3,7 @@ package packager
 import (
 	"encoding/binary"
 	"encoding/gob"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -971,5 +972,567 @@ func TestTheRecordedPolicyIsTheOneApplied(t *testing.T) {
 				" nothing covered the remainder, so the answer applied was %q",
 				row.Position, row.Policy, api.ConcealShort)
 		}
+	}
+}
+
+// --- the head of a position (#70) -------------------------------------------
+//
+// Every capture above loses frames *inside* a position. #70 lost the frames at
+// the front of one: under a 500 ms flap the boundary IDR and the eleven frames
+// behind it fell in a closed window, the first surviving unit was a P-frame at
+// .48, and the packager opened the position on it — eleven frames referencing a
+// picture that was not there, ahead of the slate's IDR, a 0.52 s hole at every
+// boundary, and a shortfall of 1.08 s recorded for a position with nothing
+// decodable in it. hls.js and dash.js both stalled. No committed capture has
+// that shape, so it is cut from the healthy one rather than recorded into a
+// fifth fixture: position 1's frames [50, 62) are removed and nothing else is,
+// which leaves a run carrying #70's damage class and no other.
+
+// healthyFixture is the undamaged capture; see gop_test.go's opening comment.
+const healthyFixture = "../channel/testdata/units.fixture"
+
+// The cut: position 1's boundary IDR and the eleven frames behind it.
+const (
+	lostHeadFrom = 50
+	lostHeadTo   = 62
+)
+
+// loseTheHead is the healthy capture with position 1's head cut out, together
+// with the payloads of the frames that *did* arrive for that position keyed by
+// frame number — every one of them references the lost IDR, and no policy may
+// publish any of them. It guards what it cuts: the first frame removed has to be
+// a sync sample, or this is a hole and not a lost head.
+func loseTheHead(t *testing.T) ([]api.MediaUnit, map[string]int64) {
+	t.Helper()
+
+	var (
+		units     []api.MediaUnit
+		survivors = map[string]int64{}
+		base      int64
+		seen      bool
+		cutIDR    bool
+	)
+	for _, unit := range readUnitFixture(t, healthyFixture) {
+		if unit.TrackID == "v720" {
+			if !seen {
+				base, seen = unit.DTS, true
+			}
+			frame := (unit.DTS - base) / mpeg2TSFrameStep
+			switch {
+			case frame >= lostHeadFrom && frame < lostHeadTo:
+				cutIDR = cutIDR || (frame == lostHeadFrom && unit.RandomAccess)
+				continue
+			case frame >= lostHeadTo && frame < 2*lostHeadFrom:
+				survivors[string(unit.Payload)] = frame
+			}
+		}
+		units = append(units, unit)
+	}
+	if !cutIDR {
+		t.Fatalf("frame %d of the healthy capture is not a sync sample; the cut is a hole, not a lost head", lostHeadFrom)
+	}
+	if len(survivors) == 0 {
+		t.Fatal("no frame survived the cut; there is nothing for the packager to wrongly publish")
+	}
+	return units, survivors
+}
+
+// packageLostHead runs the cut capture through the real anchoring stage and a
+// packager on one policy, the way packageDamaged does, and returns the writer,
+// the first video position produced and the surviving frames of the damaged one.
+func packageLostHead(t *testing.T, policy Policy) (*recordingWriter, int64, map[string]int64) {
+	t.Helper()
+
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		Missing:   written,
+		Concealed: written,
+		GOPPolicy: policy,
+		Conceal:   newSlateConcealer(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	units, survivors := loseTheHead(t)
+	for _, unit := range placeOnTheGrid(t, units) {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// The capture is three positions exactly — IDRs at frames 0, 50 and 100,
+	// nothing left open at Close — so the run's first position is the one before
+	// the lost head under every policy.
+	produced := written.completed("v720")
+	if len(produced) < 2 {
+		t.Fatalf("the cut run completed %d video positions, want at least the two either side of the cut", len(produced))
+	}
+	return written, produced[0], survivors
+}
+
+// TestNoPolicyOpensAPositionOnANonSyncHead is "never a corrupt segment" at the
+// one place TestNoPolicyPublishesAFrameFromAfterAHole cannot see: the head.
+//
+// Every published video position opens on a sync sample; none of the frames
+// that arrived for the damaged position is published anywhere; and the position
+// *before* it ends where its own media ended — its last frame at its nominal
+// duration rather than stretched across the hole, which is truncate's rule
+// applied at a boundary. Audio is untouched, and that is the whole of "the rule
+// is video-only in effect": every audio unit is a sync sample, so it never fires.
+func TestNoPolicyOpensAPositionOnANonSyncHead(t *testing.T) {
+	for _, policy := range []Policy{PolicyShort, PolicyPad, PolicySplice} {
+		t.Run(string(policy), func(t *testing.T) {
+			written, first, survivors := packageLostHead(t, policy)
+
+			for _, seg := range written.completed("v720") {
+				body, _ := written.segment("v720", seg)
+				samples := allSamples(t, body)
+				if samples[0].Flags != mp4.SyncSampleFlags {
+					t.Errorf("segment %d opens on a non-sync sample; a client decoding"+
+						" from its first sample has no picture to reference", seg)
+				}
+				for i, sample := range samples {
+					if frame, arrived := survivors[string(sample.Data)]; arrived {
+						t.Errorf("segment %d sample %d is the capture's frame %d, which arrived"+
+							" behind a lost IDR and cannot decode", seg, i, frame)
+					}
+				}
+			}
+
+			body, _ := written.segment("v720", first)
+			if got := coveredTicks(t, body); got != videoSegment {
+				t.Errorf("the position before the lost head covers %d ticks, want its whole %d",
+					got, videoSegment)
+			}
+			samples := allSamples(t, body)
+			if last := samples[len(samples)-1]; int64(last.Dur) != videoFrame {
+				t.Errorf("the position before the lost head ends on a frame %d ticks long, want %d"+
+					" — a frame stretched across the hole is the concealed tail ADR-0008 forbids",
+					last.Dur, videoFrame)
+			}
+
+			for _, seg := range []int64{first, first + 1, first + 2} {
+				audio, complete := written.segment("a-main", seg)
+				if !complete {
+					t.Fatalf("audio position %d was never completed; only video lost its head", seg)
+				}
+				if got := len(allSamples(t, audio)); got < 93 {
+					t.Errorf("audio position %d holds %d frames, want a full 93 or 94", seg, got)
+				}
+			}
+		})
+	}
+}
+
+// TestSpliceCoversAPositionWhoseHeadWasLostFromItsStart is GEN-8's own words
+// applied to the head: the whole position from the generator, from the
+// position's start. One segment whose tfdt is d·N, opening on the generator's
+// IDR and covering the full nominal duration; one row whose shortfall is the
+// whole position — #70 recorded 1.08 s for a position with nothing decodable in
+// it, because eleven undecodable frames were counted as coverage.
+func TestSpliceCoversAPositionWhoseHeadWasLostFromItsStart(t *testing.T) {
+	written, first, _ := packageLostHead(t, PolicySplice)
+	sps, pps := fixtureParameterSets(t)
+	seg := first + 1
+
+	body, complete := written.segment("v720", seg)
+	if !complete {
+		t.Fatalf("segment %d was never completed; splice covers the position", seg)
+	}
+	if got := coveredTicks(t, body); got != videoSegment {
+		t.Errorf("segment %d covers %d ticks, want the whole %d", seg, got, videoSegment)
+	}
+	samples := allSamples(t, body)
+	trackGrid, err := fixtureGrid(t).Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := int64(samples[0].DecodeTime), trackGrid.PresentationStart(seg); got != want {
+		t.Errorf("segment %d's tfdt is %d, want the position's own start %d — the slate is"+
+			" laid from .00, not from wherever the first surviving frame fell", seg, got, want)
+	}
+	if samples[0].Flags != mp4.SyncSampleFlags {
+		t.Errorf("segment %d opens on a non-sync sample", seg)
+	}
+	if got := lastSliceHeader(t, samples[0].Data, sps, pps).SliceType; got != avc.SLICE_I {
+		t.Errorf("segment %d opens on slice type %v, want the generator's I slice", seg, got)
+	}
+	for i, sample := range samples[1:] {
+		if sample.Flags == mp4.SyncSampleFlags {
+			t.Errorf("segment %d: frame %d is a second random access point; a slate"+
+				" position is one IDR and a run of P_Skips", seg, i+1)
+		}
+	}
+
+	var rows []api.SegmentConcealed
+	for _, row := range written.concealedOn("v720") {
+		if row.Position == seg {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != 1 {
+		t.Fatalf("position %d has %d segment.concealed rows, want one: %+v", seg, len(rows), rows)
+	}
+	if rows[0].Policy != api.ConcealSplice {
+		t.Errorf("position %d recorded policy %q, want %q", seg, rows[0].Policy, api.ConcealSplice)
+	}
+	if want := 2 * time.Second; rows[0].Shortfall != want {
+		t.Errorf("position %d recorded a shortfall of %v, want the whole %v — nothing"+
+			" that arrived for it was coverage", seg, rows[0].Shortfall, want)
+	}
+	for _, span := range written.missing {
+		t.Errorf("a missing span [%d, %d) was recorded on %s; a spliced position is"+
+			" published, not missing", span.From, span.To, span.Track)
+	}
+	if got, want := written.completed("v720"), []int64{first, first + 1, first + 2}; !slices.Equal(got, want) {
+		t.Errorf("completed video positions %v, want %v", got, want)
+	}
+}
+
+// TestShortAndPadPublishNothingForAPositionWhoseHeadWasLost: nothing in the
+// position decodes — short has nothing to publish and pad has no picture *from
+// this position* to hold — so the position is never opened and is recorded
+// missing like any position nothing was produced for (EXT-X-GAP and a 404,
+// PKG-5), and the next position opens on its own IDR. Under short this was #70's
+// first run: a quarter-second segment advertised as 2 s, and a stall.
+func TestShortAndPadPublishNothingForAPositionWhoseHeadWasLost(t *testing.T) {
+	for _, policy := range []Policy{PolicyShort, PolicyPad} {
+		t.Run(string(policy), func(t *testing.T) {
+			written, first, _ := packageLostHead(t, policy)
+			seg := first + 1
+
+			if written.began("v720", seg) {
+				t.Errorf("segment %d was opened; a position with nothing decodable is not a segment", seg)
+			}
+			if got, want := written.completed("v720"), []int64{first, first + 2}; !slices.Equal(got, want) {
+				t.Errorf("completed video positions %v, want %v — the position after the"+
+					" lost head opens normally on its IDR", got, want)
+			}
+			for _, row := range written.concealedOn("v720") {
+				if row.Position == seg {
+					t.Errorf("position %d recorded concealed by %q; nothing was published to conceal",
+						seg, row.Policy)
+				}
+			}
+
+			var spans []api.SegmentsMissing
+			for _, span := range written.missing {
+				if span.Track == "v720" {
+					spans = append(spans, span)
+				}
+			}
+			if len(spans) == 0 {
+				t.Fatalf("no missing span was recorded for position %d; a renderer would list"+
+					" it bare, which is the 404 hls.js escalates to fatal", seg)
+			}
+			for _, span := range spans {
+				if span.From != seg || span.To != seg+1 {
+					t.Errorf("missing span [%d, %d) recorded, want exactly [%d, %d)",
+						span.From, span.To, seg, seg+1)
+				}
+			}
+		})
+	}
+}
+
+// TestTheBackstopRecordsAPositionWhoseHeadWasLostAsMissing is the second road
+// to the same row. The track goes dead after the lost head, so no later unit
+// arrives to close anything, and PKG-5's deadline backstop finds a position that
+// was never opened: completeOverdue produces nothing, the miss is reported and
+// the span recorded. When the input comes back on an IDR the next position opens
+// normally and closes the span at its own number.
+func TestTheBackstopRecordsAPositionWhoseHeadWasLostAsMissing(t *testing.T) {
+	written := newRecordingWriter()
+	reporter := &recordingReporter{}
+	clock := &steppingClock{at: packagerEpoch}
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     clock,
+		Report:    reporter,
+		Missing:   written,
+		Concealed: written,
+		GOPPolicy: PolicyShort,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	units, _ := loseTheHead(t)
+	placed := placeOnTheGrid(t, units)
+	first := int64(noSegment)
+	for _, unit := range placed {
+		if unit.Unit.TrackID == "v720" {
+			first = unit.Segment
+			break
+		}
+	}
+	if first == noSegment {
+		t.Fatal("the stage placed no video unit")
+	}
+	seg := first + 1
+
+	// Everything up to the damaged position, then silence.
+	var resumed []timing.GridUnit
+	for _, unit := range placed {
+		if unit.Segment >= seg+1 {
+			resumed = append(resumed, unit)
+			continue
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if written.began("v720", seg) {
+		t.Fatalf("segment %d was opened on its surviving frames", seg)
+	}
+
+	// Past the damaged position's deadline — d·(N+1) plus checkDeadline's grace
+	// — and short of the next position's.
+	grid := fixtureGrid(t).Config()
+	grace := time.Duration(timing.DeadlineGraceSegments) * 2 * time.Second
+	clock.at = timing.InstantOfSegment(grid, seg+1).Add(grace + time.Second)
+	if err := media.CheckDeadlines(clock.at); err != nil {
+		t.Fatalf("CheckDeadlines: %v", err)
+	}
+	if want := fmt.Sprintf("v720/%d", seg); !slices.Contains(reporter.missed, want) {
+		t.Errorf("the backstop reported %v missed, want %s among them", reporter.missed, want)
+	}
+	if written.began("v720", seg) {
+		t.Errorf("the backstop opened segment %d; a position nothing was produced for stays absent", seg)
+	}
+	spans := 0
+	for _, span := range written.missing {
+		if span.Track != "v720" {
+			continue
+		}
+		spans++
+		if span.From != seg || span.To != seg+1 {
+			t.Errorf("missing span [%d, %d) recorded, want [%d, %d)", span.From, span.To, seg, seg+1)
+		}
+	}
+	if spans == 0 {
+		t.Fatalf("the backstop recorded no missing span for position %d", seg)
+	}
+
+	// The input comes back on the next position's IDR.
+	for _, unit := range resumed {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	body, complete := written.segment("v720", seg+1)
+	if !complete {
+		t.Fatalf("segment %d was never completed; the position after a lost head opens normally", seg+1)
+	}
+	if allSamples(t, body)[0].Flags != mp4.SyncSampleFlags {
+		t.Errorf("segment %d opens on a non-sync sample", seg+1)
+	}
+	// Close settles what the Configuration leaves unruled past the clock too,
+	// which is its own span; the one that matters here is the one from seg.
+	for _, span := range written.missing {
+		if span.Track == "v720" && span.From == seg && span.To != seg+1 {
+			t.Errorf("recovery amended the span to [%d, %d), want [%d, %d)", span.From, span.To, seg, seg+1)
+		}
+	}
+}
+
+// refusingConcealer declines every request — a Configuration whose parameter
+// sets are not stated yet, a codec with no backend — which the seam's contract
+// says means "publish it short".
+type refusingConcealer struct{}
+
+func (refusingConcealer) Conceal(Concealment) ([]api.MediaUnit, error) { return nil, nil }
+
+// TestALostHeadTheGeneratorDeclinesIsMissingNotEmpty: under splice the position
+// is opened for the generator to fill, and "publish it short" of a position that
+// holds nothing is to publish nothing. The writer's BeginSegment created nothing
+// in the store and completing nothing is ErrNotFound — which would have failed
+// the push, and the channel with it — so the position is released unpublished
+// and recorded missing, the answer short and pad give. The row already appended
+// states the shortfall the arithmetic measured, the whole position; what covered
+// it is the missing span.
+func TestALostHeadTheGeneratorDeclinesIsMissingNotEmpty(t *testing.T) {
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		Missing:   written,
+		Concealed: written,
+		GOPPolicy: PolicySplice,
+		Conceal:   refusingConcealer{},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	units, _ := loseTheHead(t)
+	for _, unit := range placeOnTheGrid(t, units) {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	produced := written.completed("v720")
+	if len(produced) == 0 {
+		t.Fatal("no video position completed")
+	}
+	first := produced[0]
+	seg := first + 1
+	if got, want := produced, []int64{first, first + 2}; !slices.Equal(got, want) {
+		t.Errorf("completed video positions %v, want %v", got, want)
+	}
+	if body, complete := written.segment("v720", seg); complete || len(body) > 0 {
+		t.Errorf("segment %d was published with %d bytes; nothing covered it", seg, len(body))
+	}
+	spans := 0
+	for _, span := range written.missing {
+		if span.Track != "v720" {
+			continue
+		}
+		spans++
+		if span.From != seg || span.To != seg+1 {
+			t.Errorf("missing span [%d, %d) recorded, want [%d, %d)", span.From, span.To, seg, seg+1)
+		}
+	}
+	if spans == 0 {
+		t.Fatalf("no missing span was recorded for position %d", seg)
+	}
+}
+
+// TestALateOpenedPositionsShortfallCountsItsHead is the half of a shortfall the
+// tail arithmetic could not see. Every audio unit is a sync sample, so an audio
+// position whose first frames fell to datagram loss opens late and legitimately
+// — and #70's flap lane then read a row saying 0.72 s was missing over a segment
+// holding 0.47 s of media, because the row measured only end − segEnd. The
+// shortfall is how much of the position the real media did not cover, and a
+// head it never had is part of that.
+func TestALateOpenedPositionsShortfallCountsItsHead(t *testing.T) {
+	const cut = 45_000 // half a second of MPEG-TS ticks
+	var (
+		units    []api.MediaUnit
+		base     int64
+		posStart int64
+		seen     bool
+	)
+	for _, unit := range readUnitFixture(t, healthyFixture) {
+		if unit.TrackID == "v720" {
+			if !seen {
+				base, seen = unit.DTS, true
+			}
+			if (unit.DTS-base)/mpeg2TSFrameStep == lostHeadFrom {
+				posStart = unit.PTS
+			}
+		}
+		units = append(units, unit)
+	}
+	if posStart == 0 {
+		t.Fatal("the capture has no frame at position 1's boundary")
+	}
+	var kept []api.MediaUnit
+	for _, unit := range units {
+		if unit.TrackID == "a-main" && unit.PTS >= posStart && unit.PTS < posStart+cut {
+			continue
+		}
+		kept = append(kept, unit)
+	}
+
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		Concealed: written,
+		GOPPolicy: PolicyShort,
+		Conceal:   newSlateConcealer(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, unit := range placeOnTheGrid(t, kept) {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	produced := written.completed("a-main")
+	if len(produced) < 2 {
+		t.Fatalf("the run completed %d audio positions, want at least two", len(produced))
+	}
+	seg := produced[1]
+	var rows []api.SegmentConcealed
+	for _, row := range written.concealedOn("a-main") {
+		if row.Position == seg {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != 1 || rows[0].Policy != api.ConcealShort {
+		t.Fatalf("audio position %d opened half a second late and its rows are %+v; want one short row", seg, rows)
+	}
+	frame := time.Second * 1024 / 48000
+	if drift := (rows[0].Shortfall - 500*time.Millisecond).Abs(); drift > frame {
+		t.Errorf("the row's shortfall is %s, want the half-second head within one frame (%s)", rows[0].Shortfall, frame)
+	}
+	body, _ := written.segment("a-main", seg)
+	covered := time.Duration(coveredTicks(t, body)) * time.Second / 48000
+	if drift := (covered + rows[0].Shortfall - 2*time.Second).Abs(); drift > frame {
+		t.Errorf("segment %d holds %s and the row says %s is missing; together they are %s off the 2 s position",
+			seg, covered, rows[0].Shortfall, drift)
+	}
+}
+
+// TestARefusedCompletionLeavesNoConcealedRow: the row describes bytes the origin
+// serves, or it describes nothing. #70's flap lane read short rows over two
+// positions whose bytes were the fill's full two seconds of slate — a real
+// flicker had completed short behind a position the fill had already published,
+// the row was appended, and only then did the archive refuse the completion.
+// Under short the truncated samples sit in the open chunk until the close, so
+// refusing the append is exactly that shape.
+func TestARefusedCompletionLeavesNoConcealedRow(t *testing.T) {
+	written := newRecordingWriter()
+	written.refuse = func(track api.TrackID, _ int64, op string) error {
+		if track == "v720" && op == "append" {
+			return api.ErrUnwritable
+		}
+		return nil
+	}
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		Concealed: written,
+		GOPPolicy: PolicyShort,
+		Conceal:   newSlateConcealer(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, unit := range placeOnTheGrid(t, readUnitFixture(t, damagedFixture)) {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := written.completed("v720"); len(got) != 0 {
+		t.Fatalf("the archive refused every video append and yet %v completed", got)
+	}
+	if rows := written.concealedOn("v720"); len(rows) != 0 {
+		t.Errorf("%d concealed rows describe video positions the archive refused: %+v", len(rows), rows)
 	}
 }

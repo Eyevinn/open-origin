@@ -521,6 +521,68 @@ func TestATrackWithNoWatermarkKeepsThePredictiveEdge(t *testing.T) {
 	}
 }
 
+// TestAShortConcealedPositionListsItsRealDuration is #70's first defect. EXTINF
+// is the segment's duration (RFC 8216 §4.3.2.1), and a position the packager
+// completed short under GEN-8's short policy holds less than the grid says —
+// measured, 6 frames and 0.24 s advertised as 2.000, which a player buffers and
+// then starves on. The truth is already on the timeline, so the playlist states
+// it from there and from nothing else (ARC-3); a padded or spliced position is
+// full length by construction and stays nominal, and another track's damage is
+// not this rendition's.
+func TestAShortConcealedPositionListsItsRealDuration(t *testing.T) {
+	in := oneTrack(viewInstant6s, "v720")
+	in.Events = append(in.Events,
+		api.SegmentConcealed{
+			ConfigID: 7, Track: "v720", Position: firstSegment + 1,
+			Policy: api.ConcealShort, Shortfall: 1760 * time.Millisecond,
+			Concealed: renderEpoch.Add(4 * time.Second),
+		},
+		api.SegmentConcealed{
+			ConfigID: 7, Track: "v720", Position: firstSegment + 2,
+			Policy: api.ConcealSplice, Shortfall: 1080 * time.Millisecond,
+			Concealed: renderEpoch.Add(6 * time.Second),
+		},
+		api.SegmentConcealed{
+			ConfigID: 7, Track: "a-main", Position: firstSegment,
+			Policy: api.ConcealShort, Shortfall: 1720 * time.Millisecond,
+			Concealed: renderEpoch.Add(2 * time.Second),
+		},
+	)
+
+	body := mustRender(t, in)
+
+	for offset, want := range map[int]string{0: "#EXTINF:2.000,", 1: "#EXTINF:0.240,", 2: "#EXTINF:2.000,"} {
+		uri := "../7/v720/" + decimal(int(firstSegment)+offset) + ".m4s"
+		if got := extinfBefore(body, uri); got != want {
+			t.Errorf("%s is listed under %q, want %q:\n%s", uri, got, want, body)
+		}
+	}
+	// The row changes one number and nothing else: no marker, because the
+	// origin answers 200 for these bytes, and no change to the target duration,
+	// which is d's and must not move over a playlist's lifetime.
+	if strings.Contains(body, "#EXT-X-GAP") {
+		t.Errorf("a concealed position rendered a gap marker over bytes the origin serves:\n%s", body)
+	}
+	if !strings.Contains(body, "#EXT-X-TARGETDURATION:2\n") {
+		t.Errorf("a short position moved the target duration:\n%s", body)
+	}
+}
+
+// extinfBefore is the #EXTINF tag a URI is listed under: the nearest one above
+// it, since hls-m3u8 writes any per-segment tags between the two.
+func extinfBefore(body, uri string) string {
+	extinf := ""
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "#EXTINF:") {
+			extinf = line
+		}
+		if line == uri {
+			return extinf
+		}
+	}
+	return ""
+}
+
 // --- fixtures -------------------------------------------------------------
 
 // oneTrack is the ladder with Inits narrowed to one rendition, which is exactly what

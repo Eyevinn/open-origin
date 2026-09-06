@@ -111,3 +111,40 @@ func TestFillBoundsLeavesTheLastKeptSpanOpen(t *testing.T) {
 			"no successor to hand over to", got)
 	}
 }
+
+// Shortfalls is what lets a document state a short position's real duration
+// from the log alone (#70, ARC-3). The two claims a renderer trusts it for: only
+// a row answered with the short policy contributes — a padded or spliced
+// position is full length — and where two rows name one position the later one
+// by At is the answer, whichever order the slice happens to hold them in.
+func TestShortfallsReadOnlyThisTracksShortRowsAndTheLatestRowWins(t *testing.T) {
+	at := Epoch().Add(10 * time.Second)
+	events := []api.TimelineEvent{
+		// The later row first, so the answer is by At and not by position in
+		// the slice.
+		api.SegmentConcealed{ConfigID: 1, Track: "v720", Position: 10, Policy: api.ConcealShort,
+			Shortfall: 500 * time.Millisecond, Concealed: at.Add(time.Second)},
+		api.SegmentConcealed{ConfigID: 1, Track: "v720", Position: 10, Policy: api.ConcealShort,
+			Shortfall: 1600 * time.Millisecond, Concealed: at},
+		// Padded: full length by construction.
+		api.SegmentConcealed{ConfigID: 1, Track: "v720", Position: 11, Policy: api.ConcealPad,
+			Shortfall: time.Second, Concealed: at},
+		// Short, then superseded by a splice.
+		api.SegmentConcealed{ConfigID: 1, Track: "v720", Position: 12, Policy: api.ConcealShort,
+			Shortfall: time.Second, Concealed: at},
+		api.SegmentConcealed{ConfigID: 1, Track: "v720", Position: 12, Policy: api.ConcealSplice,
+			Shortfall: time.Second, Concealed: at.Add(time.Second)},
+		// Another Configuration, another track.
+		api.SegmentConcealed{ConfigID: 2, Track: "v720", Position: 13, Policy: api.ConcealShort,
+			Shortfall: time.Second, Concealed: at},
+		api.SegmentConcealed{ConfigID: 1, Track: "a-main", Position: 14, Policy: api.ConcealShort,
+			Shortfall: time.Second, Concealed: at},
+	}
+
+	got := Shortfalls(api.ManifestInput{Events: events}, 1, "v720")
+
+	if len(got) != 1 || got[10] != 500*time.Millisecond {
+		t.Errorf("Shortfalls = %v, want position 10 alone at 500ms — the later of its two rows, "+
+			"and nothing for a padded, spliced, other-Configuration or other-track position", got)
+	}
+}

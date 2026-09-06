@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -65,6 +66,11 @@ type Position struct {
 	Number int64
 	URI    string
 	Gap    bool
+	// Duration is the EXTINF the URI is listed under — the duration the
+	// playlist advertises, which #70's flap lane holds the bytes to.
+	Duration time.Duration
+	// Init is the EXT-X-MAP in force for the URI, resolved the way the URI is.
+	Init string
 }
 
 type PositionResult struct {
@@ -81,6 +87,8 @@ type AvailabilityReport struct {
 func ParseMediaPlaylist(base *url.URL, body []byte) ([]Position, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(body))
 	gap := false
+	var duration time.Duration
+	init := ""
 	sequence := int64(0)
 	next := int64(0)
 	var positions []Position
@@ -97,6 +105,24 @@ func ParseMediaPlaylist(base *url.URL, body []byte) ([]Position, error) {
 			next = sequence
 		case line == "#EXT-X-GAP":
 			gap = true
+		case strings.HasPrefix(line, "#EXTINF:"):
+			value, _, _ := strings.Cut(strings.TrimPrefix(line, "#EXTINF:"), ",")
+			seconds, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				return nil, fmt.Errorf("EXTINF %q: %w", value, err)
+			}
+			duration = time.Duration(math.Round(seconds * float64(time.Second)))
+		case strings.HasPrefix(line, "#EXT-X-MAP:"):
+			_, quoted, found := strings.Cut(line, `URI="`)
+			if !found {
+				return nil, fmt.Errorf("EXT-X-MAP without a URI: %q", line)
+			}
+			value, _, _ := strings.Cut(quoted, `"`)
+			reference, err := url.Parse(value)
+			if err != nil {
+				return nil, fmt.Errorf("EXT-X-MAP URI %q: %w", value, err)
+			}
+			init = base.ResolveReference(reference).String()
 		case line == "" || strings.HasPrefix(line, "#"):
 			continue
 		default:
@@ -104,9 +130,12 @@ func ParseMediaPlaylist(base *url.URL, body []byte) ([]Position, error) {
 			if err != nil {
 				return nil, fmt.Errorf("playlist URI %q: %w", line, err)
 			}
-			positions = append(positions, Position{Number: next, URI: base.ResolveReference(reference).String(), Gap: gap})
+			positions = append(positions, Position{
+				Number: next, URI: base.ResolveReference(reference).String(), Gap: gap, Duration: duration, Init: init,
+			})
 			next++
 			gap = false
+			duration = 0
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -324,6 +353,25 @@ func TestAGapMarkerAppliesToTheNextURI(t *testing.T) {
 	}
 	if positions[0].Number != 40 {
 		t.Fatalf("segment number = %d, want 40", positions[0].Number)
+	}
+}
+
+// TestAPositionCarriesItsEXTINFAndItsInit: #70's flap lane holds a segment's
+// bytes to the duration its playlist advertises, so a position has to carry the
+// EXTINF its URI is listed under and the EXT-X-MAP in force for it — resolved
+// the way the URI is, since the playlist writes both relative to itself.
+func TestAPositionCarriesItsEXTINFAndItsInit(t *testing.T) {
+	base, _ := url.Parse("http://example.test/channels/ladder/hls/v720.m3u8")
+	positions, err := ParseMediaPlaylist(base, []byte("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:40\n"+
+		"#EXT-X-MAP:URI=\"../7/v720/init-1.mp4\"\n#EXTINF:2.000,\n../7/v720/40.m4s\n#EXTINF:0.240,\n../7/v720/41.m4s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(positions) != 2 || positions[0].Duration != 2*time.Second || positions[1].Duration != 240*time.Millisecond {
+		t.Fatalf("EXTINF did not reach the positions: %#v", positions)
+	}
+	if want := "http://example.test/channels/ladder/7/v720/init-1.mp4"; positions[0].Init != want || positions[1].Init != want {
+		t.Fatalf("EXT-X-MAP did not reach the positions: %#v", positions)
 	}
 }
 

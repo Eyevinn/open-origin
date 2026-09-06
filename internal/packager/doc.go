@@ -36,7 +36,8 @@
 // package as the same fact — a decode timeline that stops or steps inside a grid
 // position — and the only place that fact is complete is the instant the segment
 // closes, which is here. So gop.go truncates the media at the damage and applies
-// the configured policy to the remainder. What it does *not* own is the frames
+// the configured policy to the remainder — or, when the damage took the head, to
+// the whole position (#70). What it does *not* own is the frames
 // that cover it: short publishes none, and pad and splice ask the Concealer seam,
 // whose one implementation is internal/channel's over the same slate generator
 // the live↔filler switchover uses. This package therefore never learns that slate

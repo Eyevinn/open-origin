@@ -45,8 +45,9 @@ exception is a channel that wrote its ladder down: declare `frameRate` plus ever
 `resolution` and every audio track's `channels`, and the channel opens a Configuration from that
 declaration and is on air on slate before its first ingest — matching media, when it arrives, is
 adopted with no boundary at all. A channel that declares none of it still fails by name exactly as
-above, and a half-declaration is a validation error rather than either. Nothing in `examples/`
-declares a format, so the order below is the one the quickstart wants:
+above, and a half-declaration is a validation error rather than either. Only
+`examples/cold-start.cue` declares a format, and it is meant to be started with no feed; the order
+below is the one every other example wants:
 
 ```sh
 ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
@@ -93,6 +94,7 @@ of them are loaded by the test suite so a schema change that breaks one breaks t
 | [`multicast.cue`](examples/multicast.cue) | the same channel contributed over UDP multicast (group address + `interface`) |
 | [`dvr-spill.cue`](examples/dvr-spill.cue) | a ten-minute DVR window with the disk spill tier |
 | [`filler.cue`](examples/filler.cue) | the always-on channel: loss timeout, hysteresis, max-filler, slate appearance, GOP policy |
+| [`cold-start.cue`](examples/cold-start.cue) | a channel that declares its format and goes on air on slate before its first ingest — run it with no feed |
 | [`three-channels.cue`](examples/three-channels.cue) | supervised channels, template unification, and `SIGHUP` reconfiguring one channel in isolation |
 | [`capacity-limited.cue`](examples/capacity-limited.cue) | admission refusing the excess at capacity |
 | [`view-node.cue`](examples/view-node.cue) | a `view`-role node that admits no channels (ADR-0013) |

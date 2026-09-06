@@ -58,6 +58,10 @@ func newLossRun(t *testing.T, policy fillerPolicy, tracks ...trackSpec) *lossRun
 	}
 	clock := timing.NewScriptedClock(sinkEpoch)
 	report := &recordingStates{clk: clock}
+	silence := sinkSegment - pollStep
+	// The detector is handed presence's threshold the way the sink hands it
+	// (NewSink), rather than the policy spelling one of its own (#71).
+	policy.Silence = silence
 	run := &lossRun{
 		t:        t,
 		clock:    clock,
@@ -65,7 +69,7 @@ func newLossRun(t *testing.T, policy fillerPolicy, tracks ...trackSpec) *lossRun
 		presence: newPresence(report, tracks, nil, nil, clock.Now()),
 		detector: newLossDetector(policy, report, nil, tracks, clock.Now()),
 		tracks:   tracks,
-		silence:  sinkSegment - pollStep,
+		silence:  silence,
 		seg:      map[api.TrackID]int64{},
 	}
 	run.feed(run.ids()...)
@@ -124,6 +128,38 @@ func (r *lossRun) runFor(d time.Duration) fill {
 
 // since is how long the run has been going on the scripted clock.
 func (r *lossRun) since() time.Duration { return r.clock.Now().Sub(sinkEpoch) }
+
+// on delivers media on every tick for d, both boundary ticks included: an
+// input that is up for a span delivers from the instant it was restored to the
+// instant it is cut.
+func (r *lossRun) on(d time.Duration) {
+	r.feed(r.ids()...)
+	r.evaluate()
+	for elapsed := time.Duration(0); elapsed < d; elapsed += pollStep {
+		r.clock.Advance(pollStep)
+		r.feed(r.ids()...)
+		r.evaluate()
+	}
+}
+
+// fillerTransitions counts the published states that enter and leave FILLER,
+// and returns the instant of the last exit. LIVE↔DEGRADED churn is presence
+// reporting the input honestly and is not a switchover, which is why it is not
+// counted — the live lane's fillerTransitions draws the same line.
+func (r *lossRun) fillerTransitions() (into, outOf int, lastExit time.Time) {
+	previous := api.ChannelState("")
+	for i, state := range r.report.states {
+		switch {
+		case state == monitor.ChannelFiller && previous != monitor.ChannelFiller:
+			into++
+		case previous == monitor.ChannelFiller && state != monitor.ChannelFiller:
+			outOf++
+			lastExit = r.report.stamps[i]
+		}
+		previous = state
+	}
+	return into, outOf, lastExit
+}
 
 // defaultPolicy is the shape the schema defaults to: a loss timeout of two
 // segments, a hysteresis window well past it, and no bound on how long a channel
@@ -341,6 +377,100 @@ func TestRecoverySustainedPastTheWindowEndsTheFill(t *testing.T) {
 	}
 	if run.presence.State() != monitor.ChannelLive {
 		t.Fatalf("presence state = %q, want LIVE", run.presence.State())
+	}
+}
+
+// TestAUnitStampedBeforeTheOutageDoesNotStartTheRecovery is #72. A demux that
+// resumes after an outage first completes the frame it was holding when the
+// input died, and stamps it with that frame's pre-outage arrival (deliberately:
+// a buffered unit dates from when it arrived). That stamp is a true arrival and
+// stays the right clock for the gap's near end; it is not the start of a run of
+// real media, and a since seeded from it would credit the recovery with the
+// whole outage and end the fill inside one tick of the resume.
+func TestAUnitStampedBeforeTheOutageDoesNotStartTheRecovery(t *testing.T) {
+	policy := defaultPolicy()
+	run := newLossRun(t, policy)
+	// The frame's first packet arrived one tick after the epoch; the input died
+	// before the frame completed.
+	pending := run.clock.Now().Add(pollStep)
+
+	// Fill, and stay filled past a whole window, so that the debounce from the
+	// transition itself cannot be what holds the fill below: only the run can.
+	if verdict := run.runFor(2*sinkSegment + pollStep + policy.Hysteresis); verdict.State != monitor.ChannelFiller {
+		t.Fatalf("state = %q, want FILLER before testing recovery", verdict.State)
+	}
+
+	// The resume: the stale frame first, then fresh media on the same tick and
+	// on every tick after it.
+	run.clock.Advance(pollStep)
+	for _, track := range run.ids() {
+		run.feedAt(pending, track)
+	}
+	resumed := run.clock.Now()
+	run.feed(run.ids()...)
+	verdict := run.evaluate()
+	for verdict.State != monitor.ChannelLive && run.clock.Now().Sub(resumed) < 3*policy.Hysteresis {
+		if held := run.clock.Now().Sub(resumed); held < policy.Hysteresis && verdict.State != monitor.ChannelFiller {
+			t.Fatalf("state = %q %s after the first fresh unit, want FILLER for the whole %s window",
+				verdict.State, held, policy.Hysteresis)
+		}
+		run.clock.Advance(pollStep)
+		run.feed(run.ids()...)
+		verdict = run.evaluate()
+	}
+
+	if verdict.State != monitor.ChannelLive {
+		t.Fatalf("state = %q after %s of fresh media, want LIVE", verdict.State, 3*policy.Hysteresis)
+	}
+	if held := run.clock.Now().Sub(resumed); held < policy.Hysteresis {
+		t.Fatalf("came back %s after the first fresh unit, inside the %s window: the stale frame seeded the run",
+			held, policy.Hysteresis)
+	}
+}
+
+// TestAReturnShorterThanTheWindowFollowedBySilenceDoesNotEndTheFill is #71, at
+// the defaults, which is where the hole is: the window is one second longer
+// than the loss timeout, so a return that outlives that second and then dies
+// reaches the window before its own silence reaches the timeout, and the fill
+// ended on a track receiving nothing — then re-opened a span below the one it
+// had just closed. presence cannot see the silence on a filled track, because
+// the generator's units keep its clock fresh; the detector applies presence's
+// threshold to its own input-only clock instead.
+func TestAReturnShorterThanTheWindowFollowedBySilenceDoesNotEndTheFill(t *testing.T) {
+	const (
+		outage = 6 * time.Second
+		blip   = 2 * time.Second
+	)
+	policy := defaultPolicy()
+	if policy.Hysteresis <= policy.LossTimeout || policy.Hysteresis-policy.LossTimeout >= blip {
+		t.Fatalf("hysteresis %s and loss timeout %s do not bracket a %s return; the schedule would miss the hole",
+			policy.Hysteresis, policy.LossTimeout, blip)
+	}
+	run := newLossRun(t, policy)
+
+	// Up, then cut 6 s / back 2 s three times over, the last return sustained.
+	run.on(2 * sinkSegment)
+	var final time.Time
+	for cycle := range 3 {
+		run.runFor(outage)
+		if cycle < 2 {
+			run.on(blip)
+			continue
+		}
+		final = run.clock.Now()
+		run.on(3 * policy.Hysteresis)
+	}
+
+	into, outOf, exit := run.fillerTransitions()
+	if into != 1 || outOf != 1 {
+		t.Fatalf("%d transitions into FILLER and %d out of it over three 6 s cuts, want one of each: %v",
+			into, outOf, run.report.states)
+	}
+	if held := exit.Sub(final); held < policy.Hysteresis {
+		t.Fatalf("the fill ended %s after the final return, inside the %s window", held, policy.Hysteresis)
+	}
+	if run.presence.State() != monitor.ChannelLive {
+		t.Fatalf("state = %q after a sustained return, want LIVE", run.presence.State())
 	}
 }
 
@@ -597,5 +727,53 @@ func TestTheDetectorNeverFillsATrackPresenceCallsHealthy(t *testing.T) {
 	if !verdict.Filled("v1") || !verdict.Filled("a1") {
 		t.Fatalf("never filled, %s after presence called the tracks missing: %v",
 			run.since()-floor, verdict.Tracks)
+	}
+}
+
+// TestAUnitHeldAcrossALaterCutDoesNotStartTheRecoveryEither is #72's second
+// face, found by the live arm under a full-suite load. On a 6 s off / 2 s on
+// schedule the frame the demux was holding when the *second* cut fell is
+// stamped inside the first return — after the fill's transition, so a guard on
+// the transition alone let it through — and it seeded the run at the next
+// resume, which ended the fill 1.2 s after the restore. A run starts from the
+// first unit stamped after the run last broke, whatever broke it.
+func TestAUnitHeldAcrossALaterCutDoesNotStartTheRecoveryEither(t *testing.T) {
+	policy := defaultPolicy()
+	run := newLossRun(t, policy)
+	if verdict := run.runFor(2*sinkSegment + pollStep + policy.Hysteresis); verdict.State != monitor.ChannelFiller {
+		t.Fatalf("state = %q, want FILLER before the first return", verdict.State)
+	}
+
+	// A two-second return, then the input dies again with a frame in flight
+	// whose first packet arrived on the return's last tick.
+	run.on(2 * time.Second)
+	pending := run.clock.Now()
+	if verdict := run.runFor(4 * time.Second); verdict.State != monitor.ChannelFiller {
+		t.Fatalf("state = %q after a 2 s return and 4 s of silence, want FILLER throughout", verdict.State)
+	}
+
+	// The resume: the held frame first, then fresh media every tick.
+	run.clock.Advance(pollStep)
+	for _, track := range run.ids() {
+		run.feedAt(pending, track)
+	}
+	resumed := run.clock.Now()
+	run.feed(run.ids()...)
+	verdict := run.evaluate()
+	for verdict.State != monitor.ChannelLive && run.clock.Now().Sub(resumed) < 3*policy.Hysteresis {
+		if held := run.clock.Now().Sub(resumed); held < policy.Hysteresis && verdict.State != monitor.ChannelFiller {
+			t.Fatalf("state = %q %s after the first fresh unit, want FILLER for the whole %s window",
+				verdict.State, held, policy.Hysteresis)
+		}
+		run.clock.Advance(pollStep)
+		run.feed(run.ids()...)
+		verdict = run.evaluate()
+	}
+	if verdict.State != monitor.ChannelLive {
+		t.Fatalf("state = %q after %s of fresh media, want LIVE", verdict.State, 3*policy.Hysteresis)
+	}
+	if held := run.clock.Now().Sub(resumed); held < policy.Hysteresis {
+		t.Fatalf("came back %s after the first fresh unit, inside the %s window: the frame held across the second cut seeded the run",
+			held, policy.Hysteresis)
 	}
 }

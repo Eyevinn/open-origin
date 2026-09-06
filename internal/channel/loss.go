@@ -129,6 +129,37 @@ import (
 // second would take the channel live→filler→live once a second, and every
 // player on it would re-buffer each time.
 //
+// The run starts at the first unit stamped after the run last broke — the
+// transition into filler, or any silence or loss since — not at the first unit
+// to arrive. A demux resuming after an outage first completes the frame it was
+// holding when the input died, stamped with that frame's pre-cut arrival
+// (internal/demux, deliberately: a buffered unit dates from when it arrived),
+// and a run seeded from that stamp would be credited with the whole outage and
+// end the fill inside one tick of the resume (#72). The break, not the
+// transition, is the right fence: a frame held across a later cut inside one
+// span is stamped after the transition and still belongs to a run that is over. The same stamp is still the right clock for lastReal, which is the
+// near end of a gap: the unit did arrive when its stamp says, and moving the
+// near end to it shortens no gap the edge has already measured. What it may not
+// be is the start of a run that has to be sustained from here.
+//
+// A run is broken by any silence presence would have reported on a live track
+// — the edge reaching lastReal plus policy.Silence, which is presence's own
+// threshold — and not only by a gap that has itself reached the loss timeout.
+// The defaults are where that matters: the window is one second longer than
+// the timeout, so a return of two seconds that then dies reaches the window
+// before its silence reaches the timeout, and the fill ended on a track
+// receiving nothing, then re-opened a span whose from lay below the last one's
+// to (#71).
+//
+// That is not the second notion of "not producing" the head of this file
+// refuses. presence measures production, and on a filled track production is
+// the generator's: its units reach presence.saw through deliver exactly as real
+// ones do, so a filled track's lastSeen is always fresh and presence cannot see
+// its input go quiet again. The detector measures ingest — lastReal is real
+// media only — and a filled track is precisely where the two measurements part.
+// Silence is presence's number read off the detector's clock, so an operator
+// still has two thresholds to know and not three.
+//
 // The window is applied in both directions, from the last transition. A channel
 // that just came off filler does not go back on for a window, and vice versa,
 // so "at most one transition per window" is a property of the machine rather
@@ -177,6 +208,14 @@ type fillerPolicy struct {
 	// MaxDuration is how long the channel may be wholly on filler before it is
 	// declared dead. Zero means indefinitely.
 	MaxDuration time.Duration
+
+	// Silence is presence's absolute threshold — the sink's own starvation
+	// threshold, d minus the poll interval — and it is what breaks a run of
+	// real media on a track the generator is feeding (#71, see the header).
+	// The sink sets it from that threshold rather than from the channel
+	// document, so no caller spells it. Non-positive leaves a run to break on
+	// the loss timeout alone.
+	Silence time.Duration
 
 	// GOPPolicy is GEN-8's, and it is here rather than beside the detector's
 	// own state because the channel document says it in the same block. Nothing
@@ -270,6 +309,12 @@ type lossDetector struct {
 	// single unit.
 	since map[api.TrackID]time.Time
 
+	// broken is the edge at which a track's run of real media last broke —
+	// the transition into filler, or a silence or a loss after it. A unit
+	// stamped before it belongs to a run that is over and cannot start the
+	// next one (#72, both faces).
+	broken map[api.TrackID]time.Time
+
 	// changed is when a track's fill decision last moved, zero before its
 	// first transition. Zero rather than the generation's opening instant: a
 	// channel must be able to reach for filler on its first loss without
@@ -310,6 +355,7 @@ func newLossDetector(policy fillerPolicy, report fillReporter, log *slog.Logger,
 		lastReal: make(map[api.TrackID]time.Time, len(tracks)),
 		filled:   make(map[api.TrackID]bool, len(tracks)),
 		since:    make(map[api.TrackID]time.Time, len(tracks)),
+		broken:   make(map[api.TrackID]time.Time, len(tracks)),
 		changed:  make(map[api.TrackID]time.Time, len(tracks)),
 	}
 	for _, track := range tracks {
@@ -351,7 +397,9 @@ func (d *lossDetector) saw(track api.TrackID, at time.Time) {
 	if previous := d.lastReal[track]; at.After(previous) {
 		d.lastReal[track] = at
 	}
-	if d.since[track].IsZero() {
+	// A run starts from the first unit stamped after the run last broke, not
+	// from the first unit to arrive (#72, see the header).
+	if d.since[track].IsZero() && at.After(d.broken[track]) {
 		d.since[track] = at
 	}
 	d.lost = false
@@ -372,7 +420,9 @@ func (d *lossDetector) observe(event api.SourceEvent) {
 		// Every run of real media in progress is over: the socket carrying it
 		// is gone, so no track can be part-way to recovery.
 		for track := range d.declared {
-			d.since[track] = time.Time{}
+			if !d.since[track].IsZero() {
+				d.since[track], d.broken[track] = time.Time{}, d.edge
+			}
 		}
 	case api.SourceConnected, api.SourceReconnected:
 		d.lost = false
@@ -416,11 +466,20 @@ func (d *lossDetector) down(track api.TrackID, starved bool) bool {
 
 // decide applies the debounce and moves one track's fill state.
 func (d *lossDetector) decide(track api.TrackID, down bool) {
-	if down {
+	if down || d.quiet(track) {
 		// A gap breaks whatever run of real media was accumulating, whether or
 		// not the track is filled. A track still inside its window when the
-		// input dies again starts its next recovery from scratch.
-		d.since[track] = time.Time{}
+		// input dies again starts its next recovery from scratch — from the
+		// silence presence would have called, not only from a gap that has
+		// reached the loss timeout (#71).
+		if !d.since[track].IsZero() {
+			// A run in progress is discarded, and the fence moves to here: a
+			// unit stamped before this instant belongs to the run that just
+			// ended. Moving it on every silent tick instead would fence out
+			// media that arrived during the last poll and was still queued —
+			// and, under a scripted clock, a cold start's whole feed.
+			d.since[track], d.broken[track] = time.Time{}, d.edge
+		}
 	}
 	if d.filled[track] == down {
 		return
@@ -437,6 +496,22 @@ func (d *lossDetector) decide(track api.TrackID, down bool) {
 	}
 	d.filled[track] = down
 	d.changed[track] = d.edge
+	if down {
+		// Going onto filler fences the run too, whether or not one was in
+		// progress: nothing stamped before this instant is media coming back.
+		d.broken[track] = d.edge
+	}
+}
+
+// quiet is whether a track has delivered nothing for presence's threshold: the
+// silence presence's absolute clause would report on a live track, read off the
+// detector's own input-only clock because a filled track's presence is fed by
+// the generator (#71, see the header).
+func (d *lossDetector) quiet(track api.TrackID) bool {
+	if d.policy.Silence <= 0 {
+		return false
+	}
+	return !d.edge.Before(d.lastReal[track].Add(d.policy.Silence))
 }
 
 // settled reports whether a track is far enough past its last transition to

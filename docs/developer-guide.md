@@ -1,6 +1,7 @@
 # fluxpackr — Developer Guide
 
-*Written against Milestone 1, 2026-08-31. For contributors changing the code.*
+*Written against Milestone 1, 2026-08-31; revised for the M2 slate-resilience epic, 2026-09-06. For
+contributors changing the code.*
 
 This guide is the contributor's on-ramp: a code-level walk of the pipeline, where the rules come
 from, the `pkg/api` contract layer, which gate to run when, the pinned tool versions, the test
@@ -18,6 +19,7 @@ else hangs off that wiring.
 ```mermaid
 flowchart LR
   ING[ingest] --> DMX[demux] --> CH[channel] --> PKG[packager]
+  SLATE[slate] -.fills.-> CH
   CH --> ST[store]
   CH --> TL[timeline]
   TL --> DASH[dash]
@@ -27,6 +29,7 @@ flowchart LR
   HLS --> OUT
   HUB[hub] -.supervises.-> CH
   MON[monitor] -.reads snapshots.-> HUB
+  OUT -.regenerates through.-> SLATE
 ```
 
 Follow one video frame:
@@ -39,7 +42,12 @@ Follow one video frame:
    lives here, the *response* lives downstream.
 3. **`internal/timing`** owns the grid: the PTS→grid timing anchor, the re-anchor rule when an
    encoder restarts, and the arithmetic that turns a timestamp into a segment number. Production
-   time enters the system here only, as a constructor-injected `timing.Clock`.
+   time enters the system here only, as a constructor-injected `timing.Clock`. Since M2 it also owns
+   the cadence seam: a stage that sleeps takes a `timing.Scheduler`, not a `Clock`, and
+   `ticker.go`'s `ScriptedClock.NewTicker` fires only when a test advances the clock.
+   `projection.go`'s `DeadlineGraceSegments` is the one number the deadline backstop, both
+   renderers' frontiers and the fill's backfill bound read — #21 was four places each holding their
+   own idea of it.
 4. **`internal/channel`** is the trunk — the one package that composes everything per media
    Configuration. `stages.go` translates a `config.ChannelConfig` into concrete stages; `sink.go`
    places grid-mapped units, enforces the GOP-on-boundary contract, and emits boundary events;
@@ -51,10 +59,16 @@ Follow one video frame:
    exists. The media itself comes from **`internal/slate`**, which owns the `api.SlateGenerator`
    seam's in-process backends — AVC video and AAC silence, both pure functions of the Configuration
    and the span, which is what lets a filler span be regenerated on read instead of archived.
+   `stages.go` also holds the node's `Slates` table, one generator per channel, which the
+   composition root hands to both the channel stage and the origin so that a regenerated read uses
+   the very instance the channel filled with (#15).
 5. **`internal/packager`** produces Conditioned CMAF and owns `mp4ff`'s mux half, pinned and
    wrapped: a parsed mp4ff type never crosses the package boundary. `fragment.go`'s
    `cutsCleanlyBefore` is where the hardest M1 bug was fixed (chunks must be presentation
-   intervals, never cut inside a reorder group).
+   intervals, never cut inside a reorder group). `gop.go` is GEN-8: a segment's media must cover
+   the segment, decided at segment completion and nowhere else, and the `Concealer` seam through
+   which `pad` and `splice` ask the channel for a continuation. The packager never invents a frame
+   and never consults the loss detector.
 6. **`internal/paramsets`** owns `mp4ff`'s parse half: what an epoch's records *say* — kind, RFC
    6381 codec string, picture size, sampling rate and channel count — derived from `api.ParamSets`
    at render time rather than stored, for both manifest renderers to read without importing
@@ -62,7 +76,9 @@ Follow one video frame:
    one's mp4ff types reach the other.
 7. **`internal/store`** owns where bytes live: grid-derived keys
    (`channel/{configID}/{track}/$Number$`), the RAM ring (`memory.go`), the disk spill tier
-   (`spill.go`), idempotent writes, partial-readable segments for the live edge.
+   (`spill.go`), idempotent writes, partial-readable segments for the live edge. `filler.go` is
+   AD-6: a position marked as filler is written to the ring and refused by the tier below, in one
+   early return at the write-through, so the durable tiers hold real content only.
 8. **`internal/timeline`** is the append-only event log (Configurations, Intervals, state changes)
    that manifests are regenerated from — events, never per-segment rows. `bitrate.go` measures
    what manifests must declare.
@@ -72,13 +88,22 @@ Follow one video frame:
    them. This seam exists because `internal/output` may not import a renderer.
 10. **`internal/output`** owns the delivery edge: the two listeners, the seven public routes
     (documented at the top of `origin.go`), timeouts, drain, and the dispatch through
-    `api.RenderManifest`.
+    `api.RenderManifest`. `filler.go` is the read half of the store's bargain: a position nothing
+    stored is regenerated from the timeline alone — the Configuration's parameter-set records off
+    `ConfigurationOpened`, the span's start off `FillerOpened` — with no clock, no store and no
+    running channel, which is what lets a view-role node answer it. `writer.go`'s `PublishFiller`
+    writes the two rows it reads, and the same file refuses to regenerate a position the timeline
+    records as missing (#21).
 11. **`internal/hub`** supervises: a pipeline is two function types, `Source → Sink`
     (`pipeline.go`), and `supervise.go` calls `BuildPipeline` without knowing what a demuxer is. A
     stage's *type* is its channel-ownership contract — it creates and closes exactly the channel it
     returns, and can close nothing else because it received its input as receive-only — which is
     how NFR-4's single-owner rule becomes a compile-time fact rather than a convention. Admission,
-    restart policy, and per-channel reconcile on SIGHUP live here.
+    restart policy, and per-channel reconcile on SIGHUP live here. Since M2 a `Sink` takes the
+    source's events beside its media — `func(ctx, in <-chan api.MediaUnit, events <-chan
+    api.SourceEvent) error` — because what a sink serves when a track goes quiet depends on
+    whether the transport said it was gone (MEDIA-2); `pipeline.go`'s tap forks the events to the
+    state watcher first and the sink second.
 12. **`internal/monitor`** reads snapshots and publishes `/metrics` and the read-only `/api/*`
     surface. Stages depend on a small `monitor.Reporter` interface, never on Prometheus; series
     are computed at scrape time from snapshots so they cannot go stale.
@@ -89,6 +114,46 @@ tests. There are no placeholder packages: the eight code-free charters reserved 
 (`internal/ads`, `internal/crypto`, `internal/ha`, `internal/moq`, …) were removed at `7b3f59b`
 (pre-squash history, tag `m1-pipeline-history`), and
 each returns in the milestone that has a consumer — the same rule `pkg/api` holds itself to.
+`internal/slate` is the first to have returned, in M2, with the loss detector as its consumer.
+
+Now follow one *filled* position, because the second producer is the part M1's walk did not have:
+
+1. The packager's twice-per-segment tick reaches `internal/channel`'s sink. `loss.go`'s
+   `lossDetector.evaluate` measures each track's gap — the channel's leading edge minus the track's
+   last real unit — against `lossTimeout`, debounced by `hysteresis`, and returns the set of tracks
+   the generator now feeds. It reads no clock the tick did not carry, which is what keeps every
+   threshold testable under a `ScriptedClock`.
+2. `fill.go`'s `fillLost` runs **before** `CheckDeadlines` on that same tick, and that ordering is
+   the whole no-hole property: it fills every position from where the track's media stopped up to
+   the one the clock is in, so the backstop never reaches a position the fill was entitled to.
+3. Per position, `fillOpen` builds an `api.SlateTarget` from the live Configuration's parameter
+   sets and an `api.SlateSpan` from the grid position and the elapsed outage, and calls the
+   channel's `api.SlateGenerator`. `internal/slate` answers with `api.MediaUnit`s framed exactly as
+   `internal/demux` frames a live access unit, from frames it encoded once per Configuration and
+   caches, so a minute of slate is not a minute of encoding.
+4. `deliverFilled` hands them to the same `deliver` call an ingested unit takes, under the identity
+   anchor — slate already counts in grid time, so there is no encoder clock to map and no Interval
+   to open. The packager, the ring and both manifest views see ordinary units.
+5. Two things do learn the position was generated. `deliverFilled` marks it through the writer's
+   `MarkFiller` before its first byte exists, so `internal/store/filler.go` keeps it in the ring and
+   refuses it to the spill tier. And on a track's first filled position `openFillerSpan` writes
+   `filler.opened` through `internal/output/writer.go`, dated at the grid boundary rather than the
+   poll instant.
+6. Later, a read of that position after it has left the ring reaches `internal/output/filler.go`,
+   which rebuilds the same `SlateTarget` and `SlateSpan` from the timeline's `ConfigurationOpened`
+   and `FillerOpened` rows and asks the same generator instance. The bytes match the live fill
+   except the `mfhd` sequence number (#16), and `internal/output`'s tests excuse exactly those
+   offsets and nothing else.
+7. Recovery belongs to the anchoring path, not to `fill.go`: real media returns on the encoder's
+   own clock, the classifier calls the jump a break, and `sink.go`'s `reanchor` opens the next
+   Interval through the same TIME-8 path an encoder restart takes. `closeFillerSpan` writes
+   `filler.closed` once the last filled track has survived `hysteresis`.
+
+`gopPolicy` is deliberately not on this path. `internal/packager/gop.go` decides at segment
+completion, on a live channel, that a *segment* fell short; the `Concealer` it calls is the sink's
+`Conceal`, which reuses the generator for `splice` and `internal/slate/repeat.go`'s P_Skip run for
+`pad`. It shares no state with the loss detector and writes `segment.concealed`, never
+`filler.opened`.
 
 **Charters are load-bearing.** Every package under `internal/` carries a `doc.go` stating what it
 *owns*, what it *does not own*, `Governed by:` (which must cite at least one requirement ID, not
@@ -135,12 +200,44 @@ against, and it is governed by three enforced rules:
 Practical consequence: if your diff touches `pkg/api`, run `make generate` before `make check`,
 and expect the review to ask which requirement the shape was designed against.
 
+M2 added five: `SlateGenerator`, `SlateTarget`, `SlateSpan`, `ConcealPolicy` and `SegmentConcealed`,
+plus the `ErrUnsupportedCodec` sentinel — 50 frozen types now, each designed against a `GEN`
+requirement and frozen at birth, with no existing type's shape changed, which is why `api-freeze`
+stayed green for the whole epic. Two of them enforce a shape worth knowing. `SlateGenerator` returns
+`[]MediaUnit`, not segments: filler enters the pipeline where live media does, so numbering, `tfdt`,
+init sharing, chunking, spill and both manifest views are inherited rather than re-implemented, and
+the rejected alternative — a generator of finished segments — would have doubled every conformance
+surface in the packager. And `SlateSpan` carries the outage's elapsed time as a value, so the
+generator reads no clock and a filled position is a pure function of two numbers, which is what
+ARC-3's regenerate-on-read rests on.
+
+**Adding a slate backend** (what M3's HEVC and AV1 slates will do). The seam is two methods:
+
+```go
+type SlateGenerator interface {
+	Supports(target SlateTarget) bool
+	Generate(target SlateTarget, span SlateSpan) ([]MediaUnit, error)
+}
+```
+
+`internal/slate/generator.go`'s `prepare` is the codec dispatch — one `case` per backend and a
+refusal by name for the rest — so a new codec is a new arm there and a new `backend` beside `avc.go`
+and `aac.go`, with no change to the seam and none to `internal/channel`. A reviewer will hold the
+new backend to the three properties the existing ones have: it is a pure function of its arguments
+(no clock, no I/O, no state across calls; the overlay's elapsed time arrives in the span), it emits
+units framed the way `internal/demux` frames a live access unit so the sink cannot tell them apart,
+and it encodes each distinct frame once per Configuration and hands the same read-only bytes back
+for every segment that repeats it. Pin the bytes with a golden through `internal/testgolden`
+(`TestSlateIsAPureFunctionOfItsArguments` is the shape), and read `internal/slate/doc.go` before
+naming anything. hi265 also raises the `mp4ff` floor to v0.56.0 (NFR-10): budget the bump with the
+backend rather than discover it at build time.
+
 ## 4. The gates, and what to run when
 
 `make check` is the only build path — CI runs it and holds no knowledge you don't have locally. It
 is hermetic: build, `go test ./...`, `go vet` + pinned `golangci-lint`, the two `pkg/api` gates,
-the convention greps (`conventions`), and the Python verdict-parser tests. Everything else is an
-explicit lane. The decision table:
+`internal/slate`'s silence-frame check (`silence-check`), the convention greps (`conventions`), and
+the Python verdict-parser and tsfeed tests. Everything else is an explicit lane. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
@@ -154,11 +251,18 @@ explicit lane. The decision table:
 | timing, channel, store, or anything playback-visible | the relevant live lane: `make live RUN=<Test>`, `make live-player` | nothing hermetic — this is the class of defect the unit suite provably missed 27 times in M1 |
 | HLS manifest shape | `make conformance` against a running ladder (macOS) | a MUST-fix finding, later and publicly |
 | DASH manifest shape | `make dashif-check` (needs Docker) | offline DASH-IF schema/Schematron failure — nightly |
+| the AAC silence frames under `internal/slate/silence/` | `make silence` then `make check` | `silence-check`, in `make check` |
+| `internal/slate`'s generated bytes | `make golden PKG=./internal/slate`, review the diff | the golden diff in `make check` — a changed slate byte is a changed regeneration, and a byte-identity gate in Milestone HA |
+| a template under `hack/live/` | `make check` | `TestEveryLiveTemplateRendersToAValidConfiguration`, hermetically |
+| the fill, the loss detector, the deadline backstop, or a renderer's frontier | **the whole of `make live`**, not one scenario | nothing hermetic. `make live` was red from #7 until #22 and nobody had run it, and its first full run after the fix found two more defects the unit suite could not see (#21's fourth and fifth faces) |
+| filler under sustained churn | `make filler-soak FILLER_SOAK_SECONDS=1200` (7200 is the criterion) | nothing — the soak is the only lane that counts spans against cycles |
 
-Two traps worth stating twice: `make golden` **fails by design** (the run that rewrote
-expectations proves nothing — review the diff, then run `make test`), and **never run two live
+Three traps worth stating twice: `make golden` **fails by design** (the run that rewrote
+expectations proves nothing — review the diff, then run `make test`); **never run two live
 lanes in one worktree** — each lane's `build` prerequisite rebuilds `./fluxpackr` underneath the
-other's running node.
+other's running node; and **a green `make check` says nothing about `make live`** — the live suite
+is deliberately outside the gate, so a change to anything in the table's live row owes a full `make
+live` run before it is called done, not a `RUN=` of the scenario it was aimed at.
 
 ## 5. Tool versions
 
@@ -178,7 +282,8 @@ by `go.mod`; the rest are recorded here because nothing in the build fails when 
 | Playwright | 1.61.0 (node) | player automation |
 | hls.js | 1.5.20 | pinned in `hack/player/index.html` |
 | dash.js | 4.7.4 | pinned in `hack/player/index.html` |
-| `mp4ff` | v0.55.0 | writes the boxes **and** reads them back in the manual probes |
+| `mp4ff` | v0.55.0 | writes the boxes **and** reads them back in the manual probes; the floor hi265 raises to v0.56.0 when GEN-2 lands |
+| `hi264` | v0.10.0 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
 | `dash-mpd` | v0.17.0 | MPD rendering |
 | `hls-m3u8` | v0.6.5 | playlist rendering |
 | `gots` | v3.0.1 | TS demux |
@@ -231,7 +336,11 @@ test moves its own fixtures — and `testgolden.RunCases` runs table-of-fixtures
 private `os.ReadFile`/`bytes.Equal` pair. Two targets change goldens at two scopes:
 `make golden PKG=… RUN=…` rewrites one test's fixtures and **fails by design** so the diff gets
 reviewed; `make fixtures` rederives the generator-owned captures under
-`internal/channel/testdata/` (that directory's README documents the two coexisting layouts). The
+`internal/channel/testdata/` (that directory's README documents the two coexisting layouts). Four
+captures now, and `capture-damaged.ts` is the one that is not a fresh encode: `capture.ts` with
+three runs of video access units dropped by a recorded ffmpeg command under `-c copy`, so the
+damage is the only difference between the two and audio is untouched by construction
+(`docs/internal/ffmpeg-references.md`, "The damaged capture"). The
 one sanctioned bypass of the harness is `internal/demux/capture_test.go`, for the reasons its own
 comment states; a second file wanting the same bypass means the harness is missing a feature, not
 that a precedent exists.
@@ -256,7 +365,7 @@ fixture, answer five questions:
 - What named regression test and fixture claim will land with a live-found defect?
 
 An adversarial property a fixture proves gets a `// Fixture claim: <id>.` marker on the proving
-test (`# Fixture claim:` in Python) — eleven in the tree today, enumerated by
+test (`# Fixture claim:` in Python) — twelve in the tree today, enumerated by
 `grep -rn 'Fixture claim:'`. The claim-to-capture-to-incident table is
 `docs/internal/ffmpeg-references.md`'s fixture diversity matrix.
 
@@ -271,6 +380,40 @@ demonstrates: an untagged pure layer that runs in `make check` with no external 
 `//go:build live` tagged layer that owns real processes, sockets, and wall-clock time and runs
 only through an explicit Make target. `internal/live` has no production `.go` file at all,
 deliberately, so it never owes a package charter.
+
+**A cadence is scripted, and the barrier is the consumer's own receive** (*review*; `make race`
+under load finds the violations). A stage that runs on a cadence takes a `timing.Scheduler` and asks
+it for a `Ticker`; a test drives it with `ScriptedClock.Advance` in the stage's own poll step and
+then waits on `ScriptedClock.SettleTicks`, never on a sleep. `PendingTicks` is the weaker fact — the
+tick was *received*, so the next one will not be dropped — and `SettleTicks` the one an assertion
+needs: the poll is *over*, so nothing the stage reads next belongs to a later instant. `Tickers()`
+is for the one wait neither can express, that the consumer exists before the stepping starts.
+`internal/channel/starvation_test.go`'s `awaitPoll` is the shape to copy. #20 is what the difference
+cost: three tests green on a quiet machine and red under load, because a tick had been taken but not
+acted on when the clock moved again. A green `make race` on an idle machine is not evidence against
+this class; run the package beside a full suite run, or with a high `-count`.
+
+**Live scenarios assert relations, not constants** (*review*). The switchover criterion is written
+in units of the grid and the schema derives `lossTimeout` from the grid, so a scenario waits 2·d and
+never `4s`: a literal would pin a constant the schema is free to stop deriving, and would pass on a
+2 s template while saying nothing about a 6 s one. The same rule puts every fill assertion on the
+instant the harness closed the tap, not on the channel's own `DEGRADED` edge — a timeout measured
+against a number the same detector produced hides the presence threshold entirely.
+
+**Two arms through one observer** (*review*). A scenario that asserts an absence — no gap taken
+back, no flap — runs a second arm through the same observer with the opposite expectation (ten flips
+against zero, one span against zero), so an observer that always sees nothing fails the second arm
+and one that always sees something fails the first. That is a mutation test by construction, and it
+is why the gap and flap lanes need no separate mutation. When it is a *third* arm that finds the
+defect — the gap test's 3·d arm, which reproduces hermetically the span that opens and closes inside
+one completion and that neither operator-shaped arm could form — the test should say so.
+
+**A test origin carries the production seams** (*review*). `internal/channel`'s test origin was
+built without a slate generator, so every scenario in the package left the regeneration path
+unexercised, and a regenerated position behind an `EXT-X-GAP` was invisible to `make check` until
+`make live` found it. Build a test's delivery edge through the wiring function the composition root
+uses — `cmd/fluxpackr`'s `newOrigin`, which is a function for exactly this reason (#15) — and hand
+it the run's own generator.
 
 ## 7. Debugging playbook
 
@@ -296,4 +439,46 @@ deliberately, so it never owes a package charter.
 - **A goroutine leak:** wrap the scenario with `internal/testsupport`'s checker — it carries
   per-package settle rules and a diagnosis sentence; don't hand-roll a count comparison.
 - **Startup fails within ~10 s:** almost always the feed-first rule — the channel's start deadline
-  fired before media arrived. Start the feed, confirm frames, then the node.
+  fired before media arrived. Start the feed, confirm frames, then the node. The exception is a
+  channel that declared `frameRate`, every video track's `resolution` and every audio track's
+  `channels`: it opens on slate and has no start deadline. A channel that declared *some* of that
+  fails at load, naming the leaf that would complete it.
+- **Is the channel on slate, and since when?** `fluxpackr_channel_state{state="FILLER"}` for the
+  whole channel, `fluxpackr_segments_filled_total` per track for the partial case, and the
+  `filler.opened` / `filler.closed` rows for the history. The node logs every timeline row it
+  appends, so `grep 'msg="timeline event"' | grep type=filler` is the record when no adapter is
+  attached; `at=` on the row is the grid boundary the span starts at, earlier than the log line's
+  own timestamp by up to a loss timeout, deliberately.
+- **`segments_missed_deadline_total` moved by exactly one per track during an outage, then
+  stopped.** That is the feature (#22), with its one sharp edge: the position the loss landed in
+  holds real media up to the cut, so the fill cannot write it, and the deadline backstop completes
+  it short two positions later and counts it (a `segment.concealed` row, policy `short`). Every
+  position after it is filled before the backstop can reach it. The counter now means "what the
+  filler could not cover", and a test or an alert that used it as the outage signal wants
+  `segments_filled_total` instead.
+- **An `EXT-X-GAP` over bytes the origin serves, or a gap that disappears between two polls.** The
+  #21 class. The backstop's grace, both renderers' frontiers and the fill's backfill bound must be
+  one number, and that number is `timing.DeadlineGraceSegments`; a fifth reader with its own copy is
+  how it recurs. `internal/channel/gap_test.go` asserts all three faces at three loss timeouts, and
+  `make live RUN=TestAGapIsNeverTakenBackAtAnyLossTimeout` is the lane that found the last two.
+- **A regenerated filler position differs from the live one.** Only the `mfhd` sequence number is
+  excused (#16, a running counter). Any other byte is either a determinism bug in `internal/slate`
+  — it reads no clock and holds no state, so start with `TestSlateIsAPureFunctionOfItsArguments`'s
+  golden — or a `SlateSpan` rebuilt wrongly from the timeline in `internal/output/filler.go`.
+- **A filler span 404s after it left the ring.** The origin regenerates only through the
+  `SlateSource` the composition root hands it, and only with the generator instance the channel
+  filled with (`channel.Slates`). `cmd/fluxpackr`'s `newOrigin` is the wiring; #15 is the time it
+  was missing while every piece of the path was individually correct and covered.
+- **A concealed segment is not a filler span.** A `segment.concealed` row marks a position whose
+  media stopped short on a live channel (GEN-8), and that position is archived whole;
+  `filler.opened` marks dead air the generator served, and nothing is archived. A concealed position
+  showing up as a filler row, or the reverse, is a bug in whichever writer produced it.
+- **Players stall while `channel_state` never left `LIVE` and the timeline shows no span.** Read
+  the `segment.concealed` rows (#70): a flapping link conceals every position `short`, the media
+  playlist now lists each at the duration it holds, and the stall is the hole between one short
+  segment and the next. `gopPolicy: "splice"` is the configuration answer; a video segment that
+  starts on a non-sync frame is a packager bug, since #70 — the lost-head rule in
+  `internal/packager/gop.go`.
+- **A `-race` flake in `internal/channel` whose message reads like a stall or a half-applied
+  document:** the tick barrier. See the cadence convention in section 6; the fix is `SettleTicks`,
+  never a longer sleep.

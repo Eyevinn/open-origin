@@ -225,3 +225,37 @@ func TestARegularMidGOPIDRIsTheRealCadence(t *testing.T) {
 			got, want)
 	}
 }
+
+// TestAnIDRIntervalTornByALossIsNotACadence is #73: a periodic outage leaves the
+// random-access points that survive it the outage's period apart, twice in a
+// row, and the sink failed a channel for an 8 s GOP its encoder never had. An
+// interval with a transport break inside it says nothing about the encoder, so
+// the measurement restarts at the IDR that follows the break.
+func TestAnIDRIntervalTornByALossIsNotACadence(t *testing.T) {
+	// A 2 s cadence with two outages of 100 frames each, each swallowing one
+	// IDR: frames 0 and 50 arrive, 51–149 do not, 150 arrives flagged by the
+	// demux, 151–249 do not, 250 arrives flagged, then 251–400 cleanly. The
+	// surviving IDRs at 50, 150 and 250 sit 4 s apart twice — the shape that
+	// locked 4 s and failed the channel.
+	lost := func(frame int) bool {
+		return (frame > 50 && frame < 150) || (frame > 150 && frame < 250)
+	}
+	var units []api.MediaUnit
+	for frame := range 401 {
+		if lost(frame) {
+			continue
+		}
+		unit := videoUnit(frame, frame%50 == 0)
+		unit.Discontinuity = frame == 150 || frame == 250
+		units = append(units, unit)
+	}
+
+	placed := runStage(t, units, videoOnly())
+	if len(placed) == 0 {
+		t.Fatal("the stage emitted nothing")
+	}
+	if got, want := placed[len(placed)-1].GOP, 2*VideoTimescale; got != want {
+		t.Errorf("the measured cadence is %d ticks, want %d — the encoder's 2 s, not the outage's 4 s",
+			got, want)
+	}
+}

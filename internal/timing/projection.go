@@ -272,6 +272,47 @@ func MissingSegments(in api.ManifestInput, configID api.ConfigID, track api.Trac
 	return out
 }
 
+// Shortfalls is every grid position an api.SegmentConcealed row for this track
+// and Configuration completed under the short policy, with how far short of the
+// grid's duration the row says the real media stopped — read from the events
+// and nothing else, for MissingSegments' reason (ARC-3). It is what lets a
+// document state the duration a segment actually has (#70): EXTINF is the
+// segment's duration, and a position holding a quarter second advertised at
+// its nominal 2 s is a player buffering a quarter second and starving.
+//
+// Only short contributes. A padded or spliced position has its tail covered
+// (GEN-8); a head it opened late on stays uncovered, and the row's one number
+// cannot say how much of the shortfall was which, so the document advertises
+// nominal and is over by that head.
+// Where two rows name one position the later by At is the answer the packager
+// stood by, whatever policy the earlier one named.
+//
+// It lives here rather than in internal/hls because it is the same arithmetic
+// over the same log either renderer would do: HLS spends it on EXTINF, and a
+// DASH SegmentTimeline would spend it on @d if one is ever rendered — the
+// $Number$ template internal/dash writes has no per-segment duration and stays
+// nominal, which is legal for a short segment.
+func Shortfalls(in api.ManifestInput, configID api.ConfigID, track api.TrackID) map[int64]time.Duration {
+	latest := map[int64]api.SegmentConcealed{}
+	for _, event := range in.Events {
+		concealed, ok := event.(api.SegmentConcealed)
+		if !ok || concealed.ConfigID != configID || concealed.Track != track {
+			continue
+		}
+		if held, seen := latest[concealed.Position]; !seen || !concealed.Concealed.Before(held.Concealed) {
+			latest[concealed.Position] = concealed
+		}
+	}
+
+	out := map[int64]time.Duration{}
+	for position, concealed := range latest {
+		if concealed.Policy == api.ConcealShort && concealed.Shortfall > 0 {
+			out[position] = concealed.Shortfall
+		}
+	}
+	return out
+}
+
 // PackagedThrough is a run's upper bound corrected by evidence: the newest
 // position this track's packaging has reached, or — above that — the newest one
 // a recorded missing span accounts for.

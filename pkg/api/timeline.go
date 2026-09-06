@@ -729,9 +729,14 @@ func (e SegmentsMissing) isTimelineEvent() {}
 // FillerOpened row would make a catch-up view regenerate as slate a position
 // that holds real media, which is ARC-3's regenerability broken; a
 // SegmentsMissing row would put EXT-X-GAP over bytes the origin answers 200 for.
-// So nothing renders from this event — a short position is legal in both
-// manifest views and needs no signalling — and it is read by an operator rather
-// than by a renderer.
+// So no marker renders from this event — a short position is legal in both
+// manifest views. What HLS does read from it is one number: EXTINF is the
+// segment's duration (RFC 8216 §4.3.2.1), so a media playlist lists a position
+// concealed short at its nominal duration minus Shortfall rather than at the
+// grid's figure, which advertised a quarter second of media as 2 s and starved
+// every player (#70); pad and splice leave the position full length and change
+// nothing. DASH's $Number$ template carries no per-segment duration and stays
+// nominal, which is legal for a short segment.
 //
 // Shortfall is a duration rather than the track-timescale tick count the
 // packager measured it as, for that same reason: a reading that needs the
@@ -758,7 +763,10 @@ type SegmentConcealed struct {
 	// than the one that was configured.
 	Policy ConcealPolicy `json:"policy"`
 
-	// Shortfall is how much of the position the real media did not cover.
+	// Shortfall is how much of the position the real media did not cover: the
+	// tail it stopped before, and the head it opened late on, together. The
+	// row is appended once the archive has accepted the completion, so it never
+	// describes bytes the origin does not serve (#70).
 	Shortfall time.Duration `json:"shortfall"`
 
 	// Concealed is when the position was completed.

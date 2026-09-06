@@ -677,6 +677,11 @@ type cadence struct {
 	step       int64
 	steps      int
 
+	// torn is set when the demux reported a transport break since the last
+	// random-access point, so the step to the next one spans frames that never
+	// arrived and measures the outage rather than the encoder (#73).
+	torn bool
+
 	// gop is the locked cadence in the grid's timescale, or 0.
 	gop int64
 }
@@ -705,9 +710,6 @@ type cadence struct {
 // one B-frame structure gives. A stream that changed structure mid-run would make
 // one step disagree, which locks nothing, which is this detector's safe direction.
 func (s *stage) observeGOP(unit api.MediaUnit) {
-	if !unit.RandomAccess {
-		return
-	}
 	if s.cadences == nil {
 		s.cadences = map[api.TrackID]*cadence{}
 	}
@@ -716,12 +718,24 @@ func (s *stage) observeGOP(unit api.MediaUnit) {
 		c = &cadence{}
 		s.cadences[unit.TrackID] = c
 	}
+	if unit.Discontinuity {
+		c.torn = true
+	}
+	if !unit.RandomAccess {
+		return
+	}
 
 	if c.gop != 0 || c.steps >= maxGOPSteps {
 		return
 	}
-	if !c.haveIDR {
-		c.lastIDRPTS, c.haveIDR = unit.PTS, true
+	if !c.haveIDR || c.torn {
+		// The first IDR seen, or the first after a transport break: either
+		// way the interval that ends here is not the encoder's, so the
+		// measurement starts over from this point. A periodic outage would
+		// otherwise put the surviving IDRs its own period apart, twice, and
+		// lock that as the cadence — which is how a 6 s off / 2 s on relay
+		// failed a channel for an 8 s GOP (#73).
+		c.lastIDRPTS, c.haveIDR, c.torn, c.step = unit.PTS, true, false, 0
 		return
 	}
 

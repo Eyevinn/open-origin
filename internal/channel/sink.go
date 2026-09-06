@@ -171,7 +171,9 @@ type SinkOptions struct {
 	// Filler is GEN-7's three thresholds, already translated out of the channel
 	// document. Its zero value fills nothing on a clock: LossTimeout <= 0 leaves
 	// only the transport's own verdict, which is what a caller that has nothing
-	// to say about slate means.
+	// to say about slate means. Silence is not the caller's to set: NewSink
+	// fills it in from the sink's own starvation threshold, so the detector and
+	// presence read one number (#71).
 	Filler fillerPolicy
 
 	// FrameRate is the grid's frame rate as the operator declared it, and the
@@ -322,7 +324,7 @@ type Sink struct {
 
 // NewSink returns the write chain for one channel.
 func NewSink(o SinkOptions) *Sink {
-	return &Sink{
+	s := &Sink{
 		options:       o,
 		observed:      observation{sets: map[api.TrackID]api.ParamSets{}},
 		absent:        map[api.TrackID]bool{},
@@ -330,6 +332,11 @@ func NewSink(o SinkOptions) *Sink {
 		occupied:      unoccupied,
 		slate:         newSlateState(),
 	}
+	// The detector breaks a filled track's recovery on the silence presence
+	// would have seen on a live one, so it is handed presence's own threshold
+	// and not a number from the channel document (#71, loss.go).
+	s.options.Filler.Silence = s.starvationThreshold()
+	return s
 }
 
 // Units counts the placed units the sink has consumed.

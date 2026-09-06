@@ -126,8 +126,25 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 
 	dated := false
 	for _, run := range runs {
-		extinf := float64(run.span.Grid.SegmentDuration) / float64(run.span.Grid.Timescale)
+		nominal := float64(run.span.Grid.SegmentDuration) / float64(run.span.Grid.Timescale)
 		for seg := run.listed.First; seg <= run.listed.Last; seg++ {
+			// EXTINF is the segment's duration (RFC 8216 §4.3.2.1), and for a
+			// position the packager completed short under GEN-8's short policy
+			// that is less than the grid says: a quarter second advertised as
+			// 2.000 is a player buffering the quarter second and starving
+			// (#70). The row on the timeline carries the shortfall, so the
+			// figure is stated from there — never from the bytes (ARC-3). Pad
+			// and splice stay nominal: the tail is covered, and a head the
+			// position opened late on is not told apart from the tail by the
+			// row, so a padded or spliced position that opened late is listed
+			// at nominal and is short by its head. A shortfall the size of the
+			// position is a position holding nothing, which the backstop
+			// records missing rather than the row conceals, so the grid's
+			// figure stands over it.
+			extinf := nominal
+			if short := run.short[seg].Seconds(); short > 0 && short < nominal {
+				extinf = nominal - short
+			}
 			if err := playlist.Append(segmentURI(run.span.ConfigID, ref.Track, seg), extinf, ""); err != nil {
 				return nil, "", fmt.Errorf("hls: listing segment %d of %s: %w", seg, ref.Track, err)
 			}
@@ -185,13 +202,14 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 }
 
 // mediaRun is one Configuration's contribution to the playlist: the positions it
-// lists, which of them are gaps, and the init the segments under it are parsed
-// with.
+// lists, which of them are gaps, which were completed short and by how much, and
+// the init the segments under it are parsed with.
 type mediaRun struct {
 	span   timing.ConfigSpan
 	init   api.InitRef
 	listed timing.SegmentRun
 	gaps   map[int64]bool
+	short  map[int64]time.Duration
 }
 
 // mediaRuns is the whole document's segment list, Configuration by
@@ -289,6 +307,7 @@ func mediaRuns(in api.ManifestInput, spans []timing.ConfigSpan, track api.TrackI
 		}
 		runs = append(runs, mediaRun{
 			span: config, init: config.Inits[track], listed: listed, gaps: gaps,
+			short: timing.Shortfalls(in, config.ConfigID, track),
 		})
 	}
 	if len(runs) > 0 {

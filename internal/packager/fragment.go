@@ -351,8 +351,10 @@ type fragmenter struct {
 	// truncation half of GEN-8. Units keep arriving for a position after the
 	// hole that ended it — a segment is many units — and every one of them
 	// references a picture the hole removed, so they are dropped rather than
-	// written. It is noSegment on every position that is not currently
-	// truncated, which is all of them on a healthy channel.
+	// written. Since #70 it also names a position whose head the hole took
+	// (loseHead), where the same reading applies from the first unit. It is
+	// noSegment on every position that is not currently damaged, which is all
+	// of them on a healthy channel.
 	damagedSeg int64
 
 	// segEnd is the latest instant anything already in the open *segment* is
@@ -362,6 +364,17 @@ type fragmenter struct {
 	// so it needs the one that is not.
 	segEnd     int64
 	segSamples int64
+
+	// segStart is the earliest instant anything in the open segment is
+	// presented at. With segEnd it is what a shortfall is measured from: a
+	// position that opened late is short at its head as well as its tail (#70).
+	segStart int64
+
+	// concealed is the segment.concealed row conceal settled for the open
+	// segment, held until the archive has accepted the completion — a row for
+	// bytes the archive then refused would describe a position the origin serves
+	// other bytes for (#70).
+	concealed *api.SegmentConcealed
 
 	// lastPayload is the final sample the open segment received — the picture
 	// pad continues. It is the sample's bytes rather than a copy of them
@@ -387,9 +400,11 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		return nil
 	}
 	if f.damagedSeg == gu.Segment {
-		// Still inside the position GEN-8 truncated, for the same reading: the
-		// decision was taken when the hole was seen, and every unit after it
-		// references a picture that is not in the segment.
+		// Still inside the position GEN-8 truncated — or, since #70, the one
+		// whose head it lost — for the same reading: the decision was taken when
+		// the hole was seen, and every unit after it references a picture that is
+		// not in the segment. A sync sample arriving later in a lost-head position
+		// is dropped with the rest; loseHead says why.
 		return nil
 	}
 
@@ -407,12 +422,24 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		return f.truncate(gu.Segment)
 	}
 
+	// A unit that would open a position and is not a sync sample is a position
+	// whose head was lost (#70) — see loseHead, which answers for it once the
+	// position before it is closed below.
+	lostHead := f.openSeg != gu.Segment && !gu.Unit.RandomAccess
+
 	// The held sample's duration is now known: it is the step to this unit — and
 	// this unit's presentation time is what decides whether the open chunk can be
-	// cut before it (see emitHeld).
+	// cut before it (see emitHeld). Unless the step crosses a lost head: then it
+	// spans frames that never arrived, and the held sample keeps its nominal
+	// duration for truncate's reason — measured, it would stretch one frame
+	// across the hole and over the boundary into the next position.
 	if f.holding {
 		open := f.openSeg
-		if err := f.emitHeld(dts-f.heldDTS, f.gridPresentationTime(gu)); err != nil {
+		step, next := dts-f.heldDTS, f.gridPresentationTime(gu)
+		if lostHead {
+			step, next = 0, noNextUnit
+		}
+		if err := f.emitHeld(step, next); err != nil {
 			if !archiveRefused(err) {
 				return err
 			}
@@ -436,6 +463,9 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 			if f.refusedSeg == gu.Segment {
 				return nil
 			}
+		}
+		if lostHead {
+			return f.loseHead(gu)
 		}
 		if err := f.openSegment(gu, dts); err != nil {
 			if !archiveRefused(err) {
@@ -778,7 +808,7 @@ func archiveRefused(err error) bool {
 func (f *fragmenter) abandon(seg int64, cause error) {
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
 	f.chunk, f.chunkEnd, f.held, f.holding = nil, 0, nil, false
-	f.segEnd, f.segSamples, f.lastPayload = 0, 0, nil
+	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.concealed = 0, 0, 0, nil, nil
 	f.refusedSeg, f.damagedSeg = seg, noSegment
 
 	if f.packager.report != nil {
@@ -903,6 +933,9 @@ func (f *fragmenter) addSample(sample mp4.FullSample, nextPresentation int64) er
 	if f.segSamples == 0 || end > f.segEnd {
 		f.segEnd = end
 	}
+	if start := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset); f.segSamples == 0 || start < f.segStart {
+		f.segStart = start
+	}
 	f.chunk = append(f.chunk, sample)
 	f.segSamples++
 	f.lastPayload = sample.Data
@@ -1010,11 +1043,16 @@ func (f *fragmenter) chunkDuration() uint64 {
 // the grid: the placement was the defect, and internal/timing's place now drops a
 // unit that maps before the instant its own Interval opened.
 //
-// The deferral itself stands, because the other roads to it are still open — a track
-// that loses the head of a cell to datagram loss opens its segment late by however
-// much it lost. Nothing measured has arrived down one, and closing it means opening a
-// missing span from here, which is a recorded row and therefore an error return
-// through seven call sites. It is its own commit and its own live case.
+// The other road to it — a track that loses the head of a cell to datagram loss and
+// opens its segment late by however much it lost — was measured next, by #70: a
+// 500 ms flap took every boundary IDR, each position opened at .48 on a P-frame with
+// eleven undecodable frames ahead of the slate's IDR, and both players stalled on the
+// hole at every boundary. It, too, is not this function's to answer: push never
+// reaches here with a non-sync video unit for a new position, because a lost head is
+// damage from the position's start and loseHead (gop.go) takes it — nothing is
+// opened on it, or under splice the segment is opened *here* with firstDTS at d·N
+// and the generator covers the whole of it. What this function still sees late is
+// audio's sub-frame offset, inside the bound above.
 func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	seg := gu.Segment
 
@@ -1040,7 +1078,7 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	f.frag = 0
 	f.tfdt = uint64(firstDTS)
 	f.chunk, f.chunkEnd = nil, 0
-	f.segEnd, f.segSamples, f.lastPayload = 0, 0, nil
+	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.concealed = 0, 0, 0, nil, nil
 	f.damagedSeg = noSegment
 
 	// An open missing span is deliberately *not* closed here. A unit reaching
@@ -1067,6 +1105,16 @@ func (f *fragmenter) closeSegment() error {
 	if err := f.conceal(); err != nil {
 		return err
 	}
+	if f.segSamples == 0 {
+		// Nothing was ever laid in this position: a lost head the generator then
+		// declined to cover (#70). The writer's BeginSegment created nothing in
+		// the store and completing nothing is ErrNotFound, so the position is
+		// released unpublished, and expected is left where it is so the backstop
+		// or the next completion judges it missing like any position that never
+		// opened.
+		f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
+		return nil
+	}
 	if len(f.chunk) > 0 {
 		if err := f.flushChunk(); err != nil {
 			return err
@@ -1074,6 +1122,9 @@ func (f *fragmenter) closeSegment() error {
 	}
 	if err := f.writer.Complete(); err != nil {
 		return fmt.Errorf("packager: completing segment %d of %s: %w", f.openSeg, f.spec.ID, err)
+	}
+	if err := f.recordConcealed(); err != nil {
+		return err
 	}
 
 	if f.packager.report != nil {
