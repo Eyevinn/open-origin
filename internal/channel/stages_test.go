@@ -1,13 +1,18 @@
 package channel
 
 import (
+	"bytes"
+	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -18,7 +23,7 @@ import (
 func TestAnnouncingRefusalsWithoutAHealthStoreDoesNotPanic(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	report := announceRefusals(nil, log, api.ChannelID("c1"))
+	report := announceRefusals(nil, log, api.ChannelID("c1"), timing.NewScriptedClock(time.Time{}))
 	if report == nil {
 		return // no reporter is the documented way of reporting nothing
 	}
@@ -95,3 +100,63 @@ func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
 		}
 	}
 }
+
+// TestARecurringRefusalIsAnnouncedAgainWithItsCount is #79's second finding.
+//
+// One line per track for the life of the process was the right granularity for
+// the fault it was written against — a corrupt input refusing every segment,
+// where a line per segment is a log nobody reads — and the wrong one for a
+// fault that recurs: thirty refusals across four ordinary recoveries produced
+// two lines, and an operator sent to the log by runbook A7 found no sense of
+// scale there. The two-hour soak's true count is unrecoverable for the same
+// reason. So a track's refusals are announced again once a minute has passed
+// since its last line, and every line after the first says how many the
+// silence between covered.
+func TestARecurringRefusalIsAnnouncedAgainWithItsCount(t *testing.T) {
+	var lines bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&lines, nil))
+	clock := timing.NewScriptedClock(time.Date(2026, time.September, 7, 12, 0, 0, 0, time.UTC))
+	report := announceRefusals(discardingReporter{}, log, api.ChannelID("c1"), clock)
+	track := api.TrackID("v720")
+
+	for seg := int64(1); seg <= 5; seg++ {
+		report.SegmentRefused(track, seg, errors.New("differs"))
+	}
+	if got := strings.Count(lines.String(), "refused"); got != 1 {
+		t.Fatalf("five refusals in one instant produced %d lines, want the first alone:\n%s", got, lines.String())
+	}
+
+	clock.Advance(30 * time.Second)
+	for seg := int64(6); seg <= 8; seg++ {
+		report.SegmentRefused(track, seg, errors.New("differs"))
+	}
+	if got := strings.Count(lines.String(), "refused"); got != 1 {
+		t.Fatalf("refusals inside the minute produced %d lines, want them folded into the next:\n%s",
+			got, lines.String())
+	}
+
+	clock.Advance(31 * time.Second)
+	report.SegmentRefused(track, 9, errors.New("differs"))
+	if got := strings.Count(lines.String(), "refused"); got != 2 {
+		t.Fatalf("a refusal a minute after the last line produced %d lines, want a second:\n%s",
+			got, lines.String())
+	}
+	second := lines.String()[strings.LastIndex(strings.TrimRight(lines.String(), "\n"), "\n")+1:]
+	for _, want := range []string{"sinceLast=8", "total=9", "segment=9"} {
+		if !strings.Contains(second, want) {
+			t.Errorf("the second line does not carry %q:\n%s", want, second)
+		}
+	}
+
+	// Another track is its own account.
+	report.SegmentRefused(api.TrackID("a-main"), 9, errors.New("differs"))
+	if got := strings.Count(lines.String(), "refused"); got != 3 {
+		t.Errorf("a first refusal on another track produced %d lines in all, want 3", got)
+	}
+}
+
+// discardingReporter is a Reporter that keeps nothing, for wrapping tests that
+// need a non-nil one to wrap.
+type discardingReporter struct{ monitor.Reporter }
+
+func (discardingReporter) SegmentRefused(api.TrackID, int64, error) {}

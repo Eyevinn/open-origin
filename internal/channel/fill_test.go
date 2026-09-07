@@ -1248,3 +1248,197 @@ func TestADamagedPositionIsNeverAdvertisedAbsent(t *testing.T) {
 		})
 	}
 }
+
+// TestMediaReturningIntoAFilledPositionIsTheFillersToKeep is the other half of
+// live-wins, and it is the half the rig reaches: the fill has already written the
+// position the feed comes back into.
+//
+// The fill writes the position the clock is in, on the tick. Returning media
+// lands at the position its own timestamps map to, which lags the clock by
+// ADR-0002's snap residual plus the pipeline — up to a whole d. So on every
+// recovery there is a position both producers have reached, and the fill got
+// there first. internal/store's filler.go states the rule the store is built on:
+// "a position is never half filler ... no marked position is ever completed with
+// live media in it". Before #79 nothing upheld it. Media returning into a
+// position the fill had completed was refused by the archive — a corruption
+// signal (runbook A7) on a healthy input, once per outage, on every always-on
+// channel — and media returning into the position the fill still held open was
+// appended behind the slate: one hundred frames in a fifty-frame position, and
+// no counter, row or log line said so. Measured on the rig as 30 refusals over
+// four ordinary cut/restore cycles, and here as two arms.
+//
+// The rule: a position the generator wrote is the generator's. Returning media
+// for it is dropped, and the live run begins at the first position the fill did
+// not reach — whole positions, one producer each, which is what keeps every
+// filled position regenerable from the log (ARC-3) and the archive free of slate
+// (AD-6).
+func TestMediaReturningIntoAFilledPositionIsTheFillersToKeep(t *testing.T) {
+	const outage = 20 * time.Second
+
+	for _, arm := range []struct {
+		name   string
+		behind time.Duration
+	}{
+		// The clock is a whole position past where the media comes back, so the
+		// fill has written that position and the one after it: the archive
+		// holds it complete, and a rewrite is what the store refuses.
+		{"a_position_the_fill_completed", sinkSegment},
+		// The media comes back into the very position the fill is in the middle
+		// of: open in the packager, its last sample held. Nothing refuses a
+		// second producer appending to it.
+		{"the_position_the_fill_still_holds_open", 0},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			units := ladderFixture(readFixture(t))
+			run := startFilledLadder(t)
+			run.feed(units)
+			run.starve(outage)
+			run.feed(afterOutage(units, outage-arm.behind))
+			run.starve(fillHysteresis + 2*sinkSegment)
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			for _, refusal := range run.states.refused {
+				t.Errorf("the archive refused %s position %d when the feed returned into a filled "+
+					"position: %v — a healthy input tripping runbook A7", refusal.track, refusal.seg, refusal.cause)
+			}
+
+			resumed := timing.SegmentAt(ladderGrid(), sinkEpoch.Add(outage-arm.behind))
+			for _, track := range ladderTrackIDs() {
+				filled := run.states.filled[track]
+				if len(filled) == 0 {
+					t.Fatalf("track %s was never filled across a %s outage", track, outage)
+				}
+				if !filledThrough(run, track, resumed) {
+					t.Errorf("track %s: the feed returned into position %d and the fill had not written "+
+						"it, so this arm measures nothing; filled: %v", track, resumed, filled)
+				}
+
+				// Every filled position holds what the generator laid in it and
+				// nothing else — asked of the generator per position, because the
+				// audio's frame count alternates to stay on the grid.
+				for _, seg := range filled {
+					want := slateSamples(t, units, track, seg)
+					if got := len(segmentSamples(t, readSegment(t, run, track, seg))); got != want {
+						t.Errorf("track %s position %d was filled and holds %d samples where the "+
+							"generator laid %d — a second producer's media is in it", track, seg, got, want)
+					}
+				}
+
+				stored := run.segments.SegmentNumbers(ladderRef(track))
+				for i := 1; i < len(stored); i++ {
+					if stored[i] != stored[i-1]+1 {
+						t.Errorf("track %s went from position %d to %d across the return", track,
+							stored[i-1], stored[i])
+					}
+				}
+				if last := filled[len(filled)-1]; stored[len(stored)-1] <= last {
+					t.Errorf("track %s never produced a live position above its last filled one (%d); "+
+						"stored: %v", track, last, stored)
+				}
+			}
+		})
+	}
+}
+
+// TestTheTickLeavesAPositionToMediaThatIsFlowingIntoIt is live-wins at the
+// cadence the rig runs at, and the reason a recovery is one boundary rather than
+// one per position.
+//
+// Once the feed is back, its units for a position arrive after the clock enters
+// it — the residual, again — and the tick gets there first. A tick that filled
+// the position the clock is in would take every position of the hysteresis
+// window from the media that is returning into it, on whichever channels drew
+// a residual larger than the tick's phase; with the boundary rule above that is
+// a window of slate over a live feed, and without it a window of refusals and
+// mixed segments. Neither is what "the hysteresis keeps a track filled for a
+// window after its media returns" was written to mean: the fill stays *open*
+// across the window so a feed that dies again resumes it without a second span,
+// while the media that is flowing owns the positions it flows into.
+//
+// So while real media is arriving on a track — a run in progress, by the
+// detector's own reading — the tick does not fill it. fillToMeet still covers
+// any position the feed skips, on the unit path, at the instant the skip is
+// known.
+func TestTheTickLeavesAPositionToMediaThatIsFlowingIntoIt(t *testing.T) {
+	const outage = 20 * time.Second
+
+	units := ladderFixture(readFixture(t))
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(outage - pollStep)
+
+	// The feed comes back one poll before the clock enters its first position,
+	// exactly as TestARealUnitBeatsAGeneratedOneForTheSameGridPosition arranges
+	// it — and then the clock walks into the *next* position before the media
+	// for it has arrived, which is what the rig does on every position.
+	back := afterOutage(units, outage)
+	grid := ladderGrid()
+	resumed := timing.SegmentAt(grid, sinkEpoch.Add(outage))
+	contested := resumed + 1
+	split := len(back)
+	for i, unit := range back {
+		if unit.pts >= timing.TicksIn(outage+sinkSegment-sinkSegment/4, timing.MPEG2TSTimescale) {
+			split = i
+			break
+		}
+	}
+	run.feed(back[:split])
+	run.starve(3 * pollStep)
+	if got := timing.SegmentAt(grid, run.clock.Now()); got != contested {
+		t.Fatalf("the clock is in position %d, want %d — the arrangement is wrong", got, contested)
+	}
+	run.feed(back[split:])
+	run.starve(pollStep + fillHysteresis)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	for _, refusal := range run.states.refused {
+		t.Errorf("the archive refused %s position %d: %v", refusal.track, refusal.seg, refusal.cause)
+	}
+	for _, track := range ladderTrackIDs() {
+		if !filledThrough(run, track, resumed-1) {
+			t.Errorf("track %s was never filled up to position %d, so no fill was open when the "+
+				"media returned and this measures nothing; filled: %v", track, resumed-1,
+				run.states.filled[track])
+		}
+		for _, seg := range run.states.filled[track] {
+			if seg >= resumed {
+				t.Errorf("track %s was filled at position %d while its media was flowing; the tick "+
+					"took a position the feed was about to deliver", track, seg)
+			}
+		}
+	}
+}
+
+// slateSamples is how many samples the generator lays in one position of a
+// track under the ladder's Configuration: the reference a filled position is
+// compared against sample for sample.
+func slateSamples(t *testing.T, units []fixtureUnit, track api.TrackID, seg int64) int {
+	t.Helper()
+
+	var sets *api.ParamSets
+	for _, unit := range units {
+		if unit.track == track && unit.paramSets != nil {
+			sets = unit.paramSets
+			break
+		}
+	}
+	if sets == nil {
+		t.Fatalf("the fixture states no parameter sets for %s", track)
+	}
+	grid := ladderGrid()
+	timescale := grid.Timescale
+	if track == "a-main" {
+		timescale = timing.AudioTimescale
+	}
+	generated, err := slate.New(slate.Options{}).Generate(
+		api.SlateTarget{Track: track, Timescale: timescale, Grid: grid, ParamSets: *sets},
+		api.SlateSpan{FirstSegment: seg, Segments: 1})
+	if err != nil {
+		t.Fatalf("generating the reference slate for %s position %d: %v", track, seg, err)
+	}
+	return len(generated)
+}

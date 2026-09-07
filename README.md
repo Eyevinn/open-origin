@@ -3,25 +3,37 @@
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 
-> **Status: Milestone 1 — the end-to-end pipe is real and validated.** A UDP/RTP MPEG-TS feed goes
-> in and standards-clean DASH and HLS come out of one shared segment set: pre-encoded ABR ladders
-> with no transcode, encoder restarts and resolution changes survived mid-stream by real players, a
-> DVR window that spills to disk and survives `SIGKILL`, fuzzed hostile-input demux, and the
-> packager-level SLIs that say a channel is dead while request counts stay green. Validated against
-> GPAC as a byte-level oracle, Apple's `mediastreamvalidator` (zero must-fix findings), hls.js,
-> dash.js and Safari in real browsers, and a two-hour soak with flat memory.
+> **Status: Milestone 2 — the channel stays on air, and the node tells the truth about itself.**
+> M1's pipe underneath: a UDP/RTP MPEG-TS feed goes in and standards-clean DASH and HLS come out of
+> one shared segment set — pre-encoded ABR ladders with no transcode, encoder restarts and resolution
+> changes survived mid-stream by real players, a DVR window that spills to disk and survives
+> `SIGKILL`, fuzzed hostile-input demux, and packager-level SLIs — validated against GPAC, Apple's
+> `mediastreamvalidator`, hls.js, dash.js and Safari, and a two-hour soak.
 >
-> **On this branch, M2's always-on channel is built:** a real input-loss detector (loss timeout,
-> hysteresis, per-track partial loss, max-filler), seamless live↔filler switchover on the same grid
-> under one shared init segment, cold start on slate for a channel that declares its format, and
-> filler that is never archived and is regenerated on read. **AVC video plus AAC silence only** —
-> HEVC and AV1 slate are M3. The conformance-oracle verification of a switchover has been run and is
-> clean: Apple's `mediastreamvalidator` reports zero messages over a live→filler→live transit at the
-> derived loss timeout and at the longer one `examples/filler.cue` writes down, and over a
-> cold-started channel that has only ever served slate. The **browser** half is not clean — hls.js
-> still freezes on a transit, on the same mutation as M1's own open player finding — so this claim
-> does not yet rest on a verification record like M1's. Every measurement, and the issues they
-> opened, are in [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md).
+> **M2 adds the always-on channel:** a real input-loss detector (loss timeout, hysteresis, per-track
+> partial loss, max-filler), seamless live↔filler switchover on the same grid under one shared init
+> segment, cold start on slate for a channel that declares its format, a partial-GOP policy applied at
+> every segment completion, and filler that is never archived and is regenerated on read — **AVC video
+> plus AAC silence only**; HEVC and AV1 slate are M3. **And it makes the node legible:** `/readyz`
+> that follows the channels' state, a bearer-guarded control listener that refuses to bind wide
+> without a token, a read-only operator page with a hardened preview decoder, service and programme
+> information from SDT/EIT, a tested alert-rules file with the runbook that argues every threshold, a
+> restart that reproduces the grid, and a graceful drain.
+>
+> Verified twice over. The two epic records —
+> [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and
+> [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md) —
+> hold every success criterion with its verdict: GPAC over all three GOP policies,
+> `mediastreamvalidator` clean over live→filler→live transits and over a channel that has only ever
+> served slate, the gates green at each epic tip. The seven always-on scenarios were then run **by
+> hand**, with a person watching hls.js, dash.js and Safari, which found the defects the green suite
+> could not see (#70–#73, #75) and the two the closing pass then read out of its own logs (#79,
+> #27); all are fixed. The one row still open in the record is the automated browser lane, where
+> hls.js froze on 2 of 9 live→filler→live transits before #70 and has not been re-measured since.
+> **Listed on the M2 roadmap line and not shipped:** Clear Key (DRM-5), deferred to M4 to land
+> beside CPIX and cbcs; the HLS authoring-spec items OUT-10/OUT-11 (`EXT-X-INDEPENDENT-SEGMENTS`,
+> `LANGUAGE`), still `hlsreport` advisories; and config editing in the operator page (MON-3's second
+> half). What M2 leaves open is on the M3 milestone.
 > Not yet built: HEVC/AV1 slate and picture-timing SEI (M3), SRT/eRTMP/CMAF-Ingest (M3), DRM (M4),
 > ads, subtitles, low latency, FAST, multi-node HA, MoQ.
 > [`docs/user-guide.md`](docs/user-guide.md) states the exact scope, including the known rough edges.
@@ -333,7 +345,7 @@ and a single supervised multi-channel operational shell.
 |---|---|---|
 | ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
 | ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) |
-| | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, hardened thumbnails, UI behind auth, graceful drain |
+| ✅ | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, partial-GOP policy, hardened thumbnails, read-only UI behind auth, readiness, alerting and runbook, graceful drain — validated per [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md); Clear Key (DRM-5) and OUT-10/OUT-11 carried forward |
 | | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC/AV1 slate, HDR signaling, multi-channel hub |
 | | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
 | | **HA** — Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
@@ -379,7 +391,9 @@ run it, and the [developer guide](docs/developer-guide.md) to change it — then
 
 | File | What it is |
 |---|---|
-| [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) | the one verification document: the fifteen verification methods, how to run every lane, the M1 status and open findings, and the protocol for reviewing the M1 pull request |
+| [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) | the verification document every later record builds on: the fifteen verification methods, how to run every lane, the M1 status and open findings, and the protocol for reviewing the M1 pull request |
+| [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) | the always-on channel's record: M2's success criteria one row each with their verdicts, the mutations run, the open findings, the by-hand verification of 2026-09-06 and 07, and the pass that closed the milestone |
+| [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md) | the operability epic's record in two parts: NFR-13 and SEC-1 closed by assertion, then the epic-wide pass — the eleven criteria, the mutation-discipline register, the MON-3/MON-10 conflict, and what is open at the close of M2 |
 | [`docs/internal/ffmpeg-references.md`](docs/internal/ffmpeg-references.md) | every feed command, the committed captures' derivations, and the fixture diversity matrix |
 | [`docs/internal/scenario-walkthrough-record.md`](docs/internal/scenario-walkthrough-record.md) | the by-hand walkthrough of the eight-scenario cookbook, with measured outcomes, findings, and coverage gaps |
 

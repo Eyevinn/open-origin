@@ -13,7 +13,7 @@ __pycache__/
 learnings/
 
 .claude/
-.superpower/
+.superpowers/
 .humanlayer/
 
 # The corruption harness generates its feed rather than committing it.

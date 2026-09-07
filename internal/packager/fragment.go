@@ -467,6 +467,37 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		if lostHead {
 			return f.loseHead(gu)
 		}
+		// A position opening above ones nobody ruled on rules them first. The
+		// packaged-through watermark moves on this position's first chunk
+		// (internal/output's Append), and from that instant every renderer
+		// lists the positions below it; a position listed with nothing said
+		// about it that then gains EXT-X-GAP is Apple's `gap mode not match
+		// previous playlist`, and a client told to skip a position is never
+		// told to come back for it. Before #27 the span opened when this
+		// position *completed* — a whole poll later when a fill wrote one
+		// position on a tick — or at the backstop's deadline, whichever came
+		// first, and a client refreshing between the two read the position
+		// both ways. The row is written first so no document can list a
+		// position whose fate is undecided.
+		//
+		// Recorded once, as the span's opening row. The span is left open on
+		// purpose: these bytes can still be refused, and a closing row here
+		// would end the span at a position that is itself missing —
+		// closeSegment closes it once this position has actually completed,
+		// and until then the renderers extend the open span no further than
+		// the backstop's grace (timing.MissingSegments). A completion that
+		// jumps the cursor forward leaves the positions it jumped over judged
+		// by nobody otherwise: expected only ever moves forward, so the
+		// backstop would never look at them again. Measured live before the
+		// row existed at all as fourteen consecutive filled audio positions
+		// behind an EXT-X-GAP (#21), and before it moved here as one position
+		// un-marked for one poll and marked the next (#27).
+		if f.missingFrom == noSegment && f.expected != noSegment && f.expected < gu.Segment {
+			f.missingFrom = f.expected
+			if err := f.recordMissingSpan(gu.Segment, f.packager.clk.Now()); err != nil {
+				return err
+			}
+		}
 		if err := f.openSegment(gu, dts); err != nil {
 			if !archiveRefused(err) {
 				return err
@@ -1147,26 +1178,13 @@ func (f *fragmenter) closeSegment() error {
 	// real recovery listed, absent and unmarked — which is fatal to hls.js when
 	// there is no other rendition to switch to.
 	//
-	// A completion that jumps the cursor forward leaves the positions it
-	// jumped over judged by nobody: expected only ever moves forward, so the
-	// backstop will not look at them again. They are as absent as any position
-	// it does rule on — an archive refusal, or media that skipped a cell — and
-	// they are recorded here for it, in the same row the span below closes
-	// with. Before this the refusal's own position was covered only because the
-	// span had opened one position too low, over a segment the store holds.
-	if f.missingFrom == noSegment && f.expected != noSegment && f.expected < f.openSeg {
-		f.missingFrom = f.expected
-		// Recorded twice, which is not a duplicate: one row is what every
-		// renderer reads as a span still growing and the second is what amends
-		// it with a final extent (timing.MissingSegments). This span opens and
-		// closes in the same breath, so stating it once would leave both
-		// documents extending it over the very positions this completion wrote
-		// — measured live as fourteen consecutive filled audio positions behind
-		// an EXT-X-GAP, which is #21's own shape arriving by a new road.
-		if err := f.recordMissingSpan(f.openSeg, f.packager.clk.Now()); err != nil {
-			return err
-		}
-	}
+	// The positions a completion jumped over were recorded as a span when this
+	// position opened (see push), so what is left here is the closing row —
+	// the second of the two, which amends the span with its final extent
+	// (timing.MissingSegments). Both rows are needed: a span with one row is
+	// read by every renderer as still growing, and a span that opened and
+	// closed in one breath stated once would have both documents extending it
+	// over the very positions this completion wrote.
 	if f.missingFrom != noSegment && f.openSeg > f.missingFrom {
 		if err := f.recordMissingSpan(f.openSeg, f.packager.clk.Now()); err != nil {
 			return err

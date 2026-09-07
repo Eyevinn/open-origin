@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -178,4 +179,96 @@ func probeCode(t *testing.T, origin *output.Origin, track api.TrackID, seg int64
 	response := httptest.NewRecorder()
 	origin.ServeHTTP(response, request)
 	return response.Code
+}
+
+// TestAPositionIsRuledBeforeAnythingIsPublishedAboveIt is #27: the window in
+// which a position is listed with nothing said about it, 404s, and is marked
+// EXT-X-GAP on the client's next reload.
+//
+// The shape that reaches it is a cut that takes a position's boundary IDR. The
+// frames after it open nothing (#70's lost head), so the position is reached by
+// the ingest but never opened by the packager: the fill starts above it, and the
+// packaged-through watermark moves the moment the fill's first chunk lands
+// (internal/output's Append), which lists the position below. What ruled it was
+// either the backstop's deadline or the fill's first position *completing* — a
+// whole poll after it opened when the fill wrote one position that tick. A
+// client polling on EXT-X-TARGETDURATION reads it un-marked once and marked
+// next, which mediastreamvalidator reports as `gap mode not match previous
+// playlist`, CRITICAL, and which no series, alarm or log line on the node can
+// see.
+//
+// The rule is that a producer moving above an unruled position rules it first:
+// the missing span is recorded before the position above it opens, so no
+// document can list a position whose fate is undecided. The loss timeout is
+// written so that the fill's first tick lands one position above the lost one
+// and writes only it, which is the one-poll window at its widest.
+func TestAPositionIsRuledBeforeAnythingIsPublishedAboveIt(t *testing.T) {
+	units := lostHeadLadder(t, 4*time.Second)
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		o.Filler = fillerPolicy{LossTimeout: sinkSegment + sinkSegment/4, Hysteresis: fillHysteresis}
+	})
+	origin := originOver(t, run)
+	modes := newGapModes()
+
+	run.feed(units)
+	modes.poll(t, origin, run)
+	modes.pollEach(t, origin, run, 12*time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	lost := timing.SegmentAt(ladderGrid(), sinkEpoch.Add(4*time.Second))
+	for _, track := range ladderTrackIDs() {
+		if track == "a-main" {
+			// The audio has no head to lose: its cut position is open with the
+			// frames that did arrive, and the fill's first push completes it.
+			continue
+		}
+		if seen := modes.seen(track, lost); len(seen) == 0 || !seen[len(seen)-1] {
+			t.Errorf("%s position %d lost its IDR and is advertised %v; it holds nothing and should "+
+				"be marked", track, lost, seen)
+		}
+		for _, seg := range modes.positions(track) {
+			seen := modes.seen(track, seg)
+			if len(seen) > 1 {
+				t.Errorf("%s position %d was advertised with gap modes %v in turn; a client "+
+					"told to skip a position is never told to come back for it", track, seg, seen)
+			}
+			gap, code := seen[len(seen)-1], probeCode(t, origin, track, seg)
+			switch {
+			case gap && code == http.StatusOK:
+				t.Errorf("%s position %d was advertised EXT-X-GAP and the origin answers 200 "+
+					"for it", track, seg)
+			case !gap && code != http.StatusOK:
+				t.Errorf("%s position %d was advertised with nothing said about it and the "+
+					"origin answers %d", track, seg, code)
+			}
+		}
+	}
+}
+
+// lostHeadLadder is the ladder cut at an instant, with every video track's
+// boundary IDR at that instant taken with it: the feed died a frame into a
+// position, and the frame it lost was the one the position opens on.
+//
+// Everything that arrived before the cut plus a tenth of a second stays, so
+// each video position at the cut is reached by a non-sync frame and opened by
+// nothing (internal/packager's loseHead), and the audio position at the cut is
+// open with the frames that made it.
+func lostHeadLadder(t *testing.T, at time.Duration) []fixtureUnit {
+	t.Helper()
+
+	boundary := timing.TicksIn(at, timing.MPEG2TSTimescale)
+	var out []fixtureUnit
+	for _, unit := range ladderFixture(readFixture(t)) {
+		if unit.arrivalOffset >= at+100*time.Millisecond {
+			continue
+		}
+		if unit.track != "a-main" && unit.randomAccess && unit.pts >= boundary {
+			continue
+		}
+		out = append(out, unit)
+	}
+	return out
 }

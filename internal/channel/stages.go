@@ -210,7 +210,7 @@ func Stages(o Options) hub.Stages {
 			FrameRate:       declaredRate(stage.Config),
 			Slate:           slates.For(stage.ID, stage.Config),
 			Preview:         o.Preview.For(stage.ID),
-			Report:          announceRefusals(report, o.Logger, stage.ID),
+			Report:          announceRefusals(report, o.Logger, stage.ID, stage.Clock),
 			Logger:          o.Logger,
 		})
 		return source, sink.Drain
@@ -464,9 +464,16 @@ func Timescales(kind paramsets.TrackKind) int64 {
 // operator looking at a track that went quiet also needs "because the archive
 // refused segment N, and here is what it said".
 //
-// Once per track, like every other announcement on this path. A corrupt input
-// produces one refusal per segment, and a line per segment is a log nobody reads.
-func announceRefusals(report monitor.Reporter, log *slog.Logger, channel api.ChannelID) monitor.Reporter {
+// Once per track per minute, with a count. Once per track for the life of the
+// process was written against a corrupt input refusing every segment, where a
+// line per segment is a log nobody reads — and it hid the fault that recurs
+// instead: thirty refusals over four ordinary recoveries produced two lines,
+// and an operator sent to the log by runbook A7 found no sense of scale there
+// (#79). So the first refusal on a track is announced at once, a refusal a
+// minute or more after the track's last line is announced again, and every line
+// says how many refusals the silence before it covered and how many in all.
+func announceRefusals(report monitor.Reporter, log *slog.Logger, channel api.ChannelID,
+	clk timing.Clock) monitor.Reporter {
 	// A node with no health store has nothing to forward to, and the packager's
 	// contract for a nil Reporter is already "nothing is reported". Wrapping the
 	// nil would promise more: every method the wrapper does not define becomes a
@@ -475,30 +482,58 @@ func announceRefusals(report monitor.Reporter, log *slog.Logger, channel api.Cha
 		return report
 	}
 	return &refusalAnnouncer{
-		Reporter:  report,
-		log:       log.With("channel", string(channel)),
-		announced: map[api.TrackID]bool{},
+		Reporter: report,
+		log:      log.With("channel", string(channel)),
+		clk:      clk,
+		tracks:   map[api.TrackID]*refusalTally{},
 	}
 }
+
+// refusalAnnounceEvery is how long a track's refusals are folded into its next
+// line: long enough that a corrupt input is one line a minute rather than one a
+// segment, short enough that an operator reading the log during an incident is
+// reading this incident.
+const refusalAnnounceEvery = time.Minute
 
 type refusalAnnouncer struct {
 	monitor.Reporter
 
 	log *slog.Logger
+	clk timing.Clock
 
-	mu        sync.Mutex
-	announced map[api.TrackID]bool
+	mu     sync.Mutex
+	tracks map[api.TrackID]*refusalTally
+}
+
+// refusalTally is one track's account: when it last spoke, how many refusals
+// it has folded since, and how many it has seen in all.
+type refusalTally struct {
+	announced time.Time
+	sinceLast int
+	total     int
 }
 
 func (a *refusalAnnouncer) SegmentRefused(track api.TrackID, seg int64, cause error) {
+	now := a.clk.Now()
+
 	a.mu.Lock()
-	first := !a.announced[track]
-	a.announced[track] = true
+	tally := a.tracks[track]
+	if tally == nil {
+		tally = &refusalTally{}
+		a.tracks[track] = tally
+	}
+	tally.sinceLast++
+	tally.total++
+	announce := tally.announced.IsZero() || !now.Before(tally.announced.Add(refusalAnnounceEvery))
+	sinceLast, total := tally.sinceLast, tally.total
+	if announce {
+		tally.announced, tally.sinceLast = now, 0
+	}
 	a.mu.Unlock()
 
-	if first {
+	if announce {
 		a.log.Warn("the archive refused this track's segment; the span is dropped and the track continues",
-			"track", string(track), "segment", seg, "error", cause)
+			"track", string(track), "segment", seg, "sinceLast", sinceLast, "total", total, "error", cause)
 	}
 	a.Reporter.SegmentRefused(track, seg, cause)
 }

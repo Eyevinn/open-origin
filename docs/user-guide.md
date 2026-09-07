@@ -11,8 +11,8 @@ you URLs a video player can open.
 
 On this branch, that end-to-end path works and has been validated: a real feed in, standards-clean
 DASH and HLS out, playing in Chrome (hls.js and dash.js) and Safari, passing Apple's own stream
-validator with zero must-fix findings, and surviving a two-hour soak with flat memory. Since the
-first half of Milestone 2 the channel also stays on air when the feed does not: an input that stops
+validator with zero must-fix findings, and surviving a two-hour soak with flat memory. Since
+Milestone 2 the channel also stays on air when the feed does not: an input that stops
 is replaced by generated slate on the same grid, and a channel that declares its format can go on
 air before its first packet arrives (section 6).
 
@@ -67,8 +67,10 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   **AVC video and AAC audio only** — HEVC and AV1 slate are Milestone 3. Section 6 is the long form.
 - **Cold start on slate.** A channel that declares `frameRate`, each video track's `resolution` and
   each audio track's `channels` opens a Configuration from the declaration and serves slate before
-  any media arrives; matching media is then adopted with no boundary. `examples/cold-start.cue` is
-  the one example meant to be run with no feed at all. Section 6.5.
+  any media arrives; media whose parameter sets match the synthesised ones is then adopted with no
+  boundary, and anything else is an ordinary Configuration boundary. Expect the boundary for video:
+  matching is byte-identical parameter sets, and no ordinary encoder writes this build's.
+  `examples/cold-start.cue` is the one example meant to be run with no feed at all. Section 6.5.
 - **A broken GOP publishes something valid.** A segment whose media stopped short is published
   short, padded with the last picture, or spliced with slate, as `filler.gopPolicy` says, and the
   choice is recorded on the timeline as `segment.concealed`. Section 6.7.
@@ -306,7 +308,10 @@ block.** A timeout longer than two segment durations leaves a band of positions 
 than carrying slate. They are marked honestly and the marking is never withdrawn, so a player skips
 them or falls back to another rendition (ADR-0012); nothing is served that the manifest denies, and
 nothing is denied that the manifest offers. But they are a hole, at the front of exactly the outage
-the longer timeout was set to ride out.
+the longer timeout was set to ride out — and the skip is not silent. Measured with hls.js: one
+non-fatal `fragGap` per marked position, preceded by a `bufferStalledError` as the buffer drains into
+the band, and a visible stall the length of the hole. That is the marking working, not failing, but
+it is what the channel's viewers and its player logs will show.
 
 The reason is the deadline backstop. It rules a position missing once the clock is two positions past
 it, and the fill will not write below what the backstop has already judged — those two rules meeting
@@ -314,7 +319,10 @@ at one number is what stops a gap ever being advertised over bytes the origin se
 longer than the backstop's grace hands the positions in between to the backstop before the fill is
 entitled to them. At the derived default the band is empty, which is why every example in
 `examples/` is unaffected. Issue #25 carries the measurements and the fix that would remove the edge
-rather than document it.
+rather than document it. A position's mark never changes once it is listed: whichever producer moves
+above a position nobody has ruled on records the missing span before its own first chunk lands, so
+no playlist can list a position whose fate is undecided (#27 — before it, a position whose boundary
+IDR the cut took was listed unmarked for one poll and marked on the next).
 
 Hysteresis is what keeps a flaky source from taking the audience between two sources at the rate of
 the fault. It is applied in both directions from a track's last transition, so "at most one
@@ -331,6 +339,20 @@ exactly one transition, and the 6 s off / 2 s on test observes one span. Zero is
 debounce; it is a test-shaped value rather than an operational one. The cost is paid in the other
 direction and it is real: the channel stays on slate for the whole window after the feed is
 genuinely healthy again.
+
+**Where the slate ends and the feed begins.** The fill writes whole positions, and a position it
+wrote is its own. The tick fills up to the position the clock is in, while the returning media lands
+at the position its own timestamps map to — later than the clock by the anchor's snap residual, up to
+one d — so on every recovery the fill has already reached the position the feed comes back into.
+Media for a position the fill wrote is dropped, and the live run begins at the first position the
+fill did not write: at most two positions after the return. From the first returning unit on, the
+tick stops running ahead of the feed — while real media is flowing on a track the generator writes
+only the positions the feed skips — so the picture is back within a position or two even though
+`channel_state` stays `FILLER` for the window, and `fluxpackr_segments_refused_total` does not move
+on a recovery. It did before #79: every recovery on a healthy feed refused one or two positions per
+track, because the fill had completed them, and tripped runbook A7's zero-tolerance ticket with no
+upstream cause; media returning into the position the fill still held *open* was appended behind
+the slate — a hundred frames in a fifty-frame position — and nothing counted that at all.
 
 Both thresholds are evaluated on the tick the packager already runs twice per segment. There is no
 timer and no separate goroutine, which is why every threshold is exercised against a scripted clock
@@ -457,12 +479,21 @@ curl -s localhost:8081/channels/demo/hls/index.m3u8      # every attribute from 
 ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'   # bars, with the outage clock burnt in
 ```
 
-Then start the quickstart's ffmpeg command in another terminal. The parameter sets it produces match
-the synthesised ones, so the fill ends on the ordinary hysteresis and the playlist carries on across
-the join with no new init and no discontinuity. Measured on a real node in the M2 verification: on
-air within eleven seconds of process start, every advertised position answering 200 once #23 had
-moved the fill's first position to the Configuration's handover, and Apple's validator clean over a
-stream that was slate from its first byte.
+Then start the quickstart's ffmpeg command in another terminal. **Expect a Configuration boundary at
+the join** — `EXT-X-DISCONTINUITY` and a new `EXT-X-MAP` on both tracks — because the parameter sets
+that command produces are not the ones the channel synthesised. Slate is coded AVC Baseline and
+x264 defaults to High, so the SPS bytes differ, and a Configuration is keyed on those bytes. The
+adoption path that opens no boundary at all is real and is described below, but for video it is
+unreachable in practice: matching means byte-identical parameter sets, and the synthesised ones are
+this build's own encoder's (`internal/channel/generation.go`). Audio can match — declare
+`channels: 1` against a mono feed and the records are identical — so a two-track feed typically
+opens one boundary for the video half alone.
+
+Measured on a real node in the M2 verification: on air within eleven seconds of process start (4.3 s
+by hand), every advertised position answering 200 once #23 had moved the fill's first position to the
+Configuration's handover, and Apple's validator clean over a stream that was slate from its first
+byte. The join itself was measured by hand in the M2 scenario pass: three Configurations, one
+discontinuity reaching the playlist, and a visible stall in hls.js and dash.js as they re-initialised.
 
 ### 6.6 Filler is never archived
 
@@ -618,7 +649,7 @@ MON-15 in the `m2-operability` epic and are not written here.*
 | `fluxpackr_segments_filled_total{track=…}` | climbing | *this* track is being generated. Read beside `fluxpackr_segments_produced_total` it is the share of the channel's output that was filler. Absent until the track's first filled segment |
 | `fluxpackr_filler_max_duration_exceeded` | `1` | the channel has been **wholly** on slate longer than its configured `maxDuration` — the dead-channel declaration. Always present, so a healthy channel reads `0` rather than nothing |
 | `fluxpackr_segment_freshness_seconds` | **under one segment duration** | still the liveness signal, and it stays healthy on a filled channel — a slate channel is fresh because it is producing. Freshness climbing *while* the channel is on slate is a fault in the packager, not upstream |
-| `fluxpackr_segments_missed_deadline_total` | **+1 per track**, then flat | expected on an AVC/AAC channel. The one count is the position the loss landed in: it holds real media up to the cut, so the fill cannot write it, and the deadline backstop completes it short two positions later (a `segment.concealed` row, policy `short`) and counts it. Every position after it is filled before the backstop can reach it, so the counter now otherwise counts only what the filler could not cover: an unfillable codec, a refused generator, a position older than the fill's backfill bound. **A rule that alerts on missed deadlines alone sees one count per outage, not the outage**; alert on `segments_filled_total` and `channel_state` instead |
+| `fluxpackr_segments_missed_deadline_total` | **+1 per track** at the derived timeout, more if `lossTimeout` was raised | expected on an AVC/AAC channel. The one count is the position the loss landed in: it holds real media up to the cut, so the fill cannot write it, and the deadline backstop completes it short two positions later (a `segment.concealed` row, policy `short`) and counts it. Every position after it is filled before the backstop can reach it, so the counter now otherwise counts only what the filler could not cover: an unfillable codec, a refused generator, a position older than the fill's backfill bound. **A rule that alerts on missed deadlines alone sees a handful of counts per outage, not the outage**; alert on `segments_filled_total` and `channel_state` instead. A `lossTimeout` above the backstop's grace of two positions adds the band in between — section 6.1's `lossTimeout` minus 2·d — so the count per outage is that many more per track: measured 4 and 3 at `lossTimeout: 10s` on a 2 s grid, against 1 each at the derived 4 s |
 
 **On slate (`FILLER` = 1, `max_duration_exceeded` = 0).** The channel is behaving correctly and the
 audience is seeing slate. The fault is upstream: check the encoder and the contribution path.
@@ -973,8 +1004,13 @@ long enough to be a dead channel. `filler.maxDuration` is that number; reaching 
 `fluxpackr_filler_max_duration_exceeded` and changes nothing else. Slate keeps flowing and the state
 stays `FILLER`. By hand: set `maxDuration: "30s"`, kill the feed, and watch the gauge.
 
-**Outcome.** At a 30 s deadline the alarm rose at 31.0 s and 31.1 s from the loss instant, inside
-one evaluation tick, with slate still being published past it and no fifth channel state appearing.
+**Outcome.** At a 30 s deadline the alarm rose at 31.0 s and 31.1 s **after the channel went wholly
+on filler**, inside one evaluation tick, with slate still being published past it and no fifth
+channel state appearing. That instant is the one the deadline measures from, and it is not the
+instant the feed died: the wall-clock delay from the loss is this plus `lossTimeout` and the
+switchover, both of which the channel document sets. Measured by hand on a two-input channel at the
+defaults, the page landed 35.0 s after the input was cut — 5.0 s to reach `FILLER`, then the 30 s.
+The alarm line says which it means, in its own words: `elapsed=30.000001s since=<the FILLER change>`.
 The second arm is the decision worth knowing about: 45 s of filled audio beside live video on the
 same channel raised nothing, because the deadline measures the *wholly*-on-filler span (section
 6.4).
@@ -1013,6 +1049,16 @@ live→filler→live transit (107 and 108 of 110 segments, the rest the hole it 
 derived 4 s: zero positions marked, 110 of 110 segments, zero messages. The first measurement,
 before
 #21, was four CRITICAL MUST-fix findings at `10s`.
+
+**What a player does with the hole, which is the part a clean validator does not tell you.** Measured
+by hand at `10s` with hls.js: one `bufferStalledError` as the buffer drained into the band, then
+exactly one non-fatal `fragGap` per marked position — five errors for five marked positions — and
+playback continued. **Every one of them is correct behaviour**: `fragGap` is hls.js recognising an
+`EXT-X-GAP` and skipping it, which is what the marking is for. But the viewer sees a stall the length
+of the hole, and an operator reading a player log for the first time sees six errors on a channel that
+is working as designed. A run at the derived timeout produces none of them, because the band is empty.
+The playlist history was also checked rather than sampled — 9540 revisions across 150 positions, with
+no position's marking ever changing in either direction.
 
 **Tests.** Live: `TestAGapIsNeverTakenBackAtAnyLossTimeout` (`internal/live/filler_live_test.go`),
 on `hack/live/filler-slow.cue.tmpl`. Hermetic:

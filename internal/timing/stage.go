@@ -153,9 +153,25 @@ type StageOptions struct {
 
 	// MaxHeld bounds the units the stage holds while it waits for the facts it
 	// needs to build a grid — one GOP-start IDR and one inter-frame step. Zero
-	// means defaultMaxHeld. A stream that never supplies them fails the channel
+	// means DefaultMaxHeld. A stream that never supplies them fails the channel
 	// rather than growing a buffer (ING-12).
 	MaxHeld int
+
+	// Fault is called once, before the stage stops, when it stops because it
+	// gave up rather than because it was told to.
+	//
+	// It exists because closing the output cannot carry that difference. This
+	// stage ends by closing the channel it owns in three unrelated situations —
+	// its source closed, its context was cancelled, and it reached MaxHeld — and
+	// a consumer that reads the close alone treats all three as the feed having
+	// ended. ING-12 says giving up is "the supervisor's to report", and this is
+	// what the supervisor reports it *with*: without it a channel that cannot
+	// package its stream is indistinguishable from one that was stopped on
+	// purpose, which is #75 — LifecycleStopped with an empty reason, no log line
+	// and no restart, on a channel that was on air a moment earlier.
+	//
+	// Optional: a nil Fault is a caller that does not care, not a defect.
+	Fault func(error)
 
 	// Classification is ADR-0008's threshold set, adopted with the
 	// Configuration so a follower classifying the same run reaches the same
@@ -233,11 +249,15 @@ func (o StageOptions) maxLead() time.Duration {
 // stream.
 const defaultPlausibilityTolerance = 60 * time.Second
 
-// defaultMaxHeld is generous against interleaving and tight against amplification:
+// DefaultMaxHeld is generous against interleaving and tight against amplification:
 // two video frames plus whatever audio rides between them is a handful of units,
 // and a stream that has not produced an IDR and a second frame within this many
 // units is not a stream this channel can package.
-const defaultMaxHeld = 512
+//
+// Exported because it is the bound MaxHeld's zero value means, and a caller that
+// wants to reach it — a test standing in for a feed that carries no video — can
+// only do that by knowing the number.
+const DefaultMaxHeld = 512
 
 // defaultMaxSuspect bounds one track's evidence buffer. What has to fit is the
 // video side's decision — Debounce units plus at most one GOP's wait for the
@@ -424,7 +444,7 @@ func newStage(o StageOptions) (*stage, error) {
 		o.AvailabilityStart = Epoch()
 	}
 	if o.MaxHeld == 0 {
-		o.MaxHeld = defaultMaxHeld
+		o.MaxHeld = DefaultMaxHeld
 	}
 	if o.SegmentDuration <= 0 {
 		return nil, fmt.Errorf("timing: the grid needs a positive segment duration, got %d", o.SegmentDuration)
@@ -456,6 +476,13 @@ func newStage(o StageOptions) (*stage, error) {
 
 // forward places one unit and sends whatever that made emittable. It reports false
 // when the context ended mid-send, which is the only way it stops early.
+// fault reports a stop the stage chose, for the callers that told it how.
+func (s *stage) fault(err error) {
+	if s.options.Fault != nil {
+		s.options.Fault(err)
+	}
+}
+
 func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- GridUnit) bool {
 	// Before the declared-track check, because a datagram that arrived is a
 	// reading of the clock whichever elementary stream it carried.
@@ -488,6 +515,15 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		// The stream never produced an IDR and two agreeing steps, so the grid is
 		// unknowable. Dropping the held units would silently package a hole;
 		// stopping is the honest answer and the supervisor's to report (ING-12).
+		//
+		// Said before returning, because the return itself cannot say it: the
+		// caller sees a closed channel either way, and which of the two happened
+		// is the whole difference between a channel that was stopped and a
+		// channel that could not be packaged.
+		s.fault(fmt.Errorf(
+			"timing: held %d units without the stream stating a grid — no GOP-start IDR "+
+				"and inter-frame step arrived, so no interval can be anchored (ADR-0002)",
+			s.options.MaxHeld))
 		return false
 	}
 	s.held = append(s.held, unit)

@@ -375,7 +375,15 @@ No `for:`, **ticket**.
 the storage key already held — a regressed segment number, or a rewrite of completed bytes with
 different ones. That is corruption upstream, and it is not something a healthy input does at any
 rate. The channel drops the span and keeps running (ING-12 forbids hostile input from restarting a
-channel), so this counter is the *only* evidence the span existed.
+channel), so this counter and its log line are the only evidence the span existed. The line is
+repeated at most once a minute per track while refusals continue, carrying `sinceLast` and `total`,
+so the log states the scale the counter shows rather than announcing the first refusal and no other.
+
+**What it is not, since #79.** A healthy feed returning from a filler span. Until 2026-09-07 every
+recovery refused one or two positions per track — the fill had already written the position the feed
+came back into — so an always-on channel ticketed here once per outage with no upstream cause and
+nothing to do. A position the fill wrote is now the fill's and the returning media for it is dropped
+(user guide, section 6.1), so a count here means what the paragraph above says.
 
 **Why 15 m.** Long enough that a single burst of corruption produces one alert rather than three.
 
@@ -811,7 +819,7 @@ read this file needs to know which of the two they are looking at.
 
 | Condition | Status in M2 | Lands with |
 |---|---|---|
-| **DRM key-fetch failure** | Cannot fire. M2 ships Clear Key for CI (DRM-5) and no key provider that can fail: there is no CPIX/SPEKE fetch, so DRM-10's fail-closed behaviour has nothing to fail closed on. | **M4** (DRM-1..4, DRM-10) |
+| **DRM key-fetch failure** | Cannot fire. M2 shipped no DRM at all — Clear Key (DRM-5) was deferred to M4 to land beside CPIX and cbcs — so there is no key provider that can fail and no CPIX/SPEKE fetch, and DRM-10's fail-closed behaviour has nothing to fail closed on. | **M4** (DRM-1..5, DRM-10) |
 | **DRM key-rotation failure** | Cannot fire. Key periods are per-Interval by ADR-0005 and the rotation orchestration does not exist. | **M7** (DRM-6) |
 | **Certificate-renewal failure** | Cannot fire. The node terminates no TLS at all — see section [9](#9-security-posture) — so there is no certificate to renew and no ACME account to rate-limit. | **M3** (MON-8) |
 | **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-4) |

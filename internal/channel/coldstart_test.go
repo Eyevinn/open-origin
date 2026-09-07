@@ -644,3 +644,77 @@ func declaredFeed(t *testing.T, at time.Time, video api.ParamSets) []api.MediaUn
 	}
 	return units
 }
+
+// audioOnlyFeed is a contribution feed carrying audio and no video at all, long
+// enough to reach the anchoring stage's buffer bound.
+//
+// One unit past the bound and no further: the stage stops reading when it gives
+// up, so a fixture that kept sending would block the test rather than exercise
+// it. The bound is checked before the unit is appended, so the unit that trips
+// it is the one after the buffer is full.
+func audioOnlyFeed(t *testing.T, at time.Time) []api.MediaUnit {
+	t.Helper()
+
+	sets, err := slate.SynthesiseAAC(int(timing.AudioTimescale), 2)
+	if err != nil {
+		t.Fatalf("synthesising the declared audio format: %v", err)
+	}
+
+	units := make([]api.MediaUnit, 0, timing.DefaultMaxHeld+1)
+	for frame := range timing.DefaultMaxHeld + 1 {
+		pts := int64(frame) * reconfAudioStep
+		unit := api.MediaUnit{
+			TrackID:      "a-main",
+			Payload:      []byte{0x21, byte(frame)},
+			PTS:          pts,
+			DTS:          pts,
+			ArrivalTS:    at.Add(time.Duration(pts) * time.Second / 90000),
+			RandomAccess: true,
+		}
+		if frame == 0 {
+			unit.ParamSets = &sets
+		}
+		units = append(units, unit)
+	}
+	return units
+}
+
+// TestAColdStartedChannelFedNoVideoFailsByNameRatherThanStopping is #75, found
+// by hand: a declaring channel on air on slate, whose video leg is still being
+// patched through when its audio leg starts producing.
+//
+// The channel cannot be packaged — ADR-0002 anchors an interval on a video
+// GOP-start IDR and there is no video to supply one — so stopping is right. What
+// was wrong is that it stopped the way a drained channel stops: hub read the
+// closed stage as its source having ended and recorded LifecycleStopped with an
+// empty reason, so there was no log line, no failure gauge, no restart, and
+// nothing for runbook A14 to page on. A channel that went off air said nothing
+// about why.
+//
+// The same channel with its declaration removed has always failed loudly here,
+// on the start deadline, naming the address that produced nothing. Cold start is
+// what removed that guard: coldStart opens the Configuration, so place routes to
+// push rather than observe from then on and decideAbsent is never reached again.
+// This asserts the declaring channel reaches the same kind of verdict.
+func TestAColdStartedChannelFedNoVideoFailsByNameRatherThanStopping(t *testing.T) {
+	run := startDeclared(t)
+	run.starve(fillTimeout + 2*sinkSegment)
+
+	if !run.states.sawState(monitor.ChannelFiller) {
+		t.Fatalf("the declared channel never reached FILLER; states: %v", run.states.states)
+	}
+
+	run.feedUnits(audioOnlyFeed(t, run.clock.Now()))
+	err := run.stop()
+
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Fatalf("Drain returned %v for a cold-started channel whose feed carries no video, want "+
+			"hub.ErrPermanentDefect: a channel that cannot be packaged must fail rather than stop", err)
+	}
+	for _, want := range []string{"anchor", "ADR-0002"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason %q does not mention %q, so it does not say why the channel is off air",
+				err, want)
+		}
+	}
+}

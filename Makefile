@@ -148,6 +148,22 @@ cover:
 ## `programme`, the spelling is the only thing separating the schedule entry from
 ## the multiplex), and pkg/api's two requirement-ID allowlist copies agree. Each
 ## is a grep; the property is the contract.
+##
+## NOT_REPOSITORY_CONTENT is what the recursive spelling grep below must not
+## read. Every entry is gitignored, and `grep -r .` walks a gitignored tree just
+## the same — so a local directory that is not part of the repository can fail a
+## rule about the repository. The agent scratch directories are the ones that
+## actually do it: a progress note that quotes the forbidden tag while explaining
+## the rule forbidding it is a correct note and a false positive (observed
+## 2026-09-07, twice under .claude/epics). Excluded by name rather than by
+## `git grep --cached` because `make check` stays runnable from a `git archive`
+## copy, which has no .git at all; the cost is that a new local tree has to be
+## added here.
+NOT_REPOSITORY_CONTENT = --exclude-dir=.git --exclude-dir=.claude \
+	--exclude-dir=.superpowers --exclude-dir=.humanlayer \
+	--exclude-dir=learnings --exclude-dir=node_modules \
+	--exclude-dir=__pycache__
+
 conventions:
 	@fail=0; \
 	for d in internal/*/; do \
@@ -163,7 +179,7 @@ conventions:
 		hits=$$(sed 's|//.*||' "$$f" | grep -nwE '(Configuration|Profile|Settings)' || true); \
 		[ -z "$$hits" ] || { echo "$$f uses a media-plane word as an identifier:"; echo "$$hits"; fail=1; }; \
 	done; \
-	anglicised=$$(grep -rIn -e 'programme_number' -e 'single-programme' -e 'EXT-X-PROGRAMME-DATE-TIME' --exclude-dir=.git --exclude=Makefile . || true); \
+	anglicised=$$(grep -rIn -e 'programme_number' -e 'single-programme' -e 'EXT-X-PROGRAMME-DATE-TIME' $(NOT_REPOSITORY_CONTENT) --exclude=Makefile . || true); \
 	[ -z "$$anglicised" ] || { \
 		echo "the standards' own terms keep the American spelling (CONTEXT.md, Programme):"; \
 		echo "$$anglicised"; fail=1; }; \

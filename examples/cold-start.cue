@@ -17,6 +17,16 @@
 // boundary at all, the playlist carrying on across the join — or they do not,
 // and a second Configuration opens through the ordinary path.
 //
+// **Expect the second one for video.** Matching means byte-identical parameter
+// sets, and the synthesised ones are this build's own encoder's: slate is coded
+// AVC Baseline and x264 defaults to High, so any ordinary feed differs in its
+// SPS and opens a boundary — `EXT-X-DISCONTINUITY` and a new init, and a
+// visible re-initialisation in a player. The audio half genuinely can match,
+// which is why the channel count below is worth getting right: the feed command
+// above is mono, so this file declares one channel and the records come out
+// identical. Declaring two against that feed would open a boundary for the
+// audio alone as well.
+//
 // The same feed the other examples use, for when you want the second half:
 //
 //	ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
@@ -114,7 +124,12 @@ channels: demo: {
 				// committed silence frame the filler uses — there is one per
 				// channel count — so a stereo channel filled with the mono frame
 				// would be a track whose samples do not describe themselves.
-				channels: 2
+				//
+				// One, not two, because the feed command in this file's header is
+				// a mono sine: the declaration and the feed have to agree, or the
+				// arriving audio is a Configuration boundary of its own. A stereo
+				// contribution feed declares 2 here.
+				channels: 1
 			},
 		]
 	}

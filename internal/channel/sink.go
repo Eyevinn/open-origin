@@ -369,6 +369,11 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 	}
 
 	referenceVideo, referenceAudio := s.referenceTracks()
+	// Written by the stage's goroutine before it closes what it owns, and read
+	// below only after consume has seen that close, so the close is the
+	// happens-before edge between the two and no lock is needed. A stage that
+	// stops for any other reason never calls it and leaves this nil.
+	var gaveUp error
 	placed, err := timing.Stage(ctx, in, timing.StageOptions{
 		SegmentDuration: s.gridDuration(),
 		Timescale:       timing.VideoTimescale,
@@ -387,6 +392,11 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		// not paced.
 		PaceToArrival: s.options.Live,
 		Report:        s.options.Report,
+		// ING-12 calls giving up "the supervisor's to report"; this is what the
+		// supervisor gets to report it with. Without it the closed output is
+		// indistinguishable from the source having ended, and consume returns
+		// nil for both (#75).
+		Fault: func(err error) { gaveUp = err },
 	})
 	if err != nil {
 		return fmt.Errorf("channel: starting %s's anchoring stage: %w", s.options.Channel, err)
@@ -412,6 +422,13 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 
 	if errors.Is(consumed, api.ErrStaleTerm) {
 		return consumed
+	}
+	// Before the cancellation clause, because this is not one: the stage only
+	// says it gave up when it chose to, and a channel that cannot be packaged
+	// has to say so whether or not it was being drained by the time it was
+	// asked. consume read the same close as a finished source and returned nil.
+	if gaveUp != nil && consumed == nil {
+		consumed = unanchorableStream(gaveUp)
 	}
 	if ctx.Err() != nil && consumed == nil {
 		return nil
@@ -1053,6 +1070,32 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	}
 	if at, produced := s.slate.produced[track]; !produced || placed.Segment > at {
 		s.slate.produced[track] = placed.Segment
+	}
+
+	if at, generated := s.slate.generated[track]; generated && placed.Segment <= at {
+		// The generator already wrote this position, and a position is one
+		// producer's or the other's — never half filler (internal/store's
+		// filler.go states the rule the archive is built on). This is the half
+		// of live-wins that fillOpen cannot decide: the fill writes the
+		// position the clock is in, on the tick, and the returning feed's
+		// media for that position arrives after it, later than the clock by
+		// ADR-0002's snap residual plus the pipeline. So on every recovery the
+		// fill has reached a position the feed then comes back into. Writing
+		// the media anyway was #79: refused by the archive where the fill had
+		// completed the position — a corruption ticket (runbook A7) per outage
+		// on a healthy input — and appended behind the slate where the fill
+		// still held it open, a hundred frames in a fifty-frame position that
+		// nothing counted. The live run begins at the first position the fill
+		// did not reach, which is at most two positions on, and fillTracks
+		// stops running ahead of a flowing feed so that it is only ever the
+		// boundary and not the whole hysteresis window.
+		//
+		// After the facts above and not before them: the detector has seen
+		// real media, which is what ends the fill, and produced records that
+		// the ingest reached the position, which is true. Silent, like the
+		// handover drop below: the returning feed's first frames are not an
+		// SLI, and what an operator sees is the filler span closing.
+		return nil
 	}
 
 	if placed.Segment < s.current.handover {

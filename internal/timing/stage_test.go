@@ -825,3 +825,39 @@ func sortInt64s(values []int64) {
 		}
 	}
 }
+
+// TestTheStageSaysWhyItGaveUpOnItsBuffer is the other half of
+// TestTheStageStopsRatherThanGrowingItsBuffer: that one asserts the stage stops,
+// this one asserts anybody downstream can tell that it did.
+//
+// Closing the output is how this stage ends in three unrelated situations — the
+// source closed, the context was cancelled, and this one — so a consumer reading
+// the close alone cannot distinguish a channel whose feed ended from a channel
+// that gave up on a stream it cannot package. That is not hypothetical: it is
+// how a cold-started channel receiving audio and no video reached
+// hub.LifecycleStopped with an empty reason, no log line and no restart (#75).
+func TestTheStageSaysWhyItGaveUpOnItsBuffer(t *testing.T) {
+	// Every unit is an IDR at the same timestamp, so no step is ever positive
+	// and the grid is never built — the shape a stream with no video has by
+	// construction, since nothing in it can ever anchor an interval.
+	units := make([]api.MediaUnit, 40)
+	for i := range units {
+		units[i] = api.MediaUnit{TrackID: "v720", PTS: 0, DTS: 0, ArrivalTS: stageEpoch, RandomAccess: true}
+	}
+
+	var faults []error
+	options := videoOnly()
+	options.MaxHeld = 8
+	options.Fault = func(err error) { faults = append(faults, err) }
+
+	runStage(t, units, options)
+
+	if len(faults) != 1 {
+		t.Fatalf("the stage reported %d faults giving up on its buffer, want exactly 1: %v", len(faults), faults)
+	}
+	for _, want := range []string{"8"} {
+		if !strings.Contains(faults[0].Error(), want) {
+			t.Errorf("the reason %q does not mention %q, so it does not say what bound was reached", faults[0], want)
+		}
+	}
+}

@@ -503,6 +503,19 @@ func (d *lossDetector) decide(track api.TrackID, down bool) {
 	}
 }
 
+// flowing is whether real media is arriving on a track right now: a run is in
+// progress, by this file's own reading of what a run is — units stamped after
+// the last break, with no silence presence would have called since (#71, #72).
+//
+// It is what the tick's fill defers to (fill.go's fillTracks). A track whose run
+// is in progress owns the position the clock is in, whether or not the detector
+// has yet believed the recovery: the media for that position is on its way,
+// lagging the clock by ADR-0002's snap residual, and a fill that took the
+// position first would hand the returning feed nothing to write into (#79).
+func (d *lossDetector) flowing(track api.TrackID) bool {
+	return !d.since[track].IsZero()
+}
+
 // quiet is whether a track has delivered nothing for presence's threshold: the
 // silence presence's absolute clause would report on a live track, read off the
 // detector's own input-only clock because a filled track's presence is fed by

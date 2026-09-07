@@ -73,6 +73,20 @@ import (
 // keeps a track filled for a window after its media returns, and every position
 // inside that window is one both producers can serve.
 //
+// # And the slot the fill won stays won
+//
+// The other half, which the rig reaches on every recovery (#79). The fill writes the
+// position the clock is in, on the tick, and the returning feed's media for a
+// position arrives after the clock entered it — later by ADR-0002's snap residual
+// plus the pipeline, up to a whole d — so there is always a position the fill got
+// to first. That position is the fill's: push drops the media the feed brings back
+// for it (slateState.generated), and the live run begins at the first position the
+// fill did not reach. internal/store's filler.go states the rule the archive is
+// built on: a position is never half filler. And from the feed's first returning
+// unit the tick stops running ahead of it — fillTracks does not fill a track whose
+// real run is in progress — so the boundary is one or two positions rather than
+// the whole hysteresis window, with fillToMeet covering whatever the feed skips.
+//
 // # A fill outlives the Configuration it opened under
 //
 // The detector and the cursors below hang off the Sink and not off the
@@ -97,6 +111,15 @@ type slateState struct {
 	// not presence's leading edge: that one advances on filled units too,
 	// which would let slate hold a position against itself.
 	produced map[api.TrackID]int64
+
+	// generated is the highest grid position the *generator* wrote for each
+	// track: produced's mirror, and what the other half of the boundary is
+	// decided against. A position the fill wrote is the fill's, and media the
+	// ingest brings back for it is dropped (see push). It outlives the fill
+	// that wrote it, because the boundary it guards is reached after the fill
+	// is released as often as before: the tick that released it did not write,
+	// and the media for the position the clock is in has not arrived yet.
+	generated map[api.TrackID]int64
 
 	// fillable is the tracks the generator can fill under the open
 	// Configuration, asked once when it opens. api.SlateGenerator.Supports is
@@ -134,10 +157,11 @@ type slateFill struct {
 
 func newSlateState() slateState {
 	return slateState{
-		fills:    map[api.TrackID]*slateFill{},
-		produced: map[api.TrackID]int64{},
-		fillable: map[api.TrackID]bool{},
-		covered:  map[api.TrackID]bool{},
+		fills:     map[api.TrackID]*slateFill{},
+		produced:  map[api.TrackID]int64{},
+		generated: map[api.TrackID]int64{},
+		fillable:  map[api.TrackID]bool{},
+		covered:   map[api.TrackID]bool{},
 	}
 }
 
@@ -212,6 +236,18 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 			// flagged missing, which is the honest picture and the one TRANS-2
 			// answers with a subprocess later.
 			delete(s.slate.fills, track.id)
+			continue
+		}
+		if s.detector.flowing(track.id) {
+			// Real media is arriving on this track and the detector has not
+			// yet believed it — the hysteresis window. The fill stays open, so
+			// a feed that dies again inside the window resumes it without a
+			// second span, but the tick does not write: the media for the
+			// position the clock is in is on its way, later than the clock by
+			// ADR-0002's snap residual, and a fill that reached the position
+			// first would own it (see push) and the returning feed would get
+			// nothing to write into until the window closed. What the feed
+			// skips is still covered, by fillToMeet, on the unit path (#79).
 			continue
 		}
 		if err := s.fillTrack(track, edge); err != nil {
@@ -369,6 +405,9 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 
 	if segment+1 > s.slate.through {
 		s.slate.through = segment + 1
+	}
+	if at, written := s.slate.generated[units[0].TrackID]; !written || segment > at {
+		s.slate.generated[units[0].TrackID] = segment
 	}
 	if s.options.Report != nil {
 		s.options.Report.SegmentFilled(units[0].TrackID, segment)

@@ -462,18 +462,29 @@ func TestAHealthyReorderedPositionIsNeverJudgedShort(t *testing.T) {
 	}
 }
 
-// What this fixture cannot yet discriminate, recorded because a survived
-// mutation is worth more written down than remembered: replacing conceal's
-// presentation reading (segEnd) with the decode one (tfdt plus the durations)
-// changes nothing about any capture in this tree, and the test above passes
-// under it. Both captures use closed GOPs, so a segment's opening sample decodes
-// and presents at the same instant and its last-presenting sample finishes at
-// the boundary — which makes the two readings the same number. They come apart
-// only on a stream whose *segment-opening* sample carries a composition offset,
-// which is an open GOP (`-bf 3` without `-flags +cgop`), and no capture here is
-// one. The presentation reading is kept because it is the one a segment's
-// definition asks for; it is a reasoned choice rather than a measured one until
-// such a capture exists.
+// What the reordered fixture discriminates, measured rather than reasoned (#18):
+// replacing conceal's presentation reading (segEnd) with the decode one (tfdt plus
+// the durations) is caught twice over. With only the comparison read in decode
+// time, TestAHealthyPositionIsNotRecordedConcealed fails — every healthy position
+// is recorded concealed by 80 ms, which is 7200 ticks, the two-frame reorder
+// delay. With the concealing run laid from the same reading, the test above fails
+// as well, because two frames the encoder never sent are appended to every
+// position.
+//
+// A note here once said the opposite: that both captures use closed GOPs, so a
+// segment's opening sample decodes and presents at the same instant and the two
+// readings are the same number, and that only an open-GOP capture could tell them
+// apart. Its arithmetic was wrong. A closed GOP with B-frames still carries the
+// reorder delay on its IDR — units-bframes.golden's IDR at two seconds has dts
+// 180000 and pts 187200 — so a healthy position's decode end is 7200 ticks below
+// its boundary. The comparison-only mutation survived on the day the note was
+// written only because the run was still laid from the presentation end: the
+// phantom shortfall produced no bytes, and nothing recorded it until #19 made a
+// concealed position a row. And an open-GOP capture would not have been the
+// instrument. x264's open-GOP keyframes are non-IDR I slices with a recovery-point
+// SEI, which internal/demux/es/avc.go does not mark RandomAccess, so every position
+// after the first opens on a non-sync unit and is a lost head (#70) — input out of
+// contract under PKG-6, not a healthy reordered stream.
 
 // TestTheDeadlineBackstopPublishesADamagedPositionOnTime is the grid-never-blocks
 // criterion for the one position no later unit closes: the truncated trailing

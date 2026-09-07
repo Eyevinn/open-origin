@@ -104,6 +104,27 @@ func misalignedSegmentStart(track api.TrackID, segment int64) error {
 // numbers that mean one instant.
 func misalignedTracks(cause error) error { return permanentDefect{cause.Error()} }
 
+// unanchorableStream is the defect the anchoring stage discovers: media is
+// arriving and none of it can start an interval.
+//
+// ADR-0002 anchors an interval on a video GOP-start IDR, so a feed carrying no
+// video at all supplies nothing that could place it on the grid, however much of
+// it arrives. The stage bounds how long it will hold such a stream and then gives
+// up (ING-12), and this is the sentence that gives up *by name*.
+//
+// It is a permanent defect rather than a retry because the same chain rebuilt
+// against the same feed would hold the same units and reach the same bound. What
+// makes it worth a defect of its own is where it is reached from: a channel that
+// declared its format is already on air on slate when this happens, so without a
+// stated reason it goes off air looking exactly like a channel somebody stopped
+// (#75). The stage's own words carry the cause; this adds the one thing the stage
+// cannot know, which is that a channel was serving when it happened.
+func unanchorableStream(cause error) error {
+	return permanentDefect{fmt.Sprintf(
+		"the feed carries no video, so no interval can be anchored and nothing further "+
+			"can be packaged: %s", cause.Error())}
+}
+
 // absentInputs is the startPolicy defect: a declared track whose input never
 // arrived, under strict.
 //
