@@ -203,6 +203,8 @@ func TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment(t *testing
 func TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "drain")
+	h.expectsWarning("drain deadline expired",
+		"the distinct line is what this lane asserts is there: an overrun is a log line and nothing else")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	requireConfiguredDrainDeadline(t, h)
 
@@ -342,7 +344,8 @@ func (h *heldControlRequest) Close() { _ = h.conn.Close() }
 //
 // #45 reordered the drain and left this standing, which is the fact worth
 // recording. The channels now stop *after* delivery has drained rather than
-// before, and the position is still concealed short — because the reorder buys
+// before, and the position is still concealed — under the channel's policy,
+// which since #89 is `pad` — because the reorder buys
 // the channel only as much extra life as the delivery drain takes, and a
 // delivery drain with nothing in flight takes microseconds. What concludes the
 // position is not when the channel is stopped but how: hub.Channel.Stop cancels
@@ -379,10 +382,18 @@ func TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt(t *testin
 	// The timeline event goes through the package's own codec on its way to the
 	// log, so this matches the bytes an external timeline adapter would store —
 	// the escaping is the text handler's, not this test's invention.
-	const concealedShort = `\"policy\":\"short\"`
-	concealed := strings.Index(log[shutdown:], concealedShort)
+	//
+	// The row is matched by its *kind* and not by its policy. Which policy
+	// concludes the position is the channel's configuration and has moved once
+	// already (#89 made `pad` the default, and the drained position is now
+	// padded to the boundary rather than left short); what #45 records is that
+	// the position is concluded by concealment at all, rather than completed.
+	// A test pinned to the policy string reads a default change as the finding
+	// having been fixed, which is the one thing it must not do.
+	const concealedRow = `type=segment.concealed`
+	concealed := strings.Index(log[shutdown:], concealedRow)
 	if concealed < 0 {
-		t.Fatalf("no position was concealed short during the drain. That is #45 finished: NFR-13's "+
+		t.Fatalf("no position was concealed during the drain. That is #45 finished: NFR-13's "+
 			"in-flight segment now completes, the channel stop has grown a graceful path, and this "+
 			"scenario has outlived the finding it records — delete it, assert the completion in its "+
 			"place, and say so in docs/internal/m2-operability-verification.md\n%s", log)

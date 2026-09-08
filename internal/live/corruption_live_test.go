@@ -27,6 +27,19 @@ import (
 func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "spill")
+	// This lane is the one place the zero-tolerance counters are meant to move:
+	// the assertion below is that they *did*, because a plan that corrupted
+	// nothing and passed would prove nothing. Declaring all three rather than the
+	// ones a given seed happens to reach — the report-only pass moved only
+	// dropped units — keeps the declaration a statement about the plan rather
+	// than about one run of it.
+	for _, counter := range quietCounters {
+		h.expectsCounterToMove(counter, "the committed corruption plan replays a deliberately malformed stream, and this lane asserts the accounting moved")
+	}
+	h.expectsWarning("a datagram on this input is not a transport stream",
+		"the plan's sync-loss phases send bytes that are not transport packets")
+	h.expectsWarning("a transport packet on this input could not be demuxed",
+		"the plan's PSI and PES corruption phases send packets the demux cannot read")
 	waitForLive(t, h, "v1080", "a-main")
 	key := `fluxpackr_channel_restarts_total{channel="ladder"}`
 	before, _, _, _ := h.metric(key)

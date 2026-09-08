@@ -735,8 +735,8 @@ func writeMacOSReport(t *testing.T, h *Harness, reportDir, kind string, msvTimeo
 	// The verdict goes to the run's own output as well as into summary.md. A
 	// blocked or inconclusive environmental step remains reportable without
 	// turning the lane red, but a measured product finding must fail closed.
-	// The report is written before the failure is registered, so the scheduled
-	// lane preserves every artifact while returning a truthful nonzero status.
+	// The report is written before the failure is registered, so either lane
+	// preserves every artifact while returning a truthful nonzero status.
 	verdictLine := "ALL GREEN"
 	if !allStepsPassed(steps) {
 		verdictLine = "NOT ALL GREEN -- see the report's per-step verdicts"
@@ -747,14 +747,12 @@ func writeMacOSReport(t *testing.T, h *Harness, reportDir, kind string, msvTimeo
 	}
 	t.Logf("macOS %s report written to %s", kind, reportDir)
 
-	if kind == "soak" {
-		verdicts := make([]macosVerdict, 0, len(steps))
-		for _, step := range steps {
-			verdicts = append(verdicts, step.Verdict)
-		}
-		if scheduledMacOSLaneFails(verdicts) {
-			t.Errorf("macOS soak measured a MUST-fix finding; evidence remains available in %s", reportDir)
-		}
+	verdicts := make([]macosVerdict, 0, len(steps))
+	for _, step := range steps {
+		verdicts = append(verdicts, step.Verdict)
+	}
+	if macOSLaneFails(verdicts) {
+		t.Errorf("macOS %s measured a MUST-fix finding; evidence remains available in %s", kind, reportDir)
 	}
 }
 

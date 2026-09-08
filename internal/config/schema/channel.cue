@@ -221,11 +221,23 @@ import "time"
 	// fills the remainder from the slate generator. A position with nothing
 	// decodable — its head lost — is slate from its start under splice and is not
 	// published under short or pad, marked missing rather than emitted corrupt.
-	// short is the default because
-	// it is the only one of the three that publishes nothing the encoder did not
-	// send — a short segment is legal in both manifest views, and a player that
-	// cannot tolerate one cannot tolerate a live edge either.
-	gopPolicy: *"short" | "pad" | "splice"
+	//
+	// pad is the default because on a wall-clock grid the other reading does not
+	// render (#89). Position N is [d·N, d·(N+1)) and the next position's tfdt is
+	// d·(N+1) whatever this one holds, so a position covered to 0.28 s leaves a
+	// 1.72 s hole in the presentation that no HLS tag states: EXTINF honest at
+	// 0.28 contradicts the timeline the segments themselves are laid on, and
+	// EXTINF nominal at 2.000 lies about the media (#70, #86). Apple's validator
+	// names the first as a MUST 45 times in a 600 s soak and the second as a MUST
+	// 126 times; DASH's $Number$ template cannot express either. The hole has to
+	// be covered, and pad covers it with the picture already on screen —
+	// P_Skips continuing the encoder's own frame_num, so nothing is invented but
+	// the fact that it did not move.
+	//
+	// short is still here because GEN-8 names it, and it is still the honest
+	// answer for an archive that must hold only what arrived. It is not
+	// conformant on this grid, and choosing it is choosing that.
+	gopPolicy: "short" | *"pad" | "splice"
 }
 
 // #FillerAppearance is the picture the slate carries. It is not a rendition of

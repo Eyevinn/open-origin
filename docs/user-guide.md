@@ -566,9 +566,23 @@ frame.
 
 | `filler.gopPolicy` | What is published |
 |---|---|
-| `"short"` *(default)* | what decodes, and the position is under its nominal duration. The only one of the three that publishes nothing the encoder did not send — and a short segment is legal in both manifest views, because a player that cannot tolerate one cannot tolerate a live edge either |
-| `"pad"` | the last decodable picture, held to the boundary |
+| `"pad"` *(default)* | the last decodable picture, held to the boundary |
 | `"splice"` | the remainder filled from the same slate generator the switchover uses |
+| `"short"` | what decodes, and the position is under its nominal duration. The only one of the three that publishes nothing the encoder did not send — and the only one that does not render on a wall-clock grid (see below) |
+
+**Why the default covers the position rather than admitting the shortfall.** The grid puts position
+N at `[d·N, d·(N+1))` and the next position's `tfdt` at `d·(N+1)` however little media this one
+holds, so a position covered to a quarter second leaves a hole of the rest of the position that
+neither manifest view can state. Advertising the honest quarter second contradicts the timeline the
+segments are laid on — a player that follows `EXTINF` seeks to `.25` and finds media at `2.0` —
+and advertising the nominal two seconds lies about the media instead. Apple's validator names both
+as MUST failures: `Playlist vs segment duration mismatch` for the first and `Framerate change
+without discontinuity tag detected` for the second, because it reads a segment's frame rate as its
+sample count over its `EXTINF`. DASH's `$Number$` template cannot express either. So the hole is
+covered, and `pad` covers it with the picture already on screen.
+
+`"short"` remains available, and remains the right answer where an archive must hold only what
+arrived. It is not conformant on this grid, and choosing it is choosing that (#89).
 
 `pad` is not a byte-for-byte repeat of the last frame, and could not be: an AVC frame repeated
 verbatim is a second coded picture carrying the encoder's own frame number, which a decoder is
@@ -953,7 +967,8 @@ and one span. The criterion allowed six. That is still true, and it is the wrong
 (#70).
 
 **Outcome, the audience.** A link closed half the time delivers half the frames, and no packager
-publishes smooth video from that. Under the default `gopPolicy: "short"` every position on both
+publishes smooth video from that. Under `gopPolicy: "short"` — the default when this was measured,
+see #89 — every position on both
 tracks was completed short and recorded as `segment.concealed` — 32 rows in 30 s — and the origin
 published exactly what decoded: six frames, 0.24 s, of a 2 s position. Since #70 the media playlist
 lists such a position at its real duration (`#EXTINF:0.240`) rather than the grid's `2.000`; EXTINF
@@ -966,8 +981,9 @@ decodable to open on and is treated as damage from the position's start (section
 covers the whole position with slate from `.00`; `short` and `pad` have no picture to hold and
 publish nothing, so the position is `EXT-X-GAP` and a 404 rather than a segment opening on a
 non-sync frame. A contribution path known to flap should therefore configure `gopPolicy: "splice"`:
-it is the one answer that keeps every position full length with a decodable head, at the price of
-slate over the lost fraction. Measured under `short` and `splice` in #70.
+it is the one answer that keeps every position full length *and* gives a lost head a decodable one,
+at the price of slate over the lost fraction. The default `pad` keeps the tail case full length but
+still publishes nothing for a lost head. Measured under `short` and `splice` in #70.
 
 **Outcome, a slower flap.** Six seconds off and two on, three times, then on: one span and one pair
 of transitions, closed no sooner than the window after the last return. Before #71 a 2 s return

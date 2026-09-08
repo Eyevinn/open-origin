@@ -82,6 +82,11 @@ type Harness struct {
 	nodePorts                                          []int
 	closed                                             bool
 
+	// movingCounters and allowedWarnings are what this scenario declares to the
+	// teardown sweep; quiet_live_test.go owns both and the reason they are
+	// per-scenario rather than global.
+	movingCounters, allowedWarnings []quietDeclaration
+
 	// encoder is the feed's -c:v flag set, resolved once per harness by
 	// videoEncoder (encoder_test.go holds the choice and its unit tests). It is
 	// per-harness rather than per-process so the chosen encoder is named in the
@@ -355,6 +360,15 @@ func newHarness(t *testing.T, template string) *Harness {
 		}
 		h.multicastGroup = fmt.Sprintf("239.192.%d.%d", time.Now().UnixNano()>>8&255, time.Now().UnixNano()&255)
 	}
+	// The two lines every node this harness starts logs on the way up. They are
+	// declared here rather than by each scenario because both are facts about how
+	// the harness renders a configuration: the control plane binds 127.0.0.1 with
+	// no token, and SEGDIR is this harness's own temporary directory, which
+	// already holds the scenario.cue rendered into it.
+	h.expectsWarning("the control plane is unauthenticated",
+		"every template binds the control plane to loopback with no token, which MON-10 allows there and says so once")
+	h.expectsWarning("this spill directory holds files fluxpackr did not mark as its own",
+		"SEGDIR is the harness's temporary directory, and the one entry a node with a spill directory finds unmarked is the scenario.cue rendered into it")
 	t.Cleanup(h.Close)
 	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
 	if err != nil {
@@ -510,6 +524,10 @@ func (h *Harness) videoEncoder() []string {
 
 func (h *Harness) startFeed() {
 	if h.rtp {
+		// The RTP feed drops a packet every 503 and reorders every 11 on purpose,
+		// which is the lane's subject; a dropped unit is that loss arriving.
+		h.expectsCounterToMove("fluxpackr_dropped_units_total",
+			"the RTP feed is started with --rtp-loss-every 503, so the loss it injects is what this lane measures")
 		h.feed = startProcess(h.t, "tsfeed RTP", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
 			"--file", filepath.Join("..", "channel", "testdata", "capture.ts"), "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 			"--transport", "rtp", "--rtp-loss-every", "503", "--rtp-reorder-every", "11", "--plan", "clean:300", "--loop")
@@ -673,6 +691,19 @@ func (h *Harness) cutLeg(leg string) {
 	if tap == nil {
 		return
 	}
+	// A cut lands wherever the stream happens to be, so the last datagram the
+	// node saw can be half a PES packet, and the first after the restore can open
+	// mid-packet too. The demux drops that unit and says so once per branch. It
+	// is declared by the call that creates the condition rather than by each
+	// scenario that cuts a leg, because it is the cut that makes it true and it
+	// does not make it true every time: it was one dropped unit in six cycles of
+	// the hysteresis lane on the report-only pass and nothing in the four other
+	// lanes that cut. The two counters #79 was about are untouched by this and
+	// stay at zero here.
+	h.expectsCounterToMove("fluxpackr_dropped_units_total",
+		"cutting a leg can leave the demux half a PES packet, which it drops")
+	h.expectsWarning("a transport packet on this input could not be demuxed",
+		"the same half a PES packet, announced once per branch")
 	// The close and the reclaim run under one hand-over read lock, so the relay
 	// port passes from the tap back to the reservation without ever being a
 	// number the kernel could hand to anybody else.
@@ -812,6 +843,8 @@ func (h *Harness) Close() {
 		return
 	}
 	h.closed = true
+	// Before the node is stopped, because the sweep scrapes /metrics.
+	h.assertQuiet()
 	stopProcess(h.node)
 	stopProcess(h.feed)
 	h.stopTaps()

@@ -313,11 +313,33 @@ type fragmenter struct {
 	segTicks  int64
 	chunksPer int64
 
-	// lastDuration is the most recent measured sample duration. It is the only
-	// fallback this file has, and it is used in exactly two places where no
-	// following timestamp exists to difference against: a Configuration's last
-	// sample, and a repeated decode time that measures as zero.
-	lastDuration int64
+	// frameDuration is this track's frame cadence, measured from the stream and
+	// then locked for the Configuration. It is not the most recent step, and the
+	// difference is load-bearing: a step *shorter* than a frame is two units
+	// closer together than one frame decodes — an overlap at a seam — and letting
+	// one redefine the cadence latches lostFrames permanently (#84). Every
+	// nominal step after it is then twice the remembered duration, so every
+	// position is truncated after a single sample and truncate's own emitHeld(0)
+	// writes the contaminated value straight back. The track never recovers, and
+	// because positions keep being produced and concealed no health signal reads
+	// wrong: the audio simply stops being audio.
+	//
+	// Locking it is ADR-0008's rule rather than a new one — "small timestamp-step
+	// fluctuations" are constant frame rate and "the locked rate holds", a step
+	// that settles at a different rate is a new Configuration, and a new
+	// Configuration is a new fragmenter. It is also the cadence framesPer and
+	// chunksPer below are already frozen against, for the same reason they are:
+	// a later sample measuring differently must not move a stride that segments
+	// have already been numbered on.
+	//
+	// What that leaves is one narrow exposure, deliberately: the *first* measured
+	// step of a Configuration is trusted, so an anomaly there locks a wrong
+	// cadence. It is not a regression — before this was locked, a bad first step
+	// latched on the very next one anyway — and it is the same trust framesPer
+	// and chunksPer already place in the same sample. Estimating the cadence some
+	// other way would put a second, differently-derived number beside the stride,
+	// which is the arrangement this field exists to remove.
+	frameDuration int64
 
 	// configID and grid are the identity CheckDeadlines needs to compute a
 	// deadline and to stamp a missing span: the ConfigID this track is writing
@@ -429,14 +451,25 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 
 	// The held sample's duration is now known: it is the step to this unit — and
 	// this unit's presentation time is what decides whether the open chunk can be
-	// cut before it (see emitHeld). Unless the step crosses a lost head: then it
-	// spans frames that never arrived, and the held sample keeps its nominal
-	// duration for truncate's reason — measured, it would stretch one frame
-	// across the hole and over the boundary into the next position.
+	// cut before it (see emitHeld). Unless the step crosses a hole: then it spans
+	// frames that never arrived, and the held sample keeps its nominal duration
+	// for truncate's reason — measured, it would stretch one frame across the
+	// hole and over the boundary into the next position.
+	//
+	// A lost head is one such hole, and the other is an input that simply stops
+	// inside a position (#86). The truncation above only sees a hole whose next
+	// unit lands in the *same* position, and that is not where an input dies:
+	// the next unit it ever gets is the first of a later position — the filler's
+	// slate, or the resumed encoder's IDR — so the step is judged here too, by
+	// the same measured cadence. Left measured, one picture covered the rest of
+	// the position, conceal found no tail to be short of, no row was written,
+	// and HLS listed a full EXTINF over a position holding three frames of
+	// fifty, which Apple's validator reads as a frame rate that changed with no
+	// discontinuity tag to fence it.
 	if f.holding {
 		open := f.openSeg
 		step, next := dts-f.heldDTS, f.gridPresentationTime(gu)
-		if lostHead {
+		if lostHead || f.lostFrames(step) {
 			step, next = 0, noNextUnit
 		}
 		if err := f.emitHeld(step, next); err != nil {
@@ -912,14 +945,29 @@ const noNextUnit int64 = math.MinInt64
 // against the sample that would open the *next* chunk, and that sample is not in
 // this fragmenter's hands yet — it is the unit push is placing.
 func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
+	// Whether the step was measured at all, kept before the fallbacks overwrite
+	// it. Only a measured step may establish the cadence and the stride below: a
+	// unit whose duration was carried or invented describes no rate, and locking
+	// one to the invented 1 would make every nominal step twice the remembered
+	// duration — the same silence #84 is, reached through the other door.
+	measured := duration > 0
+
 	if duration <= 0 {
-		duration = f.lastDuration
+		duration = f.frameDuration
 	}
 	if duration <= 0 {
 		duration = 1
 	}
-	f.lastDuration = duration
-	if f.framesPer == 0 && f.chunkTicks > 0 {
+	if measured && f.frameDuration == 0 {
+		// The first measurement is the cadence, and it stays the cadence. It is
+		// deliberately the same instant framesPer is frozen at, so that the
+		// classifier and the chunk stride are held to one number measured from one
+		// sample rather than two that can drift apart. The sample itself still
+		// carries its own measured duration — what is locked is the reference, not
+		// the timeline.
+		f.frameDuration = duration
+	}
+	if measured && f.framesPer == 0 && f.chunkTicks > 0 {
 		f.framesPer = f.chunkTicks / duration
 		if f.framesPer < 1 {
 			// A chunk target shorter than one sample is one sample: an empty chunk

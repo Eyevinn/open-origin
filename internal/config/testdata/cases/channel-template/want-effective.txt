@@ -61,7 +61,7 @@ templates: fast: {
 			color:   "#000000"
 			overlay: true
 		}
-		gopPolicy: "short"
+		gopPolicy: "pad"
 	}
 }
 channels: {
@@ -83,7 +83,7 @@ channels: {
 				color:   "#000000"
 				overlay: true
 			}
-			gopPolicy: "short"
+			gopPolicy: "pad"
 		}
 	}
 	sports: {
@@ -104,7 +104,7 @@ channels: {
 				color:   "#000000"
 				overlay: true
 			}
-			gopPolicy: "short"
+			gopPolicy: "pad"
 		}
 	}
 	weather: {
@@ -124,7 +124,7 @@ channels: {
 				color:   "#000000"
 				overlay: true
 			}
-			gopPolicy: "short"
+			gopPolicy: "pad"
 		}
 	}
 }

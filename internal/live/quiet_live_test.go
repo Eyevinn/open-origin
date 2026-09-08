@@ -1,0 +1,200 @@
+//go:build live
+
+package live
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+)
+
+// This file is the teardown sweep every `//go:build live` scenario reaches, and
+// it owns no test of its own.
+//
+// It exists because of #79. `fluxpackr_segments_refused_total` is the counter
+// runbook A7 tickets on; it was non-zero in every filler scenario for five days
+// and no lane read it. The corruption lane asserts refusals *rise*, which is a
+// different claim and the only one anything made, and the node logs the harness
+// retains carried the WARN line throughout with nothing sweeping them. A counter
+// nobody reads is a counter that is allowed to move.
+//
+// The sweep runs from Harness.Close rather than from a call each scenario makes,
+// and the reason is the defect itself: newHarness registers Close as a
+// t.Cleanup, so a scenario written from here on reaches the sweep without
+// remembering to. An explicit call is one more line a new lane can leave out,
+// which is exactly the state internal/live was in.
+//
+// A scenario that means to move a counter or log a warning declares it by name
+// with a reason (expectsCounterToMove, expectsWarning), and a declaration with
+// no reason is refused. The declaration permits, it does not require: the
+// corruption lane asserts its own refusals rise, so a permission that went stale
+// there is red in that lane rather than silent here.
+
+// quietCounters are the three the sweep holds at zero. They are the ones whose
+// non-zero value is a ticket rather than a reading: bytes the archive would not
+// take, units the demux threw away, and timestamps no anchor could explain.
+var quietCounters = []string{
+	"fluxpackr_segments_refused_total",
+	"fluxpackr_pts_implausible_total",
+	"fluxpackr_dropped_units_total",
+}
+
+// quietDeclaration is one scenario's expectation: what may move or be logged,
+// and why. The reason is not decoration — an allow-list entry whose reason
+// nobody can state is an entry nobody can retire.
+type quietDeclaration struct{ match, reason string }
+
+// warningMessage lifts the msg= field out of a slog text line so repeats of one
+// warning collapse to one finding with a count, rather than to one finding per
+// occurrence of a line that differs only in its channel or its error.
+var warningMessage = regexp.MustCompile(`msg="((?:[^"\\]|\\.)*)"`)
+
+// expectsCounterToMove declares that this scenario moves one of quietCounters on
+// purpose. name is the metric family, without labels.
+func (h *Harness) expectsCounterToMove(name, reason string) {
+	h.t.Helper()
+	if reason == "" {
+		h.t.Fatalf("the expectation for %s carries no reason", name)
+	}
+	if !slices.Contains(quietCounters, name) {
+		h.t.Fatalf("%s is not one of the zero-tolerance counters %v", name, quietCounters)
+	}
+	h.movingCounters = append(h.movingCounters, quietDeclaration{match: name, reason: reason})
+}
+
+// expectsWarning declares one WARN line this scenario produces on purpose. match
+// is a substring of the logged line, so a declaration can be as narrow as the
+// scenario needs it to be.
+func (h *Harness) expectsWarning(match, reason string) {
+	h.t.Helper()
+	if reason == "" {
+		h.t.Fatalf("the expectation for the warning %q carries no reason", match)
+	}
+	h.allowedWarnings = append(h.allowedWarnings, quietDeclaration{match: match, reason: reason})
+}
+
+// assertQuiet is the sweep: one /metrics scrape and one pass over every node log
+// this harness owns, held against what the scenario declared.
+func (h *Harness) assertQuiet() {
+	h.t.Helper()
+	for _, finding := range append(h.unquietCounters(), h.unexpectedWarnings()...) {
+		h.reportUnquiet("%s", finding)
+	}
+}
+
+// reportUnquiet is the sweep's one verdict path.
+//
+// A scenario that has already failed gets its findings as evidence rather than
+// as a second verdict: a broken channel refuses segments and warns about it, and
+// a run whose story is one defect should not be read as several.
+func (h *Harness) reportUnquiet(format string, args ...any) {
+	h.t.Helper()
+	if h.t.Failed() {
+		h.t.Logf("teardown sweep, after the scenario had already failed: "+format, args...)
+		return
+	}
+	h.t.Errorf("teardown sweep: "+format, args...)
+}
+
+// unquietCounters scrapes once and reports every zero-tolerance counter that is
+// off its declared expectation.
+func (h *Harness) unquietCounters() []string {
+	if h.node == nil || h.node.hasExited() {
+		// A scenario that ends with its node gone — every drain and every
+		// stopNode lane — has no /metrics to scrape. The log arm below still
+		// reads the whole of that node's life, so the sweep is not blind here,
+		// only narrower.
+		return nil
+	}
+	body, err := h.metrics()
+	if err != nil {
+		return []string{fmt.Sprintf("/metrics did not answer at teardown with the node still up: %v", err)}
+	}
+	var findings []string
+	for name, value := range ParseMetrics(body) {
+		family, _, _ := strings.Cut(name, "{")
+		if !slices.Contains(quietCounters, family) || value == 0 {
+			continue
+		}
+		if declaration, declared := declarationFor(h.movingCounters, family); declared {
+			h.t.Logf("teardown sweep: %s = %v, declared by this scenario: %s", name, value, declaration.reason)
+			continue
+		}
+		findings = append(findings, fmt.Sprintf("%s = %v, and nothing declared it (runbook A7)", name, value))
+	}
+	sort.Strings(findings)
+	return findings
+}
+
+// unexpectedWarnings reports every WARN line no declaration matches, one finding
+// per distinct message with the number of times it was logged.
+func (h *Harness) unexpectedWarnings() []string {
+	counts, declared := map[string]int{}, map[string]int{}
+	examples := map[string]string{}
+	for _, process := range h.nodeProcesses() {
+		for _, line := range strings.Split(processText(process), "\n") {
+			if !strings.Contains(line, "level=WARN") {
+				continue
+			}
+			if declaration, allowed := matchingDeclaration(h.allowedWarnings, line); allowed {
+				declared[declaration.match]++
+				continue
+			}
+			message := strings.TrimSpace(line)
+			if fields := warningMessage.FindStringSubmatch(line); fields != nil {
+				message = fields[1]
+			}
+			counts[message]++
+			examples[message] = strings.TrimSpace(line)
+		}
+	}
+	// What the allow-list actually matched, one line per entry rather than per
+	// occurrence: an entry that matched nothing is an entry whose scenario has
+	// stopped producing the line it was written for, and this is where that
+	// shows.
+	for _, declaration := range h.allowedWarnings {
+		h.t.Logf("teardown sweep: %d WARN line(s) declared by %q, %s", declared[declaration.match], declaration.match, declaration.reason)
+	}
+	var findings []string
+	for message, count := range counts {
+		findings = append(findings, fmt.Sprintf("the node logged %d WARN line(s) nothing declared: %s", count, examples[message]))
+	}
+	sort.Strings(findings)
+	return findings
+}
+
+// nodeProcesses is every fluxpackr this harness started, the retired ones first.
+// A scenario that restarts its node retires the first one, and a warning logged
+// before the restart is as much this scenario's as one logged after it.
+func (h *Harness) nodeProcesses() []*Process {
+	processes := make([]*Process, 0, len(h.retired)+1)
+	for _, process := range h.retired {
+		if process != nil && process.name == "fluxpackr" {
+			processes = append(processes, process)
+		}
+	}
+	if h.node != nil {
+		processes = append(processes, h.node)
+	}
+	return processes
+}
+
+func declarationFor(declarations []quietDeclaration, name string) (quietDeclaration, bool) {
+	for _, declaration := range declarations {
+		if declaration.match == name {
+			return declaration, true
+		}
+	}
+	return quietDeclaration{}, false
+}
+
+func matchingDeclaration(declarations []quietDeclaration, line string) (quietDeclaration, bool) {
+	for _, declaration := range declarations {
+		if strings.Contains(line, declaration.match) {
+			return declaration, true
+		}
+	}
+	return quietDeclaration{}, false
+}

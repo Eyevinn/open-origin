@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -627,6 +629,13 @@ type slateConcealer struct {
 
 func newSlateConcealer(t *testing.T) *slateConcealer {
 	t.Helper()
+	return newSlateConcealerFor(t, damagedFixture)
+}
+
+// newSlateConcealerFor is the same dispatch over another capture's parameter
+// sets, for the runs whose fixture is not the damaged one.
+func newSlateConcealerFor(t *testing.T, fixture string) *slateConcealer {
+	t.Helper()
 
 	c := &slateConcealer{
 		generator: slate.New(slate.Options{}),
@@ -634,7 +643,7 @@ func newSlateConcealer(t *testing.T) *slateConcealer {
 		sets:      map[api.TrackID]api.ParamSets{},
 		timescale: map[api.TrackID]int64{"v720": timing.VideoTimescale, "a-main": timing.AudioTimescale},
 	}
-	for _, unit := range readUnitFixture(t, damagedFixture) {
+	for _, unit := range readUnitFixture(t, fixture) {
 		if unit.ParamSets != nil {
 			c.sets[unit.TrackID] = *unit.ParamSets
 		}
@@ -1546,4 +1555,599 @@ func TestARefusedCompletionLeavesNoConcealedRow(t *testing.T) {
 	if rows := written.concealedOn("v720"); len(rows) != 0 {
 		t.Errorf("%d concealed rows describe video positions the archive refused: %+v", len(rows), rows)
 	}
+}
+
+// TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack is #84, and the
+// invariant it asserts is the one whose absence let #84 run a whole soak
+// unnoticed.
+//
+// Both fixtures are the ordinary audio cadence with a single anomalous step in
+// it, and in neither does anything go missing: no frame was lost, so no position
+// is short and none needs concealing. What used to happen is that the anomalous
+// step became the remembered frame duration, and from then on every *nominal*
+// step was at least twice it — so lostFrames called every position a hole,
+// truncate ended each one after a single sample, and truncate's own emitHeld(0)
+// wrote the contaminated duration back as the nominal one. Each position held
+// one frame of a 96000-tick span, the playlist honestly advertised the 0.011 s
+// it really had, and the track never recovered.
+//
+// Every channel-level signal stayed green throughout — positions were still
+// produced, still concealed, still on the timeline, and track_missing was zero
+// because something was always produced. What reached the operator was silence
+// behind a healthy channel.
+//
+// The assertion is therefore about coverage rather than about the classifier: a
+// position nothing was lost from holds its whole span. No existing test said
+// that, which is why assertShortPositionsHoldTheirEXTINF — EXTINF equals the
+// media actually present — was satisfied by 0.011 s of it.
+//
+// Fixture claim: audio-timestamp-jitter.
+func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
+	nominal := func() []int64 {
+		var out []int64
+		for frame := range fixtureAudioFrames {
+			out = append(out, int64(frame)*audioStep)
+		}
+		return out
+	}
+
+	for _, test := range []struct {
+		name       string
+		timestamps func() []int64
+	}{
+		{
+			// An extra unit half a frame after its neighbour: two units closer
+			// together than one frame decodes, which is what a seam produces and
+			// what ADR-0008 calls a small timestamp-step fluctuation. It arrives
+			// past the first position so that a cadence has been measured before
+			// it.
+			name: "an overlapping frame mid-run",
+			timestamps: func() []int64 {
+				var out []int64
+				for frame, pts := range nominal() {
+					out = append(out, pts)
+					if frame == 100 {
+						out = append(out, pts+audioStep/2)
+					}
+				}
+				return out
+			},
+		},
+		{
+			// The other door into the same silence, and the wider one: a step that
+			// measures as zero on the track's *first* pair, where there is no
+			// previous duration to carry. emitHeld invents 1 to keep the sample,
+			// and a cadence of 1 tick makes every real frame a hole. Measured
+			// before the fix: one sample of one tick per position, for good.
+			name: "a repeated decode time on the first step",
+			timestamps: func() []int64 {
+				return append([]int64{0}, nominal()...)
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			grid := fixtureGrid(t)
+			audio, err := grid.Track(timing.AudioTimescale)
+			if err != nil {
+				t.Fatalf("the audio track's grid: %v", err)
+			}
+
+			written := newRecordingWriter()
+			media := mustPackager(t, written, nil)
+			for _, unit := range audioAnomalyUnits(grid, test.timestamps()) {
+				if err := media.Push(unit); err != nil {
+					t.Fatalf("Push: %v", err)
+				}
+			}
+
+			for i := range int64(wholeSegments) {
+				seg := firstSegment + i
+				body, complete := written.segment("a-main", seg)
+				if !complete {
+					t.Errorf("audio segment %d was never completed", seg)
+					continue
+				}
+
+				var samples, covered uint64
+				for _, fragment := range mustParseSegment(t, body).Segments[0].Fragments {
+					for _, sample := range fragment.Moof.Traf.Trun.Samples {
+						samples++
+						covered += uint64(sample.Dur)
+					}
+				}
+
+				// A 2 s position at 48 kHz is 93.75 AAC frames, so a whole position
+				// covers its span to within one frame and not exactly: the 94/94/94/93
+				// pattern is what brings four of them back to a whole number of
+				// seconds. One frame is therefore the tolerance, and it is still three
+				// orders of magnitude away from the 512 ticks #84 left behind. The
+				// sample count is asserted beside the span because the span alone
+				// would also be satisfied by one absurdly long sample.
+				if span := uint64(audio.SegmentDuration); covered+aacFrameTicks <= span {
+					t.Errorf("audio segment %d covers %d ticks of its %d-tick span with %d samples;\n"+
+						"  a position nothing was lost from holds all of it but its last frame —\n"+
+						"  one anomalous step is not a lost frame (#84)", seg, covered, span, samples)
+				}
+				if samples < 93 {
+					t.Errorf("audio segment %d holds %d samples, want at least 93 — a 2 s position is 93.75 AAC frames",
+						seg, samples)
+				}
+			}
+
+			if rows := written.concealedOn("a-main"); len(rows) != 0 {
+				t.Errorf("%d audio positions were concealed, want none: %+v\n"+
+					"  no frame went missing here, so there is nothing to conceal", len(rows), rows)
+			}
+		})
+	}
+}
+
+// aacFrameTicks is one AAC-LC frame in the audio track's own timescale: 1024
+// samples, and that timescale is the sample rate, so it is 1024 ticks exactly.
+const aacFrameTicks = 1024
+
+// audioAnomalyUnits places the given audio decode times on the grid beside the
+// fixture's video, which is carried along unchanged because the packager is
+// built with both tracks and the interleaving is what a transport delivers. The
+// anomaly under test is audio-only.
+func audioAnomalyUnits(grid timing.Grid, timestamps []int64) []timing.GridUnit {
+	anchor := timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: packagerEpoch}
+	video, _ := grid.Track(timing.VideoTimescale)
+	audio, _ := grid.Track(timing.AudioTimescale)
+
+	arrivalOf := func(pts int64) time.Time {
+		return packagerEpoch.Add(time.Duration(pts) * time.Second / time.Duration(timing.MPEG2TSTimescale))
+	}
+
+	var units []timing.GridUnit
+	for frame := range fixtureVideoFrames {
+		pts := int64(frame) * videoStep
+		units = append(units, timing.GridUnit{
+			Unit: api.MediaUnit{
+				TrackID:      "v720",
+				Payload:      payload(0x21, 64+frame),
+				PTS:          pts,
+				DTS:          pts,
+				ArrivalTS:    arrivalOf(pts),
+				RandomAccess: frame%50 == 0,
+			},
+			Grid:    grid,
+			Anchor:  anchor,
+			Segment: video.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale)),
+		})
+	}
+	for i, pts := range timestamps {
+		units = append(units, timing.GridUnit{
+			Unit: api.MediaUnit{
+				TrackID:      "a-main",
+				Payload:      payload(0x01, 96+i%8),
+				PTS:          pts,
+				DTS:          pts,
+				ArrivalTS:    arrivalOf(pts),
+				RandomAccess: true,
+			},
+			Grid:    grid,
+			Anchor:  anchor,
+			Segment: audio.Segment(anchor.GridTime(grid, pts, timing.AudioTimescale)),
+		})
+	}
+
+	for i := 1; i < len(units); i++ {
+		for j := i; j > 0 && units[j].Unit.DTS < units[j-1].Unit.DTS; j-- {
+			units[j], units[j-1] = units[j-1], units[j]
+		}
+	}
+	return units
+}
+
+// TestAnInputThatDiesMidPositionDoesNotStretchItsLastFrameToTheBoundary is the
+// half of GEN-8's truncation rule that only a hole *crossing* a grid position
+// can see (#86).
+//
+// A sample's duration is the step to the next sample, so an input that dies
+// inside a position has its last picture's duration decided by whatever arrives
+// next — and what arrives next is the first unit of a later position: the
+// filler's slate, or the resumed encoder's IDR. Measured, that step stretches
+// one real picture from where the input stopped to the grid boundary, which is
+// ADR-0008's concealed tail written the long way round. The position then
+// covers its whole nominal span, conceal finds no tail to be short of, no
+// segment.concealed row is written, and HLS lists a full EXTINF over a position
+// holding three frames of the fifty it claims.
+//
+// Measured live as Apple's `Framerate change without discontinuity tag` — a MUST
+// — on the two segments either side of every re-anchor in `make macos-soak`: the
+// dying position read as 1.5 fps against 25 on both its neighbours.
+//
+// The hole here is video-only and ends on the next position's own IDR, which is
+// what tells this apart from #70's lost head: nothing about the position after
+// it is damaged, and it must be published whole.
+func TestAnInputThatDiesMidPositionDoesNotStretchItsLastFrameToTheBoundary(t *testing.T) {
+	// Frames of position 1 the input delivered before it stopped. Three, for
+	// the reason the soak measured three: a count far below the position's
+	// fifty is what makes a stretched last frame visible as a frame rate.
+	const surviving = 3
+
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		Concealed: written,
+		GOPPolicy: PolicyShort,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, unit := range fixtureUnits() {
+		if unit.Unit.TrackID == "v720" {
+			if frame := unit.Unit.DTS / videoStep; frame >= 50+surviving && frame < 100 {
+				continue
+			}
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	damaged := firstSegment + 1
+	body, complete := written.segment("v720", damaged)
+	if !complete {
+		t.Fatalf("segment %d was never completed; short publishes what decodes"+
+			" rather than nothing", damaged)
+	}
+	if got, want := int64(len(allSamples(t, body))), int64(surviving); got != want {
+		t.Errorf("segment %d holds %d samples, want the %d frames that arrived", damaged, got, want)
+	}
+	if got, want := coveredTicks(t, body), surviving*videoFrame; got != want {
+		t.Errorf("segment %d covers %d ticks with %d frames, want %d — the last picture\n"+
+			"  before the input died is stretched to the grid boundary, which is the\n"+
+			"  concealed tail ADR-0008 forbids and the frame rate Apple reads (#86)",
+			damaged, got, surviving, want)
+	}
+
+	rows := written.concealedOn("v720")
+	if len(rows) != 1 || rows[0].Position != damaged {
+		t.Fatalf("video was recorded concealed on %+v, want one row for position %d —\n"+
+			"  a position whose media stopped inside it is short, and the row is what\n"+
+			"  HLS states the shortened EXTINF from (#70)", rows, damaged)
+	}
+	if got, want := rows[0].Shortfall, videoShortfall(videoSegment-surviving*videoFrame); got != want {
+		t.Errorf("position %d was recorded %s short, want %s", damaged, got, want)
+	}
+
+	// The position after the hole is the encoder's own next IDR and nothing
+	// about it is damaged: a truncation that renumbered or shortened it would
+	// spend one position's damage on two.
+	after := damaged + 1
+	body, complete = written.segment("v720", after)
+	if !complete {
+		t.Fatalf("segment %d was never completed", after)
+	}
+	if got := coveredTicks(t, body); got != videoSegment {
+		t.Errorf("segment %d covers %d ticks, want its whole %d — the position after"+
+			" the hole is undamaged", after, got, videoSegment)
+	}
+}
+
+// The cut that stands in for an input dying: position 1 keeps its head and
+// twenty frames, and everything from there to position 2's own IDR is gone.
+// Twenty rather than three because the real capture's frames have to be enough
+// for pad to have a picture worth continuing and for the position to look, in
+// bytes, like the ones the soak measured.
+const (
+	diedAfter = 20
+	diedFrom  = 50 + diedAfter
+	diedTo    = 100
+)
+
+// dieMidPosition is the healthy capture with position 1's tail cut out, so the
+// hole runs from inside that position to the first unit of the one after it.
+//
+// It guards what it cuts, the way loseTheHead does and for the opposite reason:
+// the unit the stream resumes on has to *be* a sync sample, or this is #70's
+// lost head and not an input that stopped. That is the whole difference between
+// the two fixtures, and it is the difference the packager was blind to.
+func dieMidPosition(t *testing.T) []api.MediaUnit {
+	t.Helper()
+
+	var (
+		units  []api.MediaUnit
+		base   int64
+		seen   bool
+		resync bool
+	)
+	for _, unit := range readUnitFixture(t, healthyFixture) {
+		if unit.TrackID == "v720" {
+			if !seen {
+				base, seen = unit.DTS, true
+			}
+			frame := (unit.DTS - base) / mpeg2TSFrameStep
+			if frame >= diedFrom && frame < diedTo {
+				continue
+			}
+			if frame == diedTo {
+				resync = unit.RandomAccess
+			}
+		}
+		units = append(units, unit)
+	}
+	if !resync {
+		t.Fatalf("frame %d of the healthy capture is not a sync sample; this cut is a lost head, not an input that died", diedTo)
+	}
+	return units
+}
+
+// TestACoveringPolicyCoversAPositionItsInputDiedInside is #89's criterion, and
+// the reason `pad` is the default rather than `short`.
+//
+// The wall-clock grid puts position N at [d·N, d·(N+1)) and the next position's
+// tfdt at d·(N+1) whatever this one holds, so a position covered to a fraction
+// of itself leaves a hole neither manifest view can state: EXTINF honest about
+// the media contradicts the timeline the segments are laid on, and EXTINF
+// nominal lies about the media. Apple names both a MUST. So the covering
+// policies have to actually cover *this* shape — an input that stopped inside a
+// position and resumed in a later one — and not only the in-position hole
+// gop_test's damaged capture carries.
+//
+// short is asserted beside them, because the short reading is still legal and
+// still exactly what it says: the media stops where the input did.
+//
+// Fixture claim: input-dies-mid-position-resumes-on-sync.
+func TestACoveringPolicyCoversAPositionItsInputDiedInside(t *testing.T) {
+	for _, test := range []struct {
+		policy  Policy
+		covered int64
+		samples int
+	}{
+		{PolicyPad, videoSegment, 50},
+		{PolicySplice, videoSegment, 50},
+		{PolicyShort, diedAfter * videoFrame, diedAfter},
+	} {
+		t.Run(string(test.policy), func(t *testing.T) {
+			written := newRecordingWriter()
+			media, err := New(Options{
+				Writer:    written,
+				Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+				Clock:     frozenClock{at: packagerEpoch},
+				Missing:   written,
+				Concealed: written,
+				GOPPolicy: test.policy,
+				Conceal:   newSlateConcealer(t),
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			for _, unit := range placeOnTheGrid(t, dieMidPosition(t)) {
+				if err := media.Push(unit); err != nil {
+					t.Fatalf("Push: %v", err)
+				}
+			}
+			if err := media.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			produced := written.completed("v720")
+			if len(produced) < 2 {
+				t.Fatalf("the cut run completed %d video positions, want at least the two either side of the hole", len(produced))
+			}
+			died := produced[0] + 1
+
+			body, complete := written.segment("v720", died)
+			if !complete {
+				t.Fatalf("segment %d was never completed", died)
+			}
+			if got := coveredTicks(t, body); got != test.covered {
+				t.Errorf("segment %d covers %d ticks of its %d, want %d —\n"+
+					"  a position its input died inside is the covering policies' to cover (#89),\n"+
+					"  and an uncovered one leaves a hole no HLS tag states",
+					died, got, videoSegment, test.covered)
+			}
+			if got := len(allSamples(t, body)); got != test.samples {
+				t.Errorf("segment %d holds %d samples, want %d", died, got, test.samples)
+			}
+
+			rows := written.concealedOn("v720")
+			if len(rows) != 1 || rows[0].Position != died {
+				t.Fatalf("video was recorded concealed on %+v, want one row for position %d", rows, died)
+			}
+			if got, want := rows[0].Policy, api.ConcealPolicy(test.policy); got != want {
+				t.Errorf("position %d was recorded %q, want the policy actually applied, %q", died, got, want)
+			}
+
+			// The position the stream resumed in opened on the encoder's own
+			// IDR and is undamaged under every policy: this is not #70's lost
+			// head, and nothing may spend one position's damage on two.
+			after := died + 1
+			body, complete = written.segment("v720", after)
+			if !complete {
+				t.Fatalf("segment %d was never completed", after)
+			}
+			if got := coveredTicks(t, body); got != videoSegment {
+				t.Errorf("segment %d covers %d ticks, want its whole %d", after, got, videoSegment)
+			}
+		})
+	}
+}
+
+// videoShortfall restates a span of the video track's own timescale as the
+// duration a segment.concealed row carries.
+func videoShortfall(ticks int64) time.Duration {
+	return time.Duration(ticks) * time.Second / time.Duration(timing.VideoTimescale)
+}
+
+// --- the positive space (#84, #86, #89) --------------------------------------
+//
+// Everything above this line asks what the packager does with media that is
+// damaged, and every one of those assertions is satisfied by a position whose
+// damage is *stated honestly*. #84's track published one 11 ms audio frame per
+// position for an hour and satisfied the EXTINF-honesty assertion; #86 stretched
+// one picture to the grid boundary, so conceal found no tail, wrote no row, and
+// satisfied the no-row assertion. What none of them says is that a position
+// nothing happened to is whole. That is what the table below says, over the
+// three undamaged captures and all three policies, so that a change which
+// silences a healthy channel is red here rather than in a soak.
+
+// monoFixture is internal/channel's third derivation; see bframeFixture for why
+// it is read from where it lives rather than copied.
+const monoFixture = "../channel/testdata/units-mono.fixture"
+
+// wholeTolerance is one frame, and it is one frame rather than zero for a reason
+// that is a fact about AAC and not a slack: a 2 s position at 48 kHz is 93.75
+// frames of 1024 samples, so an audio position covers 93 or 94 of them and the
+// 94/94/94/93 pattern is what brings four of them back to a whole second. Video
+// at 25 fps on TIME-2's 240000 divides exactly, so the same tolerance is dead
+// slack there — and it is still three orders of magnitude away from the single
+// frame #84 left behind.
+type cadence struct {
+	track api.TrackID
+	frame int64
+}
+
+// TestEveryHealthyPositionIsWholeUnderEveryPolicy is the wholeness table: every
+// completed position of an undamaged capture covers its span, holds its
+// cadence's samples, and is described by no row at all.
+//
+// The three captures are the three shapes a healthy stream comes in — decode
+// order equals presentation order, reordered, and mono — because the reading
+// that goes wrong is arithmetic over sample durations and each of them counts
+// differently. The three policies are all of them, because a covering policy
+// that reached for a healthy position would cover something already there.
+//
+// The trailing position is excluded the way TestAHealthyPositionIsNotRecorded
+// Concealed excludes it: a capture ends mid-position, so the last one the run
+// completes is partial by construction and being short is the truncation rule
+// working rather than a defect.
+func TestEveryHealthyPositionIsWholeUnderEveryPolicy(t *testing.T) {
+	cadences := []cadence{
+		{track: "v720", frame: videoFrame},
+		{track: "a-main", frame: aacFrameTicks},
+	}
+
+	for _, fixture := range []string{healthyFixture, bframeFixture, monoFixture} {
+		for _, policy := range []Policy{PolicyShort, PolicyPad, PolicySplice} {
+			t.Run(fmt.Sprintf("%s/%s", pathTail(fixture), policy), func(t *testing.T) {
+				units := readUnitFixture(t, fixture)
+				written := newRecordingWriter()
+				reported := &recordingReporter{}
+				media, err := New(Options{
+					Writer:    written,
+					Tracks:    fixtureSpecs(t, units),
+					Clock:     frozenClock{at: packagerEpoch},
+					Missing:   written,
+					Concealed: written,
+					Report:    reported,
+					GOPPolicy: policy,
+					Conceal:   newSlateConcealerFor(t, fixture),
+				})
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				for _, unit := range placeOnTheGrid(t, units) {
+					if err := media.Push(unit); err != nil {
+						t.Fatalf("Push: %v", err)
+					}
+				}
+				if err := media.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+
+				grid := fixtureGrid(t)
+				for _, c := range cadences {
+					track, err := grid.Track(specFor(t, units, c.track).Timescale)
+					if err != nil {
+						t.Fatalf("the grid for %s: %v", c.track, err)
+					}
+					span := track.SegmentDuration
+
+					produced := written.completed(c.track)
+					if len(produced) < 3 {
+						t.Fatalf("%s completed %d positions, want at least the capture's three",
+							c.track, len(produced))
+					}
+					// The trailing position is the capture's own truncation
+					// boundary, on this track's numbering rather than another's:
+					// video and audio do not stop in the same position.
+					trailing := produced[len(produced)-1]
+					for _, seg := range produced[:len(produced)-1] {
+						body, complete := written.segment(c.track, seg)
+						if !complete {
+							t.Fatalf("%s position %d is listed complete and is not", c.track, seg)
+						}
+						if covered := coveredTicks(t, body); ticksApart(covered, span) > c.frame {
+							t.Errorf("%s position %d covers %d of its %d ticks;\n"+
+								"  a position nothing was lost from holds all of it but its last frame (#84, #86)",
+								c.track, seg, covered, span)
+						}
+						held := int64(len(allSamples(t, body)))
+						if ticksApart(held*c.frame, span) >= c.frame {
+							t.Errorf("%s position %d holds %d samples of %d ticks each, which is not"+
+								" the %d-tick position's cadence;\n"+
+								"  the span alone would also be satisfied by one absurdly long sample",
+								c.track, seg, held, c.frame, span)
+						}
+					}
+
+					for _, row := range written.concealedOn(c.track) {
+						if row.Position != trailing {
+							t.Errorf("%s position %d was recorded %s short; nothing was lost from"+
+								" this capture, and only the position it ends inside falls short",
+								c.track, row.Position, row.Shortfall)
+						}
+					}
+				}
+
+				for _, span := range written.missing {
+					t.Errorf("%s was recorded missing over [%d, %d); an undamaged capture leaves no hole",
+						span.Track, span.From, span.To)
+				}
+				if len(reported.refused) != 0 {
+					t.Errorf("the archive refused %v; an undamaged capture contradicts no key",
+						reported.refused)
+				}
+			})
+		}
+	}
+}
+
+// ticksApart is the distance between two tick counts, which is what a tolerance
+// is stated against.
+func ticksApart(a, b int64) int64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+// pathTail names a fixture in a subtest without its directory.
+func pathTail(path string) string {
+	return path[strings.LastIndexByte(path, '/')+1:]
+}
+
+// fixtureSpecs declares the tracks a capture actually carries, with the capture's
+// own parameter sets rather than the package's typed-in pair.
+//
+// The sets have to come from the fixture because one of the three captures is
+// mono: an init built from the stereo AudioSpecificConfig above would describe a
+// channel count the samples do not have, which is the propagation
+// TestTheMonoCaptureKeepsOneChannelThroughThePipeline exists to hold.
+func fixtureSpecs(t *testing.T, units []api.MediaUnit) []TrackSpec {
+	t.Helper()
+	return []TrackSpec{specFor(t, units, "v720"), specFor(t, units, "a-main")}
+}
+
+func specFor(t *testing.T, units []api.MediaUnit, track api.TrackID) TrackSpec {
+	t.Helper()
+
+	spec := TrackSpec{ID: track, Kind: paramsets.KindVideo, Timescale: timing.VideoTimescale}
+	if track == "a-main" {
+		spec.Kind, spec.Timescale = paramsets.KindAudio, timing.AudioTimescale
+	}
+	for _, unit := range units {
+		if unit.TrackID == track && unit.ParamSets != nil {
+			spec.ParamSets = *unit.ParamSets
+			return spec
+		}
+	}
+	t.Fatalf("no unit of %s carries parameter sets", track)
+	return spec
 }

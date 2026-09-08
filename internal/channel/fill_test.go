@@ -1272,6 +1272,8 @@ func TestADamagedPositionIsNeverAdvertisedAbsent(t *testing.T) {
 // not reach — whole positions, one producer each, which is what keeps every
 // filled position regenerable from the log (ARC-3) and the archive free of slate
 // (AD-6).
+//
+// Fixture claim: media-returns-behind-the-clock.
 func TestMediaReturningIntoAFilledPositionIsTheFillersToKeep(t *testing.T) {
 	const outage = 20 * time.Second
 

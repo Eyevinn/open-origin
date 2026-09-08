@@ -104,6 +104,6 @@ channels: news: {
 			color:   "#000000"
 			overlay: true
 		}
-		gopPolicy: "short"
+		gopPolicy: "pad"
 	}
 }

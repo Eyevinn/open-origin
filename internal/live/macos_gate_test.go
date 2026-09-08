@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// This file keeps the scheduled macOS lane's exit-status policy -- and the
-// graders that decide the verdicts that policy reads -- in the ordinary test
-// suite. The Darwin-only composed lane must always finish its report, but a
-// measured product or conformance finding must still fail closed; environmental
-// blocks remain visible without masquerading as product failures. The graders
+// This file keeps both macOS lanes' exit-status policy -- and the graders that
+// decide the verdicts that policy reads -- in the ordinary test suite. The
+// Darwin-only composed lane must always finish its report, but a measured
+// product or conformance finding must still fail closed; environmental blocks
+// remain visible without masquerading as product failures. The graders
 // themselves touch nothing Darwin-only, so they live here rather than behind
 // `//go:build live && darwin`, where `make check` would never compile a branch
 // of them.
@@ -35,7 +35,12 @@ var macosVerdictSeverity = map[macosVerdict]int{
 	verdictPassed:              0,
 }
 
-func scheduledMacOSLaneFails(verdicts []macosVerdict) bool {
+// macOSLaneFails reads the step verdicts and nothing else, because
+// `make macos-check` and `make macos-soak` compose the identical report: a
+// measured finding is binding on whichever lane ran it. Until #94 the failure
+// sat behind `if kind == "soak"` in writeMacOSReport, and #86 -- a MUST-level
+// framerate finding -- was visible on every check run and binding on none.
+func macOSLaneFails(verdicts []macosVerdict) bool {
 	for _, verdict := range verdicts {
 		if verdict == verdictMeasuredNotPassed {
 			return true
@@ -256,22 +261,27 @@ func gradeMacOSPlayerSoak(report []byte) (macosVerdict, string) {
 	return verdictPassed, fmt.Sprintf("%d encoder restart recoveries passed in hls.js over %.1fs of real Chrome playback", passed, duration)
 }
 
-func TestTheScheduledMacOSLaneFailsOnlyForMeasuredFindings(t *testing.T) {
-	for _, test := range []struct {
-		name     string
-		verdicts []macosVerdict
-		want     bool
-	}{
-		{name: "all steps passed", verdicts: []macosVerdict{verdictPassed, verdictPassed}, want: false},
-		{name: "an environment block remains reportable", verdicts: []macosVerdict{verdictPassed, verdictBlockedNotFailed}, want: false},
-		{name: "an inconclusive harness remains reportable", verdicts: []macosVerdict{verdictInconclusiveHarness}, want: false},
-		{name: "a must-fix finding fails closed", verdicts: []macosVerdict{verdictPassed, verdictMeasuredNotPassed}, want: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := scheduledMacOSLaneFails(test.verdicts); got != test.want {
-				t.Errorf("scheduledMacOSLaneFails(%v) = %t, want %t", test.verdicts, got, test.want)
-			}
-		})
+func TestTheMacOSLaneFailsOnlyForMeasuredFindingsWhicheverLaneRanIt(t *testing.T) {
+	// Both lanes compose the identical report, so a verdict binding on one is
+	// binding on the other: the kind column is what each row is about, never an
+	// input the answer is allowed to turn on.
+	for _, kind := range []string{"verification", "soak"} {
+		for _, test := range []struct {
+			name     string
+			verdicts []macosVerdict
+			want     bool
+		}{
+			{name: "all steps passed", verdicts: []macosVerdict{verdictPassed, verdictPassed}, want: false},
+			{name: "an environment block remains reportable", verdicts: []macosVerdict{verdictPassed, verdictBlockedNotFailed}, want: false},
+			{name: "an inconclusive harness remains reportable", verdicts: []macosVerdict{verdictInconclusiveHarness}, want: false},
+			{name: "a must-fix finding fails closed", verdicts: []macosVerdict{verdictPassed, verdictMeasuredNotPassed}, want: true},
+		} {
+			t.Run(kind+"/"+test.name, func(t *testing.T) {
+				if got := macOSLaneFails(test.verdicts); got != test.want {
+					t.Errorf("macOSLaneFails(%v) on the %s lane = %t, want %t", test.verdicts, kind, got, test.want)
+				}
+			})
+		}
 	}
 }
 

@@ -419,6 +419,11 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			if err != nil || !ok || restartsAfter != restartsBefore {
 				t.Fatalf("channel restarts moved %.0f -> %.0f (present=%t err=%v)\n%s", restartsBefore, restartsAfter, ok, err, metrics)
 			}
+			// And the positions the cycle left behind are whole. Every
+			// assertion above this one reads numbers, states and digests; a
+			// recovery that published a position holding one frame would
+			// satisfy all of them (#84).
+			assertHealthyPositionsAreWhole(t, h, timelineRecords(t, h), segment, "v720", "a-main")
 			h.Close()
 		})
 	}
@@ -1147,6 +1152,13 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 	t.Run("a whole-channel outage alarms at maxDuration", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "filler-deadline")
+		// The alarm's own lines. This lane exists to make the channel exceed its
+		// maximum filler duration and come back, and readFillerAlarm parses both
+		// lines as the evidence it asserts on.
+		h.expectsWarning("the channel has been wholly on filler past its maximum and is declared dead",
+			"exceeding maxDuration is what this lane arranges, and the line is the announcement it reads")
+		h.expectsWarning("the channel is no longer wholly on filler and is no longer declared dead",
+			"the recovery half of the same alarm, read by the same parser")
 		waitForLive(t, h, "v720", "a-main")
 		waitForPublishedHLSPlaylists(t, h)
 		if alarm, ok, metrics, err := h.metric(alarmKey); err != nil || !ok || alarm != 0 {

@@ -215,6 +215,8 @@ func TestSpillReadThroughRestoresIdenticalBytes(t *testing.T) {
 func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "quota")
+	h.expectsWarning("the spill quota is smaller than the window it has to hold",
+		"the quota template configures exactly that, and the reduced depth it warns about is this lane's subject")
 	waitForLive(t, h, "v1080", "a-main")
 	key := `fluxpackr_spill_packs_refused_total{channel="ladder",track="v1080"}`
 	var beforePositions []Position
@@ -270,6 +272,8 @@ func TestQuotaBelowWindowReportsReducedDepth(t *testing.T) {
 func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "spill")
+	h.expectsWarning("a previous run left spill packs with no commit footer",
+		"this lane SIGKILLs the node mid-roll and restarts it, so the restarted node finding footerless packs is the outcome it asserts")
 	waitForLive(t, h, "v1080", "a-main")
 	var before []packFact
 	var committed packFact

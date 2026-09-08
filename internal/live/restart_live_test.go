@@ -84,6 +84,10 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		return present && value == before+1, fmt.Sprintf("want=%.0f got=%.0f present=%t\n%s", before+1, value, present, body), err
 	})
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	// The bytes either side of the re-anchor, read here rather than at the end
+	// of the scenario because the position the Interval died inside is twenty
+	// seconds from leaving the window and the assertions below take their time.
+	assertBytesEitherSideOfEachReanchor(t, h, timelineRecords(t, h), ladderSegmentDuration, "v1080", "v720", "v540")
 	h.WaitFor(20*time.Second, "HLS projection with exactly one discontinuity after re-anchor", func() (bool, string, error) {
 		body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/v1080.m3u8")
 		observation := fmt.Sprintf("status=%d discontinuities=%d\n%s", status, strings.Count(string(body), "#EXT-X-DISCONTINUITY\n"), body)
@@ -99,6 +103,7 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	}
 	report, err := ProbeAvailability(t.Context(), h.public, positions)
 	requireCompleteAvailability(t, "post-restart v1080", positions, report, err)
+	assertHealthyPositionsAreWhole(t, h, timelineRecords(t, h), ladderSegmentDuration, "v1080", "v720", "v540", "a-main")
 	h.persistReport("encoder-restart", map[string]any{
 		"outageEvidence":   outageEvidence,
 		"outageSLILatency": outageSLILatency,

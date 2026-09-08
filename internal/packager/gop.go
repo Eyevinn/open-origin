@@ -152,12 +152,22 @@ type ConcealRecorder interface {
 // One whole frame is the boundary, and it is the boundary ADR-0008 draws:
 // "small timestamp-step fluctuations" are constant frame rate with drift
 // absorbed (TIME-5), and a step that has room for a frame that never arrived is
-// a frame that never arrived. The comparison is against the last measured
-// duration rather than against a nominal rate, so a track whose frame duration
-// this fragmenter has not measured yet — the first step of a segment run — is
-// never judged: there is nothing to be twice as long as.
+// a frame that never arrived. The comparison is against the cadence measured
+// from the stream rather than against a nominal rate, so a track whose frame
+// duration this fragmenter has not measured yet — the first step of a segment
+// run — is never judged: there is nothing to be twice as long as.
+//
+// What it is emphatically not compared against is the *previous step*. That
+// reading made a lone short step redefine the frame, and every nominal step
+// after it a hole — see frameDuration, which is locked for exactly this.
+//
+// It answers for both places a hole can be seen from, and the difference is only
+// where the step lands: inside the open position, where the media is truncated
+// and the units that follow it dropped, and across the boundary into a later
+// one, where there is nothing left to drop and what the answer buys is the held
+// sample keeping its nominal duration rather than the whole step (#86).
 func (f *fragmenter) lostFrames(step int64) bool {
-	return f.lastDuration > 0 && step >= 2*f.lastDuration
+	return f.frameDuration > 0 && step >= 2*f.frameDuration
 }
 
 // truncate ends the open segment's media at the last sample that decodes.
@@ -283,7 +293,7 @@ func (f *fragmenter) conceal() error {
 	// frame a few ticks past d·N is not a head.
 	tail := max(end-f.segEnd, 0)
 	head := int64(0)
-	if f.segSamples > 0 && f.lastDuration > 0 && f.segStart-start >= f.lastDuration {
+	if f.segSamples > 0 && f.frameDuration > 0 && f.segStart-start >= f.frameDuration {
 		head = f.segStart - start
 	}
 	if head == 0 && tail == 0 {
@@ -310,7 +320,7 @@ func (f *fragmenter) conceal() error {
 		From:      f.segEnd,
 		To:        end,
 		Last:      f.lastPayload,
-		Step:      f.lastDuration,
+		Step:      f.frameDuration,
 		Policy:    policy,
 	})
 	if err != nil {
@@ -328,7 +338,7 @@ func (f *fragmenter) conceal() error {
 		if at >= end {
 			break
 		}
-		step := f.lastDuration
+		step := f.frameDuration
 		if i+1 < len(units) && units[i+1].DTS > unit.DTS {
 			step = units[i+1].DTS - unit.DTS
 		}
