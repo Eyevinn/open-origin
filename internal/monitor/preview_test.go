@@ -12,7 +12,9 @@ import (
 
 	"github.com/Eyevinn/hi264/pkg/encode"
 	"github.com/Eyevinn/hi264/pkg/yuv"
+	h265 "github.com/Eyevinn/hi265/pkg/encode"
 	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/hevc"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
@@ -104,20 +106,94 @@ func TestThePreviewRouteAnswersEachRefusalWithItsOwnInstruction(t *testing.T) {
 
 // TestACodecWithNoInProcessDecoderIsNotImplemented is 501 and not 503, which is
 // the whole point of separating them: 503 means ask again and 501 means never.
-// HEVC waits for hi265 in M3; AV1 has no in-process path at all (ADR-0014).
+// AV1 has no in-process path at all and is not getting one — hiav1 is
+// generator-only (ADR-0014). HEVC was in this list until hi265 landed.
 func TestACodecWithNoInProcessDecoderIsNotImplemented(t *testing.T) {
-	for _, codec := range []api.CodecID{api.CodecHEVC, api.CodecAV1} {
-		cells := preview.NewCells()
-		handler, _ := previewControl(t, cells)
-		cells.For(previewChannel).Put(codec, nil, []byte{1, 2, 3}, time.Now())
+	const codec = api.CodecAV1
 
-		response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
-		if response.Code != http.StatusNotImplemented {
-			t.Errorf("%s = %d, want %d (%s)", codec, response.Code, http.StatusNotImplemented, response.Body.String())
-		}
-		if !bytes.Contains(response.Body.Bytes(), []byte(codec)) {
-			t.Errorf("%s's refusal does not name the codec: %s", codec, response.Body.String())
-		}
+	cells := preview.NewCells()
+	handler, _ := previewControl(t, cells)
+	cells.For(previewChannel).Put(codec, nil, []byte{1, 2, 3}, time.Now())
+
+	response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+	if response.Code != http.StatusNotImplemented {
+		t.Errorf("%s = %d, want %d (%s)", codec, response.Code, http.StatusNotImplemented, response.Body.String())
+	}
+	if !bytes.Contains(response.Body.Bytes(), []byte(codec)) {
+		t.Errorf("%s's refusal does not name the codec: %s", codec, response.Body.String())
+	}
+}
+
+// tenBitHEVCSPS is the sequence parameter set of
+// internal/demux/testdata/capture-hevc-hdr10.ts — libx265's Main 10 output at
+// 1280x720 — carried here as bytes for the reason every package in this tree
+// keeps its own literal fixtures. It is the sequence parameter set alone because
+// that is where the refusal happens: no slice of this stream is needed to prove
+// that no slice of it will be decoded.
+var tenBitHEVCSPS = []byte{
+	0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+	0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+	0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+	0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+}
+
+// TestATenBitHEVCChannelIsNotImplementedRatherThanUnavailable is the second shape
+// of 501, and it is worth a test of its own now that HEVC decodes here.
+//
+// A supported codec is not the same thing as a decodable picture. hi265
+// reconstructs 8-bit 4:2:0, so a Main 10 channel is as permanent an answer as
+// AV1 — and a 503 would tell an operator to wait for a decode that is never
+// going to happen, about a channel that is packaging perfectly. The body names
+// the depth rather than the codec, because "hevc has no in-process decoder"
+// would be false on this node.
+func TestATenBitHEVCChannelIsNotImplementedRatherThanUnavailable(t *testing.T) {
+	cells := preview.NewCells()
+	handler, clock := previewControl(t, cells)
+	cells.For(previewChannel).Put(api.CodecHEVC, [][]byte{tenBitHEVCSPS}, nil, clock.Now())
+
+	response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+	if response.Code != http.StatusNotImplemented {
+		t.Errorf("a 10-bit HEVC channel = %d, want %d (%s)",
+			response.Code, http.StatusNotImplemented, response.Body.String())
+	}
+	if !bytes.Contains(response.Body.Bytes(), []byte("10-bit")) {
+		t.Errorf("the refusal does not name the depth: %s", response.Body.String())
+	}
+}
+
+// TestAnHEVCChannelsLatestIDRIsServedAsAJPEG is the criterion the whole task
+// turns on, at the surface an operator actually uses: 200 and image/jpeg on an
+// HEVC channel, inside the node's configured deadline.
+func TestAnHEVCChannelsLatestIDRIsServedAsAJPEG(t *testing.T) {
+	cells := preview.NewCells()
+	handler, clock := previewControl(t, cells)
+
+	records, payload := monitorTestHEVCIDR(t)
+	cells.For(previewChannel).Put(api.CodecHEVC, records, payload, clock.Now())
+
+	started := time.Now()
+	response := do(t, handler, http.MethodGet, "/preview.jpg?channel=ch-a", nil)
+	elapsed := time.Since(started)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("/preview.jpg on an HEVC channel = %d (%s)", response.Code, response.Body.String())
+	}
+	if got := response.Header().Get("Content-Type"); got != "image/jpeg" {
+		t.Errorf("Content-Type is %q, want image/jpeg", got)
+	}
+	image, err := jpeg.Decode(bytes.NewReader(response.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("the body is not a JPEG: %v", err)
+	}
+	if got := image.Bounds(); got.Dx() != 64 || got.Dy() != 64 {
+		t.Errorf("the picture is %v, want the channel's own 64x64", got)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("loading the built-in configuration: %v", err)
+	}
+	if deadline := cfg.Preview.Deadline.Duration(); elapsed > deadline {
+		t.Errorf("the HEVC decode took %s, past this node's %s deadline", elapsed, deadline)
 	}
 }
 
@@ -190,6 +266,34 @@ func monitorTestIDR(t *testing.T) (records [][]byte, payload []byte) {
 
 	for _, record := range [][]byte{sps, pps} {
 		records = append(records, avc.ExtractNalusFromByteStream(record)...)
+	}
+	for _, nalu := range avc.ExtractNalusFromByteStream(idr) {
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(nalu)))
+		payload = append(payload, nalu...)
+	}
+	return records, payload
+}
+
+// monitorTestHEVCIDR is monitorTestIDR's sibling over the other codec: a small
+// real HEVC access unit with its VPS, SPS and PPS as bare records, which is the
+// shape the media path delivers an HEVC epoch in and the shape hi265 needs to see
+// in the NAL list.
+func monitorTestHEVCIDR(t *testing.T) (records [][]byte, payload []byte) {
+	t.Helper()
+
+	params := h265.EncodeParams{Width: 64, Height: 64, QP: 26, ColorSpace: yuv.BT709}
+	sets, err := h265.GenerateVPSSPSPPS(params)
+	if err != nil {
+		t.Fatalf("generating a VPS/SPS/PPS triple: %v", err)
+	}
+	for _, kind := range []hevc.NaluType{hevc.NALU_VPS, hevc.NALU_SPS, hevc.NALU_PPS} {
+		records = append(records, hevc.ExtractNalusOfTypeFromByteStream(kind, sets, true)...)
+	}
+
+	grid, colors := yuv.SolidGrid(64, 64, yuv.RGBToYCbCr(20, 140, 90))
+	idr, err := h265.GenerateIDR(params, grid, colors)
+	if err != nil {
+		t.Fatalf("generating an IDR: %v", err)
 	}
 	for _, nalu := range avc.ExtractNalusFromByteStream(idr) {
 		payload = binary.BigEndian.AppendUint32(payload, uint32(len(nalu)))

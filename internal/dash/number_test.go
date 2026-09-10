@@ -319,13 +319,33 @@ func input(at time.Time) api.ManifestInput {
 	}
 }
 
+// videoParamSets is x264's own High profile parameter set pair for a 480x270
+// frame at level 3.1, carried unmodified:
+//
+//	ffmpeg -f lavfi -i "testsrc2=size=480x270:rate=25" -frames:v 1 \
+//	  -c:v libx264 -profile:v high -level 3.1 -f h264 -
+//
+// It used to be that SPS with two bytes hand-patched into its VUI —
+// num_units_in_tick 1001 and time_scale 48000 written over the emulation
+// prevention that follows the aspect ratio, leaving the set two bytes shorter.
+// Nothing read that far, so nothing noticed: mp4ff's AVC parser stops at the
+// aspect ratio unless it is asked for the whole VUI, and both VideoDimensions
+// and VideoCodecString ask for less. The colour reader this package gained for
+// PKG-13 asks for all of it, and got EOF out of every Representation in this
+// file — the fixture telling the truth about itself for the first time.
+//
+// The replacement is byte-identical through the patch point and yields the same
+// 480x270 and the same avc1.64001F, so no expectation in this package moves.
+// The frame rate that patched timing was trying to state was never read from
+// here in any case: DASH's @frameRate comes from the grid.
 var (
 	videoParamSets = api.ParamSets{
 		Codec: api.CodecAVC,
 		Records: [][]byte{
 			{
 				0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x41, 0xe0, 0x8f, 0xeb, 0x01, 0x10,
-				0x00, 0x00, 0x03, 0xe9, 0x00, 0x00, 0xbb, 0x80, 0xf1, 0x83, 0x19, 0x60,
+				0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x83,
+				0x19, 0x60,
 			},
 			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
 		},

@@ -81,7 +81,7 @@ func generatedIDR(t testing.TB, width, height int) (records [][]byte, payload []
 func benchSample(b *testing.B, width, height int) []byte {
 	b.Helper()
 	records, payload := generatedIDR(b, width, height)
-	return avcSample(records, payload)
+	return framedSample(records, payload)
 }
 
 func BenchmarkDecode1080p(b *testing.B) {

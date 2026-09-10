@@ -1,11 +1,14 @@
 // Package paramsets derives the facts a parameter-set epoch implies: the kind a
 // codec identity maps to, RFC 6381 codec strings, the coded picture size an SPS
-// declares, and the sampling rate and channel count an audio record states.
-// That is everything a manifest says about a track which is derivable from
-// api.ParamSets, and it is derived at render time rather than stored, which is
-// the api.InitRef charter's argument honored one package down: storing a
-// derivation instead of its input would mean a renderer improvement could not be
-// applied to an archived Configuration.
+// declares, the colour a sequence parameter set's video usability information
+// describes, the static HDR metadata an epoch's SEI records carry, and the
+// sampling rate and channel count an audio record states. That is everything a
+// manifest says about a track which is derivable from api.ParamSets, plus the
+// two boxes internal/packager writes beside the codec configuration, and it is
+// derived at render time rather than stored, which is the api.InitRef charter's
+// argument honored one package down: storing a derivation instead of its input
+// would mean a renderer improvement could not be applied to an archived
+// Configuration.
 //
 // This package owns the parse half of the mp4ff wrap. Records go in as bytes and
 // facts come out as plain strings and integers; a parsed mp4ff type never
@@ -22,9 +25,12 @@
 // name what it cannot describe — which is how an AV1 track is stopped at the
 // manifest with a sentence rather than rendered with numbers nobody parsed.
 //
-// Governed by: MEDIA-3 (per-track codec metadata feeds AdaptationSets and
-// rendition groups), PKG-7 (a multi-rendition ladder needs a per-track
-// description, and the two protocols must not disagree about it), DEMUX-2
+// Governed by: DEMUX-13 (the VUI colour description and the mastering-display
+// and content-light-level SEI are read here, once, for the colr/mdcv/clli boxes
+// and the manifest signalling alike), MEDIA-3 (per-track codec metadata feeds
+// AdaptationSets and rendition groups), PKG-7 (a multi-rendition ladder needs a
+// per-track description, and the two protocols must not disagree about it),
+// DEMUX-2
 // (detection is broader than support, so a codec with no reader is refused by
 // name), HA-4 (every derivation here is a pure function of the records, so two
 // nodes state the same facts about the same track), NFR-10 (mp4ff stays

@@ -291,11 +291,11 @@ func previewWithOneFailure(t *testing.T, clock timing.Clock) *preview.Decoder {
 	t.Helper()
 
 	cells := preview.NewCells()
-	cells.For(previewProbeChannel).Put(api.CodecHEVC, nil, []byte{0}, healthEpoch)
+	cells.For(previewProbeChannel).Put(api.CodecAV1, nil, []byte{0}, healthEpoch)
 
 	decoder := preview.New(preview.Options{Cells: cells, Clock: clock})
 	if _, err := decoder.JPEG(context.Background(), previewProbeChannel); err == nil {
-		t.Fatal("an HEVC picture decoded on a node with no HEVC decoder; the failure counter was not fed")
+		t.Fatal("an AV1 picture decoded on a node with no AV1 decoder; the failure counter was not fed")
 	}
 	return decoder
 }

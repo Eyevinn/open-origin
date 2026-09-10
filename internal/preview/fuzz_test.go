@@ -18,11 +18,11 @@ import (
 // parameter sets and access unit both come from the fuzzer, and what is asserted
 // is the boundary rather than the picture.
 //
-// It fuzzes Decoder.JPEG and not hi264, which is the deliberate choice. hi264 has
-// its own fuzzing and its own bugs are its own to fix; fluxpackr's claim is that
-// none of them can reach past this boundary — so the properties here are the ones
-// MON-4 promises an operator, and every one of them would still have to hold if
-// the decoder underneath were replaced tomorrow:
+// It fuzzes Decoder.JPEG and neither decoder, which is the deliberate choice.
+// hi264 and hi265 have their own fuzzing and their own bugs are their own to fix;
+// fluxpackr's claim is that none of them can reach past this boundary — so the
+// properties here are the ones MON-4 promises an operator, and every one of them
+// would still have to hold if the decoder underneath were replaced tomorrow:
 //
 //   - the call returns; it does not hang, whatever the input
 //   - it does not panic; a panic inside the decoder is recovered and counted
@@ -34,11 +34,18 @@ import (
 // The pre-parse helpers are exercised directly too, because they run before any
 // decoder does and a panic in them would be a panic outside the goroutine that
 // has the recover on it.
+//
+// The codec is fuzzed as well, and it is a bool rather than a codec identity
+// because only two of them have a decoder: the mutator spends its budget on the
+// bytes, where the bugs are, rather than on a string it would almost never guess
+// correctly. Three records go in either way — an AVC epoch is an SPS and a PPS
+// with a third the walk will ignore, and an HEVC one is the VPS, SPS and PPS
+// hi265 needs to see in the list.
 func FuzzPreviewDecode(f *testing.F) {
 	records, payload := generatedIDR(f, 64, 64)
-	f.Add(records[0], records[1], payload)
-	f.Add(records[0], records[1], payload[:len(payload)/2])
-	f.Add(records[0], []byte(nil), []byte(nil))
+	f.Add(false, records[0], records[1], []byte(nil), payload)
+	f.Add(false, records[0], records[1], []byte(nil), payload[:len(payload)/2])
+	f.Add(false, records[0], []byte(nil), []byte(nil), []byte(nil))
 
 	// internal/demux/es's committed crasher: a sequence parameter set that asks
 	// mp4ff for a hundred terabytes.
@@ -46,22 +53,55 @@ func FuzzPreviewDecode(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	f.Add(crafted, []byte{0x28}, payload)
+	f.Add(false, crafted, []byte{0x28}, []byte(nil), payload)
 
-	f.Add([]byte{0x67}, []byte{0x68}, []byte{0, 0, 0, 1, 0x65})
-	f.Add([]byte{}, []byte{}, []byte{0xff, 0xff, 0xff, 0xff, 0x65})
-	f.Add([]byte(nil), []byte(nil), []byte(nil))
+	f.Add(false, []byte{0x67}, []byte{0x68}, []byte(nil), []byte{0, 0, 0, 1, 0x65})
+	f.Add(false, []byte{}, []byte{}, []byte(nil), []byte{0xff, 0xff, 0xff, 0xff, 0x65})
+	f.Add(false, []byte(nil), []byte(nil), []byte(nil), []byte(nil))
 
-	f.Fuzz(func(t *testing.T, sps, pps, payload []byte) {
+	// The HEVC seeds, in the three shapes worth starting a mutation from: an
+	// access unit that decodes end to end, the same one with its sequence
+	// parameter set poisoned so that the mutator starts from bytes that reach the
+	// recover, and a real 10-bit set so that the named refusal is one flip away
+	// from everything around it.
+	//
+	// The 10-bit set is capture-hevc-hdr10.ts's own, so the two sides of that
+	// capture's claim are seeded from the same bytes: the demux packages it and
+	// the preview refuses it.
+	hevcRecordSet, hevcPayload := generatedHEVCIDR(f, 64, 64)
+	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload)
+	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], hevcRecordSet[2], hevcPayload[:len(hevcPayload)/2])
+	f.Add(true, hevcRecordSet[0], craftedHEVCSPS(64, 64, 61, 0, 1), hevcRecordSet[2], hevcPayload)
+	f.Add(true, hevcRecordSet[0], hdr10HEVCSPS, hevcRecordSet[2], hevcPayload)
+
+	// And a real encoder's parameter sets, which is a different shape again:
+	// hi265's generator writes the sets it needs for its own slices, and these
+	// are ffmpeg's for internal/demux/testdata/capture-hevc.ts and its Main 10
+	// sibling capture-hevc-hdr10.ts — a different profile, tier and level, a VUI,
+	// and the emulation-prevention sequences a real set carries. They are copied rather than read out of that package's
+	// testdata for the reason every fixture in this tree is copied: a fixture
+	// shared between two packages is a fixture neither one can change. The
+	// payload beside them is not that capture's, so this seed does not decode —
+	// what it seeds is the parse.
+	f.Add(true, captureHEVCVPS, captureHEVCSPS, captureHEVCPPS, hevcPayload)
+	f.Add(true, captureHEVCVPS, captureHEVCSPS, captureHEVCPPS, []byte(nil))
+	f.Add(true, hdr10HEVCVPS, hdr10HEVCSPS, hdr10HEVCPPS, hevcPayload)
+	f.Add(true, hdr10HEVCVPS, hdr10HEVCSPS, hdr10HEVCPPS, []byte(nil))
+
+	f.Fuzz(func(t *testing.T, useHEVC bool, first, second, third, payload []byte) {
+		codec := api.CodecAVC
+		if useHEVC {
+			codec = api.CodecHEVC
+		}
 		latest := &IDR{
 			Seq:     1,
-			Codec:   api.CodecAVC,
-			Records: [][]byte{sps, pps},
+			Codec:   codec,
+			Records: [][]byte{first, second, third},
 			Payload: payload,
 		}
 
 		// The two pre-parse walks, on their own, outside any recover.
-		if nalus, err := splitAVC(avcSample(latest.Records, latest.Payload)); err == nil {
+		if nalus, err := splitNALUs(framedSample(latest.Records, latest.Payload)); err == nil {
 			for _, nalu := range nalus {
 				_ = boundSPS(nalu)
 			}
@@ -128,10 +168,22 @@ const refusedDecodes = 10_000
 // refused, and the question is only whether the refusals accumulate.
 //
 // The corpus is deliberately malformed in several different ways, because the
-// leak shapes differ: a refusal that never reaches hi264 exercises this package's
-// own allocations, one that reaches it and fails inside exercises the decoder's,
-// and one that panics exercises the recover's. A run over one malformed input
-// would prove one of the three.
+// leak shapes differ: a refusal that never reaches a decoder exercises this
+// package's own allocations, one that reaches it and fails inside exercises the
+// decoder's, and one that panics exercises the recover's. A run over one
+// malformed input would prove one of the three.
+//
+// It says three because there are now three, which is #66. Until hi265 landed,
+// the third shape was a sentence in this comment and nothing else: the histogram
+// this test logs never had a `panic` bucket in it, because no entry could produce
+// one — hi264 refuses hostile input rather than panicking on it — and the vacuity
+// guard below did not insist on the reason it could not have seen. The entry that
+// closed it is poisonedHEVCIDR: a conforming HEVC access unit with one sequence
+// parameter set field set so that hi265 divides the picture width by a coding
+// tree block size of zero. It is a real decoder panic over crafted bytes, not an
+// injected one, which matters because an injected panic proves the recover
+// contains what a test hands it and says nothing about whether a bitstream can
+// reach the recover at all.
 //
 // Flat is asserted on the Go heap after a forced collection, plus the goroutine
 // count. In a pure-Go process with no cgo the resident set *is* the runtime's
@@ -162,6 +214,18 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 		corrupt[i] ^= 0x5A
 	}
 
+	// The HEVC half, at the two sizes the budget below sits between, so that the
+	// same corpus carries entries refused on either side of it for both codecs.
+	hevcRecords, hevcPayload := generatedHEVCIDR(t, 64, 64)
+	smallHEVCRecords, smallHEVCPayload := generatedHEVCIDR(t, 32, 32)
+	poisonedRecords, poisonedPayload := poisonedHEVCIDR(t, 32, 32)
+
+	// Truncated rather than corrupted, which is not the arbitrary choice it looks
+	// like: hi265 reconstructs a garbled picture from a garbled slice and returns
+	// it, so a corrupted entry would decode and this run would prove nothing about
+	// refusals. See truncatedHEVCPayload.
+	truncatedHEVC := truncatedHEVCPayload(t, smallHEVCPayload)
+
 	corpus := []*IDR{
 		// Refused before hi264: the allocation bound.
 		{Codec: api.CodecAVC, Records: [][]byte{crafted}, Payload: payload},
@@ -172,10 +236,23 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 		{Codec: api.CodecAVC, Records: records, Payload: []byte{0xff, 0xff, 0xff, 0xff, 0x65}},
 		// Refused before hi264: nothing to measure the picture with.
 		{Codec: api.CodecAVC, Payload: payload},
-		// Admitted at 32x32 and then fails, or panics, inside hi264 — the only
-		// entry that reaches the decoder, and the reason the budget below is set
-		// exactly at the boundary between the two sizes.
+		// Admitted at 32x32 and then fails inside hi264 — the AVC entry that
+		// reaches the decoder, and the reason the budget below is set exactly at
+		// the boundary between the two sizes.
 		{Codec: api.CodecAVC, Records: smallRecords, Payload: corrupt},
+		// The same four shapes over the other codec, because the allocations
+		// differ on both sides of the boundary: this package parses a different
+		// sequence parameter set, and hi265's frame carries a per-sample flag
+		// plane hi264's does not.
+		{Codec: api.CodecHEVC, Records: hevcRecords, Payload: hevcPayload},
+		{Codec: api.CodecHEVC, Records: hevcRecords, Payload: []byte{0xff, 0xff, 0xff, 0xff, 0x26}},
+		{Codec: api.CodecHEVC, Payload: hevcPayload},
+		{Codec: api.CodecHEVC, Records: smallHEVCRecords, Payload: truncatedHEVC},
+		// And the one #66 was opened for: admitted at 32x32, and then a panic
+		// inside hi265 rather than an error out of it. This is the entry that
+		// puts a `panic` in the histogram this test logs, and the vacuity guard
+		// below now insists on seeing one.
+		{Codec: api.CodecHEVC, Records: poisonedRecords, Payload: poisonedPayload},
 		// A standing refusal that must not take the permit.
 		{Codec: api.CodecAV1, Records: records, Payload: payload},
 	}
@@ -232,9 +309,16 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 
 	// Every refusal path was actually walked. Without this the run could pass
 	// while refusing everything at the first gate, which would say nothing about
-	// the two paths that allocate most: the one that reaches hi264 and the one
-	// that recovers from it.
-	for _, reason := range []Reason{ReasonBudget, ReasonUnsupported} {
+	// the two paths that allocate most: the one that reaches a decoder and the
+	// one that recovers from it.
+	//
+	// ReasonPanic is in this list now, and it is the whole of #66: the guard used
+	// to require the two reasons the corpus could not avoid producing and to stay
+	// silent about the one it could never produce at all. A corpus that stops
+	// panicking — because a decoder was fixed, or because the entry that panics
+	// was quietly dropped — now fails here rather than passing with an emptier
+	// histogram and the same doc comment.
+	for _, reason := range []Reason{ReasonBudget, ReasonUnsupported, ReasonPanic} {
 		if seen[reason] == 0 {
 			t.Errorf("no refusal in %d decodes was a %q; the corpus does not exercise that path",
 				refusedDecodes, reason)
@@ -248,7 +332,7 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 			refusedDecodes, slowest, decoder.budget.Deadline)
 	}
 	if reached == 0 {
-		t.Errorf("no refusal in %d decodes reached hi264; the corpus never gets past the budget",
+		t.Errorf("no refusal in %d decodes reached a decoder; the corpus never gets past the budget",
 			refusedDecodes)
 	}
 	t.Logf("%d refused decodes by reason: %v, of which %d reached the decoder; slowest %s against a %s budget",

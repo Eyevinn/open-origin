@@ -101,7 +101,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check generate oracle oracle-check fixtures fixtures-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak filler-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
+.PHONY: check build test golden race cover conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak filler-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
 
 ## check: build, test, lint, the two pkg/api gates, the convention greps, and
 ## the conformance-verdict tests — the one command CI runs
@@ -425,6 +425,21 @@ silence:
 silence-check:
 	cd internal/slate && go run gen.go -check
 
+## dolby-silence: rewrite internal/slate's committed AC-3 and E-AC-3 silence
+## syncframes from the local ffmpeg's ac3 and eac3 encoders.
+## NEEDS FFMPEG.
+dolby-silence:
+	cd internal/slate && go run gen_dolby.go
+
+## dolby-silence-check: the committed Dolby frames are still what those encoders
+## produce, and still the shape prepareDolby's matrix claims. Beside
+## `fixtures-check` and not in `check`, which is the opposite call from
+## `silence-check` one target up and for the stated reason: AAC silence is four
+## bytes of syntax and needs nothing installed, and a Dolby syncframe has no
+## empty state to write down, so this one runs an encoder.
+dolby-silence-check:
+	cd internal/slate && go run gen_dolby.go -check
+
 ## generate: rewrite the committed generated files.
 generate:
 	go generate ./pkg/api
@@ -450,10 +465,21 @@ oracle-check:
 fixtures:
 	cd internal/channel && go run gen.go
 
-## fixtures-check: the committed unit streams are still what the captures derive.
+## fixtures-check: the committed unit streams are still what the captures derive,
+## and the committed Dolby silence is still what the encoders produce.
 ## NEEDS FFMPEG.
-fixtures-check:
+fixtures-check: dolby-silence-check
 	cd internal/channel && go run gen.go -check
+
+## timecode-check: an independent probe reads the Time Code SEI off a generated
+## HEVC span, at the four rates GEN-6 names. NEEDS FFPROBE — which is why it is
+## here and not in `check`, and why it is only half the claim: the hermetic half
+## runs in `go test` and parses the same SEI with mp4ff. This half proves a tool
+## nobody here wrote reads the same clock, which is what a monitoring wall is.
+timecode-check:
+	@command -v ffprobe >/dev/null || { echo "make timecode-check needs ffprobe"; exit 1; }
+	go test -tags ffmpeg -count=1 -v ./internal/slate \
+		-run '^TestFFprobeReadsTheTimeCodeOffAGeneratedSpan$$'
 
 ## fuzz-targets: print every native Go fuzz target as "<directory> <name>".
 ## Enumerated by the toolchain (`go test -list`), so the list cannot go stale;

@@ -1,0 +1,495 @@
+//go:build live
+
+package live
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/mp4ff/hevc"
+	"github.com/Eyevinn/mp4ff/mp4"
+)
+
+// This file is M3's live lane: an always-on channel whose video is HEVC, fed by
+// a real libx265 encoder, cut and restored until the counts are evidence rather
+// than an anecdote — and a channel that goes on air before its first packet ever
+// arrives.
+//
+// Everything M2's filler lane measures is measured here again on the other
+// codec, and that is the point rather than duplication: every property M2
+// proved runs through internal/slate's backend dispatch, and #101 added a second
+// arm to it. The hermetic tests in internal/slate assert that arm against
+// parameter sets a test wrote down. Nothing but this lane asserts it against
+// parameter sets an encoder wrote.
+//
+// # The trap this lane exists to avoid falling into
+//
+// hi265 v0.5.0 cannot code a P-skip against a picture parameter set with
+// weighted prediction set, and x265 sets it by default from the `medium` preset
+// upward (#111). A channel fed by such an encoder is not fillable at all: the
+// track is DEGRADED rather than FILLER (#24), every video position carries
+// EXT-X-GAP for as long as the input is away, and — this is the part that makes
+// it a trap and not a bug report — a lane that only counted filler spans would
+// find zero and expect zero, and pass. M1's verification method 2 calls that a
+// vacuous gate, and it is the reason `weightp=0` is pinned in the harness's own
+// encoder flag set and asserted there by a test of its own.
+//
+// Two more guards sit here, in this file, because a flag can be right while the
+// run is still about the wrong thing:
+//
+//   - assertVideoIsHEVCOnTheWire reads the codec out of the multivariant
+//     playlist before any cutting starts. A harness that quietly resolved the
+//     encoder to VideoToolbox — because LIVE_VIDEO_ENCODER said so, or because a
+//     fallback was reintroduced — would run this whole lane on AVC and pass
+//     every assertion in it.
+//   - assertTheFeedIsFillable reads weighted_pred_flag out of the init segment
+//     the channel is publishing. A mutation probe proved this one necessary: the
+//     lane passed with `weightp=0` removed, because the flag was never what made
+//     the feed fillable at this preset. Read its comment before changing the
+//     harness's encoder flags.
+//   - waitForFillToAdvance per cycle. It requires segments_filled_total to have
+//     moved past the value it had *before this cycle's cut*, on both tracks, so
+//     a cycle in which the generator refused the Configuration fails inside that
+//     cycle, naming it, rather than at the end as a count that came up short.
+//     The M2 helper it replaces reads the same counter against zero, which is a
+//     sound precondition for a channel's first span and for no other one.
+
+// hevcCycles is the criterion's own number.
+//
+// Twenty rather than the two or three that would show the mechanism works,
+// because what a repeated cycle measures is not the mechanism: it is the state
+// that survives one. A fill cursor that advances one position too far per span,
+// a slice cache that is rebuilt per Configuration instead of per fill, an
+// Interval that is not retired — none of those is visible in one transit and all
+// of them are arithmetic in the cycle count. Twenty is also what makes the
+// equality below an assertion rather than a coincidence: exactly twenty opened
+// and exactly twenty closed cannot be met by a channel that flapped.
+const hevcCycles = 20
+
+// hevcSegment is hack/live/filler.cue.tmpl's grid, restated for the assertions
+// that need a duration rather than a playlist reading.
+const hevcSegment = 2 * time.Second
+
+// codecsAttribute lifts the CODECS list out of an EXT-X-STREAM-INF line.
+var codecsAttribute = regexp.MustCompile(`CODECS="([^"]*)"`)
+
+// assertVideoIsHEVCOnTheWire is the first of this lane's two non-vacuity guards,
+// and it is read from the manifest a player would read rather than from the
+// harness's own idea of what it started.
+//
+// The failure it exists for is silent in every other assertion: an AVC channel
+// fills, recovers, keeps its init and holds its grid exactly as well as an HEVC
+// one, so a lane that ran on the wrong encoder would be green from end to end
+// and would have measured M2's subject a second time.
+func assertVideoIsHEVCOnTheWire(t *testing.T, h *Harness) {
+	t.Helper()
+	body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/index.m3u8")
+	if err != nil || status != 200 {
+		t.Fatalf("reading the multivariant playlist: status=%d err=%v", status, err)
+	}
+	found := codecsAttribute.FindAllStringSubmatch(string(body), -1)
+	if len(found) == 0 {
+		t.Fatalf("the multivariant playlist declares no CODECS, so this lane cannot say which codec it measured:\n%s", body)
+	}
+	for _, match := range found {
+		if !strings.Contains(match[1], "hvc1.") {
+			t.Fatalf("this lane's channel is not HEVC — CODECS=%q. The feed's encoder was resolved to something "+
+				"other than libx265, and every assertion below would have measured the AVC path under an HEVC name:\n%s",
+				match[1], body)
+		}
+	}
+	t.Logf("codec on the wire: %s", found[0][1])
+}
+
+// assertTheFeedIsFillable is the second non-vacuity guard, and it exists because
+// the first attempt at guarding this was measured and did not work.
+//
+// The claim the lane rests on is that this channel's parameter sets admit a
+// P-skip, because hi265 refuses to code one against a picture parameter set with
+// weighted prediction set (#111) and a channel that cannot be filled makes every
+// filler assertion below vacuous. The guard for that was `weightp=0` in the
+// harness's flag set plus a unit test pinning the flag. **A mutation probe found
+// that insufficient.** Removing the flag and running this lane produced a green
+// run: two cycles, two spans, no gaps, zero refusals — because the flag was never
+// what made the feed fillable. `-preset ultrafast` was.
+//
+// Measured on ffmpeg 9.0.1 with x265 4.3, same command at four presets:
+//
+//	ultrafast              PPS 4401c07183120000   fillable
+//	veryfast/medium/slow   PPS 4401c172b4624000   weighted_pred_flag set
+//	medium + weightp=0     PPS 4401c172b0624000   fillable
+//
+// So the flag is redundant at the preset this lane uses and load-bearing at every
+// preset above it, and a future change from `ultrafast` to `veryfast` — an
+// ordinary thing to do for encode quality — would have made this whole lane
+// vacuous while the unit test guarding the flag stayed green. The flag stays,
+// because it makes fillability independent of the preset; what changes is that
+// the lane no longer takes anyone's word for the result.
+//
+// This reads the property rather than any of its causes: the picture parameter
+// set out of the init segment the channel is actually publishing, parsed with
+// mp4ff. A preset change, a flag removal, a different ffmpeg, a hi265 that starts
+// or stops writing pred_weight_table — all of them show up here, and none of them
+// shows up in a flag string.
+func assertTheFeedIsFillable(t *testing.T, h *Harness, configID, track string) {
+	t.Helper()
+	body, status, err := h.get(h.public, fmt.Sprintf("%s/channels/ladder/%s/%s/init-1.mp4",
+		h.publicBase, configID, track))
+	if err != nil || status != 200 {
+		t.Fatalf("fetching the %s init to read its parameter sets: status=%d err=%v", track, status, err)
+	}
+	file, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("decoding the %s init: %v", track, err)
+	}
+	stsd := file.Moov.Traks[0].Mdia.Minf.Stbl.Stsd
+	if stsd.HvcX == nil || stsd.HvcX.HvcC == nil {
+		t.Fatalf("the %s init carries no hvc1 sample entry with an hvcC", track)
+	}
+	spsNALUs := stsd.HvcX.HvcC.GetNalusForType(hevc.NALU_SPS)
+	ppsNALUs := stsd.HvcX.HvcC.GetNalusForType(hevc.NALU_PPS)
+	if len(spsNALUs) == 0 || len(ppsNALUs) == 0 {
+		t.Fatalf("the %s hvcC carries %d SPS and %d PPS", track, len(spsNALUs), len(ppsNALUs))
+	}
+	sps, err := hevc.ParseSPSNALUnit(spsNALUs[0])
+	if err != nil {
+		t.Fatalf("parsing the %s SPS: %v", track, err)
+	}
+	pps, err := hevc.ParsePPSNALUnit(ppsNALUs[0], map[uint32]*hevc.SPS{uint32(sps.SpsID): sps})
+	if err != nil {
+		t.Fatalf("parsing the %s PPS: %v", track, err)
+	}
+	if pps.WeightedPredFlag {
+		t.Fatalf("the %s feed's PPS sets weighted_pred_flag (%x), so hi265 can code no P-skip against it "+
+			"(#111) and this channel cannot be filled at all. Every filler assertion in this lane would "+
+			"then be vacuous — it would find zero spans and expect zero. Check the harness's -x265-params "+
+			"and its -preset: x265 sets weighted prediction from `veryfast` upward, and `weightp=0` is what "+
+			"makes the lane independent of that", track, ppsNALUs[0])
+	}
+	t.Logf("the feed's PPS is %x — weighted_pred_flag clear, so this channel is fillable", ppsNALUs[0])
+}
+
+// refusalCount reads fluxpackr_segments_refused_total for the whole channel.
+//
+// The teardown sweep already holds this counter at zero and would fail the
+// scenario if it moved, so reading it here is not the assertion — it is the
+// series. The counter is sampled once per cycle and the samples are logged,
+// because the sweep can say "it moved" and cannot say *when*, and a refusal that
+// appears at cycle 14 of 20 is a different defect from one present from the
+// first transit (memory: the log announces once per track per minute, the
+// counter does not lie).
+func refusalCount(t *testing.T, h *Harness) float64 {
+	t.Helper()
+	body, err := h.metrics()
+	if err != nil {
+		t.Fatalf("scraping metrics for the refusal sample: %v", err)
+	}
+	total := 0.0
+	for name, value := range ParseMetrics(body) {
+		if strings.HasPrefix(name, "fluxpackr_segments_refused_total") {
+			total += value
+		}
+	}
+	return total
+}
+
+// filledCounts reads segments_filled_total for each named track.
+func filledCounts(t *testing.T, h *Harness, tracks ...string) map[string]float64 {
+	t.Helper()
+	body, err := h.metrics()
+	if err != nil {
+		t.Fatalf("scraping metrics for the fill baseline: %v", err)
+	}
+	values := ParseMetrics(body)
+	counts := make(map[string]float64, len(tracks))
+	for _, track := range tracks {
+		counts[track] = values[`fluxpackr_segments_filled_total{channel="ladder",track="`+track+`"}`]
+	}
+	return counts
+}
+
+// waitForFillToAdvance is waitForFilledSegments for a scenario that fills more
+// than once, and the difference between them is a vacuous precondition.
+//
+// segments_filled_total is cumulative over the life of the channel. Every M2
+// scenario fills exactly once, so "the counter is above zero" is a sound way to
+// say "this span has materialised"; from the second span onward it is true
+// before the cut has even been noticed, and an observation started on it samples
+// the *head* of the span — the positions the deadline backstop ruled on before
+// the fill reached back over them, which are legitimately EXT-X-GAP and are
+// exactly what M2's judgeGaps describes.
+//
+// This lane found that the hard way: cycle 5 read four of four polls with
+// a-main marked, on a channel behaving perfectly. A gap assertion whose
+// precondition has silently stopped holding does not measure a laxer property,
+// it measures a different one, and it fails on correct code — which is the
+// friendlier of the two ways for it to be wrong. The other way is a scenario
+// that asserts something *is* filled and starts sampling before it is.
+func waitForFillToAdvance(t *testing.T, h *Harness, before map[string]float64, tracks ...string) {
+	t.Helper()
+	h.WaitFor(30*time.Second, "this cycle's own filled segment on every named track", func() (bool, string, error) {
+		body, err := h.metrics()
+		if err != nil {
+			return false, string(body), err
+		}
+		values := ParseMetrics(body)
+		ready := true
+		observed := make([]string, 0, len(tracks))
+		for _, track := range tracks {
+			filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="`+track+`"}`]
+			ready = ready && filled > before[track]
+			observed = append(observed, fmt.Sprintf("%s filled=%.0f (was %.0f)", track, filled, before[track]))
+		}
+		return ready, strings.Join(observed, " "), nil
+	})
+}
+
+// judgeGapsAcrossSpans is M2's judgeGaps for a scenario that opens more than one
+// filler span, and the difference is the window rather than the assertion.
+//
+// judgeGaps holds every currently-marked position against *the* span's opening
+// and calls anything more than two segments away a hole inside a materialised
+// span. That is exactly right for a scenario with one outage in it. It composes
+// badly with twenty, because a gap is never taken back (#21): the position each
+// earlier outage began inside stays marked and stays 404 for as long as it is in
+// the window, and this channel's window is sixty seconds against a cycle of
+// about nine. So from the third transit onward the playlist legitimately carries
+// marks belonging to spans that closed half a minute ago, and reading them
+// against the current span's opening reports a channel doing precisely what it
+// was designed to do — measured here at a-main/894480750, marked 16 s before the
+// span it was judged against opened, refused by the origin throughout.
+//
+// The invariant that does hold across repeated spans is the one this asserts:
+// every marked position is at the head of *some* span this run opened, and no
+// marked position is served. The second half is unchanged and is the sharp one —
+// a gap over bytes the origin answers 200 for is the seam hls.js treats as fatal
+// and is fatal here at any cycle count.
+func judgeGapsAcrossSpans(t *testing.T, h *Harness, observation spanObservation, openings []time.Time, segment time.Duration) {
+	t.Helper()
+	if observation.gaps == 0 {
+		return
+	}
+	var served, orphaned []string
+	for track, positions := range observation.gapped {
+		for _, number := range positions {
+			body, status, err := h.get(h.public, fmt.Sprintf("%s/channels/ladder/%s/%s/%d.m4s",
+				h.publicBase, configIDInForce(t, h, track), track, number))
+			if status == 200 {
+				served = append(served, fmt.Sprintf("%s/%d served %d bytes behind an EXT-X-GAP", track, number, len(body)))
+			}
+			start := positionStart(number, segment)
+			atSomeHead := slices.ContainsFunc(openings, func(from time.Time) bool {
+				return !start.Before(from.Add(-2*segment)) && !start.After(from.Add(2*segment))
+			})
+			if !atSomeHead {
+				orphaned = append(orphaned, fmt.Sprintf("%s/%d starts at %s, at the head of none of the %d spans this run opened (err=%v)",
+					track, number, start, len(openings), err))
+			}
+		}
+	}
+	slices.Sort(served)
+	slices.Sort(orphaned)
+	if len(served) > 0 {
+		t.Fatalf("an EXT-X-GAP was advertised over bytes the origin serves:\n  %s", strings.Join(served, "\n  "))
+	}
+	if len(orphaned) > 0 {
+		t.Fatalf("an EXT-X-GAP was advertised over a position no filler span began inside:\n  %s", strings.Join(orphaned, "\n  "))
+	}
+}
+
+// TestAnHEVCChannelFillsAndRecoversTwentyTimes is the epic's headline live
+// criterion, and every clause of it is asserted from outside the process.
+func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
+	waitForLive(t, h, "v720", "a-main")
+	waitForPublishedHLSPlaylists(t, h)
+	waitForCompletedSegments(t, h, "v720", "a-main")
+	assertVideoIsHEVCOnTheWire(t, h)
+
+	tracks := []string{"v720", "a-main"}
+	configID := configIDInForce(t, h, "v720")
+	assertTheFeedIsFillable(t, h, configID, "v720")
+	initBefore := map[string][32]byte{}
+	for _, track := range tracks {
+		initBefore[track] = fetchInitDigest(t, h, configID, track)
+	}
+
+	refusals := make([]float64, 0, hevcCycles+1)
+	refusals = append(refusals, refusalCount(t, h))
+	gapPolls, polls := 0, 0
+	openings := make([]time.Time, 0, hevcCycles)
+
+	for cycle := 1; cycle <= hevcCycles; cycle++ {
+		filledBefore := filledCounts(t, h, tracks...)
+		h.cutLeg("hi")
+		h.cutLeg("mid")
+		_, spanOpened := waitForFillerState(t, h)
+		openings = append(openings, payloadInstant(t, spanOpened, "from"))
+		// The cycle's own non-vacuity guard, and it has to be this cycle's:
+		// a Configuration the generator refused reaches FILLER and never
+		// produces, and this is where that fails — inside the cycle it happened
+		// in, rather than at the end as a count that came up short.
+		waitForFillToAdvance(t, h, filledBefore, tracks...)
+
+		// Watched rather than sampled, and judged by M2's own reading of what
+		// "zero EXT-X-GAP on filled tracks" means rather than by a stricter one
+		// invented here.
+		//
+		// The stricter one was tried first and it is wrong, which is worth
+		// recording because the wrongness is not obvious. A span opens with the
+		// positions the deadline backstop ruled on during the loss timeout
+		// already marked, the fill reaches back over the ones it can, and the
+		// head position — the one the outage began inside — stays marked and
+		// stays 404. That position is not a filled position: nothing was
+		// generated for it and no player is told to skip slate. judgeGaps is the
+		// assertion the criterion actually wants, and it is sharp: a marked
+		// position the origin *serves* is a fatal finding, and so is a marked
+		// position away from the span's head, which is a hole inside a
+		// materialised span (#21, #70, #71).
+		observation := observeAcrossSpan(t, h, hevcSegment, tracks...)
+		polls += observation.polls
+		gapPolls += observation.gaps
+		judgeGapsAcrossSpans(t, h, observation, openings, hevcSegment)
+
+		h.restoreLeg("hi")
+		h.restoreLeg("mid")
+		waitForLive(t, h, tracks...)
+
+		// Per cycle rather than at the end, for the reason M2's soak states: a
+		// run that broke in its second transit should say so in its second
+		// transit. The init is hashed every cycle because GEN-4's shared init is
+		// what makes the transit seamless, and a Configuration that reopened
+		// mid-run would leave the final reading identical to the first if it
+		// reopened twice.
+		for _, track := range tracks {
+			if after := fetchInitDigest(t, h, configIDInForce(t, h, track), track); after != initBefore[track] {
+				t.Fatalf("cycle %d: the %s init changed across the transit: %x -> %x",
+					cycle, track, initBefore[track], after)
+			}
+			assertNoRepeatedPosition(t, h, track)
+		}
+		refusals = append(refusals, refusalCount(t, h))
+	}
+
+	records := timelineRecords(t, h)
+	opened := recordsOfType(records, "filler.opened")
+	closed := recordsOfType(records, "filler.closed")
+	evidence := map[string]any{
+		"cycles": hevcCycles, "fillerOpened": len(opened), "fillerClosed": len(closed),
+		"refusalSamples": refusals, "gapPolls": gapPolls, "polls": polls,
+		"initDigestV720":  fmt.Sprintf("%x", initBefore["v720"]),
+		"initDigestAMain": fmt.Sprintf("%x", initBefore["a-main"]),
+	}
+	dir := h.persistReport("hevc-filler", evidence)
+	t.Logf("%d HEVC cycles: %d filler.opened, %d filler.closed, %d/%d polls saw a gap on a filled track, "+
+		"segments_refused_total %v across the run, init v720=%x a-main=%x; evidence in %s",
+		hevcCycles, len(opened), len(closed), gapPolls, polls, refusals,
+		initBefore["v720"], initBefore["a-main"], dir)
+
+	// Exactly, in both directions. Fewer means a cycle did not reach slate and
+	// the lane measured a healthy channel through part of its run; more means
+	// the channel flapped, which is a different defect and not a better one.
+	if len(opened) != hevcCycles || len(closed) != hevcCycles {
+		t.Fatalf("%d cycles produced %d filler.opened and %d filler.closed, want exactly %d of each; evidence in %s",
+			hevcCycles, len(opened), len(closed), hevcCycles, dir)
+	}
+	if last := refusals[len(refusals)-1]; last != 0 {
+		t.Fatalf("fluxpackr_segments_refused_total reached %.0f over %d HEVC transits; samples %v; evidence in %s",
+			last, hevcCycles, refusals, dir)
+	}
+
+	// Epic #91's invariants, on the positions nothing is wrong with. They are
+	// the reason this lane reads bytes at all: #84 and #86 both satisfied every
+	// playlist-level assertion in this suite, and both were holes in served
+	// media.
+	//
+	// The re-anchor arm of that epic is deliberately **not** called here, and
+	// the reason is a property of the outage this lane produces rather than an
+	// omission. Cutting a tap under a running encoder returns PTS that continues
+	// the anchor already in force, so TIME-8 has nothing to re-anchor and no
+	// interval.closed row is ever written — the commoner of the two recoveries
+	// an operator sees, and the one M2's switchover scenario runs as its first
+	// arm for exactly that reason. assertBytesEitherSideOfEachReanchor fails a
+	// scenario with no boundaries in it, correctly: it is written for a lane that
+	// restarts an encoder, and calling it here would be asserting the presence of
+	// a discontinuity this lane exists to show does not happen.
+	assertHealthyPositionsAreWhole(t, h, records, hevcSegment, tracks...)
+	if boundaries := recordsOfType(records, "interval.closed"); len(boundaries) != 0 {
+		t.Errorf("twenty tap cuts under a running encoder produced %d interval.closed rows; "+
+			"a recovery that continues the encoder's own timeline has nothing to re-anchor", len(boundaries))
+	}
+
+	positions, _, err := mediaPositions(h, "v720")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := ProbeAvailability(t.Context(), h.public, positions)
+	requireCompleteAvailability(t, "hevc v720 after twenty transits", positions, report, err)
+	h.Close()
+}
+
+// TestPlayersStayContinuousAcrossAnHEVCFillerSpan is the automatable half of the
+// epic's player criterion, and it is the half a subagent can actually produce.
+//
+// The criterion asks for the seven M2 scenarios run on an HEVC channel **with a
+// person watching** hls.js, dash.js and Safari. A person is what that criterion
+// is for, and nothing here substitutes for one; what this does is the part a
+// machine can repeat, which is the same live→filler→live transit M2's own
+// composed lane drives, on the other codec.
+//
+// It is a separate test rather than a second arm of
+// TestPlayersStayContinuousAcrossAFillerSpan because the two have different
+// expected outcomes and should be able to disagree. Browser HEVC in Media Source
+// Extensions is a platform decision rather than a property of these bytes:
+// Chrome plays `hvc1` where the operating system and the build allow it and
+// refuses it elsewhere, so a red verdict here can mean the channel is wrong or
+// can mean this machine's Chrome will not play HEVC at all. Folding that into
+// the AVC test would let a platform fact fail a channel assertion.
+//
+// The channel is asserted to have reached slate either way, for the reason M2's
+// version gives: a driver whose stop-encoder was refused produces a green player
+// verdict over a channel that never went to slate, which is a pass that measured
+// nothing.
+func TestPlayersStayContinuousAcrossAnHEVCFillerSpan(t *testing.T) {
+	t.Parallel()
+	requirePlayerDriver(t)
+	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
+	waitForLive(t, h, "v720", "a-main")
+	waitForPlayableWindow(t, h, "v720", "a-main")
+	assertVideoIsHEVCOnTheWire(t, h)
+	pc := startPlayerControlFor(t, h, "v720", "a-main")
+	proxyBase, proxy := startPlayerProxy(t, h)
+
+	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "encoder-restart", "--control", pc.base))
+	records := timelineRecords(t, h)
+	opened := recordsOfType(records, "filler.opened")
+	closed := recordsOfType(records, "filler.closed")
+	into, outOf, states := fillerTransitions(records)
+	dir := h.persistReport("player-hevc-filler-span", map[string]any{
+		"driver": run, "proxyLog": processText(proxy),
+		"fillerOpened": len(opened), "fillerClosed": len(closed),
+		"intoFiller": into, "outOfFiller": outOf, "states": states,
+	})
+
+	// The channel first, so a player failure is never reported over a channel
+	// that was also wrong.
+	if len(opened) != 3 || len(closed) != 3 {
+		t.Fatalf("three encoder restarts produced %d filler.opened and %d filler.closed on the HEVC channel, "+
+			"want one span each; states %v; evidence in %s", len(opened), len(closed), states, dir)
+	}
+	if run.Overall != "passed" {
+		t.Fatalf("a player across an HEVC filler span: overall verdict %q, want passed. The channel produced "+
+			"its three spans, so this is the players' verdict and not the channel's — check whether this "+
+			"machine's Chrome plays hvc1 in Media Source Extensions at all before reading it as a defect; "+
+			"evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
+	}
+	t.Logf("players passed x3 across %d HEVC filler spans (%d into FILLER, %d out); states %v; evidence in %s",
+		len(opened), into, outOf, states, dir)
+	h.Close()
+}

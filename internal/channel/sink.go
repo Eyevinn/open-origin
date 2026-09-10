@@ -100,6 +100,17 @@ type trackSpec struct {
 	// exist only for the channel that has no stream to ask yet.
 	width, height, channels int
 
+	// codec is the codec the operator declared an expectation of, or empty. It
+	// is read in the same one place and for the same reason — it decides which
+	// of internal/slate's backends synthesises this track's parameter sets —
+	// and it is deliberately not read anywhere the stream has spoken, where a
+	// declared codec is an expectation to alarm on and never a value to use.
+	//
+	// Empty means AVC for a video track, which is not a default so much as the
+	// unchanged behaviour of every channel written before HEVC could be
+	// synthesised at all.
+	codec string
+
 	// input and address are where this track was declared to come from. They
 	// exist for one message: a channel rejected because a declared track never
 	// arrived has to name the address that produced nothing, because that is the

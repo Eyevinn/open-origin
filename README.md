@@ -14,7 +14,8 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > partial loss, max-filler), seamless live↔filler switchover on the same grid under one shared init
 > segment, cold start on slate for a channel that declares its format, a partial-GOP policy applied at
 > every segment completion, and filler that is never archived and is regenerated on read — **AVC video
-> plus AAC silence only**; HEVC and AV1 slate are M3. **And it makes the node legible:** `/readyz`
+> plus AAC silence only**. HEVC slate and Dolby silence arrived in M3; AV1 slate was deferred past
+> it (`docs/internal/reuse-risks.md` R-2). **And it makes the node legible:** `/readyz`
 > that follows the channels' state, a bearer-guarded control listener that refuses to bind wide
 > without a token, a read-only operator page with a hardened preview decoder, service and programme
 > information from SDT/EIT, a tested alert-rules file with the runbook that argues every threshold, a
@@ -34,8 +35,13 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > beside CPIX and cbcs; the HLS authoring-spec items OUT-10/OUT-11 (`EXT-X-INDEPENDENT-SEGMENTS`,
 > `LANGUAGE`), still `hlsreport` advisories; and config editing in the operator page (MON-3's second
 > half). What M2 leaves open is on the M3 milestone.
-> Not yet built: HEVC/AV1 slate and picture-timing SEI (M3), SRT/eRTMP/CMAF-Ingest (M3), DRM (M4),
-> ads, subtitles, low latency, FAST, multi-node HA, MoQ.
+> Not yet built: AV1 slate (deferred past M3 — `hiav1` is still unpublished, re-verified 2026-09-09),
+> SRT/eRTMP/CMAF-Ingest (M3), DRM (M4), ads, subtitles, low latency, FAST, multi-node HA, MoQ. **HEVC slate arrived in M3, and every generated HEVC picture carries a
+> Time Code SEI** stating its grid position, so a monitoring probe reads a frame-accurate timecode
+> off a filled position rather than off the burnt-in clock (GEN-6). **AVC slate carries no
+> picture-timing SEI**: H.264 keeps the clock in `pic_timing` behind a VUI flag the live encoder
+> either promised or did not — and a filled segment shares the encoder's own parameter sets, so the
+> promise cannot be added here — while no tagged hi264 release builds the message either.
 > [`docs/user-guide.md`](docs/user-guide.md) states the exact scope, including the known rough edges.
 >
 > The design that governs it: [`REQUIREMENTS.md`](REQUIREMENTS.md) (the specification),
@@ -228,10 +234,17 @@ supervised subprocess plugin, never as the path to ABR.
 **Unified DASH + HLS from one segment set**, including LL-DASH and LL-HLS parts, multi-audio and
 multi-language, HDR/colour signaling, tiled-JPEG thumbnails and trick-play, teletext and DVB-sub
 (OCR behind a plugin), and CTA-608/708 captions from AVC/HEVC SEI or AV1 metadata OBUs.
+The colour signalling in that list is shipped: every HLS variant states `VIDEO-RANGE`, a video
+AdaptationSet whose bitstream described its colour carries the CICP triplet, and every video init
+carries a `colr` box beside the `mdcv` and `clli` an HDR stream declares. The
+[user guide](docs/user-guide.md#colour-in-the-manifests-and-what-you-cannot-configure) says where
+each value comes from and why one colour volume per channel is the assumption.
 
 **Never off air.** A real input-loss detector (timeout, hysteresis, partial-loss handling,
-max-filler) switches seamlessly to generated slate — hi264/hi265/hiav1 video plus silent AAC,
-matching the live parameter sets so the player splices without re-initialization. Discontinuities
+max-filler) switches seamlessly to generated slate — hi264 or hi265 video plus AAC, AC-3 or E-AC-3
+silence, matching the live parameter sets so the player splices without re-initialization. (`hiav1`
+is the AV1 generator in that design and is not published, so an AV1 channel is not filled at all; see
+the note under "Why pure Go".) Discontinuities
 are *classified*, not merely detected: conceal in-segment, re-anchor into a new Interval, start a
 new Configuration, or absorb inband — each with one defined response.
 
@@ -324,9 +337,11 @@ matters here — chunked CMAF, **cenc *and* cbcs**, unified DASH+HLS, multi-rend
 low latency — is already pure Go in the Eyevinn stack (`mp4ff`, `dash-mpd`, `hls-m3u8`, `hi264`), and
 cbcs on the DASH path is precisely where ffmpeg and GStreamer fall short. Ingest is covered by
 importable Go libraries that MediaMTX already proves at scale. (`hi265` published as **v0.5.0** on
-2026-08-25, so HEVC slate and HEVC thumbnail intra-decode are pure Go too; the AV1 slate generator
-`hiav1` is still **not** published, so AV1 falls back to a supervised ffmpeg subprocess for filler —
-see [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md).)
+2026-08-25, so HEVC slate and HEVC thumbnail intra-decode are pure Go too. The AV1 slate generator
+`hiav1` is still **not** published — re-verified 2026-09-09 — so AV1 slate was deferred past M3, and
+the supervised ffmpeg subprocess that was to stand in for it (TRANS-2/OPS-2) was deferred with it:
+an AV1 channel today is `DEGRADED` during an outage rather than filled by any path. See
+[`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md) R-2.)
 
 So: **one static binary, no cgo in the core**, permissive licenses throughout (cgo paths for SRT,
 GStreamer and Tesseract stay behind build tags). Shaka Packager, GPAC and ffmpeg are used in exactly
@@ -346,7 +361,7 @@ and a single supervised multi-channel operational shell.
 | ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
 | ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) |
 | ✅ | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, partial-GOP policy, hardened thumbnails, read-only UI behind auth, readiness, alerting and runbook, graceful drain — validated per [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md); Clear Key (DRM-5) and OUT-10/OUT-11 carried forward |
-| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC/AV1 slate, HDR signaling, multi-channel hub |
+| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md) |
 | | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
 | | **HA** — Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
 | | **M5–M7** — Ads, subtitles, LL, FAST | SGAI for DASH+HLS, teletext/DVB-sub/CTA-608, LL-DASH/LL-HLS, FAST virtual channels |

@@ -196,3 +196,218 @@ func TestAnHEVCTrackMissingAParameterSetKindIsRefusedByName(t *testing.T) {
 		t.Errorf("an HEVC track with no VPS failed with %v, want an error naming the VPS", err)
 	}
 }
+
+// The HDR parameter sets and records are internal/demux/testdata/capture-hevc-hdr10.ts's
+// own, arriving here the way they arrive from the demux: three parameter sets
+// and then two single-message SEI NAL units, 137 before 144. The SEI bytes are
+// literals rather than something mp4ff encoded in this file, so that what the
+// boxes below say is checked against x265's command line and not against the
+// writer that produced the records.
+var (
+	testHEVCHDRVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+	}
+	testHEVCHDRSPS = []byte{
+		0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+		0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+		0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+	}
+	testHEVCHDRPPS = []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
+
+	// A prefix SEI NAL unit (type 39, so 0x4E 0x01) carrying payload type 137
+	// of 24 bytes:
+	// G(13250,34500) B(7500,3000) R(34000,16000) WP(15635,16450) L(10000000,1).
+	// The 00 00 03 near the end is the emulation prevention byte a minimum
+	// luminance of 1 forces.
+	testMasteringRecord = []byte{
+		0x4E, 0x01, 0x89, 0x18,
+		0x33, 0xC2, 0x86, 0xC4,
+		0x1D, 0x4C, 0x0B, 0xB8,
+		0x84, 0xD0, 0x3E, 0x80,
+		0x3D, 0x13, 0x40, 0x42,
+		0x00, 0x98, 0x96, 0x80,
+		0x00, 0x00, 0x03, 0x00, 0x01,
+		0x80,
+	}
+
+	// The same, for payload type 144 of 4 bytes: MaxCLL 1000, MaxFALL 400.
+	testLightLevelRecord = []byte{0x4E, 0x01, 0x90, 0x04, 0x03, 0xE8, 0x01, 0x90, 0x80}
+)
+
+func hevcHDRSpec() TrackSpec {
+	return TrackSpec{
+		ID: "v720hdr", Kind: paramsets.KindVideo, Timescale: timing.VideoTimescale,
+		ParamSets: api.ParamSets{
+			Codec: api.CodecHEVC,
+			Records: [][]byte{testHEVCHDRVPS, testHEVCHDRSPS, testHEVCHDRPPS,
+				testMasteringRecord, testLightLevelRecord},
+		},
+	}
+}
+
+// colourBoxesOf returns the three colour boxes a visual sample entry carries,
+// and asserts the one structural rule about where they sit: after the codec
+// configuration box, which is where ISO/IEC 14496-12 12.1.5 to 12.1.7 put the
+// optional descriptors of a visual sample entry and where a player looking past
+// the avcC expects to find them.
+//
+// colr has no named field on mp4ff's sample entry the way Mdcv and Clli do, so
+// it is found by walking the children — which is also the only way to see the
+// order.
+func colourBoxesOf(t *testing.T, entry *mp4.VisualSampleEntryBox) (
+	*mp4.ColrBox, *mp4.MdcvBox, *mp4.ClliBox,
+) {
+	t.Helper()
+	if entry == nil {
+		t.Fatal("the init carries no visual sample entry")
+	}
+
+	var (
+		colr   *mp4.ColrBox
+		config = -1
+		colrAt = -1
+		mdcvAt = -1
+		clliAt = -1
+	)
+	for i, child := range entry.Children {
+		switch box := child.(type) {
+		case *mp4.AvcCBox, *mp4.HvcCBox:
+			config = i
+		case *mp4.ColrBox:
+			colr, colrAt = box, i
+		case *mp4.MdcvBox:
+			mdcvAt = i
+		case *mp4.ClliBox:
+			clliAt = i
+		}
+	}
+	if config < 0 {
+		t.Fatal("the sample entry carries no decoder configuration box")
+	}
+	for name, at := range map[string]int{"colr": colrAt, "mdcv": mdcvAt, "clli": clliAt} {
+		if at >= 0 && at < config {
+			t.Errorf("the %s box is child %d and the codec configuration is child %d; "+
+				"the colour boxes follow the configuration", name, at, config)
+		}
+	}
+	return colr, entry.Mdcv, entry.Clli
+}
+
+// TestEveryVideoInitStatesItsColourAndAnSDROneStatesNothingElse is the rule
+// PKG-13 turns on, over both codecs' SDR captures.
+//
+// colr is there even though neither capture described a colour, and it says so
+// in the CICP's own vocabulary — 2, "unspecified", three times — because HLS's
+// VIDEO-RANGE has to be answered for every rendition and an absent box leaves a
+// player to infer a colour volume from the resolution. mdcv and clli are absent
+// rather than zero-filled, because a mastering display with no primaries and no
+// peak is a claim about the content rather than a silence about it.
+func TestEveryVideoInitStatesItsColourAndAnSDROneStatesNothingElse(t *testing.T) {
+	for name, spec := range map[string]TrackSpec{
+		"avc1": videoSpec(),
+		"hvc1": hevcSpec(),
+	} {
+		stsd := mustInit(t, spec).Moov.Traks[0].Mdia.Minf.Stbl.Stsd
+		entry := stsd.AvcX
+		if entry == nil {
+			entry = stsd.HvcX
+		}
+
+		colr, mdcv, clli := colourBoxesOf(t, entry)
+		if colr == nil {
+			t.Fatalf("the %s init carries no colr box; every video init states its colour", name)
+		}
+		if colr.ColorType != "nclx" {
+			t.Errorf("the %s colr is of type %q, want nclx — on-screen colours, not an ICC profile",
+				name, colr.ColorType)
+		}
+		if colr.ColorPrimaries != 2 || colr.TransferCharacteristics != 2 || colr.MatrixCoefficients != 2 {
+			t.Errorf("the %s colr says %d/%d/%d, want the standard's 2/2/2 for a stream that described nothing",
+				name, colr.ColorPrimaries, colr.TransferCharacteristics, colr.MatrixCoefficients)
+		}
+		if colr.FullRangeFlag {
+			t.Errorf("the %s colr claims full range for a capture with no video signal type", name)
+		}
+		if mdcv != nil || clli != nil {
+			t.Errorf("the %s init carries mdcv %v and clli %v for a stream with no HDR SEI",
+				name, mdcv, clli)
+		}
+	}
+}
+
+// TestAnHDRInitCarriesTheColourVolumeItsEncoderWasGiven reads back every number
+// x265 was told to put in the bitstream.
+//
+// The primary order is the one thing here that a well-formed box cannot catch:
+// index 0 is green, 1 is blue, 2 is red (ISO/IEC 23008-2 D.3.28), and a
+// transposed triple encodes and decodes exactly as cleanly as a correct one. So
+// all six coordinates are pinned rather than a checksum of them.
+func TestAnHDRInitCarriesTheColourVolumeItsEncoderWasGiven(t *testing.T) {
+	stsd := mustInit(t, hevcHDRSpec()).Moov.Traks[0].Mdia.Minf.Stbl.Stsd
+	colr, mdcv, clli := colourBoxesOf(t, stsd.HvcX)
+
+	// colorprim=bt2020, transfer=smpte2084, colormatrix=bt2020nc, and no
+	// full-range flag: 9, 16, 9, limited.
+	if colr == nil {
+		t.Fatal("the HDR init carries no colr box")
+	}
+	if colr.ColorPrimaries != 9 || colr.TransferCharacteristics != 16 || colr.MatrixCoefficients != 9 {
+		t.Errorf("the colr says %d/%d/%d, want BT.2020 / PQ / BT.2020 non-constant as 9/16/9",
+			colr.ColorPrimaries, colr.TransferCharacteristics, colr.MatrixCoefficients)
+	}
+	if colr.FullRangeFlag {
+		t.Error("the colr claims full range; x265 wrote no full-range flag")
+	}
+
+	// master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1),
+	// verbatim: the string is already written in SEI 137's own units, so nothing
+	// is scaled on the way in and a mismatch here is a real disagreement rather
+	// than a rounding argument.
+	if mdcv == nil {
+		t.Fatal("the HDR init carries no mdcv box")
+	}
+	if mdcv.DisplayPrimariesX != [3]uint16{13250, 7500, 34000} ||
+		mdcv.DisplayPrimariesY != [3]uint16{34500, 3000, 16000} {
+		t.Errorf("the mdcv primaries are X=%v Y=%v, want G(13250,34500) B(7500,3000) R(34000,16000)",
+			mdcv.DisplayPrimariesX, mdcv.DisplayPrimariesY)
+	}
+	if mdcv.WhitePointX != 15635 || mdcv.WhitePointY != 16450 {
+		t.Errorf("the mdcv white point is (%d, %d), want D65 at (15635, 16450)",
+			mdcv.WhitePointX, mdcv.WhitePointY)
+	}
+	if mdcv.MaxDisplayMasteringLuminance != 10000000 || mdcv.MinDisplayMasteringLuminance != 1 {
+		t.Errorf("the mdcv luminance is %d over %d, want L(10000000,1) — a 1000 cd/m² peak "+
+			"in increments of 0.0001",
+			mdcv.MaxDisplayMasteringLuminance, mdcv.MinDisplayMasteringLuminance)
+	}
+
+	// max-cll=1000,400 is MaxCLL and then MaxFALL. Two numbers of the same kind
+	// in a fixed order, so both are pinned rather than one.
+	if clli == nil {
+		t.Fatal("the HDR init carries no clli box")
+	}
+	if clli.MaxContentLightLevel != 1000 || clli.MaxPicAverageLightLevel != 400 {
+		t.Errorf("the clli says MaxCLL %d and MaxFALL %d, want 1000 and 400",
+			clli.MaxContentLightLevel, clli.MaxPicAverageLightLevel)
+	}
+}
+
+// TestOneHDRMessageWithoutTheOtherWritesOneBox: an encoder may write a
+// mastering display and no content light level, and the box with no message
+// behind it must simply not appear. Zero-filling it would tell a display the
+// brightest pixel in the content is black.
+func TestOneHDRMessageWithoutTheOtherWritesOneBox(t *testing.T) {
+	spec := hevcHDRSpec()
+	spec.ParamSets.Records = spec.ParamSets.Records[:4]
+
+	stsd := mustInit(t, spec).Moov.Traks[0].Mdia.Minf.Stbl.Stsd
+	_, mdcv, clli := colourBoxesOf(t, stsd.HvcX)
+	if mdcv == nil {
+		t.Error("the mastering display record wrote no mdcv box")
+	}
+	if clli != nil {
+		t.Errorf("a clli box of %+v was written for a stream that stated no content light level", clli)
+	}
+}

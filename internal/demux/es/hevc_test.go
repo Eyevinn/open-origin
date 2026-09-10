@@ -210,14 +210,79 @@ func TestAnHEVCNALOverItsBoundIsRefused(t *testing.T) {
 	}
 }
 
+// The two malformed video parameter sets below are the vectors mp4ff v0.56.0's
+// own HEVC range checks were written against (hevc/vps_test.go's
+// TestVPSOutOfRangeCounts), carried byte for byte for the reason the AVC pair in
+// es_test.go is: the identical input is what makes a downgrade or a vendoring
+// accident visible here. Both share a valid single-layer prologue — vps_id 0,
+// one layer, one sub-layer, Main profile, level 4.0 — and diverge only at the
+// count each one lies about. Neither contains 00 00 01.
+var (
+	// vps_num_layer_sets_minus1 = 1048576, where ISO/IEC 23008-2 Section 7.4.3.1
+	// allows [0, 1023]. The cost of this one is time rather than memory: mp4ff
+	// v0.55.0 entered the layer_id_included_flag loop and read up to 64 flags per
+	// signalled layer set, which is 67 million reads that all fail after the
+	// first, from twenty-five bytes. v0.56.0 refuses it as
+	// "vps_num_layer_sets_minus1 1048576 out of range [0, 1023]".
+	layerSetsVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x78, 0xFF, 0xC0, 0x00, 0x02, 0x00, 0x00,
+		0x30,
+	}
+
+	// vps_num_hrd_parameters = 1048576 against a legal maximum of
+	// vps_num_layer_sets_minus1 + 1, which this set puts at 1 (same clause). This
+	// is the allocating half of the pair: mp4ff v0.55.0 sized a slice from the
+	// raw field and then allocated one HRD parameter structure per iteration,
+	// 125863368 bytes from these thirty-three bytes on this machine. The v0.56.0
+	// changelog reports 30 GiB for the shape, which is a larger figure than the
+	// vector reproduces here — the number worth quoting is that the input is
+	// thirty-three bytes and the bound was absent, not either measurement.
+	// v0.56.0 refuses it as "vps_num_hrd_parameters 1048576 out of range [0, 1]".
+	hrdParametersVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x78, 0xF0, 0x3F, 0xFF, 0xFF, 0xFF, 0xFF,
+		0xFF, 0xFF, 0xFF, 0xF0, 0x00, 0x00, 0x40, 0x00, 0x06,
+	}
+)
+
 // FuzzHEVCAccessUnit drives the annex-B splitter and the HEVC epoch tracker
 // together, the way FuzzAVCAccessUnit drives the AVC pair: the splitter is
 // shared, but the NAL classification, the three-set epoch rule, and the parse
 // that guards it are this parser's own.
+//
+// Its two malformed-VPS seeds fence a shape no code in this repository reads.
+// hevc.ParseVPSNALUnit is called nowhere in fluxpackr, and nowhere in mp4ff's
+// own library code either — only in its command-line tools — because a video
+// parameter set reaches CreateHEVCDecConfRec as bytes for an hvcC NALU array
+// and no further. So what the seeds hold this parser to is the epoch rule
+// rather than a parse: a VPS whose contents are nonsense must still open the
+// hvcC epoch, because the sample entry needs the encoder's bytes and not this
+// packager's opinion of them, and it must still be kept out of the sample.
+//
+// Its three SEI seeds are the shape the AVC target's are, over the two-byte NAL
+// header this codec puts in front of the same messages — the offset a reader
+// that shared code between the codecs would get wrong in exactly one direction.
 func FuzzHEVCAccessUnit(f *testing.F) {
 	f.Add(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS, hevcIDR))
 	f.Add(annexB(hevcAUD, hevcTrail))
 	f.Add(annexB(hevcVPS, hevcSPS))
+	// The capture's real SPS and PPS ride along, because a first epoch needs all
+	// three sets: with a malformed VPS alone nothing would be announced and the
+	// seed would exercise only the splitter.
+	f.Add(annexB(hevcAUD, layerSetsVPS, hevcSPS, hevcPPS, hevcIDR))
+	f.Add(annexB(hevcAUD, hrdParametersVPS, hevcSPS, hevcPPS, hevcIDR))
+	// The SEI extraction, seeded the way the AVC target seeds it: a well-formed
+	// HDR pair, a message declaring far more payload than the NAL unit holds,
+	// and one whose payload is the wrong length for its type.
+	f.Add(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS,
+		seiNALU(hevcSEIHeader, mastering137, light144), hevcIDR))
+	f.Add(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS,
+		append(append([]byte{0x4E, 0x01, 0x89}, bytes.Repeat([]byte{0xFF}, 64)...), 0x00, 0x80),
+		hevcIDR))
+	f.Add(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS,
+		seiNALU(hevcSEIHeader, []byte{0x90, 0x08, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}),
+		hevcIDR))
 	f.Add([]byte{0x00, 0x00, 0x01})
 	f.Add([]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x42})
 	f.Add([]byte{})
@@ -231,6 +296,7 @@ func FuzzHEVCAccessUnit(f *testing.F) {
 			return
 		}
 		for _, unit := range units {
+			assertRecordsFitTheBound(t, unit.ParamSets, bound)
 			// Every NAL is length-prefixed, so the payload has to walk exactly
 			// to its end — the same invariant the AVC target holds, over the
 			// same framing an hvcC with lengthSizeMinusOne=3 declares.
@@ -249,4 +315,155 @@ func FuzzHEVCAccessUnit(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestTheHEVCHDRSEIBecomesRecordsAfterTheParameterSets(t *testing.T) {
+	parser := NewHEVC(1 << 20)
+	sei := seiNALU(hevcSEIHeader, unregistered5, mastering137, light144)
+
+	var units []api.MediaUnit
+	sets, err := parser.Parse(videoFrame(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS, sei, hevcIDR)), &units)
+	if err != nil {
+		t.Fatalf("parsing: %v", err)
+	}
+	if sets == nil {
+		t.Fatal("the first access unit opened no parameter-set epoch")
+	}
+
+	want := [][]byte{hevcVPS, hevcSPS, hevcPPS,
+		seiNALU(hevcSEIHeader, mastering137),
+		seiNALU(hevcSEIHeader, light144)}
+	if len(sets.Records) != len(want) {
+		t.Fatalf("the epoch carries %d records, want %d", len(sets.Records), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(sets.Records[i], want[i]) {
+			t.Errorf("record %d is\n %x\nwant\n %x", i, sets.Records[i], want[i])
+		}
+	}
+
+	// The parameter sets are out of the sample and the SEI is not, which is the
+	// one place the two carriage rules meet in a single access unit.
+	sample := []byte{}
+	for _, nalu := range [][]byte{hevcAUD, sei, hevcIDR} {
+		sample = binary.BigEndian.AppendUint32(sample, uint32(len(nalu)))
+		sample = append(sample, nalu...)
+	}
+	if !bytes.Equal(units[0].Payload, sample) {
+		t.Errorf("the hvc1 access unit is\n %x\nwant the sets excluded and the SEI kept\n %x",
+			units[0].Payload, sample)
+	}
+}
+
+// TestAChangedMasteringDisplayOpensANewConfiguration is the consequence of AD-5
+// this task is required to state rather than discover, measured over two
+// synthetic epochs.
+//
+// The mastering display colour volume describes the init, so a stream that
+// changes it mid-flight opens a new Configuration: a new init segment, a new
+// period, and a discontinuity every player watching has to absorb. That is the
+// right answer — the mdcv box describing the old colour volume is in the old
+// init and no player re-reads one — but it is a real cost, and an encoder that
+// jitters its master-display string pays it on every change.
+//
+// The second half is the other side of the same rule and the more dangerous
+// one: repeating the identical message must not open anything. x265's
+// repeat-headers=1 puts both messages on every key frame, so a parser that
+// compared anything but the bytes would mint a Configuration every two seconds.
+func TestAChangedMasteringDisplayOpensANewConfiguration(t *testing.T) {
+	// The same message with its green primary moved from BT.2020's (0.265,
+	// 0.690) to BT.709's (0.300, 0.600), which is what a switch of mastering
+	// monitor looks like on the wire. Those four bytes carry no zero run, so
+	// the message needs no emulation prevention that this test would then have
+	// to keep in step with.
+	regraded := append([]byte{}, mastering137...)
+	copy(regraded[2:6], []byte{0x3A, 0x98, 0x75, 0x30})
+
+	parser := NewHEVC(1 << 20)
+	var units []api.MediaUnit
+
+	first, err := parser.Parse(videoFrame(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS,
+		seiNALU(hevcSEIHeader, mastering137, light144), hevcIDR)), &units)
+	if err != nil {
+		t.Fatalf("parsing the first access unit: %v", err)
+	}
+	if first == nil {
+		t.Fatal("the first access unit opened no epoch")
+	}
+
+	// The parameter sets are re-sent unchanged beside the changed message,
+	// which is what repeat-headers=1 does and what makes this a test of the
+	// records rather than of the sets.
+	repeated, err := parser.Parse(videoFrame(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS,
+		seiNALU(hevcSEIHeader, mastering137, light144), hevcIDR)), &units)
+	if err != nil {
+		t.Fatalf("parsing the repeated access unit: %v", err)
+	}
+	if repeated != nil {
+		t.Errorf("an access unit repeating the identical HDR messages opened epoch %+v; "+
+			"repeat-headers=1 would mint a Configuration every key frame", repeated)
+	}
+
+	second, err := parser.Parse(videoFrame(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS,
+		seiNALU(hevcSEIHeader, regraded, light144), hevcIDR)), &units)
+	if err != nil {
+		t.Fatalf("parsing the changed access unit: %v", err)
+	}
+	if second == nil {
+		t.Fatal("a changed mastering display opened no new epoch; SEI 137 is init-defining (DEMUX-13)")
+	}
+
+	// Only the mastering record moved. internal/channel compares two epochs as
+	// ordered raw records, so what makes this a new Configuration is that one
+	// record differs and the rest are in the same places.
+	if len(second.Records) != len(first.Records) {
+		t.Fatalf("the second epoch carries %d records against the first's %d",
+			len(second.Records), len(first.Records))
+	}
+	for i := range first.Records {
+		same := bytes.Equal(first.Records[i], second.Records[i])
+		if want := i != 3; same != want {
+			t.Errorf("record %d is %v across the change, want same=%v", i, same, want)
+		}
+	}
+}
+
+// TestAnHDRMessageIsCarriedForwardLikeAParameterSet: x265 writes the two
+// messages on key frames only, so the twenty-four access units between them
+// carry none — and an epoch that read that as a withdrawal would drop the mdcv
+// box from the next init the moment anything else changed.
+func TestAnHDRMessageIsCarriedForwardLikeAParameterSet(t *testing.T) {
+	parser := NewHEVC(1 << 20)
+	var units []api.MediaUnit
+
+	if _, err := parser.Parse(videoFrame(annexB(hevcAUD, hevcVPS, hevcSPS, hevcPPS,
+		seiNALU(hevcSEIHeader, mastering137, light144), hevcIDR)), &units); err != nil {
+		t.Fatalf("parsing the first access unit: %v", err)
+	}
+	// A picture with nothing in it but a slice: no sets, no SEI.
+	if sets, err := parser.Parse(videoFrame(annexB(hevcAUD, hevcTrail)), &units); err != nil {
+		t.Fatalf("parsing a trailing picture: %v", err)
+	} else if sets != nil {
+		t.Fatalf("a picture carrying nothing opened epoch %+v", sets)
+	}
+
+	// Now one set changes and nothing else does. The HDR records have to come
+	// forward with the epoch.
+	changedPPS := append([]byte{}, hevcPPS...)
+	changedPPS[len(changedPPS)-1] ^= 0x01
+	sets, err := parser.Parse(videoFrame(annexB(hevcAUD, changedPPS, hevcIDR)), &units)
+	if err != nil {
+		t.Fatalf("parsing the changed access unit: %v", err)
+	}
+	if sets == nil {
+		t.Fatal("a changed picture parameter set opened no epoch")
+	}
+	if len(sets.Records) != 5 {
+		t.Fatalf("the new epoch carries %d records, want the three sets and the two HDR messages carried forward",
+			len(sets.Records))
+	}
+	if !bytes.Equal(sets.Records[3], seiNALU(hevcSEIHeader, mastering137)) {
+		t.Errorf("the carried-forward mastering record is\n %x\nwant\n %x",
+			sets.Records[3], seiNALU(hevcSEIHeader, mastering137))
+	}
 }

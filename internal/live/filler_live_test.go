@@ -518,6 +518,17 @@ func assertPublishedBytesAreStable(t *testing.T, h *Harness, gap time.Duration, 
 // The two sibling scenarios in this file never had the problem because they
 // already wait on segments_filled_total before they start observing; this is
 // that same wait, named, for the one that did not.
+//
+// **It is a precondition for the first span of a channel and for no other one.**
+// segments_filled_total is cumulative, so from the second span onward "above
+// zero" is true before the input has even been noticed missing, and a caller
+// that starts observing on it samples the head of the span — the positions the
+// deadline backstop ruled on before the fill reached back, which are correctly
+// EXT-X-GAP. Every scenario in this file fills once, so every one of them is
+// entitled to this. A scenario that fills repeatedly wants
+// waitForFillToAdvance (hevc_live_test.go), which takes the count from before
+// the cut; #109's twenty-cycle lane read four of four polls gapped at cycle 5
+// on a perfectly behaved channel before it did.
 func waitForFilledSegments(t *testing.T, h *Harness, tracks ...string) {
 	t.Helper()
 	h.WaitFor(30*time.Second, "the slate generator producing on every named track", func() (bool, string, error) {

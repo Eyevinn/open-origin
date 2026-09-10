@@ -135,6 +135,52 @@
           "result": "PASS"
         }
       ],
+      "document": "internal/dash/testdata/TestTheHDRLadderIsAGolden/manifest.mpd.golden",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
       "document": "internal/dash/testdata/TestTheLadderIsAGoldenAtAFrozenViewInstant/manifest.mpd.golden",
       "verdict": "PASS"
     }

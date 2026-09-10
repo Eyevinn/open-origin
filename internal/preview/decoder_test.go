@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/hi264/pkg/yuv"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -226,8 +227,11 @@ func TestAnOversizedPictureIsRefusedBeforeTheSliceIsDecoded(t *testing.T) {
 
 // TestASequenceParameterSetCannotAskForAHundredTerabytes is the allocation half of
 // the budget, and it is the same crafted set internal/demux committed as a fuzz
-// crasher: mp4ff v0.55.0 reads num_ref_frames_in_pic_order_cnt_cycle unbounded and
-// allocates a slice of that many words.
+// crasher: mp4ff v0.55.0 read num_ref_frames_in_pic_order_cnt_cycle unbounded and
+// allocated a slice of that many words. v0.56.0 bounds the field upstream, which
+// is why this test now pins a refusal of our own rather than a dependency's — and
+// why it keeps its subject: a downgrade or an upstream regression must not make
+// this pass by accident.
 //
 // It matters here for a reason it does not matter there. The demux refuses this at
 // the edge of the process, but /preview.jpg reaches the same parser over the same
@@ -255,7 +259,7 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 	// what the check exists to prevent and why it must run before mp4ff and not
 	// behind a recover.
 	_, payload := generatedIDR(t, 320, 240)
-	if _, err := (Budget{}).withDefaults().admit(&IDR{
+	if _, _, err := (Budget{}).withDefaults().admit(&IDR{
 		Codec:   api.CodecAVC,
 		Records: [][]byte{crafted},
 		Payload: payload,
@@ -272,7 +276,7 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 func TestAPictureCannotBeDecodedWithoutItsSizeHavingBeenRead(t *testing.T) {
 	_, payload := generatedIDR(t, 320, 240)
 
-	_, err := (Budget{}).withDefaults().admit(&IDR{Codec: api.CodecAVC, Payload: payload})
+	_, _, err := (Budget{}).withDefaults().admit(&IDR{Codec: api.CodecAVC, Payload: payload})
 	if err == nil {
 		t.Fatal("an access unit with no sequence parameter set was admitted, so its picture size was never bounded")
 	}
@@ -402,24 +406,33 @@ func TestAChannelWithNoIDRHasNoPictureAndNoPlaceholder(t *testing.T) {
 	}
 }
 
+// TestACodecWithNoInProcessDecoderIsNamedAndCostsNoPermit is AV1's test now, and
+// AV1's alone. HEVC was in this list until hi265 landed; what hi265 will not
+// reconstruct is a sample depth and a chroma format rather than a codec, and that
+// refusal is asserted in hevc_test.go because reaching it means reading a
+// sequence parameter set — which is exactly the difference between the two.
+//
+// AV1 is the standing answer this gate exists for: hiav1 is generator-only, so
+// the answer is the same on every cadence tick forever and must therefore cost
+// nothing — not a decode, and above all not the node's single permit.
 func TestACodecWithNoInProcessDecoderIsNamedAndCostsNoPermit(t *testing.T) {
-	for _, codec := range []api.CodecID{api.CodecHEVC, api.CodecAV1} {
-		h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
-			t.Fatal("an unsupported codec reached the decoder")
-			return nil, nil
-		})
-		h.cells.For("ch-a").Put(codec, nil, []byte{1}, epoch)
+	const codec = api.CodecAV1
 
-		_, err := h.JPEG(t.Context(), "ch-a")
-		if !UnsupportedCodec(err) {
-			t.Fatalf("%s answered %v, want an unsupported-codec failure", codec, err)
-		}
-		if !bytes.Contains([]byte(err.Error()), []byte(codec)) {
-			t.Errorf("%s's refusal does not name the codec: %v", codec, err)
-		}
-		if h.Peak() != 0 {
-			t.Errorf("%s took the node's decode permit; a standing answer must not queue behind one", codec)
-		}
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) {
+		t.Fatal("an unsupported codec reached the decoder")
+		return nil, nil
+	})
+	h.cells.For("ch-a").Put(codec, nil, []byte{1}, epoch)
+
+	_, err := h.JPEG(t.Context(), "ch-a")
+	if !UnsupportedCodec(err) {
+		t.Fatalf("%s answered %v, want an unsupported-codec failure", codec, err)
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte(codec)) {
+		t.Errorf("%s's refusal does not name the codec: %v", codec, err)
+	}
+	if h.Peak() != 0 {
+		t.Errorf("%s took the node's decode permit; a standing answer must not queue behind one", codec)
 	}
 }
 
@@ -567,10 +580,10 @@ func TestAnAccessUnitCannotCarryAnUnboundedNumberOfNALUnits(t *testing.T) {
 		crafted = append(crafted, 0, 0, 0, 1, 0x09)
 	}
 
-	if _, err := splitAVC(crafted); err == nil {
+	if _, err := splitNALUs(crafted); err == nil {
 		t.Fatalf("an access unit of %d NAL units was walked without complaint", maxAccessUnitNALUs+1)
 	}
-	if _, err := splitAVC(crafted[:5*maxAccessUnitNALUs]); err != nil {
+	if _, err := splitNALUs(crafted[:5*maxAccessUnitNALUs]); err != nil {
 		t.Errorf("an access unit of exactly %d NAL units was refused: %v", maxAccessUnitNALUs, err)
 	}
 }
@@ -692,5 +705,41 @@ func TestACancelledRequestIsNotTheChannelsAnswer(t *testing.T) {
 	}
 	if !bytes.Equal(picture.Bytes, []byte("jpeg")) {
 		t.Errorf("the picture after a cancelled request is %q, want the decoded bytes", picture.Bytes)
+	}
+}
+
+// TestThePreviewColourComesFromTheEpochAndNotFromTheFrame: the AVC path used to
+// read the colour off hi264's reconstructed frame and the HEVC path used to
+// re-parse the sequence parameter set, which was two readings of a VUI where
+// the tree now has one. What that buys is that a preview cannot describe a
+// colour volume the init does not: internal/packager writes the colr box from
+// the same paramsets.VideoColour this asks.
+func TestThePreviewColourComesFromTheEpochAndNotFromTheFrame(t *testing.T) {
+	// x264 with colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=on,
+	// produced for internal/slate's test of the same reader and copied here
+	// because each package in this tree keeps its own literal fixture bytes.
+	bt709SPS := []byte{
+		0x67, 0x42, 0xC0, 0x0D, 0xDA, 0x05, 0x07, 0xEC, 0x05, 0xB8, 0x08, 0x08,
+		0x0A, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x64, 0x1E,
+		0x28, 0x55, 0x40,
+	}
+	bt709PPS := []byte{0x68, 0xCE, 0x0F, 0xC8}
+
+	space, valueRange := previewColour(colourOf(&IDR{
+		Codec: api.CodecAVC, Records: [][]byte{bt709SPS, bt709PPS},
+	}))
+	if space != yuv.BT709 || valueRange != yuv.FullRange {
+		t.Errorf("a BT.709 full-range channel renders in %v at %v, want BT709 at FullRange",
+			space, valueRange)
+	}
+
+	// An epoch this reader cannot describe is not an error here, unlike in
+	// internal/slate: the picture has already been admitted, budgeted and
+	// decoded, and throwing it away over the caption would be the wrong trade.
+	// What is left is a stream that says nothing, which means BT.601 limited.
+	space, valueRange = previewColour(colourOf(&IDR{Codec: api.CodecAVC}))
+	if space != yuv.BT601 || valueRange != yuv.LimitedRange {
+		t.Errorf("an undescribable epoch renders in %v at %v, want BT601 at LimitedRange",
+			space, valueRange)
 	}
 }

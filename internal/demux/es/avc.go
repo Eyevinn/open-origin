@@ -10,6 +10,7 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -21,8 +22,17 @@ const defaultMaxNALU = 8 << 20
 // through untouched: an access unit delimiter, an SEI message and a slice all
 // belong in the mdat, and a parser that dropped what it did not recognize would
 // be deciding what a decoder needs.
+//
+// SEI is the one type that is both read and copied. Two of its payload types
+// describe the init rather than the picture — the mastering display colour
+// volume and the content light level (DEMUX-13) — so a copy of each is lifted
+// into the epoch's records, while the NAL unit itself travels in the sample
+// exactly as the encoder framed it. That is a copy and not a move on purpose:
+// re-emitting an SEI NAL without one of its messages would rewrite bytes a
+// decoder has already accepted, to save forty of them per key frame.
 const (
 	nalSliceIDR = 5
+	nalSEI      = 6
 	nalSPS      = 7
 	nalPPS      = 8
 )
@@ -42,8 +52,9 @@ const lengthPrefix = 4
 type AVC struct {
 	maxNALU int
 
-	sps, pps  [][]byte
-	announced bool
+	sps, pps         [][]byte
+	mastering, light []byte
+	announced        bool
 }
 
 // NewAVC returns an AVC parser bounded by maxNALU bytes per NAL unit.
@@ -84,9 +95,10 @@ func (p *AVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, erro
 	}
 
 	var (
-		sps, pps [][]byte
-		idr      bool
-		size     int
+		sps, pps         [][]byte
+		mastering, light []byte
+		idr              bool
+		size             int
 	)
 	for _, nalu := range nalus {
 		switch nalu[0] & 0x1F {
@@ -94,6 +106,8 @@ func (p *AVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, erro
 			sps = append(sps, nalu)
 		case nalPPS:
 			pps = append(pps, nalu)
+		case nalSEI:
+			mastering, light = hdrSEI(api.CodecAVC, nalu, mastering, light)
 		case nalSliceIDR:
 			idr = true
 		}
@@ -113,7 +127,7 @@ func (p *AVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, erro
 		RandomAccess: idr,
 	}
 
-	sets, err := p.epoch(sps, pps)
+	sets, err := p.epoch(sps, pps, mastering, light)
 	if err != nil {
 		return nil, err
 	}
@@ -130,19 +144,40 @@ func (p *AVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, erro
 // set the packager cannot build an init from, and finding that out here — where
 // the failure names the bitstream — beats finding it out three stages later where
 // it names an init segment.
-func (p *AVC) epoch(sps, pps [][]byte) (*api.ParamSets, error) {
-	if len(sps) == 0 && len(pps) == 0 {
+//
+// The two HDR records are held to exactly the parameter sets' rule, which is
+// the consequence of AD-5 worth stating rather than discovering: they are
+// init-defining, so a stream that changes its mastering display mid-flight
+// opens a new Configuration — a new init, a new period, a discontinuity for
+// every player watching. That is the right answer, because the boxes describing
+// the old colour volume are in the old init and no player re-reads one, but it
+// is a real cost and an encoder that jitters its max-cll pays it.
+func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets, error) {
+	if len(sps) == 0 && len(pps) == 0 && mastering == nil && light == nil {
 		return nil, nil
 	}
 
 	// A change to one half is still a change, but a first epoch needs both: an
 	// init segment cannot be written from an SPS with no PPS.
-	next := struct{ sps, pps [][]byte }{sps: sps, pps: pps}
+	next := struct {
+		sps, pps         [][]byte
+		mastering, light []byte
+	}{sps: sps, pps: pps, mastering: mastering, light: light}
 	if len(next.sps) == 0 {
 		next.sps = p.sps
 	}
 	if len(next.pps) == 0 {
 		next.pps = p.pps
+	}
+	// The HDR records carry forward on the same rule and for the same reason: an
+	// encoder writes them on key frames only, so an access unit that carries
+	// none has not withdrawn them any more than one carrying no PPS has
+	// withdrawn the picture parameter set.
+	if next.mastering == nil {
+		next.mastering = p.mastering
+	}
+	if next.light == nil {
+		next.light = p.light
 	}
 	if len(next.sps) == 0 || len(next.pps) == 0 {
 		return nil, nil
@@ -153,14 +188,17 @@ func (p *AVC) epoch(sps, pps [][]byte) (*api.ParamSets, error) {
 	// orders it the same way.
 	if p.announced &&
 		slices.EqualFunc(next.sps, p.sps, bytes.Equal) &&
-		slices.EqualFunc(next.pps, p.pps, bytes.Equal) {
+		slices.EqualFunc(next.pps, p.pps, bytes.Equal) &&
+		bytes.Equal(next.mastering, p.mastering) &&
+		bytes.Equal(next.light, p.light) {
 		return nil, nil
 	}
 
 	for _, record := range next.sps {
-		// The bound comes first, and it is not a redundant check: mp4ff's parser
-		// allocates from a length field in the set without bounding it, so a
-		// crafted 30-byte set is an out-of-memory kill. See sps.go.
+		// The bound comes first, and at the v0.55.0 floor it was the only thing
+		// standing between a crafted 30-byte set and an out-of-memory kill.
+		// v0.56.0 bounds the same field upstream, so it is now this package's own
+		// refusal rather than the only one; sps.go says why that is worth keeping.
 		if err := checkSPSBounds(record); err != nil {
 			return nil, err
 		}
@@ -170,11 +208,49 @@ func (p *AVC) epoch(sps, pps [][]byte) (*api.ParamSets, error) {
 	}
 
 	p.sps, p.pps, p.announced = next.sps, next.pps, true
+	p.mastering, p.light = next.mastering, next.light
 
-	records := make([][]byte, 0, len(next.sps)+len(next.pps))
+	// The order is fixed and the fixed order is the point: internal/channel
+	// compares two epochs as ordered raw records (sameParamSets), so appending
+	// the HDR pair anywhere but after the picture parameter sets, or 144 before
+	// 137, would mint a Configuration on a stream that had not changed.
+	records := make([][]byte, 0, len(next.sps)+len(next.pps)+2)
 	records = append(records, next.sps...)
 	records = append(records, next.pps...)
+	records = hdrRecords(records, next.mastering, next.light)
 	return &api.ParamSets{Codec: api.CodecAVC, Records: records}, nil
+}
+
+// hdrSEI keeps the mastering display and content light level messages one SEI
+// NAL unit carries, letting a later NAL in the same access unit replace what an
+// earlier one said. Last wins rather than first, because that is what a decoder
+// does with two of the same message in one access unit, and because an encoder
+// that writes one twice means the second.
+//
+// It is in this file rather than beside the HEVC parser for splitAnnexB's
+// reason: the shared pieces of the two parsers live here, and the difference
+// between them is one argument.
+func hdrSEI(codec api.CodecID, nalu, mastering, light []byte) ([]byte, []byte) {
+	nextMastering, nextLight := paramsets.HDRSEIIn(codec, nalu)
+	if nextMastering != nil {
+		mastering = nextMastering
+	}
+	if nextLight != nil {
+		light = nextLight
+	}
+	return mastering, light
+}
+
+// hdrRecords appends whichever of the two HDR records an epoch has, in the one
+// order both parsers use: 137 and then 144, after every parameter set.
+func hdrRecords(records [][]byte, mastering, light []byte) [][]byte {
+	if mastering != nil {
+		records = append(records, mastering)
+	}
+	if light != nil {
+		records = append(records, light)
+	}
+	return records
 }
 
 // splitAnnexB splits a byte-stream-format access unit into its NAL units.

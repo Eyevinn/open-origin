@@ -1,0 +1,549 @@
+package preview
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image/jpeg"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/hi264/pkg/yuv"
+	h265 "github.com/Eyevinn/hi265/pkg/encode"
+	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/bits"
+	"github.com/Eyevinn/mp4ff/hevc"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The HEVC half of MON-4, which is the same four properties over a second
+// decoder. What is asserted here is what differs between the two codecs — the
+// budget read off a different sequence parameter set, the depth and the chroma
+// format hi265 will not reconstruct, the picture count hi265's entry point does
+// not bound — and not the machinery around the decode, which is one node-wide
+// mechanism and is asserted once, in decoder_test.go, through the work seam.
+
+// generatedHEVCIDR builds a synthetic HEVC access unit at the requested size, in
+// the shape the media path delivers one: the VPS/SPS/PPS epoch as bare records,
+// the IRAP slice as a length-prefixed sample.
+//
+// It is generatedIDR's sibling and the same picture — a different colour per
+// coding tree unit rather than a flat field, so a test that decodes it is
+// decoding something a real encoder would have spent bits on.
+//
+// The colour space is declared BT.709 rather than left unsaid, because for HEVC
+// that is the interesting case: hi265's frame carries no colour description of
+// its own, so a preview of an HEVC channel is rendered through whatever the SPS
+// VUI said, and a generator that said nothing would exercise only the default.
+func generatedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payload []byte) {
+	t.Helper()
+
+	ctuWidth, ctuHeight := (width+15)/16, (height+15)/16
+	params := h265.EncodeParams{
+		Width: ctuWidth * 16, Height: ctuHeight * 16, QP: 26,
+		ColorSpace: yuv.BT709, Range: yuv.LimitedRange,
+	}
+
+	sets, err := h265.GenerateVPSSPSPPS(params)
+	if err != nil {
+		t.Fatalf("generating a VPS/SPS/PPS triple: %v", err)
+	}
+	for _, kind := range []hevc.NaluType{hevc.NALU_VPS, hevc.NALU_SPS, hevc.NALU_PPS} {
+		found := hevc.ExtractNalusOfTypeFromByteStream(kind, sets, true)
+		if len(found) != 1 {
+			t.Fatalf("the generated triple carries %d NAL units of type %s, want 1", len(found), kind)
+		}
+		records = append(records, found...)
+	}
+
+	rows := make([][]byte, ctuHeight)
+	colors := yuv.ColorMap{}
+	for y := range rows {
+		row := make([]byte, ctuWidth)
+		for x := range row {
+			key := byte('a' + (x*7+y*13)%26)
+			row[x] = key
+			colors[key] = yuv.RGBToYCbCr(key*7, 255-key*5, key*11)
+		}
+		rows[y] = row
+	}
+	idr, err := h265.GenerateIDR(params,
+		&yuv.Grid{Chars: rows, Width: ctuWidth, Height: ctuHeight}, colors)
+	if err != nil {
+		t.Fatalf("generating an IDR: %v", err)
+	}
+
+	// The same annex-B splitter the AVC generator uses: mp4ff's per-type HEVC
+	// extractor takes a type, and what is wanted here is every NAL unit the
+	// picture is made of, in order.
+	for _, nalu := range avc.ExtractNalusFromByteStream(idr) {
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(nalu)))
+		payload = append(payload, nalu...)
+	}
+	return records, payload
+}
+
+// craftedHEVCSPS writes a sequence parameter set field by field, so that exactly
+// one of them can be poisoned while the rest stay conforming.
+//
+// It is written rather than spliced out of hi265's generated set because the
+// fields that matter here are exponential-Golomb coded: changing
+// log2_min_luma_coding_block_size_minus3 from 0 to 61 makes it ten bits longer
+// and shifts every field behind it, so a byte patch cannot express it and a bit
+// splice would be a second, less readable copy of this syntax.
+//
+// The syntax is ISO/IEC 23008-2 7.3.2.2 with the optional branches taken so that
+// none of them is entered: no conformance window, no sub-layers, no short-term
+// reference picture sets, no VUI, no extensions. That keeps the set a fixed
+// shape and every field below on the line that names it.
+func craftedHEVCSPS(width, height, log2MinCbMinus3, bitDepthMinus8, chromaFormat uint) []byte {
+	var out bytes.Buffer
+	// forbidden_zero_bit 0, nal_unit_type 33 (SPS_NUT), nuh_layer_id 0,
+	// nuh_temporal_id_plus1 1.
+	out.Write([]byte{0x42, 0x01})
+
+	w := bits.NewEBSPWriter(&out)
+	w.Write(0, 4) // sps_video_parameter_set_id
+	w.Write(0, 3) // sps_max_sub_layers_minus1
+	w.Write(1, 1) // sps_temporal_id_nesting_flag
+
+	// profile_tier_level(1, 0): general_profile_space, general_tier_flag,
+	// general_profile_idc, the thirty-two compatibility flags, the four
+	// constraint flags, forty-three reserved bits written in two halves because
+	// the writer takes at most thirty-two at a time, one more reserved bit, and
+	// general_level_idc.
+	w.Write(0, 2)
+	w.Write(0, 1)
+	w.Write(1, 5)
+	w.Write(1<<30, 32)
+	w.Write(1, 1)
+	w.Write(0, 1)
+	w.Write(0, 1)
+	w.Write(1, 1)
+	w.Write(0, 22)
+	w.Write(0, 21)
+	w.Write(0, 1)
+	w.Write(93, 8)
+
+	w.WriteExpGolomb(0)            // sps_seq_parameter_set_id
+	w.WriteExpGolomb(chromaFormat) // chroma_format_idc
+	if chromaFormat == 3 {
+		w.Write(0, 1) // separate_colour_plane_flag
+	}
+	w.WriteExpGolomb(width)          // pic_width_in_luma_samples
+	w.WriteExpGolomb(height)         // pic_height_in_luma_samples
+	w.Write(0, 1)                    // conformance_window_flag
+	w.WriteExpGolomb(bitDepthMinus8) // bit_depth_luma_minus8
+	w.WriteExpGolomb(bitDepthMinus8) // bit_depth_chroma_minus8
+	w.WriteExpGolomb(4)              // log2_max_pic_order_cnt_lsb_minus4
+	w.Write(1, 1)                    // sps_sub_layer_ordering_info_present_flag
+	w.WriteExpGolomb(1)              // sps_max_dec_pic_buffering_minus1[0]
+	w.WriteExpGolomb(0)              // sps_max_num_reorder_pics[0]
+	w.WriteExpGolomb(0)              // sps_max_latency_increase_plus1[0]
+	w.WriteExpGolomb(log2MinCbMinus3)
+	w.WriteExpGolomb(0) // log2_diff_max_min_luma_coding_block_size
+	w.WriteExpGolomb(0) // log2_min_luma_transform_block_size_minus2
+	w.WriteExpGolomb(3) // log2_diff_max_min_luma_transform_block_size
+	w.WriteExpGolomb(0) // max_transform_hierarchy_depth_inter
+	w.WriteExpGolomb(0) // max_transform_hierarchy_depth_intra
+	w.Write(0, 1)       // scaling_list_enabled_flag
+	w.Write(0, 1)       // amp_enabled_flag
+	w.Write(0, 1)       // sample_adaptive_offset_enabled_flag
+	w.Write(0, 1)       // pcm_enabled_flag
+	w.WriteExpGolomb(0) // num_short_term_ref_pic_sets
+	w.Write(0, 1)       // long_term_ref_pics_present_flag
+	w.Write(0, 1)       // sps_temporal_mvp_enabled_flag
+	w.Write(0, 1)       // strong_intra_smoothing_enabled_flag
+	w.Write(0, 1)       // vui_parameters_present_flag
+	w.Write(0, 1)       // sps_extension_present_flag
+	w.WriteRbspTrailingBits()
+	return out.Bytes()
+}
+
+// The parameter sets of internal/demux/testdata/capture-hevc-hdr10.ts, which is
+// libx265's Main 10 output at 1280x720 (#103), extracted through the independent
+// route the demux goldens use: ffmpeg remux, mp4ff readback.
+//
+// hdr10HEVCSPS is what makes the 10-bit refusal an assertion about a real
+// encoder's stream rather than about this file's ability to write one, and it is
+// the fuzz corpus's Main 10 seed. It is carried as bytes rather than read out of
+// that capture for the reason every fixture in this tree is carried as bytes: a
+// fixture shared between two packages is a fixture neither one can change. The
+// capture is where the *ingest* side's 10-bit claims are made and stays there.
+var (
+	hdr10HEVCVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+	}
+	hdr10HEVCSPS = []byte{
+		0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+		0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+		0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+	}
+	hdr10HEVCPPS = []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
+)
+
+// The parameter sets of internal/demux/testdata/capture-hevc.ts, as ffmpeg wrote
+// them, copied here for the reason every package in this tree keeps its own
+// literal fixture bytes. They are the fuzz corpus's real-encoder seed: hi265's
+// generator writes the smallest sets its own slices need, and these carry a
+// different profile, tier and level, a VUI, and the emulation-prevention
+// sequences that only a real set has.
+var (
+	captureHEVCVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x94, 0x09,
+	}
+	captureHEVCSPS = []byte{
+		0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x16,
+		0x59, 0x59, 0x64, 0x93, 0x2B, 0xC0, 0x5A, 0x02, 0x00, 0x00, 0x03, 0x00,
+		0x02, 0x00, 0x00, 0x03, 0x00, 0x32, 0x10,
+	}
+	captureHEVCPPS = []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
+)
+
+// poisonedHEVCIDR is a real HEVC access unit whose sequence parameter set has
+// been replaced by one that panics hi265, and it is the corpus entry #66 found
+// missing: the one input that reaches the decoding goroutine's recover with a
+// panic raised by a decoder rather than by a test.
+//
+// The poison is log2_min_luma_coding_block_size_minus3 = 61, which makes
+// CtbLog2SizeY 64. hi265 derives the coding tree block size as 1 << that
+// (internal/tiles/params.go:17), a shift of sixty-four leaves zero on a Go int,
+// and PicSizeInCtbs divides the picture width by it on the next line — an
+// integer divide by zero, raised inside DecodeNALUs on the first picture of the
+// access unit.
+//
+// Everything else about the set conforms, and that is the point of it: the
+// picture it declares is small enough to pass any budget these tests set, the
+// depth is eight and the chroma format 4:2:0, so nothing before hi265 has a
+// reason to refuse it. The pixel budget cannot catch this and is not supposed
+// to — a panic is what the recover is for, and the allocation bounds are for
+// what a recover cannot save a process from.
+func poisonedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payload []byte) {
+	t.Helper()
+
+	records, payload = generatedHEVCIDR(t, width, height)
+	for i, record := range records {
+		if hevc.GetNaluType(record[0]) == hevc.NALU_SPS {
+			records[i] = craftedHEVCSPS(uint(width), uint(height), 61, 0, 1)
+			return records, payload
+		}
+	}
+	t.Fatal("the generated HEVC epoch carries no sequence parameter set to poison")
+	return nil, nil
+}
+
+// hevcRecords replaces the sequence parameter set of a generated HEVC epoch,
+// leaving the VPS and the PPS the picture was coded against in place.
+func hevcRecords(t testing.TB, records [][]byte, sps []byte) [][]byte {
+	t.Helper()
+
+	out := make([][]byte, len(records))
+	copy(out, records)
+	for i, record := range out {
+		if hevc.GetNaluType(record[0]) == hevc.NALU_SPS {
+			out[i] = sps
+			return out
+		}
+	}
+	t.Fatal("the generated HEVC epoch carries no sequence parameter set to replace")
+	return nil
+}
+
+// --- The picture ------------------------------------------------------------
+
+// TestTheLatestHEVCIDRComesBackAsADecodableJPEG is the feature: bytes into the
+// cell, a JPEG out, at the channel's own resolution, over real hi265 rather than
+// the harness.
+func TestTheLatestHEVCIDRComesBackAsADecodableJPEG(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 320, 240)
+
+	cells := NewCells()
+	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+	cells.For("ch-a").Put(api.CodecHEVC, records, payload, epoch)
+
+	picture, err := d.JPEG(t.Context(), "ch-a")
+	if err != nil {
+		t.Fatalf("decoding a generated 320x240 HEVC IDR: %v", err)
+	}
+	if !picture.At.Equal(epoch) {
+		t.Errorf("the picture is stamped %v, want the access unit's arrival %v", picture.At, epoch)
+	}
+
+	image, err := jpeg.Decode(bytes.NewReader(picture.Bytes))
+	if err != nil {
+		t.Fatalf("the answer is not a JPEG: %v", err)
+	}
+	if got := image.Bounds(); got.Dx() != 320 || got.Dy() != 240 {
+		t.Errorf("the picture is %v, want 320x240", got)
+	}
+
+	// And Status says a picture is expected, which is what the operator page
+	// renders an <img> on. Before hi265 this channel was answered "unsupported"
+	// there and 501 on the wire.
+	if err := d.Status("ch-a"); err != nil {
+		t.Errorf("Status for an HEVC channel = %v, want nil", err)
+	}
+}
+
+// TestAnHEVCPictureIsRenderedThroughTheColourItsSPSDeclares pins the half of the
+// HEVC path that has no equivalent on the AVC side: hi265's frame carries no
+// colour description, so if nothing read the SPS VUI a BT.709 channel would be
+// rendered through BT.601 coefficients and be visibly wrong in the greens.
+//
+// The discriminator is the picture itself. One epoch declares BT.709 and one
+// declares nothing; both code the same samples, so a renderer that ignored the
+// VUI would produce two identical JPEGs.
+func TestAnHEVCPictureIsRenderedThroughTheColourItsSPSDeclares(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 64, 64)
+
+	declared, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: payload},
+		Budget{}.withDefaults())
+	if err != nil {
+		t.Fatalf("decoding the BT.709 epoch: %v", err)
+	}
+
+	// The same picture with the colour description taken out of the sequence
+	// parameter set, which is what a stream that declares nothing looks like.
+	silent, err := decodeHEVC(&IDR{
+		Codec:   api.CodecHEVC,
+		Records: hevcRecords(t, records, craftedHEVCSPS(64, 64, 0, 0, 1)),
+		Payload: payload,
+	}, Budget{}.withDefaults())
+	if err != nil {
+		t.Fatalf("decoding the epoch that declares no colour: %v", err)
+	}
+
+	if bytes.Equal(declared, silent) {
+		t.Error("a BT.709 epoch and one that declares no colour rendered identically; " +
+			"the SPS VUI is not being read, so every HEVC preview is BT.601")
+	}
+}
+
+// --- The refusals hi265's own limits produce --------------------------------
+
+// TestAnHEVCStreamHi265CannotReconstructIsRefusedByNameAndNotAsADecodeError is
+// the difference the runbook has to state: "no decoder for this codec" and "no
+// decoder at this depth" are two different answers, and only the second one
+// exists on a build that decodes HEVC.
+//
+// Both are ReasonUnsupported, so /preview.jpg answers 501 and the operator page
+// says a retry will not help. What separates them is the sentence, and the
+// sentence has to name the depth or the format — an operator told "hevc has no
+// in-process decoder" about a node that previews HEVC channels all day would
+// have been told something false.
+func TestAnHEVCStreamHi265CannotReconstructIsRefusedByNameAndNotAsADecodeError(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 64, 64)
+
+	for _, unsupported := range []struct {
+		what  string
+		sps   []byte
+		names string
+	}{
+		{"ten-bit", hdr10HEVCSPS, "10-bit luma"},
+		{"twelve-bit", craftedHEVCSPS(64, 64, 0, 4, 1), "12-bit luma"},
+		{"4:2:2", craftedHEVCSPS(64, 64, 0, 0, 2), "chroma_format_idc 2"},
+	} {
+		t.Run(unsupported.what, func(t *testing.T) {
+			cells := NewCells()
+			d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+			cells.For("ch-a").Put(api.CodecHEVC, hevcRecords(t, records, unsupported.sps), payload, epoch)
+
+			_, err := d.JPEG(t.Context(), "ch-a")
+			if err == nil {
+				t.Fatalf("a %s HEVC picture decoded on a node whose decoder is 8-bit 4:2:0", unsupported.what)
+			}
+			if !UnsupportedCodec(err) {
+				t.Fatalf("a %s HEVC picture was refused as %q, want %q: a 503 tells an operator to "+
+					"wait for a decode that will never succeed", unsupported.what, reasonOf(t, err),
+					ReasonUnsupported)
+			}
+			if !strings.Contains(err.Error(), unsupported.names) {
+				t.Errorf("the refusal does not name what is unsupported: %v", err)
+			}
+			if strings.Contains(err.Error(), "has no in-process decoder") {
+				t.Errorf("the refusal blames the codec rather than the stream: %v", err)
+			}
+		})
+	}
+}
+
+// TestAnOversizedHEVCPictureIsRefusedBeforeTheSliceIsDecoded is the AVC test of
+// the same name over the other codec, and it is written so that "before" is what
+// is asserted rather than assumed.
+//
+// The access unit carries a well-formed sequence parameter set for a picture
+// larger than the budget and a slice body corrupted past decoding. Read the
+// budget off the SPS first and the answer is `budget`; decode the slice first and
+// check the size afterwards — the mutation — and the answer comes from the
+// corrupt bytes instead.
+func TestAnOversizedHEVCPictureIsRefusedBeforeTheSliceIsDecoded(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 640, 368)
+	corrupt := bytes.Clone(payload)
+	for i := 7; i < len(corrupt); i++ {
+		corrupt[i] ^= 0xFF
+	}
+
+	budget := Budget{Deadline: time.Second, MaxPixels: 320 * 240}
+	_, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: corrupt}, budget)
+	if err == nil {
+		t.Fatal("a 640x368 picture was admitted under a 320x240 budget")
+	}
+	if got := reasonOf(t, err); got != ReasonBudget {
+		t.Fatalf("an oversized picture was refused as %q, want %q — the size was read after the slice "+
+			"was decoded, not before", got, ReasonBudget)
+	}
+
+	// And the same bytes under a budget that admits them get past this package
+	// and fail inside hi265, which is what makes the discriminator above
+	// meaningful rather than a refusal that happens to carry the right name. The
+	// recover is this test's own because decodeHEVC is being called directly:
+	// in production it runs on the goroutine that has one.
+	budget.MaxPixels = defaultMaxPixels
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				t.Logf("the corrupted slice panicked inside hi265: %v", recovered)
+			}
+		}()
+		if _, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: corrupt},
+			budget); err == nil {
+			t.Error("a corrupted slice decoded cleanly, so the test above cannot tell the two paths apart")
+		}
+	}()
+}
+
+// TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture is the bound hi265's entry
+// point does not provide.
+//
+// hi264 has DecodeAVC, which returns at the first IDR. hi265 has only
+// DecodeNALUs, which decodes every picture in the list and appends a frame for
+// each — so a crafted access unit carrying a thousand pictures would allocate a
+// thousand frames under a budget that measured one. The discriminator is two
+// concatenated pictures of a size the budget admits singly: refused, rather than
+// decoded down to the first.
+func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 320, 240)
+
+	two := append(bytes.Clone(payload), payload...)
+	_, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: two},
+		Budget{}.withDefaults())
+	if err == nil {
+		t.Fatal("an access unit declaring two pictures was decoded; hi265 allocated a frame for each")
+	}
+	if got := reasonOf(t, err); got != ReasonBudget {
+		t.Errorf("an access unit of two pictures was refused as %q, want %q", got, ReasonBudget)
+	}
+
+	// One picture still decodes, so the bound is on the count and not on the
+	// payload being longer than the generator's.
+	if _, err := decodeHEVC(&IDR{Codec: api.CodecHEVC, Records: records, Payload: payload},
+		Budget{}.withDefaults()); err != nil {
+		t.Errorf("one picture was refused by the picture-count bound: %v", err)
+	}
+
+	// And the second picture counts even when it is not a random-access one,
+	// which is the difference between a bound and the appearance of one. hi265
+	// allocates a frame for a trailing picture exactly as it does for an IRAP, so
+	// a count that looked only at the IRAP segments would let one IDR and a
+	// thousand trailing segments through a budget that measured a single frame.
+	// Retyping the second copy to TRAIL_R says it: nothing past the NAL unit
+	// header and its first payload byte is read before the refusal.
+	trailing := bytes.Clone(payload)
+	nalus, err := splitNALUs(trailing)
+	if err != nil {
+		t.Fatalf("walking the generated access unit: %v", err)
+	}
+	nalus[0][0] = nalus[0][0]&0x81 | byte(hevc.NALU_TRAIL_R)<<1
+
+	_, err = decodeHEVC(&IDR{
+		Codec:   api.CodecHEVC,
+		Records: records,
+		Payload: append(bytes.Clone(payload), trailing...),
+	}, Budget{}.withDefaults())
+	if err == nil {
+		t.Fatal("an IRAP followed by a trailing picture was decoded; hi265 allocates a frame for each")
+	}
+	if got := reasonOf(t, err); got != ReasonBudget {
+		t.Errorf("an IRAP followed by a trailing picture was refused as %q, want %q", got, ReasonBudget)
+	}
+}
+
+// --- The recover arm, driven by a real decoder ------------------------------
+
+// TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped is #66's
+// missing measurement at unit scale, and the reason the soak's panic bucket is
+// no longer empty.
+//
+// Until this existed, every assertion about the recover boundary was driven by a
+// work function that panicked because a test told it to. That proves containment
+// and nothing about reachability: it leaves open the possibility that no
+// bitstream can reach the boundary at all, which is what #66 suspected of hi264
+// and what turns out to be false of hi265. These bytes are a conforming access
+// unit with one sequence-parameter-set field poisoned; they pass the codec gate,
+// the framing walk, the depth and chroma checks and the pixel budget, and they
+// raise an integer divide by zero inside hi265's own picture setup.
+//
+// What is asserted is the whole boundary: the panic becomes a counted failure
+// under ReasonPanic, no picture comes back, nothing escapes to the caller, and
+// the decode permit is returned — a recover that dropped the permit would leave
+// /preview.jpg dead node-wide, which is the failure mode MON-4 names as the
+// worst of them because a hang looks exactly like a healthy quiet node.
+func TestACraftedParameterSetPanicsInsideHi265AndIsCountedNotEscaped(t *testing.T) {
+	records, payload := poisonedHEVCIDR(t, 64, 64)
+
+	cells := NewCells()
+	d := New(Options{Cells: cells, Clock: timing.NewScriptedClock(epoch)})
+	cells.For("ch-a").Put(api.CodecHEVC, records, payload, epoch)
+
+	picture, err := d.JPEG(t.Context(), "ch-a")
+	if err == nil {
+		t.Fatal("the poisoned access unit decoded; it can no longer measure the recover boundary")
+	}
+	if got := reasonOf(t, err); got != ReasonPanic {
+		t.Fatalf("a panic inside hi265 was reported as %q, want %q: %v", got, ReasonPanic, err)
+	}
+	if picture.Bytes != nil {
+		t.Error("a panicking decode still produced an image")
+	}
+	if labels := gatheredReasons(t, d); len(labels) != 1 || labels[0] != string(ReasonPanic) {
+		t.Errorf("the failure counter recorded %v, want one sample under %q", labels, ReasonPanic)
+	}
+
+	// The permit came back. A second channel with ordinary bytes proves it,
+	// because a leaked permit is indistinguishable from a slow decode until
+	// something else asks for one.
+	avcRecords, avcPayload := generatedIDR(t, 64, 64)
+	cells.For("ch-b").Put(api.CodecAVC, avcRecords, avcPayload, epoch)
+	if _, err := d.JPEG(t.Context(), "ch-b"); err != nil {
+		t.Fatalf("the decode after a panic failed: %v — the panicking goroutine kept the decode permit", err)
+	}
+}
+
+// truncatedHEVCPayload keeps the first eighth of an access unit's first NAL unit
+// and rewrites its length prefix, so the sample still walks cleanly in front of
+// hi265 and hi265 runs out of slice data partway through the picture.
+//
+// It is what makes an HEVC corpus entry fail *inside* the decoder rather than in
+// front of it, and corrupting the payload is not. An arithmetic decoder turns any
+// bit pattern into some sequence of syntax elements, so a garbled slice
+// reconstructs a garbled picture and hi265 returns it without complaint. Both
+// were measured on the 32x32 picture the soak uses: a full XOR of the slice body
+// decoded, and so did a cut to half of it — four coding tree blocks are easily
+// covered by nonsense. An eighth is short enough that they are not, which is the
+// condition hi265 actually reports.
+func truncatedHEVCPayload(t testing.TB, payload []byte) []byte {
+	t.Helper()
+
+	nalus, err := splitNALUs(payload)
+	if err != nil {
+		t.Fatalf("walking the generated HEVC access unit: %v", err)
+	}
+	head := nalus[0][:len(nalus[0])/8]
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(head))), head...)
+}

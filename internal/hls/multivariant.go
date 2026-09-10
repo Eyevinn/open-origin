@@ -145,6 +145,10 @@ func appendVideoVariant(
 	if err != nil {
 		return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
 	}
+	colour, err := paramsets.VideoColour(ref.ParamSets)
+	if err != nil {
+		return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
+	}
 
 	params := m3u8.VariantParams{
 		Bandwidth: uint32(bandwidthOf(in, ref, timing.NominalVideoBandwidth(width, height, in.Grid.FrameRate)) +
@@ -152,6 +156,7 @@ func appendVideoVariant(
 		Codecs:     strings.Join(append([]string{codec}, group.codecs...), ","),
 		Resolution: fmt.Sprintf("%dx%d", width, height),
 		FrameRate:  rate(in.Grid.FrameRate),
+		VideoRange: videoRange(colour),
 	}
 	if average, known := averageOf(in, ref); known && group.averageKnown {
 		params.AverageBandwidth = uint32(average + group.average)
@@ -162,6 +167,64 @@ func appendVideoVariant(
 	}
 	playlist.Append(mediaPlaylistURI(ref.Track), nil, params)
 	return nil
+}
+
+// The three transfer characteristics an EXT-X-STREAM-INF can name a range for,
+// as ISO/IEC 23091-2 Table 3 numbers them. 16 is SMPTE ST 2084, the perceptual
+// quantiser; 18 is ARIB STD-B67, hybrid log-gamma. Every other code point —
+// BT.709's 1, BT.601's 6, the unspecified 2 this repository infers for a stream
+// that described nothing — is standard dynamic range as far as a client is
+// concerned, and there is no fourth spelling to fall through to.
+//
+// They are named rather than written as literals at the comparison because a
+// bare 16 in a switch is a number a later reader has to look up, and the two
+// that matter here are one digit apart.
+const (
+	transferPQ  = 16
+	transferHLG = 18
+)
+
+// videoRange is the VIDEO-RANGE attribute a rendition's EXT-X-STREAM-INF
+// carries, derived from the transfer characteristics its sequence parameter set
+// declared (PKG-13).
+//
+// It is written on every variant, not only on an HDR one. The HLS Authoring
+// Specification requires the attribute whenever the rendition is not SDR and
+// permits it otherwise, so an SDR ladder could lawfully stay silent — but a
+// player reading a variant with no VIDEO-RANGE has to assume SDR, and a ladder
+// that says so out loud costs eleven bytes and removes the assumption. It also
+// removes a whole class of bug from this renderer: an attribute written only on
+// the HDR path is an attribute whose absence is ambiguous between "this stream
+// is SDR" and "this renderer did not look".
+//
+// The mapping is keyed on the transfer function alone, which is what Apple's
+// three values enumerate — the primaries and the matrix say which colour volume
+// and which Y'CbCr conversion, not which range. A BT.2020 stream on a BT.709
+// transfer is a wide-gamut SDR stream, and it is SDR here.
+//
+// Nothing consults Colour.Present, and that is deliberate rather than an
+// oversight of the trap #104 recorded: paramsets.VideoColour already substitutes
+// the standard's inferred 2 for the 0 mp4ff leaves behind a clear
+// colour_description_present_flag, and 2 is neither 16 nor 18, so a stream that
+// described no colour lands on SDR through the same branch as one that described
+// BT.709. Present matters to a caller that must tell a stated value from an
+// inferred one; this one must not, because there is no third answer to give.
+//
+// It is not a claim about the ladder as a whole. A Configuration mixing a PQ
+// rendition with an SDR one would render two different values here and this
+// renderer would not object; one range per channel is the assumption, stated in
+// the user guide rather than enforced in code, because the enforcement would
+// have to live in the configuration loader and refuse a ladder nobody has asked
+// for.
+func videoRange(colour paramsets.Colour) string {
+	switch colour.Transfer {
+	case transferPQ:
+		return "PQ"
+	case transferHLG:
+		return "HLG"
+	default:
+		return "SDR"
+	}
 }
 
 // appendAudioVariants makes each audio track a variant of its own, which is what

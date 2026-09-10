@@ -112,6 +112,12 @@ type Options struct {
 // renders what the operator now asks for and the table stays one entry per
 // channel rather than one per generation.
 type Slates struct {
+	// log is the node's logger, handed to every generator this table builds.
+	// internal/slate has exactly one thing to say — an HEVC Configuration whose
+	// appearance it had to degrade — and this is the only place a node's logger
+	// and an operator's appearance are both in scope.
+	log *slog.Logger
+
 	mu    sync.Mutex
 	built map[api.ChannelID]slateEntry
 }
@@ -124,8 +130,11 @@ type slateEntry struct {
 	generator  api.SlateGenerator
 }
 
-// NewSlates returns an empty table.
-func NewSlates() *Slates { return &Slates{built: map[api.ChannelID]slateEntry{}} }
+// NewSlates returns an empty table logging to log. Nil discards, which is what
+// a box-level test wants and what Options.Logger means everywhere else here.
+func NewSlates(log *slog.Logger) *Slates {
+	return &Slates{log: log, built: map[api.ChannelID]slateEntry{}}
+}
 
 // For returns the generator a channel fills with, building it on first sight.
 //
@@ -141,7 +150,7 @@ func (s *Slates) For(id api.ChannelID, cfg config.ChannelConfig) api.SlateGenera
 	if entry, built := s.built[id]; built && entry.appearance == appearance {
 		return entry.generator
 	}
-	generator := slate.New(slateAppearance(appearance))
+	generator := slate.New(slateAppearance(appearance, s.log))
 	s.built[id] = slateEntry{appearance: appearance, generator: generator}
 	return generator
 }
@@ -154,7 +163,7 @@ func (s *Slates) For(id api.ChannelID, cfg config.ChannelConfig) api.SlateGenera
 func Stages(o Options) hub.Stages {
 	slates := o.Slates
 	if slates == nil {
-		slates = NewSlates()
+		slates = NewSlates(o.Logger)
 	}
 	return func(stage hub.StageOptions) (hub.Source, hub.Sink) {
 		var report monitor.Reporter
@@ -287,12 +296,17 @@ func declaredSize(resolution string) (width, height int) {
 // api.SlateTarget, which is what makes slate and live share one init (GEN-4).
 // What is here is only what an operator authored.
 //
+// The logger is the one argument that is not an operator's authoring. It travels
+// with the appearance because this is where the two meet: internal/slate degrades
+// an HEVC appearance it cannot draw and says so once per Configuration, and a
+// line nobody can see is a degrade nobody can diagnose.
+//
 // A colour that is not six hex digits behind a hash reaches this as black. The
 // loader has already refused it by name (#3), so this is the belt rather than the
 // rule — and a slate that renders black is a better answer to an impossible value
 // than one that refuses to render at all on a channel whose input has just died.
-func slateAppearance(a config.FillerAppearance) slate.Options {
-	o := slate.Options{}
+func slateAppearance(a config.FillerAppearance, log *slog.Logger) slate.Options {
+	o := slate.Options{Logger: log}
 	if a.Pattern == "color" {
 		o.Pattern = slate.PatternSolid
 		o.Colour = parseColour(a.Color)
@@ -390,6 +404,7 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 				width:    width,
 				height:   height,
 				channels: declared.Channels,
+				codec:    declared.Codec,
 				// The declared bitrate travels no other way. It is not in the
 				// stream and not in the boxes, so if it is dropped here the
 				// manifest states a heuristic and nothing says so.

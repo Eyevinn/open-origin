@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	// The HDR step below renders a multivariant playlist through the same
+	// registry the origin renders through, so the renderer has to be linked
+	// into the test binary. internal/hls registers itself at init and is
+	// imported for that alone.
+	_ "github.com/Eyevinn/fluxpackr/internal/hls"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // macos_live_test.go composes §6.1's seven steps -- the Darwin multicast
@@ -389,6 +397,478 @@ func runHLSReport(t *testing.T, reportDir, jsonPath string) macosStep {
 		detail = fmt.Sprintf("hlsreport rendered %d Must Fix Issues: %s", len(findings), strings.Join(findings, " | "))
 	}
 	return macosStep{Name: "4-hlsreport", Verdict: verdict, Detail: detail, Commands: []string{command}, Evidence: map[string]any{"htmlPath": htmlPath, "findings": findings}}
+}
+
+// --- step 4b: colour signalling ------------------------------------------
+
+// videoRangeMention is how either Apple tool would name the attribute if it had
+// anything to say about it. Case-insensitive and deliberately loose about the
+// separator: the subject here is "did a tool raise VIDEO-RANGE", and a finding
+// phrased in a way a narrower pattern missed would be a false pass on the one
+// question being asked.
+var videoRangeMention = regexp.MustCompile(`(?i)VIDEO[-_ ]?RANGE`)
+
+// validatorMessages collects every message mediastreamvalidator's report
+// carries, wherever it carries it.
+//
+// The walk is recursive for the reason hack/conformance/msvverdict.py's is: the
+// multivariant's own findings sit at .messages, and a per-segment finding sits
+// at .variants[].discontinuities[].segments[].messages[], and a top-level scan
+// misses most of a real report.
+//
+// Scanning the messages rather than the whole document is the correction a first
+// run of this step forced, and it is worth recording. The raw JSON was scanned
+// for the attribute's name and the scan hit -- on `"videoRangeKey" : "PQ"`,
+// which is mediastreamvalidator *recording* that the variant declared PQ. That
+// is the opposite of a complaint: it is Apple's own tool reading this
+// packager's attribute back correctly, and grading it as a finding would fail
+// the lane on its own best piece of evidence.
+func validatorMessages(node any) []string {
+	switch value := node.(type) {
+	case map[string]any:
+		var found []string
+		for key, child := range value {
+			if key == "messages" {
+				if list, ok := child.([]any); ok {
+					for _, entry := range list {
+						if text, err := json.Marshal(entry); err == nil {
+							found = append(found, string(text))
+						}
+					}
+					continue
+				}
+			}
+			found = append(found, validatorMessages(child)...)
+		}
+		sort.Strings(found)
+		return found
+	case []any:
+		var found []string
+		for _, child := range value {
+			found = append(found, validatorMessages(child)...)
+		}
+		return found
+	default:
+		return nil
+	}
+}
+
+// videoRangeFindings is every place either tool complained about the attribute:
+// mediastreamvalidator's own messages and hlsreport's Must Fix headings. An
+// empty result is the claim both steps below are making.
+func videoRangeFindings(report, html []byte) []string {
+	var raised []string
+	var document any
+	if err := json.Unmarshal(report, &document); err == nil {
+		for _, message := range validatorMessages(document) {
+			if videoRangeMention.MatchString(message) {
+				raised = append(raised, "mediastreamvalidator: "+message)
+			}
+		}
+	}
+	for _, finding := range parseHLSReportMustFix(string(html)) {
+		if videoRangeMention.MatchString(finding) {
+			raised = append(raised, "hlsreport: "+finding)
+		}
+	}
+	return raised
+}
+
+// videoRangeKeyIn is what mediastreamvalidator itself made of the attribute.
+// The tool stores one videoRangeKey per variant, so a report carrying the
+// expected word is the strongest evidence this step can produce: not "nothing
+// objected", but "Apple's parser read it and agreed what it said".
+func videoRangeKeyIn(report []byte, want string) bool {
+	return bytes.Contains(report, []byte(`"videoRangeKey" : "`+want+`"`))
+}
+
+// runVideoRangeInTheLiveLadder grades PKG-13's SDR half against the ladder this
+// lane is already running, at no extra cost: the origin is up, the validator has
+// already read it, and hlsreport has already rendered its report.
+//
+// Two things are asserted and they are not the same claim. That every variant
+// states VIDEO-RANGE is about this build -- the attribute is written on SDR
+// renditions too, where the HLS Authoring Specification only permits it, so that
+// a reader can tell "this rendition is SDR" from "whatever produced this
+// playlist did not look". That neither Apple tool mentioned it is about the
+// attribute being *accepted*: mediastreamvalidator reads every EXT-X-STREAM-INF
+// attribute it knows and reports the ones it disagrees with, and hlsreport holds
+// the Authoring Specification's own rules about when the attribute is required.
+//
+// The scan is over the tools' own artefacts rather than over their console
+// output, for the reason Makefile:conformance already documents: both exit 0
+// while printing must-fix issues, so the report is the evidence and the exit
+// status is not.
+//
+// It is not evidence about HDR. The ladder this lane runs is 8-bit AVC with no
+// colour description, so every variant here reads SDR; the PQ half is the step
+// below, which brings its own media.
+func runVideoRangeInTheLiveLadder(t *testing.T, h *Harness, jsonPath, htmlPath string) macosStep {
+	t.Helper()
+	const name = "4b-video-range-in-the-live-ladder"
+
+	body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/index.m3u8")
+	if err != nil || status != 200 {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail: fmt.Sprintf("the origin did not serve a multivariant playlist to read: status %d, err %v", status, err),
+		}
+	}
+
+	var missing []string
+	variants := 0
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
+			continue
+		}
+		variants++
+		if !strings.Contains(line, "VIDEO-RANGE=SDR") {
+			missing = append(missing, line)
+		}
+	}
+	if variants == 0 {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail: "the multivariant playlist this lane served names no variant at all", Evidence: string(body),
+		}
+	}
+	if len(missing) > 0 {
+		return macosStep{
+			Name: name, Verdict: verdictMeasuredNotPassed,
+			Detail:   fmt.Sprintf("%d of %d variants state no VIDEO-RANGE: %s", len(missing), variants, strings.Join(missing, " | ")),
+			Evidence: string(body),
+		}
+	}
+
+	if jsonPath == "" {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail:   "the conformance step produced no validator report to read the attribute out of",
+			Evidence: map[string]any{"variants": variants, "playlist": string(body)},
+		}
+	}
+	report, readErr := os.ReadFile(jsonPath)
+	if readErr != nil {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail: "the validator's report is unreadable: " + readErr.Error(),
+		}
+	}
+	html, _ := os.ReadFile(htmlPath)
+
+	raised := videoRangeFindings(report, html)
+	evidence := map[string]any{
+		"variants": variants, "playlist": string(body), "raised": raised,
+		"validatorReadItBack": videoRangeKeyIn(report, "SDR"),
+	}
+	if len(raised) > 0 {
+		return macosStep{
+			Name: name, Verdict: verdictMeasuredNotPassed,
+			Detail:   fmt.Sprintf("an Apple tool raised the attribute %d times: %s", len(raised), strings.Join(raised, " | ")),
+			Evidence: evidence,
+		}
+	}
+	if !videoRangeKeyIn(report, "SDR") {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail:   "no Apple tool complained, but the validator's report records no videoRangeKey either -- nothing here proves the attribute was read rather than skipped",
+			Evidence: evidence,
+		}
+	}
+	return macosStep{
+		Name: name, Verdict: verdictPassed,
+		Detail:   fmt.Sprintf("all %d variants state VIDEO-RANGE=SDR, mediastreamvalidator read it back as videoRangeKey SDR, and neither tool raised a message about it", variants),
+		Evidence: evidence,
+	}
+}
+
+// --- step 4c: the HDR ladder ---------------------------------------------
+
+// hdrCapture is the 10-bit Main 10 PQ transport stream #103 produced with
+// libx265, and hdrParamSets is that capture's own VPS, SPS and PPS. They are a
+// pair on purpose: the multivariant playlist this step validates is rendered
+// from the parameter sets, and the media the validator downloads is remuxed from
+// the capture, so the codec string, the resolution and the colour volume a
+// player reads are derived from the very bitstream it then decodes. A ladder
+// whose declaration came from one stream and whose media came from another would
+// be a conformance run about nothing.
+//
+// The literal is a third copy -- internal/hls and internal/dash carry it too --
+// under this tree's rule that a fixture shared between packages is a fixture no
+// one package can change.
+const hdrCapture = "capture-hevc-hdr10.ts"
+
+var hdrParamSets = api.ParamSets{
+	Codec: api.CodecHEVC,
+	Records: [][]byte{
+		{
+			0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+			0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+		},
+		{
+			0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+			0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+			0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+			0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+		},
+		{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40},
+	},
+}
+
+// runHDRConformance puts Apple's two tools over a PQ ladder, which is the half
+// of PKG-13 the running channel cannot show: every committed capture this
+// harness can feed is 8-bit and describes no colour, and a mixed-range ladder is
+// not a supported configuration, so an HDR variant cannot simply be added to the
+// lane's own channel.
+//
+// It builds one instead, and the shape is chosen so that what is under test is
+// this repository's renderer rather than ffmpeg's:
+//
+//	index.m3u8   rendered by internal/hls through api.RenderManifest -- the same
+//	             pure function the origin calls, over the capture's own
+//	             parameter sets, so it states hvc1.2.4, 1280x720 and
+//	             VIDEO-RANGE=PQ
+//	v720.m3u8    ffmpeg's, over segments remuxed from the capture with -c copy,
+//	             so the bitstream the validator downloads is libx265's own
+//	             10-bit PQ output and not a re-encode
+//
+// A validator reading that tree checks a declaration this packager made against
+// media it did not, which is the only arrangement in which "mediastreamvalidator
+// raises nothing about VIDEO-RANGE=PQ" means anything. Declaring PQ over SDR
+// media would be a finding the tool is right to raise, and declaring it over
+// media we also produced would be checking our encoder against our decoder --
+// #103's own argument for why the capture exists.
+//
+// It needs no node and no harness. That is deliberate: the composed lane holds
+// one long-lived node, and a second one brought up beside it would contend for
+// ports and CPU with the measurement this whole report exists to take.
+//
+// The grade is on the attribute and on nothing else. Both tools have standing
+// advisories about a playlist ffmpeg wrote -- no I-frame playlist, no
+// EXT-X-INDEPENDENT-SEGMENTS -- which are facts about the fixture rather than
+// about this build, so every message either tool produces is recorded as
+// evidence and only a message naming VIDEO-RANGE is a finding.
+func runHDRConformance(t *testing.T, reportDir string, timeoutSeconds int) macosStep {
+	t.Helper()
+	const name = "4c-hdr-video-range"
+
+	root := filepath.Join(reportDir, "hdr")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return macosStep{Name: name, Verdict: verdictInconclusiveHarness, Detail: "could not make the HDR ladder's directory: " + err.Error()}
+	}
+	capture := filepath.Join(repoRoot(t), "internal", "demux", "testdata", hdrCapture)
+	if _, err := os.Stat(capture); err != nil {
+		return macosStep{Name: name, Verdict: verdictInconclusiveHarness, Detail: "the HDR capture is not where it should be: " + err.Error()}
+	}
+
+	// -c copy: the segments carry libx265's bytes, so the parameter sets the
+	// playlist is rendered from are the parameter sets in the media.
+	//
+	// -tag:v hvc1 is not cosmetic. ffmpeg's fMP4 muxer writes an hev1 sample
+	// entry by default, this packager writes hvc1 (internal/packager/init.go),
+	// and mediastreamvalidator compares the playlist's codec string against the
+	// sample entry and reports "Playlist codec type doesn't match content codec
+	// type" when they differ -- measured, on the first run of this step. That
+	// would be a real finding about a fixture ffmpeg built and no finding at all
+	// about this build, which is exactly the kind of noise that gets a
+	// conformance step ignored.
+	ffmpegArgs := []string{
+		"-hide_banner", "-loglevel", "error", "-y", "-i", capture, "-c", "copy",
+		"-tag:v", "hvc1",
+		"-f", "hls", "-hls_segment_type", "fmp4", "-hls_playlist_type", "vod",
+		"-hls_time", "2", "-hls_list_size", "0",
+		"-hls_fmp4_init_filename", "v720-init.mp4",
+		"-hls_segment_filename", filepath.Join(root, "v720-%d.m4s"),
+		filepath.Join(root, "v720.m3u8"),
+	}
+	ffmpegCommand := "ffmpeg " + strings.Join(ffmpegArgs, " ")
+	remux := exec.Command("ffmpeg", ffmpegArgs...)
+	var remuxOut bytes.Buffer
+	remux.Stdout, remux.Stderr = &remuxOut, &remuxOut
+	if err := remux.Run(); err != nil {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail:   "ffmpeg could not remux the HDR capture into an fMP4 rendition: " + err.Error(),
+			Commands: []string{ffmpegCommand}, Evidence: remuxOut.String(),
+		}
+	}
+
+	peak, err := peakSegmentBitrate(root, 2*time.Second)
+	if err != nil {
+		return macosStep{Name: name, Verdict: verdictInconclusiveHarness, Detail: err.Error(), Commands: []string{ffmpegCommand}}
+	}
+
+	playlist, err := renderHDRMultivariant(peak)
+	if err != nil {
+		return macosStep{Name: name, Verdict: verdictInconclusiveHarness, Detail: "the HDR multivariant playlist did not render: " + err.Error()}
+	}
+	if err := os.WriteFile(filepath.Join(root, "index.m3u8"), playlist, 0o644); err != nil {
+		return macosStep{Name: name, Verdict: verdictInconclusiveHarness, Detail: "could not write the HDR multivariant playlist: " + err.Error()}
+	}
+	if !strings.Contains(string(playlist), "VIDEO-RANGE=PQ") {
+		return macosStep{
+			Name: name, Verdict: verdictMeasuredNotPassed,
+			Detail:   "the renderer did not state VIDEO-RANGE=PQ for a stream whose VUI declares transfer 16",
+			Evidence: string(playlist),
+		}
+	}
+
+	base, stop, err := serveDirectory(root)
+	if err != nil {
+		return macosStep{Name: name, Verdict: verdictInconclusiveHarness, Detail: "could not serve the HDR ladder: " + err.Error()}
+	}
+	defer stop()
+
+	jsonPath := filepath.Join(root, "hdr.json")
+	msvArgs := []string{"--timeout", strconv.Itoa(timeoutSeconds), "--validation-data-path", jsonPath, base + "/index.m3u8"}
+	msvCommand := "mediastreamvalidator " + strings.Join(msvArgs, " ")
+	msv := exec.Command("mediastreamvalidator", msvArgs...)
+	var msvOut bytes.Buffer
+	msv.Stdout, msv.Stderr = &msvOut, &msvOut
+	// The exit status is deliberately ignored: 1.24.5 exits 0 over a report full
+	// of must-fix issues, which is why hack/conformance/msvverdict.py exists at
+	// all. The report is the evidence.
+	_ = msv.Run()
+	report, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail:   "mediastreamvalidator wrote no report over the HDR ladder: " + err.Error(),
+			Commands: []string{ffmpegCommand, msvCommand}, Evidence: msvOut.String(),
+		}
+	}
+
+	htmlPath := filepath.Join(root, "hlsreport.html")
+	reportArgs := []string{"-R", "all", "-o", htmlPath, jsonPath}
+	reportCommand := "hlsreport " + strings.Join(reportArgs, " ")
+	hlsreport := exec.Command("hlsreport", reportArgs...)
+	var reportOut bytes.Buffer
+	hlsreport.Stdout, hlsreport.Stderr = &reportOut, &reportOut
+	_ = hlsreport.Run()
+	html, _ := os.ReadFile(htmlPath)
+
+	commands := []string{ffmpegCommand, msvCommand, reportCommand}
+	raised := videoRangeFindings(report, html)
+	evidence := map[string]any{
+		"declared":            strings.TrimSpace(string(playlist)),
+		"peakBitrate":         peak,
+		"jsonPath":            jsonPath,
+		"htmlPath":            htmlPath,
+		"validatorConsole":    msvOut.String(),
+		"raised":              raised,
+		"validatorReadItBack": videoRangeKeyIn(report, "PQ"),
+		"mustFix":             parseHLSReportMustFix(string(html)),
+	}
+	if len(raised) > 0 {
+		return macosStep{
+			Name: name, Verdict: verdictMeasuredNotPassed,
+			Detail:   fmt.Sprintf("an Apple tool raised VIDEO-RANGE over the PQ ladder %d times: %s", len(raised), strings.Join(raised, " | ")),
+			Commands: commands, Evidence: evidence,
+		}
+	}
+	if !videoRangeKeyIn(report, "PQ") {
+		return macosStep{
+			Name: name, Verdict: verdictInconclusiveHarness,
+			Detail:   "the validator raised nothing, and also recorded no videoRangeKey PQ -- a silent report is not the same as a report about this attribute",
+			Commands: commands, Evidence: evidence,
+		}
+	}
+	return macosStep{
+		Name: name, Verdict: verdictPassed,
+		Detail:   "mediastreamvalidator read a VIDEO-RANGE=PQ ladder over libx265's own 10-bit media, recorded videoRangeKey PQ, and neither it nor hlsreport raised a message about the attribute",
+		Commands: commands, Evidence: evidence,
+	}
+}
+
+// renderHDRMultivariant renders the PQ ladder's multivariant playlist through
+// the registry, which is the path the origin takes -- api.ManifestInput is the
+// renderer's whole input and there is no clock, no store and no channel behind
+// it, so a lane test can build one as cheaply as a unit test can.
+//
+// The declared bandwidth is what the segments actually weighed rather than a
+// round number, because an under-declared BANDWIDTH is a MUST-fix finding
+// mediastreamvalidator measures directly and would mask the one this step is
+// looking for.
+func renderHDRMultivariant(peak int) ([]byte, error) {
+	epoch := time.Unix(0, 0).UTC()
+	grid := api.GridConfig{
+		SegmentDuration:   480000,
+		Timescale:         240000,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: epoch,
+	}
+	now := time.Now().UTC()
+	body, _, err := api.RenderManifest(api.ManifestInput{
+		Grid: grid,
+		Inits: map[api.TrackID]api.InitRef{
+			"v720": {Track: "v720", Version: 1, ParamSets: hdrParamSets, Bandwidth: peak},
+		},
+		Events: []api.TimelineEvent{
+			api.ConfigurationOpened{ConfigID: 1, Grid: grid, Tracks: []api.TrackID{"v720"}, Opened: epoch},
+			api.IntervalOpened{ConfigID: 1, IntervalID: 1, Anchor: api.TimingAnchor{PTS: 0, At: epoch}, Opened: epoch},
+		},
+		Window:   api.Window{From: epoch},
+		Protocol: api.ProtocolHLS,
+		NowMS:    now.UnixMilli(),
+	})
+	return body, err
+}
+
+// peakSegmentBitrate is the largest segment's bit rate, which is what HLS's
+// BANDWIDTH means. The init segment is excluded: it is not a media segment and
+// a client does not pull it per segment duration.
+func peakSegmentBitrate(dir string, segment time.Duration) (int, error) {
+	entries, err := filepath.Glob(filepath.Join(dir, "*.m4s"))
+	if err != nil || len(entries) == 0 {
+		return 0, fmt.Errorf("ffmpeg wrote no media segments into %s", dir)
+	}
+	peak := 0
+	for _, entry := range entries {
+		info, statErr := os.Stat(entry)
+		if statErr != nil {
+			return 0, statErr
+		}
+		if rate := int(float64(info.Size()) * 8 / segment.Seconds()); rate > peak {
+			peak = rate
+		}
+	}
+	return peak, nil
+}
+
+// serveDirectory publishes a directory on loopback for as long as the returned
+// stop function has not been called.
+//
+// It is a plain file server rather than the origin because there is nothing for
+// an origin to do here: the ladder is three static files, and the subject of the
+// step is the text of one of them. The listener takes a kernel-assigned port
+// rather than one of the harness's, because the reservation's numbers belong to
+// the node this lane is already running.
+func serveDirectory(dir string) (string, func(), error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	// The registered playlist MIME type, which internal/hls's own contentType
+	// constant already states and Go's file server does not know: without it
+	// every playlist here is served as application/x-mpegurl and
+	// mediastreamvalidator reports "Illegal MIME type" as a MUST fix. Measured
+	// on the first run of this step -- a finding about this file server, not
+	// about the origin, which serves the right type already.
+	files := http.FileServer(http.Dir(dir))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".m3u8") {
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		}
+		files.ServeHTTP(w, r)
+	})
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = server.Serve(listener) }()
+	stop := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	}
+	return "http://" + listener.Addr().String(), stop, nil
 }
 
 // --- step 5: Chrome and Safari -------------------------------------------
@@ -794,7 +1274,11 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 	conformanceStep := runConformance(t, h, reportDir, msvTimeoutSeconds)
 	steps = append(steps, conformanceStep)
 	jsonPath, _ := conformanceStep.Evidence.(map[string]any)["jsonPath"].(string)
-	steps = append(steps, runHLSReport(t, reportDir, jsonPath))
+	hlsReportStep := runHLSReport(t, reportDir, jsonPath)
+	steps = append(steps, hlsReportStep)
+	htmlPath, _ := hlsReportStep.Evidence.(map[string]any)["htmlPath"].(string)
+	steps = append(steps, runVideoRangeInTheLiveLadder(t, h, jsonPath, htmlPath))
+	steps = append(steps, runHDRConformance(t, reportDir, msvTimeoutSeconds))
 	// After the validators and before the browsers: a tunnel that publishes
 	// this origin should be open for the shortest window the run can manage,
 	// and it has nothing to do with the player drivers that follow.

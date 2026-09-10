@@ -1,11 +1,11 @@
 
 <!DOCTYPE html>
 <meta http-equiv="refresh" content="5">
-<title>fluxpackr — ch-hevc</title>
+<title>fluxpackr — ch-av1</title>
 <link rel="stylesheet" href="/ui.css">
 
 <header>
-  <h1><a href="/">fluxpackr</a> <span class="sep">/</span> ch-hevc</h1>
+  <h1><a href="/">fluxpackr</a> <span class="sep">/</span> ch-av1</h1>
   <dl class="node">
     <dt>role</dt><dd>all-in-one</dd>
     <dt>HA profile</dt><dd>standalone</dd>
@@ -34,7 +34,7 @@
 
 <section class="preview">
   <h2>picture</h2>
-    <p class="explain"><b>No picture: 501.</b> preview: hevc has no in-process decoder on this node. This will not change on a retry — the channel is unaffected and is packaging normally; only the picture is unavailable.</p>
+    <p class="explain"><b>No picture: 501.</b> preview: av1 has no in-process decoder on this node. This will not change on a retry — the channel is unaffected and is packaging normally; only the picture is unavailable.</p>
 </section>
 
 <section class="inputs">

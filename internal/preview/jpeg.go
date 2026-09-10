@@ -5,6 +5,10 @@ import (
 
 	"github.com/Eyevinn/hi264/pkg/frame"
 	"github.com/Eyevinn/hi264/pkg/yuv"
+	hevcframe "github.com/Eyevinn/hi265/pkg/frame"
+
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // jpegQuality is what the preview is encoded at.
@@ -17,23 +21,98 @@ import (
 // a 1920x1088 frame is roughly 70 kB here, which is one screenshot, not a stream.
 const jpegQuality = 80
 
-// encodeJPEG renders a decoded frame.
+// encodeJPEG renders a frame hi264 decoded.
 //
-// The colour space comes from the frame, which got it from the SPS VUI, for the
-// same reason internal/slate reads it when it draws: a BT.709 channel rendered
-// through BT.601 coefficients is not a subtly different picture, it is visibly
-// wrong in the greens — and a preview whose colours are wrong is a preview an
-// operator learns to distrust. A stream that declares nothing means BT.601 limited
-// range by convention, which is what hi264 assumes when it is told nothing.
-func encodeJPEG(f *frame.Frame) ([]byte, error) {
-	space, valueRange := yuv.BT601, yuv.LimitedRange
-	if f.ColorDescriptionValid {
-		space = yuv.ColorSpaceFromMatrixCoefficients(f.MatrixCoefficients)
+// The colour comes from the epoch's records rather than off the frame, even
+// though hi264 fills ColorDescriptionValid, MatrixCoefficients and
+// VideoFullRangeFlag in while it reconstructs the picture. Reading it here
+// means one reader of a VUI colour description for the whole tree — the same
+// paramsets.VideoColour internal/slate draws through and internal/packager
+// writes the colr box from — so a channel's preview cannot end up describing a
+// colour volume the init does not. Why it matters at all: a BT.709 channel
+// rendered through BT.601 coefficients is not a subtly different picture, it is
+// visibly wrong in the greens, and a preview whose colours are wrong is a
+// preview an operator learns to distrust.
+func encodeJPEG(f *frame.Frame, colour paramsets.Colour) ([]byte, error) {
+	space, valueRange := previewColour(colour)
+	return writeJPEG(f, space, valueRange)
+}
+
+// encodeHEVCJPEG renders a frame hi265 decoded, which takes two steps the hi264
+// path does not.
+//
+// The first is the frame type. hi265 returns its own *frame.Frame and not
+// hi264's, despite the nearly identical shape, so the planes are carried across
+// into the type hi264's JPEG writer takes. Nothing is copied: the three plane
+// fields are slice headers over hi265's own buffers, which nothing writes to
+// again once the picture is finished, and the whole frame is unreachable at the
+// end of this call either way.
+//
+// The second used to be the colour description, and now is not: a hi265 frame
+// carries none at all where a hi264 frame carries its own, and this path once
+// re-parsed the sequence parameter set to make up the difference. Both paths
+// now read the epoch through paramsets.VideoColour, so the asymmetry is gone
+// and with it the second parse. It mattered more for HEVC than for AVC rather
+// than less: an HEVC contribution feed is BT.709 or BT.2020 far more often than
+// it is BT.601, so a silent default is wrong on the common case instead of the
+// rare one.
+func encodeHEVCJPEG(f *hevcframe.Frame, colour paramsets.Colour) ([]byte, error) {
+	space, valueRange := previewColour(colour)
+	return writeJPEG(&frame.Frame{
+		Width:   f.Width,
+		Height:  f.Height,
+		Y:       f.Y,
+		Cb:      f.Cb,
+		Cr:      f.Cr,
+		StrideY: f.StrideY,
+		StrideC: f.StrideC,
+	}, space, valueRange)
+}
+
+// colourOf reads what the epoch says about its colour, for whichever codec the
+// cell holds.
+//
+// An epoch this reader cannot describe is not an error, and that is the whole
+// difference between this call and internal/slate's. These bytes have already
+// been admitted, already been budgeted and already been decoded into a picture
+// an operator is waiting for; refusing to encode it because its records will
+// not split would be throwing away the answer over the caption. What is left in
+// that case is a stream that says nothing about colour, and a stream that says
+// nothing means BT.601 limited range — hi264's convention, and the only answer
+// that is not a guess from the resolution.
+func colourOf(latest *IDR) paramsets.Colour {
+	colour, err := paramsets.VideoColour(api.ParamSets{Codec: latest.Codec, Records: latest.Records})
+	if err != nil {
+		return paramsets.Colour{}
 	}
-	if f.VideoFullRangeFlag {
+	return colour
+}
+
+// previewColour turns a colour description into the two arguments hi264's JPEG
+// writer takes. Only the matrix is read of the three code points, for
+// internal/slate's stated reason: the yuv package derives its whole conversion
+// from the matrix, and a renderer that guessed a colour space from the
+// primaries would disagree with the decoder it is rendering for.
+//
+// The six lines are internal/slate's colorimetry twice over, and they stay
+// twice over: the shared half is which field of the VUI to trust, and that now
+// lives in paramsets.VideoColour, where a change to it reaches both. What is
+// left here is a mapping onto a third-party decoder's enum, which neither
+// package should be importing from the other to get.
+func previewColour(colour paramsets.Colour) (yuv.ColorSpace, yuv.Range) {
+	space, valueRange := yuv.BT601, yuv.LimitedRange
+	if colour.Present {
+		space = yuv.ColorSpaceFromMatrixCoefficients(uint(colour.Matrix))
+	}
+	if colour.FullRange {
 		valueRange = yuv.FullRange
 	}
+	return space, valueRange
+}
 
+// writeJPEG is the encode both paths share, so the quality, the writer and the
+// failure's reason are settled once rather than once per codec.
+func writeJPEG(f *frame.Frame, space yuv.ColorSpace, valueRange yuv.Range) ([]byte, error) {
 	var out bytes.Buffer
 	if err := yuv.WriteJPEGCS(&out, f, jpegQuality, space, valueRange); err != nil {
 		return nil, failed(ReasonDecode, "encoding the picture as JPEG: %s", err)

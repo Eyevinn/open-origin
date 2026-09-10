@@ -19,29 +19,15 @@ import (
 // ingested one are read by the same packager and have to be framed alike.
 const lengthPrefix = 4
 
-// macroblock and textBlock are the two granularities a slate is drawn at. The
-// picture is coded per macroblock, but the overlay is rendered on the 8-pixel
-// block grid hi264's 2x font uses: four values per macroblock is what makes
-// "No input 00:01:23" readable rather than blocky at 720p, and the I_16x16 DC
-// path codes the finer grid without any change to the bitstream's shape.
-const (
-	macroblock = 16
-	textBlock  = 8
-)
+// macroblock is the granularity an AVC picture is coded at. The overlay is
+// drawn finer than this, on appearance.go's textBlock grid.
+const macroblock = 16
 
 // deblockOn writes disable_deblocking_filter_idc = 0 — the neutral value. It is
 // not a preference: a live PPS may have deblocking_filter_control_present_flag
 // clear, in which case the slice header carries no override at all, and 0 is the
 // only value that means the same thing whether the field is written or not.
 const deblockOn = 0
-
-// clockCeiling clamps the overlay's elapsed time at 99:59:59. The clamp is what
-// keeps the rendered string a fixed width for the life of a Configuration, so
-// the scale chosen once when the backend is prepared stays the scale that fits —
-// and a channel that has been dead for four days has had GEN-7's max-filler
-// alarm firing for most of them, so the digits are not the reporting surface
-// that matters by then.
-const clockCeiling = 100*time.Hour - time.Second
 
 // avcBackend is one Configuration's prepared AVC slate: the parsed parameter
 // sets the frames are coded against, the grid cadence they are laid on, the
@@ -68,17 +54,10 @@ type avcBackend struct {
 	prefix []byte
 
 	background *yuv.PlaneGrid
-	textScale  int
-	textFg     yuv.Color
-	textBg     yuv.Color
 
-	// separator joins the label to the clock — a space when both fit on one
-	// line, a newline when only a stacked layout fits, and the overlay is
-	// dropped entirely when neither does (a slate with no legend still says
-	// more than an encode that failed).
-	separator string
-	label     string
-	overlaid  bool
+	// legend is the overlay as appearance.go laid it out, on the 8-pixel block
+	// grid rather than on the macroblock grid the picture is coded at.
+	legend
 
 	framesPerSegment int64
 	frameDuration    int64
@@ -106,9 +85,10 @@ func prepareAVC(o Options, target api.SlateTarget) (*avcBackend, error) {
 		return nil, fmt.Errorf("slate: %w: %w", err, api.ErrUnsupportedCodec)
 	}
 
-	// The VUI is parsed beyond the aspect ratio because the colour description
-	// is in it, and slate that ignored it would draw BT.601 bars on a BT.709
-	// channel — the right three numbers and the wrong colours.
+	// Parsed with the VUI because supportedSPS reads pic_order_cnt_type and the
+	// frame-mbs-only flag out of the same parse, and mp4ff stops at the aspect
+	// ratio unless it is asked for more. The colour description comes through
+	// paramsets.VideoColour below rather than off this struct.
 	sps, err := avc.ParseSPSNALUnit(spsRecords[0], true)
 	if err != nil {
 		return nil, fmt.Errorf("slate: parsing the SPS: %w: %w", err, api.ErrUnsupportedCodec)
@@ -142,7 +122,10 @@ func prepareAVC(o Options, target api.SlateTarget) (*avcBackend, error) {
 	}
 	mbWidth := (width + macroblock - 1) / macroblock
 	mbHeight := (height + macroblock - 1) / macroblock
-	space, valueRange := colorimetry(sps)
+	space, valueRange, err := colorimetry(target.ParamSets)
+	if err != nil {
+		return nil, err
+	}
 
 	background, err := backgroundPlane(o, mbWidth*2, mbHeight*2, space, valueRange)
 	if err != nil {
@@ -161,15 +144,12 @@ func prepareAVC(o Options, target api.SlateTarget) (*avcBackend, error) {
 		pps:              pps,
 		prefix:           avccSample(spsRecords, ppsRecords),
 		background:       background,
-		textFg:           yuv.RGBToYCbCrCS(255, 255, 255, space, valueRange),
-		textBg:           yuv.RGBToYCbCrCS(0, 0, 0, space, valueRange),
-		label:            o.label(),
+		legend:           layOutText(o, blockFont, mbWidth*2, mbHeight*2, space, valueRange),
 		framesPerSegment: frames,
 		frameDuration:    frameDuration,
 		segmentStride:    stride,
 		maxFrameNum:      1 << (sps.Log2MaxFrameNumMinus4 + 4),
 	}
-	backend.layOutText(o, mbWidth*2, mbHeight*2)
 	return backend, nil
 }
 
@@ -239,120 +219,6 @@ func cadence(target api.SlateTarget) (frames, frameDuration, stride int64, err e
 			stride, frameDuration, api.ErrUnsupportedCodec)
 	}
 	return stride / frameDuration, frameDuration, stride, nil
-}
-
-// colorimetry reads the colour space and sample range the SPS declares, falling
-// back to BT.601 limited range — which is what a stream that declares nothing
-// means by convention, and what hi264 assumes when it is told nothing.
-func colorimetry(sps *avc.SPS) (yuv.ColorSpace, yuv.Range) {
-	space, valueRange := yuv.BT601, yuv.LimitedRange
-	vui := sps.VUI
-	if vui == nil || !vui.VideoSignalTypePresentFlag {
-		return space, valueRange
-	}
-	if vui.ColourDescriptionFlag {
-		space = yuv.ColorSpaceFromMatrixCoefficients(vui.MatrixCoefficients)
-	}
-	if vui.VideoFullRangeFlag {
-		valueRange = yuv.FullRange
-	}
-	return space, valueRange
-}
-
-// backgroundPlane draws the picture the overlay sits on, at block resolution.
-func backgroundPlane(o Options, blockW, blockH int, space yuv.ColorSpace,
-	valueRange yuv.Range) (*yuv.PlaneGrid, error) {
-
-	var (
-		grid   *yuv.Grid
-		colors yuv.ColorMap
-	)
-	if o.Pattern == PatternSolid {
-		grid, colors = uniformGrid(blockW, blockH,
-			yuv.RGBToYCbCrCS(o.Colour.R, o.Colour.G, o.Colour.B, space, valueRange))
-	} else {
-		// The bars are one row wide and repeated down the frame: SMPTE 75%
-		// bars are a function of the column, so a row is the whole picture.
-		bars, barColors := yuv.SMPTEBarsGridCS(blockW, space, valueRange)
-		chars := make([][]byte, blockH)
-		for y := range chars {
-			chars[y] = make([]byte, blockW)
-			copy(chars[y], bars.Chars[0])
-		}
-		grid, colors = &yuv.Grid{Chars: chars, Width: blockW, Height: blockH}, barColors
-	}
-
-	plane, err := yuv.GridToPlaneGridBS(grid, colors, textBlock)
-	if err != nil {
-		return nil, fmt.Errorf("slate: building the background: %w: %w", err, api.ErrUnsupportedCodec)
-	}
-	return plane, nil
-}
-
-// uniformGrid is one colour everywhere, in block units. yuv.SolidGrid rounds to
-// macroblocks, and the overlay is drawn on the finer grid.
-func uniformGrid(blockW, blockH int, c yuv.Color) (*yuv.Grid, yuv.ColorMap) {
-	chars := make([][]byte, blockH)
-	for y := range chars {
-		row := make([]byte, blockW)
-		for x := range row {
-			row[x] = '.'
-		}
-		chars[y] = row
-	}
-	return &yuv.Grid{Chars: chars, Width: blockW, Height: blockH}, yuv.ColorMap{'.': c}
-}
-
-// layOutText picks the overlay's layout and scale once, against the widest
-// string the clock can ever render — which is why the clock is clamped. A layout
-// chosen per frame would let the picture reflow mid-outage, and a scale chosen
-// against "00:00:00" would overflow the first time the minutes reached double
-// digits if the digits were not fixed-width. They are, so it does not.
-func (b *avcBackend) layOutText(o Options, blockW, blockH int) {
-	if o.Overlay == OverlayNone {
-		// The operator asked for the picture without the legend, which lands in
-		// the same state a rendition too small to hold one reaches below: there
-		// is nothing to lay out, so nothing is drawn and the IDR is coded from
-		// the background alone.
-		return
-	}
-	for _, separator := range []string{" ", "\n"} {
-		widest := b.label + separator + "00:00:00"
-		scale := o.TextScale
-		if scale <= 0 {
-			scale = yuv.AutoTextScale2x(widest, blockW, blockH)
-		}
-		if scale*yuv.TextWidth2x(widest) <= blockW && scale*yuv.TextHeight2x(widest) <= blockH {
-			b.separator, b.textScale, b.overlaid = separator, scale, true
-			return
-		}
-	}
-	// Neither layout fits — a very small rendition, or a very long label. The
-	// bars still say "this channel is up and has nothing to show", which is
-	// most of what the overlay was for.
-	b.overlaid = false
-}
-
-// text renders the overlay for an elapsed time, or "" when none fits.
-func (b *avcBackend) text(elapsed time.Duration) string {
-	if !b.overlaid {
-		return ""
-	}
-	return b.label + b.separator + clock(elapsed)
-}
-
-// clock formats an elapsed duration as HH:MM:SS, clamped at both ends. A
-// negative elapsed time is a caller's arithmetic error rather than a reason to
-// refuse a fill, and it renders as zero.
-func clock(elapsed time.Duration) string {
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	if elapsed > clockCeiling {
-		elapsed = clockCeiling
-	}
-	seconds := int64(elapsed / time.Second)
-	return fmt.Sprintf("%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
 }
 
 // units lays the cached frames on the span's grid positions.
@@ -457,7 +323,7 @@ func (b *avcBackend) encodePSkips() ([][]byte, error) {
 func (b *avcBackend) encodeIDR(overlay string) ([]byte, error) {
 	plane := clonePlane(b.background)
 	if overlay != "" {
-		if err := yuv.OverlayTextOnPlane(plane, overlay, b.textScale, b.textFg, &b.textBg); err != nil {
+		if err := yuv.OverlayTextOnPlane(plane, overlay, b.scale, b.fg, &b.bg); err != nil {
 			return nil, fmt.Errorf("slate: drawing %q: %w", overlay, err)
 		}
 	}

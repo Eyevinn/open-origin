@@ -226,7 +226,9 @@ surface in the packager. And `SlateSpan` carries the outage's elapsed time as a 
 generator reads no clock and a filled position is a pure function of two numbers, which is what
 ARC-3's regenerate-on-read rests on.
 
-**Adding a slate backend** (what M3's HEVC and AV1 slates will do). The seam is two methods:
+**Adding a slate backend** (what M3's HEVC and Dolby slates did, and what an AV1 one would do —
+AV1 was deferred past M3 because `hiav1` is still unpublished, `docs/internal/reuse-risks.md` R-2).
+The seam is two methods:
 
 ```go
 type SlateGenerator interface {
@@ -236,16 +238,51 @@ type SlateGenerator interface {
 ```
 
 `internal/slate/generator.go`'s `prepare` is the codec dispatch — one `case` per backend and a
-refusal by name for the rest — so a new codec is a new arm there and a new `backend` beside `avc.go`
-and `aac.go`, with no change to the seam and none to `internal/channel`. A reviewer will hold the
-new backend to the three properties the existing ones have: it is a pure function of its arguments
-(no clock, no I/O, no state across calls; the overlay's elapsed time arrives in the span), it emits
-units framed the way `internal/demux` frames a live access unit so the sink cannot tell them apart,
-and it encodes each distinct frame once per Configuration and hands the same read-only bytes back
-for every segment that repeats it. Pin the bytes with a golden through `internal/testgolden`
-(`TestSlateIsAPureFunctionOfItsArguments` is the shape), and read `internal/slate/doc.go` before
-naming anything. hi265 also raises the `mp4ff` floor to v0.56.0 (NFR-10): budget the bump with the
-backend rather than discover it at build time.
+refusal by name for the rest — so a new codec is a new arm there and a new `backend` beside
+`avc.go`, `hevc.go`, `aac.go` and `dolby.go`, with no change to the seam and none to
+`internal/channel`. A reviewer will hold the new backend to the three properties the existing ones
+have: it is a pure function of its arguments (no clock, no I/O, no state across calls; the
+overlay's elapsed time arrives in the span), it emits units framed the way `internal/demux` frames a
+live access unit so the sink cannot tell them apart, and it encodes each distinct frame once per
+Configuration and hands the same read-only bytes back for every segment that repeats it. Pin the
+bytes with a golden through `internal/testgolden` (`TestSlateIsAPureFunctionOfItsArguments` is the
+shape), and read `internal/slate/doc.go` before naming anything. What a video backend also owes is
+`internal/slate/hi265floor_test.go`, the compile-time assertion of the encoder surface the epic was
+planned against, kept current as a backend starts using more of it.
+
+M3's HEVC backend is what that path looks like walked, and four things it hit are worth knowing
+before the next one is written.
+
+**"Framed the way `internal/demux` frames a live access unit" is per codec, not per repository.**
+The AVC parser leaves SPS and PPS in the sample where the encoder put them, so `avc.go` prepends
+them to every IDR; the HEVC parser strips VPS, SPS and PPS out (`internal/demux/es/hevc.go`) because
+`hvc1` promises them in the `hvcC`, so `hevc.go` emits none and a test walks every sample's NAL
+units to prove it. Read the parser for your codec before deciding what a sample contains.
+
+**Appearance may degrade; capability may not.** hi265's pattern encoder codes one flat colour per
+16-sample coding tree unit at 8-bit 4:2:0 — what its own generator writes, and not what any
+broadcast encoder writes, since x265 uses 64-sample units at every preset. So the ordinary live
+HEVC stream gets a flat mid-grey IDR with no legend rather than SMPTE bars, `Supports` still answers
+true, and one log line per Configuration names the field that took the bars away (AD-3). A backend
+that refused instead would make the track `DEGRADED` and publish nothing through an outage, which
+is the outcome #24 exists to prevent.
+
+**A refusal has to be decided before a frame is encoded, so it is a mirror, and a mirror needs a
+guard.** `Supports` must not cost an encode, and a degrade discovered by a failed encode would be a
+failed fill at the moment a channel is concealing an input loss — so `supportedHEVC` and
+`patternRefusal` restate hi265's own validators rather than calling them.
+`TestTheHEVCRefusalsAreTheOnesHi265Makes` puts sixteen mutated parameter-set shapes through both and
+fails when they disagree in either direction. Copy that shape; a restatement without one drifts at
+the next bump.
+
+**Check what the encoder refuses against a real stream, early.** hi265 v0.5.0 declines to write a
+P slice for a stream with `weighted_pred_flag` set, because the slice header then owes a
+`pred_weight_table` it does not write — and x265 enables weighted prediction from the medium preset
+upward, which is ffmpeg's default. Both of this repository's committed HEVC captures carry it, so
+an HEVC channel fills only where the encoder was configured with `weightp=0`. hi264 writes the AVC
+equivalent, so this is a gap between two sister libraries rather than a fact about HEVC. Encode a
+capture with the real encoder and put its parameter sets through the library before planning
+against a feature list.
 
 ## 4. The gates, and what to run when
 
@@ -267,6 +304,7 @@ the Python verdict-parser and tsfeed tests. Everything else is an explicit lane.
 | HLS manifest shape | `make conformance` against a running ladder (macOS) | `make macos-check`, which since #94 exits nonzero on a measured MUST — and, if nobody runs that either, the finding later and publicly |
 | DASH manifest shape | `make dashif-check` (needs Docker) | offline DASH-IF schema/Schematron failure — nightly |
 | the AAC silence frames under `internal/slate/silence/` | `make silence` then `make check` | `silence-check`, in `make check` |
+| the AC-3/E-AC-3 silence frames beside them | `make dolby-silence` then `make dolby-silence-check` (needs ffmpeg) | `dolby-silence-check`, in the `fixtures-check` tier and **not** in `make check` — unlike the AAC frames these come out of an encoder, so the derivation is reproducible without being hermetic |
 | `internal/slate`'s generated bytes | `make golden PKG=./internal/slate`, review the diff | the golden diff in `make check` — a changed slate byte is a changed regeneration, and a byte-identity gate in Milestone HA |
 | a template under `hack/live/` | `make check` | `TestEveryLiveTemplateRendersToAValidConfiguration`, hermetically |
 | the fill, the loss detector, the deadline backstop, or a renderer's frontier | **the whole of `make live`**, not one scenario | nothing hermetic. `make live` was red from #7 until #22 and nobody had run it, and its first full run after the fix found two more defects the unit suite could not see (#21's fourth and fifth faces) |
@@ -281,14 +319,17 @@ live` run before it is called done, not a `RUN=` of the scenario it was aimed at
 
 ## 5. Tool versions
 
-The coordinates every M1 gate and probe ran with. The Go toolchain and the Go libraries are pinned
-by `go.mod`; the rest are recorded here because nothing in the build fails when they drift.
+The coordinates the gates and probes run with. The Go libraries are pinned by `go.mod` and move
+only by a deliberate bump — `mp4ff` and `hi265` moved at the start of M3 (#100). The Go toolchain is
+a *floor* in `go.mod` rather than a pin, so its row states both numbers. The rest are recorded here
+because nothing in the build fails when they drift, and the external tools are the versions the M1
+gates first ran with, re-observed whenever a lane runs again.
 
 | Tool | Version | Used for |
 |---|---|---|
-| Go | `go1.26.6` | toolchain; `go.mod` pins it |
+| Go | floor `go1.26.6`, `go1.26.7` in fact | the toolchain; `go.mod` states a floor, not a pin — see below |
 | `mediastreamvalidator` | **1.24.5 (686.23b-241115)** | the HLS gate, `make conformance` |
-| GPAC MP4Box | image `gpac/ubuntu@sha256:1788b73c…0151a07` | the CMAF oracle, digest-pinned |
+| GPAC MP4Box | `26.08-DEV-rev42-g2fd5a06ab-master`, image `gpac/ubuntu@sha256:1788b73c…0151a07` | the CMAF oracle, digest-pinned; the build string is what the container reports and what a bug report needs, since the digest says nothing to a person |
 | Shaka Packager | v3.9.3 (`0a8ba4f`), image `google/shaka-packager@sha256:3cc287d8…de897e9` | init/decoder-config oracle, digest-pinned |
 | DASH-IF Conformance | v2.4.1 (`4f818a06…d938f`), source archive SHA-256 `e59116c1…abc90` | offline MPD schema + Schematron gate |
 | Docker | 24.0.2 | runs the oracle and DASH-IF lanes; never in `make check` |
@@ -297,13 +338,23 @@ by `go.mod`; the rest are recorded here because nothing in the build fails when 
 | Playwright | 1.61.0 (node) | player automation |
 | hls.js | 1.5.20 | pinned in `hack/player/index.html` |
 | dash.js | 4.7.4 | pinned in `hack/player/index.html` |
-| `mp4ff` | v0.55.0 | writes the boxes **and** reads them back in the manual probes; the floor hi265 raises to v0.56.0 when GEN-2 lands |
+| `mp4ff` | v0.56.0 | writes the boxes **and** reads them back in the manual probes; NFR-10's floor, raised from v0.55.0 by #100 for hi265 |
 | `hi264` | v0.10.0 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
+| `hi265` | v0.5.0 | the HEVC slate, from M3 on. Pinned before a backend imports it (#100), so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it is what raises the `mp4ff` floor to v0.56.0, and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |
 | `dash-mpd` | v0.17.0 | MPD rendering |
 | `hls-m3u8` | v0.6.5 | playlist rendering |
 | `gots` | v3.0.1 | TS demux |
 
-Two of these deserve a sentence rather than a row.
+Three of these deserve a sentence rather than a row.
+
+**The Go row is a floor and an observation, not a pin.** `go.mod` says `toolchain go1.26.6`, and
+under the default `GOTOOLCHAIN=auto` Go runs a newer *installed* toolchain as-is, downloading the
+named one only when the local one is older. #100 measured that here: `go version` and
+`runtime.Version()` in a binary built inside this module both report `go1.26.7`. So the toolchain a
+`make check` ran under is a property of the machine unless `GOTOOLCHAIN` names one, and a green gate
+is attributable to the floor rather than to an exact version — which is the opposite of what a
+directive called `toolchain` reads like. Setting `GOTOOLCHAIN=go1.26.6` would close it, and that has
+CI consequences, so it is recorded here as a recommendation rather than made inside a version bump.
 
 **The GPAC and Shaka images are pinned by digest, not by tag.** An oracle whose coordinate can
 move can agree with us for a reason neither of us chose. Shaka's v3.9.3 image is a multi-arch

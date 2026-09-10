@@ -85,6 +85,13 @@ const (
 // ParamSets is a parameter-set epoch: the codec, and the raw unparsed records
 // that open it — SPS/PPS/VPS, an AudioSpecificConfig, an AV1 sequence header.
 //
+// "Parameter set" names what opens an epoch rather than what every record is.
+// A video epoch also carries the two SEI messages that describe the init rather
+// than a picture — mastering display colour volume and content light level
+// (DEMUX-13) — because those decide the boxes an init segment holds and
+// therefore decide, exactly as an SPS does, whether the Configuration in force
+// is still the one the stream is sending.
+//
 // Records are bytes because this package parses nothing (see the package
 // charter). The packager hands them to mp4ff; nothing in between has to
 // understand them.
@@ -100,8 +107,11 @@ type ParamSets struct {
 	// Codec is the epoch's codec identity.
 	Codec CodecID `json:"codec"`
 
-	// Records are the parameter sets themselves, in the order the bitstream
-	// carried them, each one raw and unparsed.
+	// Records are the init-defining records themselves, in the order the
+	// bitstream carried them, each one raw and unparsed. The order is part of
+	// the value: two epochs are the same epoch when their records are equal as
+	// an ordered sequence of byte strings, so a producer that emitted the same
+	// records in a different order would open a Configuration for nothing.
 	Records [][]byte `json:"records"`
 }
 

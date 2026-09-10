@@ -2,6 +2,7 @@ package paramsets
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/hevc"
 	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/Eyevinn/mp4ff/sei"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -441,5 +443,387 @@ func TestADegenerateSPSIsRefusedRatherThanRendered(t *testing.T) {
 	}
 	if _, _, err := VideoDimensions(craftedAVCSets(crafted)); err == nil {
 		t.Error("a 0-sample-wide picture was described anyway")
+	}
+}
+
+// The colour half of the same surface, and it has a fixture on each side of its
+// own rule: a capture that named its colour volume and a capture that did not.
+//
+// The parameter sets below are real encoders' own bytes for the reason every
+// fixture in this file is: a set this package synthesised would only prove that
+// its writer and its reader agree.
+//
+// testHEVCHDRSPS and its VPS and PPS are internal/demux/testdata/capture-hevc-
+// hdr10.ts's, from libx265 4.3 under the command docs/internal/ffmpeg-references.md
+// records — Main 10 with colorprim=bt2020, transfer=smpte2084 and
+// colormatrix=bt2020nc.
+var (
+	testHEVCHDRVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+	}
+	testHEVCHDRSPS = []byte{
+		0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+		0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+		0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+	}
+	testHEVCHDRPPS = []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
+)
+
+// testBT709SPS and testBT709PPS are x264's, and they are here because no AVC
+// capture in this tree describes its colour: every one of them is an ffmpeg
+// encode with no colour flags, so all of them read as "the stream said nothing"
+// and none of them can tell a reader that consulted the flag from one that did
+// not. Produced by ffmpeg 9.0.1 / libx264, in docs/internal/ffmpeg-references.md's
+// discipline:
+//
+//	ffmpeg -y -f lavfi -i "testsrc2=size=320x240:rate=25:duration=0.2" \
+//	  -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+//	  -x264-params "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=on" \
+//	  -f h264 bt709.264
+//
+// Full range as well as BT.709, deliberately: video_full_range_flag lives one
+// bit in front of colour_description_present_flag, so a reader that lost its
+// place in the VUI would get the range wrong too, and a fixture where the range
+// is the common studio-swing default could not show it.
+var (
+	testBT709SPS = []byte{
+		0x67, 0x42, 0xC0, 0x0D, 0xDA, 0x05, 0x07, 0xEC, 0x05, 0xB8, 0x08, 0x08,
+		0x0A, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x64, 0x1E,
+		0x28, 0x55, 0x40,
+	}
+	testBT709PPS = []byte{0x68, 0xCE, 0x0F, 0xC8}
+)
+
+func hevcHDRSets() api.ParamSets {
+	return api.ParamSets{
+		Codec:   api.CodecHEVC,
+		Records: [][]byte{testHEVCHDRVPS, testHEVCHDRSPS, testHEVCHDRPPS},
+	}
+}
+
+func bt709Sets() api.ParamSets {
+	return api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{testBT709SPS, testBT709PPS}}
+}
+
+// TestTheColourReaderConsultsTheFlagAndNotTheValues is the regression for the
+// trap #103 measured on the way to this task.
+//
+// capture-hevc.ts is an x265 encode with no colour flags, so its VUI sets
+// video_signal_type_present_flag and leaves colour_description_present_flag
+// clear — and behind that clear flag mp4ff leaves colour_primaries,
+// transfer_characteristics and matrix_coeffs at 0 rather than at the 2 ISO/IEC
+// 23008-2 E.3.1 says to infer. The first half of this test pins mp4ff's
+// behaviour, because it is the thing that makes the second half necessary: a
+// reader keyed on "primaries != 2" would read this SDR capture as having named
+// its colour volume and write a colr box describing a colour the stream never
+// stated.
+func TestTheColourReaderConsultsTheFlagAndNotTheValues(t *testing.T) {
+	parsed, err := hevc.ParseSPSNALUnit(testHEVCSPS)
+	if err != nil {
+		t.Fatalf("parsing the SDR SPS: %v", err)
+	}
+	vui := parsed.VUI
+	if vui == nil || !vui.VideoSignalTypePresentFlag || vui.ColourDescriptionFlag {
+		t.Fatalf("the SDR VUI is %+v; this fixture exists to have a video signal type and no colour description", vui)
+	}
+	if vui.ColourPrimaries != 0 || vui.TransferCharacteristics != 0 || vui.MatrixCoefficients != 0 {
+		t.Errorf("mp4ff now leaves an absent colour description at %d/%d/%d rather than at 0; "+
+			"the inference below may be its job again",
+			vui.ColourPrimaries, vui.TransferCharacteristics, vui.MatrixCoefficients)
+	}
+
+	colour, err := VideoColour(hevcSets())
+	if err != nil {
+		t.Fatalf("reading the SDR colour: %v", err)
+	}
+	if colour.Present {
+		t.Error("a stream with colour_description_present_flag clear was read as having described its colour")
+	}
+	if colour.Primaries != 2 || colour.Transfer != 2 || colour.Matrix != 2 {
+		t.Errorf("the inferred description is %d/%d/%d, want the standard's 2/2/2 unspecified",
+			colour.Primaries, colour.Transfer, colour.Matrix)
+	}
+	if colour.FullRange {
+		t.Error("a VUI with video_full_range_flag clear was read as full range")
+	}
+}
+
+// TestTheColourReaderReadsWhatTwoRealEncodersDescribed is the other side of the
+// rule, once per codec, against values that were on the encoders' command lines
+// rather than copied out of what they happened to write.
+func TestTheColourReaderReadsWhatTwoRealEncodersDescribed(t *testing.T) {
+	// colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc reaches the
+	// bitstream as 9, 16 and 9 (ISO/IEC 23008-2 Tables E.3, E.4 and E.5), and
+	// x265 writes no full-range flag, so a 10-bit HDR feed is still studio
+	// swing.
+	hdr, err := VideoColour(hevcHDRSets())
+	if err != nil {
+		t.Fatalf("reading the HDR colour: %v", err)
+	}
+	if want := (Colour{Primaries: 9, Transfer: 16, Matrix: 9, Present: true}); hdr != want {
+		t.Errorf("the HDR capture reads as %+v, want %+v", hdr, want)
+	}
+
+	// fullrange=on with BT.709 everywhere: 1, 1, 1 and the range flag set.
+	rec709, err := VideoColour(bt709Sets())
+	if err != nil {
+		t.Fatalf("reading the BT.709 colour: %v", err)
+	}
+	if want := (Colour{Primaries: 1, Transfer: 1, Matrix: 1, FullRange: true, Present: true}); rec709 != want {
+		t.Errorf("the BT.709 set reads as %+v, want %+v", rec709, want)
+	}
+}
+
+// TestTheAVCColourReaderAsksForTheWholeVUI pins the one argument that separates
+// this reader from the two beside it.
+//
+// mp4ff stops reading an AVC VUI after the aspect ratio unless its second
+// parameter says otherwise, and it reports the fields it never read as absent
+// rather than as an error — so a colour reader that copied VideoDimensions'
+// call would describe every AVC stream in the world as having stated nothing,
+// and every test written against a capture with no colour flags would pass.
+func TestTheAVCColourReaderAsksForTheWholeVUI(t *testing.T) {
+	stopped, err := avc.ParseSPSNALUnit(testBT709SPS, false)
+	if err != nil {
+		t.Fatalf("parsing the BT.709 SPS: %v", err)
+	}
+	if stopped.VUI == nil || stopped.VUI.ColourDescriptionFlag {
+		t.Fatalf("mp4ff now reads the colour description without being asked (%+v); "+
+			"the argument this test is about may have changed meaning", stopped.VUI)
+	}
+
+	colour, err := VideoColour(bt709Sets())
+	if err != nil {
+		t.Fatalf("reading the BT.709 colour: %v", err)
+	}
+	if !colour.Present {
+		t.Error("a stream that named BT.709 was read as having described no colour")
+	}
+}
+
+// TestTheColourAndHDRReadersRefuseACodecTheyCannotDescribe: an epoch that is not
+// video has no VUI and no SEI, and answering 2/2/2 for it would be inventing a
+// colour for a sound. Refused by name, like every other reader here.
+func TestTheColourAndHDRReadersRefuseACodecTheyCannotDescribe(t *testing.T) {
+	if _, err := VideoColour(aacSets()); err == nil || !strings.Contains(err.Error(), "aac") {
+		t.Errorf("VideoColour described an aac track: %v", err)
+	}
+	if _, err := HDRMetadata(aacSets()); err == nil || !strings.Contains(err.Error(), "aac") {
+		t.Errorf("HDRMetadata described an aac track: %v", err)
+	}
+}
+
+// x265's own HDR values, from the command line that produced
+// internal/demux/testdata/capture-hevc-hdr10.ts:
+// master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)
+// and max-cll=1000,400. Index 0 is green (ISO/IEC 23008-2 D.3.28), which is the
+// one thing a writer of an mdcv box has to get right.
+var (
+	testMastering = &sei.MasteringDisplayColourVolumeSEI{
+		DisplayPrimariesX:            [3]uint16{13250, 7500, 34000},
+		DisplayPrimariesY:            [3]uint16{34500, 3000, 16000},
+		WhitePointX:                  15635,
+		WhitePointY:                  16450,
+		MaxDisplayMasteringLuminance: 10000000,
+		MinDisplayMasteringLuminance: 1,
+	}
+	testLightLevel = &sei.ContentLightLevelInformationSEI{
+		MaxContentLightLevel:    1000,
+		MaxPicAverageLightLevel: 400,
+	}
+)
+
+// seiNALU frames a run of SEI messages as one NAL unit of the given codec, the
+// way an encoder does: several messages in one NAL, emulation-prevented, with
+// the rbsp trailing bits at the end.
+func seiNALU(t *testing.T, codec api.CodecID, messages ...sei.SEIMessage) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	switch codec {
+	case api.CodecAVC:
+		out.WriteString("\x06")
+	case api.CodecHEVC:
+		out.WriteString("\x4E\x01")
+	default:
+		t.Fatalf("no SEI NAL unit header for codec %q", codec)
+	}
+	if err := sei.WriteSEIMessages(&out, messages); err != nil {
+		t.Fatalf("writing the SEI messages: %v", err)
+	}
+	return out.Bytes()
+}
+
+// TestTheHDRRecordsSurviveTheTripFromAnAccessUnitToTheBoxValues walks the whole
+// path this package owns, for both codecs: the SEI NAL an encoder wrote, the
+// single-message records the demux appends to the epoch, and the numbers
+// internal/packager puts in an mdcv and a clli.
+//
+// The NAL carries a third message the packager wants nothing to do with, which
+// is the realistic shape — x265 writes 137, 144 and a 2472-byte unregistered
+// build string in one NAL — and the point of it here is that the records that
+// come out are two, small, and a function of the two messages alone.
+func TestTheHDRRecordsSurviveTheTripFromAnAccessUnitToTheBoxValues(t *testing.T) {
+	for _, codec := range []api.CodecID{api.CodecAVC, api.CodecHEVC} {
+		t.Run(string(codec), func(t *testing.T) {
+			nalu := seiNALU(t, codec,
+				sei.NewSEIData(sei.SEIUserDataUnregisteredType, bytes.Repeat([]byte{0x2A}, 64)),
+				testMastering, testLightLevel)
+
+			mastering, light := HDRSEIIn(codec, nalu)
+			if mastering == nil || light == nil {
+				t.Fatalf("the NAL yielded mastering %v and light level %v; both messages are in it",
+					mastering, light)
+			}
+			// A record is one message and nothing else: 24 or 4 payload bytes,
+			// their type and size bytes, the trailing bits and the NAL header.
+			// If the unregistered message rode along, the epoch's records would
+			// change whenever an encoder's build string did.
+			if len(mastering) > 32 || len(light) > 12 {
+				t.Errorf("the records are %d and %d bytes; a single-message SEI NAL is smaller than that",
+					len(mastering), len(light))
+			}
+
+			sets := bt709Sets()
+			if codec == api.CodecHEVC {
+				sets = hevcHDRSets()
+			}
+			sets.Records = append(sets.Records, mastering, light)
+
+			hdr, err := HDRMetadata(sets)
+			if err != nil {
+				t.Fatalf("reading the HDR metadata back: %v", err)
+			}
+			if hdr == nil || hdr.Mastering == nil || hdr.LightLevel == nil {
+				t.Fatalf("the epoch read back as %+v, want both messages", hdr)
+			}
+			want := MasteringDisplay{
+				PrimariesX:  [3]uint16{13250, 7500, 34000},
+				PrimariesY:  [3]uint16{34500, 3000, 16000},
+				WhitePointX: 15635, WhitePointY: 16450,
+				MaxLuminance: 10000000, MinLuminance: 1,
+			}
+			if *hdr.Mastering != want {
+				t.Errorf("the mastering display reads as %+v, want x265's %+v", *hdr.Mastering, want)
+			}
+			if got := *hdr.LightLevel; got != (ContentLightLevel{MaxCLL: 1000, MaxFALL: 400}) {
+				t.Errorf("the content light level reads as %+v, want MaxCLL 1000 and MaxFALL 400", got)
+			}
+		})
+	}
+}
+
+// TestAnEpochThatDescribesNoHDRHasNone: the absent case is a nil and not a
+// zero-filled struct, because internal/packager decides whether to write an
+// mdcv box by asking this, and an mdcv full of zeros would tell a display the
+// content was mastered on a monitor with no primaries and no peak.
+func TestAnEpochThatDescribesNoHDRHasNone(t *testing.T) {
+	for name, sets := range map[string]api.ParamSets{
+		"hevc": hevcSets(),
+		"avc":  avcSets(),
+	} {
+		hdr, err := HDRMetadata(sets)
+		if err != nil {
+			t.Fatalf("reading the %s epoch: %v", name, err)
+		}
+		if hdr != nil {
+			t.Errorf("the %s epoch carries no SEI records and read as %+v, want nil", name, hdr)
+		}
+	}
+}
+
+// TestOnlyOneOfTheTwoMessagesIsStillAnAnswer: an encoder may write a mastering
+// display without a content light level, and the box that has no message behind
+// it must simply not be written. A reader that returned nil unless both were
+// present would drop a real mdcv; one that filled the other in with zeros would
+// invent a clli.
+func TestOnlyOneOfTheTwoMessagesIsStillAnAnswer(t *testing.T) {
+	sets := hevcHDRSets()
+	mastering, light := HDRSEIIn(api.CodecHEVC, seiNALU(t, api.CodecHEVC, testMastering))
+	if mastering == nil || light != nil {
+		t.Fatalf("a NAL with only message 137 yielded mastering %v and light level %v", mastering, light)
+	}
+	sets.Records = append(sets.Records, mastering)
+
+	hdr, err := HDRMetadata(sets)
+	if err != nil {
+		t.Fatalf("reading the epoch: %v", err)
+	}
+	if hdr == nil || hdr.Mastering == nil {
+		t.Fatalf("the epoch read as %+v, want its mastering display", hdr)
+	}
+	if hdr.LightLevel != nil {
+		t.Errorf("a content light level of %+v was invented for a stream that stated none", hdr.LightLevel)
+	}
+}
+
+// TestAMalformedHDRMessageBecomesNoRecordAtAll: the extraction decodes before it
+// re-encodes, so a payload of the wrong length never reaches the epoch — which
+// is what keeps HDRMetadata's error return unreachable from a stream this
+// package extracted, and keeps a broken SEI from failing an init for a picture
+// that decodes fine.
+func TestAMalformedHDRMessageBecomesNoRecordAtAll(t *testing.T) {
+	for name, nalu := range map[string][]byte{
+		"a mastering display two bytes short": seiNALU(t, api.CodecHEVC,
+			sei.NewSEIData(sei.SEIMasteringDisplayColourVolumeType, make([]byte, 22))),
+		"a content light level of one byte": seiNALU(t, api.CodecHEVC,
+			sei.NewSEIData(sei.SEIContentLightLevelInformationType, make([]byte, 1))),
+		"a NAL unit that is only a header":     {0x4E, 0x01},
+		"a NAL unit that is not SEI at all":    testHEVCSPS,
+		"a message that ends before its bytes": {0x4E, 0x01, 0x89, 0x18, 0x00, 0x01},
+	} {
+		mastering, light := HDRSEIIn(api.CodecHEVC, nalu)
+		if mastering != nil || light != nil {
+			t.Errorf("%s produced records (%v, %v)", name, mastering, light)
+		}
+	}
+}
+
+// TestAnSEIMessageCannotAskForMoreMemoryThanItsNALUnitHolds is the bound the
+// fuzz targets in internal/demux/es rest on, measured here where the arithmetic
+// is visible.
+//
+// mp4ff's own sei.ExtractSEIData accumulates payload_size from a run of 0xFF
+// bytes and hands it to bits.EBSPReader.ReadBytes, which allocates that many
+// bytes before reading one — so a NAL unit of nothing but 0xFF asks for 255
+// times its own length. At internal/demux's default 8 MiB bound on a NAL unit
+// that is two gigabytes, from a multicast group anyone on the segment can send
+// to. eachSEIMessage refuses a payload longer than the NAL unit carrying it,
+// which is sound because emulation prevention only ever adds bytes.
+func TestAnSEIMessageCannotAskForMoreMemoryThanItsNALUnitHolds(t *testing.T) {
+	// Payload type 137, then a size written as a run of 0xFF bytes: 1000 of them
+	// declare 255,000 bytes of payload inside a 1005-byte NAL unit. That ratio
+	// is the most this attack can ask for, because each byte spent on the size
+	// field buys 255 bytes of declared payload.
+	nalu := append([]byte{0x4E, 0x01, 0x89}, bytes.Repeat([]byte{0xFF}, 1000)...)
+	nalu = append(nalu, 0x00, 0x80)
+
+	// The ceiling has to sit between two measured numbers rather than near
+	// zero, because the walk itself allocates: mp4ff's EBSP reader takes every
+	// byte through encoding/binary.Read, which asks for one byte on the heap
+	// each time. Measured at 1.0 times the NAL unit per reading, and at 16.0
+	// under the race detector, which turns the runtime's tiny allocator off and
+	// rounds each of those to a size class. Honouring the declared size would
+	// be 255 times the NAL unit, so 64 leaves a factor of four on both sides.
+	const (
+		runs       = 50
+		perNALUnit = 64
+	)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for range runs {
+		if mastering, light := HDRSEIIn(api.CodecHEVC, nalu); mastering != nil || light != nil {
+			t.Fatal("a message declaring more payload than the NAL unit holds produced a record")
+		}
+	}
+	runtime.ReadMemStats(&after)
+
+	grew := after.TotalAlloc - before.TotalAlloc
+	if ceiling := uint64(runs * perNALUnit * len(nalu)); grew > ceiling {
+		t.Errorf("%d readings of a %d-byte NAL unit declaring 255000 bytes of payload allocated "+
+			"%d bytes, %.1f per reading against a ceiling of %d",
+			runs, len(nalu), grew, float64(grew)/runs, ceiling)
 	}
 }

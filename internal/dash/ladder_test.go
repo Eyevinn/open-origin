@@ -226,3 +226,235 @@ var (
 		},
 	}
 )
+
+// --- colour ----------------------------------------------------------------
+
+// TestTheHDRLadderIsAGolden pins the whole document for a PQ ladder: two Main 10
+// Representations and the three CICP descriptors the AdaptationSet states about
+// both of them.
+//
+// The whole text is goldened rather than three Contains assertions because a
+// descriptor's position is load-bearing in a way its presence is not. DASH's
+// schema puts a RepresentationBase's children before an AdaptationSet's own, so
+// SupplementalProperty has to precede Representation; an MPD carrying the three
+// URNs after the Representations would satisfy every substring check here and
+// fail a schema validator.
+func TestTheHDRLadderIsAGolden(t *testing.T) {
+	body, _, err := renderNumber(hdrLadder(renderEpoch.Add(6 * time.Second)))
+	if err != nil {
+		t.Fatalf("renderNumber: %v", err)
+	}
+	testgolden.Assert(t, "manifest.mpd", body)
+}
+
+// TestTheColourDescriptorsAreOnTheVideoSetAndBothDocumentsCarryThem.
+//
+// Two claims in one test because they fail together. The descriptors belong to
+// the AdaptationSet a client switches within and not to the audio beside it —
+// an audio AdaptationSet carrying colour primaries is nonsense a validator will
+// not necessarily catch — and both MPDs describe one packaging, so a colour
+// volume stated in the $Number$ document and missing from the SegmentTimeline
+// one would be a track described two ways.
+func TestTheColourDescriptorsAreOnTheVideoSetAndBothDocumentsCarryThem(t *testing.T) {
+	in := hdrLadder(renderEpoch.Add(6 * time.Second))
+
+	for _, protocol := range []api.Protocol{api.ProtocolDASH, ProtocolTimeline} {
+		in.Protocol = protocol
+		raw, _, err := api.RenderManifest(in)
+		if err != nil {
+			t.Fatalf("rendering %s: %v", protocol, err)
+		}
+		body := string(raw)
+
+		for _, want := range []string{
+			`<SupplementalProperty schemeIdUri="urn:mpeg:mpegB:cicp:ColourPrimaries" value="9">`,
+			`<SupplementalProperty schemeIdUri="urn:mpeg:mpegB:cicp:TransferCharacteristics" value="16">`,
+			`<SupplementalProperty schemeIdUri="urn:mpeg:mpegB:cicp:MatrixCoefficients" value="9">`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not carry\n  %s\nin\n%s", protocol, want, body)
+			}
+		}
+
+		audio := body[strings.Index(body, `contentType="audio"`):]
+		if strings.Contains(audio, "cicp") {
+			t.Errorf("%s puts a CICP descriptor on the audio AdaptationSet:\n%s", protocol, body)
+		}
+	}
+}
+
+// TestAnAdaptationSetWhoseStreamDescribedNoColourCarriesNoDescriptor is the
+// asymmetry with HLS, asserted so that nobody "fixes" it into symmetry.
+//
+// The HLS renderer states VIDEO-RANGE=SDR for exactly this input, because SDR is
+// one of the three words HLS has. DASH has no word for "the encoder did not
+// say", so the three descriptors are omitted rather than written with the 2
+// internal/paramsets infers — a manifest stating ColourPrimaries 2 would be this
+// packager asserting an unknown colour volume in the encoder's voice, and a
+// client cannot tell that apart from an encoder that really did signal 2.
+//
+// This is also the test that keeps every DASH golden in this tree still. If the
+// unstated case ever started emitting descriptors, every SDR MPD would move.
+func TestAnAdaptationSetWhoseStreamDescribedNoColourCarriesNoDescriptor(t *testing.T) {
+	body := mustRender(t, ladder(renderEpoch.Add(6*time.Second)))
+
+	for _, unwanted := range []string{"SupplementalProperty", "cicp"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("an SDR ladder carries %q:\n%s", unwanted, body)
+		}
+	}
+}
+
+// TestALadderThatDisagreesAboutItsColourVolumeIsRefused.
+//
+// One AdaptationSet carries one set of descriptors, so a ladder holding a PQ
+// rendition beside an SDR one has no honest rendering: stating either volume
+// describes half the Representations wrongly, and stating neither throws away
+// what both encoders said. Refusing is the remaining answer, and it is the only
+// place the "one colour volume per channel" assumption is enforced rather than
+// documented — the configuration has no colour field to check it in.
+//
+// The error names both tracks, because "the ladder disagrees" sends an operator
+// looking at three encoders and "v540 and v720 disagree" sends them at two.
+func TestALadderThatDisagreesAboutItsColourVolumeIsRefused(t *testing.T) {
+	in := hdrLadder(renderEpoch.Add(6 * time.Second))
+	in.Inits["v540"] = api.InitRef{Track: "v540", Version: 1, ParamSets: hlgParamSets540, Bandwidth: 1_200_000}
+
+	_, _, err := renderNumber(in)
+	if err == nil {
+		t.Fatal("a ladder mixing a PQ rendition with an SDR one rendered a manifest")
+	}
+	for _, want := range []string{"v540", "v720", "one colour volume per channel"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not mention %q: %v", want, err)
+		}
+	}
+}
+
+// TestARenditionThatStatedNothingDoesNotContradictOneThatDid: an unstated colour
+// is silence, not a third opinion.
+//
+// The mixed-ladder refusal above must not fire on a ladder where one encoder
+// simply wrote no colour description — that is one rendition saying nothing
+// beside one saying BT.2020, which is not a disagreement, and refusing it would
+// take a channel off air over an encoder's omission. The stated volume is what
+// the AdaptationSet carries.
+func TestARenditionThatStatedNothingDoesNotContradictOneThatDid(t *testing.T) {
+	in := hdrLadder(renderEpoch.Add(6 * time.Second))
+	in.Inits["v540"] = api.InitRef{Track: "v540", Version: 1, ParamSets: hevcSDRParamSets, Bandwidth: 1_200_000}
+
+	body := mustRender(t, in)
+	if !strings.Contains(body, `schemeIdUri="urn:mpeg:mpegB:cicp:TransferCharacteristics" value="16"`) {
+		t.Errorf("the volume the one describing rendition stated was dropped:\n%s", body)
+	}
+}
+
+// hdrLadder is the ladder fixture's HDR twin: two Main 10 PQ renditions and the
+// same audio track, on the same grid and the same ConfigID, so a diff between
+// the two goldens is a diff about colour and codec and nothing else.
+func hdrLadder(at time.Time) api.ManifestInput {
+	in := input(at)
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v720":   {Track: "v720", Version: 1, ParamSets: pqParamSets720, Bandwidth: 3_000_000},
+		"v540":   {Track: "v540", Version: 1, ParamSets: pqParamSets540, Bandwidth: 1_200_000},
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+	}
+	for i, event := range in.Events {
+		if opened, ok := event.(api.ConfigurationOpened); ok {
+			opened.Tracks = []api.TrackID{"a-main", "v540", "v720"}
+			in.Events[i] = opened
+		}
+	}
+	return in
+}
+
+// The HEVC parameter sets are libx265's own, for the same reason the AVC ones
+// above are x264's: a set this package synthesised would prove only that its
+// writer and its reader agree about where a colour description sits. They are
+// carried as literals in internal/hls too, under this tree's rule that a fixture
+// shared between packages is a fixture neither package can change.
+//
+// pqParamSets720 is internal/demux/testdata/capture-hevc-hdr10.ts's own VPS, SPS
+// and PPS — the capture #103 produced and #104 read the colour out of.
+// pqParamSets540 was produced the same way at a second frame size,
+// hlgParamSets540 differs from it in transfer=arib-std-b67 alone, and
+// hevcSDRParamSets is x265 with no colour flags at all, which is the shape that
+// leaves colour_description_present_flag clear:
+//
+//	ffmpeg -y -f lavfi -i "testsrc2=size=960x540:rate=25:duration=0.2" \
+//	  -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le \
+//	  -x265-params "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:\
+//	keyint=5:min-keyint=5:open-gop=0:repeat-headers=1:info=0" -f hevc -
+//
+// What each reads back as, which is the whole reason they are here:
+//
+//	pqParamSets720    1280x720  hvc1.2.4.L93.90  9 / 16 / 9, described
+//	pqParamSets540     960x540  hvc1.2.4.L90.90  9 / 16 / 9, described
+//	hlgParamSets540    960x540  hvc1.2.4.L90.90  9 / 18 / 9, described
+//	hevcSDRParamSets  1280x720  hvc1.1.6.L93.90  nothing described
+var (
+	pqParamSets720 = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+				0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+				0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+			},
+			{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40},
+		},
+	}
+	pqParamSets540 = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5A, 0x95, 0x94, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x5A, 0xA0, 0x07, 0x82, 0x00, 0x88, 0x7D,
+				0xB6, 0x59, 0x59, 0x52, 0x93, 0x0B, 0xC0, 0x5A, 0x84, 0x88, 0x04, 0x82,
+				0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x32, 0x10,
+			},
+			{0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89},
+		},
+	}
+	hlgParamSets540 = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5A, 0x95, 0x94, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x5A, 0xA0, 0x07, 0x82, 0x00, 0x88, 0x7D,
+				0xB6, 0x59, 0x59, 0x52, 0x93, 0x0B, 0xC0, 0x5A, 0x84, 0x89, 0x04, 0x82,
+				0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x32, 0x10,
+			},
+			{0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89},
+		},
+	}
+	hevcSDRParamSets = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x16,
+				0x59, 0x59, 0x64, 0x93, 0x2B, 0xC0, 0x5A, 0x02, 0x00, 0x00, 0x03, 0x00,
+				0x02, 0x00, 0x00, 0x03, 0x00, 0x32, 0x10,
+			},
+			{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40},
+		},
+	}
+)

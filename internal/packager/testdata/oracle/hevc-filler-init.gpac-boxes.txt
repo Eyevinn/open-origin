@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--MP4Box dump trace-->
+<IsoMediaFile xmlns="urn:mpeg:isobmff:schema:file:2016" Name="hevc-filler-init.golden">
+<FileTypeBox Size="24" Type="ftyp" Specification="p12" Container="file otyp" MajorBrand="cmfc" MinorVersion="0">
+<BrandEntry AlternateBrand="dash"/>
+<BrandEntry AlternateBrand="iso6"/>
+</FileTypeBox>
+<MovieBox Size="729" Type="moov" Specification="p12" Container="file" >
+<MovieHeaderBox Size="108" Type="mvhd" Version="0" Flags="0" Specification="p12" Container="moov" CreationTime="0" ModificationTime="0" TimeScale="90000" Duration="0" NextTrackID="2">
+</MovieHeaderBox>
+<MovieExtendsBox Size="40" Type="mvex" Specification="p12" Container="moov" >
+<TrackExtendsBox Size="32" Type="trex" Version="0" Flags="0" Specification="p12" Container="mvex" TrackID="1" SampleDescriptionIndex="1" SampleDuration="0" SampleSize="0">
+<DefaultSampleFlags IsLeading="0" SampleDependsOn="0" SampleIsDependedOn="0" SampleHasRedundancy="0" SamplePadding="0" SampleSync="1" SampleDegradationPriority="0"/>
+</TrackExtendsBox>
+</MovieExtendsBox>
+<TrackBox Size="573" Type="trak" Specification="p12" Container="moov" >
+<TrackHeaderBox Size="92" Type="tkhd" Version="0" Flags="7" Specification="p12" Container="trak extk" CreationTime="0" ModificationTime="0" TrackID="1" Duration="0" Width="1280.00" Height="720.00">
+<Matrix m11="0x00010000" m12="0x00000000" m13="0x00000000" m21="0x00000000" m22="0x00010000" m23="0x00000000" m31="0x00000000" m32="0x00000000" m33="0x40000000"/>
+</TrackHeaderBox>
+<MediaBox Size="473" Type="mdia" Specification="p12" Container="trak" >
+<MediaHeaderBox Size="32" Type="mdhd" Version="0" Flags="0" Specification="p12" Container="mdia" CreationTime="0" ModificationTime="0" TimeScale="240000" Duration="0" LanguageCode="und">
+</MediaHeaderBox>
+<HandlerBox Size="52" Type="hdlr" Version="0" Flags="0" Specification="p12" Container="mdia meta minf" hdlrType="vide" Name="mp4ff video handler" reserved1="0" reserved2="data:application/octet-string,000000000000000000000000">
+</HandlerBox>
+<MediaInformationBox Size="381" Type="minf" Specification="p12" Container="mdia" >
+<VideoMediaHeaderBox Size="20" Type="vmhd" Version="0" Flags="1" Specification="p12" Container="minf" >
+</VideoMediaHeaderBox>
+<DataInformationBox Size="36" Type="dinf" Specification="p12" Container="minf meta" >
+<DataReferenceBox Size="28" Type="dref" Version="0" Flags="0" Specification="p12" Container="dinf" >
+<URLDataEntryBox Size="12" Type="url " Version="0" Flags="1" Specification="p12" Container="dref" >
+<!--Data is contained in the movie file-->
+</URLDataEntryBox>
+</DataReferenceBox>
+</DataInformationBox>
+<SampleTableBox Size="317" Type="stbl" Specification="p12" Container="minf" >
+<SampleDescriptionBox Size="241" Type="stsd" Version="0" Flags="0" Specification="p12" Container="stbl" >
+<HEVCSampleEntryBox Size="225" Type="hvc1" Specification="p15" Container="stsd"  DataReferenceIndex="1" Width="1280" Height="720" XDPI="72" YDPI="72" BitDepth="24" CompressorName="mp4ff video packager"
+>
+<HEVCConfigurationBox Size="120" Type="hvcC" Specification="p15" Container="hvc1 hev1 hvc2 hev2 encv resv ipco dvh1 dvhe" >
+<HEVCDecoderConfigurationRecord nal_unit_size="4" configurationVersion="1" profile_space="0" tier_flag="0" profile_idc="1" general_profile_compatibility_flags="60000000" progressive_source_flag="1" interlaced_source_flag="0" non_packed_constraint_flag="0" frame_only_constraint_flag="1" constraint_indicator_flags="0" level_idc="93" min_spatial_segmentation_idc="0" parallelismType="0" chroma_format="YUV 4:2:0" luma_bit_depth="8" chroma_bit_depth="8" avgFrameRate="0" constantFrameRate="0" numTemporalLayers="0" temporalIdNested="0">
+<ParameterSetArray nalu_type="32" complete_set="1">
+<ParameterSet size="24" content="data:application/octet-string,40010C01FFFF01600000030090000003000003005D959409"/>
+</ParameterSetArray>
+<ParameterSetArray nalu_type="33" complete_set="1">
+<ParameterSet size="43" content="data:application/octet-string,42010101600000030090000003000003005DA00280802D16595964932BC05A020000030002000003003210"/>
+</ParameterSetArray>
+<ParameterSetArray nalu_type="34" complete_set="1">
+<ParameterSet size="7" content="data:application/octet-string,4401C172B06240"/>
+</ParameterSetArray>
+</HEVCDecoderConfigurationRecord>
+</HEVCConfigurationBox>
+<ColourInformationBox Size="19" Type="colr" Specification="iff" Container="video_sample_entry ipco encv resv" colour_type="nclx" colour_primaries="2" transfer_characteristics="2" matrix_coefficients="2" full_range_flag="0">
+</ColourInformationBox>
+</HEVCSampleEntryBox>
+</SampleDescriptionBox>
+<TimeToSampleBox Size="16" Type="stts" Version="0" Flags="0" Specification="p12" Container="stbl" EntryCount="0">
+<!-- counted 0 samples in STTS entries -->
+</TimeToSampleBox>
+<SampleToChunkBox Size="16" Type="stsc" Version="0" Flags="0" Specification="p12" Container="stbl" EntryCount="0">
+<!-- counted 0 samples in STSC entries (could be less than sample count) -->
+</SampleToChunkBox>
+<SampleSizeBox Size="20" Type="stsz" Version="0" Flags="0" Specification="p12" Container="stbl" SampleCount="0">
+<!--WARNING: No Sample Size indications-->
+</SampleSizeBox>
+<ChunkOffsetBox Size="16" Type="stco" Version="0" Flags="0" Specification="p12" Container="stbl" EntryCount="0">
+<!--Warning: No Chunk Offsets indications-->
+</ChunkOffsetBox>
+</SampleTableBox>
+</MediaInformationBox>
+</MediaBox>
+</TrackBox>
+</MovieBox>
+</IsoMediaFile>

@@ -2,6 +2,7 @@ package slate
 
 import (
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,28 @@ type Options struct {
 	// thing an operator might reasonably want to trade against sharpness on a
 	// stream nobody is watching.
 	QP int
+
+	// Logger is where the one thing this package has to say goes: an HEVC
+	// Configuration whose appearance had to be degraded to flat grey because the
+	// live parameter sets describe a picture hi265's pattern encoder cannot draw
+	// (AD-3, hevc.go's patternRefusal). It is the only field here that is not an
+	// operator's authored appearance, and it is a pointer with a nil meaning
+	// rather than a value for that reason.
+	//
+	// Nil discards, which is what every test that is not about that line wants.
+	// Nil and not slog.Default(): nothing under internal/ calls slog.Default —
+	// the node has one logger and hands it down (internal/hub's Logger).
+	Logger *slog.Logger
+}
+
+// log is the logger, defaulted to one that discards. A backend calls this rather
+// than reading the field, so a caller that passed nothing does not have to be
+// checked for at every line that might be written.
+func (o Options) log() *slog.Logger {
+	if o.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return o.Logger
 }
 
 // label is the overlay's prefix, defaulted.
@@ -190,27 +213,50 @@ func (g *Generator) backendFor(target api.SlateTarget) (backend, error) {
 // prepare is the codec dispatch: one arm per backend, and a refusal by name for
 // everything else.
 //
-// The two arms are peers rather than a video path with an audio special case,
-// because AD-5 makes the fill decisions per track: a channel whose video is live
-// and whose audio is filled asks only this second arm, and one that has lost
-// both asks each of them once.
+// The arms are peers rather than a video path with audio special cases, because
+// AD-5 makes the fill decisions per track: a channel whose video is live and
+// whose audio is filled asks only an audio arm, and one that has lost both asks
+// each of them once.
+//
+// The two audio arms are no longer symmetric, and the asymmetry is the
+// interesting thing about this switch now. prepareAAC says yes to any AAC-LC
+// track whose channel count it holds a frame for; prepareDolby says yes only
+// when the live dac3 or dec3 record matches a committed frame on fscod, acmod,
+// lfeon, bsid and the rate code, because a Dolby silence frame of the wrong
+// bit_rate_code is a different *byte length* — and a trun that says otherwise is
+// a decoder error rather than quiet silence.
 func (g *Generator) prepare(target api.SlateTarget) (backend, error) {
 	switch target.ParamSets.Codec {
 	case api.CodecAVC:
 		return prepareAVC(g.opts, target)
+	case api.CodecHEVC:
+		return prepareHEVC(g.opts, target)
 	case api.CodecAAC:
 		// Appearance is video's vocabulary, so Options does not reach here:
 		// there is nothing to author about silence, and a filler-block field
 		// that changed what a muted track sounds like would be a setting an
 		// operator could get wrong.
 		return prepareAAC(target)
+	case api.CodecAC3, api.CodecEAC3:
+		return prepareDolby(target)
 	default:
-		// HEVC and AV1 are detected, named and refused rather than approximated.
-		// M3 puts hi265 and hiav1 behind api.SlateGenerator (GEN-2, GEN-9), and
-		// a deployment that needs one before then falls back to the subprocess
-		// backend (TRANS-2) — both of which are a new arm here and no change
-		// anywhere else. So are AC-3 and E-AC-3, which the demux already
-		// detects and the packager already muxes.
+		// Two codecs reach here, and both are detected, named and refused rather
+		// than approximated. AV1 waits on hiav1, which still has no tagged
+		// release (GEN-9, docs/internal/reuse-risks.md); AC-4 is detect-and-alarm
+		// this milestone by decision rather than by omission, with no encoder on
+		// any build host and no capture obtainable to hold a backend to. Either
+		// one is a new arm above and no change anywhere else, and a deployment
+		// that needs one before then falls back to the subprocess backend
+		// (TRANS-2), which is also a new arm above.
+		//
+		// What does *not* reach here is a stream one of the arms above knows the
+		// codec of and cannot fill: an interlaced ladder, a picture whose
+		// segment holds a fractional number of frames, an HEVC stream with
+		// weighted prediction on, a Dolby record no committed frame matches.
+		// Each of those is refused inside its own backend, by a sentence naming
+		// the field rather than the codec, and every one of them wraps the same
+		// sentinel — so a caller has one categorical test for "nothing here can
+		// fill this" and still reads which part of the target was the problem.
 		return nil, fmt.Errorf("slate: %s has no slate backend yet: %w",
 			target.ParamSets.Codec, api.ErrUnsupportedCodec)
 	}

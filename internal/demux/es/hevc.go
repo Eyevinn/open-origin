@@ -31,6 +31,13 @@ const (
 	hevcNALVPS = 32
 	hevcNALSPS = 33
 	hevcNALPPS = 34
+
+	// hevcNALSEIPrefix is PREFIX_SEI. Only the prefix form is read for the two
+	// init-defining payload types avc.go's const block describes, because both
+	// the mastering display colour volume and the content light level are
+	// prefix SEI messages: a suffix one would be describing a picture the
+	// decoder has already produced.
+	hevcNALSEIPrefix = 39
 )
 
 // HEVC parses an H.265 elementary stream.
@@ -43,8 +50,9 @@ const (
 type HEVC struct {
 	maxNALU int
 
-	vps, sps, pps [][]byte
-	announced     bool
+	vps, sps, pps    [][]byte
+	mastering, light []byte
+	announced        bool
 }
 
 // NewHEVC returns an HEVC parser bounded by maxNALU bytes per NAL unit.
@@ -75,9 +83,10 @@ func (p *HEVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 	}
 
 	var (
-		vps, sps, pps [][]byte
-		irap          bool
-		payload       []byte
+		vps, sps, pps    [][]byte
+		mastering, light []byte
+		irap             bool
+		payload          []byte
 	)
 	for _, nalu := range nalus {
 		switch naluType := nalu[0] >> 1 & 0x3F; {
@@ -90,6 +99,10 @@ func (p *HEVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 		case naluType == hevcNALPPS:
 			pps = append(pps, nalu)
 			continue
+		case naluType == hevcNALSEIPrefix:
+			// No continue, unlike the three above: a copy of two payload types
+			// goes into the epoch and the NAL unit still travels in the sample.
+			mastering, light = hdrSEI(api.CodecHEVC, nalu, mastering, light)
 		case naluType >= hevcNALIRAPFirst && naluType <= hevcNALIRAPLast:
 			irap = true
 		}
@@ -104,7 +117,7 @@ func (p *HEVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 		RandomAccess: irap,
 	}
 
-	sets, err := p.epoch(vps, sps, pps)
+	sets, err := p.epoch(vps, sps, pps, mastering, light)
 	if err != nil {
 		return nil, err
 	}
@@ -119,19 +132,33 @@ func (p *HEVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 //
 // The SPS is parsed rather than merely stored, for the AVC epoch's reason: a
 // set mp4ff cannot read is a set the packager cannot build an init from, and
-// failing here names the bitstream. Unlike the AVC path there is no bounds
-// pre-walk in front of the parse — mp4ff's HEVC parameter-set parsers cast
-// every count they allocate from down to a byte and bound the reference-picture
-// loops explicitly (its own ps_dos regression suite is the evidence), so the
-// class of allocation checkSPSBounds exists for has no HEVC sibling to check.
-func (p *HEVC) epoch(vps, sps, pps [][]byte) (*api.ParamSets, error) {
-	if len(vps) == 0 && len(sps) == 0 && len(pps) == 0 {
+// failing here names the bitstream.
+//
+// Unlike the AVC path there is no bounds pre-walk in front of the parse, and the
+// reason is narrower than this comment used to claim. It is not that mp4ff's HEVC
+// parameter-set parsers are careful as a family: at the v0.55.0 floor
+// hevc.ParseVPSNALUnit allocated one HrdParameters per vps_num_hrd_parameters
+// straight off the bitstream, which is 30 GiB from a 33-byte VPS, and v0.56.0 is
+// what bounded it. The claim that holds is about the one parser this file calls:
+// hevc.ParseSPSNALUnit narrows every count it allocates from to a byte or uint8
+// — NumShortTermRefPicSets, NumLongTermRefPics, NumNegativePics,
+// NumPositivePics — so no allocation it reaches can exceed 255 entries however
+// the bitstream lies. A VPS and a PPS cross this package unparsed, so the parser
+// that was unbounded was never on this path.
+func (p *HEVC) epoch(vps, sps, pps [][]byte, mastering, light []byte) (*api.ParamSets, error) {
+	if len(vps) == 0 && len(sps) == 0 && len(pps) == 0 && mastering == nil && light == nil {
 		return nil, nil
 	}
 
 	// A change to any one set is a change, but a first epoch needs all three:
 	// an hvc1 sample entry cannot be written without a VPS, an SPS and a PPS.
-	next := struct{ vps, sps, pps [][]byte }{vps: vps, sps: sps, pps: pps}
+	// The two HDR records are held to the same rule the AVC epoch states, and
+	// with the same AD-5 consequence: a mastering display that changes
+	// mid-stream is a new Configuration.
+	next := struct {
+		vps, sps, pps    [][]byte
+		mastering, light []byte
+	}{vps: vps, sps: sps, pps: pps, mastering: mastering, light: light}
 	if len(next.vps) == 0 {
 		next.vps = p.vps
 	}
@@ -141,13 +168,21 @@ func (p *HEVC) epoch(vps, sps, pps [][]byte) (*api.ParamSets, error) {
 	if len(next.pps) == 0 {
 		next.pps = p.pps
 	}
+	if next.mastering == nil {
+		next.mastering = p.mastering
+	}
+	if next.light == nil {
+		next.light = p.light
+	}
 	if len(next.vps) == 0 || len(next.sps) == 0 || len(next.pps) == 0 {
 		return nil, nil
 	}
 	if p.announced &&
 		slices.EqualFunc(next.vps, p.vps, bytes.Equal) &&
 		slices.EqualFunc(next.sps, p.sps, bytes.Equal) &&
-		slices.EqualFunc(next.pps, p.pps, bytes.Equal) {
+		slices.EqualFunc(next.pps, p.pps, bytes.Equal) &&
+		bytes.Equal(next.mastering, p.mastering) &&
+		bytes.Equal(next.light, p.light) {
 		return nil, nil
 	}
 
@@ -158,10 +193,14 @@ func (p *HEVC) epoch(vps, sps, pps [][]byte) (*api.ParamSets, error) {
 	}
 
 	p.vps, p.sps, p.pps, p.announced = next.vps, next.sps, next.pps, true
+	p.mastering, p.light = next.mastering, next.light
 
-	records := make([][]byte, 0, len(next.vps)+len(next.sps)+len(next.pps))
+	// 137 then 144, after every parameter set: the order the AVC epoch fixes
+	// and for its reason — two epochs are compared as ordered raw records.
+	records := make([][]byte, 0, len(next.vps)+len(next.sps)+len(next.pps)+2)
 	records = append(records, next.vps...)
 	records = append(records, next.sps...)
 	records = append(records, next.pps...)
+	records = hdrRecords(records, next.mastering, next.light)
 	return &api.ParamSets{Codec: api.CodecHEVC, Records: records}, nil
 }

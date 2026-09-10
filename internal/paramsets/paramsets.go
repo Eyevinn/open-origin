@@ -7,18 +7,36 @@ import (
 
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/hevc"
 	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/Eyevinn/mp4ff/sei"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // This is the parse half of the mp4ff wrap, and the wrapping is deliberate: an
-// mp4ff type never leaves this package (NFR-10). What crosses in is
-// api.ParamSets — raw records plus a CodecID — and what crosses out is strings,
-// integers and the records themselves, which is why the v0.52 to v0.55 rename of
-// sei.CEA608 to sei.CTA608 could not have broken anything outside this file or
-// internal/packager's init.go, the mux half.
+// mp4ff type never leaves this package (NFR-10). The floor is v0.56.0. What
+// crosses in is api.ParamSets — raw records plus a CodecID — and what crosses
+// out is strings, integers and the records themselves, which is why the v0.52 to
+// v0.55 rename of sei.CEA608 to sei.CTA608 could not have broken anything
+// outside this file or internal/packager's init.go, the mux half.
+//
+// Colour and HDR are the same rule one codec generation later. The colour a
+// stream declares reaches this package as a VUI mp4ff parsed and as SEI messages
+// mp4ff decoded, and it leaves as two structs of this repository's own integers
+// — so internal/packager writes the boxes from numbers, and neither
+// internal/slate nor internal/preview ever holds a sei.MasteringDisplay-
+// ColourVolumeSEI. It is also the one place in the wrap that reads a bitstream
+// mp4ff would read unboundedly; see eachSEIMessage.
+//
+// The v0.56.0 bump is that rule seen from the other end. It bounded four
+// allocations a malformed bitstream could ask for — one of them behind the
+// avc.ParseSPSNALUnit call below, the other three in code paths this file never
+// reaches — so it changed what a hostile record does inside the wrap and nothing
+// about what a caller of this file sees. That is the property the wrap is for: a
+// bump is checked in two files against a handful of returned values, rather than
+// everywhere an mp4ff type could have spread to.
 
 // TrackKind says which media a declared track carries. It decides the handler and
 // the descriptor an init segment gets, and it comes from the operator's
@@ -73,8 +91,12 @@ func SplitAVC(records [][]byte) (sps, pps [][]byte, err error) {
 		case avc.NALU_PPS:
 			pps = append(pps, record)
 		default:
-			// SEI and everything else are not init-defining and are carried in
-			// the samples, where the bitstream put them.
+			// Everything else is skipped here, which is not the same as being
+			// ignored: an epoch's records also carry the mastering-display and
+			// content-light-level SEI (DEMUX-13), and those describe the init
+			// without belonging in the decoder configuration. HDRMetadata reads
+			// them; this splitter feeds the avcC, and an avcC holds parameter
+			// sets and nothing else (ISO/IEC 14496-15 5.3.3.1).
 			continue
 		}
 	}
@@ -91,6 +113,14 @@ func SplitAVC(records [][]byte) (sps, pps [][]byte, err error) {
 // SplitHEVC sorts the epoch's records into VPS, SPS and PPS by NAL unit type,
 // preserving bitstream order within each kind for SplitAVC's reason: the hvcC is
 // a function of the bitstream, not of a map walk (HA-4).
+//
+// Not hevc.GetParameterSetsFromByteStream, which sounds like this and is not. It
+// reads an annex-B byte stream rather than the records internal/demux has
+// already framed, and it emits a set only when it reaches the *next* start code
+// (hevc/annexb.go:9-31 at v0.56.0), so a byte stream that ends in a parameter
+// set loses that set with no error. Sorting records that arrive already framed
+// cannot lose one, which is part of why the split lives on this side of the wrap
+// rather than being delegated across it.
 func SplitHEVC(records [][]byte) (vps, sps, pps [][]byte, err error) {
 	for _, record := range records {
 		if len(record) == 0 {
@@ -104,8 +134,12 @@ func SplitHEVC(records [][]byte) (vps, sps, pps [][]byte, err error) {
 		case hevc.NALU_PPS:
 			pps = append(pps, record)
 		default:
-			// SEI and everything else are not init-defining and are carried in
-			// the samples, where the bitstream put them.
+			// Everything else is skipped here, which is not the same as being
+			// ignored: an epoch's records also carry the mastering-display and
+			// content-light-level SEI (DEMUX-13), and those describe the init
+			// without belonging in the decoder configuration. HDRMetadata reads
+			// them; this splitter feeds the hvcC, and an hvcC holds parameter
+			// sets and nothing else (ISO/IEC 14496-15 8.3.3.1).
 			continue
 		}
 	}
@@ -173,15 +207,21 @@ const maxCodedDimension = 32768
 // boundedDimensions is the check mp4ff's two sequence-parameter-set parsers do
 // not have, applied once for both codecs on the way out of this package.
 //
-// mp4ff v0.55.0 subtracts the frame crop from the coded size without checking
-// that it fits — avc/sps.go:234 on a uint, and hevc/sps.go's SPS.ImageSize on a
-// uint32 — and all of the offsets involved are exponential-Golomb values read
-// straight off the bitstream. A crop larger than the picture therefore underflows
-// to something near 2^64 or 2^32, and neither parser returns an error for it
-// (NFR-10: an upstream's sharp edge is blunted in the adapter that wraps it, not
-// discovered in a manifest). HEVC has a second door to the same room:
-// pic_width_in_luma_samples is itself unbounded and merely truncated to uint32,
-// so it needs no crop at all to state four billion.
+// mp4ff v0.56.0 subtracts the frame crop from the coded size without checking
+// that it fits — avc/sps.go:241-242 on a uint, and hevc/sps.go:493-494, in
+// SPS.ImageSize, on a uint32 — and all of the offsets involved are
+// exponential-Golomb values read straight off the bitstream. A crop larger than
+// the picture therefore underflows to something near 2^64 or 2^32, and neither
+// parser returns an error for it (NFR-10: an upstream's sharp edge is blunted in
+// the adapter that wraps it, not discovered in a manifest). HEVC has a second
+// door to the same room: pic_width_in_luma_samples is itself unbounded and
+// merely truncated to uint32 (hevc/sps.go:330), so it needs no crop at all to
+// state four billion.
+//
+// All three were re-read at the v0.56.0 floor and all three are unchanged: the
+// AVC subtraction only moved down the file, the HEVC pair did not move at all,
+// and the release that bounded four other malformed-bitstream allocations left
+// these alone. The lines are named so the next bump is checked the same way.
 //
 // What makes this worth an error rather than a clamp is where the numbers land.
 // int(underflowed uint) is negative on a 64-bit platform, and these two integers
@@ -249,11 +289,11 @@ func VideoCodecString(sets api.ParamSets) (string, error) {
 func AudioCodecString(sets api.ParamSets) (codec string, samplingRate, channels int, err error) {
 	switch sets.Codec {
 	case api.CodecAC3, api.CodecEAC3:
-		described, err := dolbyOf(sets)
+		described, err := DolbyOf(sets)
 		if err != nil {
 			return "", 0, 0, fmt.Errorf("paramsets: %w", err)
 		}
-		return described.entry, described.sampleRate, described.channels, nil
+		return described.Entry, described.SampleRate, described.Channels, nil
 	case api.CodecAAC:
 		if len(sets.Records) == 0 {
 			return "", 0, 0, errors.New("paramsets: an aac track needs an AudioSpecificConfig record")
@@ -282,21 +322,484 @@ func parsedHEVCSPS(sets api.ParamSets) (*hevc.SPS, error) {
 	return parsed, nil
 }
 
-// dolbyDescription is what a dac3/dec3 record says about its track: the sample
-// entry it belongs in, and the two numbers a manifest states beside the codec
-// string.
+// unspecifiedCICP is code point 2 in each of the three colour tables ISO/IEC
+// 23091-2 defines — ColourPrimaries, TransferCharacteristics and
+// MatrixCoefficients — and it means "unknown, or determined by the
+// application". Both codecs say the same thing about an absent colour
+// description: ISO/IEC 14496-10 E.2.1 and ISO/IEC 23008-2 E.3.1 each state that
+// the three fields "shall be inferred to be equal to 2" when
+// colour_description_present_flag is 0.
 //
-// The decoded box is deliberately not a field here. It is an mp4ff type, and one
-// of those never leaves this package (NFR-10), so the caller that actually needs
-// a box — internal/packager, muxing an init — decodes the record itself, on the
-// far side of the validation below.
-type dolbyDescription struct {
-	entry      string
-	sampleRate int
-	channels   int
+// The inference is applied here rather than left to a caller because mp4ff does
+// not apply it: behind a clear flag it leaves all three fields at 0, which is
+// "reserved" and not "unspecified". A caller keyed on "primaries != 2" would
+// read a stream that described no colour as one that named its colour volume.
+const unspecifiedCICP = 2
+
+// Colour is what a video track's sequence parameter set says about its colour
+// volume, restated in this repository's own vocabulary: three CICP code points,
+// the sample range, and whether the bitstream stated any of it.
+//
+// The three code points are always answerable, and that is the point of the
+// type. A colr box is written on every video init including an SDR one, because
+// HLS's VIDEO-RANGE has to be answered for every rendition (PKG-13) and an
+// absent box leaves a player to guess; so the reader has to have a value for a
+// stream that named none, and 2 is the value the standard supplies.
+//
+// Present is what separates the two cases, and it is read off
+// colour_description_present_flag rather than off the values. That distinction
+// is measured rather than theoretical: internal/demux/testdata/capture-hevc.ts
+// is an x265 encode with no colour flags, so its VUI sets
+// video_signal_type_present_flag and leaves colour_description_present_flag
+// clear, and mp4ff leaves the three fields at 0 behind it.
+//
+// It is not either mp4ff VUI type. AVC types matrix_coeffs as a uint and HEVC
+// as a byte, in two unrelated Go structs, so a caller handed one of those could
+// not be written once — and a decoded upstream type never leaves this package
+// anyway (NFR-10).
+type Colour struct {
+	// Primaries, Transfer and Matrix are colour_primaries,
+	// transfer_characteristics and matrix_coeffs, at the width the colr box
+	// states them in (ISO/IEC 14496-12 12.1.5). When Present is false they
+	// carry the standard's inference of 2 rather than mp4ff's leftover 0.
+	Primaries uint16
+	Transfer  uint16
+	Matrix    uint16
+
+	// FullRange is video_full_range_flag: false is the studio-swing range a
+	// broadcast feed almost always carries. A VUI that states no video signal
+	// type at all states no range either, and the inference there is 0.
+	FullRange bool
+
+	// Present is colour_description_present_flag — whether the three code
+	// points above are the stream's word or this package's inference. A
+	// manifest deciding VIDEO-RANGE needs to know which (PKG-13), and so does
+	// anything picking a Y'CbCr conversion: unspecified is not a matrix.
+	Present bool
 }
 
-// dolbyOf decodes the record back into the box the demux derived, and checks
+// VideoColour reports the colour description a video track's sequence parameter
+// set carries, for both codecs, so that the colr box internal/packager writes,
+// the bars internal/slate draws and the JPEG internal/preview encodes are one
+// reading of one field rather than three that can drift apart.
+//
+// A codec with no VUI reader is refused by name, the way VideoDimensions
+// refuses one with no dimension reader: an AV1 track is detected, named and
+// left unpackaged (ADR-0014), and an init stating a colour volume nobody parsed
+// would be worse than a track refused with a sentence.
+func VideoColour(sets api.ParamSets) (Colour, error) {
+	switch sets.Codec {
+	case api.CodecHEVC:
+		parsed, err := parsedHEVCSPS(sets)
+		if err != nil {
+			return Colour{}, err
+		}
+		vui := parsed.VUI
+		if vui == nil {
+			return describedColour(false, 0, 0, 0, false), nil
+		}
+		return describedColour(vui.ColourDescriptionFlag,
+			uint16(vui.ColourPrimaries), uint16(vui.TransferCharacteristics),
+			uint16(vui.MatrixCoefficients),
+			vui.VideoSignalTypePresentFlag && vui.VideoFullRangeFlag), nil
+	case api.CodecAVC:
+		sps, _, err := SplitAVC(sets.Records)
+		if err != nil {
+			return Colour{}, err
+		}
+		// true where VideoDimensions and VideoCodecString pass false, and the
+		// argument is not cosmetic: mp4ff stops reading the VUI after the
+		// aspect ratio unless it is asked for more, and the colour description
+		// is four fields further in (avc/sps.go:298-315 at v0.56.0). Parsed
+		// with false, every stream would read as having described no colour.
+		parsed, err := avc.ParseSPSNALUnit(sps[0], true)
+		if err != nil {
+			return Colour{}, fmt.Errorf("paramsets: parsing the SPS: %w", err)
+		}
+		vui := parsed.VUI
+		if vui == nil {
+			return describedColour(false, 0, 0, 0, false), nil
+		}
+		return describedColour(vui.ColourDescriptionFlag,
+			uint16(vui.ColourPrimaries), uint16(vui.TransferCharacteristics),
+			uint16(vui.MatrixCoefficients),
+			vui.VideoSignalTypePresentFlag && vui.VideoFullRangeFlag), nil
+	default:
+		return Colour{}, fmt.Errorf("paramsets: codec %q has no colour reader", sets.Codec)
+	}
+}
+
+// describedColour applies the standard's inference once for both codecs, which
+// is the whole reason it is a function: the two VUI structs are different types
+// carrying the same four fields, and the rule about an absent description has to
+// be one rule or it is two rules that will disagree.
+func describedColour(present bool, primaries, transfer, matrix uint16, fullRange bool) Colour {
+	if !present {
+		return Colour{
+			Primaries: unspecifiedCICP,
+			Transfer:  unspecifiedCICP,
+			Matrix:    unspecifiedCICP,
+			FullRange: fullRange,
+		}
+	}
+	return Colour{
+		Primaries: primaries, Transfer: transfer, Matrix: matrix,
+		FullRange: fullRange, Present: true,
+	}
+}
+
+// MasteringDisplay is the mastering display colour volume SEI message, payload
+// type 137, in this repository's own numbers rather than mp4ff's struct.
+//
+// Every field is an integer in the units the standard reads it in, and nothing
+// is scaled on the way in. That is worth stating because the scalings are large
+// enough to look like a bug: ISO/IEC 23008-2 D.3.28 reads the chromaticities in
+// increments of 0.00002 and the luminances in increments of 0.0001 cd/m², so
+// BT.2020 green is 13250/34500 and a 1000 cd/m² peak is 10000000. x265's
+// master-display parameter string is already written in exactly these units, so
+// a converting reader would be off by four orders of magnitude against the only
+// encoder this repository has a fixture from.
+//
+// It is not a colour volume anyone here interprets. Nothing in this tree tone
+// maps, and the values exist to be carried into an mdcv box verbatim so a
+// display can.
+type MasteringDisplay struct {
+	// PrimariesX and PrimariesY are the display's three primaries in the
+	// standard's own order: green at index 0, blue at 1, red at 2. The order is
+	// the one thing a writer of an mdcv box has to get right, because a
+	// transposed triple is still a well-formed box and still decodes.
+	PrimariesX [3]uint16
+	PrimariesY [3]uint16
+
+	// WhitePointX and WhitePointY are in the same 0.00002 increments; D65 is
+	// (15635, 16450).
+	WhitePointX uint16
+	WhitePointY uint16
+
+	// MaxLuminance and MinLuminance are in increments of 0.0001 cd/m².
+	MaxLuminance uint32
+	MinLuminance uint32
+}
+
+// ContentLightLevel is the content light level information SEI message, payload
+// type 144 (ISO/IEC 23008-2 D.3.35): the brightest single pixel in the content
+// and the brightest frame average, both in cd/m².
+//
+// Two numbers of the same kind in a fixed order are how a transposition
+// survives a review, which is why both are named after the fields HDR10's own
+// documentation uses rather than after their positions.
+type ContentLightLevel struct {
+	MaxCLL  uint16
+	MaxFALL uint16
+}
+
+// HDR is the static HDR metadata an epoch carries, and either half of it may be
+// absent because an encoder may write either message without the other.
+//
+// Absent means absent. internal/packager writes an mdcv box only for a
+// Mastering that is there and a clli only for a LightLevel that is there — a
+// zero-filled mdcv would tell a display that the content was mastered on a
+// monitor with no primaries and no peak, which is a claim, not a silence. The
+// colr box is the opposite rule and for a stated reason: see Colour.
+type HDR struct {
+	Mastering  *MasteringDisplay
+	LightLevel *ContentLightLevel
+}
+
+// HDRMetadata decodes the mastering-display and content-light-level records an
+// epoch carries, and returns nil when it carries neither — which is every SDR
+// stream, and every stream from an encoder that was not told to write them.
+//
+// The records it reads are the ones HDRSEIIn produced, so a well-formed epoch
+// cannot fail here. The error return is the posture toward bytes all the same:
+// api.ParamSets crosses seams as raw records precisely so that nothing between
+// the demux and the muxer parses them, which also means nothing between the two
+// ends has vouched for them (ING-12, one stage later), and a channel declared
+// from a configuration document mints its records somewhere else entirely.
+func HDRMetadata(sets api.ParamSets) (*HDR, error) {
+	switch sets.Codec {
+	case api.CodecAVC, api.CodecHEVC:
+	default:
+		return nil, fmt.Errorf("paramsets: codec %q has no HDR metadata reader", sets.Codec)
+	}
+
+	var (
+		hdr HDR
+		err error
+	)
+	for _, record := range sets.Records {
+		headerLen, ok := seiHeaderLen(sets.Codec, record)
+		if !ok {
+			continue
+		}
+		eachSEIMessage(record, headerLen, func(payloadType uint, payload []byte) {
+			if err != nil {
+				return
+			}
+			switch payloadType {
+			case sei.SEIMasteringDisplayColourVolumeType:
+				decoded, decodeErr := sei.DecodeMasteringDisplayColourVolumeSEI(
+					sei.NewSEIData(payloadType, payload))
+				message, isMastering := decoded.(*sei.MasteringDisplayColourVolumeSEI)
+				if decodeErr != nil || !isMastering {
+					err = fmt.Errorf("paramsets: decoding the mastering display record: %w", decodeErr)
+					return
+				}
+				hdr.Mastering = &MasteringDisplay{
+					PrimariesX:   message.DisplayPrimariesX,
+					PrimariesY:   message.DisplayPrimariesY,
+					WhitePointX:  message.WhitePointX,
+					WhitePointY:  message.WhitePointY,
+					MaxLuminance: message.MaxDisplayMasteringLuminance,
+					MinLuminance: message.MinDisplayMasteringLuminance,
+				}
+			case sei.SEIContentLightLevelInformationType:
+				decoded, decodeErr := sei.DecodeContentLightLevelInformationSEI(
+					sei.NewSEIData(payloadType, payload))
+				message, isLightLevel := decoded.(*sei.ContentLightLevelInformationSEI)
+				if decodeErr != nil || !isLightLevel {
+					err = fmt.Errorf("paramsets: decoding the content light level record: %w", decodeErr)
+					return
+				}
+				hdr.LightLevel = &ContentLightLevel{
+					MaxCLL:  message.MaxContentLightLevel,
+					MaxFALL: message.MaxPicAverageLightLevel,
+				}
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if hdr.Mastering == nil && hdr.LightLevel == nil {
+		return nil, nil
+	}
+	return &hdr, nil
+}
+
+// HDRSEIIn re-wraps the mastering display colour volume (payload type 137) and
+// content light level information (144) messages one NAL unit carries as
+// single-message SEI NAL units, and returns nil for either the NAL does not
+// carry. It is what internal/demux/es calls on each SEI NAL of an access unit
+// so that the epoch's records can carry HDR the parameter sets do not describe
+// (DEMUX-13).
+//
+// Re-wrapped rather than kept verbatim, for two reasons that are both about the
+// records being what a Configuration is compared on (AD-5). A real encoder puts
+// several messages in one SEI NAL — x265 writes 137, 144 and a 2472-byte
+// unregistered build string together — so the NAL as it stands is neither small
+// nor a function of the values alone. And re-encoding from the decoded message
+// means a record this package writes is a record HDRMetadata can read back: a
+// payload of the wrong length never becomes a record at all.
+//
+// It does not take the messages out of the access unit. The sample is carried
+// through exactly as the encoder framed it; this lifts a copy of two payload
+// types into the epoch, it does not reroute SEI.
+func HDRSEIIn(codec api.CodecID, nalu []byte) (mastering, light []byte) {
+	headerLen, ok := seiHeaderLen(codec, nalu)
+	if !ok {
+		return nil, nil
+	}
+
+	eachSEIMessage(nalu, headerLen, func(payloadType uint, payload []byte) {
+		switch payloadType {
+		case sei.SEIMasteringDisplayColourVolumeType:
+			decoded, err := sei.DecodeMasteringDisplayColourVolumeSEI(
+				sei.NewSEIData(payloadType, payload))
+			if err == nil {
+				mastering = wrapSEIMessage(codec, decoded)
+			}
+		case sei.SEIContentLightLevelInformationType:
+			decoded, err := sei.DecodeContentLightLevelInformationSEI(
+				sei.NewSEIData(payloadType, payload))
+			if err == nil {
+				light = wrapSEIMessage(codec, decoded)
+			}
+		}
+	})
+	return mastering, light
+}
+
+// The NAL unit headers a re-wrapped SEI record is minted with. They are minted
+// rather than copied off the source NAL so that a record is a pure function of
+// the message's values: two nodes fed the same bitstream produce the same
+// records, and a temporal-id an encoder happened to stamp cannot open a
+// Configuration (HA-4, AD-5).
+//
+// 0x06 is AVC's: forbidden_zero_bit 0, nal_ref_idc 0 — which ISO/IEC 14496-10
+// 7.4.1 requires for nal_unit_type 6 — and the type itself. 0x4E 0x01 is
+// HEVC's two-byte header (ISO/IEC 23008-2 7.3.1.2): type 39, PREFIX_SEI, in the
+// high six bits of the first byte, nuh_layer_id 0, and nuh_temporal_id_plus1 1.
+const (
+	avcSEINALHeader        = "\x06"
+	hevcPrefixSEINALHeader = "\x4E\x01"
+)
+
+// wrapSEIMessage writes one SEI message as a complete NAL unit: the header
+// above, then the payload type and size in the standard's run-length form, then
+// the payload, then the rbsp trailing bits — all of it emulation-prevented,
+// which is what makes the bytes a NAL unit rather than an SEI message.
+func wrapSEIMessage(codec api.CodecID, message sei.SEIMessage) []byte {
+	var out bytes.Buffer
+	switch codec {
+	case api.CodecAVC:
+		out.WriteString(avcSEINALHeader)
+	case api.CodecHEVC:
+		out.WriteString(hevcPrefixSEINALHeader)
+	default:
+		return nil
+	}
+	if err := sei.WriteSEIMessages(&out, []sei.SEIMessage{message}); err != nil {
+		return nil
+	}
+	return out.Bytes()
+}
+
+// seiHeaderLen reports how many bytes of NAL unit header sit in front of an SEI
+// message, and whether this NAL unit is one at all.
+//
+// AVC's header is one byte and its SEI type is 6 (ISO/IEC 14496-10 7.3.1);
+// HEVC's is two and 39 is PREFIX_SEI (ISO/IEC 23008-2 7.3.1.2). Only the prefix
+// form is read, because both 137 and 144 are prefix SEI messages: a suffix SEI
+// carrying one would be describing a picture a decoder has already produced.
+// Handing the header bytes to an SEI reader instead of skipping them is the
+// mistake worth naming, because it does not fail — it reads the NAL type as a
+// payload type and returns a message that decodes to something plausible.
+func seiHeaderLen(codec api.CodecID, nalu []byte) (int, bool) {
+	switch codec {
+	case api.CodecAVC:
+		if len(nalu) < 2 || avc.GetNaluType(nalu[0]) != avc.NALU_SEI {
+			return 0, false
+		}
+		return 1, true
+	case api.CodecHEVC:
+		if len(nalu) < 3 || hevc.GetNaluType(nalu[0]) != hevc.NALU_SEI_PREFIX {
+			return 0, false
+		}
+		return 2, true
+	default:
+		return 0, false
+	}
+}
+
+// eachSEIMessage calls yield for every SEI message in one NAL unit, and is the
+// bounded reading that mp4ff's own sei.ExtractSEIData is not.
+//
+// The bound is the whole reason this walk is written out rather than delegated
+// across the wrap. ExtractSEIData accumulates payload_size from a run of 0xFF
+// bytes into a uint32 and hands it to bits.EBSPReader.ReadBytes, which does
+// make([]byte, n) before it reads a single byte (sei/sei.go:555-583 and
+// bits/ebspreader.go:104-117 at v0.56.0) — so a NAL unit that is nothing but
+// 0xFF asks for 255 times its own length, which is a gigabyte and a half out of
+// the six-megabyte access unit a multicast group anyone on the segment can
+// reach is allowed to send. A payload cannot be longer than the NAL unit
+// carrying it, because emulation prevention only ever adds bytes, and that is
+// the bound applied below (NFR-10: an upstream's sharp edge is blunted in the
+// adapter that wraps it, not discovered in a heap profile).
+//
+// It is not a validator, and a caller must not read it as one. A NAL unit that
+// runs out in the middle of a message simply stops yielding: these bytes are
+// already in the sample and already accepted by a decoder, so refusing the
+// picture over a message this package merely wanted would be the wrong trade.
+func eachSEIMessage(nalu []byte, headerLen int, yield func(payloadType uint, payload []byte)) {
+	reader := bits.NewEBSPReader(bytes.NewReader(nalu[headerLen:]))
+	for {
+		payloadType, ok := readSEIValue(reader)
+		if !ok {
+			return
+		}
+		payloadSize, ok := readSEIValue(reader)
+		if !ok || payloadSize > uint(len(nalu)) {
+			return
+		}
+		payload := reader.ReadBytes(int(payloadSize))
+		if reader.AccError() != nil {
+			return
+		}
+		yield(payloadType, payload)
+
+		more, err := reader.MoreRbspData()
+		if err != nil || !more {
+			return
+		}
+	}
+}
+
+// readSEIValue reads one of the two run-length-coded values in front of an SEI
+// payload: bytes of 0xFF each add 255, and the first byte below that ends the
+// value (ISO/IEC 14496-10 7.3.2.3.1, and identically ISO/IEC 23008-2). No bound
+// is needed on the accumulation itself — every iteration consumes a byte, so a
+// NAL unit of n bytes cannot make it past 255n before the reader runs dry — and
+// the bound that matters is the one eachSEIMessage puts on the size.
+func readSEIValue(reader *bits.EBSPReader) (uint, bool) {
+	value := uint(0)
+	for {
+		next := reader.Read(8)
+		if reader.AccError() != nil {
+			return 0, false
+		}
+		value += next
+		if next != 0xFF {
+			return value, true
+		}
+	}
+}
+
+// DolbyRecord is what a dac3 or dec3 record says about its track, restated in
+// this repository's own vocabulary: the sample entry it belongs in, the two
+// numbers a manifest states beside the codec string, and the bit stream
+// information the record carries verbatim from the syncframe it was derived
+// from.
+//
+// The decoded box is deliberately not a field here, and that is the whole reason
+// this type exists rather than the box being returned. A box is an mp4ff type,
+// and one of those never leaves this package (NFR-10) — so the caller that needs
+// a box, internal/packager muxing an init, decodes the record itself on the far
+// side of the validation below, and the caller that needs the *values*,
+// internal/slate deciding whether it has a silence frame that fits, gets them as
+// bytes and ints and nothing to keep in step with an upstream field rename.
+//
+// The rate is two fields rather than one number of kilobits per second, because
+// the two syntaxes genuinely state it differently and a caller matching on it
+// must not average over the difference. AC-3 states bit_rate_code, an index into
+// A/52 Table 5.18, and at a given fscod that index *is* the syncframe's byte
+// length. E-AC-3 states data_rate, a kilobit-per-second figure a muxer computes
+// from the frame it saw. Comparing 192 against 192 across the two would be
+// comparing an index with a rate.
+type DolbyRecord struct {
+	// Entry is the sample entry fourcc: "ac-3" or "ec-3".
+	Entry string
+
+	// SampleRate and Channels are what a manifest states beside the codec
+	// string. Channels counts the LFE, as ChannelInfo does.
+	SampleRate int
+	Channels   int
+
+	// FSCod, ACMod, LFEOn and BSID keep the specification's own spellings,
+	// because they are the specification's own fields and renaming them here
+	// would break the only link a reader has back to A/52's tables.
+	FSCod byte
+	ACMod byte
+	LFEOn byte
+	BSID  byte
+
+	// BitRateCode is dac3's own field — frmsizecod >> 1 — and is meaningful for
+	// api.CodecAC3 only. Note what it does not carry: frmsizecod's low bit,
+	// which selects the padded row of the frame-size table at 44.1 kHz. At
+	// 48 kHz and 32 kHz the length is exactly two or three words per kilobit,
+	// so the code pins the byte length; at 44.1 kHz the record alone does not,
+	// and a caller that needs the length there needs the syncframe, not this.
+	BitRateCode byte
+
+	// DataRate is dec3's own field in kilobits per second, and is meaningful for
+	// api.CodecEAC3 only. It does not pin a byte length either: dec3 states no
+	// block count, so a one-block frame and a six-block frame at the same rate
+	// share a record and differ sixfold in length.
+	DataRate uint16
+}
+
+// DolbyOf decodes the record back into the box the demux derived, and checks
 // every field either half of the wrap will index a table with. The checks are not
 // paranoia about our own demux: a record crosses the seam as bytes precisely so
 // nothing between the two ends parses it, which also means nothing between the
@@ -309,46 +812,56 @@ type dolbyDescription struct {
 // Making this a search over Records rather than a read of Records[0] is
 // therefore a change to both call sites, and the one over there has no way to
 // notice it was left behind.
-func dolbyOf(sets api.ParamSets) (dolbyDescription, error) {
+//
+// It is exported for the third caller, internal/slate, which reads the bit
+// stream information to decide whether it holds a committed silence frame the
+// live stream's decoder would accept (GEN-1). That caller wants none of the box
+// and all of the numbers, which is exactly the shape of the wrap.
+func DolbyOf(sets api.ParamSets) (DolbyRecord, error) {
 	if len(sets.Records) == 0 {
-		return dolbyDescription{}, fmt.Errorf("a %s track needs a dac3 or dec3 record", sets.Codec)
+		return DolbyRecord{}, fmt.Errorf("a %s track needs a dac3 or dec3 record", sets.Codec)
 	}
 	decoded, err := mp4.DecodeBox(0, bytes.NewReader(sets.Records[0]))
 	if err != nil {
-		return dolbyDescription{}, fmt.Errorf("decoding the %s record: %w", sets.Codec, err)
+		return DolbyRecord{}, fmt.Errorf("decoding the %s record: %w", sets.Codec, err)
 	}
 
 	switch box := decoded.(type) {
 	case *mp4.Dac3Box:
 		if sets.Codec != api.CodecAC3 {
-			return dolbyDescription{}, fmt.Errorf("codec %q arrived with a dac3 record", sets.Codec)
+			return DolbyRecord{}, fmt.Errorf("codec %q arrived with a dac3 record", sets.Codec)
 		}
 		if int(box.FSCod) >= len(mp4.AC3SampleRates) {
-			return dolbyDescription{}, fmt.Errorf("the dac3 record's sample rate code %d is reserved", box.FSCod)
+			return DolbyRecord{}, fmt.Errorf("the dac3 record's sample rate code %d is reserved", box.FSCod)
 		}
 		channels, _ := box.ChannelInfo()
-		return dolbyDescription{
-			entry:      "ac-3",
-			sampleRate: box.SamplingFrequency(), channels: channels,
+		return DolbyRecord{
+			Entry:      "ac-3",
+			SampleRate: box.SamplingFrequency(), Channels: channels,
+			FSCod: box.FSCod, ACMod: box.ACMod, LFEOn: box.LFEOn, BSID: box.BSID,
+			BitRateCode: box.BitRateCode,
 		}, nil
 	case *mp4.Dec3Box:
 		if sets.Codec != api.CodecEAC3 {
-			return dolbyDescription{}, fmt.Errorf("codec %q arrived with a dec3 record", sets.Codec)
+			return DolbyRecord{}, fmt.Errorf("codec %q arrived with a dec3 record", sets.Codec)
 		}
 		if len(box.EC3Subs) == 0 {
-			return dolbyDescription{}, errors.New("the dec3 record carries no independent substream")
+			return DolbyRecord{}, errors.New("the dec3 record carries no independent substream")
 		}
 		if int(box.EC3Subs[0].FSCod) >= len(mp4.AC3SampleRates) {
-			return dolbyDescription{}, fmt.Errorf("the dec3 record's sample rate code %d is reserved",
+			return DolbyRecord{}, fmt.Errorf("the dec3 record's sample rate code %d is reserved",
 				box.EC3Subs[0].FSCod)
 		}
 		channels, _ := box.ChannelInfo()
-		return dolbyDescription{
-			entry:      "ec-3",
-			sampleRate: mp4.AC3SampleRates[box.EC3Subs[0].FSCod], channels: channels,
+		sub := box.EC3Subs[0]
+		return DolbyRecord{
+			Entry:      "ec-3",
+			SampleRate: mp4.AC3SampleRates[sub.FSCod], Channels: channels,
+			FSCod: sub.FSCod, ACMod: sub.ACMod, LFEOn: sub.LFEOn, BSID: sub.BSID,
+			DataRate: box.DataRate,
 		}, nil
 	default:
-		return dolbyDescription{}, fmt.Errorf("a %s track's record decodes as %q, want dac3 or dec3",
+		return DolbyRecord{}, fmt.Errorf("a %s track's record decodes as %q, want dac3 or dec3",
 			sets.Codec, decoded.Type())
 	}
 }

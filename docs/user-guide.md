@@ -52,6 +52,11 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   independent oracle, including B-frame/reordered content.
 - Delivery: **DASH** (both `$Number$`-template and SegmentTimeline manifests) and **HLS**
   (multivariant + media playlists) from the same segment bytes, on one public HTTP port.
+- **Colour signalling.** Every HLS variant states `VIDEO-RANGE`; a video AdaptationSet whose
+  bitstream described its colour carries the CICP triplet as `SupplementalProperty` descriptors;
+  every video init carries a `colr` box, and an HDR stream's `mdcv` and `clli` beside it. All of it
+  is read from the encoder's VUI and none of it is configurable — section 5 says why, and what one
+  colour volume per channel means for a ladder.
 - **ABR ladders without transcoding**: you feed N pre-encoded renditions of the same piece of content (from
   one encoder), fluxpackr verifies they are aligned and serves them as one ladder.
 - **Encoder restart and resolution change mid-stream**: the stream re-anchors or starts a new
@@ -64,23 +69,41 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   is alive (`fluxpackr_segment_freshness_seconds`).
 - **Slate/filler.** An input that stops is stood in for by generated slate on the same grid, under
   the same init segment, so the channel keeps publishing and the player does not re-initialise.
-  **AVC video and AAC audio only** — HEVC and AV1 slate are Milestone 3. Section 6 is the long form.
+  **AVC or HEVC video, and AAC or Dolby audio.** AV1 is not filled at all. Dolby is filled only at
+  the two shapes a silence frame is committed for; section 6.8 has the matrix and says what a
+  refusal looks like. HEVC carries a condition AVC does not: the encoder must have weighted
+  prediction off (`weightp=0` on x265, which is **not** ffmpeg's default), or hi265 can code no
+  P-skip and the video track is unfillable — section 6.5. Section 6 is the long form.
 - **Cold start on slate.** A channel that declares `frameRate`, each video track's `resolution` and
   each audio track's `channels` opens a Configuration from the declaration and serves slate before
   any media arrives; media whose parameter sets match the synthesised ones is then adopted with no
   boundary, and anything else is an ordinary Configuration boundary. Expect the boundary for video:
   matching is byte-identical parameter sets, and no ordinary encoder writes this build's.
-  `examples/cold-start.cue` is the one example meant to be run with no feed at all. Section 6.5.
+  `examples/cold-start.cue` is the one example meant to be run with no feed at all, and
+  `examples/cold-start-hevc.cue` is its HEVC sibling — with one caveat that belongs on this page
+  rather than in section 6.5 alone: an HEVC channel joined by an encoder at ffmpeg's default
+  settings is **unfillable from that moment on**, and the feed command needs `weightp=0`.
+  Section 6.5.
 - **A broken GOP publishes something valid.** A segment whose media stopped short is published
   short, padded with the last picture, or spliced with slate, as `filler.gopPolicy` says, and the
   choice is recorded on the timeline as `segment.concealed`. Section 6.7.
 
 **Not yet built (later milestones):**
 
-- **No HEVC or AV1 slate.** A channel whose Configuration is either of those is not filled: the
-  generator refuses the codec by name rather than producing something the live init cannot decode.
-  Both arrive in M3 behind the same seam. Generated frames also carry no picture-timing SEI, so
-  slate is not frame-accurately timecoded for monitoring (GEN-6, M3).
+- **No AV1 slate.** A channel whose Configuration is AV1 is not filled at all — it reports
+  `DEGRADED` through the outage and every video position is marked `EXT-X-GAP`. The generator
+  refuses the codec by name rather than producing something the live init cannot decode, and it
+  waits on an encoder with a tagged release (GEN-9): `hiav1` was re-verified unpublished on
+  2026-09-09, so AV1 slate was deferred past M3 and the ffmpeg-subprocess fallback that was to
+  stand in for it was deferred with it. There is no other path — do not plan an AV1 channel on the
+  assumption that something will fill it. HEVC slate is built, and shows a plainer picture than an
+  AVC channel's once a real encoder has joined — section 6.5's HEVC cold start measures it.
+- **HEVC slate is frame-accurately timecoded and AVC slate is not.** Every generated HEVC picture
+  carries a Time Code SEI, so a monitoring probe reads the grid position out of the bitstream
+  instead of reading the burnt-in clock (GEN-6). AVC carries none, and the reason is the codec
+  rather than this packager: H.264 puts the clock in `pic_timing` behind a VUI flag the live encoder
+  either set or did not, and no tagged hi264 release builds one — `GeneratePicTimingSEI` is on
+  untagged `main` only. On an AVC channel the `No input HH:MM:SS` overlay is still the only clock.
 - **No SRT, RTMP, or CMAF-Ingest input** (M3). No DRM/encryption (M4). No ad insertion (SCTE-35
   passthrough decoding exists in demux, but no SGAI). No subtitles/captions rendering. No low-latency
   modes (LL-HLS parts / LL-DASH). No FAST channels, no multi-node HA, no MoQ. There is no code for
@@ -273,6 +296,48 @@ pre-flight a document without applying it:
 curl -X POST --data-binary @mychannels.cue localhost:8080/api/config/validate
 ```
 
+### Colour in the manifests, and what you cannot configure
+
+There is no colour field in a channel document, and there is not going to be one. Everything both
+manifests say about colour is read out of the bitstream's own sequence parameter set — the VUI's
+`colour_primaries`, `transfer_characteristics`, `matrix_coeffs` and `video_full_range_flag` — so the
+only way to change what a manifest states is to change what the encoder sends. An operator who could
+type a transfer function into a configuration file could type the wrong one, and a player tone
+mapping against a declaration its own decoder disagrees with is worse off than one told nothing.
+
+What appears where:
+
+| Document | What it carries | When |
+|---|---|---|
+| HLS `EXT-X-STREAM-INF` | `VIDEO-RANGE=SDR`, `HLG` or `PQ` | **always**, on every video variant |
+| MPD video `AdaptationSet` | three `SupplementalProperty` descriptors — `urn:mpeg:mpegB:cicp:ColourPrimaries`, `…:TransferCharacteristics`, `…:MatrixCoefficients` — each carrying the code point as its `@value` | only when the bitstream described its colour |
+| every video init segment | a `colr` box, and `mdcv` and `clli` when the stream carried the HDR SEI messages | `colr` always; the other two only when declared |
+
+`VIDEO-RANGE` is derived from the transfer characteristics alone: 16 is SMPTE ST 2084 and renders
+`PQ`, 18 is ARIB STD-B67 and renders `HLG`, and every other code point — BT.709's 1, BT.601's 6, and
+the 2 the standard says to infer for a stream that described nothing — renders `SDR`. The primaries
+do not enter into it, which surprises people: a BT.2020 stream on a BT.709 transfer is a wide-gamut
+SDR stream, and it is `SDR` here. The attribute is written even on an all-SDR ladder, where the HLS
+Authoring Specification only permits it rather than requiring it, because a variant with no
+`VIDEO-RANGE` leaves a player inferring one.
+
+The asymmetry in that table is deliberate. HLS enumerates three ranges and SDR is one of them, so a
+variant can state the SDR case honestly; DASH has no "unspecified" descriptor and no SDR default, so
+a stream that described no colour gets no descriptors at all rather than three saying "unknown". Do
+not read a missing CICP triplet as "this content is Rec. 709" — read it as "the encoder did not say".
+
+**One colour volume per channel is the assumption.** A ladder mixing a PQ rendition with an SDR one
+is not a supported configuration and is not tested. HLS would render two different `VIDEO-RANGE`
+values without complaint, which is a ladder no client can switch within sensibly; the MPD is where
+it stops, because one AdaptationSet carries one set of descriptors and there is no honest way to
+write two, so such a channel is refused by name with both track names in the message. The rule is
+not enforced where you would want it caught, which is configuration validation, and it is not
+enforced there because the colour is not in the configuration to check. Feed one ladder from one
+encoder at one set of colour parameters, which is what every real ABR ladder already is.
+
+This is not tone mapping and not a colour conversion. Nothing here reads a pixel: these are integers
+copied out of the encoder's VUI into the two places a player looks for them.
+
 ## 6. The always-on channel: input loss, slate, and dead channels
 
 A channel whose input stops has to publish *something* on the next grid boundary. The alternative is
@@ -463,8 +528,12 @@ What follows from a declaration:
   reconfiguration through the path a mid-stream format change already takes.
   "Matching" means byte-identical parameter sets, so a stream with identical records but a different
   frame rate would keep the declared grid — unreachable in practice, and stated rather than enforced.
-- Only `avc` video and `aac` audio can be synthesised. A channel that declares another codec is
-  refused at load rather than discovered at three in the morning.
+- Only `avc` and `hevc` video and `aac` audio can be synthesised. A channel that declares another
+  codec is refused at load rather than discovered at three in the morning. An HEVC declaration
+  carries one extra rule: both halves of `resolution` must be multiples of 8, because an HEVC
+  picture is a whole number of minimum coding blocks and the smallest legal one is 8 samples
+  (ISO/IEC 23008-2 7.4.3.2.1). `1366x768` is therefore refused at load with `1368x768` named as the
+  size to type instead. AVC has no such rule.
 - **One case a declaration does not cover:** if some declared tracks arrive and one never does, the
   channel still hits `startPolicy: "strict"` rejection at the ten-second grace. Cold start answers
   "nothing has arrived yet", not "most of it arrived".
@@ -494,6 +563,72 @@ by hand), every advertised position answering 200 once #23 had moved the fill's 
 Configuration's handover, and Apple's validator clean over a stream that was slate from its first
 byte. The join itself was measured by hand in the M2 scenario pass: three Configurations, one
 discontinuity reaching the playlist, and a visible stall in hls.js and dash.js as they re-initialised.
+
+#### An HEVC cold start
+
+`examples/cold-start-hevc.cue` is the same channel with `codec: "hevc"` on the video track. Everything
+above holds — the all-or-nothing rule, the stability across restarts, the boundary at the join — and
+three things are different enough that they change what an operator should plan for. All three were
+measured on a real node, with libx265 4.3+1-e9b8812 under ffmpeg 9.0.1, at 1280x720p25.
+
+**The join is a boundary, for more reasons than AVC's.** The synthesised sets are hi265's: a BT.709
+VUI, a fixed Level 3.0, and a 16-sample coding tree block, against x265's own colour description, a
+level it computes and a 64-sample block. Measured with the example's own feed command, the channel
+opened `configID 1` on the synthesised sets and `configID 2` when the encoder arrived —
+`EXT-X-DISCONTINUITY` and a new `EXT-X-MAP` (`../1/` → `../2/`) on both tracks, and the multivariant's
+`CODECS` moving `hvc1.1.2.L90.B0` → `hvc1.1.6.L93.90`:
+
+| | VPS / SPS / PPS |
+|---|---|
+| `configID 1`, synthesised | `40010c01ffff01…5a2c09` / `42010101…5aa00280802d172d6f089a8080808040` / `4401c07180a480` |
+| `configID 2`, x265 | `40010c01ffff01…5d959809` / `42010101…5da00280802d165959a4932bc05a020000030002000003003210` / `4401c172b46240` |
+
+Two Configurations and not #77's three, because the audio half genuinely matched: the example declares
+`channels: 1` against a mono feed, so the AAC record is `EYg=` in both and only the video track's
+change minted the boundary. A player still sees one discontinuity and one new init on each track,
+because the tracks share a Configuration.
+
+**Leave `weightp=0` out of the feed command and the channel loses its video filler at the join.** This
+is the one that costs something after the boundary rather than at it. x265 enables weighted prediction
+from the `medium` preset upward, which is ffmpeg's default; a P slice in such a stream owes a
+`pred_weight_table` (ISO/IEC 23008-2 7.3.6.1) that hi265 v0.5.0 does not write, so it can code no
+P-skip and there is no filler run. Measured both ways from the same cold start:
+
+| Feed | State before the join | State after the feed stops |
+|---|---|---|
+| `-x265-params weightp=0:…` | `FILLER`, no `EXT-X-GAP` | `FILLER`, no `EXT-X-GAP` |
+| the same without `weightp=0` | `FILLER`, no `EXT-X-GAP` | `DEGRADED`, every video position `EXT-X-GAP` |
+
+So a cold-started HEVC channel goes on air fillable whatever the encoder will be, and stays fillable
+only if the encoder that joins it was configured `weightp=0`. Audio fills either way, which is why the
+second row is `DEGRADED` and not `FILLER`.
+
+**The bars survive only until the first encoder joins.** hi265's pattern encoder draws one flat colour
+per 16-sample coding tree block, and x265 writes 64-sample blocks at every preset, so the SMPTE bars
+and the "No input HH:MM:SS" clock are reachable only against hi265's own synthesised sets. Measured by
+decoding one filler segment from each Configuration of the same channel: 67 distinct luma values
+before the join, and exactly one — 128, flat mid-grey — after it. The position is still filled, the
+grid is still whole and the init is still shared; only the picture changes (AD-3).
+
+Two more facts worth knowing before scaling an HEVC cold start up:
+
+- **There is no way to declare 10-bit or HDR.** The schema's track fields are a kind, a codec, a coded
+  size, a channel count, a bandwidth, a language and a PID — no bit depth, no profile, no transfer
+  characteristic. A channel declaring `codec: hevc` synthesises 8-bit 4:2:0 BT.709 and nothing else,
+  and no field was added to refuse a 10-bit declaration that cannot be written. A Main 10 HDR encoder
+  joining such a channel is the ordinary boundary above, after which the channel carries the encoder's
+  colour volume correctly and its slate is the grey degrade.
+- **A size ceiling that is advisory rather than enforced.** hi265 v0.5.0 writes
+  `general_level_idc = 90` — Level 3.0 — at every size and every rate, where hi264 computes one from
+  the size and the frame rate. Level 3.0 carries 983,040 luma samples per picture and 33,177,600 per
+  second (ISO/IEC 23008-2 A.4.1, Table A.6), so 1280x720p25 fits and 1920x1080 and 1280x720p50 do not.
+  Those declarations still synthesise and still serve; what they advertise until the real encoder
+  joins is `hvc1.1.6.L90.90`, a level below what their own pictures need. Watch one on a real decoder
+  before relying on it.
+
+On the bound the section opens with: this channel opened its Configuration 4.00 s after process start
+and published its first filler segment 5.10 s after it, on the same `filler.lossTimeout` the AVC half
+waits, so the second slate backend costs nothing against the ten seconds GEN-5 asks for.
 
 ### 6.6 Filler is never archived
 
@@ -634,13 +769,60 @@ segment is stored whole the way every other segment carrying real content is.
 
 ### 6.8 Scope: what is filled and what is not
 
-- **Filled:** AVC video and AAC audio, at mono or stereo.
-- **Not filled:** HEVC and AV1. The generator refuses the codec by name rather than producing
-  something the live init cannot decode, and the channel behaves as it did before this feature —
-  degraded, with gaps marked. Both land in M3 behind the same seam.
-- Generated frames carry **no picture-timing SEI**, so slate is not frame-accurately timecoded for
-  a monitoring wall (GEN-6, M3). The `No input HH:MM:SS` overlay is a human-readable clock in the
-  picture, not a machine-readable one in the bitstream.
+- **Filled:** AVC video, AAC audio at mono or stereo, and AC-3 / E-AC-3 audio — the Dolby pair only
+  at the exact shapes a silence frame is committed for:
+
+  | Codec | Rate | Channels | Encoder generation | Bit rate the record states | Committed frame |
+  |---|---|---|---|---|---|
+  | AC-3 | 48 kHz (`fscod` 0) | stereo (`acmod` 2, `lfeon` 0) | `bsid` 8 | `bit_rate_code` 10, which is 192 kbps | `ac3-silence-2.0-192k.ac3`, 768 bytes |
+  | E-AC-3 | 48 kHz (`fscod` 0) | 5.1 (`acmod` 7, `lfeon` 1) | `bsid` 16 | `data_rate` 384 kbps | `eac3-silence-5.1-384k.ec3`, 1536 bytes |
+
+  A Dolby track whose `dac3` or `dec3` record differs in **any** of those fields is refused by name
+  rather than filled, and that is deliberate rather than a gap. AAC is different: a silent AAC-LC
+  frame of the right channel count is decodable silence for any AAC-LC stream, so the channel count
+  is the whole question there. A Dolby record says much more, and all of it is stated once in the
+  init that the live media and the slate share — so a frame at a different `bit_rate_code` is a
+  different number of bytes at the same rate, and a frame at a different `acmod` or `lfeon` carries
+  a different set of channels than the init describes. Either one is a fragment the player's decoder
+  was not told to expect.
+
+  The refusal names the live record's own values and the committed rows beside them, so you can see
+  whether the stream is one field away from something we hold or a layout nothing here covers:
+
+  ```
+  slate: no ac3 silence frame is committed for fscod 0 (48000 Hz), acmod 2, lfeon 0 (2 channels),
+  bsid 8, bit_rate_code 14; the committed ac3 rows are ac3-silence-2.0-192k.ac3 (fscod 0, acmod 2,
+  lfeon 0, bsid 8, bit_rate_code 10). ...
+  ```
+
+  A refused Dolby track behaves as any unfillable track does: the channel is `DEGRADED` rather than
+  `FILLER` if its other tracks are live, the position is marked `EXT-X-GAP`, and
+  `fluxpackr_segments_missed_deadline_total` counts it. Adding a shape is a row in
+  `internal/slate/gen_dolby.go` and a committed frame beside it — `make dolby-silence` derives one
+  from the local ffmpeg's `ac3` / `eac3` encoders — and no change to the matching.
+- **Not filled:** AV1. The generator refuses the codec by name rather than producing something the
+  live init cannot decode, and the channel behaves as it did before this feature — degraded, with
+  gaps marked. It waits on an encoder with a tagged release (GEN-9).
+- **Timecode: HEVC slate carries one in the bitstream, AVC slate does not.** Every generated HEVC
+  picture — the segment's IDR and each of the skipped frames behind it — opens with a Time Code SEI
+  (payload type 136, ISO/IEC 23008-2 D.2.27) carrying the frame's position on the grid, so a
+  monitoring probe reads a frame-accurate timecode off a filled position instead of reading the
+  burnt-in clock (GEN-6). `ffprobe -show_entries frame_tags=timecode` is enough to see it. The clock
+  counts from the Configuration's own `availabilityStartTime` rather than from a time of day, and
+  it is drop-frame at 30000/1001 and 60000/1001, so two nodes filling the same position agree
+  without agreeing about a wall clock.
+
+  **AVC slate carries no picture-timing SEI**, and the reason is the codec rather than this
+  packager: H.264 puts the clock in `pic_timing`, which a decoder may only read when the sequence
+  parameter set's VUI promised it — and the live encoder's sets are the ones a filled segment shares
+  (GEN-4), so this packager cannot add the promise. No tagged hi264 release builds the message
+  either; `GeneratePicTimingSEI` is on untagged `main` only. HEVC has no such prerequisite, which is
+  why the two differ. On an AVC channel the `No input HH:MM:SS` overlay is a human-readable clock in
+  the picture and there is no machine-readable one in the bitstream.
+
+  One thing to know before pointing a probe at an HEVC channel: on a stream from a real encoder the
+  slate is flat grey with **no overlay at all** — section 6.5's HEVC cold start measures the
+  change — so the SEI is the only clock such a picture carries. That is the case it was built for.
 - **What the verification record says.** GPAC has read every emitted segment shape, including all
   three GOP policies (30 readings). Apple's `mediastreamvalidator` is clean over a live→filler→live
   transit at the derived loss timeout and at the `10s` one `examples/filler.cue` writes down, and

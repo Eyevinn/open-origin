@@ -81,8 +81,9 @@ import (
 // as though it were the second was the same lie in a smaller place (#24).
 // loss.go decides which tracks to reach for the generator over; fill.go then
 // discovers which of them the generator will take, and a Configuration it
-// refuses — an HEVC ladder, a 44.1 kHz audio track, any of internal/slate's
-// categorical refusals — is a decision that produced nothing. So what arrives
+// refuses — an AV1 ladder, a 44.1 kHz audio track, an HEVC ladder whose encoder
+// left weighted prediction on (#111), any of internal/slate's categorical
+// refusals — is a decision that produced nothing. So what arrives
 // here is fill.go's answer and not loss.go's: the tracks the generator is
 // standing in for, which is the only one of the two that is about the output.
 //

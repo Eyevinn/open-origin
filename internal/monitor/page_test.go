@@ -211,22 +211,23 @@ func TestTheDetailPageRendersEverythingAChannelPublishes(t *testing.T) {
 // difference between a page an operator trusts and one they learn to ignore.
 //
 // Both refusals are *normal* answers on a healthy node — a channel that started
-// two seconds ago has produced no IDR, and an HEVC channel never will until
-// hi265 lands in M3 (ADR-0010, ADR-0014; AV1 never, hiav1 is generator-only) —
-// so neither may render as an <img> with a broken-image icon, and the two need
-// different sentences because an operator does a different thing about each.
+// two seconds ago has produced no IDR, and an AV1 channel never will, because
+// hiav1 is generator-only and ADR-0014's answer is a subprocess this build does
+// not run — so neither may render as an <img> with a broken-image icon, and the
+// two need different sentences because an operator does a different thing about
+// each. HEVC was the second channel here until hi265 landed and it decoded.
 func TestThePreviewsRefusalsAreExplainedRatherThanShownAsABrokenImage(t *testing.T) {
 	cells := preview.NewCells()
 	channels := scripted{
 		{ID: "ch-new", Lifecycle: hub.LifecycleRunning, ConfigHash: "a12f9c04", Since: pageEpoch},
-		{ID: "ch-hevc", Lifecycle: hub.LifecycleRunning, ConfigHash: "7f3b1d55", Since: pageEpoch},
+		{ID: "ch-av1", Lifecycle: hub.LifecycleRunning, ConfigHash: "7f3b1d55", Since: pageEpoch},
 	}
 	handler, deps := control(t, config.Load, channels, func(o *Options) {
 		o.Preview = preview.New(preview.Options{Cells: cells, Clock: o.Clock})
 	})
 
-	// ch-hevc has delivered a picture; nothing on this node can decode it.
-	cells.For("ch-hevc").Put(api.CodecHEVC, nil, []byte{0, 0, 0, 1}, deps.Clock.Now())
+	// ch-av1 has delivered a picture; nothing on this node can decode it.
+	cells.For("ch-av1").Put(api.CodecAV1, nil, []byte{0, 0, 0, 1}, deps.Clock.Now())
 
 	for _, want := range []struct {
 		channel string
@@ -234,7 +235,7 @@ func TestThePreviewsRefusalsAreExplainedRatherThanShownAsABrokenImage(t *testing
 		phrase  string
 	}{
 		{"ch-new", "preview-no-idr", "has not delivered a random-access picture yet"},
-		{"ch-hevc", "preview-unsupported", "no in-process decoder"},
+		{"ch-av1", "preview-unsupported", "no in-process decoder"},
 	} {
 		response := do(t, handler, http.MethodGet, "/?channel="+want.channel, nil)
 		if response.Code != http.StatusOK {

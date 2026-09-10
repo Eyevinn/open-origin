@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.hd.tracks[0].resolution: an HEVC coded size is a multiple of 8 in both dimensions, and 1366x768 is not; the nearest usable size is 1368x768, or declare no format and keep the start deadline's failure by name

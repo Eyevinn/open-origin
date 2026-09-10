@@ -11,6 +11,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"cuelang.org/go/cue"
@@ -855,9 +856,36 @@ func checkFiller(filler Filler, prefix string) []FieldError {
 // three restarts.
 //
 // The second clause is the codec. Slate has to be coded as something, and this
-// build codes AVC and AAC (internal/slate); a channel that declared HEVC and got
-// an AVC slate under its own Configuration would be serving bytes no client can
-// decode, so the declaration is refused where the operator can read why.
+// build codes AVC video, HEVC video and AAC audio (internal/slate); a channel
+// that declared AC-3 and got an AAC slate under its own Configuration would be
+// serving bytes no client can decode, so the declaration is refused where the
+// operator can read why.
+//
+// The third clause is a coded size the HEVC encoder cannot code. It is the one
+// place this function holds a fact about an encoder, and it is here rather than
+// left to the channel because of where the two failures land: the encoder's own
+// refusal arrives as a channel defect one loss timeout after the node came up,
+// while this arrives in the same report as every other mistake in the document,
+// before anything has started. hi265 states the rule and this restates it —
+// pic_width_in_luma_samples and pic_height_in_luma_samples must each be a
+// multiple of MinCbSizeY, whose smallest legal value is 8 (ISO/IEC 23008-2
+// 7.4.3.2.1), and hi265's generator emits no conformance window to make up the
+// difference. TestTheLoaderAndTheEncoderRefuseTheSameHEVCSizes holds the two
+// together, because a restated rule that drifts is worse than no rule.
+//
+// There is deliberately no such clause for AVC. hi264 crops a size that is not a
+// multiple of a macroblock rather than refusing it, so an AVC declaration has no
+// size a loader could reject; the asymmetry is the two libraries', not this
+// function's.
+//
+// What has no clause at all is bit depth, and the reason is that the declaration
+// cannot express one. The schema's track fields are a kind, a codec from a fixed
+// vocabulary, a coded size, a channel count, a bandwidth, a language and a PID —
+// there is no bit depth, no profile and no transfer characteristic, so there is
+// no such thing as a declared 10-bit or HDR cold start to refuse. What a channel
+// declaring `codec: hevc` gets is 8-bit 4:2:0 BT.709, always; a 10-bit HDR
+// encoder joining it is an ordinary Configuration boundary, and the guide's
+// section 6.5 says so rather than a field being invented here to refuse.
 func checkColdStart(channel ChannelConfig, prefix string) []FieldError {
 	stated, missing := channel.formatLeaves(prefix)
 	if len(stated) == 0 {
@@ -883,18 +911,87 @@ func checkColdStart(channel ChannelConfig, prefix string) []FieldError {
 	synthesisable := ColdStartCodecs()
 	for _, name := range channel.InputNames() {
 		for i, track := range channel.Inputs[name].Tracks {
-			if track.Codec == "" || track.Codec == synthesisable[track.Kind] {
+			path := fmt.Sprintf("%sinputs.%s.tracks[%d]", prefix, name, i)
+			if track.Codec != "" && !slices.Contains(synthesisable[track.Kind], track.Codec) {
+				out = append(out, FieldError{
+					Path: path + ".codec",
+					Msg: fmt.Sprintf("this build cannot synthesise %s slate, so a channel declaring its "+
+						"format cannot declare %q; %s the %s %s it can", track.Codec, track.Codec,
+						quotedList(synthesisable[track.Kind]), track.Kind,
+						plural(len(synthesisable[track.Kind]), "codec", "codecs")),
+				})
 				continue
 			}
-			out = append(out, FieldError{
-				Path: fmt.Sprintf("%sinputs.%s.tracks[%d].codec", prefix, name, i),
-				Msg: fmt.Sprintf("this build cannot synthesise %s slate, so a channel declaring its "+
-					"format cannot declare %q; %q is the %s codec it can", track.Codec, track.Codec,
-					synthesisable[track.Kind], track.Kind),
-			})
+			if track.Codec == hevcCodec {
+				if err := hevcCodedSize(track.Resolution); err != "" {
+					out = append(out, FieldError{Path: path + ".resolution", Msg: err})
+				}
+			}
 		}
 	}
 	return out
+}
+
+// hevcCodec is the schema's spelling of the codec whose coded size the clause
+// above constrains. It is a constant so the rule and the schema cannot drift by
+// a typo that reads as "no HEVC track was ever declared".
+const hevcCodec = "hevc"
+
+// hevcCoding is the smallest legal MinCbSizeY, and so the granularity every HEVC
+// coded dimension is a multiple of (ISO/IEC 23008-2 7.4.3.2.1).
+const hevcCoding = 8
+
+// hevcCodedSize reports why a declared resolution cannot be coded as HEVC, or ""
+// when it can. It names the nearest usable size, because an operator who typed a
+// panel resolution wants the number to type instead and not a lecture about
+// coding block sizes.
+//
+// A resolution that does not parse gets nothing to say here: the schema's own
+// pattern has already refused it, and a second message about the same field
+// would be this function guessing at which half was mistyped.
+func hevcCodedSize(resolution string) string {
+	w, h, sized := strings.Cut(resolution, "x")
+	width, widthErr := strconv.Atoi(w)
+	height, heightErr := strconv.Atoi(h)
+	if !sized || widthErr != nil || heightErr != nil || width <= 0 || height <= 0 {
+		return ""
+	}
+	if width%hevcCoding == 0 && height%hevcCoding == 0 {
+		return ""
+	}
+	return fmt.Sprintf("an HEVC coded size is a multiple of %d in both dimensions, and %dx%d is not; "+
+		"the nearest usable size is %dx%d, or declare no format and keep the start deadline's "+
+		"failure by name", hevcCoding, width, height,
+		roundUp(width, hevcCoding), roundUp(height, hevcCoding))
+}
+
+// roundUp is the next multiple of step at or above v.
+func roundUp(v, step int) int {
+	return (v + step - 1) / step * step
+}
+
+// quotedList renders a codec list the way a message offers alternatives.
+func quotedList(items []string) string {
+	quoted := make([]string, 0, len(items))
+	for _, item := range items {
+		quoted = append(quoted, strconv.Quote(item))
+	}
+	switch len(quoted) {
+	case 0:
+		return "there is no"
+	case 1:
+		return quoted[0] + " is"
+	default:
+		return strings.Join(quoted[:len(quoted)-1], ", ") + " and " + quoted[len(quoted)-1] + " are"
+	}
+}
+
+// plural picks the singular or the plural for a count.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // checkTracks holds the two track constraints that are relations rather than

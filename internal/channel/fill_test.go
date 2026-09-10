@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"io"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -507,8 +509,10 @@ func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 // written before the backstop can give up on any of it, and the counter stays
 // flat through it. What is left in the counter is the positions the fill could
 // not cover, and this is the reachable one: a Configuration whose tracks the
-// generator refuses when it opens — the HEVC ladder fill.go's fillable map exists
-// for.
+// generator refuses when it opens — which is what fill.go's fillable map is for,
+// and which since GEN-2's HEVC backend is a narrower set than "a codec with no
+// arm in the switch". The sibling below states the other outcome on a codec that
+// used to be only this one.
 //
 // Four claims, and the last of them used to be a finding. The counter moves, so
 // a channel slate cannot answer for still has a series; nothing was filled and
@@ -567,10 +571,90 @@ func TestAnUnfillableLadderStillReachesTheDeadlineBackstop(t *testing.T) {
 	}
 }
 
+// The HEVC parameter sets adoptFills is asked about below. They are one real
+// x265 stream's, in hexadecimal, copied here rather than imported from
+// internal/slate's tests: each package in this tree keeps its own literal
+// fixture bytes, and the recipe that produced these is in the comment above
+// internal/slate/hevc_test.go's copies.
+//
+// The two picture parameter sets differ in one bit. weighted_pred_flag clear is
+// the shape a slate can be coded against; set is what x265 writes from the
+// medium preset upward, which is ffmpeg's default, and a P-skip run cannot carry
+// the pred_weight_table it then owes (ISO 23008-2 7.3.6.1). One bit is the whole
+// distance between a track that fills and a track that is DEGRADED, which is why
+// the pair is here rather than one of them.
+const (
+	hevcFixtureVPS  = "40010c01ffff01600000030090000003000003005d959809"
+	hevcFixtureSPS  = "42010101600000030090000003000003005da00280802d165959a4932bc05a020000030002000003003210"
+	hevcFixturePPS  = "4401c172b06240"
+	hevcWeightedPPS = "4401c172b46240"
+)
+
+// TestAnHEVCConfigurationIsFillable is the sibling of the unfillable ladder
+// above, and it is the same question asked of the answer that changed: since
+// GEN-2's backend landed, an HEVC Configuration is one the generator takes, so
+// the map fill.go consults says so and an outage on it produces slate rather
+// than a missed deadline.
+//
+// It is asserted at adoptFills rather than through a starved run because the
+// only HEVC captures this repository holds are x265 at its defaults, and those
+// carry weighted prediction — so a capture-driven version of this test would
+// assert the refusal and call it the feature. The pair below states both
+// outcomes on one stream, which is the honest shape of what M3 delivers: HEVC
+// channels fill, and an encoder that leaves weighted prediction on is a channel
+// that will not.
+func TestAnHEVCConfigurationIsFillable(t *testing.T) {
+	grid, err := timing.NewGrid(ladderGrid(), 500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("building the grid: %v", err)
+	}
+	const track api.TrackID = "v-main"
+
+	for name, expected := range map[string]struct {
+		pps      string
+		fillable bool
+	}{
+		"weighted prediction off": {pps: hevcFixturePPS, fillable: true},
+		"weighted prediction on":  {pps: hevcWeightedPPS, fillable: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sink := NewSink(SinkOptions{
+				Tracks: []trackSpec{{id: track, kind: paramsets.KindVideo}},
+				Slate:  slate.New(slate.Options{}),
+			})
+			sink.current = &generation{grid: grid}
+			sink.observed.sets[track] = api.ParamSets{
+				Codec:   api.CodecHEVC,
+				Records: hevcFixtureRecords(t, hevcFixtureVPS, hevcFixtureSPS, expected.pps),
+			}
+
+			sink.adoptFills()
+			if got := sink.slate.fillable[track]; got != expected.fillable {
+				t.Errorf("adoptFills marked the HEVC video track fillable=%v, want %v", got, expected.fillable)
+			}
+		})
+	}
+}
+
+// hevcFixtureRecords decodes the hexadecimal fixtures above into an epoch.
+func hevcFixtureRecords(t *testing.T, encoded ...string) [][]byte {
+	t.Helper()
+	records := make([][]byte, 0, len(encoded))
+	for _, one := range encoded {
+		record, err := hex.DecodeString(one)
+		if err != nil {
+			t.Fatalf("the fixture %q is not hexadecimal: %v", one, err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
 // unfillableSlate refuses every target it is asked about. It is a stub, which the
 // rest of this file deliberately is not, because the refusal is the subject:
-// internal/slate answers for both codecs the committed capture carries, so no
-// capture reaches this path.
+// internal/slate answers for every codec the committed captures carry, so no
+// capture reaches this path — the AVC and AAC the ladder is built from, and now
+// HEVC and Dolby beside them.
 type unfillableSlate struct {
 	// generated counts the Generate calls that got past Supports. It is read
 	// once Drain has returned, which is the same barrier every other reading in

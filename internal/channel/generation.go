@@ -656,8 +656,16 @@ func trackNames(tracks []trackSpec) []api.TrackID {
 // because the sets are what an init is built from. A stream whose records are
 // byte-identical to the synthesised ones and whose frame rate is not the
 // declared one would keep the declared grid — it is unreachable in practice,
-// since these records are hi264's and no encoder writes them, and it is the one
-// place where "matching" is narrower than "the same format".
+// since these records are hi264's or hi265's and no encoder writes them, and it
+// is the one place where "matching" is narrower than "the same format".
+//
+// Unreachable for video, and it is worth saying which video. #77 measured x264
+// against a synthesised AVC Configuration and got a boundary, because slate is
+// coded Baseline and x264 defaults to High. #107 measured x265 against a
+// synthesised HEVC one and got the same answer for more reasons: hi265 writes a
+// VUI, a fixed Level 3.0 and a 16-sample coding tree block where x265 writes
+// its own colour description, a computed level and 64. Audio is the half that
+// can match, and does.
 
 // synthesise builds the Configuration a declaring channel opens on, from the
 // declaration and the grid instant alone.
@@ -708,13 +716,35 @@ func (s *Sink) synthesise(at time.Time) (observation, error) {
 	return observed, nil
 }
 
-// synthesiseTrack is the per-track derivation, dispatched on the kind the
-// operator declared rather than on a codec read off a stream there is none of.
-// internal/config refuses a declared codec this build cannot code slate for, so
-// the two arms here are the two the document can reach.
+// synthesiseTrack is the per-track derivation, dispatched on the kind and then
+// on the codec the operator declared, rather than on anything read off a stream
+// there is none of. internal/config refuses a declared codec this build cannot
+// code slate for, so the arms here are the ones the document can reach.
+//
+// The video default is AVC and it is a default rather than a fallback. The codec
+// is an optional field everywhere else in the schema — an expectation to alarm
+// on and not a value to use — and a video track that declares a size and no
+// codec is every cold-start channel written before GEN-2's hi265 existed. Those
+// channels keep the Configuration they have always opened on, which is what
+// makes this change invisible to them: a new codec arm may not move the records
+// of a channel that did not ask for it, because the records are the ConfigID
+// (ADR-0004) and a node coming up after an upgrade would otherwise mint a new
+// Configuration and hand every player a new init.
+//
+// An audio track's codec is not consulted at all, because AAC is the only one
+// internal/config admits and reading a field with one legal value would suggest
+// otherwise. When a second audio backend lands this becomes a switch as well.
 func synthesiseTrack(track trackSpec, grid timing.Grid) (api.ParamSets, error) {
 	if track.kind == paramsets.KindAudio {
 		return slate.SynthesiseAAC(int(track.timescaleOn(grid)), track.channels)
 	}
+	if track.codec == hevcCodec {
+		return slate.SynthesiseHEVC(track.width, track.height, grid.Config().FrameRate)
+	}
 	return slate.SynthesiseAVC(track.width, track.height, grid.Config().FrameRate)
 }
+
+// hevcCodec is the schema's spelling of the one declared video codec that is not
+// the default above. It is a constant so a typo reads as a compile error rather
+// than as a channel quietly synthesising AVC under an `hvc1` expectation.
+const hevcCodec = "hevc"

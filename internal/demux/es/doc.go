@@ -11,7 +11,11 @@
 // length-prefixing — the framing an avcC or hvcC with lengthSizeMinusOne=3
 // declares, which is what the packager writes verbatim — and read the
 // parameter sets (SPS/PPS, plus HEVC's VPS) out of the bitstream rather than
-// out of a container that already parsed them. The audio framers are likewise
+// out of a container that already parsed them. They also lift a copy of two SEI
+// payload types into the epoch — the mastering display colour volume and the
+// content light level (DEMUX-13) — because those describe the init and the
+// parameter sets do not carry them; the SEI NAL unit itself still travels in
+// the sample, so that is a copy and not a move. The audio framers are likewise
 // this package's own: ADTS by sync word, protection bit and a bounded frame
 // length, with the AudioSpecificConfig derived from the first header; AC-3 and
 // E-AC-3 by syncframe, with the dac3/dec3 record derived from the first bit
@@ -31,7 +35,8 @@
 // classification (internal/demux, internal/timing), and it does not own the init
 // segment the parameter sets end up in (internal/packager).
 //
-// Governed by: DEMUX-2, DEMUX-3, DEMUX-5, ING-12, MEDIA-1, TIME-8, NFR-4.
+// Governed by: DEMUX-2, DEMUX-3, DEMUX-5, DEMUX-13, ING-12, MEDIA-1, TIME-8,
+// NFR-4.
 //
 // Vocabulary (CONTEXT.md): a parameter-set change is what may open a new
 // "Configuration" (configID) — never a "profile", never a "format" unqualified,

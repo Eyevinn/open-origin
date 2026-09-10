@@ -185,15 +185,31 @@ func Codecs() map[string]string {
 
 // ColdStartCodecs are the codecs this build can synthesise a Configuration for
 // before any media has arrived, keyed by the track kind each one carries: AVC
-// video and AAC audio, which are exactly the backends internal/slate has.
+// and HEVC video, and AAC audio, which are exactly the backends internal/slate
+// has. Each list is in the schema's own order, because it is also the order an
+// operator is offered the alternatives in when a declaration is refused.
 //
 // It is stated here for the reason SupportedAnchorSource is. The schema ships
-// the whole codec vocabulary and this build implements two of it, so a channel
-// that declared HEVC and quietly got an AVC slate under a Configuration nothing
+// the whole codec vocabulary and this build implements three of it, so a channel
+// that declared AC-3 and quietly got an AAC slate under a Configuration nothing
 // could decode is refused at load rather than discovered at three in the
-// morning. When M3's hi265 lands, this map grows and the schema is untouched.
-func ColdStartCodecs() map[string]string {
-	return map[string]string{"video": "avc", "audio": "aac"}
+// morning. When hiav1 lands (GEN-9), these lists grow and the schema is
+// untouched.
+//
+// A list per kind rather than a single codec, since GEN-2's hi265 landed and
+// video has two of them. That is the whole of the shape change: the two readers
+// below test membership where they tested equality, and a kind this build could
+// synthesise nothing for would be an empty list rather than a missing key, so
+// neither reader has to tell those apart.
+//
+// What it is not is a statement about what this build can *package*. Every
+// codec in the schema is ingested, demuxed and served; these are only the ones a
+// channel can be on air with before anything has arrived to be served.
+func ColdStartCodecs() map[string][]string {
+	return map[string][]string{
+		"video": {"avc", "hevc"},
+		"audio": {"aac"},
+	}
 }
 
 // DeclaresFormat reports whether this channel declared the whole of its media
@@ -217,7 +233,7 @@ func (c ChannelConfig) DeclaresFormat() bool {
 	synthesisable := ColdStartCodecs()
 	for _, name := range c.InputNames() {
 		for _, track := range c.Inputs[name].Tracks {
-			if track.Codec != "" && track.Codec != synthesisable[track.Kind] {
+			if track.Codec != "" && !slices.Contains(synthesisable[track.Kind], track.Codec) {
 				return false
 			}
 		}

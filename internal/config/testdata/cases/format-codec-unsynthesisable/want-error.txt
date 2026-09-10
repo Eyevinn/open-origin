@@ -1,3 +1,2 @@
 invalid configuration:
-  channels.news.inputs.main.tracks[0].codec: this build cannot synthesise hevc slate, so a channel declaring its format cannot declare "hevc"; "avc" is the video codec it can
   channels.news.inputs.main.tracks[1].codec: this build cannot synthesise eac3 slate, so a channel declaring its format cannot declare "eac3"; "aac" is the audio codec it can

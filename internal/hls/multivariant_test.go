@@ -11,6 +11,7 @@ import (
 	// segments, not code, and nothing outside this file reaches across.
 	_ "github.com/Eyevinn/fluxpackr/internal/dash"
 
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -94,9 +95,9 @@ func TestEachVariantCarriesItsOwnRenditionsDescription(t *testing.T) {
 	// The declared bitrate plus the audio group's, because a client playing this
 	// variant fetches both. The audio track declares 128000.
 	for _, want := range []string{
-		`BANDWIDTH=6128000,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=25.000,AUDIO="audio"`,
-		`BANDWIDTH=3128000,CODECS="avc1.64001F,mp4a.40.2",RESOLUTION=1280x720,FRAME-RATE=25.000,AUDIO="audio"`,
-		`BANDWIDTH=1328000,CODECS="avc1.64001F,mp4a.40.2",RESOLUTION=960x540,FRAME-RATE=25.000,AUDIO="audio"`,
+		`BANDWIDTH=6128000,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=25.000,VIDEO-RANGE=SDR,AUDIO="audio"`,
+		`BANDWIDTH=3128000,CODECS="avc1.64001F,mp4a.40.2",RESOLUTION=1280x720,FRAME-RATE=25.000,VIDEO-RANGE=SDR,AUDIO="audio"`,
+		`BANDWIDTH=1328000,CODECS="avc1.64001F,mp4a.40.2",RESOLUTION=960x540,FRAME-RATE=25.000,VIDEO-RANGE=SDR,AUDIO="audio"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the ladder does not carry\n  %s\nin\n%s", want, body)
@@ -536,3 +537,220 @@ func decimal(v int) string {
 	}
 	return string(digits)
 }
+
+// --- VIDEO-RANGE ----------------------------------------------------------
+
+// TestTheVideoRangeIsTheTransferFunctionAndNothingElse pins the whole mapping
+// table, including the cases no fixture in this tree can produce.
+//
+// It is a table over paramsets.Colour rather than over parameter sets because
+// the rule under test is "which of Apple's three words does this code point
+// spell", and building a bitstream for every code point would test mp4ff's VUI
+// reader a second time instead. The two rows that matter most are the ones a
+// fixture cannot reach: a stream that described nothing arrives here as the
+// standard's inferred 2, and mp4ff's leftover 0 arrives here only if
+// paramsets.VideoColour ever stopped applying that inference — both must be SDR,
+// and both are, so the renderer cannot be the thing that breaks if the inference
+// moves.
+//
+// The wide-gamut SDR row is the one a reader is most likely to think is wrong:
+// BT.2020 primaries on a BT.709 transfer is a real and common grading, and it is
+// SDR. Keying VIDEO-RANGE on the primaries would call it PQ and every player
+// would tone map a picture that needs no tone mapping.
+func TestTheVideoRangeIsTheTransferFunctionAndNothingElse(t *testing.T) {
+	for _, spec := range []struct {
+		name   string
+		colour paramsets.Colour
+		want   string
+	}{
+		{"SMPTE ST 2084", paramsets.Colour{Primaries: 9, Transfer: 16, Matrix: 9, Present: true}, "PQ"},
+		{"ARIB STD-B67", paramsets.Colour{Primaries: 9, Transfer: 18, Matrix: 9, Present: true}, "HLG"},
+		{"BT.709", paramsets.Colour{Primaries: 1, Transfer: 1, Matrix: 1, Present: true}, "SDR"},
+		{"BT.601", paramsets.Colour{Primaries: 6, Transfer: 6, Matrix: 6, Present: true}, "SDR"},
+		{"wide gamut, SDR transfer", paramsets.Colour{Primaries: 9, Transfer: 1, Matrix: 9, Present: true}, "SDR"},
+		{"the stream described nothing", paramsets.Colour{Primaries: 2, Transfer: 2, Matrix: 2}, "SDR"},
+		{"mp4ff's leftover zero", paramsets.Colour{}, "SDR"},
+	} {
+		if got := videoRange(spec.colour); got != spec.want {
+			t.Errorf("%s (%+v) renders VIDEO-RANGE=%s, want %s", spec.name, spec.colour, got, spec.want)
+		}
+	}
+}
+
+// TestEveryVariantStatesAVideoRange: the attribute is written on every
+// EXT-X-STREAM-INF, not only on an HDR one.
+//
+// The SDR ladder is the case that matters here. The HLS Authoring Specification
+// permits VIDEO-RANGE on an SDR rendition rather than requiring it, so a
+// renderer that wrote it only for PQ and HLG would still pass conformance — and
+// would leave a reader of the playlist unable to tell "this rendition is SDR"
+// from "whatever produced this playlist did not look at the colour". This test
+// is the difference between those two, and it is the reason the golden beside it
+// changed on every variant.
+func TestEveryVariantStatesAVideoRange(t *testing.T) {
+	body := mustRender(t, ladder(viewInstant6s))
+
+	variants := 0
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
+			continue
+		}
+		variants++
+		if !strings.Contains(line, "VIDEO-RANGE=SDR") {
+			t.Errorf("a variant states no VIDEO-RANGE=SDR:\n  %s", line)
+		}
+	}
+	if variants != 3 {
+		t.Fatalf("the ladder rendered %d variants, want the fixture's 3:\n%s", variants, body)
+	}
+}
+
+// TestTheHDRLadderIsAGolden pins the whole text of a PQ ladder, which is the one
+// place the three attributes a client reads to decide it can play HDR appear
+// together: hvc1.2.4 for Main 10, the resolution, and VIDEO-RANGE=PQ.
+func TestTheHDRLadderIsAGolden(t *testing.T) {
+	testgolden.Assert(t, "index.m3u8", []byte(mustRender(t, hdrLadder(viewInstant6s))))
+}
+
+// TestTheMainTenCodecStringFallsOutOfTheParameterSet is the assertion the task
+// asked for, made where a player reads it rather than where it is computed.
+//
+// paramsets.VideoCodecString delegates to mp4ff's hevc.CodecString, so
+// general_profile_idc 2 and the profile compatibility flags become hvc1.2.4
+// without this repository computing anything — which is exactly why it is worth
+// asserting: a delegation nobody checks is a delegation that can be replaced by
+// a wrong local implementation without a test noticing. The level differs
+// between the two rungs (L93 is 3.1, L90 is 3.0) and that is x265 answering for
+// the frame size, not this packager rounding.
+func TestTheMainTenCodecStringFallsOutOfTheParameterSet(t *testing.T) {
+	body := mustRender(t, hdrLadder(viewInstant6s))
+
+	for _, want := range []string{`CODECS="hvc1.2.4.L93.90,mp4a.40.2"`, `CODECS="hvc1.2.4.L90.90,mp4a.40.2"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the HDR ladder does not carry %s in\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "hvc1.1.") {
+		t.Errorf("a Main 10 rendition rendered as Main profile:\n%s", body)
+	}
+}
+
+// TestAnHLGStreamStatesHLG covers the third value with a real encoder's bytes
+// rather than with a hand-set number.
+//
+// The mapping table above already pins 18 to HLG, so this could look redundant.
+// It is not: the table asserts what this renderer does with an 18, and this
+// asserts that an ARIB STD-B67 stream actually arrives here as an 18. Those are
+// two different claims, and the second one is about paramsets and mp4ff rather
+// than about this file — which is the half that would break silently, because
+// every other HDR fixture in this tree is PQ and would keep passing.
+func TestAnHLGStreamStatesHLG(t *testing.T) {
+	in := hdrLadder(viewInstant6s)
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v720":   {Track: "v720", Version: 1, ParamSets: hlgParamSets720, Bandwidth: 3_000_000},
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+	}
+
+	body := mustRender(t, in)
+	if !strings.Contains(body, "VIDEO-RANGE=HLG") {
+		t.Errorf("an ARIB STD-B67 rendition does not state VIDEO-RANGE=HLG:\n%s", body)
+	}
+}
+
+// hdrLadder is the ladder fixture's HDR twin: two Main 10 PQ renditions and the
+// same audio track, at the same ConfigID and the same grid, so a diff between
+// the two goldens is a diff about colour and codec and nothing else.
+func hdrLadder(at time.Time) api.ManifestInput {
+	in := ladder(at)
+	in.Inits = map[api.TrackID]api.InitRef{
+		"v720":   {Track: "v720", Version: 1, ParamSets: pqParamSets720, Bandwidth: 3_000_000},
+		"v540":   {Track: "v540", Version: 1, ParamSets: pqParamSets540, Bandwidth: 1_200_000},
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+	}
+	for i, event := range in.Events {
+		if opened, ok := event.(api.ConfigurationOpened); ok {
+			opened.Tracks = []api.TrackID{"a-main", "v540", "v720"}
+			in.Events[i] = opened
+		}
+	}
+	return in
+}
+
+// The HEVC parameter sets are libx265's own, for the same reason the AVC ones
+// above are x264's: a set this package synthesised would prove only that its
+// writer and its reader agree about where the colour description sits.
+//
+// pqParamSets720 is internal/demux/testdata/capture-hevc-hdr10.ts's own VPS, SPS
+// and PPS — the capture #103 produced and #104 read the colour out of — carried
+// here as a literal under this tree's rule that a fixture shared between
+// packages is a fixture neither package can change. The other two were produced
+// the same way, from libx265 4.3 under ffmpeg 9.0.1, and differ from it only in
+// the one field each is here to exercise:
+//
+//	ffmpeg -y -f lavfi -i "testsrc2=size=960x540:rate=25:duration=0.2" \
+//	  -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le \
+//	  -x265-params "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:\
+//	keyint=5:min-keyint=5:open-gop=0:repeat-headers=1:info=0" -f hevc -
+//
+// with transfer=arib-std-b67 and size=1280x720 for the HLG one. info=0 is set
+// where #103 deliberately left it out: that capture wants its producer recorded
+// in an unregistered SEI, and these are three parameter sets with no SEI at all.
+//
+// What each reads back as, which is the whole reason they are here:
+//
+//	pqParamSets720   1280x720  hvc1.2.4.L93.90  primaries 9, transfer 16, matrix 9
+//	pqParamSets540    960x540  hvc1.2.4.L90.90  primaries 9, transfer 16, matrix 9
+//	hlgParamSets720  1280x720  hvc1.2.4.L93.90  primaries 9, transfer 18, matrix 9
+//
+// The two levels are x265's answer to the two frame sizes and not a rounding
+// this packager applies.
+var (
+	pqParamSets720 = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+				0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+				0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+			},
+			{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40},
+		},
+	}
+	pqParamSets540 = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5A, 0x95, 0x94, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x5A, 0xA0, 0x07, 0x82, 0x00, 0x88, 0x7D,
+				0xB6, 0x59, 0x59, 0x52, 0x93, 0x0B, 0xC0, 0x5A, 0x84, 0x88, 0x04, 0x82,
+				0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x32, 0x10,
+			},
+			{0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89},
+		},
+	}
+	hlgParamSets720 = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x94, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+				0x65, 0x95, 0x95, 0x29, 0x30, 0xBC, 0x05, 0xA8, 0x48, 0x90, 0x48, 0x20,
+				0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+			},
+			{0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89},
+		},
+	}
+)

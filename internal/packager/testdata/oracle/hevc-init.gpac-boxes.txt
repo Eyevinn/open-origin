@@ -5,7 +5,7 @@
 <BrandEntry AlternateBrand="dash"/>
 <BrandEntry AlternateBrand="iso6"/>
 </FileTypeBox>
-<MovieBox Size="710" Type="moov" Specification="p12" Container="file" >
+<MovieBox Size="729" Type="moov" Specification="p12" Container="file" >
 <MovieHeaderBox Size="108" Type="mvhd" Version="0" Flags="0" Specification="p12" Container="moov" CreationTime="0" ModificationTime="0" TimeScale="90000" Duration="0" NextTrackID="2">
 </MovieHeaderBox>
 <MovieExtendsBox Size="40" Type="mvex" Specification="p12" Container="moov" >
@@ -13,16 +13,16 @@
 <DefaultSampleFlags IsLeading="0" SampleDependsOn="0" SampleIsDependedOn="0" SampleHasRedundancy="0" SamplePadding="0" SampleSync="1" SampleDegradationPriority="0"/>
 </TrackExtendsBox>
 </MovieExtendsBox>
-<TrackBox Size="554" Type="trak" Specification="p12" Container="moov" >
+<TrackBox Size="573" Type="trak" Specification="p12" Container="moov" >
 <TrackHeaderBox Size="92" Type="tkhd" Version="0" Flags="7" Specification="p12" Container="trak extk" CreationTime="0" ModificationTime="0" TrackID="1" Duration="0" Width="1280.00" Height="720.00">
 <Matrix m11="0x00010000" m12="0x00000000" m13="0x00000000" m21="0x00000000" m22="0x00010000" m23="0x00000000" m31="0x00000000" m32="0x00000000" m33="0x40000000"/>
 </TrackHeaderBox>
-<MediaBox Size="454" Type="mdia" Specification="p12" Container="trak" >
+<MediaBox Size="473" Type="mdia" Specification="p12" Container="trak" >
 <MediaHeaderBox Size="32" Type="mdhd" Version="0" Flags="0" Specification="p12" Container="mdia" CreationTime="0" ModificationTime="0" TimeScale="240000" Duration="0" LanguageCode="und">
 </MediaHeaderBox>
 <HandlerBox Size="52" Type="hdlr" Version="0" Flags="0" Specification="p12" Container="mdia meta minf" hdlrType="vide" Name="mp4ff video handler" reserved1="0" reserved2="data:application/octet-string,000000000000000000000000">
 </HandlerBox>
-<MediaInformationBox Size="362" Type="minf" Specification="p12" Container="mdia" >
+<MediaInformationBox Size="381" Type="minf" Specification="p12" Container="mdia" >
 <VideoMediaHeaderBox Size="20" Type="vmhd" Version="0" Flags="1" Specification="p12" Container="minf" >
 </VideoMediaHeaderBox>
 <DataInformationBox Size="36" Type="dinf" Specification="p12" Container="minf meta" >
@@ -32,9 +32,9 @@
 </URLDataEntryBox>
 </DataReferenceBox>
 </DataInformationBox>
-<SampleTableBox Size="298" Type="stbl" Specification="p12" Container="minf" >
-<SampleDescriptionBox Size="222" Type="stsd" Version="0" Flags="0" Specification="p12" Container="stbl" >
-<HEVCSampleEntryBox Size="206" Type="hvc1" Specification="p15" Container="stsd"  DataReferenceIndex="1" Width="1280" Height="720" XDPI="72" YDPI="72" BitDepth="24" CompressorName="mp4ff video packager"
+<SampleTableBox Size="317" Type="stbl" Specification="p12" Container="minf" >
+<SampleDescriptionBox Size="241" Type="stsd" Version="0" Flags="0" Specification="p12" Container="stbl" >
+<HEVCSampleEntryBox Size="225" Type="hvc1" Specification="p15" Container="stsd"  DataReferenceIndex="1" Width="1280" Height="720" XDPI="72" YDPI="72" BitDepth="24" CompressorName="mp4ff video packager"
 >
 <HEVCConfigurationBox Size="120" Type="hvcC" Specification="p15" Container="hvc1 hev1 hvc2 hev2 encv resv ipco dvh1 dvhe" >
 <HEVCDecoderConfigurationRecord nal_unit_size="4" configurationVersion="1" profile_space="0" tier_flag="0" profile_idc="1" general_profile_compatibility_flags="60000000" progressive_source_flag="1" interlaced_source_flag="0" non_packed_constraint_flag="0" frame_only_constraint_flag="1" constraint_indicator_flags="0" level_idc="93" min_spatial_segmentation_idc="0" parallelismType="0" chroma_format="YUV 4:2:0" luma_bit_depth="8" chroma_bit_depth="8" avgFrameRate="0" constantFrameRate="0" numTemporalLayers="0" temporalIdNested="0">
@@ -49,6 +49,8 @@
 </ParameterSetArray>
 </HEVCDecoderConfigurationRecord>
 </HEVCConfigurationBox>
+<ColourInformationBox Size="19" Type="colr" Specification="iff" Container="video_sample_entry ipco encv resv" colour_type="nclx" colour_primaries="2" transfer_characteristics="2" matrix_coefficients="2" full_range_flag="0">
+</ColourInformationBox>
 </HEVCSampleEntryBox>
 </SampleDescriptionBox>
 <TimeToSampleBox Size="16" Type="stts" Version="0" Flags="0" Specification="p12" Container="stbl" EntryCount="0">

@@ -317,8 +317,9 @@ is broken**, and it is the only one that does.
 
 **What to do.** This is a node fault, not an upstream one. Check `/api/streams` for the channel's
 lifecycle, check for a restart storm ([A13](#a13-restart-storm)), and check whether the channel's
-codec is fillable at all — a HEVC or AV1 channel has no in-process generator until M3, so on those
-this rule and [A6](#a6-unfillable-deadline-misses) fire together on an ordinary outage and mean
+codec is fillable at all. AVC, HEVC, AAC, AC-3 and E-AC-3 all have an in-process generator; **AV1
+does not**, and neither does an HEVC channel whose encoder left weighted prediction on (#111) — on
+those this rule and [A6](#a6-unfillable-deadline-misses) fire together on an ordinary outage and mean
 exactly what A1 means on an AVC channel.
 
 ---
@@ -346,10 +347,22 @@ arrives together with A5 on a channel whose codec has no generator.
 
 **Two entirely legitimate reasons it moves. Read these before filing an issue.**
 
-1. **The channel's codec has no in-process slate.** HEVC and AV1 are refused by the generator by
-   name rather than being filled with something the live init cannot decode, so on those channels
-   *every* outage produces this counter — the M1 behaviour, unchanged. hi265 slate is GEN-2 and
-   hiav1 slate is GEN-9, both M3. On such a channel this rule is the outage alarm, and A1 is not.
+1. **The channel cannot be filled.** The generator refuses by name rather than filling with
+   something the live init cannot decode, so on such a channel *every* outage produces this
+   counter, this rule is the outage alarm and A1 is not. Two channels reach it, and they need
+   different answers:
+
+   - **AV1**, which has no generator and is not getting one in this build: `hiav1` is unpublished
+     (re-verified 2026-09-09), AV1 slate (GEN-9) was deferred past M3 and the ffmpeg subprocess
+     that was to stand in for it was deferred with it. Nothing to do at the node;
+     `docs/internal/reuse-risks.md` R-2 holds the decision.
+   - **An HEVC channel whose encoder left weighted prediction on.** hi265 v0.5.0 writes no
+     `pred_weight_table`, so it codes no P-skip against such a picture parameter set (#111) and
+     the whole video track is unfillable — while an HEVC channel from an encoder configured
+     `weightp=0` fills exactly as an AVC one does. This is the case an operator can actually fix,
+     and it is a change at the encoder rather than at the node. x265 turns weighted prediction on
+     from the `medium` preset upward, which is ffmpeg's default, so an HEVC channel that has never
+     been filled is far more likely to be this than a fault. See `docs/user-guide.md` section 6.5.
 2. **`filler.lossTimeout` was written down above 2·`d`.** The deadline backstop rules a position
    missing once the clock is two positions past it, and the fill will not write below what the
    backstop has already judged. A longer timeout hands the positions in between to the backstop
@@ -770,9 +783,16 @@ whoever ships a second caller of that decoder.
 **Why the other three reasons are not here.** The `reason` label is a closed set of four, and the
 other three are statements about the *input or the configuration*, each with a better home:
 
-- `unsupported` — an HEVC or AV1 channel has no in-process decoder and never will on this build
-  (ADR-0010, ADR-0014). It is a **standing, correct** answer, and a rule on it would fire forever on
-  a healthy node. The UI says so per channel, which is what `Decoder.Status` exists for.
+- `unsupported` — a picture no decoder on this build can reconstruct. Two different channels reach
+  it, and the body of the 501 tells you which, because the two need different answers. **No decoder
+  for the codec:** AV1, which has none and is not getting one — hiav1 is generator-only, so
+  ADR-0014's answer is the external avcodec subprocess and this build does not run it. **No decoder
+  at that depth or chroma format:** an HEVC channel above eight bits or off 4:2:0, which decodes as
+  a codec and not as a stream, because hi265 reconstructs 8-bit 4:2:0 only (ADR-0010). Either way it
+  is a **standing, correct** answer, and a rule on it would fire forever on a healthy node. The UI
+  says so per channel, which is what `Decoder.Status` exists for — with one honest limit: `Status`
+  reads the codec and takes no permit, so a 10-bit HEVC channel is reported decodable until the
+  first decode has actually been refused, and the page explains it from the render after that.
 - `budget` — the pixel ceiling and the decode deadline, both refusals rather than faults. A picture
   that exceeds the ceiling is a configuration mismatch that is permanent and per channel; a deadline
   overrun under load is the budget doing its job. Neither is a node-level condition.
@@ -784,7 +804,9 @@ other three are statements about the *input or the configuration*, each with a b
 **What to do.** The panic is in the log at the moment it was recovered, with the reason label and
 the channel. Take the bytes: the access unit that panicked is the newest IDR in that channel's
 preview cell at that instant, and `internal/preview`'s fuzz corpus is where a reduced case belongs
-once you have one. The preview stays broken for that channel only while those bytes are the newest —
+once you have one. One shape is already in it — an HEVC sequence parameter set whose coding tree
+block size derives to zero, which makes hi265 divide by it — so reducing a new panic is also how you
+find out whether it is that shape arriving off the wire or a second one. The preview stays broken for that channel only while those bytes are the newest —
 the tried-mark means they cost exactly one decode, so a recovery needs no intervention and is not
 evidence the defect is gone.
 
@@ -823,8 +845,8 @@ read this file needs to know which of the two they are looking at.
 | **DRM key-rotation failure** | Cannot fire. Key periods are per-Interval by ADR-0005 and the rotation orchestration does not exist. | **M7** (DRM-6) |
 | **Certificate-renewal failure** | Cannot fire. The node terminates no TLS at all — see section [9](#9-security-posture) — so there is no certificate to renew and no ACME account to rate-limit. | **M3** (MON-8) |
 | **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-4) |
-| **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; M2's ABR ladder is pre-encoded and packaged, never generated here. | **M9** (TRANS-1/2) |
-| **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes. | **M3** (OPS-2) |
+| **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; the ABR ladder is pre-encoded and packaged, never generated here. TRANS-2 — the ffmpeg subprocess an AV1 channel would have filled from — was deferred past M3 with AV1 slate itself (R-2). | **M9** (TRANS-1/2) |
+| **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes, and M3 did not change that: OPS-2's supervisor existed to run the ffmpeg fallback for AV1 slate, and both were deferred past M3 when `hiav1` was still unpublished on 2026-09-09 (`docs/internal/reuse-risks.md` R-2). | **deferred past M3** (OPS-2) |
 
 **The thumbnail row is gone from this table, and what happened to it is the argument for the table.**
 It sat here saying "not expressible today, lands with #32" for an entire epic *after* #32 shipped the

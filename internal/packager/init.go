@@ -13,10 +13,26 @@ import (
 )
 
 // This is where mp4ff's mux half lives, and the wrapping is deliberate: an mp4ff
-// type never leaves this package (NFR-10). What crosses in is api.ParamSets —
-// raw records plus a CodecID — and what crosses out is bytes, which is why the
-// v0.52 to v0.55 rename of sei.CEA608 to sei.CTA608 could not have broken
-// anything outside this file.
+// type never leaves this package (NFR-10). The floor is v0.56.0. What crosses in
+// is api.ParamSets — raw records plus a CodecID — and what crosses out is bytes,
+// which is why the v0.52 to v0.55 rename of sei.CEA608 to sei.CTA608 could not
+// have broken anything outside this file.
+//
+// v0.56.0 is worth a second illustration, because it is the case the wrap
+// localises but cannot make harmless. It reshaped the audio sample entry this
+// file builds: mp4.AudioSampleEntryBox gained a QuickTime version, revision
+// level and vendor, and a CompressionID, and the encoder now writes those four
+// fields where v0.55.0 wrote eight and four reserved zero bytes. Those bytes are
+// ours and they are a golden, so somebody has to check — and the answer is that
+// mp4.CreateAudioSampleEntryBox, which is the only way an audio entry is made
+// here, leaves all four at zero, so mp4a, ac-3 and ec-3 encode byte for byte
+// as before. The companion change is decode-side and reaches nothing: .mp3, lpcm,
+// twos and sowt now decode as an audio sample entry rather than an UnknownBox
+// and re-encode with zeroed packet-size bytes rather than verbatim, and the one
+// place anything in this repository decodes a sample entry is
+// internal/channel/gen.go, behind a //go:build ignore, over an ffmpeg remux
+// whose audio entry is mp4a. A wrap keeps that check to one file; it does not
+// perform it.
 //
 // The parse half is internal/paramsets: it splits an epoch's records by NAL unit
 // type and derives what a manifest states about a track, and it hands back plain
@@ -114,7 +130,7 @@ func describeVideo(trak *mp4.TrakBox, sets api.ParamSets) error {
 		if err := trak.SetAVCDescriptor("avc1", sps, pps, true); err != nil {
 			return fmt.Errorf("setting the avc1 descriptor: %w", err)
 		}
-		return nil
+		return describeColour(trak.Mdia.Minf.Stbl.Stsd.AvcX, sets)
 	case api.CodecHEVC:
 		vps, sps, pps, err := paramsets.SplitHEVC(sets.Records)
 		if err != nil {
@@ -126,10 +142,75 @@ func describeVideo(trak *mp4.TrakBox, sets api.ParamSets) error {
 		if err := trak.SetHEVCDescriptor("hvc1", vps, sps, pps, nil, true); err != nil {
 			return fmt.Errorf("setting the hvc1 descriptor: %w", err)
 		}
-		return nil
+		return describeColour(trak.Mdia.Minf.Stbl.Stsd.HvcX, sets)
 	default:
 		return fmt.Errorf("codec %q is detected but not packaged in M1 (DEMUX-2)", sets.Codec)
 	}
+}
+
+// describeColour writes the colour boxes that sit beside the codec
+// configuration in a video sample entry: colr on every init, and mdcv and clli
+// only when the stream carried the SEI messages behind them (DEMUX-13, PKG-13).
+//
+// The two rules are deliberately different, and the difference is the whole
+// content of this function.
+//
+// colr is written always, SDR included, and when the bitstream described no
+// colour it says so in the CICP's own vocabulary: 2, "unspecified", in each of
+// the three fields. HLS's VIDEO-RANGE has to be answered for every rendition
+// and a DASH client picking between two representations has to compare
+// something, so "the stream stated nothing" is an answer worth 19 bytes;
+// omitting the box would leave a player to infer a colour volume from the
+// resolution, which is how a BT.709 ladder ends up rendered as BT.601. What is
+// never written is a guess: internal/paramsets consults
+// colour_description_present_flag rather than the three values behind it,
+// because mp4ff leaves an absent description at 0 rather than at 2 and a rule
+// keyed on the values would describe an SDR capture as having named BT.709.
+//
+// mdcv and clli are written only when the messages are there, and are never
+// zero-filled. A colour volume of no primaries and a peak of nothing is not
+// silence, it is a mastering display claim, and a display that trusted it would
+// tone map a picture that needed no tone mapping. An encoder may write either
+// message without the other, so each box is decided on its own.
+//
+// The boxes are built here and nowhere else, which is NFR-10's line rather than
+// a preference: mp4.ColrBox, mp4.MdcvBox and mp4.ClliBox are mp4ff types and
+// this file is the mux half of the wrap. What crosses the seam from
+// internal/paramsets is integers.
+func describeColour(entry *mp4.VisualSampleEntryBox, sets api.ParamSets) error {
+	if entry == nil {
+		return fmt.Errorf("the %s descriptor left no visual sample entry to describe", sets.Codec)
+	}
+
+	colour, err := paramsets.VideoColour(sets)
+	if err != nil {
+		return err
+	}
+	entry.AddChild(&mp4.ColrBox{
+		ColorType:               mp4.ColorTypeOnScreenColors,
+		ColorPrimaries:          colour.Primaries,
+		TransferCharacteristics: colour.Transfer,
+		MatrixCoefficients:      colour.Matrix,
+		FullRangeFlag:           colour.FullRange,
+	})
+
+	hdr, err := paramsets.HDRMetadata(sets)
+	if err != nil {
+		return err
+	}
+	if hdr == nil {
+		return nil
+	}
+	if mastering := hdr.Mastering; mastering != nil {
+		entry.AddChild(mp4.CreateMdcvBox(
+			mastering.PrimariesX, mastering.PrimariesY,
+			mastering.WhitePointX, mastering.WhitePointY,
+			mastering.MaxLuminance, mastering.MinLuminance))
+	}
+	if light := hdr.LightLevel; light != nil {
+		entry.AddChild(mp4.CreateClliBox(light.MaxCLL, light.MaxFALL))
+	}
+	return nil
 }
 
 // describeAudio writes the audio sample entry from the record the demux
@@ -195,8 +276,8 @@ func describeDolby(trak *mp4.TrakBox, sets api.ParamSets) error {
 	}
 	// The captured record *is* the box (ETSI TS 102 366 Annex F), so the box
 	// this muxes has to be the box the call above vouched for — and the only
-	// thing making it so is that both sites name index 0. paramsets' dolbyOf
-	// validates Records[0] and nothing else; a dolbyOf that ever selects a
+	// thing making it so is that both sites name index 0. paramsets' DolbyOf
+	// validates Records[0] and nothing else; a DolbyOf that ever selects a
 	// different record — searching for the one that decodes as dac3, skipping a
 	// leading record, tolerating a second — must carry this line with it, or
 	// this package silently muxes bytes nobody checked and no test fails.

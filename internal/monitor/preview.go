@@ -33,9 +33,12 @@ const previewChannelParameter = "channel"
 //     fact from a channel that is running and has not produced a picture yet.
 //   - 503 is a channel that is running and has no picture, or one whose decode was
 //     refused or failed. Try again; the next cadence tick may answer.
-//   - 501 is a codec with no in-process decoder. HEVC waits for hi265 in M3 and
-//     AV1 never gets one at all (ADR-0014, hiav1 is generator-only), so a retry
-//     changes nothing and the body names the codec rather than pretending.
+//   - 501 is a picture this build will not decode however long an operator waits.
+//     Two different reasons reach it, and the body says which: AV1, which gets no
+//     in-process decoder at all (ADR-0014, hiav1 is generator-only), and an HEVC
+//     stream above 8-bit 4:2:0, which hi265's intra decoder reconstructs no other
+//     way. HEVC itself stopped being a 501 in M3. A retry changes nothing in
+//     either case, which is what separates this from the 503 above.
 //
 // There is no placeholder image on any of those paths. A grey rectangle captioned
 // "no signal" is exactly the picture an operator would mistake for the channel

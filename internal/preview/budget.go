@@ -9,6 +9,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/bits"
+	"github.com/Eyevinn/mp4ff/hevc"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -37,8 +38,14 @@ const (
 	// ReasonDecode is the decoder returning an error over bytes it accepted.
 	ReasonDecode Reason = "decode"
 
-	// ReasonUnsupported is a codec with no in-process decoder — HEVC until
-	// hi265 lands in M3, AV1 forever (ADR-0014).
+	// ReasonUnsupported is a picture no decoder on this node can reconstruct,
+	// and the one refusal that a retry, a restart or a fresher access unit
+	// cannot change. Two different things reach it. AV1 has no in-process
+	// decoder and never will: hiav1 is generator-only, so ADR-0014's answer is
+	// the external avcodec subprocess. HEVC has one, and hi265 reconstructs
+	// 8-bit 4:2:0 and nothing else, so an HEVC channel at ten bits or at 4:2:2
+	// is refused under this reason too — with a detail that names the depth or
+	// the chroma format, because the codec is not what is wrong with it.
 	ReasonUnsupported Reason = "unsupported"
 )
 
@@ -66,14 +73,32 @@ func failed(reason Reason, format string, args ...any) *Failure {
 // is the fuzz target's entry point and a hardening claim that depends on a caller
 // having checked first is not a hardening claim.
 //
-// HEVC is a "not yet" — hi265 lands in M3 — and AV1 is a "never": hiav1 is
-// generator-only by design, so ADR-0014's answer for AV1 thumbnails is the
+// It asks decoderFor rather than keeping a list of its own, so that the gate and
+// the work cannot drift apart: a codec is supported here exactly when there is a
+// function over there to decode it, and adding a third decoder is one edit.
+//
+// AVC and HEVC decode in process, through hi264 and hi265. AV1 is what this gate
+// is now for, and it is a "never" rather than a "not yet": hiav1 is
+// generator-only by design, so ADR-0014's answer for AV1 previews is the
 // external avcodec subprocess, and until that exists the preview degrades while
 // the channel does not (OPS-2).
+//
+// A supported codec is not the same claim as a decodable picture, and the gap is
+// deliberate rather than an oversight. This gate sees only the codec identity,
+// because it runs before the permit and must not parse anything; hi265 decodes
+// 8-bit 4:2:0 alone, so a 10-bit HEVC channel passes here and is refused by
+// admitHEVCSPS under the same reason once its sequence parameter set has been
+// read.
 func supported(codec api.CodecID) error {
-	if codec == api.CodecAVC {
+	if decoderFor(codec) != nil {
 		return nil
 	}
+	return noDecoderFor(codec)
+}
+
+// noDecoderFor is the refusal both the gate and the work seam return, written
+// once so the two cannot phrase the same fact differently.
+func noDecoderFor(codec api.CodecID) *Failure {
 	return failed(ReasonUnsupported, "%s has no in-process decoder on this node", codec)
 }
 
@@ -143,40 +168,67 @@ func (b Budget) withDefaults() Budget {
 // maxAccessUnitNALUs bounds the walk below. A real access unit carries a handful
 // of NAL units; a crafted one can carry a million four-byte ones, and while each
 // is cheap the walk over them is not free and neither is the slice that holds
-// them. It is a bound on this package's own work before hi264 sees anything.
+// them. It is a bound on this package's own work before a decoder sees anything.
 const maxAccessUnitNALUs = 1024
 
 // admit is the whole of "check the budget before the slice decode begins".
 //
-// It returns the exact byte slice the decoder will be handed, having already
-// parsed every sequence parameter set inside it and measured the picture each one
-// asks for. That identity is the point: measuring the cell's parameter sets and
-// then decoding a payload that carries its own, larger SPS would be a budget on
-// bytes nobody decodes. hi264 uses the last SPS it parses before the slice, so
-// every SPS in this buffer is one that could decide the allocation, and every one
-// of them is checked.
+// It returns the exact bytes the decoder will be handed, having already parsed
+// every sequence parameter set inside them and measured the picture each one asks
+// for. That identity is the point: measuring the cell's parameter sets and then
+// decoding a payload that carries its own, larger SPS would be a budget on bytes
+// nobody decodes. Both decoders use the last parameter set they parse before the
+// slice, so every SPS in this buffer is one that could decide the allocation, and
+// every one of them is checked.
+//
+// The two returns are the same bytes seen the two ways the two libraries want
+// them, and neither is a copy of the other's content: hi264 reads the
+// length-prefixed buffer whole, hi265 reads a list of NAL units. Handing each of
+// them something derived separately is precisely how a budget stops being a
+// budget, so the split happens once, here, in front of both.
 //
 // A sample with no SPS at all is refused rather than decoded, which is the strong
 // form of the rule: the pixel budget is not merely applied when it can be, it is
 // required. There is no path here on which a picture is reconstructed without its
 // size having been read and admitted first.
-func (b Budget) admit(idr *IDR) ([]byte, error) {
+func (b Budget) admit(idr *IDR) (sample []byte, nalus [][]byte, err error) {
 	if err := supported(idr.Codec); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	sample := avcSample(idr.Records, idr.Payload)
-	nalus, err := splitAVC(sample)
+	sample = framedSample(idr.Records, idr.Payload)
+	nalus, err = splitNALUs(sample)
 	if err != nil {
-		return nil, failed(ReasonDecode, "%s", err)
+		return nil, nil, failed(ReasonDecode, "%s", err)
 	}
 
+	switch idr.Codec {
+	case api.CodecAVC:
+		err = b.admitAVC(nalus)
+	case api.CodecHEVC:
+		err = b.admitHEVC(nalus)
+	default:
+		// A codec with a decoder in decoderFor and no arm here would be a
+		// picture reconstructed without its size having been read, which is the
+		// one thing this function exists to make impossible. Refusing is the
+		// only safe reading of a gate and a measurement that disagree.
+		err = failed(ReasonDecode, "%s has a decoder on this node and no pixel budget", idr.Codec)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return sample, nalus, nil
+}
+
+// admitAVC measures every sequence parameter set in an AVC access unit and
+// requires the unit to carry one of each thing the decode needs.
+func (b Budget) admitAVC(nalus [][]byte) error {
 	sets, slices := 0, 0
 	for _, nalu := range nalus {
 		switch avc.GetNaluType(nalu[0]) {
 		case avc.NALU_SPS:
-			if err := b.admitSPS(nalu); err != nil {
-				return nil, err
+			if err := b.admitAVCSPS(nalu); err != nil {
+				return err
 			}
 			sets++
 		case avc.NALU_IDR:
@@ -185,16 +237,169 @@ func (b Budget) admit(idr *IDR) ([]byte, error) {
 	}
 	switch {
 	case sets == 0:
-		return nil, failed(ReasonDecode,
+		return failed(ReasonDecode,
 			"the access unit carries no sequence parameter set, so the picture it asks for cannot be measured")
 	case slices == 0:
-		return nil, failed(ReasonDecode, "the access unit carries no IDR slice")
+		return failed(ReasonDecode, "the access unit carries no IDR slice")
 	}
-	return sample, nil
+	return nil
 }
 
-// admitSPS bounds one sequence parameter set and measures the picture it declares.
-func (b Budget) admitSPS(nalu []byte) error {
+// admitHEVC is the same rule over an HEVC access unit, plus the bound hi265's
+// entry point does not give this package for free.
+//
+// hi264 has DecodeAVC, which returns at the first IDR; hi265 has only
+// DecodeNALUs, which decodes every picture in the list and appends a frame for
+// each. A crafted access unit carrying a thousand pictures would therefore
+// allocate a thousand frames inside a budget that measured one — the pixel budget
+// bounds a picture, and nothing in hi265 bounds the count. So the count is bound
+// here instead: a preview is one picture, and an access unit that declares more
+// than one is refused rather than decoded down to its first.
+//
+// The picture count is the number of slice segments carrying
+// first_slice_segment_in_pic_flag, which is what hi265 closes a picture on. It is
+// the top bit of the byte after the two-byte NAL unit header, and reading it needs
+// no bit reader and no emulation-prevention walk: a prevention byte follows two
+// zero bytes, and this one is the first payload byte there can be. A tiled or
+// multi-slice picture is several segments and one flag, which is why the flag is
+// counted rather than the segments.
+//
+// It is counted over every segment type hi265 decodes and not only the
+// random-access ones, which is the difference between a bound and the appearance
+// of one: a trailing picture allocates a frame exactly as an IRAP does, so an
+// access unit of one IDR and a thousand trailing segments would be a thousand
+// frames past a bound that only looked at the IDR. Whether there is an IRAP to
+// decode at all is the separate question below.
+func (b Budget) admitHEVC(nalus [][]byte) error {
+	sets, irap, pictures := 0, 0, 0
+	for _, nalu := range nalus {
+		if len(nalu) < 3 {
+			// Two bytes of NAL unit header and nothing to dispatch on. hi265
+			// skips anything shorter than its header, and a header with no
+			// payload carries no parameter set and no slice.
+			continue
+		}
+		kind := hevc.GetNaluType(nalu[0])
+		switch kind {
+		case hevc.NALU_SPS:
+			if err := b.admitHEVCSPS(nalu); err != nil {
+				return err
+			}
+			sets++
+		case hevc.NALU_IDR_W_RADL, hevc.NALU_IDR_N_LP, hevc.NALU_CRA:
+			irap++
+		}
+		if decodedSegment(kind) && nalu[2]&0x80 != 0 {
+			pictures++
+		}
+	}
+	switch {
+	case sets == 0:
+		return failed(ReasonDecode,
+			"the access unit carries no sequence parameter set, so the picture it asks for cannot be measured")
+	case irap == 0:
+		return failed(ReasonDecode, "the access unit carries no IRAP slice segment")
+	case pictures > 1:
+		return failed(ReasonBudget,
+			"the access unit declares %d pictures; a preview decodes one, and hi265 decodes every picture "+
+				"in the list it is given", pictures)
+	}
+	return nil
+}
+
+// decodedSegment reports whether hi265 turns a NAL unit of this type into a
+// picture. It is the switch in hi265's DecodeNALUs, written out here rather than
+// asked of it, because what the count above bounds is that library's allocations
+// and a list that quietly fell behind it would bound nothing.
+func decodedSegment(kind hevc.NaluType) bool {
+	switch kind {
+	case hevc.NALU_IDR_W_RADL, hevc.NALU_IDR_N_LP, hevc.NALU_CRA,
+		hevc.NALU_TRAIL_R, hevc.NALU_TRAIL_N:
+		return true
+	default:
+		return false
+	}
+}
+
+// admitHEVCSPS measures the picture one HEVC sequence parameter set declares, and
+// refuses the two properties of it hi265 cannot reconstruct.
+//
+// There is no pre-parse walk in front of mp4ff here, and the AVC side's boundSPS
+// is why that is worth stating rather than leaving to be noticed. That walk exists
+// because avc.ParseSPSNALUnit read an unbounded exponential-Golomb count and
+// allocated a slice of it before anything could refuse the value. mp4ff v0.56.0's
+// HEVC parser has no field of that shape: every count it allocates from is either
+// narrowed to a byte on the way in (num_short_term_ref_pic_sets,
+// num_long_term_ref_pics, cpb_cnt_minus1), bounded explicitly against a constant
+// (num_negative_pics and num_positive_pics, hevc/sps.go:722-725), or read three
+// bits wide (sps_max_sub_layers_minus1) — and the palette-predictor loops in the
+// screen-content extension append one element per read and stop on the reader's
+// own error, so they are bounded by the length of the NAL unit. All of that was
+// read at the v0.56.0 floor; a bump is checked the same way.
+//
+// The two numbers below are pic_width_in_luma_samples and
+// pic_height_in_luma_samples rather than SPS.ImageSize, which is the conformance
+// window applied. That is not a rounding difference and it is the whole
+// correctness of the budget: hi265 allocates its frame from the coded size
+// (pkg/decoder/picture.go:75, frame.NewFrame of exactly these two fields) and
+// crops on the way out, so a set declaring a huge coded picture and a crop down to
+// a thumbnail would pass a budget read off the cropped size and then allocate the
+// coded one. It is also why internal/paramsets.VideoDimensions is not called here:
+// that function answers the manifest's question — what size is this picture — and
+// this one answers the allocator's.
+//
+// A frame here costs more per sample than an AVC one, which is worth knowing
+// before anybody reasons about MaxPixels from the AVC numbers: hi265's frame
+// carries a per-sample LumaDecoded flag beside the three planes, so it is 2.5
+// bytes per luma sample against hi264's 1.5, and the cropped copy is taken while
+// the coded one is still live.
+func (b Budget) admitHEVCSPS(nalu []byte) error {
+	sps, err := hevc.ParseSPSNALUnit(nalu)
+	if err != nil {
+		return failed(ReasonDecode, "parsing the sequence parameter set: %s", err)
+	}
+
+	// Named refusals, not decode errors, and the distinction is what an operator
+	// acts on: hi265 reconstructs 8-bit 4:2:0 alone (pkg/decoder/decoder.go's
+	// checkSupported), so these are permanent facts about the channel rather than
+	// a bad access unit, and no cadence tick will change either of them. hi265
+	// refuses them itself as well; the refusal is taken here so it carries the
+	// reason that makes /preview.jpg answer 501 and the operator page say why.
+	if depth := 8 + int(sps.BitDepthLumaMinus8); depth != 8 {
+		return failed(ReasonUnsupported,
+			"the sequence parameter set declares %d-bit luma; this node's HEVC decoder reconstructs 8-bit only",
+			depth)
+	}
+	if depth := 8 + int(sps.BitDepthChromaMinus8); depth != 8 {
+		return failed(ReasonUnsupported,
+			"the sequence parameter set declares %d-bit chroma; this node's HEVC decoder reconstructs 8-bit only",
+			depth)
+	}
+	if sps.ChromaFormatIDC != 1 {
+		return failed(ReasonUnsupported,
+			"the sequence parameter set declares chroma_format_idc %d; this node's HEVC decoder reconstructs 4:2:0 only",
+			sps.ChromaFormatIDC)
+	}
+
+	width, height := uint64(sps.PicWidthInLumaSamples), uint64(sps.PicHeightInLumaSamples)
+	switch {
+	case width == 0 || height == 0:
+		return failed(ReasonDecode, "the sequence parameter set declares a %dx%d picture", width, height)
+	case width > maxCodedDimension || height > maxCodedDimension:
+		return failed(ReasonBudget,
+			"the sequence parameter set declares a %dx%d picture; no level of either codec reaches %d "+
+				"in one dimension", width, height, maxCodedDimension)
+	case width*height > uint64(b.MaxPixels):
+		return failed(ReasonBudget,
+			"the sequence parameter set asks for a %d-sample picture, past this node's %d-sample budget",
+			width*height, b.MaxPixels)
+	}
+	return nil
+}
+
+// admitAVCSPS bounds one sequence parameter set and measures the picture it
+// declares.
+func (b Budget) admitAVCSPS(nalu []byte) error {
 	if err := boundSPS(nalu); err != nil {
 		return failed(ReasonBudget, "%s", err)
 	}
@@ -224,9 +429,9 @@ func (b Budget) admitSPS(nalu []byte) error {
 	// the three outcomes below carries a different MON-12 label — a degenerate
 	// picture is a decode failure, an oversized one is a budget refusal —
 	// where the manifest side wants one plain refusal naming the codec. And the
-	// ceilings honestly differ: preview decodes AVC and nothing else, so it
-	// bounds a side at twice AVC level 6.2, while paramsets has to leave room
-	// for HEVC too. What this package does duplicate deliberately is boundSPS
+	// ceilings honestly differ: this one is a per-node decode budget, small
+	// enough to be exceeded by a picture the manifest writers would render
+	// happily. What this package does duplicate deliberately is boundSPS
 	// below, and that is unchanged — it has to run in front of mp4ff's
 	// allocator, not in front of an int conversion, so it could not move even
 	// if it wanted to.
@@ -236,8 +441,8 @@ func (b Budget) admitSPS(nalu []byte) error {
 		return failed(ReasonDecode, "the sequence parameter set declares a %dx%d picture", width, height)
 	case width > maxCodedDimension || height > maxCodedDimension:
 		return failed(ReasonBudget,
-			"the sequence parameter set declares a %dx%d picture; no AVC level reaches %d in one dimension",
-			width, height, maxCodedDimension)
+			"the sequence parameter set declares a %dx%d picture; no level of either codec reaches %d "+
+				"in one dimension", width, height, maxCodedDimension)
 	case width*height > uint64(b.MaxPixels):
 		return failed(ReasonBudget,
 			"the sequence parameter set asks for a %d-sample picture, past this node's %d-sample budget",
@@ -247,19 +452,23 @@ func (b Budget) admitSPS(nalu []byte) error {
 }
 
 // maxCodedDimension bounds one side of the picture before the two are multiplied.
-// AVC level 6.2 tops out at 8192 samples wide; twice that refuses no bitstream any
-// encoder produces, and keeps the product below 2^32 so it cannot wrap.
+// AVC level 6.2 tops out at 8192 samples wide and HEVC level 6.2 at 16888; twice
+// the AVC figure refuses no bitstream either encoder produces at a size this
+// node's pixel budget would admit anyway, and keeps the product below 2^32 so it
+// cannot wrap.
 const maxCodedDimension = 16384
 
-// avcSample frames the epoch's parameter sets the way a sample carries them and
-// puts the access unit behind them.
+// framedSample frames the epoch's parameter sets the way a sample carries them
+// and puts the access unit behind them.
 //
 // The sets are prepended even though a TS-ingested access unit normally repeats
-// them inline, because an `avc1` stream carries them out of band and would
-// otherwise reach the decoder with nothing to decode against. A duplicate is
-// harmless — hi264 keys its parameter-set maps by id and the second parse
-// replaces the first with the same value.
-func avcSample(records [][]byte, payload []byte) []byte {
+// them inline, because an `avc1` or `hvc1` stream carries them out of band and
+// would otherwise reach the decoder with nothing to decode against. It is also
+// what gives hi265 the VPS, SPS and PPS its DecodeNALUs requires in the list, so
+// nothing in the cell has to be written differently for HEVC. A duplicate is
+// harmless — both decoders key their parameter-set maps by id and the second
+// parse replaces the first with the same value.
+func framedSample(records [][]byte, payload []byte) []byte {
 	size := len(payload)
 	for _, record := range records {
 		size += 4 + len(record)
@@ -276,14 +485,17 @@ func avcSample(records [][]byte, payload []byte) []byte {
 	return append(out, payload...)
 }
 
-// splitAVC walks four-byte-length-prefixed NAL units, which is how internal/demux
-// frames an access unit and how hi264 reads one.
+// splitNALUs walks four-byte-length-prefixed NAL units, which is how
+// internal/demux frames an access unit, how hi264 reads one, and — once the walk
+// has been done — the list hi265 is handed. The framing is the same for both
+// codecs; only the header inside each unit differs, which is the admit arms'
+// business rather than this walk's.
 //
-// It is this package's own walk rather than hi264's because the budget has to be
-// applied to the same bytes the decoder will read, and hi264's extractor is
+// It is this package's own walk rather than a library's because the budget has to
+// be applied to the same bytes the decoder will read, and hi264's extractor is
 // unexported. Empty NAL units are dropped rather than refused: a zero-length one
-// carries no header to dispatch on, and hi264 skips it too.
-func splitAVC(sample []byte) ([][]byte, error) {
+// carries no header to dispatch on, and both decoders skip it too.
+func splitNALUs(sample []byte) ([][]byte, error) {
 	var nalus [][]byte
 	for offset := 0; offset < len(sample); {
 		if offset+4 > len(sample) {
@@ -309,15 +521,18 @@ func splitAVC(sample []byte) ([][]byte, error) {
 	return nalus, nil
 }
 
-// The bound mp4ff's sequence-parameter-set parser does not have.
+// The bound this package puts on a sequence parameter set before mp4ff reads one.
 //
-// avc.ParseSPSNALUnit reads num_ref_frames_in_pic_order_cnt_cycle as an unbounded
-// exponential-Golomb value and immediately allocates a slice of that many words,
-// so a hand-crafted thirty-byte SPS asks for a hundred terabytes. It is reachable
-// from here for the same reason it is reachable from the demux — these are
-// attacker-controlled bytes and this package parses them — so the same walk sits
-// in front of the same parser. ISO 14496-10 puts the field in [0, 255], so
-// refusing anything larger refuses no legal bitstream.
+// It was written against a defect. mp4ff v0.55.0's avc.ParseSPSNALUnit read
+// num_ref_frames_in_pic_order_cnt_cycle as an unbounded exponential-Golomb value
+// and immediately allocated a slice of that many words, so a hand-crafted
+// thirty-byte SPS asked for a hundred terabytes. mp4ff v0.56.0 bounds the field
+// itself (avc/sps.go:184-190, an explicit range error before the allocation), so
+// what stands here is defence in depth: these are attacker-controlled bytes, this
+// package parses them, and the refusal is this package's own rather than a
+// dependency's. ISO 14496-10 7.4.2.1.1 puts the field in [0, 255], so agreeing
+// with upstream's bound refuses no legal bitstream. The fuller account of why the
+// walk was kept rather than deleted is on the demux's copy.
 //
 // It is deliberately a second copy of internal/demux/es/sps.go rather than a
 // shared one. Sharing would put the MPEG-2 TS elementary-stream demuxer on the

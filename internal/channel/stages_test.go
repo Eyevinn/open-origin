@@ -45,12 +45,12 @@ func TestTheOverlayKnobReachesTheGenerator(t *testing.T) {
 		return config.FillerAppearance{Pattern: "bars", Color: "#000000", Overlay: overlay}
 	}
 
-	if got := slateAppearance(appearance(false)).Overlay; got != slate.OverlayNone {
+	if got := slateAppearance(appearance(false), nil).Overlay; got != slate.OverlayNone {
 		t.Errorf("overlay: false reached the generator as %q, want %q — an operator who turns "+
 			"the clock off and still sees one cannot tell a broken knob from a stale slate",
 			got, slate.OverlayNone)
 	}
-	if got := slateAppearance(appearance(true)).Overlay; got == slate.OverlayNone {
+	if got := slateAppearance(appearance(true), nil).Overlay; got == slate.OverlayNone {
 		t.Errorf("overlay: true reached the generator as %q, which is the one value that must "+
 			"not be the default an operator gets", got)
 	}
@@ -70,7 +70,7 @@ func TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges(t *testing.T) {
 	blue := bars
 	blue.Filler.Appearance = config.FillerAppearance{Pattern: "color", Color: "#0000ff"}
 
-	slates := NewSlates()
+	slates := NewSlates(nil)
 	first := slates.For("c1", bars)
 
 	if again := slates.For("c1", bars); again != first {

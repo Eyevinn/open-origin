@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/hi264/pkg/decoder"
+	hevcdecoder "github.com/Eyevinn/hi265/pkg/decoder"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -90,8 +91,15 @@ type Decoder struct {
 	// work is the decode itself, behind a field so that the tests of the
 	// machinery around it — the token, the deadline, the recover, the skip —
 	// can drive a decode that hangs, panics or fails on demand without having to
-	// craft a bitstream that does. Production is decodeAVC and nothing sets it
-	// otherwise outside this package.
+	// craft a bitstream that does. Production is decodeByCodec and nothing sets
+	// it otherwise outside this package.
+	//
+	// One field and not one per codec. Which decoder runs is a property of the
+	// access unit and is settled inside decodeByCodec; what this seam stands for
+	// is "the work", singular, because every property the machinery around it
+	// promises — one permit node-wide, one deadline, one recover, one decode per
+	// poison IDR — is a property of the node rather than of a codec, and a seam
+	// per codec would be four places for one of them to be forgotten.
 	work func(*IDR, Budget) ([]byte, error)
 }
 
@@ -176,7 +184,7 @@ func New(o Options) *Decoder {
 		clock:   o.Clock,
 		token:   make(chan struct{}, 1),
 		state:   map[api.ChannelID]*attempt{},
-		work:    decodeAVC,
+		work:    decodeByCodec,
 		decodes: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: "fluxpackr",
 			Subsystem: "preview",
@@ -425,8 +433,45 @@ func (d *Decoder) fail(err error) error {
 	return err
 }
 
-// decodeAVC is the work: admit the bytes under the budget, reconstruct one frame,
-// encode it.
+// decoderFor is the codec selection, and it is the single list this package keeps
+// of which codecs it can decode. supported reads it to answer before the permit
+// is taken; decodeByCodec reads it to do the work behind the permit. A codec with
+// no entry has no in-process decoder, which is a standing answer rather than a
+// failure of these bytes.
+//
+// Returning the function rather than a bool is what keeps the two readers
+// honest: there is no way to be in the gate's list and absent from the work's.
+func decoderFor(codec api.CodecID) func(*IDR, Budget) ([]byte, error) {
+	switch codec {
+	case api.CodecAVC:
+		return decodeAVC
+	case api.CodecHEVC:
+		return decodeHEVC
+	default:
+		return nil
+	}
+}
+
+// decodeByCodec is what the work seam holds in production: the decoder for the
+// access unit's own codec.
+//
+// The selection is made here, inside the goroutine that carries the deadline and
+// the recover, rather than where the permit is taken. That is deliberate — every
+// hardened property has to hold for whichever decoder runs, and a selection made
+// outside the boundary would be a line of code the boundary does not cover.
+func decodeByCodec(latest *IDR, budget Budget) ([]byte, error) {
+	decode := decoderFor(latest.Codec)
+	if decode == nil {
+		// Unreachable through JPEG, which asks supported before the permit, and
+		// reachable through a direct call: the fuzz target drives this seam, and
+		// so does anything that constructs an IDR by hand.
+		return nil, noDecoderFor(latest.Codec)
+	}
+	return decode(latest, budget)
+}
+
+// decodeAVC is the work for an AVC channel: admit the bytes under the budget,
+// reconstruct one frame, encode it.
 //
 // A fresh hi264 decoder per call, deliberately. It carries parameter-set maps and
 // a reference frame, and reusing one across channels would let a crafted stream on
@@ -438,7 +483,7 @@ func (d *Decoder) fail(err error) error {
 // would allocate a thousand pictures inside a budget that only measured one. The
 // first returns after the first IDR, which is the only one a preview wants anyway.
 func decodeAVC(latest *IDR, budget Budget) ([]byte, error) {
-	sample, err := budget.admit(latest)
+	sample, _, err := budget.admit(latest)
 	if err != nil {
 		return nil, err
 	}
@@ -450,13 +495,51 @@ func decodeAVC(latest *IDR, budget Budget) ([]byte, error) {
 	if picture == nil {
 		return nil, failed(ReasonDecode, "the decoder returned no picture and no error")
 	}
-	return encodeJPEG(picture)
+	return encodeJPEG(picture, colourOf(latest))
 }
 
-// UnsupportedCodec reports whether an error is a codec with no in-process decoder,
-// which is the one failure the HTTP surface answers differently: 501, naming the
-// codec, because no retry and no restart will change the answer (ADR-0010,
-// ADR-0014).
+// decodeHEVC is the same work for an HEVC channel, under the same four
+// properties and in the same order: the permit is already held, the budget is
+// read off the sequence parameter set before any slice is touched, the deadline
+// and the recover are on the goroutine this runs on, and these bytes are already
+// marked tried.
+//
+// A fresh hi265 decoder per call, for decodeAVC's stated reason and one more of
+// its own. It carries VPS, SPS and PPS maps keyed by id and a reference frame,
+// so reusing one across channels would let a crafted stream on one channel decide
+// how another's picture is reconstructed; and a parameter set that arrived on a
+// previous access unit would silently stand in for one this access unit does not
+// carry, which is exactly the case admit refuses to decode.
+//
+// DecodeNALUs and not an Annex-B call: the cell holds an access unit framed in
+// four-byte length prefixes, admit has already walked it into NAL units, and
+// converting to a byte stream and back would hand hi265 bytes the budget never
+// measured. The NAL list starts with the epoch's parameter-set records because
+// framedSample puts them there, which is what DecodeNALUs needs and why the cell
+// is unchanged for HEVC.
+//
+// One frame comes back because admit refused anything declaring more than one
+// picture; frames[0] is therefore the picture, not the first of several.
+func decodeHEVC(latest *IDR, budget Budget) ([]byte, error) {
+	_, nalus, err := budget.admit(latest)
+	if err != nil {
+		return nil, err
+	}
+
+	frames, err := hevcdecoder.New().DecodeNALUs(nalus)
+	if err != nil {
+		return nil, failed(ReasonDecode, "decoding the access unit: %s", err)
+	}
+	if len(frames) == 0 || frames[0] == nil {
+		return nil, failed(ReasonDecode, "the decoder returned no picture and no error")
+	}
+	return encodeHEVCJPEG(frames[0], colourOf(latest))
+}
+
+// UnsupportedCodec reports whether an error is a picture no decoder here can
+// reconstruct, which is the one failure the HTTP surface answers differently:
+// 501, naming what is unsupported, because no retry and no restart will change
+// the answer (ADR-0010, ADR-0014).
 func UnsupportedCodec(err error) bool {
 	var failure *Failure
 	return errors.As(err, &failure) && failure.Reason == ReasonUnsupported

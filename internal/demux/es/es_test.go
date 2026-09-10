@@ -19,9 +19,10 @@ import (
 // spurious Configuration all the way out to the manifest. Both parsers also
 // assert their allocation bound is refused rather than honored:
 // TestASequenceParameterSetCannotAskForAHundredTerabytes regresses a crafted
-// SPS that makes mp4ff v0.55.0's unbounded
+// SPS that made mp4ff v0.55.0's unbounded
 // num_ref_frames_in_pic_order_cnt_cycle read allocate ~105 TB, reachable from
-// any multicast group on the segment.
+// any multicast group on the segment. v0.56.0 bounds it too; this walk is now
+// defence in depth, and sps.go says why it was kept.
 
 // The parameter sets are the capture's own, so an init segment built from them is
 // one mp4ff will accept — which is what makes the epoch assertions below about
@@ -48,6 +49,27 @@ func annexB(nalus ...[]byte) []byte {
 
 func videoFrame(payload []byte) pes.Frame {
 	return pes.Frame{PTS: 90000, DTS: 90000, HasPTS: true, Payload: payload}
+}
+
+// assertRecordsFitTheBound is the property both fuzz targets hold an epoch to.
+//
+// Every record is either a parameter set the bitstream carried, which the
+// annex-B splitter already refused above the bound, or an SEI message this
+// package re-encoded from one it decoded — so a record larger than the bound
+// would mean something read past the access unit it was handed. An empty
+// record is caught for the same reason: it is what a truncated re-encode would
+// leave behind, and internal/packager would carry it into an init.
+func assertRecordsFitTheBound(t *testing.T, sets *api.ParamSets, bound int) {
+	t.Helper()
+	if sets == nil {
+		return
+	}
+	for i, record := range sets.Records {
+		if len(record) == 0 || len(record) > bound {
+			t.Fatalf("record %d of the epoch is %d bytes against a %d-byte bound",
+				i, len(record), bound)
+		}
+	}
 }
 
 func TestAnAccessUnitKeepsEveryNALItCarried(t *testing.T) {
@@ -260,13 +282,80 @@ func TestAnADTSFrameLengthThatOverrunsThePayloadIsRefused(t *testing.T) {
 	}
 }
 
+// The two malformed sets below are the vectors mp4ff v0.56.0's own AVC range
+// checks were written against — avc/pps_test.go's
+// TestPPSParserNumSliceGroupsOutOfRange and avc/sps_test.go's
+// TestSPSParserNumRefFramesInPicOrderCntCycle — carried here byte for byte
+// rather than re-typed into something similar, so that a downgrade, a replace
+// directive or a vendoring accident is caught by the identical input the
+// upstream fix was proved against. Neither contains 00 00 01, so both survive
+// annex-B encapsulation unchanged.
+var (
+	// A picture parameter set claiming 1048576 slice groups. Annex A of ISO/IEC
+	// 14496-10 allows num_slice_groups_minus1 in [0, 7] for Baseline and
+	// Extended and requires 0 in every other profile, so no bitstream can carry
+	// this. mp4ff v0.55.0 read the field without bounding it and appended one
+	// run_length_minus1 entry per signalled group, which turns these seven bytes
+	// into 41689168 bytes of allocation before the read runs off the end;
+	// v0.56.0 refuses it as "num_slice_groups_minus1 1048576 out of range
+	// [0, 7]". After the 0x28 NAL header the bits are pic_parameter_set_id 0 and
+	// seq_parameter_set_id 0 (one 1 bit each), two zero flags, and then twenty
+	// zeros and a one — the exponential-Golomb prefix of 2^20.
+	sliceGroupsPPS = []byte{0x28, 0xC0, 0x00, 0x00, 0x80, 0x00, 0x0E}
+
+	// A sequence parameter set claiming 1212696098 entries in the picture-order
+	// count cycle, where ISO/IEC 14496-10 Section 7.4.2.1.1 allows [0, 255]. It
+	// is the same class of input as the crasher committed at
+	// testdata/fuzz/FuzzAVCAccessUnit/706a43f10995be73 and asks for less — 9
+	// gigabytes against that one's 105 terabytes — which makes it the more
+	// dangerous of the two, because it is an allocation a machine may actually
+	// serve before it dies. v0.56.0 refuses it as
+	// "num_ref_frames_in_pic_order_cnt_cycle 1212696098 out of range [0, 255]".
+	refFrameCycleSPS = []byte{
+		0x27, 0x30, 0x30, 0x30, 0x03, 0x25, 0x27, 0x00, 0x00, 0x00, 0x02, 0x42,
+		0x42, 0x31, 0x1F, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30,
+	}
+)
+
 // FuzzAVCAccessUnit drives the in-house annex-B splitter and the AVC epoch
 // tracker behind it — the allocation-heavy in-house pieces. It once also stood
 // in for the AC-3 target the technical design lists, back when this build
 // registered no AC-3 parser; FuzzAC3Frames in ac3_test.go is that target now.
+//
+// Two of its seeds are the malformed parameter sets mp4ff v0.56.0 learned to
+// refuse, and they are fences rather than claims about this parser. The picture
+// parameter set is never parsed here at all — epoch() reads only the sequence
+// sets and carries everything else through as opaque records — so on this path
+// the slice-group field is not read. It is read in internal/slate, whose
+// prepareAVC hands the live records to avc.ParsePPSNALUnit to decide whether it
+// can stand in for the track, and that is where a crafted PPS off a multicast
+// group would have met the unbounded append. The sequence set does reach a
+// parse here, but checkSPSBounds (sps.go) refuses the out-of-range count before
+// mp4ff sees it, so that seed exercises this repository's own walk and fences
+// both bounds at once — which is why it is worth keeping now that v0.56.0 has
+// made the walk defence in depth rather than the only defence.
+//
+// Three more seeds drive the SEI extraction, and the property they hold it to
+// is assertRecordsFitTheBound's: a malformed payload type 137 or 144 must
+// produce no record rather than a record nobody can read, and no reading of
+// one may allocate past MaxNALU. mp4ff's own sei.ExtractSEIData would, which is
+// why internal/paramsets walks the messages itself.
 func FuzzAVCAccessUnit(f *testing.F) {
 	f.Add(annexB(aud, sps, pps, idr))
 	f.Add(annexB(aud, nonIDR))
+	// Each malformed set is paired with the capture's valid other half, because
+	// a first epoch needs a sequence set and a picture set both: a lone
+	// malformed record would be held without being ruled on and prove nothing.
+	f.Add(annexB(aud, sps, sliceGroupsPPS, idr))
+	f.Add(annexB(aud, refFrameCycleSPS, pps, idr))
+	// The SEI extraction, which is the other allocation-shaped read on this
+	// path: a well-formed HDR pair, a message declaring far more payload than
+	// the NAL unit holds — 64 bytes of 0xFF is 16320 bytes of declared payload
+	// — and one whose payload is the wrong length for the type it names.
+	f.Add(annexB(aud, sps, pps, seiNALU(avcSEIHeader, mastering137, light144), idr))
+	f.Add(annexB(aud, sps, pps,
+		append(append([]byte{0x06, 0x89}, bytes.Repeat([]byte{0xFF}, 64)...), 0x00, 0x80), idr))
+	f.Add(annexB(aud, sps, pps, seiNALU(avcSEIHeader, []byte{0x89, 0x04, 0x01, 0x02, 0x03, 0x04}), idr))
 	f.Add([]byte{0x00, 0x00, 0x01})
 	f.Add([]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x67})
 	f.Add([]byte{})
@@ -280,6 +369,7 @@ func FuzzAVCAccessUnit(f *testing.F) {
 			return
 		}
 		for _, unit := range units {
+			assertRecordsFitTheBound(t, unit.ParamSets, bound)
 			// Every NAL is length-prefixed, so the payload has to walk exactly to
 			// its end: a prefix that overruns would be a sample an mdat cannot
 			// carry and a decoder cannot read.
@@ -333,11 +423,15 @@ func FuzzADTSFrames(f *testing.F) {
 // TestASequenceParameterSetCannotAskForAHundredTerabytes is the regression for the
 // crasher committed at testdata/fuzz/FuzzAVCAccessUnit/706a43f10995be73.
 //
-// mp4ff v0.55.0 reads num_ref_frames_in_pic_order_cnt_cycle without bounding it
-// and allocates a slice of that many words, so a thirty-byte parameter set is an
+// mp4ff v0.55.0 read num_ref_frames_in_pic_order_cnt_cycle without bounding it
+// and allocated a slice of that many words, so a thirty-byte parameter set was an
 // out-of-memory kill of the whole process — from any multicast group anyone on the
-// segment can reach. The named test sits beside the seed because a corpus file says
-// what input broke and a test says what the rule is.
+// segment can reach. Measured at that version while raising the floor: a fatal
+// out-of-memory on a 105967052128256-byte block, which is the number sps.go's head
+// comment states. v0.56.0 bounds the field upstream, so what this test now pins is
+// the refusal being *ours* — it must not start passing because a dependency
+// happens to be careful. The named test sits beside the seed because a corpus file
+// says what input broke and a test says what the rule is.
 func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 	// The seed verbatim: a crafted sequence parameter set and the minimal
 	// picture parameter set that makes the pair describable, which is what makes
@@ -351,5 +445,105 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 	}
 	if len(units) != 0 {
 		t.Errorf("a refused parameter set produced %d access units", len(units))
+	}
+}
+
+// The two SEI messages internal/demux/testdata/capture-hevc-hdr10.ts carries,
+// as bytes on the wire: a payload type, a payload size, and a payload with its
+// emulation prevention already in it. They are literals rather than something
+// mp4ff encoded here, because the records this parser produces are checked
+// against them — a test that wrote its expectation with the writer under test
+// would only prove the writer agrees with itself.
+//
+// The values are x265's own command line, verbatim (docs/internal/ffmpeg-references.md):
+// master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)
+// and max-cll=1000,400. Index 0 is green (ISO/IEC 23008-2 D.3.28).
+var (
+	mastering137 = []byte{
+		0x89, 0x18, // payload type 137, 24 bytes
+		0x33, 0xC2, 0x86, 0xC4, // G (13250, 34500)
+		0x1D, 0x4C, 0x0B, 0xB8, // B (7500, 3000)
+		0x84, 0xD0, 0x3E, 0x80, // R (34000, 16000)
+		0x3D, 0x13, 0x40, 0x42, // white point D65 (15635, 16450)
+		0x00, 0x98, 0x96, 0x80, // max mastering luminance 10000000
+		// Min mastering luminance 1, which is 00 00 00 01 and therefore the one
+		// field in either message that needs an emulation prevention byte: a
+		// reader that walked the raw bytes rather than the escaped ones would
+		// read this as 0x00000300 and be out by three orders of magnitude.
+		0x00, 0x00, 0x03, 0x00, 0x01,
+	}
+	light144 = []byte{
+		0x90, 0x04, // payload type 144, 4 bytes
+		0x03, 0xE8, // MaxCLL 1000
+		0x01, 0x90, // MaxFALL 400
+	}
+
+	// An unregistered message (payload type 5) of the shape x265 writes beside
+	// the other two: a 16-byte UUID and then free text. It is in the composed
+	// NAL below so that what the parser lifts out is measured against a NAL
+	// carrying something it must leave alone.
+	unregistered5 = append([]byte{0x05, 0x14},
+		[]byte("0123456789abcdefx265")...)
+)
+
+// seiNALU frames a run of SEI messages as one NAL unit, the way an encoder
+// does: the codec's NAL header, the messages back to back, and the rbsp
+// trailing bits at the end (ISO/IEC 14496-10 7.3.2.3 and ISO/IEC 23008-2 7.3.5).
+func seiNALU(header []byte, messages ...[]byte) []byte {
+	nalu := append([]byte{}, header...)
+	for _, message := range messages {
+		nalu = append(nalu, message...)
+	}
+	return append(nalu, 0x80)
+}
+
+// The single-message NAL units the two parsers are expected to append to an
+// epoch: the same messages, one per NAL, behind a minted header. AVC's SEI
+// header is one byte and HEVC's is two.
+var (
+	avcSEIHeader  = []byte{0x06}
+	hevcSEIHeader = []byte{0x4E, 0x01}
+)
+
+func TestTheAVCHDRSEIBecomesRecordsAndStillTravelsInTheSample(t *testing.T) {
+	parser := NewAVC(1 << 20)
+	sei := seiNALU(avcSEIHeader, unregistered5, mastering137, light144)
+
+	var units []api.MediaUnit
+	sets, err := parser.Parse(videoFrame(annexB(aud, sps, pps, sei, idr)), &units)
+	if err != nil {
+		t.Fatalf("parsing: %v", err)
+	}
+	if sets == nil {
+		t.Fatal("the first access unit opened no parameter-set epoch")
+	}
+
+	// After the picture parameter sets, 137 and then 144, each on its own — the
+	// unregistered message is not in either record, so an encoder's build
+	// string cannot move the epoch.
+	want := [][]byte{sps, pps,
+		seiNALU(avcSEIHeader, mastering137),
+		seiNALU(avcSEIHeader, light144)}
+	if len(sets.Records) != len(want) {
+		t.Fatalf("the epoch carries %d records, want %d: the sets and the two HDR messages",
+			len(sets.Records), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(sets.Records[i], want[i]) {
+			t.Errorf("record %d is\n %x\nwant\n %x", i, sets.Records[i], want[i])
+		}
+	}
+
+	// And the access unit is the one the encoder framed. Two payload types are
+	// copied into the epoch, not moved out of the sample: rewriting an SEI NAL
+	// to drop a message a decoder already accepted would be a change to every
+	// key frame's bytes for the sake of forty of them.
+	sample := []byte{}
+	for _, nalu := range [][]byte{aud, sps, pps, sei, idr} {
+		sample = binary.BigEndian.AppendUint32(sample, uint32(len(nalu)))
+		sample = append(sample, nalu...)
+	}
+	if !bytes.Equal(units[0].Payload, sample) {
+		t.Errorf("the access unit is\n %x\nwant the bitstream's own\n %x", units[0].Payload, sample)
 	}
 }

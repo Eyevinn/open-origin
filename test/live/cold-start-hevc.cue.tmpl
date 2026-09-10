@@ -1,0 +1,65 @@
+// Runtime media scratch: @SEGDIR@
+//
+// A channel that goes on air on slate before its first packet has ever arrived,
+// coded HEVC (GEN-5). It pairs with TestAColdStartedHEVCChannelServesSlateAnd
+// AdoptsTheEncoderThatJoinsIt, and it is the only committed template whose node
+// is started with **no feed at all** — every other scenario here starts the feed
+// first and confirms frames, because every other scenario needs media inside the
+// channel's 10 s start deadline. A declared channel does not: the declaration is
+// what opens the first Configuration, which is the property under test.
+//
+// This is examples/cold-start-hevc.cue reduced to what a lane needs, and the
+// example is where the reasoning lives. Read it for why a real encoder joining
+// this channel opens a second Configuration, what the slate looks like on each
+// side of that join, and why the level hi265 writes is a fixed 3.0 (#113). The
+// two files must agree about the declaration, because the example is what an
+// operator copies and this is what re-runs.
+//
+// **The feed's `weightp=0` is load-bearing and is not in this file.** It is in
+// the harness's own encoder flag set (internal/live/encoder_test.go), where the
+// lane can assert it. x265 sets weighted prediction from the `medium` preset
+// upward and hi265 v0.5.0 codes no P-skip against such a picture parameter set
+// (#111), so a feed without it takes this channel's video filler away
+// permanently at the join — the channel goes DEGRADED with every video position
+// marked EXT-X-GAP at the next input loss, rather than FILLER. The lane asserts
+// the filler on both sides of the join precisely because that is the failure an
+// operator meets months later and cannot explain.
+//
+// One input, not three. A cold start is about a channel whose tracks are
+// declared rather than discovered, and a ladder would say the same thing three
+// times more slowly.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	// Declared, because a grid whose rate is discovered has nothing to
+	// synthesise slate against before the first packet.
+	frameRate: "25"
+	inputs: {
+		hi: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [
+				// 1280x720 rather than the 640x360 the ladder legs use: both
+				// dimensions must be multiples of 8 (ISO/IEC 23008-2 7.4.3.2.1,
+				// hi265's validateFrameDimensions), and this is the size the
+				// verification record's #107 measurements were taken at, so the
+				// bound this lane asserts is comparable with the one recorded
+				// there.
+				{name: "v720", kind: "video", codec: "hevc", resolution: "1280x720", bandwidth: 1800000},
+				// One channel, matching the mono sine the harness feeds. The
+				// synthesised AudioSpecificConfig for one channel at 48 kHz is
+				// byte-identical to ffmpeg's, so the audio half of this channel
+				// adopts the real encoder with no boundary of its own and the
+				// discontinuity the lane observes is the video half's alone —
+				// #77's lesson applied before the fact.
+				{name: "a-main", kind: "audio", codec: "aac", channels: 1, bandwidth: 128000},
+			]
+		}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+}

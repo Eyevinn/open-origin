@@ -3,6 +3,7 @@ package dash
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Eyevinn/dash-mpd/mpd"
@@ -134,7 +135,96 @@ func renderAdaptationSet(
 		}
 		set.Representations = append(set.Representations, representation)
 	}
+	if group.kind == paramsets.KindVideo {
+		properties, err := colourProperties(group.tracks)
+		if err != nil {
+			return nil, err
+		}
+		set.SupplementalProperties = append(set.SupplementalProperties, properties...)
+	}
 	return set, nil
+}
+
+// The three CICP descriptor scheme identifiers, registered by ISO/IEC 23001-8
+// (now ISO/IEC 23091-2) and the ones DASH-IF IOP names for colour signalling.
+// Each descriptor's @value is the code point itself, as a decimal string.
+//
+// The spelling is the registry's and is not this repository's to normalise:
+// urn:mpeg:mpegB:cicp:ColourPrimaries really does carry the u, beside a
+// TransferCharacteristics and a MatrixCoefficients that do not. A manifest that
+// anglicised any of the three would carry a scheme identifier no player
+// recognises, and that fails silently — a SupplementalProperty a client does not
+// understand is one the specification requires it to ignore.
+const (
+	cicpColourPrimaries         = "urn:mpeg:mpegB:cicp:ColourPrimaries"
+	cicpTransferCharacteristics = "urn:mpeg:mpegB:cicp:TransferCharacteristics"
+	cicpMatrixCoefficients      = "urn:mpeg:mpegB:cicp:MatrixCoefficients"
+)
+
+// colourProperties is the CICP triplet a video AdaptationSet states about the
+// colour volume its Representations carry (PKG-13).
+//
+// They are SupplementalProperty and not EssentialProperty because a client that
+// does not understand them must still play the content: an EssentialProperty a
+// player cannot interpret is an AdaptationSet it is required to discard, and a
+// wide-gamut stream is watchable on a display that ignores the colour
+// description — just not accurately. They sit on the AdaptationSet rather than
+// on each Representation because an AdaptationSet is what a client switches
+// *within*, and a rendition switch that changed the colour volume mid-playback
+// is not a rendition switch.
+//
+// They are omitted when the bitstream described no colour, and that asymmetry
+// with the HLS side is deliberate rather than an inconsistency between the two
+// renderers. HLS enumerates three ranges and SDR is one of them, so a variant
+// can state the SDR case; DASH has no "unspecified" descriptor and no SDR
+// default to state, so the honest rendering of "the encoder said nothing" is no
+// descriptor at all. Writing ColourPrimaries with a value of 2 would be this
+// packager asserting an unknown colour volume in the encoder's voice — that
+// inference is internal/paramsets' answer to its own callers (ISO/IEC 23008-2
+// E.3.1), and it is not something that should leave the process.
+//
+// The ladder is read as a whole and refused if its renditions disagree, because
+// one descriptor describes a set of interchangeable Representations and there is
+// no honest way to write three different primaries onto one AdaptationSet. That
+// is the single place the "one colour volume per channel" assumption is checked
+// rather than merely documented, and it is checked here because here is where it
+// would otherwise become a false statement in a manifest.
+//
+// It is not tone mapping and not a colour conversion. Nothing in this tree reads
+// a pixel; these are three integers copied out of a VUI so that a display can
+// decide what to do with the ones the decoder produces.
+func colourProperties(tracks []api.InitRef) ([]*mpd.DescriptorType, error) {
+	var (
+		agreed paramsets.Colour
+		stated bool
+		by     api.TrackID
+	)
+	for _, ref := range tracks {
+		colour, err := paramsets.VideoColour(ref.ParamSets)
+		if err != nil {
+			return nil, fmt.Errorf("dash: describing track %s: %w", ref.Track, err)
+		}
+		if !colour.Present {
+			continue
+		}
+		if stated && colour != agreed {
+			return nil, fmt.Errorf(
+				"dash: tracks %s and %s share an AdaptationSet but describe different colour volumes "+
+					"(%d/%d/%d and %d/%d/%d); one colour volume per channel is the assumption",
+				by, ref.Track,
+				agreed.Primaries, agreed.Transfer, agreed.Matrix,
+				colour.Primaries, colour.Transfer, colour.Matrix)
+		}
+		agreed, stated, by = colour, true, ref.Track
+	}
+	if !stated {
+		return nil, nil
+	}
+	return []*mpd.DescriptorType{
+		mpd.NewDescriptor(cicpColourPrimaries, strconv.Itoa(int(agreed.Primaries)), ""),
+		mpd.NewDescriptor(cicpTransferCharacteristics, strconv.Itoa(int(agreed.Transfer)), ""),
+		mpd.NewDescriptor(cicpMatrixCoefficients, strconv.Itoa(int(agreed.Matrix)), ""),
+	}, nil
 }
 
 // renderRepresentation is the one derivation of what a Representation is. The

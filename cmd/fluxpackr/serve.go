@@ -164,7 +164,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// The node's slate generators, built here rather than inside the stages
 	// because two things need the same one: a channel fills a live span with it,
 	// and the origin below regenerates a past one with it (channel.Slates).
-	slates := channel.NewSlates()
+	slates := channel.NewSlates(logger)
 
 	// MON-4's preview: one table of IDR cells written by the channels and read by
 	// the control listener, and one decoder over it. Both are node-scoped and both

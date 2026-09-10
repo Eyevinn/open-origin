@@ -8,22 +8,44 @@ import (
 	"github.com/Eyevinn/mp4ff/bits"
 )
 
-// The bound the sequence-parameter-set parser downstream does not have.
+// The bound this file puts on a sequence parameter set before anything
+// downstream allocates from one.
 //
-// mp4ff v0.55.0's avc.ParseSPSNALUnit reads num_ref_frames_in_pic_order_cnt_cycle
-// as an unbounded exponential-Golomb value and immediately allocates a slice of
-// that many words (avc/sps.go:184). A hand-crafted 30-byte SPS can therefore ask
-// for a hundred terabytes, and a fuzz run over the annex-B splitter found exactly
-// that within five seconds. It is the only unbounded allocation in that package,
-// and it is reachable from any multicast group anyone on the segment can send to.
+// It was written against a defect. mp4ff v0.55.0's avc.ParseSPSNALUnit read
+// num_ref_frames_in_pic_order_cnt_cycle as an unbounded exponential-Golomb value
+// and immediately allocated a slice of that many words (avc/sps.go:184), so a
+// hand-crafted 30-byte SPS asked for a hundred terabytes; a fuzz run over this
+// repository's annex-B splitter found exactly that within five seconds, and the
+// bytes arrive from any multicast group anyone on the segment can send to.
 //
-// So this file is the bounds check in front of it. ISO 14496-10 puts
-// num_ref_frames_in_pic_order_cnt_cycle in [0, 255], so refusing anything larger
-// refuses no legal bitstream — and pre-parsing to reach it is the only way to know,
-// because the fields ahead of it are variable-length. This is what pkg/api's
-// stdlib-only boundary is for in practice: media crosses it as bytes precisely so
-// that an upstream's mistake is bounded in an internal adapter rather than
-// discovered in production.
+// mp4ff v0.56.0 bounds the field itself. avc/sps.go:184-190 rejects anything
+// above 255 with an explicit range error before the allocation, and the
+// changelog credits fuzzing for the find. It was not that package's only such
+// door either: the same release bounded num_slice_groups_minus1 in
+// avc.ParsePPSNALUnit, 10 GiB from a 7-byte PPS — and that one was never behind
+// this walk, because a PPS crosses the demux as bytes and is first parsed in
+// internal/slate, on the fill path.
+//
+// So what stands here is defence in depth, kept for what it makes rather than
+// for what it still prevents. It makes the refusal this repository's own: the
+// bound is applied before mp4ff sees the bytes, a set that fails it is reported
+// as errMalformedSPS by the stage that read it off the wire, and none of that
+// depends on which mp4ff go.mod names — a downgrade, or a regression in a parser
+// that has regressed here once, does not quietly re-open the door. That the two
+// bounds now agree is the point rather than a duplication: 255 is ISO/IEC
+// 14496-10 7.4.2.1.1's number, neither mp4ff's nor ours, so agreeing with
+// upstream refuses no legal bitstream. Reaching the field still needs a walk,
+// because every field ahead of it is variable-length. This is what pkg/api's
+// stdlib-only boundary is for in practice: media crosses it as bytes so that an
+// upstream's mistake is bounded in an internal adapter rather than discovered in
+// production.
+//
+// Deleting the walk needs three things true and staying true: that no mp4ff
+// parse this repository reaches allocates from an unchecked count, that the floor
+// in go.mod can only move forward, and that the demux is content to describe a
+// dangerous set in an upstream parser's words instead of its own. It is also a
+// change to what internal/demux refuses and to what FuzzAVCAccessUnit covers, so
+// it belongs in a commit that says so rather than in a version bump.
 //
 // It is a check and not a second parser. Nothing here is kept: mp4ff still reads
 // the SPS for everything the packager needs, and this walk exists only to say
@@ -80,8 +102,8 @@ func checkSPSBounds(nalu []byte) error {
 
 	reader.ReadExpGolomb() // log2_max_frame_num_minus4
 	if reader.ReadExpGolomb() != 1 {
-		// Only pic_order_cnt_type 1 reaches the unbounded field, so anything else
-		// needs no further walk.
+		// Only pic_order_cnt_type 1 reaches the field this walk is here for, so
+		// anything else needs no further walk.
 		return spsError(reader)
 	}
 

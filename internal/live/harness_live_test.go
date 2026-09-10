@@ -93,6 +93,50 @@ type Harness struct {
 	// log of every scenario that produced evidence, not only the first one.
 	encoderOnce sync.Once
 	encoder     []string
+
+	// choice is what this scenario pinned about its own feed before the harness
+	// started one. See feedChoice.
+	choice feedChoice
+}
+
+// feedChoice is the small set of things a scenario may pin about its own feed,
+// and its zero value is what every M1 and M2 scenario has always had: the video
+// encoder LIVE_VIDEO_ENCODER resolves to, AAC audio at 96 kb/s on every leg, and
+// the feed started and producing frames before the node is started at all.
+//
+// It is a struct rather than three variadic options because the two lanes that
+// use it are pinning a *codec* — the choice they make about video, audio and
+// startup order is one choice, and a scenario that pinned half of it would
+// measure a channel nobody runs.
+//
+// Why the pins are per-harness and not the LIVE_VIDEO_ENCODER environment
+// variable, which already exists and would need no code: the variable is
+// process-wide and this suite runs four harnesses at once, so a t.Setenv would
+// either forbid t.Parallel in the pinning scenario or silently change the
+// encoder under the three beside it. A scenario's evidence has to name the
+// encoder that produced it (encoder_test.go's reason for the whole choice), and
+// a run where that is decided by whichever test happened to reach Setenv first
+// names nothing.
+type feedChoice struct {
+	// videoEncoder pins this harness's -c:v, overriding LIVE_VIDEO_ENCODER for
+	// this scenario alone. Empty means the environment's choice, then auto.
+	// A name this build of ffmpeg does not have is a failure here rather than a
+	// substitution, for videoEncoder's own stated reason.
+	videoEncoder string
+
+	// audio replaces the `-c:a aac -b:a 96k` every leg otherwise carries. It is
+	// the whole audio half of the command, so a scenario pinning it states the
+	// codec, the rate and the layout together — the three things a dac3 or dec3
+	// record has to match for internal/slate to have a silence for the track
+	// (#108's matrix), and the three that are wrong together or right together.
+	audio []string
+
+	// coldStart starts the node with no feed at all, which is the one thing the
+	// enforced startup order (feed first, then origin) exists to prevent and the
+	// one scenario shape that needs it: a channel that goes on air on slate
+	// before its first packet has ever arrived (GEN-5). The feed is started
+	// later, by the scenario, with startColdStartFeed.
+	coldStart bool
 }
 
 // portReservation is one scenario's claim on the eight ports it may use, and it
@@ -349,7 +393,14 @@ func (h *Harness) nodeOwnedPorts(template []byte) []int {
 
 func newHarness(t *testing.T, template string) *Harness {
 	t.Helper()
+	return newHarnessWith(t, template, feedChoice{})
+}
+
+// newHarnessWith is newHarness with the feed pinned. See feedChoice.
+func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
+	t.Helper()
 	h := &Harness{t: t, tmp: t.TempDir(), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
+	h.choice = choice
 	h.rtp = template == "rtp"
 	if template == "multicast" {
 		h.multicastLocal = os.Getenv("LIVE_MULTICAST_LOCALADDR")
@@ -400,11 +451,19 @@ func newHarness(t *testing.T, template string) *Harness {
 				continue
 			}
 		}
-		h.startFeed()
-		h.WaitFor(15*time.Second, "feed progress", func() (bool, string, error) {
-			log := processText(h.feed)
-			return strings.Contains(log, "frame=") || h.rtp && strings.Contains(log, "-> clean"), log, nil
-		})
+		// The enforced order — feed evidence first, then the origin — with the
+		// one documented exception. A cold-start channel has no feed to take
+		// evidence from, and the 10 s start deadline the order exists to protect
+		// is not at risk: a channel that declares its tracks does not wait for
+		// media to open its first Configuration, which is the whole property
+		// under test.
+		if !h.choice.coldStart {
+			h.startFeed()
+			h.WaitFor(15*time.Second, "feed progress", func() (bool, string, error) {
+				log := processText(h.feed)
+				return strings.Contains(log, "frame=") || h.rtp && strings.Contains(log, "-> clean"), log, nil
+			})
+		}
 		if h.startNode(10 * time.Second) {
 			return h
 		}
@@ -510,7 +569,16 @@ func (p *Process) hasExited() bool {
 // fix.
 func (h *Harness) videoEncoder() []string {
 	h.encoderOnce.Do(func() {
-		chosen, err := chooseVideoEncoder(os.Getenv(videoEncoderVar), func(name string) bool {
+		// A scenario's own pin beats the environment's, because the pin is the
+		// scenario's subject: an HEVC filler lane run on VideoToolbox because
+		// LIVE_VIDEO_ENCODER said so is not a slow HEVC lane, it is an AVC lane
+		// with an HEVC name. It still goes through chooseVideoEncoder, so a pin
+		// this ffmpeg cannot honour fails by name rather than falling back.
+		requested := h.choice.videoEncoder
+		if requested == "" {
+			requested = os.Getenv(videoEncoderVar)
+		}
+		chosen, err := chooseVideoEncoder(requested, func(name string) bool {
 			return ffmpegEncoders()[name]
 		})
 		if err != nil {
@@ -545,10 +613,15 @@ func (h *Harness) startFeed() {
 
 func (h *Harness) startFeedWithSizes(hi, mid, lo string) {
 	encoder := h.videoEncoder()
+	audio := h.choice.audio
+	if audio == nil {
+		audio = []string{"-c:a", "aac", "-b:a", "96k"}
+	}
 	leg := func(size string, port int) []string {
 		args := []string{"-map", "0:v", "-map", "1:a", "-s:v", size}
 		args = append(args, encoder...)
-		return append(args, "-c:a", "aac", "-b:a", "96k", "-f", "mpegts",
+		args = append(args, audio...)
+		return append(args, "-f", "mpegts",
 			fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", port))
 	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"}
@@ -571,6 +644,44 @@ func (h *Harness) restartFeed() {
 		log := processText(h.feed)
 		return strings.Contains(log, "frame="), log, nil
 	})
+}
+
+// startColdStartFeed starts the single leg a cold-start template names, at the
+// size and rate the declaration states, and returns the instant ffmpeg first
+// reported progress.
+//
+// It is a second feed shape rather than a size argument to the first because a
+// cold-start channel is a different topology: one input carrying one video and
+// one audio track, declared before it exists, against three legs of a ladder
+// whose tracks are discovered. The size and the rate are arguments and not
+// constants for the reason #77 was filed — a declaration that contradicts its
+// own feed opens a Configuration boundary nobody expected — so the caller passes
+// what its template declares and the two cannot drift apart in one file without
+// drifting apart in the other.
+//
+// The encoder flag set is the lane's own (encoder_test.go), not the `-preset
+// medium` of the recipe in the verification record under #107. That recipe was a
+// person at a terminal watching one node; this runs beside three other harnesses
+// under -parallel, where a medium-preset 720p HEVC encode does not keep up with
+// `-re` and the feed becomes the subject. What matters is preserved and is
+// asserted rather than assumed: `weightp=0`, so the channel that adopts these
+// parameter sets is still fillable (#111).
+func (h *Harness) startColdStartFeed(size string, rate int) time.Time {
+	h.t.Helper()
+	args := []string{"-hide_banner", "-loglevel", "error", "-re",
+		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%s:rate=%d", size, rate),
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
+	args = append(args, h.videoEncoder()...)
+	args = append(args, "-c:a", "aac", "-b:a", "128k", "-ac", "1", "-f", "mpegts",
+		fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayHi),
+		"-progress", "pipe:1", "-nostats")
+	h.feed = startProcess(h.t, "ffmpeg cold-start", "ffmpeg", args...)
+	h.WaitFor(20*time.Second, "cold-start feed progress", func() (bool, string, error) {
+		log := processText(h.feed)
+		return strings.Contains(log, "frame="), log, nil
+	})
+	return time.Now()
 }
 
 // armLegReturns and legsReturnedAt are how a scenario timestamps "the input

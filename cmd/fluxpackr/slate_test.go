@@ -58,7 +58,7 @@ func TestANodeStartedFromAConfigFileServesAPastFillerSpan(t *testing.T) {
 
 	origin, err := newOrigin(store.NewMemory(store.Options{}), events,
 		timing.NewScriptedClock(spanEpoch.Add(30*time.Second)),
-		configs, channel.NewSlates(), nil)
+		configs, channel.NewSlates(nil), nil)
 	if err != nil {
 		t.Fatalf("newOrigin: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestANodeStartedFromAConfigFileServesAPastFillerSpan(t *testing.T) {
 func TestTheOriginRegeneratesWithTheChannelsOwnGenerator(t *testing.T) {
 	configs := loadNode(t)
 	cfg, _ := configs.Current()
-	slates := channel.NewSlates()
+	slates := channel.NewSlates(nil)
 
 	filling := slates.For(slateChannel, cfg.Channels[slateChannel])
 	source := channelSlate(configs, slates)(slateChannel)
@@ -118,7 +118,7 @@ func TestTheOriginRegeneratesWithTheChannelsOwnGenerator(t *testing.T) {
 // so a channel nobody declared must not put an entry in the node's table — and
 // an appearance invented for it would be a picture no operator authored.
 func TestAChannelTheNodeDoesNotHoldHasNoSlateSource(t *testing.T) {
-	source := channelSlate(loadNode(t), channel.NewSlates())("no-such-channel")
+	source := channelSlate(loadNode(t), channel.NewSlates(nil))("no-such-channel")
 
 	if source.Generator != nil || source.Chunk != 0 {
 		t.Errorf("an undeclared channel resolved a slate source: %+v", source)

@@ -949,13 +949,28 @@ func fixture(t *testing.T) (*Origin, writtenChannel) {
 // and a real AAC-LC 48 kHz stereo AudioSpecificConfig. They are real bytes because a
 // renderer derives a codec string, a resolution and a sampling rate from them, so a
 // fake would only ever exercise the error path.
+//
+// "Real" is now literally true of the SPS, which it was not before PKG-13's
+// colour reader. It carried two hand-patched bytes in its VUI — a
+// num_units_in_tick and a time_scale written over the emulation prevention that
+// follows the aspect ratio, and the record two bytes shorter for it — and the
+// truncation was invisible because mp4ff's AVC parser stops at the aspect ratio
+// unless a caller asks for the whole VUI. Reading the colour asks for all of it,
+// and every DASH render off this fixture became a 500. The bytes below are
+// x264's own, byte-identical through the patch point:
+//
+//	ffmpeg -f lavfi -i "testsrc2=size=480x270:rate=25" -frames:v 1 \
+//	  -c:v libx264 -profile:v high -level 3.1 -f h264 -
+//
+// internal/dash carried the same patched copy and is corrected the same way.
 var (
 	videoParamSets = api.ParamSets{
 		Codec: api.CodecAVC,
 		Records: [][]byte{
 			{
 				0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x41, 0xe0, 0x8f, 0xeb, 0x01, 0x10,
-				0x00, 0x00, 0x03, 0xe9, 0x00, 0x00, 0xbb, 0x80, 0xf1, 0x83, 0x19, 0x60,
+				0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x83,
+				0x19, 0x60,
 			},
 			{0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0},
 		},

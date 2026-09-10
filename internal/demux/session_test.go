@@ -236,6 +236,48 @@ func TestAPacketThatIsNotOneIsRefusedWithoutBreakingTheSession(t *testing.T) {
 	}
 }
 
+// The malformed parameter sets mp4ff v0.56.0's range checks were written
+// against, restated here because package es and package demux are different
+// packages and a test file cannot import another package's test fixtures. The
+// authority for each one — the field, its legal range, the allocation it used to
+// cause, and the exact error v0.56.0 now returns — is the block beside the
+// matching seed in internal/demux/es/es_test.go and hevc_test.go; only the bytes
+// are repeated, and they are the same bytes.
+var (
+	sliceGroupsPPS = []byte{0x28, 0xC0, 0x00, 0x00, 0x80, 0x00, 0x0E}
+
+	refFrameCycleSPS = []byte{
+		0x27, 0x30, 0x30, 0x30, 0x03, 0x25, 0x27, 0x00, 0x00, 0x00, 0x02, 0x42,
+		0x42, 0x31, 0x1F, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30,
+	}
+
+	hrdParametersVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x78, 0xF0, 0x3F, 0xFF, 0xFF, 0xFF, 0xFF,
+		0xFF, 0xFF, 0xFF, 0xF0, 0x00, 0x00, 0x40, 0x00, 0x06,
+	}
+)
+
+// videoPESFrame wraps annex-B NAL units in the PES header a video elementary
+// stream arrives behind: a packet start code, stream_id 0xE0, an unbounded
+// PES_packet_length of zero, and a five-byte presentation and decoding timestamp
+// each. It is the header the crafted access-unit-delimiter seed carries inline,
+// factored out so a malformed parameter set can be handed to the session the way
+// an encoder hands it one rather than as bare elementary bytes.
+func videoPESFrame(nalus ...[]byte) []byte {
+	frame := []byte{
+		0x00, 0x00, 0x01, 0xE0, 0x00, 0x00,
+		0x80, 0xC0, 0x0A,
+		0x31, 0x00, 0x03, 0x00, 0x03,
+		0x11, 0x00, 0x03, 0x00, 0x03,
+	}
+	for _, nalu := range nalus {
+		frame = append(frame, 0x00, 0x00, 0x00, 0x01)
+		frame = append(frame, nalu...)
+	}
+	return frame
+}
+
 // FuzzSessionFeed is the integration target: whole packets, in at the top, with
 // tiny bounds so amplification is a failure rather than a slow test.
 //
@@ -243,6 +285,26 @@ func TestAPacketThatIsNotOneIsRefusedWithoutBreakingTheSession(t *testing.T) {
 // layer below reaches this target through a valid packet wrapper, so a seed here
 // records the whole path rather than the leaf — which is why the leaves have
 // targets of their own and this one is not the only target.
+//
+// Three of the four unbounded allocations mp4ff v0.56.0 fixed have a seed here,
+// and the fourth has none anywhere in this repository. The `alst` sample group
+// entry underflowed its count of optional entries when roll_count implied more
+// bytes than the signalled description_length, and a 32-byte `sgpd` box
+// allocated over 4 GiB from it — but nothing here decodes an `sgpd`: neither
+// four-character code appears in any .go file in the tree, because this packager
+// writes the boxes a fragmented MP4 needs and reads none of them back. A seed
+// pretending otherwise would be a corpus entry that exercises nothing and a
+// checklist tick that lies, so the shape is recorded as unreachable instead. Of
+// the three that do have seeds, only the sequence-parameter-set count is read by
+// code in this repository at all, and the two comment blocks in package es say
+// which of them reaches which parser and which is a fence over bytes that merely
+// pass through.
+//
+// One thing the wrapper cannot do on its own: this target feeds a single packet,
+// repeated, so a seed carrying only a PES packet arrives on a PID no program map
+// has claimed and its payload never reaches an elementary-stream parser. What
+// these three seeds contribute is the malformed bytes inside a well-formed
+// envelope, for the mutation engine to pair with the program-map seed above.
 func FuzzSessionFeed(f *testing.F) {
 	f.Add(psiPacket(0, 0, patSection(1, craftedPMTPID)), 3)
 	f.Add(psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedVideoPID, []craftedStream{
@@ -253,6 +315,12 @@ func FuzzSessionFeed(f *testing.F) {
 		[]byte{0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0xC0, 0x0A,
 			0x31, 0x00, 0x03, 0x00, 0x03, 0x11, 0x00, 0x03, 0x00, 0x03,
 			0x00, 0x00, 0x00, 0x01, 0x09, 0x10}), 4)
+	// The three shapes mp4ff v0.56.0 taught its parameter-set parsers to refuse,
+	// each in the wrapper an encoder would have put it in. See the block above
+	// this function for what each count claims and what it used to cost.
+	f.Add(pesPacket(craftedVideoPID, 0, true, videoPESFrame(sliceGroupsPPS)), 1)
+	f.Add(pesPacket(craftedVideoPID, 0, true, videoPESFrame(refFrameCycleSPS)), 1)
+	f.Add(pesPacket(craftedVideoPID, 0, true, videoPESFrame(hrdParametersVPS)), 1)
 	f.Add(make([]byte, PacketSize), 1)
 	f.Add([]byte{0x47}, 1)
 

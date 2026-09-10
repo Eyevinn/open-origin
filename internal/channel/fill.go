@@ -125,7 +125,13 @@ type slateState struct {
 	// Configuration, asked once when it opens. api.SlateGenerator.Supports is
 	// answered from the codec and the parameter sets alone precisely so that
 	// this is a per-Configuration question rather than a per-outage one, and an
-	// HEVC ladder is then refused once instead of on every tick of the outage.
+	// AV1 ladder is then refused once instead of on every tick of the outage.
+	//
+	// "From the parameter sets alone" is load-bearing and not only an
+	// optimisation: since M3 the answer for HEVC depends on a bit *inside* the
+	// picture parameter set rather than on the codec — hi265 codes no P-skip
+	// against a weighted-prediction PPS (#111) — so two HEVC ladders from two
+	// encoders get different answers, and each of them gets it once.
 	fillable map[api.TrackID]bool
 
 	// covered is the tracks the generator is standing in for, which is the
@@ -626,14 +632,15 @@ func (s *Sink) spliced(request packager.Concealment) []api.MediaUnit {
 
 // padded is the last decodable picture held on screen to the boundary.
 //
-// The two codecs need different things and neither one is a repeat of the
-// sample's bytes. An AVC frame repeated verbatim would be the same *coded*
-// picture again — a second I or P frame with the encoder's own frame_num, which
-// is a duplicate the decoder is entitled to reject — so what is coded instead is
-// a run of P_Skips continuing the real stream's numbering (internal/slate's
-// RepeatAVC, and the reason it takes the last sample rather than a count). An
-// AAC frame is independently decodable and carries no counter, so the last one
-// repeated is the honest "the same sound again" and needs no encoder at all.
+// The codecs need different things and none of them is a repeat of the sample's
+// bytes. A coded video frame repeated verbatim would be the same *coded* picture
+// again — a second I or P frame carrying the encoder's own numbering, which is a
+// duplicate the decoder is entitled to reject — so what is coded instead is a run
+// of skipped frames continuing the real stream's counter (internal/slate's
+// RepeatAVC and RepeatHEVC, and the reason each takes the last sample rather
+// than a count). An AAC frame is independently decodable and carries no counter,
+// so the last one repeated is the honest "the same sound again" and needs no
+// encoder at all.
 func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
 	if len(request.Last) == 0 || request.Step <= 0 {
 		return nil
@@ -656,6 +663,15 @@ func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
 			// cannot code a P_Skip against, or a last sample whose slice
 			// header cannot be read. Publishing the position short beats
 			// publishing a frame whose numbering is a guess.
+			return nil
+		}
+		payloads = repeats
+	case api.CodecHEVC:
+		// The HEVC arm of the same statement. What it continues is a picture
+		// order count rather than a frame_num, which is internal/slate's
+		// business; what is here is only that the codec chooses the coder.
+		repeats, err := slate.RepeatHEVC(sets, request.Last, count)
+		if err != nil {
 			return nil
 		}
 		payloads = repeats

@@ -1,7 +1,19 @@
-// NFR-8: Go 1.26 is the floor; the toolchain directive pins the exact toolchain a
-// clean clone builds with, so `make check` is the same build everywhere. Bumps to
-// either line are deliberate, reviewed changes — never an ambient property of the
-// machine that happens to run the build.
+// NFR-8: Go 1.26 is the language floor, and the toolchain directive is a second
+// floor rather than a pin. Under GOTOOLCHAIN=auto — the default — Go uses the
+// locally installed toolchain whenever it is at least as new as this line, and
+// fetches the named one only when the local one is older. So a machine holding
+// go1.26.7 builds this module with go1.26.7, and the toolchain a run used is an
+// ambient property of that machine unless GOTOOLCHAIN names one.
+//
+// This comment said the opposite until the #100 dependency bump measured it:
+// `make check` and both oracle lanes ran under go1.26.7 against this go1.26.6
+// line, and every lane was green. Recorded rather than fixed, because pinning
+// the environment (GOTOOLCHAIN=go1.26.6 in the Makefile, or a checked-in
+// go env -w) changes what every developer and every CI job downloads, and that
+// is a decision of its own rather than a side effect of a dependency bump. What
+// remains true is the part that matters for review: bumps to either line are
+// deliberate changes to a floor, and a clean clone can never build with
+// anything *older* than the toolchain named here.
 module github.com/Eyevinn/fluxpackr
 
 go 1.26
@@ -18,8 +30,9 @@ require (
 	github.com/Comcast/gots/v3 v3.0.1
 	github.com/Eyevinn/dash-mpd v0.17.0
 	github.com/Eyevinn/hi264 v0.10.0
+	github.com/Eyevinn/hi265 v0.5.0
 	github.com/Eyevinn/hls-m3u8 v0.6.5
-	github.com/Eyevinn/mp4ff v0.55.0
+	github.com/Eyevinn/mp4ff v0.56.0
 	github.com/go-chi/chi/v5 v5.3.1
 	github.com/prometheus/client_golang v1.24.1
 	golang.org/x/net v0.57.0

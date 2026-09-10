@@ -47,7 +47,9 @@ channel that opened before its first ingest (GEN-5), and an outage that outlives
 began under is one span of dead air recorded as a span per Configuration, because a span carries the
 `configID` it is regenerable from. A span is open while *any* declared track is filled, so it covers
 partial loss (`DEGRADED`) as well as whole loss (`FILLER`). In live it is materialised as slate
-(hi264/hi265/hiav1 video + silent AAC, matching the configuration's parameter sets) as ordinary segments on
+(hi264 or hi265 video + AAC, AC-3 or E-AC-3 silence, matching the configuration's parameter sets; AV1
+has no in-process generator — `hiav1` is unpublished — so an AV1 channel is `DEGRADED` rather than
+filled) as ordinary segments on
 the continuous grid, so the live timeline is unbroken. When harvested to a VOD asset it is elided —
 the real intervals are joined and the dead air removed. It is **not archived** — being a deterministic
 function of the Configuration, it is regenerated on demand (live edge, catch-up views), so the archive
@@ -119,8 +121,8 @@ _Avoid_: "clip" (implies editing), "DVR" (that is the transient time-shift windo
 A derived, low-resolution image track for scrub-bar preview — JPEG thumbnails decoded from one video
 variant's IDRs at a configurable cadence and tiled into image segments (DASH-IF tiled-thumbnail / HLS
 image playlist). Distinct from an I-frame playlist (which scrubs video but yields no preview images).
-Leader-generated (pluggable hi264/hi265 in-process, or external avcodec — the only path for AV1, which
-has no in-process decoder) and archived like any track.
+Leader-generated (pluggable hi264/hi265 in-process; AV1 has no in-process decoder, and the external
+avcodec path ADR-0014 names for it is not built) and archived like any track.
 _Avoid_: "I-frame track" (different thing), "preview" (that is the monitor's single latest image)
 
 **ChannelConfig**:

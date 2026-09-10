@@ -38,10 +38,13 @@
 // nothing it does can change a byte a client is served.
 //
 // Codec coverage follows ADR-0010 and ADR-0014 rather than ambition: AVC decodes
-// in-process through hi264, HEVC waits for hi265 in M3, and AV1 never gets an
+// in-process through hi264 and HEVC through hi265, while AV1 never gets an
 // in-process path at all — hiav1 is generator-only — so an AV1 channel's preview
 // is a named refusal and the channel is unaffected either way (OPS-2's
-// graceful-degradation rule: the thumbnail degrades, the channel does not).
+// graceful-degradation rule: the thumbnail degrades, the channel does not). HEVC
+// is covered as far as its decoder reaches and no further: hi265 reconstructs
+// 8-bit 4:2:0, so a 10-bit or a 4:2:2 HEVC channel is the same named refusal,
+// naming the depth or the chroma format rather than the codec.
 //
 // Governed by: MON-4, MON-10, MON-12, PKG-12, OPS-2; ADR-0010, ADR-0014.
 //

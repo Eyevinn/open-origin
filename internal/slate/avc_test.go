@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/hi264/pkg/decoder"
+	"github.com/Eyevinn/hi264/pkg/yuv"
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/bits"
 
@@ -233,20 +234,24 @@ func TestASpanReusesOneSegmentOfFrames(t *testing.T) {
 	}
 }
 
-// TestTheCodecsM3FillsInAreRefusedByName is the unsupported-codec path. HEVC and
-// AV1 are named in the corpus as GEN-2 and GEN-9 and are filled in behind this
-// same seam; until then they are refused with a sentence and a sentinel, and
-// nothing panics.
-func TestTheCodecsM3FillsInAreRefusedByName(t *testing.T) {
+// TestACodecWithNoBackendIsRefusedByName is the unsupported-codec path.
+//
+// It is a shorter list than it was. HEVC left it when GEN-2's backend landed
+// (hevc.go), which is what the seam was for; AV1 is still named in the corpus as
+// GEN-9 and still refused with a sentence and a sentinel, and nothing panics.
+// AAC and the nonsense codec are here for a second reason: the records handed
+// over are an AVC SPS and PPS, so what each arm refuses is a target whose codec
+// and whose bytes disagree, which is the shape a mislabelled Configuration takes.
+func TestACodecWithNoBackendIsRefusedByName(t *testing.T) {
 	generator := New(Options{})
 
-	for _, codec := range []api.CodecID{api.CodecHEVC, api.CodecAV1, api.CodecAAC, "something-else"} {
+	for _, codec := range []api.CodecID{api.CodecAV1, api.CodecAAC, "something-else"} {
 		t.Run(string(codec), func(t *testing.T) {
 			target := liveTarget()
 			target.ParamSets.Codec = codec
 
 			if generator.Supports(target) {
-				t.Fatalf("%s is claimed as supported, and no backend for it exists", codec)
+				t.Fatalf("%s is claimed as supported over an AVC stream's records", codec)
 			}
 			units, err := generator.Generate(target, api.SlateSpan{FirstSegment: 1, Segments: 1})
 			if units != nil {
@@ -637,5 +642,67 @@ func TestASPSCroppedPastItsOwnSizeIsRefusedRatherThanAllocatedFrom(t *testing.T)
 	}
 	if !errors.Is(err, api.ErrUnsupportedCodec) {
 		t.Errorf("the refusal does not wrap ErrUnsupportedCodec, so the channel errors rather than degrading: %v", err)
+	}
+}
+
+// bt709FullRangeSPS/PPS are x264's, produced for this test because no capture
+// in this tree describes its colour — every one of them is an ffmpeg encode
+// with no colour flags, so all of them read as "the stream said nothing" and
+// none can tell a reader that consulted colour_description_present_flag from
+// one that read the three values behind it. Full range as well as BT.709,
+// because video_full_range_flag sits one bit in front of that flag:
+//
+//	ffmpeg -y -f lavfi -i "testsrc2=size=320x240:rate=25:duration=0.2" \
+//	  -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+//	  -x264-params "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=on" \
+//	  -f h264 bt709.264
+var (
+	bt709FullRangeSPS = []byte{
+		0x67, 0x42, 0xC0, 0x0D, 0xDA, 0x05, 0x07, 0xEC, 0x05, 0xB8, 0x08, 0x08,
+		0x0A, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x64, 0x1E,
+		0x28, 0x55, 0x40,
+	}
+	bt709FullRangePPS = []byte{0x68, 0xCE, 0x0F, 0xC8}
+)
+
+// TestTheSlateColourComesFromTheOneVUIReader: appearance.go used to be handed
+// four VUI values by each backend out of its own parsed sequence parameter set,
+// which meant three copies of the rule about which of those values may be
+// trusted. It now asks internal/paramsets, the way internal/packager does when
+// it writes the colr box and internal/preview does when it encodes a JPEG — so
+// a slate cannot be drawn through a colour the init does not describe.
+func TestTheSlateColourComesFromTheOneVUIReader(t *testing.T) {
+	described := api.ParamSets{
+		Codec:   api.CodecAVC,
+		Records: [][]byte{bt709FullRangeSPS, bt709FullRangePPS},
+	}
+	space, valueRange, err := colorimetry(described)
+	if err != nil {
+		t.Fatalf("reading a BT.709 epoch: %v", err)
+	}
+	if space != yuv.BT709 || valueRange != yuv.FullRange {
+		t.Errorf("a BT.709 full-range stream draws in %v at %v, want BT709 at FullRange", space, valueRange)
+	}
+
+	// The live fixture's VUI states no video signal type at all, so it names no
+	// colour — and "unspecified" is not a matrix. BT.601 limited is the
+	// convention both decoders assume when told nothing, and the only answer
+	// that is not a guess from the resolution.
+	space, valueRange, err = colorimetry(liveTarget().ParamSets)
+	if err != nil {
+		t.Fatalf("reading the live epoch: %v", err)
+	}
+	if space != yuv.BT601 || valueRange != yuv.LimitedRange {
+		t.Errorf("a stream that named no colour draws in %v at %v, want BT601 at LimitedRange",
+			space, valueRange)
+	}
+
+	// An epoch this reader cannot describe is refused rather than drawn through
+	// a default, unlike internal/preview's: nothing has been decoded yet, and a
+	// slate that guessed here would be a Configuration's worth of wrong colour
+	// rather than one wrong picture.
+	if _, _, err := colorimetry(api.ParamSets{Codec: api.CodecAVC}); err == nil ||
+		!errors.Is(err, api.ErrUnsupportedCodec) {
+		t.Errorf("an epoch with no records was described anyway: %v", err)
 	}
 }
