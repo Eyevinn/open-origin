@@ -56,10 +56,16 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 		runningSince, err := c.runOnce(ctx, wired)
 
 		switch {
-		case ctx.Err() != nil:
-			// A cancelled run is a deliberate stop, whatever the stages made of
+		case ctx.Err() != nil || c.stopRequested():
+			// A stopped run is a deliberate stop, whatever the stages made of
 			// it. Reporting it as a failure would make every drain look like a
 			// fault in the log, the restart counter, and /api/streams.
+			//
+			// Both halves are needed since the stop grew a graceful phase
+			// (NFR-13): a channel asked to finish its in-flight position returns
+			// with its context still live, and rebuilding the chain for that
+			// would restart a channel in the middle of the drain that is
+			// stopping it — against a node that is going away.
 			c.enter(LifecycleStopped, "")
 			return
 		case err == nil:
@@ -103,9 +109,10 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 // came up (zero if it never did) and the cause.
 func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.Time, err error) {
 	source, sink := c.stages(StageOptions{
-		ID:     c.id,
-		Config: c.cfg,
-		Clock:  c.clk,
+		ID:       c.id,
+		Config:   c.cfg,
+		Clock:    c.clk,
+		Graceful: c.stopSignal(),
 	})
 	pipeline := BuildPipeline(source, sink).WatchSourceEvents(c.observe)
 
@@ -140,7 +147,7 @@ func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.
 func (c *Channel) backoff(ctx context.Context, delay time.Duration, attempt int, cause error) bool {
 	if delay <= 0 {
 		c.enter(LifecycleRestarting, restartReason(attempt, 0, cause))
-		return ctx.Err() == nil
+		return ctx.Err() == nil && !c.stopRequested()
 	}
 
 	wake := c.clk.NewTicker(delay)
@@ -149,6 +156,12 @@ func (c *Channel) backoff(ctx context.Context, delay time.Duration, attempt int,
 	c.enter(LifecycleRestarting, restartReason(attempt, delay, cause))
 	select {
 	case <-ctx.Done():
+		return false
+	case <-c.stopSignal():
+		// A channel waiting out a backoff has nothing in flight to finish, so
+		// the graceful request is answered here rather than waited out: a stop
+		// that sat through the delay would make the drain deadline a function of
+		// how badly the channel had been failing.
 		return false
 	case <-wake.Ticks():
 		return true

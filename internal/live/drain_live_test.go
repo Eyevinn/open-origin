@@ -240,16 +240,18 @@ func TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero(t *testing.T) {
 		t.Errorf("an overrunning drain also logged the finished outcome\n%s", log)
 	}
 
-	// The channels stopped promptly rather than at the deadline, and that is the
-	// assertion that pins phase three *as* phase three. Nothing is in flight on
-	// the delivery side here, so a correctly ordered drain reaches the channel
-	// stop within a millisecond of the readiness flip and only then blocks on the
-	// held control request. Drain the control plane before the channels — the
-	// naive reordering #45 warns about, which would leave the interesting part of
-	// a drain unobservable — and the channels do not stop until the deadline
-	// expires, six seconds later.
+	// The channels stopped at their own boundary rather than at the deadline, and
+	// that is the assertion that pins phase three *as* phase three. Nothing is in
+	// flight on the delivery side here, so a correctly ordered drain reaches the
+	// channel stop as soon as the position each track is writing is finished —
+	// one segment duration at the most (#52) — and only then blocks on the held
+	// control request. Drain the control plane before the channels — the naive
+	// reordering #45 warns about, which would leave the interesting part of a
+	// drain unobservable — and the channels do not stop until the deadline
+	// expires, six seconds later. The ceiling separates those two answers and is
+	// deliberately generous about the first.
 	stoppedAfter := logInstant(t, log, channelStoppedEvent).Sub(logInstant(t, log, drainBegunLine))
-	if ceiling := drainDeadline / 2; stoppedAfter > ceiling {
+	if ceiling := drainDeadline - ladderSegmentDuration; stoppedAfter > ceiling {
 		t.Errorf("the channels stopped %s into the drain, past the %s ceiling, so something ahead of "+
 			"them held the deadline: the control plane is drained last, after the channels, so that a "+
 			"draining node can be watched while they stop (NFR-13, MON-14)\n%s", stoppedAfter, ceiling, log)
@@ -332,42 +334,66 @@ func holdControlRequest(t *testing.T, h *Harness) *heldControlRequest {
 
 func (h *heldControlRequest) Close() { _ = h.conn.Close() }
 
-// TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt pins an
-// open finding rather than a property, and is here so that the finding cannot
-// quietly stop being true.
+// TestADrainCompletesTheSegmentItWasWriting is NFR-13's second half — "complete
+// in-flight LL chunks" — and it is the inversion of the pin this file used to
+// carry.
 //
-// NFR-13 asks for two things on SIGTERM: keep serving in-window segments, and
-// **complete in-flight LL chunks**. The scenarios above assert the first, and
-// they assert something adjacent to the second — a delivery response already
-// under way finishes byte for byte. What this one records is that the *segment*
-// being produced does not finish.
+// What stood here was TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt,
+// a scenario that recorded a finding rather than a property: stopping a channel
+// cancelled it, `channel.Sink.consume` returned on `<-ctx.Done()`, and
+// `closeGeneration` concluded every open position by concealment — wherever in
+// the drain the stop landed. #45 reordered the drain's three phases and left
+// that standing, because what concludes the position is not *when* the channel
+// is stopped but *how*. #52 built the graceful stop the pin asked for, so the
+// finding is gone and this asserts the property in its place.
 //
-// #45 reordered the drain and left this standing, which is the fact worth
-// recording. The channels now stop *after* delivery has drained rather than
-// before, and the position is still concealed — under the channel's policy,
-// which since #89 is `pad` — because the reorder buys
-// the channel only as much extra life as the delivery drain takes, and a
-// delivery drain with nothing in flight takes microseconds. What concludes the
-// position is not when the channel is stopped but how: hub.Channel.Stop cancels
-// the pipeline context, channel.Sink.consume returns on <-ctx.Done(), and
-// closeGeneration runs packager.Close over every open position. Cancellation
-// concludes a position short wherever in the drain it lands.
+// The concealment row is the whole assertion, and it is a statement about the
+// published duration rather than a proxy for one: internal/hls reads a position's
+// `segment.concealed` row for its EXTINF (#70), so a drained channel whose last
+// position carries no such row is one whose last position is listed at the grid's
+// full segment duration. Under the channel's default policy — `pad` since #89 — a
+// concealed position is padded to its boundary and still listed at full duration,
+// which is exactly why the row and not the duration is what separates a position
+// that was *completed* from one that was covered over.
 //
-// So what is still owed is a graceful stop — "finish this position, then stop",
-// carried separately from the context that also stops the source, bounded by the
-// same deadline. Until that exists this stays. A run in which the in-flight
-// position is no longer concealed short is a run where somebody built it, and
-// this lane should say so.
-func TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt(t *testing.T) {
+// The second assertion is the wait itself, and it is what says the channel
+// actually finished the position rather than merely suppressing the row. The
+// signal is sent *just after the live edge turns over*, so the position the
+// channel is writing when it arrives is one it has barely started: the drain
+// then has a whole segment duration to wait, and the measured phase says whether
+// it waited. An instant stop — a cancellation, a boundary that was already
+// reached, a sink that returned without finishing anything — cannot produce a
+// phase of one segment duration, and a channel that could not reach a boundary
+// at all would produce one of six seconds.
+//
+// The position number itself is deliberately not asserted, because nothing the
+// lane can read after the process exits carries it: the public listener is
+// drained *first*, so no playlist can be fetched once the channels stop; the
+// timeline's `interval.closed` row carries an instant and not a position; and
+// this fixture configures no spill directory, so there is no pack to open. What
+// survives the process is the log and the clock, and between them they say the
+// channel spent a segment duration finishing a position and concealed nothing
+// doing it.
+func TestADrainCompletesTheSegmentItWasWriting(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "drain")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+
+	// A settled position behind the live edge is the channel saying it is
+	// producing whole segments on the grid. It is what keeps the assertions
+	// below from passing for the wrong reason: a node with nothing in flight
+	// has no in-flight segment to complete.
+	settled := settledSegment(t, h, "v1080")
+	edge := requireTheLiveEdgeJustTurned(t, h, "v1080")
 
 	signalled := time.Now()
 	if err := h.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signalling the node: %v", err)
 	}
-	requireExit(t, h, signalled, drainDeadline+5*time.Second)
+	elapsed := requireExit(t, h, signalled, drainDeadline+5*time.Second)
+	if err := h.node.exitStatus(); err != nil {
+		t.Errorf("a completed drain exited %v; a clean shutdown is not a failed run", err)
+	}
 
 	log := processText(h.node)
 	shutdown := strings.Index(log, `msg="shutting down"`)
@@ -378,33 +404,57 @@ func TestADrainClosesTheSegmentItWasWritingShortRatherThanCompletingIt(t *testin
 	if drained < 0 {
 		t.Fatalf("the node never logged a finished drain\n%s", log)
 	}
+	if drained < shutdown {
+		t.Fatalf("the node logged a finished drain before the signal that began it\n%s", log)
+	}
 
 	// The timeline event goes through the package's own codec on its way to the
 	// log, so this matches the bytes an external timeline adapter would store —
-	// the escaping is the text handler's, not this test's invention.
-	//
-	// The row is matched by its *kind* and not by its policy. Which policy
-	// concludes the position is the channel's configuration and has moved once
-	// already (#89 made `pad` the default, and the drained position is now
-	// padded to the boundary rather than left short); what #45 records is that
-	// the position is concluded by concealment at all, rather than completed.
-	// A test pinned to the policy string reads a default change as the finding
-	// having been fixed, which is the one thing it must not do.
+	// the escaping is the text handler's, not this test's invention. Matched by
+	// kind and not by policy, because which policy covers a shortfall is the
+	// channel's configuration and has moved once already (#89): what this
+	// asserts is that nothing was short in the first place.
 	const concealedRow = `type=segment.concealed`
-	concealed := strings.Index(log[shutdown:], concealedRow)
-	if concealed < 0 {
-		t.Fatalf("no position was concealed during the drain. That is #45 finished: NFR-13's "+
-			"in-flight segment now completes, the channel stop has grown a graceful path, and this "+
-			"scenario has outlived the finding it records — delete it, assert the completion in its "+
-			"place, and say so in docs/internal/m2-operability-verification.md\n%s", log)
-	}
-	if shutdown+concealed > drained {
-		t.Errorf("the position was concealed after the drain finished, which is not the ordering #45 records")
+	if strings.Contains(log[shutdown:drained], concealedRow) {
+		t.Errorf("a position was concealed while the channel was being drained. NFR-13 asks a stopping "+
+			"channel to complete the segment it is writing, and a concealed position is one that was "+
+			"concluded short of its boundary and covered over — which is what hub.Channel.Stop's "+
+			"cancellation used to do to whatever position the drain landed in (#45, #52)\n%s", log)
 	}
 
-	h.persistReport("drain-conceals-in-flight-segment", map[string]any{
-		"finding": "#45: stopping a channel cancels it, so the in-flight segment is closed short " +
-			"wherever in the drain the stop lands; the three-phase reorder did not change it",
+	// The channels are phase two of three, and they now wait for the position in
+	// flight. The signal landed just after a position opened, so a drain that
+	// finished it waited most of a segment duration for the next one to arrive —
+	// bounded below by half of one, which no instant stop can reach, and above by
+	// two, which is one position plus however far the encoder and the pipeline
+	// are behind the grid.
+	stoppedAfter := logInstant(t, log, channelStoppedEvent).Sub(logInstant(t, log, drainBegunLine))
+	if floor := ladderSegmentDuration / 2; stoppedAfter < floor {
+		t.Errorf("the channels stopped %s into the drain, inside the %s floor. The signal was sent just "+
+			"after position %d opened, so a channel that finished it waited nearly a whole %s — this one "+
+			"stopped without finishing anything, and suppressing the concealment row is not the same as "+
+			"completing the segment (NFR-13)\n%s",
+			stoppedAfter, floor, edge, ladderSegmentDuration, log)
+	}
+	if ceiling := 2 * ladderSegmentDuration; stoppedAfter > ceiling {
+		t.Errorf("the channels took %s to stop, past the %s ceiling: a graceful stop waits for the "+
+			"position it is writing and no longer, and anything near the %s deadline is a channel that "+
+			"never reached a boundary and was cancelled instead (NFR-13)\n%s",
+			stoppedAfter, ceiling, drainDeadline, log)
+	}
+	if strings.Contains(log, "drain deadline expired") {
+		t.Errorf("a drain that finished logged the overrun outcome as well; NFR-13's two outcomes "+
+			"are logged apart\n%s", log)
+	}
+
+	h.persistReport("drain-completes-in-flight-segment", map[string]any{
+		"drainTimeout":        drainDeadline.String(),
+		"settledSegment":      settled,
+		"liveEdgeAtSignal":    edge,
+		"segmentDuration":     ladderSegmentDuration.String(),
+		"channelsPhase":       stoppedAfter.String(),
+		"exitedAfter":         elapsed.String(),
+		"concealedWhileDrain": false,
 	})
 }
 
@@ -451,6 +501,24 @@ func logInstant(t *testing.T, log, marker string) time.Time {
 func requireConfiguredDrainDeadline(t *testing.T, h *Harness) {
 	t.Helper()
 
+	configured := effectiveDrainTimeout(t, h)
+	if configured == schemaDrainDefault {
+		t.Fatalf("the node is running the schema default of %s, so this scenario would prove the "+
+			"default rather than that the drain reads a configured deadline; hack/live/drain.cue.tmpl "+
+			"has lost its drainTimeout", schemaDrainDefault)
+	}
+	if configured != drainDeadline {
+		t.Fatalf("the node is running drainTimeout %s but this scenario asserts against %s; "+
+			"hack/live/drain.cue.tmpl and drainDeadline have drifted apart", configured, drainDeadline)
+	}
+}
+
+// effectiveDrainTimeout reads listeners.drainTimeout back off the running node,
+// so a scenario signals against the deadline the node actually runs rather than
+// the one its template is believed to carry.
+func effectiveDrainTimeout(t *testing.T, h *Harness) time.Duration {
+	t.Helper()
+
 	body, status, err := h.get(h.control, h.controlBase+"/api/config")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("GET /api/config: status=%d err=%v\n%s", status, err, body)
@@ -471,15 +539,7 @@ func requireConfiguredDrainDeadline(t *testing.T, h *Harness) {
 		t.Fatalf("the node reports drainTimeout %q, which is not a duration: %v",
 			response.Effective.Listeners.DrainTimeout, err)
 	}
-	if configured == schemaDrainDefault {
-		t.Fatalf("the node is running the schema default of %s, so this scenario would prove the "+
-			"default rather than that the drain reads a configured deadline; hack/live/drain.cue.tmpl "+
-			"has lost its drainTimeout", schemaDrainDefault)
-	}
-	if configured != drainDeadline {
-		t.Fatalf("the node is running drainTimeout %s but this scenario asserts against %s; "+
-			"hack/live/drain.cue.tmpl and drainDeadline have drifted apart", configured, drainDeadline)
-	}
+	return configured
 }
 
 // settledSegment names a position the channel has finished writing: the one
@@ -510,6 +570,39 @@ func settledSegment(t *testing.T, h *Harness, track string) string {
 		return true, body, nil
 	})
 	return chosen
+}
+
+// requireTheLiveEdgeJustTurned waits for the channel to open a new position and
+// returns it, so that what follows lands at a known point on the grid.
+//
+// It is what makes the drain's own wait measurable. The signal otherwise arrives
+// at a uniformly random point inside a position, and the channel then has
+// anywhere between nothing and a whole segment duration left to finish — a
+// measurement with no floor, and so no assertion. The live edge advancing *is*
+// the packager closing one position and opening the next, which is the same
+// instant the drain will have to wait for again, so a signal sent here has
+// almost the whole of the next position to wait out.
+func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 {
+	t.Helper()
+
+	var held, turned int64
+	h.WaitFor(4*ladderSegmentDuration, "the live edge to turn over", func() (bool, string, error) {
+		positions, body, err := mediaPositions(h, track)
+		if err != nil || len(positions) == 0 {
+			return false, body, err
+		}
+		edge := positions[len(positions)-1].Number
+		if held == 0 {
+			held = edge
+			return false, fmt.Sprintf("edge=%d, waiting for the next position", edge), nil
+		}
+		if edge == held {
+			return false, fmt.Sprintf("edge=%d", edge), nil
+		}
+		turned = edge
+		return true, fmt.Sprintf("edge=%d (was %d)", edge, held), nil
+	})
+	return turned
 }
 
 // referenceBytes fetches the whole segment the ordinary way, so the held fetch

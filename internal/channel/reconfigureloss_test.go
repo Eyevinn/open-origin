@@ -506,3 +506,111 @@ func intervalAnchors(t *testing.T, run *starvedRun) []time.Time {
 	}
 	return anchors
 }
+
+// TestAConfigurationOpeningBetweenPollsIsNotCalledSilentEarly is the unit-level
+// guard #63's seed did not have, and #64 is the reason it could not (its own
+// mutation round: `presence.lastSeen = time.Time{}` passed every scripted test).
+//
+// # Why no existing test sees it
+//
+// Sink.starvationThreshold is d − d/2 and the deadline poll is d/2, so the
+// silence threshold equals the poll cadence *by construction*. Under a clock
+// that only ever stopped on the poll grid, a generation always opened on a poll
+// — and a silence clock started at the opening instant and one started at the
+// epoch then reach their verdict at the same tick. The seeded and unseeded
+// values differ only when a generation opens *between* two polls, which is every
+// production reconfiguration and, until timing.ScriptedClock.AdvanceBetweenTicks
+// existed, no scripted one.
+//
+// # The two halves
+//
+// One poll after opening off-grid, less than the threshold has elapsed since the
+// Configuration opened, and a channel that says DEGRADED there is measuring
+// silence from somewhere that is not the opening instant — which is the defect,
+// stated as a time rather than as a state.
+//
+// Two polls after it the threshold has passed and the channel must say so. That
+// is the silent-LIVE half, and it is the failure this milestone is named for: a
+// Configuration that opens having received nothing has no arrival for any of the
+// three clauses to measure against, so without the seed it reads LIVE with every
+// track flagged present for as long as it is left running.
+//
+// Both are read after Drain has returned rather than between the polls, because
+// the reporter is written on the sink's goroutine (see recordingStates.clk).
+func TestAConfigurationOpeningBetweenPollsIsNotCalledSilentEarly(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		polls    int
+		degraded bool
+	}{
+		// Inside the threshold measured from the opening instant, outside it
+		// measured from the poll before — which is what the zero value is.
+		{"one_poll_after_opening", 1, false},
+		{"two_polls_after_opening", 2, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := startReconfiguringChannel(t, 10*time.Second)
+
+			// The same in-cell reconfiguration the file's other tests use — the
+			// second Configuration's handover is pushed a whole cell past every
+			// unit that exists, so it opens having received nothing and receives
+			// nothing after — split at the unit that carries the new epoch.
+			units := reconfigureInsideTheOpeningCell(sinkEpoch)
+			boundary := 0
+			for i, unit := range units {
+				if unit.TrackID == "v720" && unit.PTS > 0 && unit.ParamSets != nil {
+					boundary = i
+					break
+				}
+			}
+			if boundary == 0 {
+				t.Fatal("the fixture carries no second video epoch, so nothing reconfigures")
+			}
+
+			run.feedUnits(units[:boundary])
+			waitForConfigurations(t, run, 1)
+
+			// The whole of the setup: the clock stops strictly inside the poll
+			// interval, so the Configuration the next unit mints opens between
+			// two polls, exactly as a production reconfiguration does.
+			between := run.clock.AdvanceBetweenTicks()
+			run.feedUnits(units[boundary:])
+			waitForConfigurations(t, run, 2)
+
+			run.starve(time.Duration(c.polls) * pollStep)
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			// Asserted rather than assumed, both of them: a fixture that drifted
+			// onto the grid, or a second Configuration that received the units
+			// that opened it, would keep passing while testing the case the
+			// scripted clock could always express.
+			openedAt := configurationsOpened(t, run)[1]
+			if !openedAt.Equal(between) {
+				t.Fatalf("the second Configuration opened at %s, not at the off-grid instant "+
+					"%s — it is not the between-polls case", openedAt.Sub(sinkEpoch),
+					between.Sub(sinkEpoch))
+			}
+			if off := openedAt.Sub(sinkEpoch) % pollStep; off == 0 {
+				t.Fatalf("the second Configuration opened at %s, which is on the %s poll grid",
+					openedAt.Sub(sinkEpoch), pollStep)
+			}
+
+			silence := sinkSegment - pollStep
+			if degraded := run.states.sawState(monitor.ChannelDegraded); degraded != c.degraded {
+				if c.degraded {
+					t.Fatalf("a Configuration that opened at %s and received nothing was still "+
+						"not %s %d polls later, %s past the %s silence threshold; states: %v",
+						openedAt.Sub(sinkEpoch), monitor.ChannelDegraded, c.polls,
+						time.Duration(c.polls)*pollStep-silence, silence, run.states.states)
+				}
+				t.Fatalf("a Configuration that opened at %s was called silent at the poll at %s, "+
+					"only %s later and inside its %s threshold: the silence clock did not start "+
+					"at the opening instant; states: %v", openedAt.Sub(sinkEpoch),
+					(pollStep).String(), pollStep-openedAt.Sub(sinkEpoch), silence,
+					run.states.states)
+			}
+		})
+	}
+}

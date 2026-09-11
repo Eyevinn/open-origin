@@ -267,6 +267,10 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 		wantNewInterval bool
 	}{
 		{
+			// The arm #51's mutation round read as blind to the recovery
+			// hysteresis. It is not the arm that is blind: what holds either
+			// arm's recovery margin is stated, and measured, at the hysteresis
+			// assertion below (#59).
 			"a reopened tap under a running encoder",
 			func(h *Harness) { h.cutLeg("hi"); h.cutLeg("mid") },
 			func(h *Harness) time.Time {
@@ -391,8 +395,41 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			// against the decision instant rather than against `to`: `to` is a
 			// grid instant and may round down below the debounce it stands for,
 			// so comparing it would be asserting the grid.
+			//
+			// What the floor is made of is max(recovery window, anti-flap
+			// window) and not the recovery window alone, because both are the
+			// one `filler.hysteresis` knob (schema channel.cue, fillerPolicy in
+			// internal/channel/loss.go): decide() will not believe a recovery
+			// until real media has run for a whole window, and settled() will
+			// not let a track transition twice inside one — and the track's last
+			// transition here is the one that opened this span. Whichever of the
+			// two expires later is what this assertion measures, and which one
+			// that is depends on how long the slate phase above ran before the
+			// restore, not on which arm is running.
+			//
+			// Measured 2026-09-11 (#59), narrowing only the recovery window to
+			// Hysteresis/4 and leaving settled() whole — #51's mutation — over
+			// four rounds of both arms, `held` per round:
+			//
+			//	a reopened tap under a running encoder   5.909 4.951 5.931 5.884
+			//	an encoder that died and returned        5.725 5.745 4.709 5.709
+			//
+			// against 5.652-5.986 over six unmutated arms. Six of the eight
+			// mutant arms land inside the unmutated band: the quartered recovery
+			// window is invisible to them because settled() is holding the
+			// floor. The two below 5s are the rounds whose slate phase ran long
+			// enough that settled() had already expired, and they are one arm
+			// each — so the asymmetry #51 recorded (tap blind, encoder failing)
+			// is a timing sample and not a property of the tap arm.
+			//
+			// Which is why this stays one knob and one assertion: raising
+			// `filler.hysteresis` for a noisier contribution path moves both
+			// windows together, and neither arm can say which of them moved.
 			if held := closed[0].Logged.Sub(restored); held < 5*time.Second {
-				t.Fatalf("the span closed %s after the input returned, inside the 5s hysteresis", held)
+				t.Fatalf("the span closed %s after the input returned, inside the 5s hysteresis — "+
+					"which is max(recovery window, anti-flap window since the span's own transition at %s), "+
+					"both read off filler.hysteresis, so either may be what moved",
+					held, opened.Logged)
 			}
 			t.Logf("filler.closed to=%s, %s of span, decided %s after the input returned", closedTo, closedTo.Sub(openedFrom), closed[0].Logged.Sub(restored))
 

@@ -97,3 +97,38 @@ func TestAnAnchorOnAGridWithNoArithmeticIsNotPushed(t *testing.T) {
 			pushed.PTS, pushed.At.UTC().Format(time.RFC3339Nano))
 	}
 }
+
+// TestAnAnchorPulledBackToAnAdoptedPositionKeepsItsMap is #119's half of the
+// pair above. A resumed Configuration reaches its numbering back to the oldest
+// position the volume holds, and the one thing that must not move is the map:
+// a unit's grid position is read through the anchor, so a PTS→grid that shifted
+// by a cell would renumber everything this run is about to write.
+func TestAnAnchorPulledBackToAnAdoptedPositionKeepsItsMap(t *testing.T) {
+	opened := api.TimingAnchor{PTS: 900_000, At: time.Unix(1_000_000, 0).UTC()}
+	opens := SegmentAt(pushGrid, opened.At)
+
+	pulled := PullBackTo(opened, pushGrid, opens-4)
+	if got := SegmentAt(pushGrid, pulled.At); got != opens-4 {
+		t.Errorf("the pulled anchor opens at position %d, want %d", got, opens-4)
+	}
+	if got, want := pulled.PTS-opened.PTS, -4*pushGrid.SegmentDuration; got != want {
+		t.Errorf("the pulled anchor moved its PTS by %d ticks and its instant by four cells; the "+
+			"two have to move together by %d or the map is not the same function", got, want)
+	}
+}
+
+// TestAnAnchorIsNotPulledForwardIsTheMintCase. Nothing is behind a Configuration
+// nobody resumed, and a position at or above where the anchor already opens must
+// leave it exactly where the stream put it.
+func TestAnAnchorIsNotPulledForwardIsTheMintCase(t *testing.T) {
+	opened := api.TimingAnchor{PTS: 900_000, At: time.Unix(1_000_000, 0).UTC()}
+	opens := SegmentAt(pushGrid, opened.At)
+
+	if got := PullBackTo(opened, pushGrid, opens); got != opened {
+		t.Errorf("an anchor pulled back to the position it already opens at became %+v, want %+v",
+			got, opened)
+	}
+	if got := PullBackTo(opened, pushGrid, opens+3); got != opened {
+		t.Errorf("an anchor pulled back to a position above its own became %+v, want %+v", got, opened)
+	}
+}

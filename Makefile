@@ -146,8 +146,33 @@ cover:
 ## stream, and HLS's EXT-X-PROGRAM-DATE-TIME tag, which is a wire literal in
 ## internal/hls and three goldens (CONTEXT.md: since the timeline says
 ## `programme`, the spelling is the only thing separating the schedule entry from
-## the multiplex), and pkg/api's two requirement-ID allowlist copies agree. Each
-## is a grep; the property is the contract.
+## the multiplex), pkg/api's two requirement-ID allowlist copies agree, and the
+## control plane's credential comparison in internal/monitor/auth.go stays
+## constant-time (MON-10, SEC-1). Each is a grep; the property is the contract.
+##
+## The auth rule is here because its property is the one kind a test cannot see.
+## Swapping subtle.ConstantTimeCompare for bytes.Equal over the same two digests
+## leaves every test in this repository green — constant time is a timing
+## property, and Go's testing cannot observe a nanosecond on a loaded machine
+## (#65; the mutation register in docs/internal/m2-operability-verification.md
+## has the round it survived). So the guard is a gate instead of a test. It
+## reads one named file rather than the tree, so NOT_REPOSITORY_CONTENT does not
+## apply to it; the cost is that the guard travels with the file's name, which
+## is why the last of its three checks is fail-closed — a Verify this grep
+## cannot find is a Verify that fails the rule.
+##
+## All three checks read the comment-stripped text, and the third one has to:
+## reading the raw file let a comment naming subtle.ConstantTimeCompare satisfy
+## the check while the code beside it compared two arrays with ==, which is the
+## most likely artefact of exactly the refactor this rule exists to stop (found
+## in review of PR #118, 2026-09-11, and the reason this line is here).
+##
+## Two residuals it does not close, stated rather than implied. A comparison
+## moved out of Verify into a helper this file does not name is caught only by
+## the third check, so keep the call inside Verify. And a length test before the
+## constant-time call — `if len(presented) != n` — reintroduces a timing oracle
+## that no grep here refuses; the digests are fixed-length, so there is nothing
+## legitimate to length-test, and a reviewer who sees one should refuse it.
 ##
 ## NOT_REPOSITORY_CONTENT is what the recursive spelling grep below must not
 ## read. Every entry is gitignored, and `grep -r .` walks a gitignored tree just
@@ -185,6 +210,19 @@ conventions:
 		echo "$$anglicised"; fail=1; }; \
 	[ "$$(grep -h 'notRequirements = \[\]string' pkg/api/freeze_test.go pkg/api/gen.go | sort -u | wc -l | tr -d ' ')" = 1 ] || { \
 		echo "pkg/api's two notRequirements copies disagree"; fail=1; }; \
+	authguard=internal/monitor/auth.go; \
+	authcode=$$(sed 's|//.*||' $$authguard); \
+	looseeq=$$(printf '%s\n' "$$authcode" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
+	[ -z "$$looseeq" ] || { \
+		echo "$$authguard compares with a variable-time helper; the control-plane guard is subtle.ConstantTimeCompare (#65):"; \
+		echo "$$looseeq"; fail=1; }; \
+	digesteq=$$(printf '%s\n' "$$authcode" | grep -inE '(digest|expected|presented|credential)' \
+		| grep -E '[!=]=' | grep -v 'subtle\.ConstantTimeCompare' | grep -vE '[!=]=[[:space:]]*(""|nil)' || true); \
+	[ -z "$$digesteq" ] || { \
+		echo "$$authguard compares a credential or its digest with ==; use subtle.ConstantTimeCompare (#65):"; \
+		echo "$$digesteq"; fail=1; }; \
+	printf '%s\n' "$$authcode" | awk '/^func \(a \*Auth\) Verify\(/,/^}/' | grep -q 'subtle\.ConstantTimeCompare' || { \
+		echo "$$authguard: Auth.Verify does not call subtle.ConstantTimeCompare (#65)"; fail=1; }; \
 	exit $$fail
 
 ## conformance-verdict-check: the fail-closed Apple report parser's stdlib tests.

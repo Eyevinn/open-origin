@@ -288,6 +288,13 @@ func (h *Hub) updateChannel(id api.ChannelID, cfg config.ChannelConfig) {
 // restart constructs a new one, so a restarted channel's attempt count starts at
 // zero — which is what makes a SIGHUP the operator act that recovers a channel
 // the storm limit gave up on.
+//
+// It stops at once rather than at the next position boundary, and that is the
+// one place the two stops differ (Channel.StopAtOnce says why). A reapply has
+// nobody to finish the position for, and these stops run one after another
+// inside the node's single drain budget — so a boundary wait here would cost a
+// segment duration per edited channel and then spend the rest of the budget
+// failing the ones behind it.
 func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID) {
 	h.mu.RLock()
 	channel, known := h.channels[id]
@@ -296,7 +303,7 @@ func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID) {
 		return
 	}
 
-	if err := channel.Stop(ctx); err != nil {
+	if err := channel.StopAtOnce(ctx); err != nil {
 		h.logger.Warn("channel did not finish draining", "channel", id, "error", err)
 	}
 	h.remove(id)

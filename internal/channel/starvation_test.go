@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -41,6 +42,12 @@ type starvedRun struct {
 	// anchoring stage in front of it. See feed.
 	sink *Sink
 
+	// cancel stops the run the way internal/hub's drain deadline stops a channel
+	// that did not reach its boundary in time. Nothing here calls it to end an
+	// ordinary run — stop closes the source's channels, which is a source ending
+	// — so it is only ever NFR-13's deliberate half (stop_test.go).
+	cancel context.CancelFunc
+
 	// t is the test the run belongs to, so a barrier that runs out of patience
 	// fails an assertion by name instead of leaving the run to fail an
 	// unrelated one later.
@@ -80,9 +87,12 @@ func startLadderWith(t *testing.T, adjust func(*SinkOptions)) *starvedRun {
 		said:     make(chan api.SourceEvent),
 		drained:  make(chan error, 1),
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
 	sink := NewSink(options)
-	run.sink, run.t = sink, t
-	go func() { run.drained <- sink.Drain(t.Context(), run.in, run.said) }()
+	run.sink, run.t, run.cancel = sink, t, cancel
+	go func() { run.drained <- sink.Drain(ctx, run.in, run.said) }()
 	return run
 }
 

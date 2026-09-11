@@ -94,6 +94,11 @@ type WriterOptions struct {
 	// Window is the live window the manifests advertise.
 	Window time.Duration
 
+	// Resumed is what the volume already held under this Configuration when a
+	// restart resumed it rather than minting it. The zero value is a mint, and
+	// is what every Configuration that opened before #119 was.
+	Resumed Resumption
+
 	// State is the content condition the channel opens in. Zero means
 	// api.ChannelState(monitor.ChannelLive), which is what a Configuration built
 	// from a complete track set is.
@@ -104,6 +109,37 @@ type WriterOptions struct {
 	// then DEGRADED at the same instant would record a transition that never
 	// happened.
 	State api.ChannelState
+}
+
+// Resumption is the window a resumed Configuration inherited from the run
+// before it: what the durable tier holds under this namespace, as the positions
+// it holds rather than as a depth (#119).
+//
+// It is filled in by internal/channel, which is the only component that can ask
+// the question — the store answers "which positions are committed under this
+// {configID, track}" and the sink is where the Configuration's identity and the
+// store are both in scope. The writer's part is to state it: a watermark per
+// track, so a renderer knows those positions are fetchable, and a closed missing
+// span per hole, so it knows which ones are not.
+type Resumption struct {
+	// PackagedThrough is the highest grid position each track already has on the
+	// volume. A track with no entry inherited nothing and opens at the floor the
+	// anchor states, which is what a mint's every track does.
+	PackagedThrough map[api.TrackID]int64
+
+	// Holes are the runs of grid positions inside the adopted window that no
+	// bytes cover: [From, To), per track. They are the outage the restart
+	// itself is, the previous run's last partition if it never reached the
+	// volume, and — on a ladder whose legs committed different amounts — the
+	// positions one rendition has and another does not.
+	Holes []Hole
+}
+
+// Hole is one run of grid positions a resumed window does not cover, half-open
+// [From, To) the way api.SegmentsMissing states a span.
+type Hole struct {
+	Track    api.TrackID
+	From, To int64
 }
 
 // Init is one track's init segment: the reference the timeline records and the
@@ -302,7 +338,7 @@ func (w *Writer) open(o WriterOptions) error {
 		Opened:         at,
 	}
 
-	return w.record(
+	opening := []api.TimelineEvent{
 		w.configuration,
 		api.IntervalOpened{
 			ConfigID:   w.configID,
@@ -315,7 +351,8 @@ func (w *Writer) open(o WriterOptions) error {
 			State:     openingState(o.State),
 			Changed:   at,
 		},
-	)
+	}
+	return w.record(append(opening, w.adoptedHoles(o, at)...)...)
 }
 
 // seedPackaged states, for every track, that this Configuration has produced
@@ -343,11 +380,60 @@ func (w *Writer) seedPackaged(o WriterOptions) error {
 		if w.checkpoints == nil {
 			continue
 		}
-		if err := w.checkpoints.PublishPackaged(w.scope, init.Ref.Track, floor); err != nil {
+		through := floor
+		if adopted, inherited := o.Resumed.PackagedThrough[init.Ref.Track]; inherited {
+			// A resumed Configuration has produced something: the positions the
+			// previous run left on the volume are under this namespace, fetchable
+			// now, and the watermark is where they stop (#119). Seeding the floor
+			// instead would tell the renderer that a window it is listing has
+			// produced nothing, and it would list nothing.
+			through = adopted
+		}
+		if err := w.checkpoints.PublishPackaged(w.scope, init.Ref.Track, through); err != nil {
 			return fmt.Errorf("output: seeding %s/%s's watermark: %w", w.channel, init.Ref.Track, err)
 		}
 	}
 	return nil
+}
+
+// adoptedHoles is the api.SegmentsMissing rows a resumed Configuration opens
+// with: one span per run of positions the inherited window does not cover.
+//
+// **Two rows per span, which is what a closed span is on this log.**
+// internal/packager records a span once when it opens and once more, with the
+// true extent, when it closes — so timing.MissingSegments reads a span carried
+// by a single row as one still open and extends it to the backstop's frontier.
+// A seeded span is closed the instant it is written: its extent came off the
+// volume, and extending it would put EXT-X-GAP over every position this run is
+// about to produce. Stating it the way the backstop states a closed span is how
+// it is read as one, with no second representation for the renderers to learn.
+// Which makes a constraint of it: the two rows a seeded span is stated with are
+// byte-identical, so the timeline must not de-duplicate identical events — a log
+// that collapsed them to one would reopen every seeded span and extend it over
+// the positions this run goes on to produce.
+//
+// **Detected is the instant the Configuration opened**, and that is the honest
+// reading rather than a convenient one. Nothing here fired a deadline: this
+// process was not running when these positions went missing, and the one thing
+// it can truthfully say is when it found out. api.SegmentsMissing's own doc
+// comment calls Detected "an honest reading of a timer"; this is the reading
+// this caller has.
+func (w *Writer) adoptedHoles(o WriterOptions, at time.Time) []api.TimelineEvent {
+	rows := make([]api.TimelineEvent, 0, 2*len(o.Resumed.Holes))
+	for _, hole := range o.Resumed.Holes {
+		if hole.To <= hole.From {
+			continue
+		}
+		span := api.SegmentsMissing{
+			ConfigID: w.configID,
+			Track:    hole.Track,
+			From:     hole.From,
+			To:       hole.To,
+			Detected: at,
+		}
+		rows = append(rows, span, span)
+	}
+	return rows
 }
 
 // advancePackaged records that a grid position is complete in the store,

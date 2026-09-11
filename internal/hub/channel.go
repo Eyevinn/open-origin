@@ -60,6 +60,18 @@ type StageOptions struct {
 	// Clock drives every stage cadence. It is a Scheduler because the source
 	// sleeps between heartbeats.
 	Clock timing.Scheduler
+
+	// Graceful is closed when the channel has been asked to stop at its next
+	// natural boundary rather than at once (NFR-13). A stage with media in
+	// flight finishes it and then returns; one with nothing to finish returns
+	// straight away; one that cannot tell the difference ignores it and is
+	// stopped by the cancellation that follows.
+	//
+	// It travels here rather than in the Sink signature because it is the
+	// channel's request and not one edge's: the same closed channel reaches
+	// every stage the builder makes, and no stage that does not care has to
+	// grow a parameter for it.
+	Graceful <-chan struct{}
 }
 
 // Stages builds one channel's pipeline.
@@ -119,6 +131,33 @@ type Channel struct {
 
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	// graceful is closed once, by Stop, to ask the running chain to finish what
+	// it has in flight (NFR-13). stopping is the same fact as a flag, and it is
+	// set in the same critical section so that supervise can never read a
+	// channel that returned *because* it was asked to stop as one that failed:
+	// the cancellation it used to key that on now comes later, or not at all.
+	graceful chan struct{}
+	stopping bool
+}
+
+// stopRequested reports whether this channel has been asked to stop. A channel
+// that has been asked never comes back up, whatever its stages did on the way
+// out — see supervise.
+func (c *Channel) stopRequested() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopping
+}
+
+// stopSignal is the channel closed when the stop is requested, for the waits
+// that have to answer it as promptly as the pipeline does — the restart backoff.
+// A nil channel is never ready, which is exactly right for a channel that was
+// never started.
+func (c *Channel) stopSignal() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.graceful
 }
 
 // NewChannel builds a channel in the admitted lifecycle. Nothing runs until
@@ -177,6 +216,10 @@ func (c *Channel) Start(ctx context.Context) {
 	c.mu.Lock()
 	c.cancel = cancel
 	c.done = done
+	// One graceful-stop channel for the channel's whole life, not one per
+	// attempt: a stop raised while the chain is being rebuilt has to reach the
+	// chain that comes up, and a restart is not a new lifetime.
+	c.graceful = make(chan struct{})
 	c.mu.Unlock()
 
 	go func() {
@@ -190,12 +233,46 @@ func (c *Channel) Start(ctx context.Context) {
 	}
 }
 
-// Stop cancels the channel and waits for it to drain, bounded by ctx. A deadline
-// overrun is returned as its own outcome rather than swallowed: NFR-13's whole
-// value is the distinction between "everything finished" and "time ran out".
-func (c *Channel) Stop(ctx context.Context) error {
+// Stop asks the channel to finish what it has in flight, waits for it, bounded
+// by ctx, and cancels it either way. It is the node drain's stop (NFR-13).
+//
+// The two requests are in that order deliberately. Cancelling is what this used
+// to do first, and it stops the source in the same breath as the sink — so the
+// position the sink was writing could never be completed, whatever the drain
+// spent its deadline on (#45 measured it: concealed 1 ms after the readiness
+// flip). Asking first is what lets a channel finish its in-flight segment, which
+// is NFR-13's own sentence; cancelling second is what bounds it, and is exactly
+// the stop that was there before for a channel that cannot reach a boundary.
+//
+// A deadline overrun is returned as its own outcome rather than swallowed:
+// NFR-13's whole value is the distinction between "everything finished" and
+// "time ran out".
+func (c *Channel) Stop(ctx context.Context) error { return c.stop(ctx, true) }
+
+// StopAtOnce cancels the channel and waits for it, bounded by ctx, without
+// asking it to finish the position it is writing. It is reconcile's stop, and
+// the difference from Stop is a deliberate one.
+//
+// A reconcile removes a channel or rebuilds it, and neither has anyone to finish
+// the position for: a removed channel has no successor, and a rebuild is a
+// reconfiguration one level up — the same argument Sink.closeForReconfigure
+// makes, where holding the old position open would delay the new Configuration
+// by up to a segment. The cost of getting this wrong is not one segment but N of
+// them: Reconcile stops channels one after another inside the single drain
+// budget the node has, so a SIGHUP editing many channels would spend a segment
+// duration on each and then fail the rest of them by deadline.
+func (c *Channel) StopAtOnce(ctx context.Context) error { return c.stop(ctx, false) }
+
+// stop is both, and the flag is which request it raises first. Either way the
+// channel is marked stopping before anything else happens, so supervise can tell
+// a chain that ended because it was asked from one that failed.
+func (c *Channel) stop(ctx context.Context, atBoundary bool) error {
 	c.mu.Lock()
 	cancel, done, settled := c.cancel, c.done, c.terminal
+	graceful, asked := c.graceful, c.stopping
+	// Before the signal and in the same critical section as it: supervise reads
+	// this to tell a chain that ended because it was asked from one that failed.
+	c.stopping = true
 	c.mu.Unlock()
 
 	if settled {
@@ -214,12 +291,23 @@ func (c *Channel) Stop(ctx context.Context) error {
 	}
 
 	c.enter(LifecycleStopping, "")
-	cancel()
+	if atBoundary && !asked && graceful != nil {
+		close(graceful)
+	} else if !atBoundary {
+		cancel()
+	}
 
 	select {
 	case <-done:
+		// Cancelled for hygiene rather than for effect: everything has already
+		// stopped, and what is left is the context's own resources.
+		cancel()
 		return nil
 	case <-ctx.Done():
+		// The deadline the graceful request is bounded by. Cancelling here is
+		// the stop this method used to begin with, and it still ends every
+		// stage — what the channel loses is the position it had not finished.
+		cancel()
 		return fmt.Errorf("hub: channel %s did not finish draining: %w", c.id, ctx.Err())
 	}
 }

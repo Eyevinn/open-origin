@@ -151,21 +151,30 @@ func renderPeriods(
 // here too is what makes an MPD's depth and a playlist's enumeration describe
 // one window rather than two.
 //
-// The clamp is deliberately *not* read off the store. RetainedFrom is what the
-// node can still serve, which after a restart with `segdir` includes a previous
-// process's spilled packs — genuinely fetchable bytes, which is why a direct URL
-// into them still works. It is not what this document can stand behind: the
-// timeline the renderer projects from began at the restart, the depth would be
-// real only for the tracks and positions the startup sweep actually adopted, and
-// @timeShiftBufferDepth has no way to say "this much, but only here". So a
-// restart shortens the advertised window on both protocols at once, and the
-// spilled bytes stay reachable by anyone who kept a URL. Two manifests that
-// agree and under-promise is a better contract than one that over-promises and
-// one that under-reports.
+// The clamp is deliberately *not* read off the store, and that is what keeps it
+// right through #119's change rather than in spite of it. RetainedFrom is what
+// the node can still serve — after a restart with `segdir` that includes a
+// previous process's spilled packs, which is why a direct URL into them works
+// — and it is not a statement about which positions a document may list:
+// @timeShiftBufferDepth has no way to say "this much, but only here", so a depth
+// taken off the store would promise seekable range over the holes a restart left
+// as well as over the media it kept.
+//
+// What changed is where the answer comes from, not the answer. A restart that
+// *resumes* its namespace now reaches its Configuration's numbering back to the
+// oldest position the volume holds and records every hole as a closed
+// api.SegmentsMissing span (#119), so the handover clamp below follows it down
+// on its own and the depth is the window both documents actually list — the
+// timeline says "this much, and here are the positions that are not there",
+// which is the sentence a depth could not say. A restart that *mints* — an
+// edited declaration, or no record on the volume — inherits nothing, its
+// handover is where this process began, and the clamp shortens the advertised
+// window on both protocols exactly as it did before. One rule, two outcomes,
+// and both read off the log this renderer already projects from.
 //
 // A node that has *not* restarted pays nothing for it: its handover is where the
 // channel started, which is below any window it has been running longer than,
-// and the clamp is free. Where it does bite besides a restart is the first
+// and the clamp is free. Where it does bite besides a mint is the first
 // window of a channel's life, where it is the same correction — a channel six
 // seconds old advertised a minute of depth over six seconds of content, and its
 // media playlist listed three segments.

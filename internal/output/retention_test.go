@@ -288,6 +288,15 @@ func TestARingOnlyOriginStillAdvertisesTheWholeWindow(t *testing.T) {
 // process — so a node twenty seconds past one is indistinguishable from a
 // channel twenty seconds old.
 //
+// Since #119 that is the shape of a restart that **mints**: an edited
+// declaration, or a volume with no record of this one, opens a namespace with
+// nothing under it and both documents begin where this process did. A restart
+// that *resumes* writes a different log — its Interval is anchored back where
+// the volume's media begins and its holes are missing spans — and the claim
+// below is the same claim over it, because both documents read the handover off
+// whichever log they are given. internal/dash/restart_test.go holds the two
+// shapes apart; this fixture is the mint's.
+//
 // The floor sits *below* the handover on purpose. It is the other clamp on the
 // same attribute, and a fixture that put it above would let the two rescue each
 // other: a handover floor broken in the widening direction still lands on the

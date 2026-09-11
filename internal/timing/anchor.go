@@ -141,3 +141,41 @@ func PushPast(anchor api.TimingAnchor, grid api.GridConfig, occupied int64) api.
 		At:  anchor.At.Add(time.Duration(ticksToNanos(ticks, grid.Timescale))),
 	}
 }
+
+// PullBackTo restates a published anchor so that the Interval it opens takes its
+// grid numbering over *at* position rather than where the stream put it —
+// PushPast's mirror, and it moves the map exactly as little: both halves step
+// back by the same span, so PTS→grid is the identical function afterwards and no
+// media timestamp is rewritten (TIME-8).
+//
+// It exists for one caller. A restart that resumes its Configuration (#116) has
+// the previous run's media on the volume under the live namespace, and both
+// renderers floor what they list at the position the Configuration's earliest
+// Interval anchored to — so an Interval opened at the live edge is a whole
+// window of media that is fetchable and listed by nobody (#119). Reaching the
+// anchor back to the oldest position the volume holds is how the Configuration
+// says where its content begins, rather than where this process did; the outage
+// between them is a SegmentsMissing span, which is what makes the claim honest.
+//
+// A position at or above where the anchor already opens leaves it untouched,
+// which is every mint: there is nothing behind a Configuration nobody resumed.
+func PullBackTo(anchor api.TimingAnchor, grid api.GridConfig, position int64) api.TimingAnchor {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		// A grid that states no arithmetic cannot say which position an anchor
+		// opens at, so there is nothing to reach back to.
+		return anchor
+	}
+	opens := SegmentAt(grid, anchor.At)
+	if position >= opens {
+		return anchor
+	}
+
+	// Whole cells, for PushPast's reason: a handover is a grid position, and an
+	// anchor that opened part-way into a cell would be an Interval whose first
+	// segment starts before its own start.
+	ticks := (opens - position) * grid.SegmentDuration
+	return api.TimingAnchor{
+		PTS: anchor.PTS - ticks,
+		At:  anchor.At.Add(-time.Duration(ticksToNanos(ticks, grid.Timescale))),
+	}
+}

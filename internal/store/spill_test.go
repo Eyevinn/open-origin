@@ -144,12 +144,22 @@ func writeSegments(t *testing.T, session api.SegmentWriteSession, count int64) {
 func writeSegmentsFrom(t *testing.T, session api.SegmentWriteSession, from, to int64) {
 	t.Helper()
 
+	writeTrackFrom(t, session, trackV0, from, to)
+}
+
+// writeTrackFrom names the track, for the tests whose subject is what one leg of
+// a channel does to another: a partition is a channel-wide interval and the
+// durable tier evicts one, so a second track is the only way to ask whether it
+// evicted it for everybody.
+func writeTrackFrom(t *testing.T, session api.SegmentWriteSession, track api.TrackID, from, to int64) {
+	t.Helper()
+
 	for seg := from; seg < to; seg++ {
-		if err := session.AppendChunk(trackV0, seg, bytesFor(seg)); err != nil {
-			t.Fatalf("AppendChunk(%d): %v", seg, err)
+		if err := session.AppendChunk(track, seg, bytesFor(seg)); err != nil {
+			t.Fatalf("AppendChunk(%s, %d): %v", track, seg, err)
 		}
-		if err := session.CompleteSegment(trackV0, seg); err != nil {
-			t.Fatalf("CompleteSegment(%d): %v", seg, err)
+		if err := session.CompleteSegment(track, seg); err != nil {
+			t.Fatalf("CompleteSegment(%s, %d): %v", track, seg, err)
 		}
 	}
 }

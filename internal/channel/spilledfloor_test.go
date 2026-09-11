@@ -8,12 +8,16 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -363,5 +367,456 @@ func TestADeclarationThatChangesAndChangesBackMintsAThirdNamespace(t *testing.T)
 	if names := spilledNamespaces(t, dir); len(names) != 3 {
 		t.Errorf("the volume holds namespaces %v, want three: a ConfigID this scheme has spent "+
 			"is never spent again", names)
+	}
+}
+
+// spillingStore is spilledStore as a whole node starts it, which is what the
+// tests below need and the four above do not: the tier chain *and* the startup
+// sweep, in cmd/fluxpackr's own order, with the disk tier handed back so a test
+// can also do the thing a node does on the way out — seal the open packs (#57),
+// which is what makes the last partition a run wrote readable by the next
+// process at all.
+//
+// The sweep runs on every start and not only on a restart, because that is
+// where the segdir marker is written: a volume with no marker is adopted and
+// nothing under it is ever kept, so a first run that skipped it would leave a
+// second run with no packs to resume from and this file's premise would be
+// silently false.
+func spillingStore(t *testing.T, dir string) (*store.Memory, *store.Spill) {
+	t.Helper()
+
+	retention := func(api.ChannelID) store.Retention {
+		return store.Retention{Window: time.Minute, SegmentDuration: sinkSegment}
+	}
+	spill, err := store.NewSpill(store.SpillOptions{Dir: dir, Retention: retention})
+	if err != nil {
+		t.Fatalf("NewSpill(%s): %v", dir, err)
+	}
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{"ch-a"}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	return store.NewMemory(store.Options{WriteThrough: spill, Retention: retention}), spill
+}
+
+// resumedStore is the hot tier of a node coming back over a populated volume.
+func resumedStore(t *testing.T, dir string) *store.Memory {
+	t.Helper()
+
+	segments, _ := spillingStore(t, dir)
+	return segments
+}
+
+// sealed is what a run leaves on the volume when it stops on purpose: every
+// open pack footered, which is what makes the partition it was writing readable
+// by the next process at all (#57).
+func sealed(t *testing.T, spill *store.Spill) {
+	t.Helper()
+
+	if _, err := spill.CommitOpenPacks(t.Context()); err != nil {
+		t.Fatalf("CommitOpenPacks: %v", err)
+	}
+}
+
+// producedSpan is the lowest and highest grid position one run wrote for a
+// track, read off the store it wrote into. It is the independent oracle for
+// what the volume holds: nothing was evicted in a fixture this short, so every
+// position the ring holds is a position the sealed packs hold too.
+func producedSpan(t *testing.T, run trunkRun, track api.TrackID) (low, high int64) {
+	t.Helper()
+
+	numbers := run.segments.SegmentNumbers(api.TrackRef{
+		Channel: "ch-a", ConfigID: run.ConfigID(), Track: track,
+	})
+	if len(numbers) == 0 {
+		t.Fatalf("the run wrote no positions for %s", track)
+	}
+	return numbers[0], numbers[len(numbers)-1]
+}
+
+// missingSpans is every closed api.SegmentsMissing span the log holds for one
+// track, as [From,To) pairs, deduplicated — the packager records a span with
+// two rows and so does a seeded one, so the pairs are what the renderers
+// actually project rather than the rows.
+func missingSpans(t *testing.T, run trunkRun, track api.TrackID) [][2]int64 {
+	t.Helper()
+
+	seen := map[[2]int64]bool{}
+	var spans [][2]int64
+	for _, event := range run.timelineEvents(t) {
+		missing, ok := event.(api.SegmentsMissing)
+		if !ok || missing.Track != track {
+			continue
+		}
+		span := [2]int64{missing.From, missing.To}
+		if !seen[span] {
+			seen[span] = true
+			spans = append(spans, span)
+		}
+	}
+	return spans
+}
+
+// handoverOf is the grid position the log says this Configuration's numbering
+// takes over at: the position its earliest Interval anchored to, read the one
+// way both renderers read it.
+func handoverOf(t *testing.T, run trunkRun) int64 {
+	t.Helper()
+
+	position, found := timing.AnchoredAt(run.timelineEvents(t), run.ConfigID(), run.grid(t).Config())
+	if !found {
+		t.Fatalf("the log holds no Interval for Configuration %d", run.ConfigID())
+	}
+	return position
+}
+
+// TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume is #119.
+//
+// After #116 a restart that resumes its namespace has the previous run's packs
+// under the live ConfigID: decodable by anyone holding a URL, and listed by
+// nobody — both manifests restart at the live edge and refill one segment per
+// duration. The positions are on the volume, in the packs' own indexes, so the
+// run that resumes can say what it inherited: its Configuration hands over at
+// the lowest position the volume holds, each track's watermark is seeded at the
+// highest, and the outage between them is a closed SegmentsMissing span, which
+// is what internal/hls renders as EXT-X-GAP and internal/dash as a timeline
+// break. Nothing new is rendered; the window is stated rather than refilled.
+//
+// The restart lands 20 s on, which is two partitions at this fixture's d — the
+// ordinary case, where the run opens a partition of its own.
+// TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack is the
+// other one.
+func TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume(t *testing.T) {
+	dir := t.TempDir()
+
+	segments, spill := spillingStore(t, dir)
+	first := editedTrunkRun(t, segments, newEvents(t), sinkEpoch, func(*SinkOptions) {})
+	sealed(t, spill)
+
+	second := editedTrunkRun(t, resumedStore(t, dir), newEvents(t),
+		sinkEpoch.Add(20*time.Second), func(*SinkOptions) {})
+	if second.ConfigID() != first.ConfigID() {
+		t.Fatalf("the restarted run opened Configuration %d and the first opened %d; this test is "+
+			"about what a *resumed* namespace advertises", second.ConfigID(), first.ConfigID())
+	}
+
+	var adoptedLow int64 = -1
+	for _, track := range declaredFixtureTracks() {
+		low, _ := producedSpan(t, first, track.id)
+		if adoptedLow < 0 || low < adoptedLow {
+			adoptedLow = low
+		}
+	}
+	if got := handoverOf(t, second); got != adoptedLow {
+		t.Errorf("the resumed Configuration hands over at position %d and the volume holds media "+
+			"from %d; a playlist is floored at the handover and an MPD's depth is clamped by it, so "+
+			"a handover at the live edge is the whole previous window listed by nobody (#119)",
+			got, adoptedLow)
+	}
+
+	firstLive := handoverOf(t, second)
+	for _, track := range declaredFixtureTracks() {
+		_, high := producedSpan(t, first, track.id)
+		low, _ := producedSpan(t, second, track.id)
+		firstLive = low
+
+		want := [2]int64{high + 1, low}
+		spans := missingSpans(t, second, track.id)
+		found := false
+		for _, span := range spans {
+			if span == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: the log holds missing spans %v, and none of them is %v — the outage "+
+				"between the last position the volume holds and the first this run produced. "+
+				"Without it the window is advertised over positions that 404 rather than over "+
+				"positions marked a gap", track.id, spans, want)
+		}
+	}
+	if firstLive <= adoptedLow {
+		t.Fatalf("the restarted run produced from position %d, at or below the adopted low %d; "+
+			"this test's premise is that a restart begins above what it inherited", firstLive, adoptedLow)
+	}
+}
+
+// TestAMintedRestartStillStartsAtTheLiveEdge is the negative case, and it is
+// what keeps the test above from being a rule about restarts in general.
+//
+// An edited declaration mints a namespace of its own. There is nothing under it
+// on the volume, the previous run's packs belong to a Configuration this one is
+// not, and both manifests correctly begin where this process began — which is
+// exactly what OUT-8 said about every restart before #119 and goes on saying
+// about this one.
+func TestAMintedRestartStillStartsAtTheLiveEdge(t *testing.T) {
+	dir := t.TempDir()
+
+	segments, spill := spillingStore(t, dir)
+	first := editedTrunkRun(t, segments, newEvents(t), sinkEpoch, func(*SinkOptions) {})
+	sealed(t, spill)
+
+	edited := func(o *SinkOptions) { o.SegmentDuration = 2 * sinkSegment }
+	second := editedTrunkRun(t, resumedStore(t, dir), newEvents(t),
+		sinkEpoch.Add(20*time.Second), edited)
+	if second.ConfigID() == first.ConfigID() {
+		t.Fatalf("an edited declaration reused Configuration %d", second.ConfigID())
+	}
+
+	low, _ := producedSpan(t, second, "v720")
+	if got := handoverOf(t, second); got != low {
+		t.Errorf("a minted Configuration hands over at %d and produced from %d; a mint inherits "+
+			"nothing, so it takes its numbering over where its own first position is", got, low)
+	}
+	for _, track := range declaredFixtureTracks() {
+		if spans := missingSpans(t, second, track.id); len(spans) != 0 {
+			t.Errorf("%s: a minted Configuration recorded missing spans %v; there is no window "+
+				"behind it to declare holes in", track.id, spans)
+		}
+	}
+}
+
+// TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack is the
+// case the three tests above dodge by restarting 20 s later.
+//
+// A node killed mid-partition is restarted seconds later, into the partition it
+// was writing. That is where createLocked used to open the previous run's own
+// pack with O_TRUNC — which #116 measured and accepted, because nothing
+// published referenced those positions. #119 publishes them, so the same
+// truncate would take listed media off the volume: a position advertised in
+// both manifests, fetched, and 404ing. The resumed run writes beside it.
+func TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack(t *testing.T) {
+	dir := t.TempDir()
+
+	segments, spill := spillingStore(t, dir)
+	first := editedTrunkRun(t, segments, newEvents(t), sinkEpoch, func(*SinkOptions) {})
+	sealed(t, spill)
+	before := spilledPacks(t, dir, "1")
+	if len(before) == 0 {
+		t.Fatalf("the first run sealed no packs under namespace 1; with nothing on the volume " +
+			"there is no pack for the restart to land on")
+	}
+
+	// Inside the partition the first run's last position is in, and above it: a
+	// partition is max(10s, 5·d) wide and the fixture is four positions long, so
+	// a restart four positions on lands in the same partition on the position
+	// after the last one the first run wrote.
+	second := editedTrunkRun(t, resumedStore(t, dir), newEvents(t),
+		sinkEpoch.Add(4*sinkSegment), func(*SinkOptions) {})
+	if second.ConfigID() != first.ConfigID() {
+		t.Fatalf("the restarted run opened Configuration %d and the first opened %d",
+			second.ConfigID(), first.ConfigID())
+	}
+
+	for _, track := range declaredFixtureTracks() {
+		_, high := producedSpan(t, first, track.id)
+		low, _ := producedSpan(t, second, track.id)
+		switch {
+		case partitionOfPosition(high) != partitionOfPosition(low):
+			t.Fatalf("%s: the first run ended in partition %d and the second opened in partition "+
+				"%d; this test's premise is that they are the same one", track.id,
+				partitionOfPosition(high), partitionOfPosition(low))
+		case low <= high:
+			t.Fatalf("%s: the second run opened at position %d, at or below the first run's last "+
+				"position %d; a restart resumes above what it inherited", track.id, low, high)
+		}
+	}
+
+	for path, digest := range before {
+		if after := spilledPacks(t, dir, "1"); after[path] != digest {
+			t.Errorf("the pack at %s is not the bytes the first run committed there; the resumed "+
+				"run landed in its partition and overwrote it, and every position in it is now "+
+				"advertised by both manifests and answers 404", path)
+		}
+	}
+}
+
+// partitionOfPosition is the partition a grid position belongs to at the
+// fixture's d — internal/store's own arithmetic, restated here because the
+// constant is what makes "the same partition" a premise a test can assert
+// rather than hope for: max(10s, 5·d) of positions.
+func partitionOfPosition(seg int64) int64 {
+	width := int64(10 * time.Second / sinkSegment)
+	if five := int64(5); five > width {
+		width = five
+	}
+	return seg / width
+}
+
+// TestTheInheritedWindowStatesEveryShapeAVolumeCanBeIn is the arithmetic #119
+// rests on, over the four shapes a volume produces rarely and a table produces
+// at will.
+//
+// The two that are not the ordinary case are the ones worth writing down. A
+// rendition whose own packs start higher than the window does — a quota that
+// refused one leg's pack, a leg an operator added mid-run — carries a gap from
+// the window's start up to its own media rather than shortening the window for
+// everyone, because the window is listed for every rendition at once. A
+// rendition with nothing on the volume at all is the same rule at its limit.
+func TestTheInheritedWindowStatesEveryShapeAVolumeCanBeIn(t *testing.T) {
+	tracks := []api.TrackID{"v720", "a-main"}
+	held := map[api.TrackID][]int64{
+		// A hole in the middle of what this track committed: 103 and 104 are in
+		// no pack, which is a partition a quota refused or a crash lost.
+		"v720": {100, 101, 102, 105, 106},
+	}
+
+	resumed := inheritedWindow(tracks, held, 100, 110)
+
+	if got, want := resumed.PackagedThrough, map[api.TrackID]int64{"v720": 106}; !maps.Equal(got, want) {
+		t.Errorf("the inherited watermarks are %v, want %v — a track with nothing on the volume "+
+			"claims nothing, and a track with media claims its highest position", got, want)
+	}
+	want := []output.Hole{
+		{Track: "v720", From: 103, To: 105},
+		{Track: "v720", From: 107, To: 110},
+		{Track: "a-main", From: 100, To: 110},
+	}
+	if !slices.Equal(resumed.Holes, want) {
+		t.Errorf("the inherited holes are %v, want %v — the hole inside this track's own media, "+
+			"the outage up to where this run begins, and the whole window for the rendition the "+
+			"volume holds nothing of", resumed.Holes, want)
+	}
+}
+
+// TestAWindowInheritedWithNoOutageStatesNoHole is the case a rolling deploy
+// actually produces, and the one the arithmetic has to be careful about: a
+// graceful stop seals the partition it was filling (#57), so the previous run's
+// last position is committed and this run's first is the next one. There is no
+// outage, and a half-open span with To == From would be a gap over nothing —
+// which internal/timing reads as a span still open and extends to the frontier,
+// putting EXT-X-GAP over every position this run is about to produce.
+func TestAWindowInheritedWithNoOutageStatesNoHole(t *testing.T) {
+	resumed := inheritedWindow([]api.TrackID{"v720"},
+		map[api.TrackID][]int64{"v720": {100, 101, 102}}, 100, 103)
+
+	if len(resumed.Holes) != 0 {
+		t.Errorf("a window that runs straight into this run's first position states holes %v, "+
+			"want none", resumed.Holes)
+	}
+	if got := resumed.PackagedThrough["v720"]; got != 102 {
+		t.Errorf("the inherited watermark is %d, want 102", got)
+	}
+}
+
+// TestAResumedRestartGapsARenditionTheVolumeDoesNotHold is the same decision
+// over a real sink and a real volume: the pack holding one rendition's whole
+// share of the window is removed between the runs — a quota that refused it, or
+// a disk that lost it — and the restart must advertise the window it still has
+// with that rendition marked a gap, rather than shortening the window for the
+// renditions that are intact.
+func TestAResumedRestartGapsARenditionTheVolumeDoesNotHold(t *testing.T) {
+	dir := t.TempDir()
+
+	segments, spill := spillingStore(t, dir)
+	first := editedTrunkRun(t, segments, newEvents(t), sinkEpoch, func(*SinkOptions) {})
+	sealed(t, spill)
+
+	removed := 0
+	for path := range spilledPacks(t, dir, "1") {
+		if !strings.HasPrefix(path, "v720/") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, "ch-a", "1", path)); err != nil {
+			t.Fatalf("removing %s: %v", path, err)
+		}
+		removed++
+	}
+	if removed == 0 {
+		t.Fatalf("the first run left no v720 pack to remove; this test's premise is a rendition " +
+			"the volume no longer holds")
+	}
+
+	second := editedTrunkRun(t, resumedStore(t, dir), newEvents(t),
+		sinkEpoch.Add(20*time.Second), func(*SinkOptions) {})
+	if second.ConfigID() != first.ConfigID() {
+		t.Fatalf("the restarted run opened Configuration %d and the first opened %d",
+			second.ConfigID(), first.ConfigID())
+	}
+
+	audioLow, _ := producedSpan(t, first, "a-main")
+	if got := handoverOf(t, second); got != audioLow {
+		t.Errorf("the resumed Configuration hands over at %d and the only rendition the volume "+
+			"still holds begins at %d; one leg's missing packs must not move the window the other "+
+			"legs can serve", got, audioLow)
+	}
+	videoLow, _ := producedSpan(t, second, "v720")
+	want := [2]int64{audioLow, videoLow}
+	if spans := missingSpans(t, second, "v720"); !slices.Contains(spans, want) {
+		t.Errorf("v720's missing spans are %v, and none of them is %v — the whole of the window "+
+			"this rendition has nothing on the volume for. Without it the playlist lists positions "+
+			"that 404 on one leg of the ladder and play on the others", spans, want)
+	}
+	if spans := missingSpans(t, second, "a-main"); slices.Contains(spans, want) {
+		t.Errorf("a-main carries v720's gap %v as its own; a floor is per track and so is a hole "+
+			"(%v)", want, spans)
+	}
+}
+
+// TestARestartOverASurvivingLogDoesNotRebuildItsWindowFromTheVolume is the
+// rebuild's other negative case, and the one the resumption test above cannot
+// see: its fixture seals nothing, so a rebuild that fired there would have had
+// nothing to seed and would have passed unnoticed.
+//
+// The rebuild is for the profile where the log died with the process. Over a
+// log that survived (HA-1) the same packs sit under the same ConfigID, and
+// nextConfigID resumes it by matching `prior` — deliberately *not* as
+// `resumed` — because every row that describes the window is already on the
+// log: the first ConfigurationOpened wins and the earliest Interval states the
+// handover. A second copy seeded off the packs would state twice what is
+// stated once (ADR-0004's second 2026-09-11 addendum), and a renderer would
+// then read two handovers for one Configuration.
+//
+// Because the log survived, handoverOf(second) reads the first run's Interval
+// whether or not the second run seeded anything, so the claim is about the
+// rows the second run *added*: its own Interval anchors where this process
+// began rather than being pulled back to the volume's oldest position, and no
+// SegmentsMissing row closes the outage between the runs. The scripted clock
+// stamps each run's rows at its own instant and QueryChannel orders by instant,
+// so the rows after the pre-restart count are exactly the second run's.
+func TestARestartOverASurvivingLogDoesNotRebuildItsWindowFromTheVolume(t *testing.T) {
+	dir := t.TempDir()
+	events := newEvents(t)
+
+	segments, spill := spillingStore(t, dir)
+	first := editedTrunkRun(t, segments, events, sinkEpoch, func(*SinkOptions) {})
+	sealed(t, spill)
+	written := len(first.timelineEvents(t))
+
+	// The same log, over exactly the volume the positive test rebuilds from.
+	second := editedTrunkRun(t, resumedStore(t, dir), events, sinkEpoch.Add(20*time.Second),
+		func(*SinkOptions) {})
+	if second.ConfigID() != first.ConfigID() {
+		t.Fatalf("the restarted run opened Configuration %d and the first opened %d; this test is "+
+			"about what a resumption decided against a surviving log does *not* seed",
+			second.ConfigID(), first.ConfigID())
+	}
+	_, high := producedSpan(t, first, "v720")
+	low, _ := producedSpan(t, second, "v720")
+	if high >= low {
+		t.Fatalf("the first run committed through %d and the second began at %d; this test's "+
+			"premise is a volume holding positions below where the restart begins", high, low)
+	}
+
+	grid := second.grid(t).Config()
+	anchored := false
+	for _, event := range second.timelineEvents(t)[written:] {
+		switch row := event.(type) {
+		case api.IntervalOpened:
+			anchored = true
+			if got := timing.SegmentAt(grid, row.Anchor.At); got != low {
+				t.Errorf("the restarted run's own Interval anchors at position %d and it produced "+
+					"from %d; the surviving log's first Interval already states this Configuration's "+
+					"handover, so an anchor pulled back to the volume's oldest position states it "+
+					"twice (nextConfigID, ADR-0004)", got, low)
+			}
+		case api.SegmentsMissing:
+			t.Errorf("%s: the restarted run recorded missing span [%d,%d) over a surviving log; "+
+				"the window under this namespace is already described by the rows the first run "+
+				"wrote, and a hole seeded off the packs is a second copy of it (nextConfigID, "+
+				"ADR-0004)", row.Track, row.From, row.To)
+		}
+	}
+	if !anchored {
+		t.Fatalf("the restarted run opened no Interval of its own; there is no anchor to judge")
 	}
 }

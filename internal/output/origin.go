@@ -1,11 +1,14 @@
 package output
 
 import (
+	"bytes"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -318,11 +321,92 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.Header().Set("Cache-Control", "no-cache")
+
+		// OUT-11 is negotiated here, on the two manifest handlers, and
+		// deliberately not in a middleware on the public listener. The rule is
+		// about content and not about routes or clients: a document compresses
+		// and a segment must not. A listener-wide gzip would satisfy Apple's
+		// hlsreport and violate the requirement that report raised — encoding a
+		// segment spends CPU per request on bytes that are already compressed,
+		// breaks the byte ranges OUT-3 and PKG-12 address, and defeats CDN range
+		// caching. serveInit, serveMedia and stream therefore share none of this
+		// code, and compression_test.go asserts a segment stays plain even when
+		// the client offers gzip, so a later blanket middleware fails a test
+		// rather than a player.
+		//
+		// Vary is stated whether or not this response ends up compressed: the
+		// representation varies by the request header either way, and a cache
+		// that did not know it would hand a compressed body to the next client,
+		// which may be the one that did not ask.
+		w.Header().Set("Vary", "Accept-Encoding")
+		if offersGzip(r.Header.Get("Accept-Encoding")) {
+			// A gzip writer over a bytes.Buffer has no failure mode that is not
+			// a bug in this process, and the right answer to one is the document
+			// uncompressed rather than a 500: the client asked for an encoding,
+			// not for a manifest it could do without.
+			if compressed, gzipErr := gzipped(body); gzipErr == nil {
+				w.Header().Set("Content-Encoding", "gzip")
+				body = compressed
+			}
+		}
+
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
 	}
+}
+
+// offersGzip reports whether an Accept-Encoding header names gzip as acceptable.
+//
+// Only an explicit gzip token negotiates. A bare "*" is not read as an offer,
+// because the two mistakes are not symmetric: serving a document uncompressed to
+// a client that would have taken gzip costs bytes, while serving gzip to one
+// that cannot decode it costs the stream.
+//
+// "gzip;q=0" is the one way a client names gzip and refuses it (RFC 9110
+// §12.5.3), so it is read rather than matched as a token.
+func offersGzip(header string) bool {
+	for _, offer := range strings.Split(header, ",") {
+		token, params, _ := strings.Cut(offer, ";")
+		if !strings.EqualFold(strings.TrimSpace(token), "gzip") {
+			continue
+		}
+		return !refused(params)
+	}
+	return false
+}
+
+// refused reads the one accept-parameter that turns an offer into a refusal: a
+// quality value of zero. A parameter this cannot parse is not a refusal.
+func refused(params string) bool {
+	for _, param := range strings.Split(params, ";") {
+		name, value, ok := strings.Cut(param, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "q") {
+			continue
+		}
+		weight, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		return err == nil && weight == 0
+	}
+	return false
+}
+
+// gzipped compresses a rendered document.
+//
+// It buffers rather than streams because the response carries a Content-Length
+// and the whole document is already in memory: streaming would save nothing but
+// the compressed copy, and would cost every client a chunked response for a
+// document it wants whole.
+func gzipped(body []byte) ([]byte, error) {
+	var out bytes.Buffer
+	writer := gzip.NewWriter(&out)
+	if _, err := writer.Write(body); err != nil {
+		return nil, fmt.Errorf("output: compressing a manifest: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("output: finishing a compressed manifest: %w", err)
+	}
+	return out.Bytes(), nil
 }
 
 // manifestInput is the sole request-to-ManifestInput bridge on the delivery side,

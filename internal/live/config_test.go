@@ -116,12 +116,41 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 	t.Helper()
 	ladder := cfg.Channels["ladder"]
 	switch name {
-	case "spill.cue.tmpl":
+	case "spill.cue.tmpl", "spill-overrun.cue.tmpl":
 		if cfg.Node.SegDir != segdir || int64(cfg.Node.SegDirQuota) != 1<<30 {
-			t.Fatalf("spill storage = {%q, %d}, want rendered segdir and 1 GiB", cfg.Node.SegDir, cfg.Node.SegDirQuota)
+			t.Fatalf("%s storage = {%q, %d}, want rendered segdir and 1 GiB", name, cfg.Node.SegDir, cfg.Node.SegDirQuota)
 		}
 		if ladder.Window.String() != "1m0s" {
-			t.Fatalf("spill window = %s, want 60s", ladder.Window)
+			t.Fatalf("%s window = %s, want 60s", name, ladder.Window)
+		}
+		// spill-overrun's one deviation, asserted as the relation its scenario
+		// leans on: a deadline shorter than a segment is one a channel finishing
+		// the position it is writing must overrun. Drifted back to a segment or
+		// more, the lane would seal, keep, and pass without reaching the path it
+		// measures; stated on spill.cue.tmpl, the graceful lane would stop
+		// measuring a drain that finishes.
+		if short := cfg.Listeners.DrainTimeout.Duration() < ladder.SegmentDuration.Duration(); short != (name == "spill-overrun.cue.tmpl") {
+			t.Fatalf("%s drainTimeout = %s against a %s grid; only spill-overrun.cue.tmpl may be shorter than a segment", name, cfg.Listeners.DrainTimeout, ladder.SegmentDuration)
+		}
+	case "ladder.cue.tmpl":
+		// The one lane `make macos-check` runs hlsreport over, so it is the one
+		// lane whose audio has to declare a language: EXT-X-MEDIA with no
+		// LANGUAGE is a Must Fix (item 3, OUT-10), and the packager only ever
+		// omitted it because nothing here declared one. The refusal is asserted
+		// beside it because the first attempt at this was a hardcoded "und",
+		// which mediastreamvalidator rejects as an unrecognized primary subtag —
+		// a template that drifted to it would trade one finding for another.
+		language, found := "", false
+		for _, track := range ladder.Inputs["hi"].Tracks {
+			if track.Kind == "audio" {
+				language, found = track.Language, true
+			}
+		}
+		if !found {
+			t.Fatalf("ladder hi input = %#v, want an audio track beside the video", ladder.Inputs["hi"].Tracks)
+		}
+		if language == "" || language == "und" {
+			t.Fatalf("ladder audio language = %q, want a declared subtag that is not the placeholder", language)
 		}
 	case "quota.cue.tmpl":
 		if cfg.Node.SegDir != segdir || int64(cfg.Node.SegDirQuota) != 1<<20 {

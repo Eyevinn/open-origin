@@ -1,4 +1,12 @@
 // Runtime media scratch: @SEGDIR@
+// The audio track declares a language, and this is the lane where that matters:
+// `make macos-check` runs hlsreport over this channel, and a ladder whose
+// EXT-X-MEDIA carries no LANGUAGE is a Must Fix (item 3, OUT-10). The packager
+// has always emitted a declared language and always omitted an undeclared one —
+// what was missing was a test ladder that declared one. It is a real subtag and
+// never "und": mediastreamvalidator 1.24.5 refuses "und" as an unrecognized
+// primary language subtag, which is how the placeholder became a finding in the
+// first place.
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
@@ -7,7 +15,7 @@ logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
 channels: ladder: {
 	inputs: {
-		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]}
+		hi: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}, tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000, language: "en"}]}
 		mid: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}, tracks: [{name: "v720", kind: "video", bandwidth: 1800000}]}
 		lo: {address: {transport: "udp", host: "127.0.0.1", port: @INPUT_LO_PORT@}, tracks: [{name: "v540", kind: "video", bandwidth: 900000}]}
 	}

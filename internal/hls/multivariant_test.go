@@ -214,6 +214,40 @@ func TestAnAudioOnlyConfigurationStillHasAVariant(t *testing.T) {
 	}
 }
 
+// TestTheLadderStatesThatItsSegmentsAreIndependent. EXT-X-INDEPENDENT-SEGMENTS
+// states what PKG-6 already guarantees — every segment opens on an IDR, so each
+// one decodes without the segments before it — and hlsreport grades a ladder that
+// leaves the guarantee unstated as a Must Fix (item 6, OUT-10).
+//
+// It is asserted on the multivariant document and on the audio-only shape,
+// because the two take different paths through the renderer and only one of them
+// has video to hang a variant on; a tag written inside the video branch would
+// pass the ladder and leave the audio-only document silent. Its position is
+// asserted too: the tag applies to every playlist this document names, and a
+// rendition listed above it is one a strict reader could take as outside the
+// claim.
+func TestTheLadderStatesThatItsSegmentsAreIndependent(t *testing.T) {
+	audioOnly := ladder(viewInstant6s)
+	audioOnly.Inits = map[api.TrackID]api.InitRef{
+		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+	}
+
+	for name, in := range map[string]api.ManifestInput{"ladder": ladder(viewInstant6s), "audio-only": audioOnly} {
+		body := mustRender(t, in)
+		const tag = "#EXT-X-INDEPENDENT-SEGMENTS\n"
+		if got := strings.Count(body, tag); got != 1 {
+			t.Errorf("the %s document states independent segments %d times, want once:\n%s", name, got, body)
+		}
+		at := strings.Index(body, tag)
+		for _, rendition := range []string{"#EXT-X-STREAM-INF:", "#EXT-X-MEDIA:"} {
+			if first := strings.Index(body, rendition); first >= 0 && first < at {
+				t.Errorf("the %s document lists a %s above the independence it claims for it:\n%s",
+					name, rendition, body)
+			}
+		}
+	}
+}
+
 // TestAnUndeclaredRenditionFallsBackToTheSameFigureDASHUses. Zero means undeclared,
 // and both protocols then state a nominal figure. They must state the *same* one:
 // mediastreamvalidator checks BANDWIDTH against real segment sizes while DASH-IF

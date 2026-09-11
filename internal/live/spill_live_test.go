@@ -343,6 +343,34 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 	h.Close()
 }
 
+// digestWindow fetches every non-gap position a track's media playlist lists and
+// returns their content hashes by grid position. It is the baseline the restart
+// is measured against: OUT-8's claim is that the bytes behind the URLs already
+// in flight still exist, and "exist" means the same bytes, for the whole window
+// rather than for a sample of one.
+func digestWindow(t *testing.T, h *Harness, track string) map[int64][32]byte {
+	t.Helper()
+
+	listed, playlist, err := mediaPositions(h, track)
+	if err != nil || len(listed) == 0 {
+		t.Fatalf("no media playlist to digest before the restart: %v\n%s", err, playlist)
+	}
+	digests := make(map[int64][32]byte, len(listed))
+	for _, position := range listed {
+		if position.Gap {
+			continue
+		}
+		body, status, getErr := h.get(h.public, position.URI)
+		if getErr != nil || status != 200 || len(body) == 0 {
+			t.Fatalf("position %d of the pre-restart window fetched status=%d err=%v; the baseline "+
+				"has to be a window that serves, or the comparison after the restart proves nothing",
+				position.Number, status, getErr)
+		}
+		digests[position.Number] = sha256.Sum256(body)
+	}
+	return digests
+}
+
 // TestASpilledWindowSurvivesANodeRestart is OUT-8's other half, and it is the
 // one an operator planning a rolling deploy is actually asking about:
 // TestANodeRestartRepublishesTheSameGrid measured a RAM-only node losing its
@@ -354,18 +382,21 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 // digest rather than by status, because a 200 carrying something else is the
 // failure a status check would call a pass.
 //
-// What `segdir` guarantees is that the bytes survive, and not that the
-// advertised seekable window does. That is #39's decision and it is the half of
-// this test that changed: the surviving packs are genuinely fetchable by
-// whatever URL a player, a CDN or this test already holds, and the manifests
-// stop offering them as seekable range, because the depth is real only for the
-// tracks and positions the startup sweep actually adopted and
-// @timeShiftBufferDepth has no way to say "this much, but only here". So the
-// MPD is measured twice here rather than once. Before the restart it must
-// advertise the whole configured minute — the node has been up longer than its
-// window, and a clamp that cost a running node its DVR would be a worse defect
-// than the one #39 reported. After it, it must advertise less, and the media
-// playlist beside it must describe the same window rather than a shorter one.
+// What `segdir` guarantees used to be that the bytes survive and not that the
+// advertised seekable window does — #39's decision, because the depth was real
+// only for the positions the startup sweep actually adopted and
+// @timeShiftBufferDepth has no way to say "this much, but only here". **#119
+// reversed that half**: the resumed Configuration's numbering begins at the
+// oldest position the volume holds and every hole is a closed missing span, so
+// the timeline says the sentence the attribute could not, and both documents
+// advertise the window the packs are actually in. So the MPD is measured twice
+// here rather than once. Before the restart it must advertise the whole
+// configured minute — the node has been up longer than its window, and a clamp
+// that cost a running node its DVR would be a worse defect than the one #39
+// reported. After it, the depth must still reach the position digested below,
+// the playlist beside it must list that position and not as a gap, every
+// position it lists that was listed before the restart must serve the identical
+// bytes, and the two documents must describe one window.
 //
 // The kept-packs log line is required too. Without it the digest could match
 // because the eviction had not actually happened, or because some future
@@ -436,7 +467,7 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 
 	requireOneAdvertisedWindow(t, h, "pre-restart")
 
-	beforeAttribute, _ := publishedGrid(t, h, "pre-restart")
+	beforeAttribute, beforeMPD := publishedGrid(t, h, "pre-restart")
 
 	// The claim, on the far side of every reading above rather than before them:
 	// see the ordering argument in this test's own comment. Nothing may wait
@@ -447,6 +478,15 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 		t.Fatalf("baseline spill fetch of %d status=%d err=%v", selected.Number, status, err)
 	}
 	want := sha256.Sum256(body)
+
+	// And the whole window beside it, because "the bytes survive" is a claim
+	// about every position a client may seek to and not only about the one this
+	// test picked. A resumed run that served *different* bytes for the other
+	// twenty-nine — a namespace reused for another grid, a pack rebuilt over the
+	// one that was there — passes every status check in this file. Thirty local
+	// fetches cost a fraction of a second, which is what keeps this inside the
+	// window the ordering argument above reserves for the stop.
+	digestsBefore := digestWindow(t, h, "v1080")
 
 	h.stopNode(syscall.SIGINT)
 	h.restartNode()
@@ -478,7 +518,7 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 	// resumption record this said `../2/…` and the whole of the previous window,
 	// still on the volume and still serving, was addressed by nothing any client
 	// could be told about.
-	_, playlistAfter, playlistErr := mediaPositions(h, "v1080")
+	listedAfter, playlistAfter, playlistErr := mediaPositions(h, "v1080")
 	if playlistErr != nil {
 		t.Fatalf("reading the post-restart media playlist: %v\n%s", playlistErr, playlistAfter)
 	}
@@ -490,14 +530,89 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 			"advertises (#116)\n%s", resumedMap, playlistAfter)
 	}
 
-	if strings.Contains(string(afterMPD), configuredDepth) {
-		t.Errorf("the post-restart MPD still advertises the configured %s over a timeline this "+
-			"process opened at the restart; the position above is fetchable and it is not this "+
-			"process's seekable window (#39)\n%s", configuredDepth, afterMPD)
+	// #119, and the reading this test used to make in the opposite direction.
+	// The position fetched above is one the ring had already evicted before the
+	// stop, so a playlist that lists it is listing media only the volume can
+	// serve — which is the whole of the claim: the window is advertised, not
+	// merely reachable by a URL somebody kept.
+	var adopted Position
+	for _, position := range listedAfter {
+		if position.Number == selected.Number {
+			adopted = position
+		}
 	}
-	if depth := advertisedDepth(t, afterMPD); depth < ladderSegmentDuration {
-		t.Errorf("the post-restart MPD advertises %v of depth; a live edge is always at least one "+
-			"segment deep\n%s", depth, afterMPD)
+	switch {
+	case adopted.URI == "":
+		t.Errorf("the post-restart playlist lists %v and not position %d, which the volume holds "+
+			"in a committed pack and which served byte-identical a moment ago; a resumed run that "+
+			"begins at the live edge leaves the whole previous window listed by nobody (#119)\n%s",
+			positionNumbers(listedAfter), selected.Number, playlistAfter)
+	case adopted.Gap:
+		t.Errorf("the post-restart playlist marks position %d a gap, and it is media the volume "+
+			"holds and the origin serves; a gap over bytes that are there tells a client to skip "+
+			"a rendition it could have played (#119)\n%s", selected.Number, playlistAfter)
+	}
+	// The outage, which on a graceful restart this fast is often nothing at all:
+	// the drain seals the partition it was filling (#57), so the previous run's
+	// last position is committed and this run's first is the next one. How many
+	// positions it costs is a measurement rather than a claim — what is asserted
+	// is that whatever it costs is *listed honestly*. The run has to be
+	// contiguous, because a media sequence number is a grid position only while
+	// it is; and requireCompleteAvailability below requires every listed position
+	// to fetch unless it is flagged a gap, which is what would fail if an outage
+	// were advertised as media.
+	gaps := 0
+	for i, position := range listedAfter {
+		if position.Gap {
+			gaps++
+		}
+		if want := listedAfter[0].Number + int64(i); position.Number != want {
+			t.Fatalf("the post-restart playlist lists position %d where %d belongs; the window the "+
+				"volume kept, the outage and this run's own positions are one run, or the media "+
+				"sequence stops meaning the grid position (#119)\n%s",
+				position.Number, want, playlistAfter)
+		}
+	}
+	// Byte-identity across the restart, over every position that was listed
+	// before it and is listed still. A position that has left the window in
+	// between is not a failure — the window slid — and a position that arrived
+	// after the restart has no "before" to be identical to.
+	compared := 0
+	for _, position := range listedAfter {
+		before, held := digestsBefore[position.Number]
+		if !held || position.Gap {
+			continue
+		}
+		after, afterStatus, afterErr := h.get(h.public, position.URI)
+		digest := sha256.Sum256(after)
+		if afterErr != nil || afterStatus != 200 || digest != before {
+			dir := h.persistReport("spill-restart-changed-bytes", map[string]any{
+				"position": position, "status": afterStatus,
+				"digestBefore": fmt.Sprintf("%x", before), "digestAfter": fmt.Sprintf("%x", digest),
+				"error": fmt.Sprint(afterErr),
+			})
+			t.Fatalf("position %d served status=%d digestEqual=%t err=%v after the restart; every "+
+				"position this playlist lists off the volume has to be the bytes the previous run "+
+				"committed there, or the window is advertised over media that changed under a URL "+
+				"a player and a CDN are still holding; evidence in %s",
+				position.Number, afterStatus, digest == before, afterErr, dir)
+		}
+		compared++
+	}
+	if compared < len(digestsBefore)/2 {
+		t.Errorf("only %d of the %d positions digested before the restart were still listed after "+
+			"it; this assertion is meant to cover the window the volume kept, and it covered "+
+			"almost none of it", compared, len(digestsBefore))
+	}
+
+	depth := advertisedDepth(t, afterMPD)
+	edgeAfter := listedAfter[len(listedAfter)-1].Number
+	reach := edgeAfter + 1 - int64((depth+ladderSegmentDuration-1)/ladderSegmentDuration)
+	if depth < ladderSegmentDuration || reach > selected.Number {
+		t.Errorf("the post-restart MPD advertises %v of depth, which reaches back to position %d, "+
+			"and the playlist beside it lists position %d off the volume; the two documents "+
+			"describe one segment set, so the depth has to cover what the playlist lists "+
+			"(#39, #119)\n%s", depth, reach, selected.Number, afterMPD)
 	}
 	if kept := "kept a previous run's committed packs"; !strings.Contains(processText(h.node), kept) {
 		t.Errorf("the restarted node never logged %q, so the window above survived by some route "+
@@ -522,10 +637,25 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 	requireCompleteAvailability(t, "post-restart spill v1080", positions, report, nil)
 	requireOneAdvertisedWindow(t, h, "post-restart")
 
+	// The measurement #119 asks for, written where a controller can read it back
+	// off the run rather than off a screenshot of one: how deep the window was
+	// before the restart, how deep it is after, and how much of it the outage
+	// took — in positions and in seconds, because an operator reads one and the
+	// grid is stated in the other.
+	beforeDepth := advertisedDepth(t, beforeMPD)
 	h.persistReport("spill-restart", map[string]any{
 		"position": selected, "digest": fmt.Sprintf("%x", want),
 		"availabilityStartTime": afterAttribute, "windowAfter": positionNumbers(positions),
-		"availability": report,
+		"availability":            report,
+		"depthBeforeRestart":      beforeDepth.String(),
+		"depthAfterRestart":       depth.String(),
+		"gapPositionsAfter":       gaps,
+		"gapSecondsAfter":         (time.Duration(gaps) * ladderSegmentDuration).String(),
+		"windowAfterPositions":    len(listedAfter),
+		"positionsDigestedBefore": len(digestsBefore),
+		"positionsByteIdentical":  compared,
+		"adoptedFrom":             listedAfter[0].Number,
+		"liveEdgeAfter":           edgeAfter,
 	})
 	h.Close()
 }

@@ -39,7 +39,7 @@ func scriptedClock() *timing.ScriptedClock {
 // became real, so what is left to prove here is the pipeline's ownership rules —
 // who closes which channel, and that nothing outlives Run — which is exactly what
 // a counting sink shows and a write chain would only obscure.
-func testSink(_ api.ChannelID) *CountingSink { return NewCountingSink() }
+func testSink(_ api.ChannelID) *CountingSink { return NewCountingSink(nil) }
 
 // TestAHubWithNoTopologyRefusesToBeBuilt: Options.Stages used to default to the
 // null topology, which is the most expensive default there is — a channel wired

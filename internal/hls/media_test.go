@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -592,4 +593,83 @@ func oneTrack(at time.Time, track api.TrackID) api.ManifestInput {
 	in.Protocol = ProtocolMedia
 	in.Inits = map[api.TrackID]api.InitRef{track: in.Inits[track]}
 	return in
+}
+
+// TestAnAdoptedWindowListsItsOutageInsideOneRun is #119's half of this renderer:
+// nothing new, which is the claim worth asserting.
+//
+// A restart that resumes its namespace reaches its Configuration's anchor back
+// to the oldest position the volume holds and records the outage between that
+// media and its own first position as a closed missing span. This renderer has
+// had everything it needs for that since the gap tag went in: the playlist is
+// floored at the handover, the span becomes EXT-X-GAP, and the media sequence
+// stays the grid position of the first segment listed — so the adopted window,
+// the outage and this run's own positions are one contiguous run a client counts
+// through without its media sequence ever meaning two different instants.
+//
+// The one thing that would break it is the outage splitting the document into
+// two runs, which a media playlist cannot express at all: every segment after a
+// hole would be numbered as the one before it plus one, and every media
+// sequence number past the hole would stop being its grid position.
+func TestAnAdoptedWindowListsItsOutageInsideOneRun(t *testing.T) {
+	at := renderEpoch.Add(20 * time.Second)
+	in := oneTrack(at, "v720")
+
+	// The volume holds the first three positions, the restart cost the next
+	// four, and this process has produced from there to the live edge. The
+	// Configuration was opened at the restart, which is well after the Interval
+	// this run anchored back to where that media begins — the shape a resumption
+	// writes, and one no other fixture in this package produces.
+	// Both log rows were recorded at the restart; only the anchor reaches back
+	// to where that media begins, which is the shape a resumption writes and no
+	// other fixture in this package produces.
+	const adopted, resumedAt = 3, 7
+	restart := timing.InstantOfSegment(in.Grid, firstSegment+resumedAt)
+	for i, event := range in.Events {
+		switch row := event.(type) {
+		case api.ConfigurationOpened:
+			row.Opened = restart
+			in.Events[i] = row
+		case api.IntervalOpened:
+			row.Opened = restart
+			in.Events[i] = row
+		}
+	}
+	in.PackagedThrough = map[api.TrackID]int64{"v720": firstSegment + 9}
+	in.RetainedFrom = map[api.TrackID]int64{"v720": firstSegment}
+	in.Events = append(in.Events,
+		api.SegmentsMissing{
+			ConfigID: 7, Track: "v720",
+			From: firstSegment + adopted, To: firstSegment + resumedAt,
+			Detected: at,
+		},
+		api.SegmentsMissing{
+			ConfigID: 7, Track: "v720",
+			From: firstSegment + adopted, To: firstSegment + resumedAt,
+			Detected: at,
+		},
+	)
+
+	body := mustRender(t, in)
+
+	if want := "#EXT-X-MEDIA-SEQUENCE:" + decimal(int(firstSegment)); !strings.Contains(body, want) {
+		t.Errorf("the playlist does not begin at the oldest position the volume holds (%s); a "+
+			"resumed run that began at the live edge would list the previous window for nobody "+
+			"(#119):\n%s", want, body)
+	}
+	if got, want := strings.Count(body, "#EXTINF:"), 10; got != want {
+		t.Errorf("the playlist lists %d positions, want %d — the adopted window, the outage and "+
+			"this run's own, in one run:\n%s", got, want, body)
+	}
+	if got, want := strings.Count(body, "#EXT-X-GAP\n"), resumedAt-adopted; got != want {
+		t.Errorf("the playlist marks %d positions a gap, want %d — the outage is listed and "+
+			"flagged, never omitted, or the media sequence stops being the grid position:\n%s",
+			got, want, body)
+	}
+	for seg := firstSegment; seg < firstSegment+10; seg++ {
+		if uri := "../7/v720/" + decimal(int(seg)) + ".m4s"; !strings.Contains(body, uri) {
+			t.Errorf("the playlist does not list %s; a run with a hole in it is two runs, which a "+
+				"media playlist has no way to express:\n%s", uri, body)
+		}
+	}
 }

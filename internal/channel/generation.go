@@ -91,15 +91,22 @@ type generation struct {
 	// to prevent.
 	anchor api.TimingAnchor
 
-	// handover is the grid position this Configuration's numbering takes over at:
-	// the position its first Interval's published anchor names, which is precisely
-	// what internal/dash/period.go and internal/hls/configuration.go read back out
-	// of the log to place a Period and to floor a media playlist.
+	// handover is the grid position *this run's* numbering takes over at: the
+	// position the anchor the stream established names, after ADR-0004's
+	// push-forward.
 	//
-	// It is kept here because it is also a *write* rule and not only a rendering
-	// one. Everything below it belongs to the Configuration that came before —
-	// which is why push drops a unit that lands there rather than writing it into
-	// a namespace whose own document will never advertise it.
+	// It is the write rule rather than the rendering one, and on a resumed
+	// Configuration those are two different positions. What
+	// internal/dash/period.go and internal/hls/configuration.go floor on is the
+	// published anchor, which a restart reaches back to the oldest position the
+	// volume already holds under this namespace (#119) — content this
+	// Configuration produced, in an earlier process. What may be *written* is
+	// bounded by this field: everything below it belongs either to the
+	// Configuration that came before or to a run of this one that has already
+	// committed its bytes, and push drops a unit that lands there rather than
+	// writing it into a position somebody else's document advertises. The fill
+	// reads it for the same reason — a cold-started channel fills from its own
+	// handover (#23), never from a window it inherited and did not write.
 	handover int64
 
 	// wrote is the tracks that have placed a unit under this Configuration, and
@@ -134,10 +141,11 @@ const unoccupied = int64(math.MinInt64)
 // the generation: a ConfigID, a writer over a fenced session pair, and a packager
 // over that writer.
 func (s *Sink) open(ctx context.Context, observed observation) (*generation, error) {
-	configID, occupied, err := s.nextConfigID(observed)
+	next, err := s.nextConfigID(observed)
 	if err != nil {
 		return nil, err
 	}
+	configID := next.configID
 
 	// Where this Configuration's numbering takes over, which is not always where
 	// its anchor snapped to. ADR-0002 snaps down to the grid boundary containing
@@ -151,7 +159,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// Configuration that produced content keeps every position it produced it in
 	// (ADR-0004's push-forward, see timing.PushPast).
 	stated := observed.anchor.Published(observed.grid)
-	published := timing.PushPast(stated, observed.grid.Config(), s.handoverFloor(occupied))
+	published := timing.PushPast(stated, observed.grid.Config(), s.handoverFloor(next.occupied))
 
 	specs, inits, err := s.describeTracks(observed)
 	if err != nil {
@@ -165,6 +173,18 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	if err := checkTrackAlignment(observed.grid, specs); err != nil {
 		return nil, err
 	}
+
+	// Where this run's own numbering begins, which on a resume is not where the
+	// Configuration's does. The window the volume already holds under this
+	// namespace is this Configuration's own content, so the anchor it announces
+	// reaches back to the oldest position of it — see resumedWindow — while
+	// everything that writes stays bounded by `live`, the first position this
+	// process can produce. After the alignment check rather than before it,
+	// because this reads a footer per track off the volume and a Configuration
+	// that cannot be packaged is not going to spend them.
+	live := timing.SegmentAt(observed.grid.Config(), published.At)
+	resumed, adoptedFrom := s.resumedWindow(next, observed.grid.Config(), live, specs)
+	announced := timing.PullBackTo(published, observed.grid.Config(), adoptedFrom)
 
 	opened := s.options.Clock.Now()
 
@@ -202,7 +222,8 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Tracks:         specNames(specs),
 		Inits:          inits,
 		Classification: s.options.Classification,
-		Anchor:         published,
+		Anchor:         announced,
+		Resumed:        resumed,
 		Window:         s.options.Window,
 		State:          presence.State(),
 	})
@@ -269,7 +290,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		packager: media,
 		interval: firstInterval,
 		anchor:   stated,
-		handover: timing.SegmentAt(observed.grid.Config(), published.At),
+		handover: live,
 		wrote:    make(map[api.TrackID]bool, len(specs)),
 		tracks:   len(specs),
 	}
@@ -349,10 +370,11 @@ func (t trackSpec) timescaleOn(grid timing.Grid) int64 {
 // to *be* that floor — anything lower describes a namespace the volume has
 // already moved past — and mints floor+1 otherwise, which is what every restart
 // did before the record existed.
-func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
+func (s *Sink) nextConfigID(observed observation) (opening, error) {
 	events, err := s.options.Timeline.QueryChannel(s.options.Channel, time.Time{}, time.Time{})
 	if err != nil {
-		return 0, unoccupied, fmt.Errorf("channel: projecting %s's timeline: %w", s.options.Channel, err)
+		return opening{occupied: unoccupied}, fmt.Errorf(
+			"channel: projecting %s's timeline: %w", s.options.Channel, err)
 	}
 
 	prior, err := api.TimingLockAt(events, s.options.Clock.Now())
@@ -363,11 +385,12 @@ func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 		// profile this is also the answer a restarted node gets for a channel that
 		// has run for a week, which is why the floor below is consulted here at
 		// all.
-		minted, floorErr := s.resumedOrMintedAboveSpilled(observed)
-		return minted, unoccupied, floorErr
+		minted, resumed, floorErr := s.resumedOrMintedAboveSpilled(observed)
+		return opening{configID: minted, occupied: unoccupied, resumed: resumed}, floorErr
 	}
 	if err != nil {
-		return 0, unoccupied, fmt.Errorf("channel: projecting %s's timeline: %w", s.options.Channel, err)
+		return opening{occupied: unoccupied}, fmt.Errorf(
+			"channel: projecting %s's timeline: %w", s.options.Channel, err)
 	}
 
 	if s.matches(prior, observed) {
@@ -378,13 +401,46 @@ func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 		// not a handover" — so there is nothing in front of it to clear. The store's
 		// monotonic cursor is what keeps the resumed run from rewriting the outage's
 		// numbers (ADR-0004), and that is a different rule at a different layer.
-		return prior.ConfigID, unoccupied, nil
+		//
+		// It is not a *resumption from the volume* either, which is the other
+		// question #119 asks and the reason this answer is not `resumed`. The log
+		// this projection ran over survived, so the window under this namespace is
+		// already described by rows the renderers read — the first
+		// ConfigurationOpened wins and the earliest Interval states the handover
+		// — and seeding a second copy of it off the packs would state twice what
+		// is stated once. Rebuilding is for the profile where the log did not
+		// survive, which is the standalone one below.
+		return opening{configID: prior.ConfigID, occupied: unoccupied}, nil
 	}
 	minted, floorErr := s.aboveSpilled(prior.ConfigID + 1)
 	if floorErr != nil {
-		return 0, unoccupied, floorErr
+		return opening{occupied: unoccupied}, floorErr
 	}
-	return minted, priorHandover(events, prior), nil
+	return opening{configID: minted, occupied: priorHandover(events, prior)}, nil
+}
+
+// opening is what the projection decided about the Configuration that is about
+// to open: which ConfigID it is, what is in front of it, and whether this run is
+// resuming a namespace the volume already holds media under.
+//
+// The third answer is the one #119 added, and it is a different question from
+// "is this ConfigID the one that was in force". A restart over a surviving log
+// reuses a ConfigID whose window is already described by rows; a restart in the
+// standalone profile reuses one whose window is described by nothing at all,
+// and that is the case the rebuild is for.
+type opening struct {
+	configID api.ConfigID
+
+	// occupied is the handover the Configuration about to open has to clear: the
+	// position the Configuration in force took its own numbering over at, or
+	// unoccupied when the one about to open *is* that Configuration resumed.
+	occupied int64
+
+	// resumed reports that this Configuration was matched against the volume's
+	// own record (#116) rather than against a log — so whatever is under its
+	// namespace on the volume is its own content, and nothing in this process
+	// knows what that is until it asks (#119).
+	resumed bool
 }
 
 // spilledConfigIDs is the half of a store that can say which ConfigIDs a
@@ -417,6 +473,16 @@ type spilledConfigIDs interface {
 	// separates a first start — no record, no error — from a file that is on the
 	// volume and will go on failing at every start until it is deleted.
 	ConfigurationRecord(channel api.ChannelID) (api.ConfigurationOpened, bool, error)
+
+	// CommittedPositions is every grid position one of this Configuration's
+	// tracks already has in a committed pack on the durable tier, ascending.
+	//
+	// It is what makes a resumed window advertisable rather than merely
+	// fetchable (#119). #39 refused to rebuild the window from disk because a
+	// *depth* cannot say "this much, but only for the positions the sweep
+	// found"; a list of positions is that statement, and it is read off the
+	// packs' own indexes rather than derived from anything.
+	CommittedPositions(track api.TrackRef) ([]int64, error)
 
 	// RecordConfiguration persists the Configuration this run has just opened,
 	// replacing whatever the channel's previous one left. It describes the
@@ -498,12 +564,12 @@ func (s *Sink) aboveSpilled(minted api.ConfigID) (api.ConfigID, error) {
 // with segdir did before the record existed: a missing record, a corrupt one, a
 // record describing a namespace the volume has since moved past, and an edited
 // declaration all arrive at the same answer by the same road.
-func (s *Sink) resumedOrMintedAboveSpilled(observed observation) (api.ConfigID, error) {
+func (s *Sink) resumedOrMintedAboveSpilled(observed observation) (api.ConfigID, bool, error) {
 	record, found := s.resumptionRecord()
 
 	minted, err := s.aboveSpilled(record.ConfigID + 1)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
 	// ConfigID 0 reads as "unset" in a storage key and internal/output refuses to
@@ -512,9 +578,134 @@ func (s *Sink) resumedOrMintedAboveSpilled(observed observation) (api.ConfigID, 
 	// arithmetic above would otherwise agree with itself over nothing.
 	if found && record.ConfigID != 0 && minted == record.ConfigID+1 &&
 		s.matchesRecord(record, observed) {
-		return record.ConfigID, nil
+		return record.ConfigID, true, nil
 	}
-	return minted, nil
+	return minted, false, nil
+}
+
+// resumedWindow is the window this run inherited: the positions the volume
+// already holds under the namespace a restart has just resumed, in the shape
+// the writer states them — a watermark per track and a closed missing span per
+// hole — together with the position the Configuration's numbering therefore
+// reaches back to.
+//
+// **It fires on a resume and nowhere else.** A mint's namespace is empty by
+// construction, and a resumption decided against a surviving log already has
+// its window described by rows (see nextConfigID). This is the standalone
+// profile's case and only that: the log died with the process, the packs did
+// not, and #116 put them under the live ConfigID where a client holding a URL
+// can fetch them and no document mentions them.
+//
+// **Strictly below the position this run begins at.** A position the volume
+// holds at or above the live edge is not inherited — it is one this run is
+// about to produce itself, and advertising it as already-produced would put a
+// watermark over bytes nothing has written this run. It is not reachable from a
+// node whose clock is monotonic across the restart (grid positions are wall
+// clock), and the filter is what keeps a clock that went backwards costing one
+// restart's depth rather than a manifest that over-promises.
+//
+// **A track that committed less than its neighbours gets a gap, not a shorter
+// window.** The adopted low is the lowest position any track holds, so a leg
+// whose own packs start higher — or which has nothing on the volume at all —
+// carries a SegmentsMissing span from there up to where its own media begins.
+// That is the per-track shape both renderers already project, and it is the same
+// rule the packager's "wrote on every track" claim states from the other end: a
+// position one rendition has and another does not is a gap on the one that does
+// not, never a position nobody may list.
+//
+// A store that cannot answer, or a volume that will not read, costs the
+// rebuild and nothing else — the window this run advertises then begins where
+// this run does, which is what every restart did before #119. That is
+// resumptionRecord's posture and internal/store's: a disk problem costs depth,
+// never liveness.
+func (s *Sink) resumedWindow(next opening, grid api.GridConfig, live int64,
+	specs []packager.TrackSpec) (output.Resumption, int64) {
+
+	durable, ok := s.options.Store.(spilledConfigIDs)
+	if !next.resumed || !ok {
+		return output.Resumption{}, live
+	}
+
+	held := make(map[api.TrackID][]int64, len(specs))
+	adoptedFrom := live
+	for _, spec := range specs {
+		positions, err := durable.CommittedPositions(api.TrackRef{
+			Channel: s.options.Channel, ConfigID: next.configID, Track: spec.ID,
+		})
+		if err != nil {
+			if log := s.channelLog(); log != nil {
+				log.Warn("the positions this Configuration already holds on the volume could not be "+
+					"read, so its window is advertised from where this process starts rather than "+
+					"from where its media does; the previous run's segments stay on disk and stay "+
+					"fetchable by anyone holding a URL",
+					"configID", uint64(next.configID), "track", string(spec.ID), "error", err)
+			}
+			return output.Resumption{}, live
+		}
+		inherited := positions
+		for len(inherited) > 0 && inherited[len(inherited)-1] >= live {
+			inherited = inherited[:len(inherited)-1]
+		}
+		if len(inherited) == 0 {
+			continue
+		}
+		held[spec.ID] = inherited
+		if inherited[0] < adoptedFrom {
+			adoptedFrom = inherited[0]
+		}
+	}
+	if len(held) == 0 {
+		return output.Resumption{}, live
+	}
+	return inheritedWindow(specNames(specs), held, adoptedFrom, live), adoptedFrom
+}
+
+// inheritedWindow turns "these are the positions each track has on the volume"
+// into what the writer states: a watermark per track that has any, and a hole
+// per run of positions the window does not cover.
+//
+// It is separate from the reading above because it is the whole of the
+// arithmetic and none of the I/O, and because the cases it has to get right are
+// cases a volume produces rarely and a table produces at will: a hole in the
+// middle of what one track committed, a rendition whose own packs start higher
+// than the window does, a rendition with nothing on the volume at all, and the
+// outage at the top that is always there.
+//
+// Every hole is half-open [From, To) and every one of them is closed by
+// construction — the extent is known the instant it is computed, because it came
+// off a volume nothing is still writing to.
+func inheritedWindow(tracks []api.TrackID, held map[api.TrackID][]int64, from, live int64) output.Resumption {
+	resumed := output.Resumption{PackagedThrough: make(map[api.TrackID]int64, len(held))}
+	for _, track := range tracks {
+		positions := held[track]
+		if len(positions) == 0 {
+			// Nothing of this track's own on the volume, under a window that is
+			// listed for every rendition at once: the whole of it is a gap here.
+			// That is the per-track reading of the packager's "wrote on every
+			// track" rule — a position one rendition has and another does not is
+			// a gap on the one that does not, never a position nobody may list.
+			resumed.Holes = append(resumed.Holes, output.Hole{Track: track, From: from, To: live})
+			continue
+		}
+		resumed.PackagedThrough[track] = positions[len(positions)-1]
+		at := from
+		for _, position := range positions {
+			if position > at {
+				resumed.Holes = append(resumed.Holes, output.Hole{Track: track, From: at, To: position})
+			}
+			at = position + 1
+		}
+		// The outage the restart itself is: from the last position the volume
+		// holds up to the first this run will produce. It is a hole like any
+		// other, and it is the one that is always there — except where the
+		// previous run's last position is this run's first minus one, which a
+		// graceful stop that sealed its open packs (#57) makes the ordinary
+		// outcome of a rolling deploy.
+		if at < live {
+			resumed.Holes = append(resumed.Holes, output.Hole{Track: track, From: at, To: live})
+		}
+	}
+	return resumed
 }
 
 // resumptionRecord reads the volume's record of the last Configuration this

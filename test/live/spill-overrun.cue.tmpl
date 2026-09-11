@@ -1,0 +1,30 @@
+// Runtime media scratch: @SEGDIR@
+//
+// spill.cue.tmpl's topology with one field changed: drainTimeout is stated,
+// and stated shorter than the segment duration. #52's drain asks a channel to
+// finish the position it is writing before it is cancelled, so a deadline of
+// half a segment is one that phase must overrun when the signal lands just
+// after a position opens -- which is the branch supervise.drain skips its seal
+// on, and the only way to make the next start reclaim a graceful stop's packs
+// on purpose. The Go scenario reads this value back off /api/config before it
+// signals anything, so the two cannot drift apart silently.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	drainTimeout: "1s"
+}
+node: {
+	role: "all-in-one"
+	segdir: @SEGDIR@
+	// Deliberately large enough for the scenario's 60-second window.
+	segdirQuota: "1GiB"
+}
+channels: ladder: {
+	inputs: hi: {
+		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+		tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}, {name: "a-main", kind: "audio", bandwidth: 128000}]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+}

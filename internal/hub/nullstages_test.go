@@ -55,7 +55,7 @@ func NullStages(o StageOptions) (Source, Sink) {
 
 		return media, events, nil
 	}
-	return source, NewCountingSink().Drain
+	return source, NewCountingSink(o.Graceful).Drain
 }
 
 // CountingSink is the null topology's sink: it consumes its input and counts what
@@ -64,10 +64,22 @@ func NullStages(o StageOptions) (Source, Sink) {
 // The count is the assertion. A null pipeline that carried units would mean a
 // stage forwarding something it was built not to forward, and the swap to real
 // media would then look like a no-op when it is not.
-type CountingSink struct{ units atomic.Int64 }
+type CountingSink struct {
+	units atomic.Int64
 
-// NewCountingSink returns a sink that drains and counts.
-func NewCountingSink() *CountingSink { return &CountingSink{} }
+	// graceful is the channel's request to stop at its next boundary. A sink
+	// that holds nothing has no boundary to reach, so it answers by returning —
+	// which is the honest null implementation of NFR-13 and not a shortcut:
+	// there is nothing here to complete.
+	graceful <-chan struct{}
+}
+
+// NewCountingSink returns a sink that drains and counts. A nil graceful channel
+// is a sink that can only be cancelled, which is every caller that is not
+// wiring a supervised channel.
+func NewCountingSink(graceful <-chan struct{}) *CountingSink {
+	return &CountingSink{graceful: graceful}
+}
 
 // Units reports how many media units the sink has consumed.
 func (s *CountingSink) Units() int64 { return s.units.Load() }
@@ -82,6 +94,8 @@ func (s *CountingSink) Drain(ctx context.Context, in <-chan api.MediaUnit, event
 	for {
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-s.graceful:
 			return nil
 		case <-events:
 			// Discarded, and read all the same: the pipeline forks the source's

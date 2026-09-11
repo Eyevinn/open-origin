@@ -90,15 +90,53 @@ watchable rather than merely fast:
 | Phase | What finishes | Log |
 |---|---|---|
 | 1 delivery | the segment responses already going out | `readiness failing; draining` opens the window |
-| 2 channels | the channels stop | `timeline event … interval.closed reason=channel-stopped` |
+| 2 channels | each channel finishes the position it is writing, then stops | `timeline event … interval.closed reason=channel-stopped` |
 | 3 control | the control listener itself | `drained`, or `drain deadline expired` |
+
+**Phase 2 waits, and it is meant to.** A channel is asked to finish the segment it has in flight
+before it is cancelled (NFR-13, #52), so the phase takes **up to one segment duration** — plus
+however far the media is behind the wall clock, which on a live encoder is a fraction of a second —
+rather than the microseconds a cancellation took. The live lane holds the phase between half a
+segment and two segments; measured on the two-second fixture across two encoders: 0.7–2.8 s, the
+spread being where in the position the signal happened to land and how far behind the media was.
+Channels wait in parallel, so a node with fifty of them takes no longer than a node with one.
+
+One row the wait *can* leave behind: if the media was a whole segment or more behind the wall clock
+when the boundary completed, the closing run records one `segments.missing` row per track for the
+grid cell the clock had already moved into — a cell nothing wrote and nothing will. On an encoder
+that keeps up it records none, and that is the ordinary deploy; the restart that resumes marks the
+seconds it was down as a gap of its own either way (user guide §9.3).
+
+**SIGHUP is not SIGTERM here.** Only the node drain waits for a boundary. A config reapply stops the
+channels it removes, and the ones it rebuilds ahead of a start, restart or reject, **at once** — the
+cancellation that was always there, with the in-flight position concluded short. That is deliberate
+and it is the same argument a reconfiguration makes: a rebuild is a new Configuration whose media is
+already arriving, so waiting would delay it by up to a segment on a channel that is staying on air,
+and a removed channel has nobody to finish the position for. It is also what keeps a reapply quick —
+those stops run one after another, inside the same `drainTimeout` the whole node has, so a boundary
+wait would cost a segment duration per edited channel and then spend what was left failing the rest.
+So: a rolling deploy ends its channels on whole segments; an operator edit does not, and neither
+takes longer than it did before.
+
+Phase 2 is only longer than a segment duration when a channel cannot reach a boundary: a track whose
+input has died is concluded by the deadline backstop instead, up to three segment durations after the
+position began, and a channel in that state may still be stopping when `drainTimeout` expires. That
+is the overrun below, with `phase=channels` — and it is bounded, because the deadline still cancels.
+
+**Size `drainTimeout` against that**, not against the old behaviour: a deadline shorter than a
+segment duration simply gets the old one back — the position is cancelled mid-write and concluded
+short — and the node still exits on time. What it does not get back is the seal: a channels phase
+that overruns skips `sealOpenPacks` altogether, so this run's open packs stay footerless, the next
+start's sweep reclaims them, and the last partition's positions come back as gaps inside the window
+the resumed run advertises — `EXT-X-GAP` in HLS, a break in the DASH timeline — still counted in
+the depth, no longer served. A drain too short for phase 2 is closer to a kill than to a drain. The
+schema default is 30 s against segment durations of a few seconds, so the default has room; the live
+fixture runs 6 s against `d = 2 s`.
 
 **The control listener is drained last, and that is a promise you can use.** `/readyz`, `/metrics`
 and `/api/streams` keep answering through phases 1 and 2, so a draining node can be *polled* rather
-than inferred from its disappearance. Do not expect a long window: a drain with nothing in flight is
-over in well under a millisecond. The window exists because something is holding a response open,
-not because a poll was quick — which is exactly why readiness is *advice to a load balancer* and not
-something to poll for during a deploy.
+than inferred from its disappearance — and phase 2 is now long enough to poll during. Readiness is
+still *advice to a load balancer* rather than something to watch a deploy by.
 
 **When the deadline expires, read the phase.** The overrun is a `WARN`, not a failure — the process
 still exits zero, because a busy shutdown that exited non-zero would look like a crash to every
@@ -112,9 +150,14 @@ level=WARN msg="drain deadline expired" phase=control error="…" deadline=6s el
   public listener's `writeTimeout` defaults to `0s` on purpose: LL delivery holds a response open
   by design, so nothing cuts a stalled reader off before the deadline does. Raising `drainTimeout`
   buys that reader more time and the deploy less; it is a trade, not a fix.
-- `phase=channels` — a channel did not finish stopping. Check [A13](#a13-restart-storm) and
-  [A14](#a14-channel-given-up) on the node that is going away; a channel that hangs on stop is a
-  channel that was already unwell.
+- `phase=channels` — a channel did not finish the position it was writing inside the deadline. The
+  usual cause is a track whose input died during the drain, which waits on the deadline backstop
+  rather than on media; check [A13](#a13-restart-storm) and [A14](#a14-channel-given-up) on the node
+  that is going away, and compare `drainTimeout` against the channel's segment duration. Nothing is
+  lost by the overrun itself: the position is concluded short exactly as a cancelled one always was.
+  Expect the log to end mid-teardown, though — the process does not wait for the cancelled channel
+  past the deadline, so fewer `segment.concealed` rows than tracks and no `interval.closed` line for
+  that channel is what a too-short deadline looks like, not a second fault.
 - `phase=control` — an operator's own client is mid-request against the control listener, most
   often a stalled `POST /api/config`. Harmless, and the shortest thing to fix.
 
@@ -536,15 +579,19 @@ not move this gauge at all, because resident partitions go on being computed fro
 or not a pack reached the volume. That is why [A11](#a11-spill-tier-refusing-packs) alerts on the
 refusal counter — the degradation is visible there and nowhere else. And not the manifest:
 `@timeShiftBufferDepth` is clamped on its own terms, to the retention floor while the oldest Period
-is the Configuration in force and, since #39, to where this process's own timeline begins.
+is the Configuration in force and, since #39, to where the Configuration's own numbering begins.
 
-**The gap nothing watches.** After a restart those clamps part company from this gauge. The policy
-is unchanged and, with a spill tier, the previous process's packs are still on the volume and still
-fetchable by a URL that names them — so this reads the full window as soon as a partition rolls and
-stays quiet, while both manifests advertise only as far back as this process has run: seconds after
-the restart, climbing towards the configured window as the process ages. Nobody is told the depth is
-there, and **no rule in this document sees the disagreement.** The restart is the only clue —
-[A13](#a13-restart-storm), or the process's own uptime.
+**The gap after a restart, and which restarts still have one.** A restart that **resumes** its
+namespace — `segdir` configured, declaration unchanged — now reads the committed positions off the
+packs and hands its numbering over where they begin (#119), so the manifests advertise the window
+the volume holds and this gauge and the documents agree within one partition roll, as they do on a
+node that never restarted. A restart that **mints** — an edited declaration, a cleared `segdir`, or
+no spill tier at all — inherits nothing: this gauge reads the full window as soon as a partition
+rolls and stays quiet, while both manifests advertise only as far back as this Configuration has
+run, climbing towards the configured window as it ages. That disagreement is legitimate and **no
+rule in this document sees it**; the restart is the only clue — [A13](#a13-restart-storm), or the
+process's own uptime — and the deployment that edited the declaration is the thing to correlate it
+with.
 
 **Why 15 m.** The gauge moves on the next partition roll rather than at the moment a `SIGHUP`
 changes `window`, while the manifests re-render against the new window on their next refresh. So
@@ -580,6 +627,13 @@ Expect the viewer reports to outlast the storm: an MSE player (hls.js, dash.js) 
 during one of the restarts does not come back on its own, so someone who never reloaded the page is
 still looking at a dead player after the channel is healthy again. A reload brings them back, and
 `docs/user-guide.md` section 9.3 has why.
+
+**What a storm does to the advertised window.** This is a *channel* restart and not a process one,
+so the node is up throughout and the DVR window it advertises is unaffected — the window rebuilt
+from the volume (#119) is a process-restart mechanism and has nothing to do here. What each channel
+restart does cost is the seconds of content between the failure and the recovery, which arrive in
+the window as a gap the manifests mark (`EXT-X-GAP`, a SegmentTimeline break) rather than as
+positions that 404. A viewer seeking across a storm therefore skips, and does not stall.
 
 ### A14 channel given up
 

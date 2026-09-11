@@ -643,11 +643,13 @@ var hdrParamSets = api.ParamSets{
 // one long-lived node, and a second one brought up beside it would contend for
 // ports and CPU with the measurement this whole report exists to take.
 //
-// The grade is on the attribute and on nothing else. Both tools have standing
-// advisories about a playlist ffmpeg wrote -- no I-frame playlist, no
-// EXT-X-INDEPENDENT-SEGMENTS -- which are facts about the fixture rather than
-// about this build, so every message either tool produces is recorded as
-// evidence and only a message naming VIDEO-RANGE is a finding.
+// The grade is on the attribute and on nothing else. Both tools have a standing
+// advisory about this fixture -- no I-frame playlist -- which is a fact about
+// the fixture rather than about this build, so every message either tool
+// produces is recorded as evidence and only a message naming VIDEO-RANGE is a
+// finding. The EXT-X-INDEPENDENT-SEGMENTS advisory used to be listed here too;
+// it is gone since #87, and this playlist is rendered by internal/hls rather
+// than written by ffmpeg, so the tag is now on it.
 func runHDRConformance(t *testing.T, reportDir string, timeoutSeconds int) macosStep {
 	t.Helper()
 	const name = "4c-hdr-video-range"

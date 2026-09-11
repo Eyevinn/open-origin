@@ -247,3 +247,112 @@ func TestTickersCountsTheCadencesHandedOut(t *testing.T) {
 		t.Errorf("Tickers = %d after both were stopped, want 0", got)
 	}
 }
+
+// TestAdvanceBetweenTicksStopsInsideTheInterval is what #64 exists for: an
+// instant the clock can hold that is past the last tick and short of the next,
+// so that an event landing there — a Configuration opening between two polls —
+// is expressible in scripted time at all.
+func TestAdvanceBetweenTicksStopsInsideTheInterval(t *testing.T) {
+	c := NewScriptedClock(epoch)
+	ticker := c.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	at := c.AdvanceBetweenTicks()
+	if !at.After(epoch) || !at.Before(epoch.Add(time.Second)) {
+		t.Fatalf("AdvanceBetweenTicks stopped at %v, want strictly inside (%v, %v)",
+			at.Sub(epoch), time.Duration(0), time.Second)
+	}
+	if now := c.Now(); !now.Equal(at) {
+		t.Errorf("the clock reads %v after stopping at %v", now.Sub(epoch), at.Sub(epoch))
+	}
+	select {
+	case fired := <-ticker.Ticks():
+		t.Fatalf("the ticker fired at %v on an advance that crossed no tick", fired.Sub(epoch))
+	default:
+	}
+}
+
+// TestAdvanceBetweenTicksLeavesTheGridWhereItWas is the half that keeps every
+// existing test honest. A cadence is a property of the ticker and not of when a
+// test happened to look at the clock, so an off-grid stop must not re-phase it:
+// the tick after one still lands on the original grid, and it carries the grid's
+// instant rather than the clock's.
+func TestAdvanceBetweenTicksLeavesTheGridWhereItWas(t *testing.T) {
+	c := NewScriptedClock(epoch)
+	ticker := c.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	off := c.AdvanceBetweenTicks()
+	c.Advance(time.Second)
+
+	select {
+	case fired := <-ticker.Ticks():
+		if want := epoch.Add(time.Second); !fired.Equal(want) {
+			t.Errorf("the tick after an off-grid stop at %v carried %v, want the grid's %v",
+				off.Sub(epoch), fired.Sub(epoch), want.Sub(epoch))
+		}
+	default:
+		t.Fatal("no tick was delivered by an advance that crossed the grid")
+	}
+	select {
+	case fired := <-ticker.Ticks():
+		t.Fatalf("a second tick at %v: one advance of one interval crossed one tick",
+			fired.Sub(epoch))
+	default:
+	}
+}
+
+// TestAdvanceBetweenTicksTakesTheEarliestTickersGrid keeps the guarantee its
+// name makes when a clock hands out more than one cadence: strictly inside the
+// interval of every registered ticker, which is the shortest of them.
+func TestAdvanceBetweenTicksTakesTheEarliestTickersGrid(t *testing.T) {
+	c := NewScriptedClock(epoch)
+	slow := c.NewTicker(10 * time.Second)
+	defer slow.Stop()
+	fast := c.NewTicker(time.Second)
+	defer fast.Stop()
+
+	if at := c.AdvanceBetweenTicks(); !at.Before(epoch.Add(time.Second)) {
+		t.Fatalf("AdvanceBetweenTicks stopped at %v, past the earliest ticker's %v",
+			at.Sub(epoch), time.Second)
+	}
+	for name, ticker := range map[string]Ticker{"slow": slow, "fast": fast} {
+		select {
+		case fired := <-ticker.Ticks():
+			t.Errorf("the %s ticker fired at %v on an advance that crossed no tick",
+				name, fired.Sub(epoch))
+		default:
+		}
+	}
+}
+
+// TestAdvanceBetweenTicksRejectsAClockWithNoGrid: with nothing registered there
+// is no grid to be off, and a run that silently stayed on it is the failure mode
+// #64 is about.
+func TestAdvanceBetweenTicksRejectsAClockWithNoGrid(t *testing.T) {
+	c := NewScriptedClock(epoch)
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("AdvanceBetweenTicks on a clock with no ticker did not panic")
+		}
+	}()
+	c.AdvanceBetweenTicks()
+}
+
+// TestAdvanceBetweenTicksRejectsATickAlreadyDue is the same refusal one
+// nanosecond out: an interval with no instant strictly inside it.
+func TestAdvanceBetweenTicksRejectsATickAlreadyDue(t *testing.T) {
+	c := NewScriptedClock(epoch)
+	ticker := c.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	c.Advance(time.Second - time.Nanosecond)
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("AdvanceBetweenTicks did not panic with the next tick one nanosecond away")
+		}
+	}()
+	c.AdvanceBetweenTicks()
+}

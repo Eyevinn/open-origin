@@ -247,8 +247,11 @@ func gridPositionAt(at time.Time, d time.Duration) int64 { return at.UnixNano() 
 //   - The DVR window is gone. Without a spill directory the ring left with the
 //     process, so a URL a player held from before the restart is a 404 and the
 //     advertised depth is what has been rebuilt since. This is the half
-//     TestASpilledWindowSurvivesANodeRestart contradicts with segdir configured,
-//     and neither is a contract without the other.
+//     TestASpilledWindowSurvivesANodeRestart contradicts with segdir configured
+//     — where since #119 the previous window is advertised as well as served —
+//     and neither is a contract without the other. What spill buys is stated
+//     exactly by the gap between these two tests, so a change that blurred it
+//     would be a change to OUT-8.
 func TestANodeRestartRepublishesTheSameGrid(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")

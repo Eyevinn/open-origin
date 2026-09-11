@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,8 +69,9 @@ func TestADrainOverrunIsItsOwnOutcome(t *testing.T) {
 	stages := func(o StageOptions) (Source, Sink) {
 		source, _ := NullStages(o)
 		return source, func(context.Context, <-chan api.MediaUnit, <-chan api.SourceEvent) error {
-			// Deliberately deaf to cancellation: this is the stage NFR-13's
-			// deadline exists for.
+			// Deliberately deaf to both of the ways a channel is stopped —
+			// the request to finish at the next boundary and the cancellation
+			// behind it. This is the stage NFR-13's deadline exists for.
 			<-stubborn
 			return nil
 		}
@@ -104,5 +106,133 @@ func TestADrainOverrunIsItsOwnOutcome(t *testing.T) {
 	// And the channel says so too: stopping, not stopped.
 	if got := channels.Snapshot()[0].Lifecycle; got != LifecycleStopping {
 		t.Errorf("lifecycle = %s after an overrun, want %s", got, LifecycleStopping)
+	}
+}
+
+// A channel is stopped by two requests and not one. The first asks it to finish
+// the position it is writing (NFR-13's "complete in-flight LL chunks"); the
+// second cancels it, which is what the drain deadline degrades the first into.
+// The tests below are about the order between them, because the order is the
+// whole of what a graceful stop is: a cancellation raised alongside the request
+// would take away the very media the position is waiting for.
+
+// TestAStopAsksForTheBoundaryBeforeItCancels is the good outcome for a channel
+// that can finish what it holds: it is asked, it finishes, and Stop returns
+// having never cancelled it.
+func TestAStopAsksForTheBoundaryBeforeItCancels(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	var cancelledFirst atomic.Bool
+	stages := func(o StageOptions) (Source, Sink) {
+		source, _ := NullStages(o)
+		sink := func(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
+			for {
+				select {
+				case <-o.Graceful:
+					// What a real sink does here is finish its open position.
+					// What this one records is the fact the assertion is about:
+					// whether the context was still live when it was asked.
+					cancelledFirst.Store(ctx.Err() != nil)
+					return nil
+				case <-ctx.Done():
+					cancelledFirst.Store(true)
+					return nil
+				case <-events:
+				case <-in:
+				}
+			}
+		}
+		return source, sink
+	}
+
+	channels := New(Options{
+		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1h"`),
+		Clock:  scriptedClock(),
+		Logger: discardLogger(),
+		Stages: stages,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+
+	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	if err := channels.Stop(stop); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if cancelledFirst.Load() {
+		t.Error("the channel was cancelled before it was asked to stop at its boundary; a cancellation " +
+			"also stops the source, so the position the sink is waiting to finish can never arrive (NFR-13)")
+	}
+	if got := channels.Snapshot()[0].Lifecycle; got != LifecycleStopped {
+		t.Errorf("lifecycle = %s after a channel finished at its boundary, want %s", got, LifecycleStopped)
+	}
+	assertNoGoroutineGrowth(t, baseline)
+}
+
+// TestAChannelThatFailedWhileStoppingIsNotRestarted is the supervisor's half of
+// the same request.
+//
+// Supervision keys a deliberate stop on the context, and the context is no
+// longer cancelled when a channel stops gracefully — so a chain that came apart
+// on its way out would read as a fault and be rebuilt, in the middle of a drain,
+// against a node that is going away. The stop is the fact, whatever the stages
+// made of it.
+func TestAChannelThatFailedWhileStoppingIsNotRestarted(t *testing.T) {
+	stages := func(o StageOptions) (Source, Sink) {
+		source, _ := NullStages(o)
+		sink := func(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
+			for {
+				select {
+				case <-o.Graceful:
+					return errors.New("the write session would not close")
+				case <-ctx.Done():
+					return nil
+				case <-events:
+				case <-in:
+				}
+			}
+		}
+		return source, sink
+	}
+
+	recorder := newTraceRecorder()
+	channels := New(Options{
+		// A backoff far beyond the test's span: a restart here does not flake,
+		// it hangs the stop until its deadline, which fails by name below.
+		Config: mustLoad(t, `
+node: restart: {base: "1h", cap: "1h"}
+channels: "ch-a": heartbeatInterval: "1h"
+`),
+		Clock:  scriptedClock(),
+		Logger: discardLogger(),
+		Stages: stages,
+		Trace:  recorder.record,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+
+	stop, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	if err := channels.Stop(stop); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	state := channels.Snapshot()[0]
+	if state.Lifecycle != LifecycleStopped {
+		t.Errorf("lifecycle = %s (%s) after a channel failed while stopping, want %s",
+			state.Lifecycle, state.Reason, LifecycleStopped)
+	}
+	if state.Restarts != 0 {
+		t.Errorf("the channel was restarted %d times while it was being stopped", state.Restarts)
+	}
+	// And it never announced one either. The counter says whether a chain was
+	// rebuilt; this says whether an operator watching the drain was told the
+	// channel was failing — which is the same wrong answer one step earlier.
+	if trace := string(recorder.rendered()); strings.Contains(trace, string(LifecycleRestarting)) {
+		t.Errorf("a channel that failed on its way out was announced as restarting:\n%s", trace)
 	}
 }

@@ -284,3 +284,71 @@ func TestTheFloorIsPerTrackAndPerConfiguration(t *testing.T) {
 			"{configID, track} namespace", other)
 	}
 }
+
+// TestOneTracksEvictionRaisesEveryTracksFloorOverTheKeptPacksItDropped is the
+// edge #119 put teeth into, and it was harmless until then.
+//
+// EvictPartition raises the retention cursor for the *one* track it was called
+// for, and calls dropKeptLocked, which unlinks the previous run's packs of
+// **every** track of the channel at or below that partition — deliberately, and
+// for a reason the kept field states: a partition is a channel-wide interval, so
+// one leg's eviction of it is the whole channel's statement that it has left the
+// window. What did not follow the packs out was the floor. A second leg's
+// ContiguousFrom stayed where it was, RetainedFrom went on reporting a depth
+// reaching down into media that had just been removed, and before #119 nothing
+// listed those positions so nobody could tell. They are advertised now: a floor
+// that lags there is a playlist listing bytes the volume no longer has, which is
+// the one failure this whole change exists to prevent.
+//
+// The exposure is one segment write per healthy leg — the next write runs that
+// leg's own janitor — and unbounded on a leg that has stopped producing, because
+// sweepLocked only runs on a write.
+func TestOneTracksEvictionRaisesEveryTracksFloorOverTheKeptPacksItDropped(t *testing.T) {
+	const stalled = api.TrackID("a0")
+
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+	seedCommittedPack(t, dir, string(channelA), "1", string(stalled), 0, 4)
+
+	const window = 40 * time.Second
+	spill := newSpillWith(t, dir, window, 0, nil)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	memStore := memoryOver(spill, window)
+	session := openSession(t, memStore, 0)
+
+	// Both legs open at partition 5, which is where a restart lands: grid
+	// positions come from wall clock, not from zero.
+	writeTrackFrom(t, session, trackV0, 5*testPartition, 5*testPartition+2)
+	writeTrackFrom(t, session, stalled, 5*testPartition, 5*testPartition+2)
+
+	// Then one leg stops and the other runs on, far enough for its own janitor
+	// to unlink partition 5 — which takes both legs' kept packs with it.
+	writeTrackFrom(t, session, trackV0, 5*testPartition+2, 11*testPartition)
+
+	if _, _, err := memStore.Read(refFor(stalled, 1), 0); err == nil {
+		t.Fatalf("position 0 of %s still reads back; this test's premise is that one leg's "+
+			"eviction took the other leg's kept pack off the volume with it", stalled)
+	}
+
+	floors := memStore.RetainedFrom(channelA, 1)
+	floor, claimed := floors[stalled]
+	if !claimed {
+		t.Fatalf("%s claims no retention floor at all; it wrote into this namespace, so the "+
+			"renderers read one for it and this test has nothing to measure", stalled)
+	}
+	// The dropped packs held positions 0 to 3. A floor at or below the last of
+	// them is a window advertised over bytes that are gone.
+	if floor <= 3 {
+		t.Errorf("%s reports a retention floor of %d over a volume whose packs for positions 0-3 "+
+			"were unlinked by %s's eviction; both manifests list from that floor, so every "+
+			"position under it is advertised and 404s (#119)", stalled, floor, trackV0)
+	}
+	for seg := int64(0); seg < floor; seg++ {
+		if _, _, err := memStore.Read(refFor(stalled, 1), seg); err == nil {
+			t.Errorf("position %d of %s is below the reported floor %d and still reads back; the "+
+				"floor is costing depth rather than stating it", seg, stalled, floor)
+		}
+	}
+}

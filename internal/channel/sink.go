@@ -138,6 +138,20 @@ type SinkOptions struct {
 	// Clock because the sink now waits on it.
 	Clock timing.Scheduler
 
+	// Graceful is closed when the channel has been asked to stop at its next
+	// position boundary rather than at once (NFR-13). It is a second request the
+	// context cannot carry: cancelling stops the sink where it stands, which
+	// concludes the position it was writing short of its boundary — the whole of
+	// what #45 could not fix by reordering the drain's phases.
+	//
+	// The two are not alternatives. The graceful request is raised first, and
+	// cancellation is what the drain deadline degrades it to, so a channel that
+	// cannot reach a boundary at all still stops on time.
+	//
+	// Nil never asks, which is every caller that builds a sink outside a
+	// supervised channel.
+	Graceful <-chan struct{}
+
 	// Tracks is the declared track set.
 	Tracks []trackSpec
 
@@ -331,6 +345,12 @@ type Sink struct {
 	// cross a Configuration boundary intact.
 	detector *lossDetector
 	slate    slateState
+
+	// stop is the graceful stop in progress: the position the channel has been
+	// asked to finish before it stops, and which tracks have. Nil whenever
+	// nobody has asked, which is a channel's whole life but its last segment —
+	// see stop.go.
+	stop *boundaryStop
 }
 
 // NewSink returns the write chain for one channel.
@@ -460,6 +480,10 @@ func (s *Sink) drainOnly(ctx context.Context, in <-chan api.MediaUnit, events <-
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-s.options.Graceful:
+			// A channel with no track set has never opened a position, so there
+			// is nothing in flight for the boundary to be about.
+			return nil
 		case <-events:
 		case _, open := <-in:
 			if !open {
@@ -478,10 +502,23 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 
 	s.started = s.options.Clock.Now()
 
+	// Taken once and then nilled, which takes the arm out of the select: a
+	// closed channel is ready forever, and an arm that stayed would win every
+	// race against the media it is waiting for.
+	graceful := s.options.Graceful
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-graceful:
+			graceful = nil
+			// From here the channel runs exactly as it did — ticks, fill,
+			// backstop, input — until every track has finished the position it
+			// had open. See stop.go.
+			if s.stopAtBoundary() {
+				return nil
+			}
 		case now := <-ticker.Ticks():
 			if ctx.Err() != nil {
 				// A tick and a cancellation that arrive together are a coin
@@ -504,6 +541,11 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 			// nothing to check — but it does have a start verdict of its own
 			// that nothing arriving would otherwise never reach.
 			if s.current == nil {
+				if s.stop != nil {
+					// The Configuration the stop was declared against is gone,
+					// so there is no position left for it to finish.
+					return nil
+				}
 				if err := s.decideOnDeadline(ctx, now); err != nil {
 					return err
 				}
@@ -528,6 +570,13 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 			if err := s.publishState(); err != nil {
 				return err
 			}
+			// Last, because everything above it is what reaches a boundary on a
+			// channel with no input left: the fill takes over the position after
+			// the one in flight, which closes it, and the backstop concludes a
+			// track nothing can fill.
+			if s.stop != nil && s.boundaryReached() {
+				return nil
+			}
 		case event, open := <-events:
 			if !open {
 				// The source stopped, so no further event is coming. Nilling the
@@ -545,6 +594,16 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				return nil
 			}
 			s.units.Add(1)
+			if s.beyondBoundary(placed) {
+				// Dropped, but not unseen: the track is still producing, and
+				// the thresholds the tick arm evaluates are measured from when
+				// it was last seen.
+				s.stillArriving(placed)
+				if s.boundaryReached() {
+					return nil
+				}
+				continue
+			}
 			if err := s.place(ctx, placed); err != nil {
 				return err
 			}
@@ -1432,6 +1491,15 @@ func (s *Sink) closeGeneration() error {
 // closeGeneration's does, but nothing reports the channel stopped — it is
 // not, and the caller opens the next generation immediately after this
 // returns.
+//
+// The boundary-aware stop (stop.go) deliberately does not apply here, and that is
+// the same question with a different answer. A channel being stopped has nothing
+// else waiting on the position it holds, so finishing it costs a few seconds of a
+// drain and buys a whole segment. A reconfiguration has the *new* Configuration's
+// media already arriving: holding the old position open to its boundary would
+// delay everything the new one describes by up to a segment, on a channel that is
+// staying on air — and the discontinuity is published either way. So the position
+// is concluded here rather than completed.
 func (s *Sink) closeForReconfigure() error {
 	// The segment-start judgement is the Configuration's, so it goes with it. See
 	// Sink.segmentOpened, and misalignedSegmentStart for why this is the line

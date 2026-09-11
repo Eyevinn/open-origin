@@ -122,6 +122,22 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 		return strings.Compare(a.URI, b.URI)
 	})
 
+	// EXT-X-INDEPENDENT-SEGMENTS states a property the grid already guarantees:
+	// PKG-6 opens every segment on an IDR, so every sample in a segment decodes
+	// without the segments before it. It is written on the multivariant document
+	// rather than on each media playlist because this form applies to every
+	// playlist the document names — which is exactly the scope of the guarantee,
+	// one line for the whole ladder instead of one per rendition that could
+	// disagree with its neighbours.
+	//
+	// It is not a capability this renderer opted into. It is a fact about what the
+	// packager already produces that was going unstated, and a player reading no
+	// tag has to assume the weaker thing: hlsreport's item 6 grades that silence
+	// as a Must Fix (OUT-10). The only way the tag could lie is a segmenter that
+	// stopped cutting on IDRs, which is a PKG-6 failure long before it is a
+	// playlist one.
+	playlist.SetIndependentSegments(true)
+
 	// The version is computed from what the document actually carries rather than
 	// asserted, so a tag added later cannot leave a playlist claiming a version
 	// that does not cover it — floored at what the renditions it points at need.

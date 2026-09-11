@@ -38,10 +38,13 @@ import (
 // for itself and nothing here is ever read. The record exists precisely where
 // the problem does.
 //
-// It is deliberately *not* an index of what is on the volume. The advertised
-// window still restarts at the live edge (OUT-8, user guide §9.3, #39): this
-// says which namespace the run continues in, and nothing about which positions
-// it may advertise.
+// It is deliberately *not* an index of what is on the volume, and it does not
+// need to be one. This record answers which namespace the run continues in; the
+// positions under that namespace answer for themselves, because every committed
+// pack carries its own index and CommittedPositions reads it (#119). Those are
+// two different questions with two different durable answers, and keeping them
+// apart is what lets a record that is missing or corrupt cost one resumption
+// rather than a window advertised over media nobody can name.
 
 // configurationRecordName is the record's file name. It sits at the ConfigID
 // level — a sibling of the namespace directories rather than a child of one,

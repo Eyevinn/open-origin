@@ -113,8 +113,9 @@ type Options struct {
 	Concealed ConcealRecorder
 
 	// GOPPolicy is what a segment whose media stopped short of its boundary is
-	// completed with (GEN-8). The zero value is PolicyShort, which is both the
-	// schema's default and the answer a caller that has said nothing wants.
+	// completed with (GEN-8). The zero value is PolicyShort, the answer a caller
+	// that has said nothing wants; the schema's default is pad (#89), and a
+	// declared channel states it.
 	GOPPolicy Policy
 
 	// Conceal supplies the frames PolicyPad and PolicySplice cover a shortfall
@@ -193,6 +194,24 @@ func (p *Packager) Push(gu timing.GridUnit) error {
 		return nil
 	}
 	return track.push(gu)
+}
+
+// OpenPosition reports the grid position this track is writing a segment for,
+// and whether it is writing one at all.
+//
+// It is the packager's only account of what it has in flight, and it exists for
+// the one caller that has to know: a channel asked to stop at its next boundary
+// needs the position it would otherwise cut in half (internal/channel's
+// boundaryStop). Nothing is opened, closed or advanced by asking — a track with
+// nothing open answers false, which is the same answer it gives for a track this
+// Configuration does not carry, because in both cases there is nothing here to
+// finish.
+func (p *Packager) OpenPosition(track api.TrackID) (int64, bool) {
+	fragmenter, declared := p.tracks[track]
+	if !declared || fragmenter.openSeg == noSegment {
+		return 0, false
+	}
+	return fragmenter.openSeg, true
 }
 
 // CheckDeadlines completes, short, any track whose open segment has run past
@@ -605,7 +624,11 @@ func (f *fragmenter) close() error {
 // once — a single row, which every renderer reads as a span still open and
 // extends to its own bound for that Configuration, and for a Configuration that
 // has ended that bound is the handover. Both roads state the same fact; a
-// Configuration that ended with nothing outstanding at all records nothing.
+// Configuration that ended with nothing outstanding at all records nothing. The
+// obligation that single row creates belongs to whoever resumes this ConfigID
+// over a surviving log rather than to this function: such a process must amend
+// any span left open here at its own handover, or the renderers will extend it
+// over the positions it goes on to produce.
 func (f *fragmenter) closeMissingSpan() error {
 	now := f.packager.clk.Now()
 	through := f.endingAt(now)

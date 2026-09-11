@@ -65,6 +65,57 @@ func (c *ScriptedClock) Advance(d time.Duration) time.Time {
 	return c.now
 }
 
+// AdvanceBetweenTicks moves the clock to an instant strictly inside the tick
+// interval every registered ticker is currently in — past the present instant,
+// short of the next tick of each of them — delivers nothing, and returns the new
+// time.
+//
+// Advance already accepts any duration, so an off-grid instant was always
+// expressible; what was missing is a caller that can reach one without first
+// working out where the grid is. That arithmetic lives here because the grid
+// does: a test that computed its own offset would have to know when each ticker
+// was handed out, and would start crossing ticks the moment a cadence changed.
+//
+// It matters because a threshold measured from an event can be indistinguishable
+// from one measured from the poll that notices it, whenever the event can only
+// land on a poll. Sink.starvationThreshold is d − d/2 against a d/2 poll cadence,
+// so under a clock that only ever stopped on the grid, a generation opening
+// always coincided with a poll and presence's seeded last-seen instant was worth
+// exactly nothing that the zero value was not (#63, #64). Every production
+// reconfiguration opens between two polls; this is how a test does.
+//
+// The tickers' own grid is untouched — next is not moved — so the cadence after
+// an off-grid advance is the cadence before it, which is what a real ticker does
+// while a Configuration opens underneath it.
+//
+// It panics when there is no such instant: with no ticker registered there is no
+// grid to be off, and a ticker due within a nanosecond leaves nowhere strictly
+// between. Both are a test asking for a case it has not set up, and discovering
+// that as a silently on-grid run is how #63's survivor happened in the first
+// place.
+func (c *ScriptedClock) AdvanceBetweenTicks() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if len(c.tickers) == 0 {
+		panic("timing: ScriptedClock.AdvanceBetweenTicks: no ticker registered, so there is no poll grid to be off")
+	}
+
+	gap := time.Duration(0)
+	for _, t := range c.tickers {
+		if until := t.next.Sub(c.now); gap == 0 || until < gap {
+			gap = until
+		}
+	}
+	if gap < 2*time.Nanosecond {
+		panic(fmt.Sprintf("timing: ScriptedClock.AdvanceBetweenTicks: the next tick is %v away, "+
+			"so there is no instant strictly between this one and it", gap))
+	}
+
+	c.now = c.now.Add(gap / 2)
+	return c.now
+}
+
 var (
 	_ Clock     = (*ScriptedClock)(nil)
 	_ Scheduler = (*ScriptedClock)(nil)

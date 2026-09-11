@@ -142,3 +142,60 @@ was writing reopens that partition's pack under the resumed namespace and trunca
 (`Spill.createLocked`, which settles the tier's books first for exactly this case). Up to one
 partition of the previous run's trailing positions is lost — ten seconds at the 2 s default — and
 they are positions no restarted node advertises in any case.
+
+## Addendum (2026-09-11): a resumed restart rebuilds its advertised window — #39's objection, answered
+
+**Status:** accepted. Implements issue #119; reverses the addendum above where it says rebuilding
+the advertised window from disk stays rejected, and removes the one cost that addendum accepted.
+
+#39 refused to advertise a restarted node's spilled window, and the refusal was about a *number*.
+`@timeShiftBufferDepth` is one MPD-level attribute and the retention floor is one integer per track,
+so a depth read off the store would have promised seekable range over every position between the
+oldest pack and the live edge — including the outage the restart is, and including whatever the
+previous run never spilled. There was no way to say "this much, but only for the positions the sweep
+found", so both manifests were clamped to the timeline this process had produced, and the surviving
+packs stayed fetchable by a URL somebody already held.
+
+**Three things have since made that sentence sayable, and none of them is a depth.** Every committed
+pack carries its own index of segment numbers, so what the volume holds is a *list of positions* and
+not an estimate (`Spill.CommittedPositions`, footer reads only). The startup sweep already opens each
+footer and adopts the committed packs as this tier's own (#57, #55). And #116 put them under the
+*live* ConfigID, so they are this Configuration's own content rather than a previous
+Configuration's.
+
+**The decision is that a resumed open seeds the writer from the volume.** The Configuration's
+published anchor is reached back to the lowest committed position across its tracks — both halves of
+the anchor move together (`timing.PullBackTo`, `PushPast`'s mirror), so the PTS→grid map is the
+identical function and no media is renumbered — each track's produced-through watermark is seeded at
+its own highest committed position, and every hole in between is recorded as a *closed*
+`api.SegmentsMissing` span: the outage between the runs, a rendition whose own packs start higher,
+and a leg that committed nothing at all. Nothing new is rendered. `internal/hls` already turns those
+spans into `EXT-X-GAP` inside one contiguous media-sequence run and `internal/dash` into
+`SegmentTimeline` breaks, and #39's handover clamp — which is read off the timeline rather than off
+the store — follows the handover down on its own. Both manifests therefore advertise one window by
+construction, and the depth is true of every position either document lists.
+
+It fires on a resumption decided against the volume's record and nowhere else. A **mint** — an
+edited declaration, no record, or a record describing a namespace the volume has moved past —
+inherits nothing and still begins at the live edge, which is what OUT-8 says about it. A resumption
+decided against a *surviving* log (HA-1) is also left alone: its window is already described by rows
+the renderers read, and seeding a second copy would state twice what is stated once. A store that
+cannot answer, or a volume that will not read, costs the rebuild and nothing else — the window then
+begins where the process did, which is what every restart did before this.
+
+**The truncate is gone, and it had to be.** The addendum above accepted losing up to one partition of
+the previous run's trailing positions, because a restart landing inside that partition reopened its
+pack with `O_TRUNC` and nothing advertised those positions anyway. They are advertised now, so the
+same truncate would take listed media off the volume. A resumed run that lands in a partition a
+committed pack already holds writes a second pack beside it — `{partition}.{n}.pack` — and the kept
+pack is left byte for byte as the previous run committed it. A partition is every pack that holds it:
+`Get` reads them in turn and eviction unlinks them together, so the quota, the sweep and ARC-2's
+whole-unit rule are unchanged. The one-way cost is a rollback: a volume this build has written is not
+fully readable by an earlier one, which classifies every `{partition}.{n}.pack` as `Foreign` — never
+read, never unlinked, and never counted against the quota.
+
+What "full" means after a restart is therefore: the configured window, minus the outage, minus
+whatever the previous run never committed — up to `max(10s, 5·d)` if it was killed rather than
+drained (#57 seals the open packs on a graceful stop, so a rolling deploy loses only the outage).
+Those appear as a gap *behind* the live edge, which a player skips, rather than as a window that
+grows from zero in front of it.

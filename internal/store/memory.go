@@ -315,6 +315,21 @@ func (m *Memory) HighestConfigID(channel api.ChannelID) (api.ConfigID, error) {
 	return m.durable.HighestConfigID(channel)
 }
 
+// CommittedPositions hands on the durable tier's answer: every grid position one
+// of a Configuration's tracks already has in a committed pack on the volume. A
+// tier chain with no local disk under it holds none, which is the literal truth
+// HighestConfigID answers zero with — a RAM-only node loses its bytes with the
+// process, so a restart inherits nothing to advertise.
+//
+// It reaches through m.durable and is deliberately not part of api.SegmentStore
+// for HighestConfigID's reasons, stated there.
+func (m *Memory) CommittedPositions(track api.TrackRef) ([]int64, error) {
+	if m.durable == nil {
+		return nil, nil
+	}
+	return m.durable.CommittedPositions(track)
+}
+
 // RecordConfiguration and ConfigurationRecord carry the resumption record
 // (resumption.go) through to the tier that has a volume to keep it on, and reach
 // through m.durable for HighestConfigID's reason: all three are statements about

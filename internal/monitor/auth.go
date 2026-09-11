@@ -143,6 +143,16 @@ func resolveSecret(ref config.SecretRef) (string, error) {
 // — it returns 0 immediately when the lengths differ — so comparing the raw
 // tokens would leak the expected token's length to anyone able to time a few
 // thousand requests. Two digests are always 32 bytes.
+//
+// That the comparison is constant-time is held by `make conventions`, not by a
+// test: swapping subtle.ConstantTimeCompare for bytes.Equal over the same two
+// digests leaves every test in this repository green, because constant time is
+// a timing property Go's testing cannot observe (#65, and the mutation register
+// in docs/internal/m2-operability-verification.md). The rule refuses, in this
+// file, a variable-time comparison helper, a == or != over a credential or its
+// digest, and a Verify that does not call subtle.ConstantTimeCompare at all. If
+// you are here to change this line, change the rule in the same commit or the
+// gate will tell you so.
 func (a *Auth) Verify(r *http.Request) (bool, string) {
 	if !a.required {
 		return true, ""

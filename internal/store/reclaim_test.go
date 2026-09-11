@@ -1,11 +1,14 @@
 package store
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -474,14 +477,15 @@ func TestAKeptPartitionLeavesOnTheOrdinaryWindowPolicy(t *testing.T) {
 	}
 }
 
-// TestAKeptPackThisRunOverwritesIsCountedOnce is the collision the crash makes
+// TestAPackWrittenBesideAKeptOneIsCountedOnce is the collision the crash makes
 // likely rather than rare. A node killed mid-partition is restarted seconds
-// later into the same partition, so createLocked opens the same path with
-// O_TRUNC — and if that path is one the sweep kept and counted, the bytes leave
-// the volume by a route the quota never sees. The ceiling would then overstate
-// for the life of the process, refusing packs over a volume with room, which is
-// the untracked-bytes defect run backwards.
-func TestAKeptPackThisRunOverwritesIsCountedOnce(t *testing.T) {
+// later into the same partition, and the sweep has already kept and counted the
+// pack that is there. Since #119 this run writes beside it rather than over it,
+// so the volume holds two files where the quota used to see one path — and a
+// ceiling that counted the kept bytes and then forgot to count the new ones, or
+// counted either twice, is the untracked-bytes defect in one direction or a node
+// refusing packs over a volume with room in the other.
+func TestAPackWrittenBesideAKeptOneIsCountedOnce(t *testing.T) {
 	dir := t.TempDir()
 	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
 
@@ -495,8 +499,8 @@ func TestAKeptPackThisRunOverwritesIsCountedOnce(t *testing.T) {
 	writeSegmentsFrom(t, openSession(t, memStore, 0), 0, 2*testPartition)
 
 	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {
-		t.Errorf("the tier counts %d bytes over a volume holding %d — the truncated pack's bytes are "+
-			"counted twice, or not at all", got, want)
+		t.Errorf("the tier counts %d bytes over a volume holding %d — the kept pack's bytes are "+
+			"counted twice, or the pack written beside it not at all", got, want)
 	}
 }
 
@@ -804,4 +808,203 @@ func TestOnlyAConfiguredChannelsFooterlessPackIsCountedAsUnfinished(t *testing.T
 			"because only that one is evidence of a run that did not drain",
 			done.Unfinished, done.UnfinishedBytes, live)
 	}
+}
+
+// TestTheCommittedPositionsOfANamespaceComeOffThePacksOwnIndexes is the reader
+// #119 rests on: a restarted node asking the volume which grid positions the
+// previous run actually committed under the namespace it has just resumed.
+//
+// The answer comes from each pack's own index and from nothing else, which is
+// the whole of why #39's objection no longer holds — a depth *number* could not
+// say "this much, but only for the positions the sweep found", and a list of
+// positions says exactly that. So the three things a namespace can hold are all
+// present here: two committed packs, a footer-less one between them (the file a
+// crash reliably leaves), and packs of a neighbouring namespace and a
+// neighbouring track that this answer must not borrow positions from.
+func TestTheCommittedPositionsOfANamespaceComeOffThePacksOwnIndexes(t *testing.T) {
+	const otherTrack = "a0"
+
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 2, testPartition)
+	seedPreviousRun(t, dir, string(channelA), "1", string(trackV0), 1)
+	seedCommittedPack(t, dir, string(channelA), "2", string(trackV0), 0, 3)
+	seedCommittedPack(t, dir, string(channelA), "1", otherTrack, 4, 2)
+
+	got, err := newSpillIn(t, dir).CommittedPositions(refFor(trackV0, 1))
+	if err != nil {
+		t.Fatalf("CommittedPositions: %v", err)
+	}
+
+	var want []int64
+	for seg := int64(0); seg < 4; seg++ {
+		want = append(want, seg)
+	}
+	for seg := int64(2 * testPartition); seg < 3*testPartition; seg++ {
+		want = append(want, seg)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the committed positions of ch-a/1/v0 are %v, want %v; a footer-less pack is a "+
+			"pack that never committed, and another namespace's or another track's positions are "+
+			"not this one's to advertise", got, want)
+	}
+}
+
+// TestARunResumingIntoAKeptPartitionWritesABesidePackAndLeavesTheKeptOneWhole
+// is #119's Decision 2, and it is the one the truncate made impossible.
+//
+// A node killed mid-partition is restarted seconds later into the same
+// partition. createLocked used to open the very path the sweep had just kept,
+// with O_TRUNC — measured at 5,220,398 bytes down to 1,613,607 in #116, and
+// accepted then because nothing published referenced those positions. #119
+// advertises them, so destroying them is destroying listed media. The resumed
+// run therefore opens a pack *beside* the kept one.
+//
+// The claim is four readings, because a second file per partition is only right
+// if every other part of the tier agrees it is there: the kept pack's bytes are
+// untouched (digest), both packs' positions are served by Get, EvictPartition
+// unlinks both, and the quota's total is what the volume actually holds at
+// every step.
+func TestARunResumingIntoAKeptPartitionWritesABesidePackAndLeavesTheKeptOneWhole(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 2)
+	kept := filepath.Join(dir, string(channelA), "1", string(trackV0), "0"+packSuffix)
+	before := digestOf(t, kept)
+
+	spill := newSpillWith(t, dir, 40*time.Second, 0, nil)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+
+	// Back into partition 0 at the position after the two the previous run
+	// committed, which is where a quick restart lands: positions do not overlap
+	// because a resumed run begins above the previous run's high.
+	memStore := memoryOver(spill, 40*time.Second)
+	session := openSession(t, memStore, 0)
+	writeSegmentsFrom(t, session, 2, 2*testPartition)
+
+	if got := digestOf(t, kept); got != before {
+		t.Errorf("the pack the sweep kept is no longer the bytes the previous run committed; a " +
+			"resumed run must write beside it, because the positions in it are now advertised and " +
+			"a listed position that 404s is worse than one that was never listed")
+	}
+	ref := refFor(trackV0, 1)
+	for seg := int64(0); seg < 4; seg++ {
+		got, err := spill.Get(ref, seg)
+		if want := bytesFor(seg); err != nil || string(got) != string(want) {
+			t.Errorf("position %d reads back as %q, %v; want %q and no error — both packs of a "+
+				"partition are the partition", seg, got, err, want)
+		}
+	}
+	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("the tier counts %d bytes over a volume holding %d; a pack beside a kept one is "+
+			"two files the quota has to know about", got, want)
+	}
+
+	// The next start has to see both packs as packs. A sweep that read
+	// `0.1.pack` as a stranger would count it Foreign at every start for the
+	// life of the volume, never unlink it, and never credit it — which is the
+	// untracked-bytes defect arriving through the one file name this change
+	// introduced.
+	sealedSpill(t, spill)
+	next, err := newSpillIn(t, dir).ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("the next start's ReclaimPreviousRuns: %v", err)
+	}
+	// Three: the pack the first run left in partition 0, the one this run wrote
+	// beside it, and the one this run rolled into for partition 1.
+	if next.Kept != 3 || next.Foreign != 0 || next.Packs != 0 {
+		t.Errorf("the next start kept %d packs, reclaimed %d and left %d foreign; want both packs "+
+			"of partition 0 and the one of partition 1 kept, and nothing strange on the volume",
+			next.Kept, next.Packs, next.Foreign)
+	}
+
+	if err := spill.EvictPartition(ref, 0); err != nil {
+		t.Fatalf("EvictPartition(0): %v", err)
+	}
+	if exists(t, kept) {
+		t.Error("the kept pack outlived the eviction of its own partition; ARC-2 evicts whole " +
+			"partitions, and a partition is every pack that holds it")
+	}
+	if got, want := spill.quotaTotal(), onTheVolume(t, dir); got != want {
+		t.Errorf("after evicting partition 0 the tier counts %d bytes over a volume holding %d; "+
+			"both packs' bytes have to be credited back", got, want)
+	}
+}
+
+// TestAResumedRunWritesBesideACommittedPackTheSweepDidNotKeep is the same claim
+// one step further out: the file's own footer decides, not this tier's books.
+//
+// A segdir with no marker is *adopted* rather than swept — nothing is kept,
+// nothing is counted (adoptUnmarkedLocked) — and that is the first start of this
+// build on a volume fluxpackr has used before. But the two readers that decide
+// what a resumed run advertises do not consult the kept books at all:
+// CommittedPositions reads the track directory, and the resumption record is
+// matched off `.configuration`. So on exactly that volume the run advertises the
+// previous window and used to O_TRUNC the pack holding it — 404s inside the
+// window it had just listed, which is the failure #119 exists to remove.
+func TestAResumedRunWritesBesideACommittedPackTheSweepDidNotKeep(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 2)
+	committed := filepath.Join(dir, string(channelA), "1", string(trackV0), "0"+packSuffix)
+	before := digestOf(t, committed)
+	// The marker goes away *after* the pack is seeded, because seedCommittedPack
+	// writes one: what is being staged is a volume a previous build left, which
+	// is a volume with packs and no marker.
+	if err := os.Remove(filepath.Join(dir, segDirMarker)); err != nil {
+		t.Fatalf("removing the marker: %v", err)
+	}
+
+	spill := newSpillIn(t, dir)
+	adopted, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA})
+	if err != nil {
+		t.Fatalf("ReclaimPreviousRuns: %v", err)
+	}
+	if !adopted.Adopted || adopted.Kept != 0 {
+		t.Fatalf("the unmarked volume was swept rather than adopted (adopted=%v kept=%d); the whole "+
+			"point of this case is a committed pack the kept books do not know about",
+			adopted.Adopted, adopted.Kept)
+	}
+
+	memStore := memoryOver(spill, 40*time.Second)
+	session := openSession(t, memStore, 0)
+	writeSegmentsFrom(t, session, 2, 2*testPartition)
+
+	if got := digestOf(t, committed); got != before {
+		t.Errorf("the committed pack was truncated by the run that resumed into its partition; a "+
+			"file with a footer is media somebody may already hold a URL for, whether or not this "+
+			"tier's books remember keeping it (digest %s, was %s)", got, before)
+	}
+	ref := refFor(trackV0, 1)
+	for seg := int64(0); seg < 4; seg++ {
+		got, getErr := spill.Get(ref, seg)
+		if want := bytesFor(seg); getErr != nil || string(got) != string(want) {
+			t.Errorf("position %d reads back as %q, %v; want %q and no error — both packs of a "+
+				"partition are the partition, however the second one came to be written",
+				seg, got, getErr, want)
+		}
+	}
+}
+
+// sealedSpill footers whatever this tier still has open, which is what a process
+// stopping on purpose does (#57) and what makes its last partition readable by
+// the next one.
+func sealedSpill(t *testing.T, spill *Spill) {
+	t.Helper()
+
+	if _, err := spill.CommitOpenPacks(t.Context()); err != nil {
+		t.Fatalf("CommitOpenPacks: %v", err)
+	}
+}
+
+// digestOf is one file's content hash: what a test compares across a restart to
+// ask whether bytes a client may still be holding a URL for survived it.
+func digestOf(t *testing.T, path string) string {
+	t.Helper()
+
+	body, err := os.ReadFile(path) //nolint:gosec // a path the test built under its own t.TempDir
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(body))
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -420,4 +421,74 @@ func TestTheHubReportsTheGenerationItIsRunning(t *testing.T) {
 		t.Error("the hub is still reading the previous generation after a reconcile")
 	}
 	stopHub(t, channels)
+}
+
+// TestAReapplyStopsAtOnceRatherThanAtAPositionBoundary is the line between the
+// node's two stops.
+//
+// NFR-13's graceful stop belongs to the node drain: a process going away lets
+// each channel finish the segment it is writing, because nobody else will. A
+// reapply is not that. It removes a channel, which has no successor to finish
+// the position for, or it rebuilds one, which is a reconfiguration one level up
+// — and Sink.closeForReconfigure already answers that question the other way.
+//
+// The cost of getting it wrong is the reason this is a test rather than a
+// comment: Reconcile stops channels one after another, inside the one drain
+// budget the node has (cmd/fluxpackr's serve loop), so a boundary wait here
+// would cost a segment duration per edited channel and then spend what was left
+// failing the ones behind it — a cascade of "channel did not finish draining"
+// on a routine SIGHUP.
+func TestAReapplyStopsAtOnceRatherThanAtAPositionBoundary(t *testing.T) {
+	var asked atomic.Bool
+	stages := func(o StageOptions) (Source, Sink) {
+		source, _ := NullStages(o)
+		sink := func(ctx context.Context, in <-chan api.MediaUnit, events <-chan api.SourceEvent) error {
+			// Deaf to the boundary request, like every stage that has nothing
+			// in flight to finish — and like the real sink when its input has
+			// already gone. What it records is which request stopped it.
+			for {
+				select {
+				case <-ctx.Done():
+					select {
+					case <-o.Graceful:
+						asked.Store(true)
+					default:
+					}
+					return nil
+				case <-events:
+				case <-in:
+				}
+			}
+		}
+		return source, sink
+	}
+
+	channels := New(Options{
+		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1h"`),
+		Clock:  scriptedClock(),
+		Logger: discardLogger(),
+		Stages: stages,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+
+	// Ample, so a reapply that waited for a boundary would be caught by the
+	// assertions below rather than by this deadline.
+	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	plan := channels.Reconcile(reconcile, mustLoad(t, `channels: {}`))
+
+	if len(plan) != 1 || plan[0].Action != ReconcileStop {
+		t.Fatalf("the plan is %+v, want one stop", plan)
+	}
+	if asked.Load() {
+		t.Error("a reapply asked the channel to stop at its next position boundary. That request is " +
+			"the node drain's (NFR-13): a reapply has nobody to finish the position for, and its stops " +
+			"run one after another inside one drain budget")
+	}
+	if states := channels.Snapshot(); len(states) != 0 {
+		t.Errorf("the removed channel is still in the snapshot: %+v", states)
+	}
 }

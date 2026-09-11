@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +86,23 @@ const (
 // is not a playable file and naming it as if it were invites someone to hand
 // one to ffmpeg and file a bug.
 const packSuffix = ".pack"
+
+// A pack file is named `{partition}.pack`, and a partition that has been
+// written by more than one run of this node holds `{partition}.1.pack`,
+// `{partition}.2.pack` and so on beside it — one further name per further run.
+//
+// The second form exists for exactly one event: a node restarted into the
+// partition it was killed in, resuming the namespace it left (#116). The
+// previous run's pack for that partition is committed, kept by the sweep, and —
+// since #119 — advertised, so this run may not reopen it. It writes beside it
+// instead (createLocked), the two packs hold disjoint positions because a
+// resumed run begins above the previous run's high, and a partition is every
+// pack that holds it: Get reads them in turn and EvictPartition unlinks them
+// together.
+//
+// The partition is still the leading component of every name, which is what
+// keeps the sweep's own reading of the volume a matter of parsing a file name
+// (packFileName) rather than of holding an index.
 
 // ErrPackCorrupt reports a pack that committed — its footer is present and its
 // magic matches — and then failed to read back. It is deliberately not
@@ -172,6 +190,25 @@ type Spill struct {
 	// — still leave on the first eviction any other leg of that channel takes,
 	// instead of pinning its bytes until the process dies.
 	kept map[string][]keptPack
+	// keptGone is the channel-wide half of contiguous: the first partition at
+	// or above which a previous run's packs may still be on the volume, keyed
+	// the way kept is. dropKeptLocked raises it as it unlinks.
+	//
+	// It exists because the two halves of an eviction have different scopes and
+	// always did. EvictPartition raises contiguous for the one track it was
+	// called for, while dropKeptLocked unlinks the kept packs of *every* track
+	// of the channel at or below that partition — so a second leg's floor went
+	// on reporting a depth reaching down into media that had just been removed,
+	// until that leg's own janitor happened to run. That was invisible while
+	// nothing advertised a resumed window and is a playlist listing bytes the
+	// volume no longer has now that something does (#119).
+	//
+	// It is channel-wide for dropKeptLocked's own reason — a partition is the
+	// same interval of seconds on every track — and the cost of that scope is
+	// one partition of under-reported depth for a leg whose own pack for the
+	// partition is still there, which is the direction a floor is allowed to be
+	// wrong in and lasts until that leg's next roll.
+	keptGone map[string]int64
 }
 
 // pack is one partition's file while it is being written.
@@ -225,6 +262,7 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 		resident:   make(map[trackKey]int64),
 		contiguous: make(map[trackKey]int64),
 		kept:       make(map[string][]keptPack),
+		keptGone:   make(map[string]int64),
 	}, nil
 }
 
@@ -305,25 +343,56 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 	if !spilling {
 		return nil, s.missing(track, seg)
 	}
-	path := s.packPath(track, partitionOf(seg, k))
+	partition := partitionOf(seg, k)
+	path := s.packPath(track, partition)
 
+	data, found, err := segmentFromPack(path, seg)
+	if found || err != nil {
+		return data, err
+	}
+
+	// The partition's own name did not answer, so this is either a genuine miss
+	// or a partition a resumed run wrote a second pack for (#119). The
+	// directory is read only on that path, which keeps the cost of every
+	// ordinary read exactly what it was — one open and one footer — and pays a
+	// ReadDir of one track's directory, tens of entries wide, on a miss.
+	beside, err := besidePacks(filepath.Dir(path), partition)
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range beside {
+		data, found, err = segmentFromPack(other, seg)
+		if found || err != nil {
+			return data, err
+		}
+	}
+	return nil, s.missing(track, seg)
+}
+
+// segmentFromPack reads one position out of one pack file, and reports whether
+// that pack held it. A pack that is absent, or present with no committed
+// footer, or committed without this position in its index, is "not here" rather
+// than an error: each is a position the caller should look for elsewhere or
+// answer ErrNotFound for. A pack that committed and then does not read back is
+// ErrPackCorrupt (Decision 13).
+func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 	file, err := os.Open(path) //nolint:gosec // the path is built from validated ids, not from a request
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, s.missing(track, seg)
+			return nil, false, nil
 		}
-		return nil, fmt.Errorf("store: opening pack %s: %w", path, err)
+		return nil, false, fmt.Errorf("store: opening pack %s: %w", path, err)
 	}
 	defer file.Close() //nolint:errcheck // a read-only handle has nothing to report on close
 
 	index, committed, err := readPackIndex(file)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("store: pack %s: %w", path, err)
+		return nil, false, fmt.Errorf("store: pack %s: %w", path, err)
 	case !committed:
 		// Still being written, or a crash left it half-done. Either way this
 		// position is one the ring still holds or one that is genuinely gone.
-		return nil, s.missing(track, seg)
+		return nil, false, nil
 	}
 
 	for _, entry := range index {
@@ -332,12 +401,12 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 		}
 		data := make([]byte, entry.length)
 		if _, readErr := file.ReadAt(data, entry.offset); readErr != nil {
-			return nil, fmt.Errorf("store: pack %s: segment %d at [%d,+%d): %w: %w",
+			return nil, false, fmt.Errorf("store: pack %s: segment %d at [%d,+%d): %w: %w",
 				path, seg, entry.offset, entry.length, readErr, ErrPackCorrupt)
 		}
-		return data, nil
+		return data, true, nil
 	}
-	return nil, s.missing(track, seg)
+	return nil, false, nil
 }
 
 // EvictPartition unlinks one partition's pack — the disk half of ARC-2's whole
@@ -381,18 +450,35 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 		return nil
 	}
 
+	// Every pack that holds the partition, not only the one at its own name: a
+	// run that resumed into a partition a previous run had committed wrote a
+	// second pack beside it (#119), and a partition leaves the window whole
+	// (ARC-2). dropKeptLocked above has already taken the previous run's packs;
+	// what is left here is this run's.
 	path := s.packPath(track, partition)
-	info, err := os.Stat(path)
+	beside, err := besidePacks(filepath.Dir(path), partition)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+		return err
+	}
+	for _, victim := range append([]string{path}, beside...) {
+		if s.keptAtLocked(track.Channel, victim) {
+			// Still on the kept books, which means dropKeptLocked could not
+			// unlink it. Crediting it here as well would take its bytes off the
+			// total twice; the next sweep past this partition tries again.
+			continue
 		}
-		return fmt.Errorf("store: measuring pack %s before evicting it: %w", path, err)
+		info, statErr := os.Stat(victim)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("store: measuring pack %s before evicting it: %w", victim, statErr)
+		}
+		if removeErr := os.Remove(victim); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return fmt.Errorf("store: evicting pack %s: %w", victim, removeErr)
+		}
+		s.credit(key, -info.Size())
 	}
-	if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-		return fmt.Errorf("store: evicting pack %s: %w", path, removeErr)
-	}
-	s.credit(key, -info.Size())
 	s.report(track)
 	return nil
 }
@@ -488,7 +574,11 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 func (s *Spill) ContiguousFrom(track api.TrackRef) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.contiguous[keyOf(track)]
+	// The higher of this track's own cursor and the channel's kept-pack floor:
+	// a previous run's packs leave for the whole channel at once (see keptGone),
+	// so a track whose own janitor has not run since is not holding what they
+	// held.
+	return max(s.contiguous[keyOf(track)], s.keptGone[pathComponent(string(track.Channel))])
 }
 
 // raiseContiguousLocked moves the cursor up and never down. Monotonic because
@@ -524,6 +614,15 @@ func (s *Spill) dropKeptLocked(channel api.ChannelID, through int64) {
 		return
 	}
 
+	// Before the unlinks rather than after them, and whether or not each one
+	// succeeds: this says what this tier will no longer serve, and a pack whose
+	// unlink failed is one whose bytes are leaving on the next sweep past this
+	// partition. A floor that waited for the filesystem would advertise media
+	// over a file the tier has already stopped standing behind.
+	if through+1 > s.keptGone[name] {
+		s.keptGone[name] = through + 1
+	}
+
 	remaining := packs[:0]
 	for _, p := range packs {
 		if p.partition > through {
@@ -552,26 +651,41 @@ func (s *Spill) dropKeptLocked(channel api.ChannelID, through int64) {
 	s.kept[name] = remaining
 }
 
-// forgetKeptLocked takes one kept pack off the books without unlinking it,
-// because the caller is about to destroy its bytes by another route — O_TRUNC on
-// the same path. It is a no-op for every path this tier did not keep, which is
-// every path on a node that started on an empty volume.
-func (s *Spill) forgetKeptLocked(channel api.ChannelID, path string) {
-	name := pathComponent(string(channel))
-	packs := s.kept[name]
-	for i, p := range packs {
-		if p.path != path {
-			continue
-		}
-		s.creditTotalLocked(-p.bytes)
-		packs = append(packs[:i], packs[i+1:]...)
-		if len(packs) == 0 {
-			delete(s.kept, name)
-			return
-		}
-		s.kept[name] = packs
-		return
+// occupiedLocked reports whether one pack path holds a file this run must step
+// past rather than truncate: either the startup sweep kept it, or the file
+// itself carries a commit footer.
+//
+// The second half is what makes createLocked's "debris" true by construction
+// rather than by this tier's bookkeeping, and the difference is a whole failure
+// mode. A segdir with no marker is adopted and keeps nothing (reclaim.go's
+// adoptUnmarkedLocked), while the two readers that decide what a resumed run
+// advertises read the volume directly — CommittedPositions walks the track
+// directory, and the resumption record is matched off `.configuration`. On such
+// a volume the kept books are empty and the window is advertised anyway, so a
+// kept-books-only check truncates the pack the manifest has just listed.
+//
+// A file that will not read at all is not occupied. The OpenFile below fails for
+// whatever reason this read did and the partition is refused, which is an answer;
+// stepping past an error that repeats at every name would be a loop under s.mu.
+func (s *Spill) occupiedLocked(channel api.ChannelID, path string) bool {
+	if s.keptAtLocked(channel, path) {
+		return true
 	}
+	committed, err := packCommitted(path)
+	return err == nil && committed
+}
+
+// keptAtLocked reports whether one path is a pack this tier took over from a
+// previous run and has not yet unlinked. It is the one question the write side
+// asks of the kept books: a path that answers yes is media this run must leave
+// exactly where it is.
+func (s *Spill) keptAtLocked(channel api.ChannelID, path string) bool {
+	for _, p := range s.kept[pathComponent(string(channel))] {
+		if p.path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // creditTotalLocked moves the node total on its own, for the bytes that have no
@@ -599,23 +713,34 @@ func (s *Spill) gridFor(channel api.ChannelID) (int64, bool) {
 }
 
 // createLocked opens a new pack file, creating its namespace directories. It
-// truncates: a file already at this path is a previous run's pack under a
-// namespace this run has reused, and appending this run's segments after it
-// would produce a pack whose index disagrees with its bytes.
+// truncates: a file already at this path is debris — a *footerless* pack, which
+// is the only thing a previous run leaves that nothing can read — and appending
+// this run's segments after it would produce a pack whose index disagrees with
+// its bytes.
 //
-// Which means the truncate can land on a pack startup kept and counted — the
-// partition that was open when the node was killed rolls into a committed one
-// under the same path if the restart is quick enough — so the books are settled
-// before the handle is opened. Without that, O_TRUNC would free the bytes on the
-// volume while the quota went on counting them, which is the untracked-bytes
-// defect run backwards: a ceiling that overstates until the process exits, and a
-// node refusing packs over a volume that has room.
+// **Except a pack that committed**, which is the one file on the volume that
+// this run must not destroy. A node killed mid-partition and restarted into the
+// same partition lands on exactly that path: the previous run's pack rolled into
+// a committed one there, and since #119 the positions in it are advertised by
+// both manifests rather than merely fetchable. Truncating would take listed
+// media off the volume — measured at 5,220,398 bytes down to 1,613,607 in #116,
+// accepted then and not accepted now. So this run writes *beside* it, at the
+// next free name for the partition, and the committed pack is left byte for byte
+// as the previous run wrote it.
+//
+// Which is also why nothing is taken off the kept books here any more. The
+// truncate used to free bytes the quota went on counting unless they were
+// credited back first; a path that is never truncated needs no such settling,
+// and the kept pack leaves the books the one way it can now — unlinked by
+// dropKeptLocked when the window passes it.
 func (s *Spill) createLocked(track api.TrackRef, partition int64) (*pack, error) {
 	path := s.packPath(track, partition)
 	if err := os.MkdirAll(filepath.Dir(path), spillDirMode); err != nil {
 		return nil, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
-	s.forgetKeptLocked(track.Channel, path)
+	for beside := 1; s.occupiedLocked(track.Channel, path); beside++ {
+		path = s.packPathBeside(track, partition, beside)
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, spillFileMode) //nolint:gosec // see Get
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w", path, err)
@@ -762,13 +887,89 @@ func (s *Spill) missing(track api.TrackRef, seg int64) error {
 // — but it is the boundary that makes a traversal impossible to reach *through*
 // this tier even if config validation ever loosens, and it costs one function.
 func (s *Spill) packPath(track api.TrackRef, partition int64) string {
+	return filepath.Join(s.trackDir(track), fmt.Sprintf("%d%s", partition, packSuffix))
+}
+
+// packPathBeside is the name of the beside-th further pack of one partition —
+// `{partition}.{beside}.pack`, beside ≥ 1 — which only a run that resumed into a
+// partition a previous run had already committed one for ever opens.
+func (s *Spill) packPathBeside(track api.TrackRef, partition int64, beside int) string {
+	return filepath.Join(s.trackDir(track), fmt.Sprintf("%d.%d%s", partition, beside, packSuffix))
+}
+
+// trackDir is the directory every pack of one {channel, configID, track} lives
+// in.
+func (s *Spill) trackDir(track api.TrackRef) string {
 	return filepath.Join(
 		s.dir,
 		pathComponent(string(track.Channel)),
 		fmt.Sprintf("%d", track.ConfigID),
 		pathComponent(string(track.Track)),
-		fmt.Sprintf("%d%s", partition, packSuffix),
 	)
+}
+
+// besidePacks is every further pack of one partition in a track's directory,
+// in name order. It is a directory read and is called only where one is
+// affordable: a Get the partition's own name did not answer, and an eviction,
+// which is already a sequence of unlinks.
+//
+// A missing directory is no packs and no error, which is every namespace on a
+// fresh volume.
+func besidePacks(dir string, partition int64) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("store: reading %s for the packs of partition %d: %w", dir, partition, err)
+	}
+
+	var beside []string
+	for _, entry := range entries {
+		held, numbered, ok := packFileName(entry)
+		if !ok || !numbered || held != partition {
+			continue
+		}
+		beside = append(beside, filepath.Join(dir, entry.Name()))
+	}
+	return beside, nil
+}
+
+// packFileName reads a directory entry as a pack file: the partition it holds,
+// whether it is one of the further packs of that partition, and whether it is a
+// pack this tier could have written at all.
+//
+// A pack is a regular file — not a symlink, not a device, not a directory
+// ending in ".pack" — named `{partition}.pack` or `{partition}.{beside}.pack`
+// with both components rendered exactly as this tier renders an integer.
+//
+// It deliberately does not require a committed footer, and that is a statement
+// about *shape* rather than about fate: whether a pack is unlinked or kept is
+// decided by the sweep, which reads the footer, and this function's job is only
+// to say whether the file is one packPath could have produced. Folding the
+// footer check in here would leave a crash's half-written pack — the one file a
+// crash reliably produces — classified as a stranger, which means never
+// unlinked and counted as Foreign on every start for the life of the volume.
+func packFileName(entry os.DirEntry) (partition int64, numbered, ok bool) {
+	if !entry.Type().IsRegular() {
+		return 0, false, false
+	}
+	name := entry.Name()
+	if !strings.HasSuffix(name, packSuffix) {
+		return 0, false, false
+	}
+	held, beside, hasBeside := strings.Cut(strings.TrimSuffix(name, packSuffix), ".")
+	if !isDecimalName(held) {
+		return 0, false, false
+	}
+	if hasBeside && (!isDecimalName(beside) || beside == "0") {
+		return 0, false, false
+	}
+	value, err := strconv.ParseInt(held, 10, 64)
+	if err != nil {
+		return 0, false, false
+	}
+	return value, hasBeside, true
 }
 
 // pathComponent reduces one id to a single safe path element. Anything that is

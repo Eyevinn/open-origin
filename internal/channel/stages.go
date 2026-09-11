@@ -206,6 +206,7 @@ func Stages(o Options) hub.Stages {
 			Store:           o.Store,
 			Timeline:        o.Timeline,
 			Clock:           stage.Clock,
+			Graceful:        stage.Graceful,
 			Tracks:          declaredTracks(stage.Config),
 			SegmentDuration: stage.Config.SegmentDuration.Duration(),
 			ChunkDuration:   stage.Config.ChunkDuration.Duration(),

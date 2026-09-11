@@ -32,9 +32,10 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > #27); all are fixed. The one row still open in the record is the automated browser lane, where
 > hls.js froze on 2 of 9 live→filler→live transits before #70 and has not been re-measured since.
 > **Listed on the M2 roadmap line and not shipped:** Clear Key (DRM-5), deferred to M4 to land
-> beside CPIX and cbcs; the HLS authoring-spec items OUT-10/OUT-11 (`EXT-X-INDEPENDENT-SEGMENTS`,
-> `LANGUAGE`), still `hlsreport` advisories; and config editing in the operator page (MON-3's second
-> half). What M2 leaves open is on the M3 milestone.
+> beside CPIX and cbcs; and config editing in the operator page (MON-3's second half). The HLS
+> authoring-spec items OUT-10 (`EXT-X-INDEPENDENT-SEGMENTS`, `LANGUAGE`) and OUT-11 (negotiated gzip
+> on manifests) were owed from M2 and landed in M3, as #87 and #88. What M2 leaves open is on the M3
+> milestone.
 > Not yet built: AV1 slate (deferred past M3 — `hiav1` is still unpublished, re-verified 2026-09-09),
 > SRT/eRTMP/CMAF-Ingest (M3), DRM (M4), ads, subtitles, low latency, FAST, multi-node HA, MoQ. **HEVC slate arrived in M3, and every generated HEVC picture carries a
 > Time Code SEI** stating its grid position, so a monitoring probe reads a frame-accurate timecode
@@ -99,7 +100,8 @@ curl -i localhost:8081/metrics      # 404 — /metrics is never on the public po
 
 `SIGHUP` re-reads the file, validates the whole document, and reconciles the running channels per
 channel — an invalid edit changes nothing and a valid edit to one channel does not touch the others.
-`SIGTERM` fails readiness first, then drains within `listeners.drainTimeout`.
+`SIGTERM` fails readiness first, then drains within `listeners.drainTimeout` — open responses
+finish, and each channel completes the segment it was writing before it stops.
 
 Every configuration in [`examples/`](examples/) is a working document with its own commentary, and all
 of them are loaded by the test suite so a schema change that breaks one breaks the build:

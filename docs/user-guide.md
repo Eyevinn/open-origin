@@ -118,10 +118,14 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   measure. Both are player-side behaviours.
 - A ladder whose legs have different frame rates is served, but every variant *declares* the
   anchoring leg's rate.
-- Apple's stricter authoring-spec report (`hlsreport`) still lists four advisories: no I-frame
-  playlist, no gzip on playlists, no `EXT-X-INDEPENDENT-SEGMENTS`, and no `LANGUAGE` unless you
-  declare one in config. Also, for about three seconds after a channel opens, the multivariant
-  playlist has no `AVERAGE-BANDWIDTH` yet — the first segments have to be measured before the
+- Apple's stricter authoring-spec report (`hlsreport`) still lists one advisory this build does not
+  close: no I-frame playlist. The multivariant playlist now carries `EXT-X-INDEPENDENT-SEGMENTS`,
+  which states what the segmenter already guarantees — every segment opens on an IDR — and `LANGUAGE`
+  appears on `EXT-X-MEDIA` whenever you declare one in config. A track you declared no language for
+  still carries none, and that is deliberate: the placeholder `"und"` is what Apple's validator
+  refuses. Gzip on playlists is no longer among the advisories either — the origin negotiates it,
+  section 8. Also, for about three seconds after a channel opens, the multivariant playlist has no
+  `AVERAGE-BANDWIDTH` yet — the first segments have to be measured before the
   attribute can appear, so a client that reads the playlist in that window and never again will
   not see it.
 - **hls.js has frozen on a live→filler→live transit, 2 of 9 runs**, with no fatal error reported,
@@ -218,8 +222,11 @@ curl -s localhost:8081/channels/demo/dash/manifest.mpd   # DASH manifest
 ffplay 'http://127.0.0.1:8081/channels/demo/hls/index.m3u8'
 ```
 
-**Stop it** with Ctrl-C / `SIGTERM`: the node fails readiness first, then drains open requests
-within `listeners.drainTimeout` before exiting.
+**Stop it** with Ctrl-C / `SIGTERM`: the node fails readiness first, then drains open requests and
+lets each channel finish the segment it is writing — so the last position a player fetches is a whole
+one — within `listeners.drainTimeout` before exiting. Expect the stop to take up to one segment
+duration for that reason; a deadline shorter than that is honoured, and the position is cut short
+instead.
 
 ## 4. Watching it in a real browser
 
@@ -1325,6 +1332,25 @@ refuses a window too short to hold two cycles.
 | `:8080` (control) | operators only | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `/` (the UI), `/ui.css`, `/preview.jpg` |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s` |
 
+**Compression on the public port is negotiated, and only for the documents.** A player or CDN that
+sends `Accept-Encoding: gzip` gets the MPD, the timeline MPD, the multivariant playlist and every
+media playlist back `Content-Encoding: gzip`; one that sends nothing, or `gzip;q=0`, gets the same
+bytes uncompressed. All four documents carry `Vary: Accept-Encoding` either way, so a cache in front
+cannot hand a compressed body to a client that did not ask for one.
+
+Init and media segments are **never** compressed, even when the same client offers gzip on the same
+connection. They are already compressed, so the CPU would be spent per request for nothing — and an
+encoded segment is no longer byte-addressable, which would break range requests and defeat CDN range
+caching. If you put a reverse proxy or a CDN in front of the origin, configure it the same way:
+compress by content type, never by listener.
+
+```sh
+curl -sD- -o /dev/null -H 'Accept-Encoding: gzip' \
+  localhost:8081/channels/demo/hls/index.m3u8          # Content-Encoding: gzip
+curl -sD- -o /dev/null -H 'Accept-Encoding: gzip' \
+  localhost:8081/channels/demo/1/v720/init-1.mp4       # no Content-Encoding, by design
+```
+
 **Opening the UI.** Everything on `:8080` except `/healthz` needs the bearer token when one is
 configured, and that includes the UI page, its stylesheet and its thumbnails. A browser cannot supply
 a bearer token on its own — there is no login page and no `?token=` — so either bind the control
@@ -1416,19 +1442,21 @@ one node's: point two nodes at the same `segdir` for the same channel and the se
 first's live namespace instead of taking one of its own, and writes over packs the first is still
 serving (§9.4).
 
-One cost is worth knowing before it surprises anyone. A restart quick enough to land inside the
-partition the previous run was writing when it stopped reopens that partition's pack and writes its
-own segments into it, so the positions the old run put there are gone — bounded at one partition
-(ten seconds at the 2 s default, `max(10s, 5·d)`), correctly accounted for against `segdirQuota`
-throughout, and confined to positions the restarted node does not advertise in any case.
+A restart quick enough to land inside the partition the previous run was writing used to reopen that
+partition's pack and write its own segments into it, losing up to ten seconds of the old run at the
+2 s default. It does not any more: the resumed run writes a second pack beside the kept one
+(`{partition}.1.pack`), the kept pack is left byte for byte as it was committed, and a partition
+still leaves the volume whole — every pack that holds it is unlinked together. Those positions are
+advertised now, which is what makes overwriting them a real loss rather than a bookkeeping one.
 
-What all of that buys is the bytes and not the advertised window, which is §9.3's distinction and
-the one an operator plans a deploy around.
+What all of that buys is the bytes **and**, on a restart that resumes, the advertised window with
+them. That is §9.3's distinction and the one an operator plans a deploy around.
 
 ### 9.3 What a player actually sees
 
 **A restart is four states to a player, not one stall.** Measured by polling the media playlist
-every 100 ms from the instant the node was relaunched, three consecutive runs:
+every 100 ms from the instant the node was relaunched, three consecutive runs, on a channel with no
+`segdir`:
 
 | From the relaunch | What a playlist request gets |
 |---|---|
@@ -1437,15 +1465,24 @@ every 100 ms from the instant the node was relaunched, three consecutive runs:
 | 1–3 s | `200`, correct header, `EXT-X-MEDIA-SEQUENCE` at the recomputed live-edge number, **zero segments** |
 | 3 s+ | `200`, one segment, then two, then three — one per segment duration until the window is whole |
 
-The third run shifted every boundary by a second; nothing else varied. **That second is a `404`, and
+The third run shifted every boundary by a second; nothing else varied. **With `segdir` configured
+and a declaration that did not change, the fourth state is different**: the first populated playlist
+is not one segment growing to a window, it is the window the volume already holds — media sequence
+at the oldest committed position, `EXT-X-GAP` over the seconds the restart itself cost, and the new
+positions arriving on the end of it. The first two states are unchanged, because they are about a
+process coming up and not about what it has to say once it has; the third does not occur, because
+the first `200` already carries the inherited window — measured by hand on 2026-09-11, `404` at
++0.3 s and a thirty-position playlist with `EXT-X-GAP` at +1.6 s, never a `200` with no segments —
+so a client has a conformant start position at once. **That second is a `404`, and
 the channel exists.** The read side answers it because no Configuration is in force at the view
 instant yet, which is the same answer a channel nobody ever configured gets — from the read side it
 is the same fact, and a client already playing the channel is the case that answer does not fit. A
 correct `availabilityStartTime` over an empty timeline is not a successful restart either, which is
 why the tests below check that the advertised positions arrive and fetch, not only that the header is
-right. Nor does the fourth state end the wait: a client is told not to start less than three target
-durations from the end, so against `TARGETDURATION:2` the playlist offers no conformant start
-position until it holds three segments — roughly 6 s from the origin's return.
+right. Nor, on a node without `segdir` or across an edited declaration, does the fourth state end
+the wait: a client is told not to start less than three target durations from the end, so against
+`TARGETDURATION:2` the playlist offers no conformant start position until it holds three segments —
+roughly 6 s from the origin's return. A restart that resumes skips that wait with the third state.
 
 **Whether a player rides that out is the player's own policy, and they differ.** Safari's native HLS
 engine keeps asking and resumes on its own within a few seconds, which is the useful control: the
@@ -1466,40 +1503,52 @@ after a fatal network error rather than leaving the instance where the error lef
 (`recoverMediaError()` is the media-side counterpart). `hack/player`'s page does neither, which is
 why a player in that tab never comes back on its own and a hard reload brings it straight back.
 
-**A request into the DVR window is where `segdir` decides the answer, and it decides it for the
-bytes rather than for the manifest.** Without it, a URL a player held from before the restart is a
-`404`: the bytes were in the ring. With it, that same URL serves the identical bytes it served
-before the restart — with one bounded exception, the positions the previous run had written into the
-partition it was still filling when it stopped, which a quick restart overwrites (§9.2). Everything
-below that partition, which is all but the last ten seconds at the 2 s default, is byte-identical.
-What neither document does is go on *advertising* that depth: the MPD's `timeShiftBufferDepth` and
-the media playlist both start at what this process has produced, and both refill from the live edge
-at one segment per `d`.
+**A request into the DVR window is where `segdir` decides the answer.** Without it, a URL a player
+held from before the restart is a `404`: the bytes were in the ring. With it, that same URL serves
+the identical bytes it served before the restart, all the way down — a restart landing inside the
+previous run's last partition writes beside its pack rather than over it (§9.2), and a graceful stop
+seals the partition it was filling, so a rolling deploy loses nothing but the seconds the process was
+down.
 
-Those surviving segments are **fetchable but not advertised**, and the difference is one a client
-feels. A restart that changed nothing resumes the namespace they are under (§9.2), so the init the
-playlist's `EXT-X-MAP` names is the init they were written against and its bytes are identical — a
-client that arrives after the restart and fetches one of those URLs gets media it can decode, not
-bytes it cannot initialise. What no document does is *list* them: both manifests restart at the live
-edge and refill from it, so nothing the restarted node publishes sends anyone to a position older
-than this process. They are reachable by a URL somebody already holds, or one worked out from the
-storage layout, and by nothing else. (Restart with an edited declaration and the namespace changes
-too, and then the older reading applies in full: the init that describes those bytes went with the
-process, and only a client already holding it can decode them.)
+**And the manifests say so.** A restart that changed nothing resumes the namespace those packs are
+under (§9.2) and then reads what is in them: every committed pack carries its own index of segment
+numbers, so the run knows the positions rather than a depth. It hands its Configuration's numbering
+over where that media begins, states each track's produced-through at its own highest committed
+position, and records the seconds it was down as a missing span. Both documents render that as one
+window: the media playlist lists from the oldest surviving position with `EXT-X-GAP` over the
+outage, the MPD's `timeShiftBufferDepth` reaches the same distance back and its `SegmentTimeline`
+breaks either side of the same hole. "Full" after a restart therefore means the configured window,
+minus the outage, minus anything the previous run never committed — a gap *behind* the live edge,
+which a player skips, rather than a window growing from zero in front of it.
 
-That is a deliberate under-promise, and until #39 it was an asymmetry instead. DASH hands a client
-arithmetic — an `availabilityStartTime`, a duration and a depth — so a restarted node could keep
-advertising the whole configured depth on the strength of the packs on the volume, while HLS
-enumerates and its media playlist began at the position the new Interval took its numbering over at.
-One segment set, two documents, two different answers to "how far back may I seek", and the
-disagreement was invisible until somebody restarted a node. A depth rebuilt from disk is real only
-for the tracks and positions the startup sweep actually adopted, and `timeShiftBufferDepth` has no
-way to say "this much, but only here" — so the MPD is clamped to the timeline this process opened,
-which is where the playlist already started. **After a restart both clients see the same window, and
-both see it begin at the live edge.** The spilled bytes stay fetchable by direct URL for anyone
-holding one; they are no longer offered as seekable range. A node that has *not* restarted is
-untouched by this: its Configuration was opened further back than any window it has been running
-longer than, so it advertises the depth its operator configured.
+One document cannot mark the hole, and that is not new. `/dash/manifest.mpd` is the `$Number$`
+template: a client derives every URL from `availabilityStartTime` and `d`, so there is nothing in it
+to hang a gap on, and its depth spans the outage exactly as it spans any in-run outage — a client
+using it gets a `404` at those positions and moves on, which is `$Number$`'s own mechanism for a
+missing segment (ADR-0012). `/dash/timeline.mpd` breaks its `S` run there and the media playlist
+flags it, so a client that wants to be told chooses one of those. The restart changes nothing about
+this: it is the same answer the same three documents give for a track that stalled for ten seconds
+while the node stayed up.
+
+**A restart with an edited declaration is the other case, and there the older reading applies in
+full.** It mints a namespace of its own, inherits nothing, and both manifests begin at the live edge
+and refill at one segment per `d`. The previous Configuration's packs are still on the volume and
+still fetchable by a URL somebody already holds — but the init that describes them went with the old
+namespace, so only a client already holding it can decode them, and no document sends anyone there.
+
+That asymmetry is what #39 found and what #119 answered. DASH hands a client arithmetic — an
+`availabilityStartTime`, a duration and a depth — so a restarted node could keep advertising the
+whole configured depth on the strength of the packs on the volume, while HLS enumerates and its
+media playlist began where the new Interval took its numbering over. One segment set, two documents,
+two different answers to "how far back may I seek". The fix was to clamp the MPD to the timeline
+this Configuration has produced, and it still is: the clamp is read off the log rather than off the
+store, so what changed is what the log says. A resumed Configuration's log says its numbering began
+where the volume's media does and names every hole, which is the sentence `timeShiftBufferDepth`
+could not say on its own — so the clamp follows it down and both documents agree, at the width the
+bytes actually support. A minted one's log says it began at the live edge, and the clamp holds both
+documents there. A node that has *not* restarted is untouched either way: its Configuration was
+opened further back than any window it has been running longer than, so it advertises the depth its
+operator configured.
 
 ### 9.4 Which of these are single-node facts
 
@@ -1543,6 +1592,11 @@ namespace — mean anything at all;
 (`internal/channel/spilledfloor_test.go`) are the three legs of the mechanism above it: an edited
 declaration over an empty log mints, an unedited one over a surviving log is never raised, and an
 unedited one over an empty log resumes off the record.
+`TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume` and
+`TestAMintedRestartStillStartsAtTheLiveEdge` in the same file are the two sides of what a resumption
+then *advertises*, and
+`TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack` is the one that keeps a quick
+restart from overwriting the pack it lands in.
 
 **Byte-identity between two nodes is not yet a gate this build could pass**, and the blocker is
 known: issue **#16**, the `mfhd` sequence number, is a running counter per track rather than a
@@ -1553,24 +1607,39 @@ gate will have to fix.
 
 ### 9.5 The rolling-deploy decision, in one paragraph
 
-The advertised depth is thin for one window's worth of time either way, and `segdir` does not change
-that — both manifests restart at the live edge and refill from it. What `segdir` changes is whether
-the bytes behind the URLs already in flight still exist: with it, a player mid-seek, a CDN holding
-objects and anything else addressing a pre-restart position keeps getting bytes rather than a `404`;
-without it those positions are gone for good. A restart that changed nothing resumes the namespace
-those bytes are under, so a client arriving afterwards can decode them too; it is only a restart
-with an **edited** declaration that leaves them playable by a client already holding the old init
-and nobody else (§9.3). So if viewers seek — a DVR product, a catch-up product, anything where the
-scrubber is part of the offer — configure `node.segdir` with a `segdirQuota` the volume can actually
-hold **before** the deploy, not during it, because the packs that survive a restart are the packs
-the previous run already committed. Drain one node at a time either way: the grid guarantees the two
-processes agree about segment numbers, which is what makes a CDN in front of them coherent, and it
-guarantees nothing about their depths.
+Without `segdir` the advertised depth is thin for one window's worth of time: the ring left with the
+process, so both manifests restart at the live edge and refill from it at one segment per `d`. With
+`segdir`, and a deploy that did not edit the declaration, neither the bytes nor the window goes: a
+player mid-seek, a CDN holding objects and anything else addressing a pre-restart position keeps
+getting the identical bytes, and the manifests come back listing the window the volume holds, with
+the seconds the process was down marked as a gap rather than served as 404s. Measured on the spill
+lane: thirty positions of advertised window before the stop, thirty after it, and an outage of one
+position in the ordinary case — the old run finishes its position and stops inside the next cell,
+and the new process locks onto the cell after that unless it comes up inside what is left of the
+first; zero is the best case, seen once. A graceful drain seals the partition it was filling, so the
+previous run's last position is committed and nothing behind that one gap is lost. Edit the
+declaration across the deploy and the older reading applies in full (§9.3): a new namespace, a
+window that refills from the live edge, and the previous run's bytes playable only by a client
+already holding the old init.
+
+So if viewers seek — a DVR product, a catch-up product, anything where the scrubber is part of the
+offer — configure `node.segdir` with a `segdirQuota` the volume can actually hold **before** the
+deploy, not during it, because the window that survives a restart is the window the previous run
+already committed. Drain one node at a time either way, and drain it rather than killing it: the
+grid guarantees the two processes agree about segment numbers, which is what makes a CDN in front of
+them coherent, and it guarantees nothing about their depths. Give the drain room while you are at
+it: a `drainTimeout` too short for the channels phase skips the pack seal, so the run's last
+partition comes back footerless, the next start's sweep reclaims it, and its positions come back as
+gaps inside the window the resumed node advertises — a drain that overruns keeps less than one that
+finishes.
 
 **Tests.** Live: `TestANodeRestartRepublishesTheSameGrid` (`internal/live/restart_live_test.go`) for
 the byte-identical `availabilityStartTime`, the continued numbering, the internally consistent
 post-restart manifest and the DVR loss without spill; `TestASpilledWindowSurvivesANodeRestart`
-(`internal/live/spill_live_test.go`) for the same restart keeping its *bytes* with `segdir`
-configured while both manifests restart at the live edge. Unit: `TestTheDeclaredConfigurationIsTheSameOneAfterARestart` and
+(`internal/live/spill_live_test.go`) for the same restart keeping its bytes *and* its advertised
+window with `segdir` configured — the position it digests is one the ring had already evicted, so a
+playlist that lists it is listing media only the volume can serve. Unit:
+`TestTheDeclaredConfigurationIsTheSameOneAfterARestart` and
 `TestARestartWithAnEditedDeclarationMintsANewConfiguration` (`internal/channel/coldstart_test.go`)
-for the projection either side of the decision.
+for the projection either side of the decision; `internal/channel/spilledfloor_test.go` for what a
+resumption advertises and a mint does not (§9.4).

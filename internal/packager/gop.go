@@ -49,9 +49,10 @@ import (
 // package that acts on it.
 type Policy string
 
-// The three GEN-8 answers. The zero value is PolicyShort because that is the
-// schema's default and for its reason: it is the only one of the three that
-// publishes nothing the encoder did not send.
+// The three GEN-8 answers. The zero value is PolicyShort because it is the only
+// one of the three that publishes nothing the encoder did not send — the answer
+// a caller that has said nothing wants. The schema's default is pad (#89): a
+// declared channel arrives here with its policy stated.
 const (
 	// PolicyShort publishes what decodes and lets the position be under its
 	// nominal duration.

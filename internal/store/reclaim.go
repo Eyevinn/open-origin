@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -238,7 +238,8 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.total != 0 || len(s.open) != 0 || len(s.resident) != 0 || len(s.contiguous) != 0 || len(s.kept) != 0 {
+	if s.total != 0 || len(s.open) != 0 || len(s.resident) != 0 || len(s.contiguous) != 0 ||
+		len(s.kept) != 0 || len(s.keptGone) != 0 {
 		return Reclamation{}, fmt.Errorf(
 			"store: refusing to reclaim %s: this tier has already written to it, "+
 				"so a sweep here would unlink media a channel is serving", s.dir)
@@ -400,12 +401,13 @@ func (w *sweep) directory(path string, level int) bool {
 		child := filepath.Join(path, entry.Name())
 		switch {
 		case level == packLevel:
-			if !isPackFile(entry) {
+			partition, _, isPack := packFileName(entry)
+			if !isPack {
 				w.result.Foreign++
 				emptied = false
 				continue
 			}
-			if !w.pack(child, entry) {
+			if !w.pack(child, entry, partition) {
 				emptied = false
 			}
 		case level == configLevel && isConfigurationRecord(entry):
@@ -436,7 +438,7 @@ func (w *sweep) directory(path string, level int) bool {
 // can be measured for a pack that is about to be unlinked: those bytes were
 // never in Spill.resident, which is precisely why the quota did not know about
 // them. It is the same number either way — freed, or credited.
-func (w *sweep) pack(path string, entry os.DirEntry) bool {
+func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
 	info, err := entry.Info()
 	if err != nil {
 		// A pack that cannot be measured is neither removed nor kept.
@@ -465,7 +467,7 @@ func (w *sweep) pack(path string, entry os.DirEntry) bool {
 			return false
 		}
 		if committed {
-			w.keep(path, entry, info.Size())
+			w.keep(path, partition, info.Size())
 			return false
 		}
 		unfinished = true
@@ -484,20 +486,11 @@ func (w *sweep) pack(path string, entry os.DirEntry) bool {
 	return true
 }
 
-// keep records one committed pack the tier is taking over. The partition is
-// parsed from the file name rather than carried down the walk, because the name
-// is where packPath put it and isPackFile has already established that it is a
-// number this tier renders.
-func (w *sweep) keep(path string, entry os.DirEntry, size int64) {
-	partition, err := strconv.ParseInt(strings.TrimSuffix(entry.Name(), packSuffix), 10, 64)
-	if err != nil {
-		// Unreachable behind isPackFile, and stated rather than ignored: a pack
-		// whose partition cannot be read is one no cursor could ever evict, so
-		// it is left on the volume and left off the books instead of being
-		// counted against a quota nothing will ever credit back.
-		w.fail(fmt.Errorf("store: reading the partition of %s: %w", path, err))
-		return
-	}
+// keep records one committed pack the tier is taking over. The partition comes
+// from the file name — packFileName read it on the way in, which is where
+// packPath put it and the one reading of the name this file has — because a
+// pack the tier could not place on the grid is one no cursor could ever evict.
+func (w *sweep) keep(path string, partition, size int64) {
 	w.kept = append(w.kept, keptPack{channel: w.channel, path: path, partition: partition, bytes: size})
 	w.result.Kept++
 	w.result.KeptBytes += size
@@ -580,13 +573,7 @@ func (w *sweep) fail(err error) {
 // take the evidence with it — a failing volume reading as a working eviction
 // policy, which is the exact confusion ErrPackCorrupt exists to prevent.
 func packCommitted(path string) (bool, error) {
-	file, err := os.Open(path) //nolint:gosec // the path came from ReadDir under segdir, not from a request
-	if err != nil {
-		return false, err
-	}
-	defer file.Close() //nolint:errcheck // a read-only handle has nothing to report on close
-
-	_, committed, err := readPackIndex(file)
+	_, committed, err := readPackAt(path)
 	switch {
 	case errors.Is(err, ErrPackCorrupt):
 		return true, nil
@@ -616,28 +603,6 @@ func isLayoutDir(entry os.DirEntry, level int) bool {
 	// name that is not already its own pathComponent cannot be one this tier
 	// produced.
 	return name == pathComponent(name)
-}
-
-// isPackFile reports whether one entry is a pack this tier could have written:
-// a regular file — not a symlink, not a device, not a directory ending in
-// ".pack" — named for its partition.
-//
-// It deliberately does not require a committed footer, and that is a statement
-// about *shape* rather than about fate: whether a pack is unlinked or kept is
-// decided by sweep.pack, which reads the footer, and this function's job is only
-// to say whether the file is one packPath could have produced. Folding the
-// footer check in here would leave a crash's half-written pack — the one file a
-// crash reliably produces — classified as a stranger, which means never
-// unlinked and counted as Foreign on every start for the life of the volume.
-func isPackFile(entry os.DirEntry) bool {
-	if !entry.Type().IsRegular() {
-		return false
-	}
-	name := entry.Name()
-	if !strings.HasSuffix(name, packSuffix) {
-		return false
-	}
-	return isDecimalName(strings.TrimSuffix(name, packSuffix))
 }
 
 // isDecimalName reports whether a path element is exactly how this tier
@@ -727,4 +692,83 @@ func (s *Spill) HighestConfigID(channel api.ChannelID) (api.ConfigID, error) {
 		}
 	}
 	return highest, nil
+}
+
+// CommittedPositions is every grid position one namespace has committed on this
+// volume, in ascending order: the union of the indexes of the packs under
+// segdir/{channel}/{configID}/{track}, read off their footers and nothing else.
+//
+// It exists because a restart that resumes a namespace (#116) has the previous
+// run's media under the live ConfigID and no way to say what is in it. #39
+// rejected rebuilding the advertised window from disk on the grounds that a
+// *depth* could not say "this much, but only for the positions the sweep
+// found" — and that objection is about a number. A list of positions is exactly
+// the statement the objection says cannot be made, and it is already on the
+// volume: every committed pack carries its own index, so nothing is derived,
+// estimated, or counted (#119).
+//
+// **Committed, and not merely present.** A pack with no footer is one no reader
+// can address a position out of, which is Get's rule and the sweep's rule and is
+// this one too — it contributes nothing rather than the positions its bytes
+// happen to hold. That is what makes the answer exactly the set of positions
+// this tier will serve.
+//
+// **Per track, addressed by the TrackRef the caller holds.** The directory name
+// is pathComponent(track) and pathComponent is not injective, so a reader that
+// walked the track level would be inventing TrackIDs (adoptLocked says the same
+// about the sweep's own bytes). Running the caller's own id through the same
+// packPath the writer used keeps the identity derived in the one direction it is
+// exact.
+//
+// A namespace with no directory answers nothing and no error: that is every
+// channel on a fresh volume. A pack that will not read is returned as an error
+// rather than skipped — a position silently missing here is a window with a hole
+// nobody can explain, and the caller's response is to seed nothing and say so,
+// which costs one restart's depth (resumption.go's posture).
+//
+// It takes no lock, for HighestConfigID's reason: s.dir is fixed at
+// construction and this is a fact about the volume rather than about this
+// tier's books.
+func (s *Spill) CommittedPositions(track api.TrackRef) ([]int64, error) {
+	dir := s.trackDir(track)
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("store: reading %s for the positions it holds: %w", dir, err)
+	}
+
+	var positions []int64
+	for _, entry := range entries {
+		if _, _, isPack := packFileName(entry); !isPack {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		index, committed, indexErr := readPackAt(path)
+		if indexErr != nil {
+			return nil, fmt.Errorf("store: reading the index of %s: %w", path, indexErr)
+		}
+		if !committed {
+			continue
+		}
+		for _, held := range index {
+			positions = append(positions, held.seg)
+		}
+	}
+	slices.Sort(positions)
+	return positions, nil
+}
+
+// readPackAt opens one pack by path and reads its index, which is what
+// CommittedPositions and packCommitted both want and neither should write a
+// second open-defer-close for.
+func readPackAt(path string) ([]packEntry, bool, error) {
+	file, err := os.Open(path) //nolint:gosec // the path came from ReadDir under segdir, not from a request
+	if err != nil {
+		return nil, false, err
+	}
+	defer file.Close() //nolint:errcheck // a read-only handle has nothing to report on close
+
+	return readPackIndex(file)
 }

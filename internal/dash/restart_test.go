@@ -20,13 +20,21 @@ import (
 // different answers to "how far back may I seek", and the disagreement was
 // invisible until somebody restarted a node.
 //
-// The decision is to clamp the MPD to what this process has produced: both
+// The decision was to clamp the MPD to what this process has produced: both
 // documents start at the live edge after a restart, and the spilled bytes stay
 // fetchable by direct URL without being advertised as seekable range. The depth
 // is real only for the tracks and positions the startup sweep actually adopted,
 // and @timeShiftBufferDepth has no way to say "this much, but only here" — so
 // two manifests that agree and under-promise beat one that over-promises and one
 // that under-reports.
+//
+// **#119 kept the clamp and removed the premise.** A restart that resumes its
+// namespace reaches its Configuration's numbering back to the oldest position
+// the volume holds and records every hole as a closed missing span, so the
+// timeline *does* say "this much, and not these positions" — and the clamp,
+// which is read off that timeline, follows it down with nothing added here. The
+// two cases are the two tests below: a mint still starts at the live edge, and a
+// resumption advertises the window it adopted.
 //
 // What makes this safe to do at all is the negative case below: the clamp is
 // read off the timeline the renderer already projects from, so a node that has
@@ -97,11 +105,14 @@ func TestARunningNodeStillAdvertisesItsWholeConfiguredWindow(t *testing.T) {
 	}
 }
 
-// TestARestartedNodeAdvertisesOnlyWhatThisProcessHasProduced is #39 itself. The
-// retention floor says a minute is still fetchable and it is telling the truth;
-// the depth is six seconds anyway, because six seconds is what this process's
-// timeline covers.
-func TestARestartedNodeAdvertisesOnlyWhatThisProcessHasProduced(t *testing.T) {
+// TestAMintedRestartAdvertisesOnlyWhatThisProcessHasProduced is #39 itself, and
+// since #119 it is #39's remaining half: a restart with an edited declaration,
+// or over a volume with no record of this one, opens a namespace with nothing
+// under it. The retention floor says a minute is still fetchable and it is
+// telling the truth — about the *previous* Configuration's packs, which this one
+// may not list. The depth is six seconds, because six seconds is what this
+// Configuration's timeline covers.
+func TestAMintedRestartAdvertisesOnlyWhatThisProcessHasProduced(t *testing.T) {
 	at := renderEpoch.Add(time.Hour)
 	in := spilled(upFor(at, 6*time.Second), at)
 
@@ -116,6 +127,110 @@ func TestARestartedNodeAdvertisesOnlyWhatThisProcessHasProduced(t *testing.T) {
 			t.Errorf("%s still advertises %s over a timeline that begins six seconds ago:\n%s",
 				name, unwanted, body)
 		}
+	}
+}
+
+// resumedOver is upFor for the other kind of restart: one that *resumed* its
+// namespace rather than minting one (#119).
+//
+// The difference is entirely on the log, which is the point. The previous run's
+// packs are under the live ConfigID, so the Configuration's earliest Interval is
+// anchored where that media begins — a minute back, the oldest position the
+// volume still holds — and the fourteen seconds between the last position it
+// holds and this run's first are a closed api.SegmentsMissing span. Nothing
+// about this renderer changes; what changes is what the timeline says, which is
+// where every bound in this file is read from.
+func resumedOver(at time.Time) api.ManifestInput {
+	in := spilled(upFor(at, time.Minute), at)
+	// Both rows were *recorded* at the restart, six seconds ago; only the
+	// anchor reaches back to where the volume's media begins. That is the shape
+	// a resumption writes and no other fixture in this package produces — an
+	// Interval whose anchor is a minute older than the instant it opened at —
+	// and getting it wrong is not cosmetic: api.TimingLockAt walks the rows in
+	// time order, so an Interval stamped before its own Configuration is one no
+	// projection accepts.
+	restart := at.Add(-6 * time.Second)
+	for i, event := range in.Events {
+		switch row := event.(type) {
+		case api.ConfigurationOpened:
+			row.Opened = restart
+			in.Events[i] = row
+		case api.IntervalOpened:
+			row.Opened = restart
+			in.Events[i] = row
+		}
+	}
+	in.PackagedThrough = map[api.TrackID]int64{
+		"v720":   timing.SegmentAt(in.Grid, at) - 1,
+		"a-main": timing.SegmentAt(in.Grid, at) - 1,
+	}
+	for _, track := range []api.TrackID{"a-main", "v720"} {
+		outage := api.SegmentsMissing{
+			ConfigID: 7,
+			Track:    track,
+			From:     timing.SegmentAt(in.Grid, at.Add(-14*time.Second)),
+			To:       timing.SegmentAt(in.Grid, at.Add(-6*time.Second)),
+			Detected: at,
+		}
+		// Two rows: a span carried by one row is one still open, and this one
+		// closed before the process that is rendering it started.
+		in.Events = append(in.Events, outage, outage)
+	}
+	return in
+}
+
+// TestAResumedNodeAdvertisesTheWindowItAdopted is the test above inverted, and
+// the inversion is #119.
+//
+// #39's clamp is right about a mint and was only ever wrong about the reason: it
+// is not that a restarted node cannot advertise its spilled window, it is that a
+// *depth* could not say "this much, but only for the positions the sweep found".
+// A Configuration that resumed says it on the timeline instead — its numbering
+// begins where the volume's media does, and the holes are spans — so the clamp
+// this file exists for follows the handover down on its own, with no case of its
+// own to answer and nothing to say about "only here". The depth is a minute
+// because a minute is what both documents list.
+func TestAResumedNodeAdvertisesTheWindowItAdopted(t *testing.T) {
+	at := renderEpoch.Add(time.Hour)
+	in := resumedOver(at)
+
+	for name, body := range map[string]string{
+		"manifest.mpd": mustRender(t, in),
+		"timeline.mpd": mustRenderTimeline(t, in),
+	} {
+		if want := `timeShiftBufferDepth="PT1M"`; !strings.Contains(body, want) {
+			t.Errorf("%s does not carry %s — a Configuration whose numbering begins a minute back "+
+				"is advertising a window it can serve for every position it lists, and clamping it "+
+				"to the live edge is the previous window listed by nobody (#119):\n%s",
+				name, want, body)
+		}
+	}
+}
+
+// TestAnAdoptedWindowsOutageBreaksTheSegmentTimeline is the other half of the
+// same claim, and it is what makes the depth above honest: the positions the
+// restart cost are not in the S run at all, so a client reading the timeline is
+// never told to fetch one. internal/hls lists them with EXT-X-GAP instead —
+// different mechanisms, one window, which is the property both renderers
+// projecting the same spans buys.
+func TestAnAdoptedWindowsOutageBreaksTheSegmentTimeline(t *testing.T) {
+	at := renderEpoch.Add(time.Hour)
+	in := resumedOver(at)
+
+	block := representationBlock(t, mustRenderTimeline(t, in), "v720")
+	adopted := timing.SegmentAt(in.Grid, at.Add(-time.Minute))
+	if want := `t="` + decimalDash(dashSegmentTime(adopted)) + `"`; !strings.Contains(block, want) {
+		t.Errorf("the S run does not begin at the oldest position the volume holds (%s):\n%s",
+			want, block)
+	}
+	resumedAt := timing.SegmentAt(in.Grid, at.Add(-6*time.Second))
+	if want := `t="` + decimalDash(dashSegmentTime(resumedAt)) + `"`; !strings.Contains(block, want) {
+		t.Errorf("the S run does not re-open at the position this run produced first (%s); an "+
+			"adopted window's outage is a break in the run, not a stretch of it:\n%s", want, block)
+	}
+	if got, want := strings.Count(block, "<S "), 2; got != want {
+		t.Errorf("the timeline holds %d S elements, want %d — one run either side of the "+
+			"outage:\n%s", got, want, block)
 	}
 }
 

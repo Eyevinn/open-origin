@@ -153,7 +153,7 @@ func TestTheNullPipelineCarriesNoMedia(t *testing.T) {
 		Logger: discardLogger(),
 		Stages: func(o StageOptions) (Source, Sink) {
 			source, _ := NullStages(o)
-			sink := NewCountingSink()
+			sink := NewCountingSink(o.Graceful)
 			mu.Lock()
 			sinks[o.ID] = sink
 			mu.Unlock()

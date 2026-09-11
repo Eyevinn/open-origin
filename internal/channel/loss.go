@@ -529,6 +529,15 @@ func (d *lossDetector) quiet(track api.TrackID) bool {
 
 // settled reports whether a track is far enough past its last transition to
 // have another one. A track that has never transitioned always is.
+//
+// The window is Hysteresis, the same one decide() measures a returning run
+// against. That is the schema's rule and not a coincidence of this file — one
+// knob is "how long real media must be sustained before the fill ends" and "the
+// minimum spacing between one track's transitions in either direction" — so a
+// recovery is believed at the later of the two, and an observer timing one from
+// the outside is timing max(the run, the spacing). #59 measured which of them
+// holds a live recovery and recorded it where such an observer reads it
+// (internal/live/filler_live_test.go, the hysteresis assertion).
 func (d *lossDetector) settled(track api.TrackID) bool {
 	last := d.changed[track]
 	if last.IsZero() || d.policy.Hysteresis <= 0 {
