@@ -132,6 +132,14 @@ type Writer struct {
 	opened   time.Time
 	closed   bool
 
+	// configuration is the ConfigurationOpened this writer appended when it
+	// opened, kept so the sink can persist it verbatim (internal/store's
+	// resumption record). It is the event itself and not the fields it was built
+	// from: the bytes on the volume have to be the bytes in the log, or a
+	// restart's comparison would run against a second, reconstructed idea of
+	// what this Configuration is.
+	configuration api.ConfigurationOpened
+
 	// measured is what this writer has weighed, per track. It is the fold itself
 	// and not a copy of the published numbers: the writer is where the bytes and
 	// the grid are, so the arithmetic lives here and the checkpoint carries the
@@ -285,15 +293,17 @@ func (w *Writer) open(o WriterOptions) error {
 		return err
 	}
 
+	w.configuration = api.ConfigurationOpened{
+		ConfigID:       w.configID,
+		Grid:           o.Grid,
+		Tracks:         tracks,
+		Inits:          refs,
+		Classification: o.Classification,
+		Opened:         at,
+	}
+
 	return w.record(
-		api.ConfigurationOpened{
-			ConfigID:       w.configID,
-			Grid:           o.Grid,
-			Tracks:         tracks,
-			Inits:          refs,
-			Classification: o.Classification,
-			Opened:         at,
-		},
+		w.configuration,
 		api.IntervalOpened{
 			ConfigID:   w.configID,
 			IntervalID: w.interval,
@@ -542,6 +552,27 @@ func (w *Writer) record(events ...api.TimelineEvent) error {
 		}
 	}
 	return nil
+}
+
+// Configuration is the api.ConfigurationOpened this writer recorded when it
+// opened: the ConfigID, the grid, the sorted track set, the sorted init refs
+// with their parameter sets, the classification policy, and the instant.
+//
+// It exists for one caller — internal/channel persisting it as the resumption
+// record beside segdir, so a restarted node can tell its own declaration
+// continuing from a declaration it has no history of (#116). Handing back the
+// event rather than the parts is what makes that record and the log the same
+// statement: api.TimingLockAt over the decoded record yields exactly the lock
+// the in-process projection yields over this row, so the restart runs the
+// comparison itself rather than a copy of it.
+//
+// The event is complete before NewWriter returns, so a caller holding a writer
+// holds an answer; the zero value would mean open() never ran, which is a
+// writer that does not exist.
+func (w *Writer) Configuration() api.ConfigurationOpened {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.configuration
 }
 
 // WriteInit stores a later init version for a track within this Configuration

@@ -576,6 +576,10 @@ this rule's subject: a channel that is still retrying.
 
 **What to do.** `/api/streams` carries the failure reason. A channel that restarts on a schedule is
 usually a configuration fault — a wrong port, a typo'd multicast group — rather than a transient.
+Expect the viewer reports to outlast the storm: an MSE player (hls.js, dash.js) that went fatal
+during one of the restarts does not come back on its own, so someone who never reloaded the page is
+still looking at a dead player after the channel is healthy again. A reload brings them back, and
+`docs/user-guide.md` section 9.3 has why.
 
 ### A14 channel given up
 
@@ -830,6 +834,30 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition. It is bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer, not whether anything is wrong. Its *absence* of growth is not a fault either: nobody looking at the UI is the normal state. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — counted as `reason="budget"` — and not the distribution beneath it. Useful for choosing `preview.deadline`, which is what it is for. |
 | `fluxpackr_control_request_duration_milliseconds`, `fluxpackr_delivery_request_duration_milliseconds` | Latency histograms. Necessary for a dashboard and insufficient for an alarm — a request histogram stays green while a channel is silently dead, which is why MON-11 exists. |
+
+### Conditions the origin cannot observe
+
+Not every complaint that reaches you has a series behind it. One is worth writing down, because it
+arrives as a viewer report and as nothing else.
+
+**Black for some viewers, fine for others, nothing in the origin's logs.** Every series is green,
+the channel is producing on the grid, the segments are being fetched — and a subset of viewers has
+no picture. On an HDR channel this is the first thing to suspect: Safari refuses to decode PQ on an
+SDR display rather than tone-mapping it — measured on Safari 26.6, macOS — so an HDR-only channel
+plays for the viewers sitting at HDR screens and fails for everyone else. The node cannot see it:
+the failure is in the client's decoder, the fetches all succeed, and no metric this build exports
+moves.
+
+**Establish whether the channel is HDR before anything else.** `VIDEO-RANGE=PQ` or `VIDEO-RANGE=HLG`
+on the variants of the multivariant playlist says it is; `VIDEO-RANGE=SDR` on all of them rules this
+out and sends you looking elsewhere. The attribute is always written, so its absence means you are
+reading the wrong playlist.
+
+**What to do.** Stand up the companion SDR channel — an SDR encode of the same feed, as its own
+channel — and route between the two client-side on the `(dynamic-range: high)` media query. See
+`docs/user-guide.md`, "HDR for Apple clients", for the measurement and for why an SDR rendition
+inside the HDR channel is not the answer. There is nothing to change on this node: it signalled the
+colour it was fed, and it signalled it correctly.
 
 ---
 

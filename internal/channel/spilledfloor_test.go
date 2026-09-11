@@ -61,6 +61,12 @@ func spilledStore(t *testing.T, dir string) *store.Memory {
 // internal/store's own sweep tests spell their paths out: the names *are* the
 // durable record this behaviour rests on, and a helper that asked the product
 // where it thinks it wrote would agree with a run that wrote somewhere else.
+//
+// Directories only. A namespace is a directory — packPath writes one per
+// ConfigID — and the channel's resumption record (`.configuration`, #116) is a
+// regular file sitting beside them, describing the numbering rather than being
+// one of its numbers. Listing it here would make every count below one higher
+// than the namespaces it is asking about.
 func spilledNamespaces(t *testing.T, dir string) []string {
 	t.Helper()
 
@@ -73,6 +79,9 @@ func spilledNamespaces(t *testing.T, dir string) []string {
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
 		names = append(names, entry.Name())
 	}
 	sort.Strings(names)
@@ -253,5 +262,106 @@ func TestARestartOverASurvivingLogResumesItsConfigIDDespiteTheFloor(t *testing.T
 		t.Errorf("the volume holds namespaces %v after the restart, want exactly [1]; a resumed "+
 			"Configuration that opened a second namespace has stranded the window the first one "+
 			"spilled", names)
+	}
+}
+
+// TestAStandaloneRestartResumesItsNamespaceWhenNothingChanged is the third leg,
+// and it is the one the two tests above left out.
+//
+// They are the two halves of the *floor*: an edited declaration over an empty
+// log must mint above the volume, and an unedited one over a *surviving* log
+// must not be raised at all. Between them sits the case the standalone profile
+// actually runs, and it was answered wrongly for as long as the floor existed:
+// an unedited declaration over an *empty* log. The projection cannot tell it
+// from a channel that has never run, so the mint path was taken, the floor
+// raised it, and a node nobody had touched came back under a namespace no
+// manifest referenced — the whole of the previous window stranded on the volume,
+// once per restart (#116).
+//
+// What makes the resumption decidable without a log is a record beside segdir:
+// the latest ConfigurationOpened, which api.TimingLockAt turns back into exactly
+// the `prior` the in-process projection would have produced, so `matches` runs
+// on the same evidence it always did.
+//
+// The claim is three readings and not one number. The ConfigID says the
+// projection agreed; the namespace count says nothing was minted behind its
+// back; and the first run's packs, digested before the restart and required to
+// be identical after it, say the resumed run wrote *beside* them rather than
+// over them — Spill.createLocked opens a pack path with O_TRUNC, so a resumption
+// that collided with its own previous partitions would be the stranding
+// exchanged for a corruption.
+func TestAStandaloneRestartResumesItsNamespaceWhenNothingChanged(t *testing.T) {
+	dir := t.TempDir()
+
+	first := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch, func(*SinkOptions) {})
+	if got := first.ConfigID(); got != 1 {
+		t.Fatalf("the first run wrote under Configuration %d, want 1", got)
+	}
+	before := spilledPacks(t, dir, "1")
+	if len(before) == 0 {
+		t.Fatalf("the first run spilled no packs under namespace 1; with nothing on the volume " +
+			"there is no window for a restart to strand and this test asserts nothing")
+	}
+
+	// The restart, and the whole of the difference from the test above: the same
+	// declaration, a new process — a new in-process log, empty, and a new tier
+	// chain over the same directory.
+	second := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch.Add(20*time.Second),
+		func(*SinkOptions) {})
+
+	if got := second.ConfigID(); got != first.ConfigID() {
+		t.Errorf("the restarted run opened Configuration %d and the first opened %d, over a "+
+			"segdir holding namespace %d and a resumption record describing it; nothing about "+
+			"the declaration changed, so this is the same Configuration continuing and the whole "+
+			"of the previous window is otherwise stranded under a number no manifest mentions "+
+			"again (#116)", got, first.ConfigID(), first.ConfigID())
+	}
+	if names := spilledNamespaces(t, dir); len(names) != 1 || names[0] != "1" {
+		t.Errorf("the volume holds namespaces %v after the restart, want exactly [1]; a second "+
+			"namespace is the stranding itself — the bytes under the first one are still served "+
+			"by URL and nothing published points at them", names)
+	}
+	after := spilledPacks(t, dir, "1")
+	for path, digest := range before {
+		if after[path] != digest {
+			t.Errorf("the pack at %s is not the bytes the first run committed there; a resumed "+
+				"run must write beside its own previous partitions and never over them, because "+
+				"Spill.createLocked truncates and a pre-restart URL would then answer 200 with "+
+				"the wrong bytes", path)
+		}
+	}
+}
+
+// TestADeclarationThatChangesAndChangesBackMintsAThirdNamespace is the record's
+// bound, and the property that keeps it from being a way to reuse a ConfigID.
+//
+// The record describes the *highest* namespace on the volume and nothing else.
+// A ladder edited to B and edited back to A therefore does not go home to
+// namespace 1: the record names B's namespace, A does not match it, and the
+// answer is above the volume rather than back into it. Anything else would put
+// two runs of A either side of a run of B in one namespace, under segment
+// numbers that are wall-clock arithmetic and therefore interleave — which is the
+// collision ADR-0004's numbering exists to make impossible.
+func TestADeclarationThatChangesAndChangesBackMintsAThirdNamespace(t *testing.T) {
+	dir := t.TempDir()
+	edited := func(o *SinkOptions) { o.SegmentDuration = 2 * sinkSegment }
+
+	a := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch, func(*SinkOptions) {})
+	b := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch.Add(20*time.Second), edited)
+	again := editedTrunkRun(t, spilledStore(t, dir), newEvents(t), sinkEpoch.Add(40*time.Second),
+		func(*SinkOptions) {})
+
+	if a.ConfigID() != 1 || b.ConfigID() != 2 {
+		t.Fatalf("the first two runs opened Configurations %d and %d, want 1 and 2", a.ConfigID(), b.ConfigID())
+	}
+	if got := again.ConfigID(); got != 3 {
+		t.Errorf("a declaration edited away and edited back opened Configuration %d, want 3; the "+
+			"record describes the highest namespace on the volume, and a declaration that does "+
+			"not match it mints above it rather than returning to a namespace whose positions "+
+			"interleave with its own", got)
+	}
+	if names := spilledNamespaces(t, dir); len(names) != 3 {
+		t.Errorf("the volume holds namespaces %v, want three: a ConfigID this scheme has spent "+
+			"is never spent again", names)
 	}
 }

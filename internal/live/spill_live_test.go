@@ -471,6 +471,25 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 			"the live edge; evidence in %s",
 			selected.Number, restoredStatus, restoredDigest == want, restoredErr, dir)
 	}
+	// The namespace, which is what decides whether the bytes above are reachable
+	// by anyone who was not already holding a URL. A restart that changed nothing
+	// resumes its ConfigID (#116), so the init the playlist points a *new* client
+	// at is the one the surviving packs were written under — `../1/…`. Before the
+	// resumption record this said `../2/…` and the whole of the previous window,
+	// still on the volume and still serving, was addressed by nothing any client
+	// could be told about.
+	_, playlistAfter, playlistErr := mediaPositions(h, "v1080")
+	if playlistErr != nil {
+		t.Fatalf("reading the post-restart media playlist: %v\n%s", playlistErr, playlistAfter)
+	}
+	const resumedMap = `EXT-X-MAP:URI="../1/v1080/init-1.mp4"`
+	if !strings.Contains(playlistAfter, resumedMap) {
+		t.Errorf("the post-restart playlist does not carry %s; the declaration did not change "+
+			"across this restart, so the run continues in the namespace the surviving packs are "+
+			"under — a new namespace here is the previous window stranded behind an init nothing "+
+			"advertises (#116)\n%s", resumedMap, playlistAfter)
+	}
+
 	if strings.Contains(string(afterMPD), configuredDepth) {
 		t.Errorf("the post-restart MPD still advertises the configured %s over a timeline this "+
 			"process opened at the restart; the position above is fetchable and it is not this "+

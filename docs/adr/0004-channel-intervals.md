@@ -91,3 +91,54 @@ but a separate concept (an event may span several intervals or configurations).
   empty subtitle track, copied audio, and **next-lower-bitrate aliasing** for a missing video
   rendition. DASH multi-period expresses the true set per Period; dual channels declare the superset
   up front.
+
+## Addendum (2026-09-11): a standalone restart resumes its namespace — #40's option 1, revisited
+
+**Status:** accepted, narrower than the option it revisits. Implements issue #116; supersedes
+nothing above.
+
+Deciding a ConfigID by projecting the channel's own events is correct given its input, and in the
+standalone profile its input is not: `internal/timeline`'s log lives in the process, so a restarted
+node projects an empty log and concludes the channel has never run. #40 closed the collision that
+follows — two runs writing two formats into namespace `1` — by raising every *minted* ConfigID above
+the namespaces the spill directory already holds. The resumption exemption was supposed to keep an
+unedited channel out of that path, but a resumption is decided by matching the observation against a
+`prior` that only the log can supply, so in the one profile the floor exists for the exemption could
+never fire. Every restart minted, and the whole of the previous window was left under a ConfigID no
+manifest referenced again: measured at 28 packs and 35 MB on a ten-minute HEVC channel, correctly
+counted against `segdirQuota` the whole time and unlinked at the first ordinary eviction, but
+addressable only by a URL somebody already held.
+
+**The decision is to persist the comparison's own input beside the volume.** The latest
+`api.ConfigurationOpened` for a channel is written to `segdir/{channel}/.configuration`, encoded
+with the existing event codec, replaced whenever a Configuration opens, temp file plus rename. In
+the `ErrNoTimingLock` branch `api.TimingLockAt` over that single row reconstructs exactly the
+`prior` the in-process projection would have produced, and the ordinary comparison runs on it: same
+grid, same track set, same per-track parameter sets resumes the namespace; anything else mints above
+`max(highest namespace, the record's own ConfigID)`. Taking the record's number into that floor as
+well as the directory names is strictly safer than the names alone, because a run that opened a
+Configuration and spilled nothing under it leaves no directory to raise above. IDs therefore still
+never repeat: A → B → A mints 3.
+
+This is #40's rejected option 1 — a small durable record beside `segdir` — accepted at one tenth its
+original scope. It is one event, not a log, and it decides one question: which namespace this run
+continues in. It stops short of the other thing that option could have been, **rebuilding the
+advertised window from disk**, which stays rejected (OUT-8, user guide §9.3, issue #39): both
+manifests still restart at the live edge, and the surviving packs are fetchable without being
+listed. What changes for a client is that they are now *decodable* by one that arrives after the
+restart, because the init the resumed namespace advertises is the init they were written against.
+
+The guard stays exactly as durable as the hazard, which is the property the floor was built on and
+this does not weaken. Without `segdir` there is no record and no surviving bytes. With a durable
+timeline (HA-1) the projection answers for itself and the record is never read. A record that is
+missing, corrupt, or describing a namespace the volume has moved past is *absent*, and absent means
+mint — which is what every restart did before it existed. A volume written by an older build is that
+case and needs no migration: it carries no record, so the first restart after the upgrade mints once
+more as it always did, and resumes from the record that restart writes. A write failure is logged
+and never fails the open: it costs the next restart one resumption, not the invariant.
+
+One cost is accepted with it. A restart quick enough to land inside the partition the previous run
+was writing reopens that partition's pack under the resumed namespace and truncates it
+(`Spill.createLocked`, which settles the tier's books first for exactly this case). Up to one
+partition of the previous run's trailing positions is lost — ten seconds at the 2 s default — and
+they are positions no restarted node advertises in any case.

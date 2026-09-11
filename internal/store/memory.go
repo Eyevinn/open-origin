@@ -315,6 +315,32 @@ func (m *Memory) HighestConfigID(channel api.ChannelID) (api.ConfigID, error) {
 	return m.durable.HighestConfigID(channel)
 }
 
+// RecordConfiguration and ConfigurationRecord carry the resumption record
+// (resumption.go) through to the tier that has a volume to keep it on, and reach
+// through m.durable for HighestConfigID's reason: all three are statements about
+// the one tier whose bytes outlive the process.
+//
+// A chain with no local disk under it writes nothing and finds nothing, and
+// neither is a failure. A RAM-only node loses its media with the process, so
+// there is no previous window to resume into and nothing a record could save —
+// the same literal truth HighestConfigID answers zero with.
+func (m *Memory) RecordConfiguration(channel api.ChannelID, opened api.ConfigurationOpened) error {
+	if m.durable == nil {
+		return nil
+	}
+	return m.durable.RecordConfiguration(channel, opened)
+}
+
+// ConfigurationRecord is the read half. The bool is "there is a record", which
+// is a different answer from the error: see Spill.ConfigurationRecord for why a
+// record this tier cannot decode is absent rather than broken.
+func (m *Memory) ConfigurationRecord(channel api.ChannelID) (api.ConfigurationOpened, bool, error) {
+	if m.durable == nil {
+		return api.ConfigurationOpened{}, false, nil
+	}
+	return m.durable.ConfigurationRecord(channel)
+}
+
 // namespace returns the track's state, creating it on first write.
 func (m *Memory) namespace(key trackKey) *trackState {
 	state, known := m.tracks[key]

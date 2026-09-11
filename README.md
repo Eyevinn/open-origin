@@ -238,7 +238,13 @@ The colour signalling in that list is shipped: every HLS variant states `VIDEO-R
 AdaptationSet whose bitstream described its colour carries the CICP triplet, and every video init
 carries a `colr` box beside the `mdcv` and `clli` an HDR stream declares. The
 [user guide](docs/user-guide.md#colour-in-the-manifests-and-what-you-cannot-configure) says where
-each value comes from and why one colour volume per channel is the assumption.
+each value comes from and why one colour volume per channel is the assumption. An HDR channel meant
+for Apple clients needs a companion SDR *channel*: on the SDR display measured, Safari refused to
+decode PQ rather than tone-mapping it, so an HDR-only channel shows those viewers a decode error
+instead of a picture. That is two channels from two encodes, routed client-side, and not a mixed
+ladder; the guide's
+[HDR for Apple clients](docs/user-guide.md#hdr-for-apple-clients-a-companion-sdr-channel) has the
+measurement.
 
 **Never off air.** A real input-loss detector (timeout, hysteresis, partial-loss handling,
 max-filler) switches seamlessly to generated slate — hi264 or hi265 video plus AAC, AC-3 or E-AC-3

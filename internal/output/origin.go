@@ -424,10 +424,24 @@ func (o *Origin) windowFor(channel api.ChannelID) time.Duration {
 // serveInit serves a track's init segment.
 //
 // An init is always complete, so its length is known and it goes out with a
-// Content-Length and an immutable cache lifetime: an init cannot change within a
-// Configuration, which is exactly what the configID in the path guarantees. A
-// change that would need a new one is a new Configuration and therefore a new
-// path (ADR-0004).
+// Content-Length. The cache lifetime is the manifests' own no-cache, and not the
+// year an unchanging object would earn. An init cannot change within a
+// Configuration, which is what the configID in the path guarantees, and a change
+// that would need a new one is a new Configuration and therefore a new path
+// (ADR-0004) — but that uniqueness holds only within one process lifetime. A
+// standalone node mints configIDs afresh on a restart, so the same URL can carry
+// different bytes after one (#114), and a client that had been promised it never
+// needs to refetch would keep the old init. #116 narrowed that without closing
+// it — with segdir and a readable resumption record an unchanged restart resumes
+// its namespace and so serves the same bytes, and an edited declaration mints
+// above the floor and so lands on a new URL — but a node with no segdir is
+// ConfigID 1 again at every restart, and a record that is missing or corrupt
+// reads as absent and mints. The hazard outlives the fix wherever the record
+// does not reach, which is why this header does not narrow with it: it is told
+// to revalidate instead.
+// There is no validator to revalidate against, deliberately: an ETag would save a
+// few hundred bytes on a ~700-byte object, at the price of the range-request and
+// validator questions it drags in.
 func (o *Origin) serveInit(w http.ResponseWriter, r *http.Request) {
 	ref, ok := o.trackRef(w, r)
 	if !ok {
@@ -446,7 +460,7 @@ func (o *Origin) serveInit(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }

@@ -67,9 +67,9 @@ func TestTheSameInputRendersTheSameBytesEveryTime(t *testing.T) {
 	}
 }
 
-// TestAnInitSegmentIsServedWithItsLength: an init is complete and immutable within a
-// Configuration, which is what the configID in the path guarantees — so it goes out
-// with a Content-Length and a cache lifetime that says so.
+// TestAnInitSegmentIsServedWithItsLength: an init is complete, so it goes out with a
+// Content-Length — and with the manifests' own no-cache, because the configID in the
+// path is unique within one process lifetime and not across a restart (#114).
 func TestAnInitSegmentIsServedWithItsLength(t *testing.T) {
 	origin, written := fixture(t)
 
@@ -80,8 +80,8 @@ func TestAnInitSegmentIsServedWithItsLength(t *testing.T) {
 	if got := response.Header().Get("Content-Length"); got == "" {
 		t.Error("an init segment was served without a Content-Length")
 	}
-	if got := response.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
-		t.Errorf("Cache-Control = %q, want it to say immutable", got)
+	if got, want := response.Header().Get("Cache-Control"), "no-cache"; got != want {
+		t.Errorf("Cache-Control = %q, want %q", got, want)
 	}
 
 	stored, err := written.segments.ReadInit(

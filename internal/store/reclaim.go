@@ -116,6 +116,13 @@ live-window policy. It deletes the rest — a pack with no footer, which holds
 nothing a reader can address, and any pack under a channel that is no longer in
 the configuration.
 
+Inside each channel directory, beside its {configID} namespaces, sits
+.configuration: a hidden file holding the latest Configuration that channel
+opened, so that a restart whose declaration still matches it carries on in the
+namespace the previous run was writing instead of starting a new one. The same
+startup sweep keeps that file under a channel this node still has configured and
+deletes it with the rest of a channel that is no longer in the configuration.
+
 A process that drains on SIGTERM or SIGINT writes the footers of the packs it
 still had open, so a footerless pack under a configured channel means the
 previous run did not finish draining: it was killed, it crashed, or this volume
@@ -401,6 +408,14 @@ func (w *sweep) directory(path string, level int) bool {
 			if !w.pack(child, entry) {
 				emptied = false
 			}
+		case level == configLevel && isConfigurationRecord(entry):
+			if !w.record(child) {
+				emptied = false
+			}
+		case level == configLevel && isConfigurationRecordTemp(entry):
+			if !w.abandonedRecord(child) {
+				emptied = false
+			}
 		case !isLayoutDir(entry, level):
 			w.result.Foreign++
 			emptied = false
@@ -486,6 +501,54 @@ func (w *sweep) keep(path string, entry os.DirEntry, size int64) {
 	w.kept = append(w.kept, keptPack{channel: w.channel, path: path, partition: partition, bytes: size})
 	w.result.Kept++
 	w.result.KeptBytes += size
+}
+
+// record decides the resumption record's fate, and reports whether the file is
+// gone — which at the ConfigID level is what tells the caller whether the
+// channel's own directory may be removed.
+//
+// It is the one entry at this level that is neither a namespace nor a stranger,
+// so it is neither descended into nor counted Foreign: the tier wrote it, and an
+// operator reading a non-zero Foreign is being sent to look at something they
+// put there themselves.
+//
+// The two halves pull in opposite directions and both are load-bearing. Under a
+// channel this node still has configured the record stays, because this sweep
+// runs before any channel opens and it is the only thing a restart has to tell a
+// resumption from a mint (resumption.go). Under a channel the operator removed
+// it goes, with that channel's packs and for the same reason — nothing will ever
+// run to claim it — and concretely because removeDir is os.Remove: a record left
+// behind would hold its channel's directory on the volume for the life of the
+// node and be counted at every start thereafter.
+func (w *sweep) record(path string) bool {
+	if w.keepCommitted {
+		return false
+	}
+	if err := os.Remove(path); err != nil {
+		w.fail(fmt.Errorf("store: reclaiming the resumption record %s: %w", path, err))
+		return false
+	}
+	return true
+}
+
+// abandonedRecord unlinks the half-written side of a resumption record whose
+// process died between the write and the rename, and reports whether the file is
+// gone.
+//
+// Under any channel, configured or not, which is the one place this walk's
+// "keep what a live channel may claim again" rule does not apply — because
+// nothing can ever claim it. A temp is not the record: no reader looks at the
+// name, no run comes back to finish it, and the rename that would have made it
+// the record happened in a process that is gone. Leaving it costs exactly what
+// sweep.record's own argument says a leftover file costs — a Foreign count at
+// every start for ever, and a deconfigured channel's directory pinned on the
+// volume because os.Remove refuses a directory holding one.
+func (w *sweep) abandonedRecord(path string) bool {
+	if err := os.Remove(path); err != nil {
+		w.fail(fmt.Errorf("store: reclaiming the abandoned resumption record %s: %w", path, err))
+		return false
+	}
+	return true
 }
 
 // removeDir drops a directory the sweep has just emptied. os.Remove and not

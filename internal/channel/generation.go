@@ -210,6 +210,14 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		return nil, err
 	}
 
+	// The volume's own copy of what just opened, for the next process to read
+	// (#116). After the writer rather than before it, because a record naming a
+	// Configuration that failed to open would send the next restart to resume a
+	// namespace nothing was ever written into; and from the writer rather than
+	// rebuilt here, so the bytes on disk are the row the log holds. It never
+	// fails the open — see recordConfiguration.
+	s.recordConfiguration(writer.Configuration())
+
 	media, err := packager.New(packager.Options{
 		Writer: writer,
 		Tracks: specs,
@@ -319,6 +327,28 @@ func (t trackSpec) timescaleOn(grid timing.Grid) int64 {
 // every restart — which is exactly the property synthesise's doc comment names as
 // stable across restarts, and losing it would strand a whole window of media per
 // restart under a number no manifest ever mentions again.
+//
+// **That exemption did not reach the profile the floor exists for, and for a
+// while nobody noticed.** A resumption is decided by matching the observation
+// against a `prior`, and a `prior` comes from the projection — so in the
+// standalone profile, where the log dies with the process, there was never one to
+// match against and every restart took the mint path. The stranding the paragraph
+// above prices as the cost of getting this wrong was therefore the *ordinary*
+// outcome of a restart with segdir, measured at a whole window per restart
+// (#116). What makes the exemption reachable is the volume answering the question
+// the log cannot: internal/store keeps the latest ConfigurationOpened beside the
+// namespaces, api.TimingLockAt turns that one row back into a `prior`, and
+// matching it is matching the same evidence the in-process projection would have
+// offered.
+//
+// The floor the record is judged against is max(highest namespace, the record's
+// own ConfigID), which is at least as high as the directory names alone. A run
+// that opened a Configuration and spilled nothing under it leaves no directory,
+// so the names alone would let a later mint reuse a number that has already been
+// announced to a client; the record remembers it. A resumption needs the record
+// to *be* that floor — anything lower describes a namespace the volume has
+// already moved past — and mints floor+1 otherwise, which is what every restart
+// did before the record existed.
 func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 	events, err := s.options.Timeline.QueryChannel(s.options.Channel, time.Time{}, time.Time{})
 	if err != nil {
@@ -333,7 +363,7 @@ func (s *Sink) nextConfigID(observed observation) (api.ConfigID, int64, error) {
 		// profile this is also the answer a restarted node gets for a channel that
 		// has run for a week, which is why the floor below is consulted here at
 		// all.
-		minted, floorErr := s.aboveSpilled(1)
+		minted, floorErr := s.resumedOrMintedAboveSpilled(observed)
 		return minted, unoccupied, floorErr
 	}
 	if err != nil {
@@ -372,6 +402,27 @@ type spilledConfigIDs interface {
 	// HighestConfigID is the largest ConfigID this channel already has a
 	// namespace for on the durable tier, or zero for a channel that has none.
 	HighestConfigID(channel api.ChannelID) (api.ConfigID, error)
+
+	// ConfigurationRecord is the Configuration the previous run of this channel
+	// last opened, and whether the tier has one at all. It is what the directory
+	// names cannot say: a namespace number is not a declaration, and
+	// "unchanged" is a comparison over a grid, a track set and every track's
+	// parameter sets.
+	//
+	// The bool and the error answer two different questions. The bool is "may
+	// this run resume", and it is false for every failure: a missing record, one
+	// that does not decode, and a volume that will not answer are all "mint
+	// above", which is what every restart did before the record existed. The
+	// error is "is there something here somebody should look at", and it
+	// separates a first start — no record, no error — from a file that is on the
+	// volume and will go on failing at every start until it is deleted.
+	ConfigurationRecord(channel api.ChannelID) (api.ConfigurationOpened, bool, error)
+
+	// RecordConfiguration persists the Configuration this run has just opened,
+	// replacing whatever the channel's previous one left. It describes the
+	// highest namespace on the volume, which is the only one a restart may
+	// resume into.
+	RecordConfiguration(channel api.ChannelID, opened api.ConfigurationOpened) error
 }
 
 // aboveSpilled raises a freshly minted ConfigID above every one this channel's
@@ -383,6 +434,14 @@ type spilledConfigIDs interface {
 // with. With a durable timeline behind it (HA-1) the projection is right on its
 // own and this raises nothing, because the log already counted past the floor.
 // The mechanism exists precisely where the problem does, and nowhere else.
+//
+// **It raises, and it does not resume.** Everything it is handed is already a
+// mint, so nothing here decides whether a restart is the same Configuration
+// continuing: that is resumedOrMintedAboveSpilled's question, asked of the
+// volume's own record of the last Configuration opened, and this function is the
+// floor that answer is measured against. Reading the exemption into this
+// function is what left the standalone profile with no reachable resumption at
+// all, which cost a window of media per restart until #116.
 //
 // A store that cannot answer leaves the minted number alone. A store that
 // answers with an error fails the open, which is deliberately not the posture
@@ -411,6 +470,139 @@ func (s *Sink) aboveSpilled(minted api.ConfigID) (api.ConfigID, error) {
 		return highest + 1, nil
 	}
 	return minted, nil
+}
+
+// resumedOrMintedAboveSpilled answers for a channel the log has never heard of,
+// which in the standalone profile is every restart of a channel that has run for
+// a week.
+//
+// The two durable records on the volume answer two different halves of the
+// question and neither is sufficient alone. The **directory names** say which
+// numbers this channel has already spent; they say nothing about what wrote
+// them. The **resumption record** — the latest ConfigurationOpened, kept beside
+// the namespaces by internal/store — is the declaration itself, which is the
+// thing `matches` compares, and it describes exactly one namespace: the highest.
+//
+// The arithmetic is one call, and it is worth reading slowly. aboveSpilled(n)
+// answers max(highest, n-1)+1, so passing the record's own ConfigID plus one
+// yields max(highest, record.ConfigID)+1 — the mint, raised above *both*
+// records. Taking the record's number into the floor rather than only the
+// directory names is strictly safer than the volume alone: a run that opened a
+// Configuration and spilled nothing under it left no directory, and a later mint
+// off the names alone would hand a client-visible number out twice.
+//
+// The resumption is then the one case where that mint was not raised past the
+// record at all — which is the same statement as "the record names the highest
+// namespace on the volume" — and where the declaration it describes is the one
+// the stream just revealed. Everything else mints, which is what every restart
+// with segdir did before the record existed: a missing record, a corrupt one, a
+// record describing a namespace the volume has since moved past, and an edited
+// declaration all arrive at the same answer by the same road.
+func (s *Sink) resumedOrMintedAboveSpilled(observed observation) (api.ConfigID, error) {
+	record, found := s.resumptionRecord()
+
+	minted, err := s.aboveSpilled(record.ConfigID + 1)
+	if err != nil {
+		return 0, err
+	}
+
+	// ConfigID 0 reads as "unset" in a storage key and internal/output refuses to
+	// open one, so a record carrying it is a record this run must not resume —
+	// stated rather than assumed, because it is the one value where the
+	// arithmetic above would otherwise agree with itself over nothing.
+	if found && record.ConfigID != 0 && minted == record.ConfigID+1 &&
+		s.matchesRecord(record, observed) {
+		return record.ConfigID, nil
+	}
+	return minted, nil
+}
+
+// resumptionRecord reads the volume's record of the last Configuration this
+// channel opened, and answers "there is none" for every way it could fail.
+//
+// A store that cannot answer, a volume with no record, a record this binary
+// cannot decode and a disk that will not be read are one answer here, because
+// they cost the same thing: one resumption. That is the opposite of
+// aboveSpilled's posture toward the same volume, deliberately — a floor that
+// cannot be read loses the invariant, while a record that cannot be read only
+// loses depth, and internal/store's startup sweep settles that trade the same
+// way ("a disk problem costs depth, never liveness").
+//
+// **Every failure that has a reason is said out loud, and a first start has
+// none.** A volume with no record is silent, because that is what a node that
+// has never spilled for this channel looks like and a warning there would fire
+// on every fresh deployment. A record that is on the volume and does not decode,
+// or a disk that refused the read, is warned about at every start — which is the
+// point, because the symptom is a new namespace every restart and it recurs
+// until somebody deletes the file. The store names the path in the error so the
+// line says which one.
+func (s *Sink) resumptionRecord() (api.ConfigurationOpened, bool) {
+	durable, ok := s.options.Store.(spilledConfigIDs)
+	if !ok {
+		return api.ConfigurationOpened{}, false
+	}
+
+	record, found, err := durable.ConfigurationRecord(s.options.Channel)
+	if err != nil {
+		if log := s.channelLog(); log != nil {
+			log.Warn("the resumption record beside segdir could not be used, so this Configuration "+
+				"is minted above the namespaces on the volume rather than resumed; the previous "+
+				"run's media stays on disk and nothing published will reference it, and this will "+
+				"repeat at every start until the file named below is removed or rewritten",
+				"error", err)
+		}
+		return api.ConfigurationOpened{}, false
+	}
+	return record, found
+}
+
+// matchesRecord asks the record the question the log would have been asked.
+//
+// api.TimingLockAt over that single row is the whole of the translation: it is
+// the same projection nextConfigID runs over a real log, so the comparison below
+// is `matches` itself rather than a second rule written for disk. A record the
+// projection refuses — one stamped after this node's clock, which is a restart
+// on a machine whose clock went backwards — is no answer, and no answer means
+// mint.
+func (s *Sink) matchesRecord(record api.ConfigurationOpened, observed observation) bool {
+	prior, err := api.TimingLockAt([]api.TimelineEvent{record}, s.options.Clock.Now())
+	if err != nil {
+		return false
+	}
+	return s.matches(prior, observed)
+}
+
+// recordConfiguration puts the Configuration that has just opened on the volume,
+// so the next process can tell this declaration continuing from one it has no
+// history of.
+//
+// **A failure here is logged and never fails the open**, which is the opposite
+// posture from aboveSpilled's read of the same volume and is the same argument
+// read in the other direction. A floor that cannot be established loses the
+// invariant — this run would mint into a namespace it cannot see the contents of
+// — while a record that cannot be written costs the *next* restart one
+// resumption. Refusing to open a channel over it would turn a disk condition
+// into lost liveness, which is the one trade internal/store's own startup sweep
+// refuses outright.
+//
+// The event comes from the writer rather than being rebuilt here on purpose: the
+// bytes on the volume are then api.MarshalEvent of exactly the row the log
+// holds, sorted track set and sorted init refs included, so the record and the
+// log cannot drift into two different ideas of what this Configuration is.
+func (s *Sink) recordConfiguration(opened api.ConfigurationOpened) {
+	durable, ok := s.options.Store.(spilledConfigIDs)
+	if !ok {
+		return
+	}
+
+	if err := durable.RecordConfiguration(s.options.Channel, opened); err != nil {
+		if log := s.channelLog(); log != nil {
+			log.Warn("the resumption record beside segdir could not be written; this channel opened "+
+				"normally, and the next restart will mint a new namespace instead of resuming this "+
+				"one",
+				"configID", uint64(opened.ConfigID), "error", err)
+		}
+	}
 }
 
 // handoverFloor is the position the Configuration about to open has to take its
