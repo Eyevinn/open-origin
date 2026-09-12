@@ -636,7 +636,8 @@ because the tracks share a Configuration.
 
 **Leave `weightp=0` out of the feed command and the channel loses its video filler at the join.** This
 is the one that costs something after the boundary rather than at it. x265 enables weighted prediction
-from the `medium` preset upward, which is ffmpeg's default; a P slice in such a stream owes a
+from the `veryfast` preset upward, so ffmpeg's own default `medium` has it set and only
+`ultrafast` escapes; a P slice in such a stream owes a
 `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1) that hi265 v0.5.0 does not write, so it can code no
 P-skip and there is no filler run. Measured both ways from the same cold start:
 
@@ -1350,6 +1351,17 @@ curl -sD- -o /dev/null -H 'Accept-Encoding: gzip' \
 curl -sD- -o /dev/null -H 'Accept-Encoding: gzip' \
   localhost:8081/channels/demo/1/v720/init-1.mp4       # no Content-Encoding, by design
 ```
+
+**Every delivery URL answers `HEAD` as well as `GET`**, which is what a CDN and Apple's validator use
+for freshness checks, cache revalidation and content-type probes. The headers are the ones the `GET`
+would send, including the compressed `Content-Length` when gzip was negotiated, so a cache that stores
+the answer to one and serves it for the other stays correct.
+
+One asymmetry is worth knowing, because it is not a defect: a `HEAD` on a media segment carries no
+`Content-Length`, exactly as its `GET` does not. A segment is streamed while it is still being
+written, so its length is not known until it is complete — and a `HEAD` states what the `GET` would,
+rather than waiting for the segment to finish in order to have a number to print. Init segments and
+all four manifests do carry a length.
 
 **Opening the UI.** Everything on `:8080` except `/healthz` needs the bearer token when one is
 configured, and that includes the UI page, its stylesheet and its thumbnails. A browser cannot supply

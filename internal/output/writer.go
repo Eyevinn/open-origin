@@ -132,6 +132,12 @@ type Resumption struct {
 	// itself is, the previous run's last partition if it never reached the
 	// volume, and — on a ladder whose legs committed different amounts — the
 	// positions one rendition has and another does not.
+	//
+	// A resume over a log that *survived* adopts no window — its own is already
+	// described by rows it can read — but it fills this in with that same
+	// outage, because the run before it left the top of the window either open
+	// or ruled by nobody and only a row settles either (internal/channel's
+	// unsettled, #123 and #124).
 	Holes []Hole
 }
 

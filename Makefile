@@ -101,11 +101,12 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak filler-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
+.PHONY: check build test golden race cover vet-tags conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak filler-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
 
-## check: build, test, lint, the two pkg/api gates, the convention greps, and
-## the conformance-verdict tests — the one command CI runs
-check: build test lint api-deps api-freeze silence-check conventions conformance-verdict-check tsfeed-check
+## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
+## the convention greps, and the conformance-verdict tests — the one command CI
+## runs
+check: build test lint vet-tags api-deps api-freeze silence-check conventions conformance-verdict-check tsfeed-check
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -431,6 +432,29 @@ macos-soak: build
 lint:
 	go vet ./...
 	go tool golangci-lint run
+
+## vet-tags: type-check the files `check` would otherwise never compile.
+##
+## Twenty-four files in internal/live are behind `//go:build live`, and one of
+## those is behind `live && darwin`. `go build`, `go test` and `go vet ./...`
+## all skip them, so an edit to a live lane that does not compile passes every
+## gate a contributor runs and surfaces only in `make live` or
+## `make macos-check` — lanes that take minutes, need a node and ffmpeg, and
+## serialise on one machine. That is a slow way to learn about a typo (#126).
+##
+## vet does the whole job here: it type-checks without running anything, needs
+## no node and binds no port. The second line is the darwin-only file, which a
+## Linux runner cannot build for its own GOOS but can cross-check, because the
+## toolchain ships every platform's standard library. Measured on an M-series
+## Mac: 2.8 s and 0.9 s.
+##
+## This is a type check, not a lint. golangci-lint is deliberately not run over
+## the tag: its analysers want the build cache for a configuration CI does not
+## otherwise produce, and the failure this target exists to catch is a compile
+## error, not a style one.
+vet-tags:
+	go vet -tags live ./...
+	GOOS=darwin go vet -tags live ./...
 
 ## api-deps: pkg/api compiles against the standard library and nothing else
 ## (NFR-10's boundary discipline as one command, over the transitive graph).

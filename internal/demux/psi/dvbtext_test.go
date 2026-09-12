@@ -67,6 +67,43 @@ func TestAMarkWithNothingToSitOnDegrades(t *testing.T) {
 // TestTheControlCodesAreTheThreeAnnexADefines pins the whole 0x80-0x9F range,
 // not just the three: a reserved control code is a statement this decoder cannot
 // render, and rendering it as nothing would silently shorten the name.
+// TestTheMarkColumnDecodesToWhatTSDucksDecoderReads is the only third-party
+// check the default table's diacritical column can have here, and it is a weaker
+// one than the sections in eit_test.go and sdt_test.go get. It is worth saying
+// why rather than leaving the asymmetry to be noticed.
+//
+// TSDuck will not *encode* ISO 6937 with non-spacing marks. Forced to the table
+// it drops the accented character silently — "Kanal Ä" comes back six bytes long
+// — and left to choose it picks a shorter table and writes a selector. So no
+// third-party section carrying these bytes can be produced on this machine, and
+// the bytes below are this repository's. Its decoder reads them correctly, and
+// that is where the expected string comes from:
+//
+//	tscharset -d 'C171C271C371C471C571C671C771C871CA71CB71CD71CE71CF71'
+//	q̀q́q̂q̃q̄q̆q̇q̈q̊q̧q̋q̨q̌
+//
+// Thirteen mark-plus-'q' pairs, one for each defined position of the 0xC0
+// column. The base letter is 'q' on purpose: it forms no precomposed character
+// with any of the thirteen, so TSDuck emits base-plus-combining-mark exactly as
+// this package does and the two are comparable byte for byte. Over a base that
+// does have one — 0xC1 0x41 — TSDuck prints the precomposed À where this package
+// emits A U+0300: the same text under Unicode canonical equivalence, not the
+// same string, and so not something to assert. The escapes below are transcribed
+// from that command's output bytes (71 cc 80 is q U+0300, and so on).
+func TestTheMarkColumnDecodesToWhatTSDucksDecoderReads(t *testing.T) {
+	marks := []byte{0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+	raw := make([]byte, 0, 2*len(marks))
+	for _, mark := range marks {
+		raw = append(raw, mark, 'q')
+	}
+
+	const tsduck = "q\u0300q\u0301q\u0302q\u0303q\u0304q\u0306q\u0307q\u0308" +
+		"q\u030Aq\u0327q\u030Bq\u0328q\u030C"
+	if got := DecodeText(raw); got != tsduck {
+		t.Errorf("the mark column decoded to % x, want % x", got, tsduck)
+	}
+}
+
 func TestTheControlCodesAreTheThreeAnnexADefines(t *testing.T) {
 	for name, decode := range map[string]struct {
 		raw  []byte

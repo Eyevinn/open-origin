@@ -98,6 +98,60 @@ func TestACapturedSDTSectionNamesItsService(t *testing.T) {
 	}
 }
 
+// TestATSDuckSDTNamesEveryServiceAcrossFourCharacterTables is the SDT half of
+// tier two, and it is the one fixture in this repository that exercises
+// dvbtext.go against bytes it did not write.
+//
+// The XML beside it (testdata/sdt-charsets-tsduck.xml) names five services and
+// five names and no character table at all: TSDuck picked the shortest table
+// that held each name and wrote the selector itself. So the four selectors below
+// are another implementation's answer to "which table is this name in", and a
+// selector this package reads one byte off, or an ISO 6937 high half it has
+// confused with Latin-1, shows up here.
+//
+// "Kanal ♪ €" is the load-bearing one. It carries no selector, so it is the
+// default table — and 0xD5 there is a musical note where ISO 8859-1 puts Õ, and
+// 0xA4 is the Euro, which is the single edit EN 300 468 Annex A.1 makes to ISO
+// 6937. A decoder that treated the default table as Latin-1 reads "Kanal Õ ¤"
+// and never errors.
+func TestATSDuckSDTNamesEveryServiceAcrossFourCharacterTables(t *testing.T) {
+	section, err := os.ReadFile("testdata/sdt-charsets-tsduck.section")
+	if err != nil {
+		t.Fatalf("reading the generated section: %v", err)
+	}
+
+	parsed, err := ParseSDT(section, parsedAt)
+	if err != nil {
+		t.Fatalf("parsing a section another implementation emitted: %v", err)
+	}
+	if !parsed.Actual || parsed.Version != 3 || !parsed.Current {
+		t.Errorf("table 0x42 version %d current=%v, want the actual stream at version 3, current",
+			parsed.Version, parsed.Current)
+	}
+
+	want := []Service{
+		// No selector: the default table, ISO 6937 with the Euro at 0xA4.
+		{ID: 1, Name: "Kanal ♪ €", Provider: "Eyevinn"},
+		// 0x0B: ISO 8859-15.
+		{ID: 2, Name: "Kanal Ä", Provider: "Eyevinn"},
+		// 0x03: ISO 8859-7, which is the selector plus four.
+		{ID: 3, Name: "Κανάλι", Provider: "Eyevinn"},
+		// 0x15: UTF-8, because no ISO 8859 part holds Cyrillic and Ä at once.
+		{ID: 4, Name: "Канал Ä", Provider: "Eyevinn"},
+		// Plain ASCII, so no selector and no high half at all.
+		{ID: 5, Name: "Kanal 5", Provider: "Eyevinn"},
+	}
+	if len(parsed.Services) != len(want) {
+		t.Fatalf("the SDT names %d services, want %d", len(parsed.Services), len(want))
+	}
+	for i, got := range parsed.Services {
+		if got != want[i] {
+			t.Errorf("service %d of the loop is %d %q from %q, want %d %q from %q",
+				i, got.ID, got.Name, got.Provider, want[i].ID, want[i].Name, want[i].Provider)
+		}
+	}
+}
+
 func TestAnSDTNamesEveryServiceInItsLoop(t *testing.T) {
 	section := sdtSection(tableIDSDTActual,
 		sdtService(1, 4, serviceDescriptorBytes([]byte("Eyevinn"), []byte("Kanal 1"))),
@@ -291,6 +345,11 @@ func FuzzParseSDT(f *testing.F) {
 	f.Add(sdtSection(tableIDSDTActual,
 		sdtService(1, 4, serviceDescriptorBytes([]byte("Eyevinn"), []byte("Kanal 1")))))
 	f.Add(sdtSection(tableIDSDTOther))
+	generated, err := os.ReadFile("testdata/sdt-charsets-tsduck.section")
+	if err != nil {
+		f.Fatalf("reading the generated section: %v", err)
+	}
+	f.Add(generated)
 	f.Add(validPMT)
 	f.Add([]byte{0x42, 0xF0, 0x01, 0x00})
 	f.Add([]byte{})

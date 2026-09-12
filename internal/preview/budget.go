@@ -270,8 +270,22 @@ func (b Budget) admitAVC(nalus [][]byte) error {
 // access unit of one IDR and a thousand trailing segments would be a thousand
 // frames past a bound that only looked at the IDR. Whether there is an IRAP to
 // decode at all is the separate question below.
+//
+// The picture parameter sets are measured here too, against the sequence
+// parameter sets this same walk has already parsed — which is why the map is
+// built rather than each set measured and dropped. hevc.ParsePPSNALUnit needs an
+// SPS map to parse a PPS at all, and admitHEVCPPS is where the tile-grid bound
+// lives (#112).
+//
+// The map is filled as the walk reaches each set rather than in a pass of its
+// own, so a picture parameter set is measured against exactly the sequence
+// parameter sets hi265 will have seen when it reaches the same NAL unit:
+// DecodeNALUs parses the list in order and fills its own map as it goes, so a PPS
+// ahead of its SPS is an error there and a refusal here, and neither one
+// allocates.
 func (b Budget) admitHEVC(nalus [][]byte) error {
 	sets, irap, pictures := 0, 0, 0
+	spsMap := map[uint32]*hevc.SPS{}
 	for _, nalu := range nalus {
 		if len(nalu) < 3 {
 			// Two bytes of NAL unit header and nothing to dispatch on. hi265
@@ -282,10 +296,16 @@ func (b Budget) admitHEVC(nalus [][]byte) error {
 		kind := hevc.GetNaluType(nalu[0])
 		switch kind {
 		case hevc.NALU_SPS:
-			if err := b.admitHEVCSPS(nalu); err != nil {
+			sps, err := b.admitHEVCSPS(nalu)
+			if err != nil {
 				return err
 			}
+			spsMap[uint32(sps.SpsID)] = sps
 			sets++
+		case hevc.NALU_PPS:
+			if err := admitHEVCPPS(nalu, spsMap); err != nil {
+				return err
+			}
 		case hevc.NALU_IDR_W_RADL, hevc.NALU_IDR_N_LP, hevc.NALU_CRA:
 			irap++
 		}
@@ -353,10 +373,10 @@ func decodedSegment(kind hevc.NaluType) bool {
 // carries a per-sample LumaDecoded flag beside the three planes, so it is 2.5
 // bytes per luma sample against hi264's 1.5, and the cropped copy is taken while
 // the coded one is still live.
-func (b Budget) admitHEVCSPS(nalu []byte) error {
+func (b Budget) admitHEVCSPS(nalu []byte) (*hevc.SPS, error) {
 	sps, err := hevc.ParseSPSNALUnit(nalu)
 	if err != nil {
-		return failed(ReasonDecode, "parsing the sequence parameter set: %s", err)
+		return nil, failed(ReasonDecode, "parsing the sequence parameter set: %s", err)
 	}
 
 	// Named refusals, not decode errors, and the distinction is what an operator
@@ -366,17 +386,17 @@ func (b Budget) admitHEVCSPS(nalu []byte) error {
 	// refuses them itself as well; the refusal is taken here so it carries the
 	// reason that makes /preview.jpg answer 501 and the operator page say why.
 	if depth := 8 + int(sps.BitDepthLumaMinus8); depth != 8 {
-		return failed(ReasonUnsupported,
+		return nil, failed(ReasonUnsupported,
 			"the sequence parameter set declares %d-bit luma; this node's HEVC decoder reconstructs 8-bit only",
 			depth)
 	}
 	if depth := 8 + int(sps.BitDepthChromaMinus8); depth != 8 {
-		return failed(ReasonUnsupported,
+		return nil, failed(ReasonUnsupported,
 			"the sequence parameter set declares %d-bit chroma; this node's HEVC decoder reconstructs 8-bit only",
 			depth)
 	}
 	if sps.ChromaFormatIDC != 1 {
-		return failed(ReasonUnsupported,
+		return nil, failed(ReasonUnsupported,
 			"the sequence parameter set declares chroma_format_idc %d; this node's HEVC decoder reconstructs 4:2:0 only",
 			sps.ChromaFormatIDC)
 	}
@@ -384,18 +404,89 @@ func (b Budget) admitHEVCSPS(nalu []byte) error {
 	width, height := uint64(sps.PicWidthInLumaSamples), uint64(sps.PicHeightInLumaSamples)
 	switch {
 	case width == 0 || height == 0:
-		return failed(ReasonDecode, "the sequence parameter set declares a %dx%d picture", width, height)
+		return nil, failed(ReasonDecode, "the sequence parameter set declares a %dx%d picture", width, height)
 	case width > maxCodedDimension || height > maxCodedDimension:
-		return failed(ReasonBudget,
+		return nil, failed(ReasonBudget,
 			"the sequence parameter set declares a %dx%d picture; no level of either codec reaches %d "+
 				"in one dimension", width, height, maxCodedDimension)
 	case width*height > uint64(b.MaxPixels):
-		return failed(ReasonBudget,
+		return nil, failed(ReasonBudget,
 			"the sequence parameter set asks for a %d-sample picture, past this node's %d-sample budget",
 			width*height, b.MaxPixels)
 	}
+	return sps, nil
+}
+
+// admitHEVCPPS bounds the tile grid one HEVC picture parameter set declares.
+//
+// It is the bound mp4ff's own parse does not need and hi265's decode does.
+// hevc.ParsePPSNALUnit reads num_tile_columns_minus1 and num_tile_rows_minus1 as
+// unbounded exponential-Golomb values but allocates from neither: the explicit
+// column and row lists are appended one element per read and stop on the reader's
+// own error, so they are bounded by the length of the NAL unit (hevc/pps.go:225-238).
+// hi265 is where the count becomes memory — tiles.FromPPS turns
+// NumTileColumnsMinus1+1 into UniformSizes' make([]int, n)
+// (internal/tiles/tiles.go:90-91) before tiles.New has a chance to reject the
+// geometry — so a thirteen-byte set naming 2^30 columns is an 8 GB allocation
+// reached from /preview.jpg. The pixel budget cannot see it, because it is read
+// off the SPS and this count is in the PPS; the recover cannot save a process
+// from an allocation that *succeeds*; and the deadline cannot either, because a
+// large allocation is fast (#112).
+//
+// The value is read through mp4ff rather than by a bit walk of this package's
+// own, which is the one place this differs from boundSPS beside it. boundSPS has
+// to run in *front* of mp4ff because mp4ff's AVC parser allocated before anything
+// could refuse the value; nothing in the HEVC PPS parse allocates, so the parser
+// can be allowed to establish the value and the refusal taken on what it returns.
+// That costs the spsMap this function takes — ParsePPSNALUnit cannot parse a PPS
+// without the sequence parameter set it references — and buys a maintained parser
+// instead of a second hand-rolled bit reader.
+//
+// A parse failure is refused rather than ignored, and it refuses nothing hi265
+// would have decoded: hi265 calls this same function on this same NAL unit
+// (pkg/decoder/decoder.go:95) and returns its error, so a PPS that does not parse
+// here does not decode there either. "The SPS it names is not in the map" is one
+// of those failures, which is what makes the ordering above matter.
+func admitHEVCPPS(nalu []byte, spsMap map[uint32]*hevc.SPS) error {
+	pps, err := hevc.ParsePPSNALUnit(nalu, spsMap)
+	if err != nil {
+		return failed(ReasonDecode, "parsing the picture parameter set: %s", err)
+	}
+
+	// Compared against the minus1 fields rather than the counts they encode,
+	// because the counts are what an attacker writes: mp4ff's exponential-Golomb
+	// reader can return the largest uint there is, and a `+ 1` taken before the
+	// comparison would wrap it to zero and pass.
+	if pps.NumTileColumnsMinus1 > maxTileColumns-1 {
+		return failed(ReasonBudget,
+			"the picture parameter set declares num_tile_columns_minus1 = %d; no HEVC level permits "+
+				"more than %d tile columns", pps.NumTileColumnsMinus1, maxTileColumns)
+	}
+	if pps.NumTileRowsMinus1 > maxTileRows-1 {
+		return failed(ReasonBudget,
+			"the picture parameter set declares num_tile_rows_minus1 = %d; no HEVC level permits "+
+				"more than %d tile rows", pps.NumTileRowsMinus1, maxTileRows)
+	}
 	return nil
 }
+
+// The tile-grid ceiling, and why it is these two numbers.
+//
+// ISO/IEC 23008-2 Annex A Table A.8 gives MaxTileCols and MaxTileRows per level,
+// and both rise monotonically to their maximum at levels 6, 6.1 and 6.2: twenty
+// columns and twenty-two rows. A conforming bitstream at any level declares no
+// more, so refusing above this refuses nothing legal — and unlike the per-level
+// figure, or the picture-size bound of 23008-2 7.4.3.3 the finding quoted, it
+// needs neither the level nor the picture's dimensions in coding tree blocks to
+// apply. What it bounds is hi265's allocation, which is a slice per column and a
+// slice per row regardless of whether the geometry that follows makes sense.
+//
+// Twenty columns of int is a hundred and sixty bytes. The bound is not a budget
+// with room in it; it is the legal ceiling, and everything past it is malformed.
+const (
+	maxTileColumns = 20
+	maxTileRows    = 22
+)
 
 // admitAVCSPS bounds one sequence parameter set and measures the picture it
 // declares.

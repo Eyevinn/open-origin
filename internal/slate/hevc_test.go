@@ -38,8 +38,9 @@ import (
 // 64 at every preset.
 //
 // weightp=0 is in the recipe for two of them and it is not cosmetic. x265
-// enables weighted prediction from the medium preset upward — ffmpeg's default —
-// and a stream that has it cannot be filled at all (see the refusal test below),
+// enables weighted prediction from the veryfast preset upward — only ultrafast
+// escapes it, and ffmpeg's own default medium has it set — and a stream that has
+// it cannot be filled at all (see the refusal test below),
 // so a fixture with it on would test only the refusal.
 const (
 	// 8-bit 4:2:0, weightp=0. Fillable, and grey, because the coding tree unit
@@ -441,8 +442,9 @@ func TestAnHEVCStreamSlateCannotMatchIsRefusedByName(t *testing.T) {
 	}{
 		"weighted prediction": {
 			// The one a real feed is most likely to hit: x265 enables weighted
-			// prediction from the medium preset upward, which is ffmpeg's
-			// default, and this is the parameter-set shape internal/demux's own
+			// prediction from the veryfast preset upward — only ultrafast escapes
+			// it, and ffmpeg's own default medium has it set — and this is the
+			// parameter-set shape internal/demux's own
 			// HEVC capture carries.
 			target: hevcTarget(hevcRecords(t, x265DefaultVPS, x265DefaultSPS, x265DefaultPPS)),
 			names:  "weighted_pred_flag",
@@ -737,5 +739,46 @@ func TestRepeatHEVCContinuesTheLastPicturesOrderCount(t *testing.T) {
 	// And a sample carrying no coded slice is refused rather than guessed at.
 	if _, err := RepeatHEVC(sets, []byte{0x00, 0x00, 0x00, 0x02, 0x40, 0x01}, 2); !errors.Is(err, api.ErrUnsupportedCodec) {
 		t.Errorf("a sample with no coded slice returned %v, want api.ErrUnsupportedCodec", err)
+	}
+}
+
+// TestARefusedTrackSaysWhyOnce covers the half of #111 this repository can fix.
+//
+// api.SlateGenerator answers Supports with a bool, so the refusal sentence
+// backendFor composes — which names weighted_pred_flag, or the interlaced flag,
+// or the missing parameter set — died at the interface boundary. What reached
+// the operator was a DEGRADED track and a run of EXT-X-GAP with nothing anywhere
+// saying that one bit in one picture parameter set is the cause, or that it is
+// fixable at the encoder with weightp=0.
+//
+// The upstream half stays open: hi265 v0.5.0 still codes no P-skip against a
+// weighted-pred PPS, so this makes an unfillable channel explicable rather than
+// fillable.
+func TestARefusedTrackSaysWhyOnce(t *testing.T) {
+	var lines strings.Builder
+	generator := New(Options{Logger: slog.New(slog.NewTextHandler(&lines, nil))})
+	target := hevcTarget(hevcRecords(t, x265DefaultVPS, x265DefaultSPS, x265DefaultPPS))
+
+	if generator.Supports(target) {
+		t.Fatal("x265's default parameter sets carry weighted_pred_flag, which hi265 v0.5.0 " +
+			"cannot code a P-skip against: this target is the refusal, not a fill")
+	}
+
+	logged := lines.String()
+	for _, want := range []string{"no filler", string(target.Track), "weighted_pred_flag"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("the refusal logged %q, which does not name %q. An operator reading the log "+
+				"during an outage has only this line to tell a configuration they can fix from a "+
+				"fault they cannot (#111)", logged, want)
+		}
+	}
+
+	// Asked again, as a second Configuration opening the same track would, it
+	// says so again — and says it once each time, not once per position.
+	before := strings.Count(logged, "no filler")
+	generator.Supports(target)
+	if after := strings.Count(lines.String(), "no filler"); after != before+1 {
+		t.Errorf("a second Supports call logged %d lines in total, want %d: the refusal is one line "+
+			"per ask, and adoptFills asks once per track per Configuration", after, before+1)
 	}
 }

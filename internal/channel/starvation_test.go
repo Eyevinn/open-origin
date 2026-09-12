@@ -413,3 +413,43 @@ func loggedState(t *testing.T, events *timeline.InProcess, want api.ChannelState
 	}
 	return false
 }
+
+// TestAHealthyLadderIsNeverCalledDegradedOrMissing pins what #122 measured: a
+// four-track ladder fed its own capture, with every track delivering and no stop
+// requested, must publish one state and no missing track.
+//
+// It flapped instead -- LIVE/DEGRADED six times over and 55 TrackMissing
+// reports, twelve to sixteen per healthy track, while nothing was ever filled --
+// and every transition came from checkStarvation. The cause was the fixture, not
+// the detector: starvationThreshold is d - d/2, which is exactly pollStep, and
+// feedPaced advanced the clock across a poll before handing over the units whose
+// arrival stamps fall in the window it had just crossed. So every poll saw a gap
+// of exactly the threshold, and checkStarvation's comparison is not strict.
+//
+// A real encoder delivers video every 40 ms and audio about every 21 ms against
+// a 1 s threshold, so a poll can only see that gap if the input genuinely went
+// quiet for a second. The flap was reachable on this fixture and nowhere else,
+// which is why nothing outside it ever saw it.
+func TestAHealthyLadderIsNeverCalledDegradedOrMissing(t *testing.T) {
+	run := startLadder(t)
+	run.feedPaced(ladderFixture(readFixture(t)))
+	if err := run.stop(); err != nil {
+		t.Fatalf("a healthy ladder's run ended with %v", err)
+	}
+
+	for _, state := range run.states.states {
+		if state == monitor.ChannelDegraded {
+			t.Errorf("a ladder whose four tracks all delivered was called %s. The whole sequence was %v, "+
+				"and nothing was filled (%v): a healthy channel does not change state at all",
+				monitor.ChannelDegraded, run.states.states, run.states.filled)
+			break
+		}
+	}
+	for _, flag := range run.states.missing {
+		if flag.missing {
+			t.Errorf("%s was reported missing on a ladder that never stopped delivering; the %d reports were %v",
+				flag.track, len(run.states.missing), run.states.missing)
+			break
+		}
+	}
+}

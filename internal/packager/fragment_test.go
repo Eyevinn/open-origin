@@ -2442,3 +2442,79 @@ func acceleratingUnits() []timing.GridUnit {
 	}
 	return units
 }
+
+// TestAUnitForASettledPositionIsRefused covers #121.
+//
+// push acted on any unit whose position differed from the open one, in either
+// direction. A unit arriving for a position at or below the open one therefore
+// got a second ruling on a position that was already settled — completed, or
+// ruled on by the deadline backstop — and the effect depended on whether it
+// happened to be a sync sample:
+//
+//   - a sync sample reopened the lower position, walking the fragmenter's open
+//     position backwards;
+//   - a non-sync sample latched the lower position as damaged through loseHead,
+//     which closed the in-flight position above it short and left nothing open.
+//
+// Neither is a second ruling anyone asked for, and TIME-4's guard cannot see
+// either: a unit whose own timestamps sit inside its own position is well-formed.
+// What is wrong with it is only visible against what this fragmenter has already
+// done, which is what push now checks.
+//
+// The refusal is a log line and not a counted surface, deliberately (#121):
+// Reporter has no method for a dropped unit, and the path is unreachable except
+// through a defect upstream of here.
+func TestAUnitForASettledPositionIsRefused(t *testing.T) {
+	units := fixtureUnits()
+	var video []timing.GridUnit
+	for _, unit := range units {
+		if unit.Unit.TrackID == "v720" {
+			video = append(video, unit)
+		}
+	}
+	if len(video) < 60 {
+		t.Fatalf("the fixture holds %d video units, too few to cross a position", len(video))
+	}
+
+	// The position the late unit names, and one above it, so the lower one is
+	// settled and the higher one is open when the late unit arrives.
+	settled := video[0].Segment
+	for _, late := range []struct {
+		name  string
+		frame int
+	}{
+		{"a sync sample, which reopened the settled position", 0},
+		{"a non-sync sample, which damaged it and truncated the position above", 10},
+		{"the last non-sync sample of the position", 49},
+	} {
+		t.Run(late.name, func(t *testing.T) {
+			writer := newRecordingWriter()
+			media := mustPackager(t, writer, nil)
+
+			for _, unit := range video {
+				if unit.Segment > settled+1 {
+					break
+				}
+				if err := media.Push(unit); err != nil {
+					t.Fatalf("pushing %s frame at position %d: %v", unit.Unit.TrackID, unit.Segment, err)
+				}
+			}
+
+			completedBefore := slices.Clone(writer.completed("v720"))
+			if !slices.Contains(completedBefore, settled) {
+				t.Fatalf("position %d is not complete before the late unit (%v); the premise of this "+
+					"test is that it was already settled", settled, completedBefore)
+			}
+
+			if err := media.Push(video[late.frame]); err != nil {
+				t.Fatalf("pushing the late unit: %v", err)
+			}
+
+			if after := writer.completed("v720"); !slices.Equal(after, completedBefore) {
+				t.Errorf("a late unit for settled position %d changed what is complete: %v before, %v "+
+					"after. The position had already been ruled on, and a unit arriving for it now is "+
+					"an upstream defect, not a second ruling (#121)", settled, completedBefore, after)
+			}
+		})
+	}
+}

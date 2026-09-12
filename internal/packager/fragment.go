@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"time"
@@ -123,6 +124,19 @@ type Options struct {
 	// get a frame from, and a segment held back over that would be a position
 	// lost to a *concealment* failure.
 	Conceal Concealer
+
+	// Logger is where the one thing this package has to say goes: a unit
+	// arriving for a position at or below the one already open, which push
+	// refuses rather than acting on (#121). It is not a Reporter method,
+	// deliberately -- a counted surface would mean widening that interface, a
+	// metric and a runbook row for a path that is unreachable except through a
+	// defect upstream of here. If a silent drop ever needs alerting, the metric
+	// can follow the log.
+	//
+	// Nil discards, which is what every box-level test wants. Nil and not
+	// slog.Default(): nothing under internal/ calls slog.Default -- the node has
+	// one logger and hands it down.
+	Logger *slog.Logger
 }
 
 // Packager turns placed units into Conditioned CMAF and hands the bytes to the
@@ -135,6 +149,7 @@ type Packager struct {
 	report    Reporter
 	missing   MissingRecorder
 	concealed ConcealRecorder
+	log       *slog.Logger
 
 	tracks map[api.TrackID]*fragmenter
 	order  []api.TrackID
@@ -157,6 +172,9 @@ func New(o Options) (*Packager, error) {
 	if !validPolicy(o.GOPPolicy) {
 		return nil, fmt.Errorf("packager: %q is not a GOP policy (short, pad or splice)", o.GOPPolicy)
 	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
 
 	p := &Packager{
 		writer:    o.Writer,
@@ -164,6 +182,7 @@ func New(o Options) (*Packager, error) {
 		report:    o.Report,
 		missing:   o.Missing,
 		concealed: o.Concealed,
+		log:       o.Logger,
 		tracks:    make(map[api.TrackID]*fragmenter, len(o.Tracks)),
 		policy:    o.GOPPolicy,
 		conceal:   o.Conceal,
@@ -175,6 +194,7 @@ func New(o Options) (*Packager, error) {
 		p.tracks[spec.ID] = &fragmenter{
 			spec: spec, packager: p, openSeg: noSegment, refusedSeg: noSegment,
 			expected: noSegment, missingFrom: noSegment, damagedSeg: noSegment,
+			reorderedSeg: noSegment,
 		}
 		p.order = append(p.order, spec.ID)
 	}
@@ -398,6 +418,11 @@ type fragmenter struct {
 	// of them on a healthy channel.
 	damagedSeg int64
 
+	// reorderedSeg is the position of the last unit push refused for arriving at
+	// or below the open one, so a run of them says so once rather than once per
+	// unit (#121). noSegment when nothing has been refused.
+	reorderedSeg int64
+
 	// segEnd is the latest instant anything already in the open *segment* is
 	// still being presented at, and segSamples is how many samples it holds.
 	// chunkEnd answers the same question for one chunk and is reset by every
@@ -446,6 +471,29 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// the hole was seen, and every unit after it references a picture that is
 		// not in the segment. A sync sample arriving later in a lost-head position
 		// is dropped with the rest; loseHead says why.
+		return nil
+	}
+
+	if f.openSeg != noSegment && gu.Segment < f.openSeg {
+		// A unit for a position at or below the one already open. The position
+		// it names was settled -- completed, or ruled on by the backstop -- and
+		// re-opening it walks the fragmenter's open position backwards, or, for
+		// a non-sync unit, latches the lower position as damaged and closes the
+		// in-flight one short. Neither is a second ruling anyone asked for.
+		//
+		// TIME-4's guard does not catch this: a unit whose own timestamps sit
+		// inside its own position is well-formed, and what is wrong with it is
+		// only visible against what this fragmenter has already done.
+		//
+		// Inert before the first position opens, because openSeg is noSegment
+		// then. Inert on #52's re-arm path too: the backstop has already set
+		// openSeg to noSegment there, so a unit at or below the stop boundary is
+		// still admitted, exactly as finishedBoundary documents.
+		if f.reorderedSeg != gu.Segment {
+			f.reorderedSeg = gu.Segment
+			f.packager.log.Warn("packager: refusing a unit for a position already settled",
+				"track", f.spec.ID, "position", gu.Segment, "open", f.openSeg)
+		}
 		return nil
 	}
 
@@ -628,7 +676,9 @@ func (f *fragmenter) close() error {
 // obligation that single row creates belongs to whoever resumes this ConfigID
 // over a surviving log rather than to this function: such a process must amend
 // any span left open here at its own handover, or the renderers will extend it
-// over the positions it goes on to produce.
+// over the positions it goes on to produce. It is discharged in
+// internal/channel's unsettled, which states the outage the restart itself is as
+// a closed span and so closes this one at its own From (#123).
 func (f *fragmenter) closeMissingSpan() error {
 	now := f.packager.clk.Now()
 	through := f.endingAt(now)
@@ -660,6 +710,11 @@ func (f *fragmenter) closeMissingSpan() error {
 // A track that had that cell open has already had it completed short by the
 // caller, which advances expected past it, so nothing here marks a position the
 // store holds.
+//
+// A process that resumes this same ConfigID is not that successor — it opens
+// after a supervisor's backoff or a reconcile's stop and start, and its own
+// media begins wherever it begins — so the cell excluded here, and every cell up
+// to its handover, is its to rule (internal/channel's unsettled, #124).
 //
 // A fragmenter that has never seen a unit has no grid to ask, and returns
 // noSegment — which is below any expected and so settles nothing, the same

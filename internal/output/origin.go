@@ -196,6 +196,29 @@ type Origin struct {
 // reason the control handler does: SEC-1 survives because each listener is handed
 // one finished handler, so putting a control route on the delivery port would have
 // to be a visible act at the composition root.
+// both registers one handler for GET and for HEAD.
+//
+// RFC 9110 §9.3.2 makes HEAD the same request minus the body, so the same
+// handler answers both and nothing here branches on the method -- net/http
+// discards the body a HEAD handler writes and keeps the headers, so a HEAD
+// reports the Content-Length its GET would, including the compressed length
+// when gzip was negotiated (OUT-11).
+//
+// The one place that does branch is stream, and it has to: a stored segment is
+// copied from a reader that blocks until the segment is complete, so a HEAD at
+// the live edge would hold a goroutine and a store reader for up to a segment
+// duration writing bytes net/http then throws away. See stream.
+//
+// Registering both matters because the guide tells an operator to put a CDN or
+// a reverse proxy in front of this origin, and both of those -- and Apple's
+// validator -- issue HEAD against manifests and segments for freshness,
+// revalidation and content-type probes. Answering 405 to that is a surprise
+// from an origin that otherwise behaves (#127).
+func both(r chi.Router, pattern string, h http.HandlerFunc) {
+	r.Get(pattern, h)
+	r.Head(pattern, h)
+}
+
 func NewOrigin(o OriginOptions) (*Origin, error) {
 	if o.Store == nil || o.Timeline == nil || o.Clock == nil {
 		return nil, errors.New("output: the origin needs a store, a timeline, and a clock")
@@ -215,7 +238,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			if o.Metrics != nil {
 				manifests.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, api.ProtocolDASH))
 			}
-			manifests.Get("/dash/manifest.mpd", origin.serveManifest(api.ProtocolDASH))
+			both(manifests, "/dash/manifest.mpd", origin.serveManifest(api.ProtocolDASH))
 		})
 		// The SegmentTimeline document is served at its own URL rather than
 		// behind a query parameter, so a conformance tool addresses it
@@ -225,7 +248,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			if o.Metrics != nil {
 				timelines.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, protocolDASHTimeline))
 			}
-			timelines.Get("/dash/timeline.mpd", origin.serveManifest(protocolDASHTimeline))
+			both(timelines, "/dash/timeline.mpd", origin.serveManifest(protocolDASHTimeline))
 		})
 		// Each document class gets its own protocol label, because "the ladder" and
 		// "one rendition's window" have different request rates by construction — a
@@ -235,7 +258,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			if o.Metrics != nil {
 				multivariant.Use(o.Metrics.Delivery(o.Clock, monitor.KindManifest, api.ProtocolHLS))
 			}
-			multivariant.Get("/hls/index.m3u8", origin.serveManifest(api.ProtocolHLS))
+			both(multivariant, "/hls/index.m3u8", origin.serveManifest(api.ProtocolHLS))
 		})
 		channel.Group(func(playlists chi.Router) {
 			if o.Metrics != nil {
@@ -246,13 +269,13 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			// the ladder it belongs to. That is the cost of the URL shape the
 			// technical design fixed, and it is one the configuration can see: a
 			// track name is an operator's choice, made once, in a file.
-			playlists.Get("/hls/{track}.m3u8", origin.serveManifest(protocolHLSMedia))
+			both(playlists, "/hls/{track}.m3u8", origin.serveManifest(protocolHLSMedia))
 		})
 		channel.Group(func(inits chi.Router) {
 			if o.Metrics != nil {
 				inits.Use(o.Metrics.Delivery(o.Clock, monitor.KindInit, ""))
 			}
-			inits.Get("/{configID}/{track}/init-{version}.mp4", origin.serveInit)
+			both(inits, "/{configID}/{track}/init-{version}.mp4", origin.serveInit)
 		})
 		channel.Group(func(media chi.Router) {
 			if o.Metrics != nil {
@@ -261,8 +284,8 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 			// The time-addressed alias comes first because it is the more
 			// specific pattern: a static "time" element cannot be a segment
 			// number, so the two can never both match one path.
-			media.Get("/{configID}/{track}/time/{time}.m4s", origin.serveMediaByTime)
-			media.Get("/{configID}/{track}/{number}.m4s", origin.serveMedia)
+			both(media, "/{configID}/{track}/time/{time}.m4s", origin.serveMediaByTime)
+			both(media, "/{configID}/{track}/{number}.m4s", origin.serveMedia)
 		})
 	})
 
@@ -565,7 +588,7 @@ func (o *Origin) serveMedia(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusBadRequest, "a segment number must be an integer\n")
 		return
 	}
-	o.stream(w, ref, number)
+	o.stream(w, r, ref, number)
 }
 
 // serveMediaByTime is the same bytes under the address dash/timeline.mpd's
@@ -626,7 +649,7 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusNotFound, "no segment starts at that time\n")
 		return
 	}
-	o.stream(w, ref, at/d)
+	o.stream(w, r, ref, at/d)
 }
 
 // trackRef reads the storage address out of the path. The path is the key, so this
@@ -651,7 +674,7 @@ func (o *Origin) trackRef(w http.ResponseWriter, r *http.Request) (api.TrackRef,
 
 // stream copies a segment to the client, blocking at the live edge until the
 // writer completes it or abandons it.
-func (o *Origin) stream(w http.ResponseWriter, ref api.TrackRef, seg int64) {
+func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef, seg int64) {
 	reader, _, err := o.store.Read(ref, seg)
 	if err != nil {
 		if body, filled := o.regenerate(ref, seg); filled {
@@ -677,6 +700,23 @@ func (o *Origin) stream(w http.ResponseWriter, ref api.TrackRef, seg int64) {
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusOK)
+
+	if r.Method == http.MethodHead {
+		// The one place a HEAD cannot simply write its body and let net/http
+		// throw it away (#127). The copy below reads until the store reports
+		// io.EOF, which is when the segment is *complete* -- so a HEAD against
+		// the live edge would hold a goroutine and a store reader for up to a
+		// segment duration producing bytes nobody receives, which is a worse
+		// answer than the 405 this used to give.
+		//
+		// The headers above are the whole of what a GET sends before its body,
+		// and a stored segment's GET carries no Content-Length either: it is
+		// streamed precisely because it may still be growing. So this response
+		// states exactly what a GET would, which is what RFC 9110 9.3.2 asks
+		// for, and the store read above has already answered the only question
+		// a HEAD is really asking -- whether the segment is there.
+		return
+	}
 
 	// A SectionReader turns the store's blocking ReadAt into an io.Reader: it reads
 	// until the store reports io.EOF, which happens when the segment is complete

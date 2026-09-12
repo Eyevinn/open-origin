@@ -186,6 +186,14 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	resumed, adoptedFrom := s.resumedWindow(next, observed.grid.Config(), live, specs)
 	announced := timing.PullBackTo(published, observed.grid.Config(), adoptedFrom)
 
+	// And what the run before this one left unruled, on the one branch that has
+	// a run before it on a log that outlived it (#123, #124). It is stated in the
+	// same rows as the inherited window because it is the same kind of fact — a
+	// closed missing span the writer records with the opening events — and the
+	// two are never both non-empty: one reads a volume the log did not survive
+	// on, the other reads the log.
+	resumed.Holes = append(resumed.Holes, s.unsettled(next, live, specs)...)
+
 	opened := s.options.Clock.Now()
 
 	// GEN-7's machine, built once for the sink rather than once per generation.
@@ -260,6 +268,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		GOPPolicy: packager.Policy(s.options.Filler.GOPPolicy),
 		Conceal:   s,
 		Concealed: writer,
+		Logger:    s.channelLog(),
 	})
 	if err != nil {
 		// The writer already holds the channel's fence and has announced a
@@ -410,7 +419,12 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 		// — and seeding a second copy of it off the packs would state twice what
 		// is stated once. Rebuilding is for the profile where the log did not
 		// survive, which is the standalone one below.
-		return opening{configID: prior.ConfigID, occupied: unoccupied}, nil
+		//
+		// The rows the log survived with are carried out with the answer, because
+		// they are the only account of what the run before this one left unruled
+		// and this is the one branch that has to settle it — see unsettled
+		// (#123, #124).
+		return opening{configID: prior.ConfigID, occupied: unoccupied, continuing: events}, nil
 	}
 	minted, floorErr := s.aboveSpilled(prior.ConfigID + 1)
 	if floorErr != nil {
@@ -441,6 +455,13 @@ type opening struct {
 	// namespace on the volume is its own content, and nothing in this process
 	// knows what that is until it asks (#119).
 	resumed bool
+
+	// continuing is the log this Configuration was already in force on, and it
+	// is set on exactly one branch: the same ConfigID resumed over a surviving
+	// log. Everywhere else it is nil, because a minted Configuration has no
+	// predecessor of its own to settle for and a volume resume reads its window
+	// off the packs instead (resumedWindow).
+	continuing []api.TimelineEvent
 }
 
 // spilledConfigIDs is the half of a store that can say which ConfigIDs a
@@ -706,6 +727,119 @@ func inheritedWindow(tracks []api.TrackID, held map[api.TrackID][]int64, from, l
 		}
 	}
 	return resumed
+}
+
+// unsettled is what the run before this one left for this one to settle: the
+// spans a process that resumes the same ConfigID over a surviving log has to
+// state before it writes a byte (#123, #124).
+//
+// **It is the same statement inheritedWindow ends on**, made from the other
+// evidence. A volume resume reads its predecessor's reach off the packs; a
+// resume over a surviving log reads it off the log's own watermark, which is
+// the position that run last *completed* in the store. Either way the fact is
+// "the outage the restart itself is", [what the predecessor reached + 1, where
+// this run takes over), and either way it is recorded as a closed span — two
+// identical rows, the shape adoptedHoles writes and timing.MissingSegments
+// reads at its exact extent.
+//
+// **Two defects, one span, because they are two halves of one cell range.**
+//
+//   - A Configuration torn down having entered a cell its last completion never
+//     reached records ONE api.SegmentsMissing row (internal/packager's
+//     closeMissingSpan), and one row is a span still open: every renderer
+//     extends it to min(liveEdge+1, frontier) for a Configuration that is
+//     Current. Nothing in the resuming process amended it — resumedWindow
+//     returns early on a log that survived — so every position this run went on
+//     to produce rendered EXT-X-GAP while the store held the media, for as long
+//     as the Configuration stayed in force (#123). The span this function
+//     records shares that row's From, so the log ends up carrying it three
+//     times: the predecessor's opening row and this closed span's pair. Closed
+//     is "more than one row" rather than "exactly two"
+//     (timing.MissingSegments), and the extent every renderer then projects is
+//     the widest row's — this one's, which stops at this run's handover.
+//   - The cell the predecessor *ended* in is excluded from its own span on
+//     purpose: endingAt gives it to whatever takes over, because a
+//     reconfiguration's successor opens its Interval in that very cell. A
+//     same-ConfigID resumer is not a successor — it opens after a supervise
+//     backoff or a StopAtOnce/Start, its own media begins where it begins — so
+//     that cell, and every cell up to this run's handover, was owned by nobody:
+//     not written, not ruled missing, listed bare inside a Current
+//     Configuration, which is the 404 hls.js escalates to a fatal error (#124).
+//     The span this function records covers them, whether or not a row was left
+//     open above them.
+//
+// **The watermark is the floor, and that is the conservative direction.** It is
+// the newest position the predecessor completed in the store, so From is strictly
+// above every position that has bytes, and the one failure mode that matters —
+// EXT-X-GAP over media the origin serves 200 for (#21) — is out of reach by
+// construction. What it costs is the reverse: a position whose bytes were
+// appended but never completed (a hard teardown mid-segment) is inside the span
+// and marked missing, which is the same verdict the predecessor's own deadline
+// backstop would have reached about a segment it never closed. A timeline that
+// cannot answer for its watermarks costs only the cells nobody ruled — a span
+// left open is still closed, because the rows themselves say where it began —
+// and that is exactly today's behaviour.
+//
+// An open span whose From sits above the watermark — which nothing in
+// internal/packager produces, because a span opens at expected and expected is
+// the last completed position plus one — is closed at its own From as well, so
+// the amendment does not depend on that arithmetic staying true.
+func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) []output.Hole {
+	if len(next.continuing) == 0 {
+		return nil
+	}
+
+	var watermarks map[api.TrackID]int64
+	if published, ok := s.options.Timeline.(packagedWatermarks); ok {
+		watermarks = published.PackagedThrough(s.options.Channel, next.configID)
+	}
+
+	var holes []output.Hole
+	for _, spec := range specs {
+		rows := map[int64]int{}
+		for _, event := range next.continuing {
+			missing, isMissing := event.(api.SegmentsMissing)
+			if isMissing && missing.ConfigID == next.configID && missing.Track == spec.ID {
+				rows[missing.From]++
+			}
+		}
+
+		from := make([]int64, 0, len(rows)+1)
+		if reached, known := watermarks[spec.ID]; known && reached+1 < live {
+			from = append(from, reached+1)
+		}
+		for at, recorded := range rows {
+			// One row is a span still open. Anything else the predecessor
+			// already closed at an extent of its own, and a closed span is read
+			// at exactly that extent.
+			if recorded == 1 && at < live && !slices.Contains(from, at) {
+				from = append(from, at)
+			}
+		}
+		// Ascending, because the log's order has to be a function of the rows
+		// rather than of a map walk: a follower replays what it is given (HA-4).
+		slices.Sort(from)
+		for _, at := range from {
+			holes = append(holes, output.Hole{Track: spec.ID, From: at, To: live})
+		}
+	}
+	return holes
+}
+
+// packagedWatermarks is the half of a timeline that can say how far each track
+// of a Configuration already got: the checkpoint internal/output publishes on
+// every completion, read back.
+//
+// It is an optional interface here for spilledConfigIDs' reason — api.Timeline
+// is frozen and states only the write half, and a log that cannot answer should
+// cost one span rather than the channel. internal/timeline's InProcess
+// implements it, and internal/output already depends on the same method by name
+// (output.ChannelTimeline) to render a window at all.
+type packagedWatermarks interface {
+	// PackagedThrough is one Configuration's per-track watermarks: the newest
+	// grid position each track has completed in the store. A track with no
+	// entry is one nobody is claiming anything about.
+	PackagedThrough(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64
 }
 
 // resumptionRecord reads the volume's record of the last Configuration this

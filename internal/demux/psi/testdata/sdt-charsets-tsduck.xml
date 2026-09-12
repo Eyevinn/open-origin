@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Source for sdt-charsets-tsduck.section. testdata/README.md carries the command.
+
+  Five services, five service names, and no character table named anywhere in
+  this file: TSDuck picks the shortest table that holds each name and writes the
+  selector itself. That is the point — the selector bytes in the fixture are its
+  choice, not a transcription of this repository's reading of Annex A.
+
+  "Kanal ♪ €" is the one that separates the default table from Latin-1: the note
+  is 0xD5 in ISO 6937 and Õ in ISO 8859-1, and the Euro is 0xA4, which is the
+  single edit EN 300 468 Annex A.1 makes to ISO 6937.
+-->
+<tsduck>
+  <SDT version="3" current="true" actual="true"
+       transport_stream_id="1" original_network_id="65281">
+    <service service_id="1" EIT_schedule="true" EIT_present_following="true"
+             running_status="running" CA_mode="false">
+      <service_descriptor service_type="0x01" service_provider_name="Eyevinn" service_name="Kanal ♪ €"/>
+    </service>
+    <service service_id="2" EIT_schedule="false" EIT_present_following="true"
+             running_status="not-running" CA_mode="false">
+      <service_descriptor service_type="0x01" service_provider_name="Eyevinn" service_name="Kanal Ä"/>
+    </service>
+    <service service_id="3" EIT_schedule="false" EIT_present_following="false"
+             running_status="pausing" CA_mode="true">
+      <service_descriptor service_type="0x01" service_provider_name="Eyevinn" service_name="Κανάλι"/>
+    </service>
+    <service service_id="4" EIT_schedule="true" EIT_present_following="false"
+             running_status="starting" CA_mode="false">
+      <service_descriptor service_type="0x01" service_provider_name="Eyevinn" service_name="Канал Ä"/>
+    </service>
+    <service service_id="5" EIT_schedule="false" EIT_present_following="false"
+             running_status="undefined" CA_mode="false">
+      <service_descriptor service_type="0x01" service_provider_name="Eyevinn" service_name="Kanal 5"/>
+    </service>
+  </SDT>
+</tsduck>

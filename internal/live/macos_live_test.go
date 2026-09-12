@@ -391,12 +391,32 @@ func runHLSReport(t *testing.T, reportDir, jsonPath string) macosStep {
 		return macosStep{Name: "4-hlsreport", Verdict: verdictInconclusiveHarness, Detail: "hlsreport produced no readable HTML: " + err.Error(), Commands: []string{command}}
 	}
 	findings := parseHLSReportMustFix(string(body))
-	verdict, detail := verdictPassed, "hlsreport (HLS Authoring Specification, -R all) rendered no Must Fix Issues section"
-	if len(findings) > 0 {
+	// OUT-10 grades what the packager owns. The two findings the `ladder` test
+	// configuration produces are excluded by name (macos_gate_test.go), never by
+	// softening this step: they are still parsed, still printed here, and still
+	// in the evidence -- they just do not decide the verdict.
+	owned, excluded, unusedExclusions := partitionHLSReportFindings(findings)
+	verdict, detail := verdictPassed, "hlsreport (HLS Authoring Specification, -R all) rendered no Must Fix Issue this packager owns"
+	if len(owned) > 0 {
 		verdict = verdictMeasuredNotPassed
-		detail = fmt.Sprintf("hlsreport rendered %d Must Fix Issues: %s", len(findings), strings.Join(findings, " | "))
+		detail = fmt.Sprintf("hlsreport rendered %d Must Fix Issue(s) this packager owns: %s",
+			len(owned), strings.Join(owned, " | "))
 	}
-	return macosStep{Name: "4-hlsreport", Verdict: verdict, Detail: detail, Commands: []string{command}, Evidence: map[string]any{"htmlPath": htmlPath, "findings": findings}}
+	if len(excluded) > 0 {
+		detail += fmt.Sprintf("; %d excluded by name as `ladder` artifacts (OUT-10): %s",
+			len(excluded), strings.Join(excluded, " | "))
+	}
+	if len(unusedExclusions) > 0 {
+		detail += fmt.Sprintf("; %d named exclusion(s) matched nothing this run and should be deleted: %s",
+			len(unusedExclusions), strings.Join(unusedExclusions, " | "))
+	}
+	return macosStep{Name: "4-hlsreport", Verdict: verdict, Detail: detail, Commands: []string{command}, Evidence: map[string]any{
+		"htmlPath":         htmlPath,
+		"findings":         findings,
+		"owned":            owned,
+		"excluded":         excluded,
+		"unusedExclusions": unusedExclusions,
+	}}
 }
 
 // --- step 4b: colour signalling ------------------------------------------

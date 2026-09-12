@@ -16,7 +16,8 @@ import (
 // weighted_pred_flag is clear.
 //
 // That bit is the whole reason there are two. The committed capture is x265 at
-// its defaults, which enables weighted prediction from the medium preset upward,
+// its defaults, which enable weighted prediction from the veryfast preset upward
+// — the default medium has it set, and only ultrafast escapes —
 // and a P slice in such a stream owes a pred_weight_table (ISO 23008-2 7.3.6.1)
 // that hi265 v0.5.0 does not write — so internal/slate refuses the stream and
 // there is no filler to package. Everything else about the two streams, the

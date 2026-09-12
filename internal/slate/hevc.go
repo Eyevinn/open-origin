@@ -203,8 +203,9 @@ func supportedHEVC(sps *hevc.SPS, pps *hevc.PPS) error {
 		// desynchronise the decoder at the first coding unit. There is no
 		// picture without the P-skip run, so this is the capability and not the
 		// appearance. It matters more than its one line suggests: x265 enables
-		// weighted prediction from the medium preset upward, which is ffmpeg's
-		// default, so a feed encoded without thinking about it lands here. hi264
+		// weighted prediction from the veryfast preset upward -- only ultrafast
+		// escapes it, and ffmpeg's own default medium has it set -- so a feed
+		// encoded without thinking about it lands here. hi264
 		// writes the equivalent AVC table, so this is a gap between the two
 		// sister libraries rather than something HEVC makes hard.
 		return fmt.Errorf("slate: weighted_pred_flag is set, and a P-skip run cannot carry a pred_weight_table: %w",

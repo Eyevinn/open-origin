@@ -918,7 +918,8 @@ func (c captureClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
 // slate during an outage and one that shows nothing.
 //
 // Both other HEVC captures in this directory are x265 at defaults, and x265
-// enables weighted prediction from the `medium` preset upward. A P slice in such
+// enables weighted prediction from the `veryfast` preset upward, so its own
+// default `medium` has it set and only `ultrafast` escapes. A P slice in such
 // a stream owes a `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1); hi265 v0.5.0
 // writes none and refuses to code the slice rather than desynchronise a decoder,
 // so `internal/slate` cannot produce a P-skip and there is no filler run at all

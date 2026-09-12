@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Source for eit-pf-present-tsduck.section and eit-pf-following-tsduck.section.
+  Not compiled directly: TSDuck's EIT generator reads this as an EPG and decides
+  for itself which event is present and which is following, which section number
+  each lands in, and which character table each name needs. testdata/README.md
+  carries the command.
+
+  The two names are chosen so that TSDuck picks a different character table for
+  each: the Swedish one fits ISO 8859-15, the Greek-and-Swedish one fits no
+  single ISO 8859 part and forces UTF-8.
+-->
+<tsduck>
+  <EIT type="pf" actual="true" version="1" current="true"
+       service_id="1" transport_stream_id="1" original_network_id="65281">
+    <event event_id="20481" start_time="2026-09-12 20:15:00" duration="01:30:00"
+           running_status="running" CA_mode="false">
+      <short_event_descriptor language_code="swe">
+        <event_name>Rapport från Öresund</event_name>
+        <text>Nyheter</text>
+      </short_event_descriptor>
+    </event>
+    <event event_id="20482" start_time="2026-09-12 21:45:00" duration="00:45:00"
+           running_status="not-running" CA_mode="false">
+      <short_event_descriptor language_code="swe">
+        <event_name>Θέατρο på svenska</event_name>
+        <text>Drama</text>
+      </short_event_descriptor>
+    </event>
+  </EIT>
+</tsduck>

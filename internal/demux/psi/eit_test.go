@@ -1,7 +1,9 @@
 package psi
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -158,6 +160,115 @@ func TestAnUndefinedStartTimeIsTheZeroTime(t *testing.T) {
 		if got := decodeStartTime(raw); !got.IsZero() {
 			t.Errorf("%s: % x decoded to %s, want the zero time", name, raw, got.Format(time.RFC3339))
 		}
+	}
+}
+
+// TestATSDucksPresentFollowingPairIsReadAsPresentAndFollowing is the EIT half of
+// what testdata/README.md calls tier two: two sections this package did not
+// write. TSDuck's EIT generator laid them out from an event list that names no
+// section number, no last_section_number and no character table, so every one of
+// those is another implementation's reading of EN 300 468 rather than this one's
+// — which is the whole point. The synthesised EIT fixtures below agree with this
+// parser by construction; these two do not have to.
+//
+// What they pin that nothing else can: that section 0 really is the event on now
+// and section 1 the one after it, as a generator that sequences p/f for a head
+// end orders them; that the Modified Julian Date and the binary-coded-decimal
+// clock inside the five-byte start_time are read off the offsets TSDuck wrote
+// them to; and that the character-table selector in front of each name is the
+// one TSDuck chose, not one this repository assumed.
+func TestATSDucksPresentFollowingPairIsReadAsPresentAndFollowing(t *testing.T) {
+	for _, want := range []struct {
+		file      string
+		following bool
+		id        uint16
+		start     time.Time
+		duration  time.Duration
+		name      string
+	}{
+		{
+			file: "testdata/eit-pf-present-tsduck.section", following: false, id: 20481,
+			start:    date(2026, time.September, 12).Add(20*time.Hour + 15*time.Minute),
+			duration: 90 * time.Minute,
+			// Swedish fits ISO 8859-15, so TSDuck wrote the 0x0B selector.
+			name: "Rapport från Öresund",
+		},
+		{
+			file: "testdata/eit-pf-following-tsduck.section", following: true, id: 20482,
+			start:    date(2026, time.September, 12).Add(21*time.Hour + 45*time.Minute),
+			duration: 45 * time.Minute,
+			// No ISO 8859 part holds Greek and Swedish at once, so TSDuck fell
+			// through to UTF-8 and wrote the 0x15 selector.
+			name: "Θέατρο på svenska",
+		},
+	} {
+		section, err := os.ReadFile(want.file)
+		if err != nil {
+			t.Fatalf("reading the generated section: %v", err)
+		}
+
+		parsed, err := ParseEITPF(section, parsedAt)
+		if err != nil {
+			t.Fatalf("%s: parsing a section another implementation emitted: %v", want.file, err)
+		}
+		if !parsed.Actual || parsed.ServiceID != 1 {
+			t.Errorf("%s: table 0x4e for service %d, want the actual stream's service 1",
+				want.file, parsed.ServiceID)
+		}
+		if parsed.Following != want.following {
+			t.Errorf("%s: following=%v, want %v", want.file, parsed.Following, want.following)
+		}
+		if len(parsed.Events) != 1 {
+			t.Fatalf("%s: the section carries %d events, want 1", want.file, len(parsed.Events))
+		}
+
+		event := parsed.Events[0]
+		if event.ID != want.id || event.Name != want.name {
+			t.Errorf("%s: event %d is named %q, want %d %q",
+				want.file, event.ID, event.Name, want.id, want.name)
+		}
+		if !event.Start.Equal(want.start) {
+			t.Errorf("%s: the event starts %s, want %s",
+				want.file, event.Start.Format(time.RFC3339), want.start.Format(time.RFC3339))
+		}
+		if event.Duration != want.duration {
+			t.Errorf("%s: the event runs %v, want %v", want.file, event.Duration, want.duration)
+		}
+	}
+}
+
+// TestTheEITFixtureWriterInThisFileAgreesWithTSDucksGenerator is the assertion
+// issue #42 was actually about, and it is the only one in this package that
+// tests the fixtures rather than the parser.
+//
+// Every synthesised EIT below is laid out by eitSection and eitEvent, which were
+// written from EN 300 468 by the same reading that eit.go implements. A field in
+// the wrong place there is invisible: the parser and the fixture writer agree,
+// the suite is green, and the stream is misread on air. Nothing inside this
+// repository can catch that — the two halves of the mistake are both inside it.
+//
+// So this compares the whole of what this file builds, header, event, short
+// event descriptor and CRC, against what TSDuck's EIT generator emitted for the
+// same event. They are equal byte for byte, which is what "the synthesised
+// layout is right" means, and it is a claim this repository could not make until
+// a section it did not write existed to check it against. The name is passed as
+// already-encoded bytes because the character table is TSDuck's choice, not
+// this file's: 0x0B, then ISO 8859-15.
+func TestTheEITFixtureWriterInThisFileAgreesWithTSDucksGenerator(t *testing.T) {
+	name := []byte{0x0B, 'R', 'a', 'p', 'p', 'o', 'r', 't', ' ', 'f', 'r', 0xE5, 'n',
+		' ', 0xD6, 'r', 'e', 's', 'u', 'n', 'd'}
+	// 61295 is the Modified Julian Date of 12 September 2026.
+	synthesised := eitSection(tableIDEITPFActual, 0, 1,
+		eitEvent(20481, startBytes(61295, 20, 15, 0), []byte{0x01, 0x30, 0x00}, 4,
+			shortEventDescriptorBytes("swe", name, []byte("Nyheter"))))
+
+	generated, err := os.ReadFile("testdata/eit-pf-present-tsduck.section")
+	if err != nil {
+		t.Fatalf("reading the generated section: %v", err)
+	}
+	if !bytes.Equal(synthesised, generated) {
+		t.Errorf("this file lays a present/following section out as\n% x\nand TSDuck as\n% x",
+			synthesised, generated)
 	}
 }
 
@@ -399,6 +510,16 @@ func FuzzParseEITPF(f *testing.F) {
 		eitEvent(0x1234, startBytes(45218, 20, 0, 0), []byte{0x01, 0x30, 0x00}, 4,
 			shortEventDescriptorBytes("swe", []byte("Rapport"), []byte("Nyheter")))))
 	f.Add(eitSection(tableIDEITPFOther, 1, 1))
+	for _, file := range []string{
+		"testdata/eit-pf-present-tsduck.section",
+		"testdata/eit-pf-following-tsduck.section",
+	} {
+		section, err := os.ReadFile(file)
+		if err != nil {
+			f.Fatalf("reading the generated section: %v", err)
+		}
+		f.Add(section)
+	}
 	f.Add(eitSection(0x50, 0, 0))
 	f.Add([]byte{0x4E, 0xF0, 0x01, 0x00})
 	f.Add([]byte{})

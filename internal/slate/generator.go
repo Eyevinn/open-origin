@@ -166,6 +166,18 @@ func New(o Options) *Generator {
 // also the work its first outage would otherwise have done.
 func (g *Generator) Supports(target api.SlateTarget) bool {
 	_, err := g.backendFor(target)
+	if err != nil {
+		// The refusal sentence exists only here. api.SlateGenerator answers a
+		// bool, so the caller that asked has nothing to say beyond "no filler",
+		// and the operator sees a DEGRADED track and a run of EXT-X-GAP with
+		// nothing naming the cause -- which for the common HEVC case is one bit
+		// in one picture parameter set, and is fixable at the encoder (#111).
+		//
+		// A Configuration asks once per track when it opens, so this is one
+		// line per track per reconfiguration and not one per position.
+		g.opts.log().Warn("slate: no filler for this track",
+			"track", target.Track, "codec", target.ParamSets.Codec, "error", err)
+	}
 	return err == nil
 }
 

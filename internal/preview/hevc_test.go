@@ -238,21 +238,82 @@ func poisonedHEVCIDR(t testing.TB, width, height int) (records [][]byte, payload
 	return nil, nil
 }
 
-// hevcRecords replaces the sequence parameter set of a generated HEVC epoch,
-// leaving the VPS and the PPS the picture was coded against in place.
-func hevcRecords(t testing.TB, records [][]byte, sps []byte) [][]byte {
+// hevcRecords replaces one parameter set of a generated HEVC epoch, leaving the
+// other two the picture was coded against in place.
+//
+// Which one it replaces is the replacement's own NAL unit type rather than an
+// argument, so a caller cannot ask for a sequence parameter set and hand over a
+// picture parameter set.
+func hevcRecords(t testing.TB, records [][]byte, replacement []byte) [][]byte {
 	t.Helper()
 
+	kind := hevc.GetNaluType(replacement[0])
 	out := make([][]byte, len(records))
 	copy(out, records)
 	for i, record := range out {
-		if hevc.GetNaluType(record[0]) == hevc.NALU_SPS {
-			out[i] = sps
+		if hevc.GetNaluType(record[0]) == kind {
+			out[i] = replacement
 			return out
 		}
 	}
-	t.Fatal("the generated HEVC epoch carries no sequence parameter set to replace")
+	t.Fatalf("the generated HEVC epoch carries no %s to replace", kind)
 	return nil
+}
+
+// craftedHEVCPPS writes a picture parameter set field by field, so that the tile
+// grid it declares can be anything while the rest of it stays conforming.
+//
+// It is craftedHEVCSPS's sibling and exists for the same reason: the two tile
+// counts are exponential-Golomb coded, so 2^30 columns is thirty-one bits longer
+// than one column and shifts every field behind it. A byte patch of hi265's
+// generated set cannot express that.
+//
+// The syntax is ISO/IEC 23008-2 7.3.2.3 with tiles enabled, uniform spacing, and
+// every other optional branch declined. Uniform spacing is the allocating path
+// and not an incidental choice: with uniform_spacing_flag set, hi265 derives the
+// column widths from the count alone (tiles.UniformSizes' make([]int, n)), where
+// the explicit path reads a list whose length the NAL unit itself bounds.
+func craftedHEVCPPS(columnsMinus1, rowsMinus1 uint) []byte {
+	var out bytes.Buffer
+	// forbidden_zero_bit 0, nal_unit_type 34 (PPS_NUT), nuh_layer_id 0,
+	// nuh_temporal_id_plus1 1.
+	out.Write([]byte{0x44, 0x01})
+
+	w := bits.NewEBSPWriter(&out)
+	w.WriteExpGolomb(0) // pps_pic_parameter_set_id
+	w.WriteExpGolomb(0) // pps_seq_parameter_set_id
+	w.Write(0, 1)       // dependent_slice_segments_enabled_flag
+	w.Write(0, 1)       // output_flag_present_flag
+	w.Write(0, 3)       // num_extra_slice_header_bits
+	w.Write(0, 1)       // sign_data_hiding_enabled_flag
+	w.Write(0, 1)       // cabac_init_present_flag
+	w.WriteExpGolomb(0) // num_ref_idx_l0_default_active_minus1
+	w.WriteExpGolomb(0) // num_ref_idx_l1_default_active_minus1
+	w.WriteExpGolomb(0) // init_qp_minus26, signed, zero
+	w.Write(0, 1)       // constrained_intra_pred_flag
+	w.Write(0, 1)       // transform_skip_enabled_flag
+	w.Write(0, 1)       // cu_qp_delta_enabled_flag
+	w.WriteExpGolomb(0) // pps_cb_qp_offset, signed, zero
+	w.WriteExpGolomb(0) // pps_cr_qp_offset, signed, zero
+	w.Write(0, 1)       // pps_slice_chroma_qp_offsets_present_flag
+	w.Write(0, 1)       // weighted_pred_flag
+	w.Write(0, 1)       // weighted_bipred_flag
+	w.Write(0, 1)       // transquant_bypass_enabled_flag
+	w.Write(1, 1)       // tiles_enabled_flag
+	w.Write(0, 1)       // entropy_coding_sync_enabled_flag
+	w.WriteExpGolomb(columnsMinus1)
+	w.WriteExpGolomb(rowsMinus1)
+	w.Write(1, 1)       // uniform_spacing_flag
+	w.Write(1, 1)       // loop_filter_across_tiles_enabled_flag
+	w.Write(1, 1)       // pps_loop_filter_across_slices_enabled_flag
+	w.Write(0, 1)       // deblocking_filter_control_present_flag
+	w.Write(0, 1)       // pps_scaling_list_data_present_flag
+	w.Write(0, 1)       // lists_modification_present_flag
+	w.WriteExpGolomb(0) // log2_parallel_merge_level_minus2
+	w.Write(0, 1)       // slice_segment_header_extension_present_flag
+	w.Write(0, 1)       // pps_extension_present_flag
+	w.WriteRbspTrailingBits()
+	return out.Bytes()
 }
 
 // --- The picture ------------------------------------------------------------
@@ -471,6 +532,96 @@ func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
 	}
 	if got := reasonOf(t, err); got != ReasonBudget {
 		t.Errorf("an IRAP followed by a trailing picture was refused as %q, want %q", got, ReasonBudget)
+	}
+}
+
+// TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits is
+// #112: the count that becomes memory in hi265 and is nowhere in the SPS.
+//
+// tiles.FromPPS turns num_tile_columns_minus1 + 1 into make([]int, n) before
+// anything checks the geometry, so a thirteen-byte picture parameter set naming
+// 2^30 columns is an 8 GB allocation reached from /preview.jpg. None of the three
+// defences around it applies: the pixel budget is read off the sequence parameter
+// set and this count is in the other one, the recover cannot save a process from
+// an allocation that succeeds, and the deadline cannot either because a large
+// allocation is fast.
+//
+// The assertion stops at admit rather than running decodeHEVC, and that is the
+// test's subject rather than a shortcut: admit is where the refusal has to
+// happen, and a version of this test that called the decoder would, without the
+// bound, be the 8 GB allocation itself.
+//
+// The legal arms are half the test. A ceiling set from the picture's own size in
+// coding tree blocks, or from the level in the sequence parameter set, would
+// refuse a conforming tiled stream; twenty columns and twenty-two rows is Annex A
+// Table A.8's maximum over every level, so the last legal grid is admitted and
+// the first illegal one is not.
+//
+// Those two figures are written out here rather than taken from the constants
+// they bound, and that is what makes the arms a measurement rather than a
+// restatement: a bound widened to 2^31 still agrees with itself, and would pass a
+// test whose grids were sized from it.
+func TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits(t *testing.T) {
+	records, payload := generatedHEVCIDR(t, 64, 64)
+	budget := Budget{}.withDefaults()
+
+	admit := func(t *testing.T, pps []byte) error {
+		t.Helper()
+		_, _, err := budget.admit(&IDR{
+			Codec:   api.CodecHEVC,
+			Records: hevcRecords(t, records, pps),
+			Payload: payload,
+		})
+		return err
+	}
+
+	for _, refused := range []struct {
+		what string
+		pps  []byte
+	}{
+		{"2^30 tile columns", craftedHEVCPPS(1<<30, 0)},
+		{"2^30 tile rows", craftedHEVCPPS(0, 1<<30)},
+		{"a twenty-first tile column", craftedHEVCPPS(20, 0)},
+		{"a twenty-third tile row", craftedHEVCPPS(0, 22)},
+	} {
+		t.Run(refused.what, func(t *testing.T) {
+			err := admit(t, refused.pps)
+			if err == nil {
+				t.Fatalf("a picture parameter set declaring %s was admitted; hi265 allocates a slice "+
+					"per column and per row from exactly that count", refused.what)
+			}
+			if got := reasonOf(t, err); got != ReasonBudget {
+				t.Fatalf("%s was refused as %q, want %q: %v", refused.what, got, ReasonBudget, err)
+			}
+			if !strings.Contains(err.Error(), "picture parameter set") {
+				t.Errorf("the refusal does not name what is wrong with the stream: %v", err)
+			}
+		})
+	}
+
+	for _, legal := range []struct {
+		what string
+		pps  []byte
+	}{
+		{"the twenty-by-twenty-two grid level 6.2 permits", craftedHEVCPPS(19, 21)},
+		{"a four-by-four grid", craftedHEVCPPS(3, 3)},
+		{"a single tile declared as one", craftedHEVCPPS(0, 0)},
+	} {
+		t.Run(legal.what, func(t *testing.T) {
+			if err := admit(t, legal.pps); err != nil {
+				t.Fatalf("%s was refused: %v — the bound is tighter than Annex A and turns a "+
+					"conforming tiled stream into a dead preview", legal.what, err)
+			}
+		})
+	}
+
+	// And hi265's own untiled picture parameter set still gets through, which is
+	// the arm that would catch a bound applied to a set that declares no tiles at
+	// all.
+	if _, _, err := budget.admit(&IDR{
+		Codec: api.CodecHEVC, Records: records, Payload: payload,
+	}); err != nil {
+		t.Fatalf("the generated epoch's own picture parameter set was refused: %v", err)
 	}
 }
 

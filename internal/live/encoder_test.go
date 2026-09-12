@@ -54,8 +54,9 @@ import (
 //
 // The libx265 set carries a fourth flag the other two have no equivalent of, and
 // it is the reason an HEVC filler lane is worth running at all: `weightp=0`.
-// x265 enables weighted prediction from the `medium` preset upward, which is
-// ffmpeg's default; hi265 v0.5.0 writes no `pred_weight_table` and so refuses to
+// x265 enables weighted prediction from the `veryfast` preset upward, so
+// ffmpeg's own default `medium` has it set and only `ultrafast` escapes; hi265
+// v0.5.0 writes no `pred_weight_table` and so refuses to
 // code a P slice against such a picture parameter set at all (ISO/IEC 23008-2
 // 7.3.6.1, issue #111). No P-skip is no filler run, so the track goes DEGRADED
 // rather than FILLER (#24) — and a lane fed with ffmpeg's defaults would
@@ -314,7 +315,7 @@ func TestTheHEVCChoiceTurnsWeightedPredictionOff(t *testing.T) {
 	// cadence checks above — those are about where an IDR lands, and this is
 	// about whether the channel under test can fill at all.
 	//
-	// x265 sets weighted prediction from `medium` upward and hi265 v0.5.0
+	// x265 sets weighted prediction from `veryfast` upward and hi265 v0.5.0
 	// refuses to code a P-skip against a weighted-pred PPS (#111). An HEVC
 	// filler lane on such a feed watches the channel go DEGRADED with every
 	// video position marked EXT-X-GAP, and every assertion that only counts

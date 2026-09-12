@@ -277,9 +277,10 @@ the next bump.
 
 **Check what the encoder refuses against a real stream, early.** hi265 v0.5.0 declines to write a
 P slice for a stream with `weighted_pred_flag` set, because the slice header then owes a
-`pred_weight_table` it does not write — and x265 enables weighted prediction from the medium preset
-upward, which is ffmpeg's default. Both of this repository's committed HEVC captures carry it, so
-an HEVC channel fills only where the encoder was configured with `weightp=0`. hi264 writes the AVC
+`pred_weight_table` it does not write — and x265 enables weighted prediction from the `veryfast`
+preset upward, so ffmpeg's own default `medium` has it set and only `ultrafast` escapes. Both of
+this repository's committed HEVC captures carry it, so an HEVC channel fills only where the encoder
+was configured with `weightp=0`. hi264 writes the AVC
 equivalent, so this is a gap between two sister libraries rather than a fact about HEVC. Encode a
 capture with the real encoder and put its parameter sets through the library before planning
 against a feature list.

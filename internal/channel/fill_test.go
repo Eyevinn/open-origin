@@ -579,7 +579,8 @@ func TestAnUnfillableLadderStillReachesTheDeadlineBackstop(t *testing.T) {
 //
 // The two picture parameter sets differ in one bit. weighted_pred_flag clear is
 // the shape a slate can be coded against; set is what x265 writes from the
-// medium preset upward, which is ffmpeg's default, and a P-skip run cannot carry
+// veryfast preset upward — only ultrafast escapes it, and ffmpeg's own default
+// medium has it set — and a P-skip run cannot carry
 // the pred_weight_table it then owes (ISO 23008-2 7.3.6.1). One bit is the whole
 // distance between a track that fills and a track that is DEGRADED, which is why
 // the pair is here rather than one of them.

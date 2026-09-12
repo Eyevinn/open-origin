@@ -404,7 +404,8 @@ arrives together with A5 on a channel whose codec has no generator.
      the whole video track is unfillable — while an HEVC channel from an encoder configured
      `weightp=0` fills exactly as an AVC one does. This is the case an operator can actually fix,
      and it is a change at the encoder rather than at the node. x265 turns weighted prediction on
-     from the `medium` preset upward, which is ffmpeg's default, so an HEVC channel that has never
+     from the `veryfast` preset upward, so ffmpeg's own default `medium` has it set and only
+     `ultrafast` escapes — an HEVC channel that has never
      been filled is far more likely to be this than a fault. See `docs/user-guide.md` section 6.5.
 2. **`filler.lossTimeout` was written down above 2·`d`.** The deadline backstop rules a position
    missing once the clock is two positions past it, and the fill will not write below what the
@@ -851,9 +852,13 @@ other three are statements about the *input or the configuration*, each with a b
   says so per channel, which is what `Decoder.Status` exists for — with one honest limit: `Status`
   reads the codec and takes no permit, so a 10-bit HEVC channel is reported decodable until the
   first decode has actually been refused, and the page explains it from the render after that.
-- `budget` — the pixel ceiling and the decode deadline, both refusals rather than faults. A picture
-  that exceeds the ceiling is a configuration mismatch that is permanent and per channel; a deadline
-  overrun under load is the budget doing its job. Neither is a node-level condition.
+- `budget` — the decode deadline and the structural ceilings read off the parameter sets before any
+  slice is touched, all refusals rather than faults. A picture that exceeds the pixel ceiling is a
+  configuration mismatch that is permanent and per channel; a deadline overrun under load is the
+  budget doing its job. The rest are bounds on what a *malformed* set can make a decoder allocate —
+  an access unit declaring more than one picture, and an HEVC picture parameter set declaring more
+  than Annex A's twenty tile columns or twenty-two rows, which hi265 would otherwise turn into a
+  slice per column. Those name the parameter set in the 503 body. None is a node-level condition.
 - `decode` — a bitstream the decoder rejected. On a corrupt contribution feed this rises with the
   corruption, which [A9](#a9-units-dropped-below-the-merge) and [A10](#a10-sustained-ingest-loss)
   already alarm at the edge where it can be acted on. A second alarm here would page for the same

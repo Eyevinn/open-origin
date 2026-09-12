@@ -30,8 +30,8 @@ import (
 // # The trap this lane exists to avoid falling into
 //
 // hi265 v0.5.0 cannot code a P-skip against a picture parameter set with
-// weighted prediction set, and x265 sets it by default from the `medium` preset
-// upward (#111). A channel fed by such an encoder is not fillable at all: the
+// weighted prediction set, and x265 sets it from the `veryfast` preset upward,
+// so ffmpeg's own default `medium` has it and only `ultrafast` escapes (#111). A channel fed by such an encoder is not fillable at all: the
 // track is DEGRADED rather than FILLER (#24), every video position carries
 // EXT-X-GAP for as long as the input is away, and — this is the part that makes
 // it a trap and not a bug report — a lane that only counted filler spans would

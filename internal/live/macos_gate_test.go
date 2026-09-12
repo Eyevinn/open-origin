@@ -3,6 +3,8 @@ package live
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -490,5 +492,170 @@ func TestTheMacOSPlayerStepVerdictComesFromTheSlotsNotTheDriverSummary(t *testin
 				t.Errorf("renderPlayerStepVerdict = (%q, %q), want verdict %q and detail containing %q", verdict, detail, test.want, test.detailPart)
 			}
 		})
+	}
+}
+
+// --- OUT-10's named exclusions --------------------------------------------
+
+// ladderArtifact is an hlsreport Must Fix that the `ladder` test configuration
+// produces and a product would not. OUT-10 does not let the gate be softened
+// for these -- "findings that are artifacts of a test ladder are configuration,
+// not defects, and are excluded by naming them -- never by softening the gate"
+// -- so each one carries the exact text hlsreport renders and the reason it is
+// configuration. Both were withdrawn as product findings at the M1 close and
+// have been re-measured unchanged in every macOS run since (#95).
+//
+// Naming them is what makes the exclusion auditable: a finding that is not on
+// this list fails the step, an excluded one is still printed in the step's
+// detail and kept in its evidence, and an entry here that stops matching is
+// reported so it can be deleted rather than rotting.
+type ladderArtifact struct {
+	Finding string
+	Why     string
+}
+
+var ladderArtifacts = []ladderArtifact{
+	{
+		Finding: "Stereo audio in AAC-LC, HE-AAC v1, or HE-AAC v2 format MUST be provided",
+		Why: "the ladder declares one mono AAC-LC audio rendition, because what these lanes " +
+			"measure is timing, filler and colour, none of which a second channel exercises. " +
+			"A product ladder states its own audio layout.",
+	},
+	{
+		Finding: "Multivariant playlists that are delivered over cellular networks MUST contain a " +
+			"variant whose peak BANDWIDTH is less than or equal to 192kb/s.",
+		Why: "the ladder's rungs exist to make a forced ABR switch observable, so its lowest is " +
+			"540p rather than a cellular rung nothing in these lanes would ever select.",
+	},
+}
+
+// hlsreportItemNumber is hlsreport's own numbering, which is not stable: the
+// same cellular-bandwidth MUST rendered as "16." in M1's run and as "13." and
+// "14." in two runs on 2026-09-11, because the numbers close up as the items
+// above them are fixed. Matching on the text without it is the only match that
+// survives fixing something else.
+var hlsreportItemNumber = regexp.MustCompile(`^\s*\d+\.\s*`)
+
+func hlsreportFindingText(finding string) string {
+	return strings.TrimSpace(hlsreportItemNumber.ReplaceAllString(finding, ""))
+}
+
+// partitionHLSReportFindings splits hlsreport's Must Fix headings into the ones
+// this packager owns, the ones excluded by name above, and any named exclusion
+// that matched nothing in this run.
+//
+// The third return value is the one that keeps the list honest. An exclusion
+// matching nothing means the artifact is gone -- someone gave the ladder stereo
+// audio, or a cellular rung -- and the entry is now a licence to ignore a
+// finding that could come back for a real reason. It does not fail the step,
+// because a ladder that improved is not a regression; it is reported so the
+// entry gets deleted.
+func partitionHLSReportFindings(findings []string) (owned, excluded, unusedExclusions []string) {
+	matched := make(map[string]bool, len(ladderArtifacts))
+	for _, finding := range findings {
+		text := hlsreportFindingText(finding)
+		artifact := false
+		for _, candidate := range ladderArtifacts {
+			if text == candidate.Finding {
+				artifact, matched[candidate.Finding] = true, true
+				break
+			}
+		}
+		if artifact {
+			excluded = append(excluded, text)
+			continue
+		}
+		owned = append(owned, text)
+	}
+	for _, candidate := range ladderArtifacts {
+		if !matched[candidate.Finding] {
+			unusedExclusions = append(unusedExclusions, candidate.Finding)
+		}
+	}
+	return owned, excluded, unusedExclusions
+}
+
+func TestTheLadderArtifactsAreExcludedByNameAndNothingElseIs(t *testing.T) {
+	stereo := ladderArtifacts[0].Finding
+	cellular := ladderArtifacts[1].Finding
+	const iframe = "I-frame playlists ( EXT-X-I-FRAME-STREAM-INF ) MUST be provided to support scrubbing and scanning UI"
+	const gzip = "The server MUST deliver playlists using gzip content-encoding"
+
+	tests := []struct {
+		name            string
+		findings        []string
+		wantOwned       []string
+		wantExcluded    []string
+		wantUnusedCount int
+	}{
+		{
+			name:            "the set measured at the merged tip",
+			findings:        []string{"1. " + stereo, "2. " + iframe, "13. " + cellular},
+			wantOwned:       []string{iframe},
+			wantExcluded:    []string{stereo, cellular},
+			wantUnusedCount: 0,
+		},
+		{
+			name: "hlsreport's numbering moves and the match must not",
+			// The same two artifacts, numbered as M1 rendered them.
+			findings:        []string{"1. " + stereo, "16. " + cellular},
+			wantOwned:       nil,
+			wantExcluded:    []string{stereo, cellular},
+			wantUnusedCount: 0,
+		},
+		{
+			name:            "an unnumbered rendering is the same finding",
+			findings:        []string{stereo, cellular},
+			wantOwned:       nil,
+			wantExcluded:    []string{stereo, cellular},
+			wantUnusedCount: 0,
+		},
+		{
+			name:            "a packager-owned finding is never excluded",
+			findings:        []string{"4. " + gzip},
+			wantOwned:       []string{gzip},
+			wantExcluded:    nil,
+			wantUnusedCount: 2,
+		},
+		{
+			name:            "a clean run leaves both exclusions unused",
+			findings:        nil,
+			wantOwned:       nil,
+			wantExcluded:    nil,
+			wantUnusedCount: 2,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			owned, excluded, unused := partitionHLSReportFindings(test.findings)
+			if !slices.Equal(owned, test.wantOwned) {
+				t.Errorf("owned = %q, want %q", owned, test.wantOwned)
+			}
+			if !slices.Equal(excluded, test.wantExcluded) {
+				t.Errorf("excluded = %q, want %q", excluded, test.wantExcluded)
+			}
+			if len(unused) != test.wantUnusedCount {
+				t.Errorf("unused exclusions = %q (%d), want %d", unused, len(unused), test.wantUnusedCount)
+			}
+		})
+	}
+}
+
+// TestAnExcludedFindingStillHasToBeTheWholeFinding guards the exclusion against
+// the way it would most plausibly go wrong: a substring match, which would let
+// a real finding that merely quoted one of these texts disappear.
+func TestAnExcludedFindingStillHasToBeTheWholeFinding(t *testing.T) {
+	near := []string{
+		ladderArtifacts[0].Finding + " in every Media Playlist",
+		"Contrary to " + ladderArtifacts[1].Finding,
+		strings.ToUpper(ladderArtifacts[0].Finding),
+	}
+	owned, excluded, _ := partitionHLSReportFindings(near)
+	if len(excluded) != 0 {
+		t.Errorf("excluded %q; a near miss is a finding, not an artifact", excluded)
+	}
+	if len(owned) != len(near) {
+		t.Errorf("owned %d of %d near misses, want all of them", len(owned), len(near))
 	}
 }

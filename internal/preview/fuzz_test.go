@@ -74,6 +74,18 @@ func FuzzPreviewDecode(f *testing.F) {
 	f.Add(true, hevcRecordSet[0], craftedHEVCSPS(64, 64, 61, 0, 1), hevcRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hdr10HEVCSPS, hevcRecordSet[2], hevcPayload)
 
+	// #112's vector and its legal neighbour, seeded as picture parameter sets
+	// against the conforming VPS and SPS they belong beside. hi265 turns
+	// num_tile_columns_minus1 + 1 into a make([]int, n) before any geometry check,
+	// so the first two are an 8 GB allocation each if admit stops looking at the
+	// sequence parameter set; the third is the widest grid Annex A permits, and it
+	// is here so the mutator has a legal tiled stream a single bit away from an
+	// illegal one in either direction.
+	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], craftedHEVCPPS(1<<30, 0), hevcPayload)
+	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], craftedHEVCPPS(0, 1<<30), hevcPayload)
+	f.Add(true, hevcRecordSet[0], hevcRecordSet[1], craftedHEVCPPS(maxTileColumns-1, maxTileRows-1),
+		hevcPayload)
+
 	// And a real encoder's parameter sets, which is a different shape again:
 	// hi265's generator writes the sets it needs for its own slices, and these
 	// are ffmpeg's for internal/demux/testdata/capture-hevc.ts and its Main 10

@@ -769,8 +769,13 @@ func TestAResumedRestartGapsARenditionTheVolumeDoesNotHold(t *testing.T) {
 // Because the log survived, handoverOf(second) reads the first run's Interval
 // whether or not the second run seeded anything, so the claim is about the
 // rows the second run *added*: its own Interval anchors where this process
-// began rather than being pulled back to the volume's oldest position, and no
-// SegmentsMissing row closes the outage between the runs. The scripted clock
+// began rather than being pulled back to the volume's oldest position, and the
+// only span it records is the outage the restart itself is — never a hole read
+// off a pack index, which is what a rebuild would seed and what would state the
+// window twice. That one span is the obligation #123 and #124 filed: the run
+// before this one either left a span open at its teardown or left the cell it
+// ended in to a successor that never came, and a resumer of the same ConfigID
+// is not a successor (see unsettled). The scripted clock
 // stamps each run's rows at its own instant and QueryChannel orders by instant,
 // so the rows after the pre-restart count are exactly the second run's.
 func TestARestartOverASurvivingLogDoesNotRebuildItsWindowFromTheVolume(t *testing.T) {
@@ -799,6 +804,7 @@ func TestARestartOverASurvivingLogDoesNotRebuildItsWindowFromTheVolume(t *testin
 
 	grid := second.grid(t).Config()
 	anchored := false
+	closed := map[api.TrackID]int{}
 	for _, event := range second.timelineEvents(t)[written:] {
 		switch row := event.(type) {
 		case api.IntervalOpened:
@@ -810,13 +816,28 @@ func TestARestartOverASurvivingLogDoesNotRebuildItsWindowFromTheVolume(t *testin
 					"twice (nextConfigID, ADR-0004)", got, low)
 			}
 		case api.SegmentsMissing:
-			t.Errorf("%s: the restarted run recorded missing span [%d,%d) over a surviving log; "+
-				"the window under this namespace is already described by the rows the first run "+
-				"wrote, and a hole seeded off the packs is a second copy of it (nextConfigID, "+
-				"ADR-0004)", row.Track, row.From, row.To)
+			_, reached := producedSpan(t, first, row.Track)
+			begins, _ := producedSpan(t, second, row.Track)
+			if row.From != reached+1 || row.To > begins {
+				t.Errorf("%s: the restarted run recorded missing span [%d,%d) over a surviving log; "+
+					"the only span it may record is the outage the restart is — from the position "+
+					"after the %d the first run last completed, up to the %d this one begins at. "+
+					"Anything below that is a hole read off the packs, and the window under this "+
+					"namespace is already described by the rows the first run wrote (nextConfigID, "+
+					"ADR-0004)", row.Track, row.From, row.To, reached, begins)
+			}
+			closed[row.Track]++
 		}
 	}
 	if !anchored {
 		t.Fatalf("the restarted run opened no Interval of its own; there is no anchor to judge")
+	}
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		if closed[track] < 2 {
+			t.Errorf("%s: the restarted run recorded the outage between the runs with %d row(s); a "+
+				"span carried by one row is one still open, and every renderer extends an open span "+
+				"over the positions this run goes on to produce (#123, timing.MissingSegments)",
+				track, closed[track])
+		}
 	}
 }

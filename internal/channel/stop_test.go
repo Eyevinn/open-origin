@@ -451,22 +451,31 @@ func withoutTrackAfter(units []fixtureUnit, track api.TrackID, at time.Duration)
 func (r *starvedRun) feedPaced(units []fixtureUnit) {
 	r.t.Helper()
 
-	for _, unit := range units {
-		for r.clock.Now().Sub(sinkEpoch) < unit.arrivalOffset {
-			if len(r.drained) > 0 {
+	for next := 0; next < len(units); {
+		// Everything the source has handed over by the instant the next poll
+		// fires goes in before the clock reaches it. The ordering is
+		// load-bearing, not incidental (#122): starvationThreshold is d - d/2,
+		// which is exactly pollStep, and checkStarvation's comparison is not
+		// strict. Advancing first showed every poll a gap of exactly the
+		// threshold, so a healthy ladder flapped LIVE/DEGRADED six times and
+		// reported TrackMissing 55 times -- on this fixture and nowhere else,
+		// because a real encoder delivers every 40 ms against a 1 s threshold.
+		for next < len(units) && units[next].arrivalOffset <= r.clock.Now().Sub(sinkEpoch)+pollStep {
+			select {
+			case r.in <- units[next].mediaUnit(sinkEpoch):
+				next++
+			case err := <-r.drained:
+				r.drained <- err
 				return
 			}
-			r.clock.Advance(pollStep)
-			if !awaitPoll(r.clock, r.drained, tickBarrier) {
-				r.t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
-					r.clock.Now().Sub(sinkEpoch), tickBarrier)
-			}
 		}
-		select {
-		case r.in <- unit.mediaUnit(sinkEpoch):
-		case err := <-r.drained:
-			r.drained <- err
+		if next == len(units) || len(r.drained) > 0 {
 			return
+		}
+		r.clock.Advance(pollStep)
+		if !awaitPoll(r.clock, r.drained, tickBarrier) {
+			r.t.Fatalf("the sink did not finish the poll at %s inside %s of real time",
+				r.clock.Now().Sub(sinkEpoch), tickBarrier)
 		}
 	}
 }

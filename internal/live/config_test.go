@@ -132,6 +132,19 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if short := cfg.Listeners.DrainTimeout.Duration() < ladder.SegmentDuration.Duration(); short != (name == "spill-overrun.cue.tmpl") {
 			t.Fatalf("%s drainTimeout = %s against a %s grid; only spill-overrun.cue.tmpl may be shorter than a segment", name, cfg.Listeners.DrainTimeout, ladder.SegmentDuration)
 		}
+		// The segment duration is pinned, and not as a restatement of the
+		// template. internal/store derives a partition as max(10s, 5·d), so d =
+		// 2 s is what makes K = 5 — and K is the arithmetic the spill lanes land
+		// their signals with: livePartitionPositions, the offset inside a
+		// partition that says how much of it is left, and the margin
+		// TestASIGKILLMidPartitionLeavesAGapInsideTheResumedWindow needs between
+		// the last check and the kill (#120). Lengthen d here and K stops being
+		// 5, the offset guard starts admitting signals with no margin, and a
+		// lane that can no longer land mid-partition reports a flake rather than
+		// a changed template.
+		if ladder.SegmentDuration.Duration() != 2*time.Second {
+			t.Fatalf("%s segmentDuration = %s, want 2s: the spill lanes' partition arithmetic (K = 5 at d = 2s) is derived from it", name, ladder.SegmentDuration)
+		}
 	case "ladder.cue.tmpl":
 		// The one lane `make macos-check` runs hlsreport over, so it is the one
 		// lane whose audio has to declare a language: EXT-X-MEDIA with no
