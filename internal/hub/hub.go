@@ -102,13 +102,49 @@ func (h *Hub) Start(ctx context.Context) {
 	}
 }
 
-// startChannel runs the admission gate and, if it passes, starts the channel.
-// A refusal produces a visible rejected channel rather than an absence.
+// startChannel is the cold start's admission: it runs the gate against the
+// node's live occupancy and installs whatever the gate decided.
+//
+// Start is its only caller, and it walks cfg.ChannelIDs() from an empty node, so
+// the occupancy each channel is weighed against is what the channels before it
+// in channel order took — the same forward-from-zero sum plan computes for a
+// reapply. That is why a SIGHUP and a restart of the process on one document
+// admit the same channels.
+//
+// Reconcile does not come through here. It has already decided, in plan, and
+// calls installChannel with that decision; running the gate a second time
+// against the node's live occupancy is what used to make the trace and the
+// outcome disagree.
 func (h *Hub) startChannel(ctx context.Context, id api.ChannelID, chCfg config.ChannelConfig) {
 	h.mu.RLock()
 	admission := AdmissionFrom(h.cfg.Node)
+	running, used := h.occupancyLocked()
+	h.mu.RUnlock()
+
+	var rejection *Rejection
+	if err := admission.Admit(running, used, Weigh(chCfg)); err != nil {
+		if !errors.As(err, &rejection) {
+			// Admit returns nothing else. Refusing to guess keeps a future
+			// third error kind from silently becoming "at capacity".
+			rejection = &Rejection{Reason: "rejected", Detail: err.Error()}
+		}
+	}
+	h.installChannel(ctx, id, chCfg, rejection)
+}
+
+// installChannel carries out a decision already made about one channel: a nil
+// rejection admits and starts it, and a non-nil one installs the visible
+// rejected record carrying that rejection's reason and its numbers, rather than
+// an absence.
+//
+// It runs no gate of its own. That is what lets the two callers differ in
+// exactly one thing — where the decision came from — while the channel that ends
+// up in h.channels is built the same way either way.
+func (h *Hub) installChannel(
+	ctx context.Context, id api.ChannelID, chCfg config.ChannelConfig, rejection *Rejection,
+) {
+	h.mu.RLock()
 	policy := RestartPolicyFrom(h.cfg.Node.Restart)
-	running := h.admittedLocked()
 	h.mu.RUnlock()
 
 	options := ChannelOptions{
@@ -120,13 +156,7 @@ func (h *Hub) startChannel(ctx context.Context, id api.ChannelID, chCfg config.C
 		Trace:   h.trace,
 	}
 
-	if err := admission.Admit(running); err != nil {
-		var rejection *Rejection
-		if !errors.As(err, &rejection) {
-			// Admit returns nothing else. Refusing to guess keeps a future
-			// third error kind from silently becoming "at capacity".
-			rejection = &Rejection{Reason: "rejected", Detail: err.Error()}
-		}
+	if rejection != nil {
 		h.put(id, NewRejectedChannel(options, rejection))
 		h.logger.Warn("channel not admitted",
 			"channel", id, "reason", rejection.Reason, "detail", rejection.Detail)
@@ -165,18 +195,21 @@ func (h *Hub) remove(id api.ChannelID) {
 	h.order = slices.DeleteFunc(h.order, func(known api.ChannelID) bool { return known == id })
 }
 
-// admittedLocked counts the channels occupying capacity: everything the gate let
-// through, whatever it has done since. A failed channel still holds its slot,
-// because the operator's fix is to repair it, not to have the node quietly hand
-// its capacity to another channel.
-func (h *Hub) admittedLocked() int {
-	admitted := 0
+// occupancyLocked measures what the running set is using against both gates:
+// the channels occupying a slot, and the units they weigh. Everything the gate
+// let through counts, whatever it has done since — a failed channel still holds
+// its slot and its units, because the operator's fix is to repair it, not to
+// have the node quietly hand its capacity to another channel.
+//
+// Both numbers come from one walk, and the arithmetic itself is Occupancy's, so
+// the two gates and internal/monitor's node gauges cannot disagree about how
+// full this node is.
+func (h *Hub) occupancyLocked() (running, used int) {
+	states := make([]State, 0, len(h.channels))
 	for _, channel := range h.channels {
-		if channel.State().Lifecycle != LifecycleRejected {
-			admitted++
-		}
+		states = append(states, channel.State())
 	}
-	return admitted
+	return Occupancy(states)
 }
 
 // Stop drains every channel, bounded by ctx, and returns the channels that did

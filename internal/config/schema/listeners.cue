@@ -93,4 +93,123 @@ package schema
 
 	// idleTimeout bounds a kept-alive connection between requests.
 	idleTimeout: #Duration
+
+	// tls is absent on a listener that speaks plaintext, which is what a
+	// CDN-fronted delivery origin and a control listener behind a management
+	// proxy both want (MON-8 (a)). It is optional rather than defaulted so that
+	// a document nobody wrote a tls block in renders without one — see #TLS.
+	tls?: #TLS
+}
+
+// #TLS is MON-8's per-deployment choice, written as a disjunction discriminated
+// on mode rather than as one struct with a flag in it: mode is what says which
+// of the two sets of fields a block is about, and domains, email, challenge,
+// storage and directory exist only under acme, so a static document cannot
+// half-configure an ACME one.
+//
+// It hangs off #Listener and not off #ControlListener, so the public origin and
+// the control listener each take it independently — a CDN-fronted origin
+// terminating TLS at the CDN (mode (a), which is simply no tls block at all)
+// while the control listener terminates its own is a normal deployment, not an
+// exception. m3-contribution's ingest listeners take the same definition.
+//
+// Absent is not a third mode. "TLS everywhere" is not what MON-8 asks for: the
+// common and often correct answer for a delivery origin behind a CDN is
+// plaintext, so a listener with no tls block binds exactly as it did before this
+// definition existed.
+//
+// What is *not* here is the part CUE would state as a hidden assertion — that
+// static needs a cert and a key, and that acme needs neither. Every field below
+// is optional for that reason: a required `cert: string` fails concreteness
+// validation as "incomplete value string" before the loader runs at all, which
+// names the field and then explains nothing. checkListeners states those rules
+// in the operator's words instead, which is also why the acme branch accepts
+// cert and keyRef: a shape the loader is supposed to speak about has to reach
+// it.
+#TLS: {
+	// mode is the static-certificate mode: a certificate and a key this node
+	// loads once, at bind, from a path and a reference the deployment already
+	// manages (MON-8 (b)).
+	mode: "static"
+
+	// cert is a path to the certificate chain in PEM, leaf first. It is a path
+	// and not a #SecretRef because a certificate is not a secret — it is the
+	// half of the pair that is handed to every client that connects.
+	cert?: string
+
+	// keyRef points at the private key, and it is the whole #SecretRef rather
+	// than the {file: ...} branch alone even though a key on disk is what
+	// almost every deployment has. Narrowing it here would be the one change in
+	// this file that prints a private key: a pasted PEM fails a single-branch
+	// {file: =~"^/"} as an ordinary conflict, and the loader's generic
+	// "invalid value %s (must be one of: ...)" interpolates the value — which
+	// is, by construction, the key the operator has just pasted (OPS-5, DRM-8).
+	// Against both branches the failure is recognisable as a #SecretRef one and
+	// the message drops the value (see isSecretRef in load.go). A file-only
+	// restriction, if it is ever wanted, belongs in checkListeners where it can
+	// name the path and never the value.
+	keyRef?: #SecretRef
+} | {
+	// mode is ACME: the node obtains and renews its own certificate for a
+	// directly-internet-facing origin (MON-8 (c)). The schema accepts it here
+	// and the loader refuses it until task #140 implements it — a document that
+	// asks for ACME must not start a node that silently serves plaintext.
+	mode: "acme"
+
+	// domains is the set of names to obtain a certificate for; an empty list is
+	// an ACME order with nothing in it.
+	domains?: [...string] & [_, ...]
+
+	// email is the ACME account contact — where the CA sends expiry warnings —
+	// and checkListeners requires it. It is optional here for the reason every
+	// field in this definition is: a required field fails concreteness
+	// validation before the loader runs, and names the field without explaining
+	// it. See checkTLS for why an absent contact is a refusal and not a
+	// recommendation.
+	email?: =~"^[^@[:space:]]+@[^@[:space:]]+$"
+
+	// challenge is HTTP-01 only. DNS-01 needs a provider credential and a
+	// provider API, which is a second decision and not this field's.
+	challenge?: "http-01"
+
+	// storage is where the account key and the issued certificates persist. It
+	// is absolute for #SecretRef's reason — a relative path resolves against
+	// whatever directory the process was started in — and it is required in
+	// spirit rather than optional: a certificate that does not survive a
+	// restart is a rate-limited CA reissuing on every deploy.
+	storage?: =~"^/"
+
+	// directory is the ACME directory URL, so a deployment can point at a
+	// staging endpoint while it is working out its rate-limit budget.
+	directory?: =~"^https://"
+
+	// challengePort is the port this node answers the HTTP-01 challenge on,
+	// and it is not the port the CA dials. Which port the CA dials is the CA's
+	// choice, and a public one dials 80 (RFC 8555 fixes it for http-01), so
+	// this field exists for the deployments where something in front forwards
+	// 80 to a port a process without CAP_NET_BIND_SERVICE can actually take: a
+	// container, a node running as a non-root user, a NAT. Unset is 80, which
+	// is what a node holding the privilege wants.
+	//
+	// A private CA can be told to dial elsewhere — pebble takes an httpPort,
+	// and the live lane pairs it with this field — so "the CA dials 80" is a
+	// fact about the CA rather than an invariant of the protocol.
+	challengePort?: int & >0 & <65536
+
+	// trustedRoots is a PEM bundle of roots trusted when talking to directory,
+	// and only then: it is not a second trust store for the node, which
+	// fetches nothing else over TLS. It is here because an internal ACME CA —
+	// step-ca, Caddy's own, a corporate issuer — presents a certificate no
+	// public root signs, and the alternative is installing that root into the
+	// machine's trust store, which is a far larger grant for the same result.
+	// Unset is the platform's trust store, which is what a public CA wants.
+	trustedRoots?: =~"^/"
+
+	// cert and keyRef are accepted under acme so that checkListeners can say
+	// they are unused here, in the operator's words, rather than CUE saying
+	// "field not allowed" from inside a failed disjunction. keyRef keeps its
+	// #SecretRef shape for the same reason it has it above: a pasted key must
+	// fail as a #SecretRef failure, whichever mode it was pasted under.
+	cert?:   string
+	keyRef?: #SecretRef
 }

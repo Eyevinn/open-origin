@@ -383,6 +383,17 @@ func (f *fragmenter) stageConcealed(policy Policy, shortfall int64) {
 	if f.packager.concealed == nil || f.spec.Timescale <= 0 {
 		return
 	}
+	if f.spec.DerivedFrom != "" {
+		// A derived track states no row of its own, for the reason its playlist
+		// reads its parent's (internal/hls's mediaRuns): the EXTINF an
+		// I-frames-only playlist carries is the span to the next I-frame, which
+		// is the *parent's* position duration, so a row here would be one nobody
+		// reads standing beside the one everybody does. Unreachable in practice
+		// — one sample lasting the whole position is short of neither end — and
+		// stated rather than relied on, because "unreachable" is a claim about
+		// arithmetic that a later change to that arithmetic would quietly break.
+		return
+	}
 	f.concealed = &api.SegmentConcealed{
 		ConfigID:  f.configID,
 		Track:     f.spec.ID,

@@ -19,6 +19,26 @@ package schema
 	// node is sized for fifty" beats two hundred channels thrashing (NFR-2).
 	maxChannels: int & >0
 
+	// maxUnits is the second admission gate, and the one that knows a channel is
+	// not uniform (OPS-1). maxChannels counts channels; this prices them — a
+	// four-rung ladder behind three inputs costs several times a single-track
+	// channel behind one, and a node sized only by the count admits either as
+	// one of fifty. The unit is fluxpackr's own: internal/hub/cost.go holds the
+	// whole vocabulary, and docs/runbook.md's capacity section carries the table
+	// it renders.
+	//
+	// Both gates answer, and a node refuses by whichever it hits first — the
+	// count first, so a node that is both full and over budget says the thing
+	// its operator configured first. The excess is refused with the reason
+	// over_budget and stays visible in /api/streams beside the at_capacity ones,
+	// for the reason maxChannels gives above.
+	//
+	// The default is fifty of the reference channel the weights are written
+	// around (one HD video rendition, one audio track, one UDP input), so a node
+	// of that shape meets both gates at the same channel and a node of heavier
+	// channels meets this one first.
+	maxUnits: int & >0
+
 	// restart is the supervised-restart policy every channel on this node runs
 	// under (NFR-4).
 	restart: #RestartPolicy

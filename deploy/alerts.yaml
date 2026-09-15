@@ -258,6 +258,25 @@ groups:
             readiness.policy freshness, drop the state term instead.
           runbook_url: "docs/runbook.md#a15-readiness-flapping"
 
+  # ---------------------------------------------------------------- capacity
+  - name: fluxpackr-capacity
+    rules:
+      - alert: FluxpackrNodeNearlyOutOfUnits
+        expr: fluxpackr_node_units_used / fluxpackr_node_units_budget > 0.95
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.instance }} has less than a twentieth of its unit budget left"
+          description: >-
+            Admission prices a channel rather than counting it (OPS-1), and this
+            node is nearly out of budget: the next channel added, or the next
+            ladder grown a rung, is refused over_budget and stays visible in
+            /api/streams as rejected rather than running. Nothing is wrong yet —
+            this is the warning that arrives before the refusal, which is the
+            whole reason it is a ticket and not a page.
+          runbook_url: "docs/runbook.md#a23-node-nearly-out-of-units"
+
   # ------------------------------------------------------------------ timing
   - name: fluxpackr-timing
     rules:
@@ -368,3 +387,26 @@ groups:
             stream, and it is not self-clearing — the same defect is reachable
             from the wire until someone fixes it.
           runbook_url: "docs/runbook.md#a22-thumbnail-decoder-panic"
+
+  # --------------------------------------------------------------------- tls
+  # MON-8's one alarm. The renewal counter beside it is the leading indicator
+  # and is deliberately not a rule of its own: certmagic retries, so a single
+  # failure is noise, and a sustained one arrives here anyway as a certificate
+  # nobody replaced. Section 7 records that decision.
+  - name: fluxpackr-tls
+    rules:
+      - alert: FluxpackrCertificateCloseToExpiry
+        expr: fluxpackr_tls_certificate_expiry_seconds - time() < 7 * 86400
+        for: 1h
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.instance }}'s {{ $labels.listener }} certificate expires in under seven days"
+          description: >-
+            certmagic renews at a third of the lifetime remaining, so a 90-day
+            certificate this close to expiry is one whose renewal has been
+            failing for three weeks. Read
+            fluxpackr_tls_renewal_failures_total{listener} first: non-zero means
+            the CA is refusing, zero means nothing is asking. Lower the
+            threshold for certificates shorter than about three weeks.
+          runbook_url: "docs/runbook.md#a24-certificate-close-to-expiry"

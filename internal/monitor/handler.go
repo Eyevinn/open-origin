@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -46,9 +48,37 @@ func (r *Readiness) Ready() bool { return !r.draining.Load() }
 // in: nothing here constructs a clock, a registry, or a configuration, so a test
 // drives the same handler the process does.
 type Options struct {
-	// Store is read, never written. The control API has no mutating endpoint at
-	// M0 — SIGHUP applies, and the file stays the single source of truth.
+	// Store is where the node's live generation is read, and — since MON-9's
+	// transactions — where a committed one is installed. The file stays the
+	// single source of truth (ADR-0011): a transaction writes the operator's
+	// document first and swaps this second, so this never reports a generation
+	// the file does not hold.
 	Store *config.Store
+
+	// Document is the one file this node may write (ADR-0011, config.OpenDocument),
+	// opened by the composition root because that is the only place that knows
+	// the precedence chain. Nil is a node with no writable source — a document
+	// that lives only in flags, several files with no marker, a ConfigMap
+	// symlink — which is an ordinary shape and not a failure: every mutation is
+	// refused with DocumentRefusal, and GET /api/config says so before an
+	// operator tries.
+	Document *config.Document
+
+	// DocumentRefusal is why Document is nil. It is a field rather than a
+	// sentence composed here because the reason is config.OpenDocument's to
+	// give: it names the sources it was handed and which rule turned them down.
+	DocumentRefusal error
+
+	// Reconcile converges the running channel set on a generation that has just
+	// been committed, and returns what it decided. It is the function the SIGHUP
+	// path runs, wired in by the composition root, so a transaction's plan and a
+	// reapply's plan are one mechanism rather than two that agree today.
+	//
+	// It is required. A nil hook would make every transaction answer 200 with an
+	// empty plan while nothing converged — a control plane reporting success for
+	// work it did not do — so NewControlHandler panics on it, for the reason it
+	// panics on a nil Auth.
+	Reconcile func(context.Context, *config.Config) []hub.ReconcileStep
 
 	// Channels is the running channel set, read and never mutated.
 	Channels ChannelStates
@@ -82,19 +112,72 @@ type Options struct {
 	Auth *Auth
 }
 
-// NewControlHandler builds the control listener's router: liveness, readiness,
-// metrics, the preview, the read-only configuration surface, and the operator
-// page over all of it (MON-3).
+// ControlPlane is the control listener's handler and the one seam the
+// composition root drives it through after construction.
 //
-// It returns an http.Handler and not a mux a caller can add to. Routes belong
-// where their handlers live, and the one thing SEC-1 cannot survive is a control
-// route being registered somewhere that also knows about the public listener.
+// It is a type rather than the bare http.Handler this package used to return
+// because a reload has to reach the transaction. The document a mutation edits
+// is the syntax tree parsed when it was opened, and the bytes it compares the
+// file against are that moment's bytes; an operator who edits the file behind
+// the node's back and reloads has to be adopted rather than refused for the life
+// of the process (#143, Transactions.Adopt).
+//
+// It is still not a mux a caller can add to. The router is a named unexported
+// field rather than an embedded one, so Handle, Mount and Use — the half SEC-1
+// cannot survive being exported — are unreachable through this type. What is
+// forwarded is serving it and walking it.
+//
+// Walking it is why the route-tree walks in auth_test.go and page_test.go can
+// assert "every control route is guarded" over the tree rather than over a list
+// somebody remembered to extend (internal/testroutes). Of the four methods
+// forwarded, the walk uses two: chi.Walk needs Routes and Middlewares. Match and
+// Find are called nowhere in this repo and are forwarded only because
+// testroutes.Of type-asserts to chi.Routes, which is the whole interface — so
+// they are the price of that assertion, not a capability anything uses.
+type ControlPlane struct {
+	router chi.Router
+
+	transactions *Transactions
+}
+
+func (c *ControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.router.ServeHTTP(w, r)
+}
+
+// The read half of chi.Router, forwarded so that a built control plane can be
+// walked. None of these serves a request or changes the tree.
+
+func (c *ControlPlane) Routes() []chi.Route          { return c.router.Routes() }
+func (c *ControlPlane) Middlewares() chi.Middlewares { return c.router.Middlewares() }
+func (c *ControlPlane) Match(rctx *chi.Context, method, path string) bool {
+	return c.router.Match(rctx, method, path)
+}
+func (c *ControlPlane) Find(rctx *chi.Context, method, path string) string {
+	return c.router.Find(rctx, method, path)
+}
+
+// Adopt hands the control plane the writable document a reload has just opened,
+// or the reason there is no longer one. The two values are config.OpenDocument's
+// own, passed straight through: which source of the precedence chain is writable
+// is the composition root's knowledge and not this package's (ADR-0011).
+//
+// It is called after the reload's config.Load has been accepted and never
+// before — see Transactions.Adopt, which states the whole rule and holds the
+// lock that makes it safe beside a transaction in flight.
+func (c *ControlPlane) Adopt(document *config.Document, refusal error) {
+	c.transactions.Adopt(document, refusal)
+}
+
+// NewControlHandler builds the control listener's router: liveness, readiness,
+// metrics, the preview, the configuration surface — the three reads, the dry
+// run, and MON-9's five transactions — and the operator page over all of it
+// (MON-3).
 //
 // The shape below is the contract, not an arrangement: /healthz is registered
 // before the guarded group and every other route inside it, so adding a route
 // means adding a line inside the group and a route added anywhere else is
 // caught by the route-tree walk in auth_test.go rather than at the next audit.
-func NewControlHandler(o Options) http.Handler {
+func NewControlHandler(o Options) *ControlPlane {
 	if o.Auth == nil {
 		// Deliberately here and not inside the middleware. A nil Auth is a
 		// composition-root mistake, and the two places it could surface are
@@ -107,16 +190,28 @@ func NewControlHandler(o Options) http.Handler {
 		// (MON-10).
 		panic("monitor: Options.Auth is nil; build it with NewAuth — a control handler without a guard is not a shape this package has")
 	}
+	if o.Reconcile == nil {
+		// The same argument as the nil Auth above, one surface over. A nil
+		// reapply hook has no safe reading: treating it as a no-op would let a
+		// transaction write the file, swap the generation and answer 200 with an
+		// empty plan while every running channel kept the old configuration —
+		// a node that reports a change it did not make. There is no request that
+		// discovers this usefully, so it is discovered here (MON-9, OPS-5).
+		panic("monitor: Options.Reconcile is nil; wire it to the reapply the signal path runs — " +
+			"a transaction that commits without converging is not a shape this package has")
+	}
 
 	h := &controlHandler{
-		store:     o.Store,
-		channels:  o.Channels,
-		health:    o.Health,
-		preview:   o.Preview,
-		events:    o.Events,
-		readiness: o.Readiness,
-		clock:     o.Clock,
-		logger:    o.Logger,
+		store:        o.Store,
+		channels:     o.Channels,
+		health:       o.Health,
+		preview:      o.Preview,
+		events:       o.Events,
+		readiness:    o.Readiness,
+		clock:        o.Clock,
+		logger:       o.Logger,
+		auth:         o.Auth,
+		transactions: newTransactions(o),
 	}
 
 	router := chi.NewRouter()
@@ -141,12 +236,25 @@ func NewControlHandler(o Options) http.Handler {
 		guarded.Get("/readyz", h.readyz)
 		guarded.Get("/preview.jpg", h.previewJPEG)
 
-		// MON-3's read-only page and its one stylesheet. Both are GET and both
-		// are inside the group: a page that told an unauthenticated caller
-		// which channels this node runs would be the control plane's inventory
-		// on the open internet (SEC-1, MON-10).
+		// MON-3's page and its one stylesheet. Both are GET and both are inside
+		// the group: a page that told an unauthenticated caller which channels
+		// this node runs would be the control plane's inventory on the open
+		// internet (SEC-1, MON-10).
 		guarded.Get("/", h.page)
 		guarded.Get(ui.StylesheetPath, h.stylesheet)
+
+		// MON-3's second half: the page's own forms, on the page's own prefix
+		// and not under /api, so the two surfaces stay legible apart in a log
+		// and in the route walk (AD-5). Each handler is a form decode in front
+		// of the same transaction the /api routes call — there is no second
+		// staging path, no second write and no second audit line (form.go).
+		//
+		// POST and only POST. An HTML form cannot issue PUT or DELETE without
+		// script, and a _method override would have put a dispatch in front of
+		// what auth_test.go's walk can see: the walk would prove the guard over
+		// one POST while several verbs travelled inside it.
+		guarded.Post("/config/channels/{id}", h.saveChannel)
+		guarded.Post("/config/templates/{id}", h.saveTemplate)
 		// Get and not Handle. chi's Handle registers a pattern for *every*
 		// method, so /metrics answered a POST, a PUT and a DELETE identically —
 		// harmless, because promhttp reads a registry and writes nothing, and
@@ -164,9 +272,31 @@ func NewControlHandler(o Options) http.Handler {
 			control.Get("/config", h.getConfig)
 			control.Post("/config/validate", h.validateConfig)
 			control.Get("/streams", h.getStreams)
+
+			// MON-9's mutating half, and every one of its routes is registered
+			// here rather than anywhere else — the route-tree walks in
+			// auth_test.go and page_test.go both read this group, so a mutating
+			// route mounted outside it fails on the commit that adds it.
+			//
+			// Each handler is a body decode and a call to one transaction
+			// (transaction.go). None of them stages, writes or reconciles
+			// anything itself, which is what lets #144's page forms be a second
+			// decoder over the same function instead of a second implementation
+			// (AD-5).
+			//
+			// {id} is a path parameter and never a metric label: channel ids are
+			// operator free text and MON-12 bounds every series. The control
+			// middleware passes `observe` no labels of its own (prometheus.go),
+			// so every control series is keyed by status code alone and these
+			// routes add no cardinality at all.
+			control.Put("/config", h.replaceConfig)
+			control.Put("/config/channels/{id}", h.putChannel)
+			control.Delete("/config/channels/{id}", h.deleteChannel)
+			control.Put("/config/templates/{id}", h.putTemplate)
+			control.Delete("/config/templates/{id}", h.deleteTemplate)
 		})
 	})
-	return router
+	return &ControlPlane{router: router, transactions: h.transactions}
 }
 
 type controlHandler struct {
@@ -176,6 +306,16 @@ type controlHandler struct {
 	preview   *preview.Decoder
 	events    ChannelEvents
 	readiness *Readiness
+
+	// auth is held for one thing the middleware cannot give a handler: the
+	// *name* of the credential a request arrived with, which is what the audit
+	// line a transaction writes identifies the actor by (MON-10). The guard
+	// itself is mounted on the group, not consulted here.
+	auth *Auth
+
+	// transactions is MON-9's one transaction, shared by the five mutating
+	// routes and — from #144 — by the page's forms.
+	transactions *Transactions
 
 	// clock is read in exactly one place — snapshot() — and handed down from
 	// there, so every instant in one response comes from one reading (NFR-5).
@@ -224,14 +364,127 @@ func (h *controlHandler) readyz(w http.ResponseWriter, _ *http.Request) {
 type configResponse struct {
 	Generation uint64          `json:"generation"`
 	Effective  json.RawMessage `json:"effective"`
+
+	// Writable is whether this node can be edited through the API at all, and
+	// if not, why. It is here rather than discovered at the first 503 because
+	// config.OpenDocument resolves it at startup: an operator who can read this
+	// body learns before they compose an edit that this node's document lives
+	// in a read-only ConfigMap, or in flags, or in two files neither of which is
+	// marked (ADR-0011).
+	Writable writableSource `json:"writable"`
+}
+
+// writableSource is configResponse's answer to "may this node write its own
+// configuration". Exactly one of the two fields is set.
+type writableSource struct {
+	// Path is the file a transaction renames onto — the -config path with its
+	// directory canonicalised, which is what config.Document.Path resolves.
+	Path string `json:"path,omitempty"`
+
+	// Refusal is config.OpenDocument's own sentence, which names the sources it
+	// was handed and the rule that turned them down.
+	Refusal string `json:"refusal,omitempty"`
 }
 
 func (h *controlHandler) getConfig(w http.ResponseWriter, _ *http.Request) {
 	cfg, generation := h.store.Current()
+
+	// Set before writeJSON, which calls WriteHeader: a header set after the
+	// status line has been written is a header that never leaves the process.
+	//
+	// The tag covers both members of the body — Config.ETag hashes the
+	// generation and the effective JSON — which is what makes it a strong tag
+	// this API can honour. A tag over the effective bytes alone would let a
+	// reload that moved only the generation answer with a second representation
+	// under one tag, and that is the one thing a strong tag promises cannot
+	// happen (internal/config/render.go, corrected in #142's review).
+	//
+	// The writable half is deliberately outside it. Whether this node has a
+	// document it may write is a fact about the process's sources and not about
+	// the generation, so folding it into the tag would move every operator's
+	// If-Match for a reason no reload caused.
+	w.Header().Set("ETag", cfg.ETag(generation))
+	// One read, because the path and the refusal are one fact: see
+	// Transactions.Writable.
+	writablePath, writableRefusal := h.transactions.Writable()
 	h.writeJSON(w, http.StatusOK, configResponse{
 		Generation: generation,
 		Effective:  cfg.EffectiveJSON(),
+		Writable:   writableSource{Path: writablePath, Refusal: writableRefusal},
 	})
+}
+
+// The five mutating routes. Each is a body decode and a call to Apply: the
+// staging, the validation, the write, the swap, the converge and the audit line
+// all live in transaction.go, and nothing below this line knows how any of them
+// works (MON-9, ADR-0011).
+
+func (h *controlHandler) replaceConfig(w http.ResponseWriter, r *http.Request) {
+	h.transact(w, r, ReplaceDocument, maxConfigDocument)
+}
+
+func (h *controlHandler) putChannel(w http.ResponseWriter, r *http.Request) {
+	h.transact(w, r, PutChannel, maxChannelDocument)
+}
+
+func (h *controlHandler) deleteChannel(w http.ResponseWriter, r *http.Request) {
+	h.transact(w, r, DeleteChannel, 0)
+}
+
+func (h *controlHandler) putTemplate(w http.ResponseWriter, r *http.Request) {
+	h.transact(w, r, PutTemplate, maxChannelDocument)
+}
+
+func (h *controlHandler) deleteTemplate(w http.ResponseWriter, r *http.Request) {
+	h.transact(w, r, DeleteTemplate, 0)
+}
+
+// transact is the whole of what a mutating route does: read a bounded body,
+// name the edit, and render whatever Apply answers.
+//
+// Reading the body before Apply is not a violation of "the precondition is
+// checked before anything is staged" — reading bytes off a connection stages
+// nothing, and Apply refuses a request with no If-Match before it touches the
+// document. limit is 0 for the deletes, which carry no body at all, so a delete
+// never reads one.
+func (h *controlHandler) transact(w http.ResponseWriter, r *http.Request, action TransactionAction, limit int64) {
+	request := TransactionRequest{
+		Action:  action,
+		ID:      chi.URLParam(r, "id"),
+		IfMatch: r.Header.Get("If-Match"),
+		Actor:   h.auth.TokenName(),
+		Method:  r.Method,
+		Route:   chi.RouteContext(r.Context()).RoutePattern(),
+	}
+	if limit > 0 {
+		document, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+		if err != nil {
+			// MaxBytesReader writes no response of its own — it returns an
+			// error and marks the request oversized so the connection is not
+			// reused — so the status here is ours to choose, and 413 is the one
+			// an operator can act on by sending less.
+			//
+			// It goes through Refuse rather than being answered here, so this
+			// mutating attempt leaves the same audit line every other one does.
+			h.writeTransaction(w, h.transactions.Refuse(r.Context(), request,
+				http.StatusRequestEntityTooLarge,
+				"the submitted document could not be read: "+err.Error()))
+			return
+		}
+		request.Document = document
+	}
+	h.writeTransaction(w, h.transactions.Apply(r.Context(), request))
+}
+
+// writeTransaction renders a transaction's answer. The ETag goes on every one
+// of them, refusals included: an operator whose If-Match was stale gets the tag
+// to retry with on the response that told them so, rather than having to GET
+// the configuration again to find out what it is.
+func (h *controlHandler) writeTransaction(w http.ResponseWriter, result TransactionResult) {
+	if result.ETag != "" {
+		w.Header().Set("ETag", result.ETag)
+	}
+	h.writeJSON(w, result.Status, result)
 }
 
 // validateResponse is POST /api/config/validate. The endpoint changes nothing:

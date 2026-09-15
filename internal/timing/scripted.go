@@ -101,9 +101,17 @@ func (c *ScriptedClock) AdvanceBetweenTicks() time.Time {
 		panic("timing: ScriptedClock.AdvanceBetweenTicks: no ticker registered, so there is no poll grid to be off")
 	}
 
-	gap := time.Duration(0)
+	// The starting gap is negative because zero is a reading a ticker could
+	// legitimately have — a next equal to now — and a zero that also means "no
+	// ticker considered yet" would discard that ticker at the next iteration's
+	// test and let the clock advance across a tick it never delivered. Nothing
+	// leaves next == now today: fire leaves next past now, NewTicker sets it to
+	// now+d, and this method moves now by gap/2 without touching next. So this
+	// is hardening against the Reset, or the bookkeeping, that would make the
+	// sentinel real, and it costs one comparison.
+	gap := time.Duration(-1)
 	for _, t := range c.tickers {
-		if until := t.next.Sub(c.now); gap == 0 || until < gap {
+		if until := t.next.Sub(c.now); gap < 0 || until < gap {
 			gap = until
 		}
 	}

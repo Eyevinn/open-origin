@@ -31,6 +31,9 @@
     <dd><span class="never">the source has never reported</span></dd>
   </dl>
 </section>
+<p class="note">
+  <a href="/?channel=ch-new&amp;edit=channel">edit this channel's declaration</a>
+</p>
 
 <section class="preview">
   <h2>picture</h2>
@@ -60,6 +63,7 @@
 </main>
 
 <footer>
-  This page is read-only. Editing a channel config is MON-9's transactional,
-  CUE-validated path and is not in this build. Refreshes every 5s.
+  Refreshes every 5s. Editing a channel or its template runs MON-9's
+  transactional, CUE-validated path and is refused whole if the document does
+  not validate.
 </footer>

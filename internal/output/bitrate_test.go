@@ -162,6 +162,38 @@ func TestTheMeasuredPeakIsASegmentsWeightOverTheDurationTheManifestStates(t *tes
 	}
 }
 
+// TestADerivedTracksBitrateIsMeasuredLikeAnyOthers checks the hypothesis #145's
+// bandwidth regression (Issue #145's cold-start under-declaration) invited: that
+// PKG-12's derived track, like the SLI, the missing recorder and the concealment
+// row, has its bitrate withheld too, so MeasuredPeak never carries an entry for
+// it and internal/hls's bandwidthOf falls back to the nominal forever.
+//
+// It does not hold. observeBitrate (writer.go) is called from
+// segmentWriter.Complete unconditionally, by track name alone — this package has
+// no notion of "derived" at all, that distinction lives one layer up in
+// internal/packager's TrackSpec.DerivedFrom, which gates only fragmenter.reporter
+// and fragmenter.recorder (internal/packager/fragment.go), never the writer's
+// bitrate fold. So a track completed under an I-frame track's name is measured
+// exactly like any other, which this proves directly rather than by reading the
+// call graph.
+func TestADerivedTracksBitrateIsMeasuredLikeAnyOthers(t *testing.T) {
+	writer, checkpoints := measuringWriter(t, store.NewMemory(store.Options{}))
+
+	// v720-iframe is not among writer.Tracks/Inits (measuringWriter only declares
+	// v720): the point is that BeginSegment/Complete take any api.TrackID, and
+	// nothing about "derived" gates the fold, not even a track this writer was
+	// never told about.
+	mustWrite(t, writer, "v720-iframe", firstSegment, 21_000)
+
+	published, found := checkpoints.latest("v720-iframe")
+	if !found {
+		t.Fatal("a derived track's completed segment published no bitrate")
+	}
+	if got, want := published.peak, 84_000; got != want {
+		t.Errorf("the peak is %d bit/s, want %d — 21000 bytes over the grid's 2 s cell", got, want)
+	}
+}
+
 // TestTheMeasuredPeakIsTheLargestSegmentAndTheAverageIsTheMean, over segments
 // that differ, because a peak and a mean computed from a constant feed are the
 // same number and a test over one proves neither.

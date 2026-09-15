@@ -113,7 +113,7 @@ func TestBindFailsWhenAPortIsTaken(t *testing.T) {
 	cfg := loopback(t)
 	cfg.Control.Port = port(t, taken.ControlAddr())
 
-	_, err := Bind(cfg, http.NewServeMux(), http.NewServeMux())
+	_, err := Bind(BindOptions{Listeners: cfg, Control: http.NewServeMux(), Public: http.NewServeMux()})
 	if err == nil {
 		t.Fatal("binding an occupied port succeeded")
 	}
@@ -138,9 +138,31 @@ func TestBindFailsWhenAPortIsTaken(t *testing.T) {
 // subtest carries the weight is a function of the bind order, so swapping the
 // order moves the weight from one to the other instead of quietly disarming the
 // pair — the failure mode this test exists to have stopped having.
+//
+// The third is the same claim about a listener that terminates TLS (MON-8).
+// bind stores the tls.NewListener wrapper in boundServer.listener rather than
+// the socket underneath it, which is what keeps the unwind one line — and which
+// is exactly the kind of change that turns "the unwind closes it" into "the
+// unwind closes something that forwards Close to it" without anyone checking.
+// It is the control listener that terminates and the public port that is taken,
+// because under today's order that is the combination where the unwind actually
+// runs: reverse the bind order and this subtest stops carrying weight the same
+// way the first two trade it.
 func TestAFailedBindHoldsNeitherPort(t *testing.T) {
-	for _, occupied := range []string{"public", "control"} {
-		t.Run("the "+occupied+" port is taken", func(t *testing.T) {
+	for _, subtest := range []struct {
+		occupied  string
+		terminate string
+	}{
+		{occupied: "public"},
+		{occupied: "control"},
+		{occupied: "public", terminate: "control"},
+	} {
+		occupied := subtest.occupied
+		name := "the " + occupied + " port is taken"
+		if subtest.terminate != "" {
+			name += " and the " + subtest.terminate + " listener terminates TLS"
+		}
+		t.Run(name, func(t *testing.T) {
 			taken := start(t, http.NewServeMux(), http.NewServeMux())
 
 			cfg := loopback(t)
@@ -150,8 +172,11 @@ func TestAFailedBindHoldsNeitherPort(t *testing.T) {
 			} else {
 				cfg.Control.Port = port(t, taken.ControlAddr())
 			}
+			if subtest.terminate == "control" {
+				cfg.Control.TLS, _ = staticTermination(t)
+			}
 
-			_, err := Bind(cfg, http.NewServeMux(), http.NewServeMux())
+			_, err := Bind(BindOptions{Listeners: cfg, Control: http.NewServeMux(), Public: http.NewServeMux()})
 			if err == nil {
 				t.Fatalf("binding an occupied %s port succeeded", occupied)
 			}
@@ -223,7 +248,7 @@ func freePort(t *testing.T) int {
 // order, rather than by a helper racing Serve, because "the request predates
 // Serve" is the whole claim and a sleep would only make it likely.
 func TestBothPortsAnswerRequestsMadeBeforeServeWasCalled(t *testing.T) {
-	listeners, err := Bind(loopback(t), controlRoutes(), controlRoutes())
+	listeners, err := Bind(BindOptions{Listeners: loopback(t), Control: controlRoutes(), Public: controlRoutes()})
 	if err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
@@ -586,7 +611,7 @@ func start(t *testing.T, control, public http.Handler) *Listeners {
 // that drive shutdown themselves.
 func startServing(t *testing.T, control, public http.Handler) (*Listeners, <-chan error) {
 	t.Helper()
-	listeners, err := Bind(loopback(t), control, public)
+	listeners, err := Bind(BindOptions{Listeners: loopback(t), Control: control, Public: public})
 	if err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
@@ -767,6 +792,11 @@ func realControlRoutes(t *testing.T) http.Handler {
 		Clock:     timing.NewScriptedClock(time.Date(2026, time.September, 3, 11, 0, 0, 0, time.UTC)),
 		Logger:    discard,
 		Auth:      auth,
+		// Required by NewControlHandler since MON-9's transactions landed, and
+		// this fixture is built with no writable document, so nothing here can
+		// reach it: which routes exist is not a question about what a
+		// transaction does.
+		Reconcile: func(context.Context, *config.Config) []hub.ReconcileStep { return nil },
 	})
 }
 

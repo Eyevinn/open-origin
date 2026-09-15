@@ -1,10 +1,13 @@
 {{- /*
 The shell every view shares: the node's own identity, when the snapshot was
-read, and then either the channel list or one channel's detail.
+read, and then the channel list, one channel's detail, or the form that edits a
+channel or the template it was built from.
 
-One file with a branch rather than two parsed template sets, because there are
-exactly two views and they share a header; a second set would be a second place
-to keep the header in step with itself.
+One file with a branch rather than two parsed template sets, because the views
+share a header; a second set would be a second place to keep the header in step
+with itself. The edit view is why the branch reaches the <meta> line as well as
+<main>: a page that reloads itself every five seconds loses everything typed
+into it every five seconds.
 */}}
 <!DOCTYPE html>
 {{- /*
@@ -16,8 +19,18 @@ somebody adds would otherwise be laid out one way in the golden and another way
 on the screen, and the cause would be a missing line at the top of a file nobody
 was looking at.
 */}}
+{{- if not .Edit}}
+{{- /*
+The refresh, and only on a view that is reading. The list and the detail have to
+keep refreshing — a status page that stopped would be a page reporting a node's
+past — and the edit view must not, because a reload loses everything typed into
+a form as surely as it loses the scroll position. One conditional rather than a
+second template set: the branch is the reason this file is one file, and the two
+reading views must keep the line they have always had.
+*/}}
 <meta http-equiv="refresh" content="{{refresh}}">
-<title>fluxpackr — {{if .Channel}}{{.Channel.ID}}{{else}}channels{{end}}</title>
+{{- end}}
+<title>fluxpackr — {{if .Edit}}edit {{.Edit.ID}}{{else if .Channel}}{{.Channel.ID}}{{else}}channels{{end}}</title>
 <link rel="stylesheet" href="{{css}}">
 
 <header>
@@ -31,10 +44,16 @@ was looking at.
 </header>
 
 <main>
-{{if .Channel}}{{template "detail" .}}{{else}}{{template "list" .}}{{end}}
+{{if .Edit}}{{template "edit" .}}{{else if .Channel}}{{template "detail" .}}{{else}}{{template "list" .}}{{end}}
 </main>
 
 <footer>
-  This page is read-only. Editing a channel config is MON-9's transactional,
-  CUE-validated path and is not in this build. Refreshes every {{refresh}}s.
+  {{if .Edit -}}
+  Saving runs MON-9's transaction: the whole document is validated, written and
+  applied, or nothing is. This view does not refresh itself.
+  {{- else -}}
+  Refreshes every {{refresh}}s. Editing a channel or its template runs MON-9's
+  transactional, CUE-validated path and is refused whole if the document does
+  not validate.
+  {{- end}}
 </footer>

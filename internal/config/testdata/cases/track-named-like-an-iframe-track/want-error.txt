@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.hi.tracks[0].name: "v1080-iframe" ends in "-iframe", which names the I-frame track this packager derives from every video rendition (PKG-12): a track name is a storage-key component, so a declared track spelt this way would be two writers on one key

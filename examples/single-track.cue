@@ -13,7 +13,7 @@
 //	  -c:v libx264 -g 50 -keyint_min 50 -sc_threshold 0 -c:a aac -b:a 128k \
 //	  -f mpegts "udp://127.0.0.1:5000?pkt_size=1316"
 //
-// Once it is running, on the control listener — the read-only operator page is
+// Once it is running, on the control listener — the operator page is
 // at the root, and the channel list links to each channel's own detail:
 //
 //	open http://localhost:8080/

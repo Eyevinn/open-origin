@@ -18,11 +18,22 @@ import (
 // page that tells "the input died forty seconds ago" from "this node was never
 // given that config".
 //
-// MON-3's second half — editing channel configs and templates — is deliberately
-// absent. It needs ADR-0011's transactional CUE-validated mutation path, which
-// is MON-9's work in M3, so there is no form here, no POST handler and no
-// mutating route; auth_test.go's route walk is what holds that line, over every
-// registered route rather than over a list somebody remembered to extend.
+// MON-3's second half — editing channel configs and templates — is here too,
+// as of #144, and it is in form.go: two POST routes on this page's own prefix,
+// each a form decode in front of the one transaction the /api routes call
+// (transaction.go, AD-5). What this file owns is still the read.
+//
+// The page was a pure function of one snapshot until that arrived and it is not
+// one now, which is worth stating rather than leaving to be discovered. A detail
+// view takes the snapshot and then reads the configuration store again for the
+// template its channel names; an edit view reads it a third time for the tag its
+// form is pinned against (form.go states that one at the field). Those readings
+// can disagree by a generation, and every way they can is answered rather than
+// prevented: a template that moved between two of them is a link to a form that
+// says what it now holds, and a tag that moved is the 412 If-Match exists for.
+// What is still true unconditionally is the narrower rule the goldens rest on —
+// every *age* on the page is measured from the one snapshot's own instant
+// (NFR-5), never from a clock read per field.
 
 // historyWindow is how far back the per-channel event history reaches, and
 // historyLimit is how many of those events it shows.
@@ -78,6 +89,19 @@ type pageData struct {
 	// the window, or the read failed. An empty table with no explanation reads
 	// as "nothing happened", and one of those three is not that.
 	EventsNote string
+
+	// Edit is MON-3's second half (form.go), and is nil on every read-only
+	// render. It is what the page branches on to drop the meta refresh: a view
+	// that reloads itself every five seconds loses everything typed into it
+	// every five seconds.
+	Edit *editForm
+
+	// Template is the template the detailed channel was built from, or empty.
+	// It is here and not on channelState because channelState is /api/streams'
+	// own value (AD-6) and this is not a fact about what a channel is doing —
+	// it is what the detail view needs to offer the second edit link, and only
+	// when there is a second document to edit.
+	Template string
 }
 
 // previewState is what the page says where the picture goes.
@@ -140,10 +164,43 @@ func (h *controlHandler) page(w http.ResponseWriter, r *http.Request) {
 				"this node does not run a channel called "+string(wanted)+"; the channels it does run are listed at /\n")
 			return
 		}
-		data.Preview = h.previewStatus(wanted)
-		data.Events, data.EventsNote = h.history(wanted, snapshot.snapshotInstant())
+		// A second reading of the store, after the snapshot's own: the template a
+		// channel names is not on channelState, because channelState is
+		// /api/streams' value and this is the page's (AD-6). It can disagree with
+		// the snapshot by a generation, and the worst that disagreement does is
+		// offer a link to a template form that renders what the document now
+		// holds.
+		cfg, _ := h.store.Current()
+		data.Template = cfg.Channels[wanted].Template
+
+		// The edit view replaces the detail view rather than being added to it,
+		// so the two reads the detail view pays for — the decoder's verdict and
+		// twelve hours of timeline — are not paid for a page that renders
+		// neither (form.go).
+		if which := r.URL.Query().Get(editParameter); which != "" {
+			data.Edit = h.form(which, data.Channel)
+			if data.Edit == nil {
+				writeText(w, http.StatusNotFound,
+					"there is no "+which+" to edit on "+string(wanted)+
+						"; a channel built from no template has none of its own\n")
+				return
+			}
+		} else {
+			data.Preview = h.previewStatus(wanted)
+			data.Events, data.EventsNote = h.history(wanted, snapshot.snapshotInstant())
+		}
 	}
 
+	h.render(w, r, data, http.StatusOK)
+}
+
+// render writes one operator page.
+//
+// It takes the status because the form views answer with the transaction's own —
+// a refused save is a 422 or a 412 carrying the form that was refused, and
+// answering 200 would tell every tool between here and the browser that the edit
+// was applied (form.go).
+func (h *controlHandler) render(w http.ResponseWriter, _ *http.Request, data pageData, status int) {
 	// Rendered into a buffer before anything is written, so a template failure
 	// is a 500 with a log line rather than a half-drawn page under a 200. The
 	// same reason writeJSON encodes before it sets a header.
@@ -158,7 +215,7 @@ func (h *controlHandler) page(w http.ResponseWriter, r *http.Request) {
 	// A status page is a picture of now, for the reason /preview.jpg is: an
 	// operator acting on a cached copy of it would be acting on a node's past.
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	_, _ = w.Write(body.Bytes())
 }
 

@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.public.tls.cert: is not used when mode is "acme", which obtains its own certificate: drop it, or set mode to "static"

@@ -36,7 +36,36 @@ type Auth struct {
 	// compared against anything: required gates the comparison.
 	expected [sha256.Size]byte
 
+	// name is the *reference* the token was resolved from — "env:NAME" or
+	// "file:/path" — and is the one thing about this credential the process may
+	// say out loud. MON-9's audit line names the actor of every configuration
+	// transaction, and the actor an operator can act on is the reference they
+	// rotate; the token itself never reaches a field here at all, which is the
+	// property the paragraph above describes.
+	name string
+
 	logger *slog.Logger
+}
+
+// unattributed is the actor a transaction is recorded under on a node with no
+// configured token. It is a sentence rather than an empty field, because an
+// empty actor in an audit line reads as a line that forgot to record one; this
+// records that there was nothing to record, and why (MON-10's loopback case).
+const unattributed = "none: this control listener has no configured token"
+
+// TokenName is what an audit line calls the credential a request arrived with:
+// the reference it was resolved from, never the token and never a prefix of one.
+//
+// It is a method on Auth rather than something the middleware attaches to each
+// request, because the token is resolved once at startup and there is exactly
+// one of it. A per-request attribution would imply this listener can tell two
+// callers apart, which a single bearer token cannot — an operator who needs that
+// puts an authenticating proxy in front (MON-3, docs/runbook.md section 10).
+func (a *Auth) TokenName() string {
+	if !a.required {
+		return unattributed
+	}
+	return a.name
 }
 
 // NewAuth resolves the control listener's credential once, at startup, and
@@ -87,7 +116,15 @@ func NewAuth(cfg config.ListenerConfig, logger *slog.Logger) (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Auth{required: true, expected: sha256.Sum256([]byte(token)), logger: logger}, nil
+	// SecretRef.String is the reference and never the value — it is what every
+	// refusal above is already worded with — so keeping it is keeping the name
+	// this credential is known by, not a piece of the secret.
+	return &Auth{
+		required: true,
+		expected: sha256.Sum256([]byte(token)),
+		name:     auth.TokenRef.String(),
+		logger:   logger,
+	}, nil
 }
 
 // resolveSecret reads the value a reference points at. It returns the value, so
@@ -234,7 +271,7 @@ const unauthorized = "401 Unauthorized\n" +
 	"\n" +
 	"To open the operator UI in a browser, either put a proxy in front that authenticates you\n" +
 	"and sets the Authorization header, or reach a node whose control listener is bound to a\n" +
-	"management interface with no token configured. See docs/runbook.md section 9.\n"
+	"management interface with no token configured. See docs/runbook.md section 10.\n"
 
 // maxLoggedRoute bounds what a rejected request can write to the log. The path
 // is whatever the caller sent, and an unauthenticated stranger does not get to

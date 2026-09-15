@@ -94,14 +94,21 @@ The stdlib-only parser/framing/state tests run with `make tsfeed-check` and as p
 
 One line a second: `channel_state`, `channel_restarts_total`, per-track
 `segment_freshness_seconds`, summed `dropped_units_total` and `segments_refused_total`, the
-process's RSS, and the lifecycle/health pair from `/api/streams`. `--tracks` takes the ladder's
-track names in whatever order you want them printed; `--channel` scopes every series to one
-channel.
+process's RSS, its goroutine count, its open file descriptors, and the lifecycle/health pair from
+`/api/streams`. `--tracks` takes the ladder's track names in whatever order you want them printed;
+`--channel` scopes every series to one channel.
 
 What each column is for: restarts must stay at zero (hostile input is not a stage failure),
 freshness is the only signal that distinguishes a stalled track from a healthy one, refusals name
 a track that went quiet with every lifecycle indicator still green, and RSS tracks the ring rather
-than the corruption or something is amplifying.
+than the corruption or something is amplifying. Goroutines and file descriptors are the two leaks
+RSS is worst at showing: a socket or a segment file opened per outage and never closed moves RSS by
+kilobytes and shows up in the fd column immediately. The fd count is read from `/proc/<pid>/fd`
+where that exists and from `lsof -nP -p <pid>` where it does not; `-1` means neither answered, and
+the soak lanes refuse a run whose fd column is `-1` rather than reading a column of `-1` as a flat
+one. Add a new column **after** `fds`, never before it: `parseSamplerOutput` in
+`internal/live/probe_test.go` reads these columns positionally and drops or mis-reads a shifted row
+without complaining, which is what its committed-line unit test exists to stop.
 
 ## Cutting one leg of a ladder
 
@@ -123,3 +130,38 @@ Measured on `examples/abr-ladder.cue`: `channel_state` reaches `DEGRADED` within
 duration with `track_missing` set on that rendition alone, and restarting the relay returns the
 channel to `LIVE` with zero restarts **and zero refusals** — the encoder's PTS never went
 backwards, so nothing poisons the high-water mark the way a feed restart does.
+
+## Feeding many channels from one encoder
+
+A scale run asks what one node costs per channel. Twenty channels behind twenty ffmpegs answers a
+different question — what twenty encoders cost on this machine — and on any laptop the encoders win.
+So one encoder produces one leg and `legrelay.py` fans that leg out to every channel's input port:
+
+```bash
+ffmpeg -hide_banner -loglevel error -re \
+  -f lavfi -i "testsrc2=size=640x360:rate=25" \
+  -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
+  -map 0:v -map 1:a -c:v libx264 -preset veryfast -tune zerolatency \
+  -g 50 -keyint_min 50 -sc_threshold 0 -bf 0 -c:a aac -b:a 96k \
+  -f mpegts "udp://127.0.0.1:6000?pkt_size=1316" &
+
+./hack/tsfeed/legrelay.py 6000 \
+  5000 5001 5002 5003 5004 5005 5006 5007 5008 5009 \
+  5010 5011 5012 5013 5014 5015 5016 5017 5018 5019 &
+```
+
+Every channel then sees the same transport stream, with the same IDR phase, on its own port. That is
+the point rather than a compromise: what is being measured is the node's per-channel cost, and
+twenty channels carrying twenty different pictures would add a variable to it.
+
+One further relay per channel is how a scale soak cuts a single channel's input without touching the
+other nineteen — the same trick as the ladder leg above, one level down:
+
+```bash
+./hack/tsfeed/legrelay.py 6000 5000 5001 6019 &   # channel 19 is fed through its own relay
+./hack/tsfeed/legrelay.py 6019 5019 &
+kill "$(pgrep -f 'legrelay.py 6019')"             # channel 19, and only channel 19, loses its input
+```
+
+`make scale-soak` and `make scale-load` do exactly this from Go (`internal/live/scale_live_test.go`),
+with the ports reserved rather than written down.

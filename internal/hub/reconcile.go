@@ -111,17 +111,26 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 	lifetime := h.lifetime
 	h.mu.Unlock()
 
-	plan := h.plan(next)
+	plan, refusals := h.plan(next)
 
 	// The whole plan is traced before any of it runs. A reader then sees one
 	// generation's decision as one block, in channel order, rather than
 	// interleaved with the restarts it caused.
+	//
+	// Emitting first is only honest because nothing below re-decides: every
+	// branch of the execution carries out the step it was handed, and a refusal
+	// is installed with the very *Rejection plan computed. The trace an operator
+	// reads is therefore the node's own outcome and not a forecast of it.
 	for _, step := range plan {
 		h.emit(step)
 	}
 
 	// Stops go first so that a generation which removes one channel and adds
-	// another does not have to be at capacity twice.
+	// another does not hold both channels' pipelines at once: the removed
+	// channel's sockets and goroutines are gone before the added channel's are
+	// built. It is no longer an admission question — nothing below asks the gate
+	// anything — but it is still the order that keeps the node's actual
+	// occupancy within what the document asked for while the reapply runs.
 	for _, step := range plan {
 		if step.Action == ReconcileStop {
 			h.stopChannel(ctx, step.Channel)
@@ -140,11 +149,18 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 		case ReconcileStart, ReconcileRestart, ReconcileReject:
 			// Whatever was there is drained and forgotten first — a rejected
 			// record, a failed one, or a channel whose ChannelConfig changed —
-			// and then the new generation's channel is admitted from scratch.
+			// and then the new generation's channel is installed from scratch.
 			// Stopping first is not optional for a reject: a channel the node no
 			// longer admits must not keep running behind its own rejection.
+			//
+			// installChannel and not startChannel: the decision has been made,
+			// and refusals[step.Channel] is it — nil for a start and a restart,
+			// and for a reject the *Rejection plan produced, reason and numbers
+			// and all. Re-running the gate here is what made the trace say one
+			// thing and the node do another, because the gate reads the node's
+			// live occupancy and the plan reads the document.
 			h.stopChannel(ctx, step.Channel)
-			h.startChannel(lifetime, step.Channel, next.Channels[step.Channel])
+			h.installChannel(lifetime, step.Channel, next.Channels[step.Channel], refusals[step.Channel])
 		case ReconcileUnchanged, ReconcileStop, ReconcileUpdate:
 			// Nothing to do here: unchanged is the point, and stops and updates
 			// already ran.
@@ -157,21 +173,48 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 // decides; it does not act — which is what makes the decision testable on its
 // own and the trace a faithful record of it.
 //
-// Removals are decided before additions, in both this function and the execution
-// that follows it, because capacity is the one thing the two could disagree
-// about: a generation that drops one channel and adds another on a full node
-// must not be told the new one does not fit.
-func (h *Hub) plan(next *config.Config) []ReconcileStep {
+// It returns the steps and, beside them, the refusal behind each ReconcileReject
+// step. The step carries the reason token an operator reads; the *Rejection
+// carries the sentence and the {weight, used, budget} arithmetic that go into
+// the rejected channel's record, and Reconcile installs that same value rather
+// than deriving a second one.
+//
+// The occupancy it weighs against is accumulated forward from an empty node over
+// next.ChannelIDs(), never from what the node happens to be running, so the plan
+// is a function of the document and the channel order and of nothing else. Two
+// things follow, and both are the point:
+//
+//   - Reapplying a document decides the same thing every time. An occupancy that
+//     started from the running set did not: a refusal released that channel's
+//     weight as the walk passed it, so the next reapply of the very same
+//     document started lower and re-admitted a channel it had just taken off
+//     air — a channel back on air for an edit nobody made.
+//   - A SIGHUP and a restart of the process on the same document admit the same
+//     channels. Start walks the same order through the same gate, each channel
+//     weighed against what the ones before it took, which is exactly this sum.
+//
+// So an over-full node sheds from the back: the channels first in channel order
+// are the ones it keeps, whichever of them happened to be running. That is the
+// rule examples/capacity-limited.cue already states for a cold start.
+//
+// Removals need no arithmetic here for the same reason: a channel the new
+// generation dropped is not in next.ChannelIDs(), so it never enters the sum.
+//
+// And this sum is now the only admission a reapply performs. Reconcile carries
+// out what is decided here and asks the gate nothing, so the plan an operator
+// reads in the trace and the channel set the node ends up with are the same
+// decision rather than two.
+func (h *Hub) plan(next *config.Config) ([]ReconcileStep, map[api.ChannelID]*Rejection) {
 	h.mu.RLock()
 	admission := AdmissionFrom(next.Node)
 	states := make(map[api.ChannelID]State, len(h.channels))
 	for id, channel := range h.channels {
 		states[id] = channel.State()
 	}
-	running := h.admittedLocked()
 	h.mu.RUnlock()
 
 	steps := make([]ReconcileStep, 0, len(states)+len(next.Channels))
+	refusals := make(map[api.ChannelID]*Rejection)
 
 	for _, id := range sortedIDs(states) {
 		if _, wanted := next.Channels[id]; wanted {
@@ -180,30 +223,27 @@ func (h *Hub) plan(next *config.Config) []ReconcileStep {
 		steps = append(steps, ReconcileStep{
 			Channel: id, Action: ReconcileStop, From: states[id].ConfigHash,
 		})
-		if states[id].Lifecycle != LifecycleRejected {
-			running--
-		}
 	}
 
+	var running, used int
 	for _, id := range next.ChannelIDs() {
 		chCfg := next.Channels[id]
 		state, known := states[id]
 		hash := chCfg.Hash()
 
-		// A channel occupies capacity unless it was refused. Its own slot is
-		// released before the gate is asked, so a channel being restarted is
-		// never refused for the capacity it is about to give back.
-		occupies := known && state.Lifecycle != LifecycleRejected
-		occupied := running
-		if occupies {
-			occupied--
-		}
+		// Every channel is weighed at what its incoming generation costs, and
+		// against what the channels before it in this walk took. A channel being
+		// restarted is therefore never asked to afford itself twice — its old
+		// weight is not in the sum to begin with — which is what the release
+		// arithmetic here used to be for.
+		weight := Weigh(chCfg)
 
 		// Admission runs even for a channel whose ChannelConfig did not change,
 		// because the node's own facts may have: a role change to view, or a
-		// lowered maxChannels, has to converge the running set rather than leave
-		// channels running behind a configuration that no longer admits them.
-		if err := admission.Admit(occupied); err != nil {
+		// lowered maxChannels or maxUnits, has to converge the running set
+		// rather than leave channels running behind a configuration that no
+		// longer admits them.
+		if err := admission.Admit(running, used, weight); err != nil {
 			var rejection *Rejection
 			if !errors.As(err, &rejection) {
 				rejection = &Rejection{Reason: "rejected", Detail: err.Error()}
@@ -212,21 +252,30 @@ func (h *Hub) plan(next *config.Config) []ReconcileStep {
 				Channel: id, Action: ReconcileReject, From: state.ConfigHash,
 				To: hash, Reason: rejection.Reason,
 			})
-			if occupies {
-				running--
-			}
+			// Kept beside the step rather than in it, so that ReconcileStep stays
+			// a comparable value two reapplies of one document can be checked
+			// equal, and so that the record Reconcile installs is this rejection
+			// and not a second one derived from somewhere else.
+			refusals[id] = rejection
+			// A refusal adds nothing, so the sum holds the admitted set and only
+			// that: a light channel behind a refused heavy one is still weighed
+			// against what actually fits, and is admitted if it does.
 			continue
 		}
+
+		// Admitted, so the node's occupancy moves before the next channel is
+		// weighed against it.
+		running++
+		used += weight
 
 		switch {
 		case known && state.ConfigHash == hash && !isTerminal(state.Lifecycle):
 			// The isolation claim, as one branch: same hash, still live,
 			// untouched and unnotified.
 			steps = append(steps, ReconcileStep{Channel: id, Action: ReconcileUnchanged, To: hash})
-		case !occupies:
+		case !known || state.Lifecycle == LifecycleRejected:
 			// New, or refused last time and admitted now.
 			steps = append(steps, ReconcileStep{Channel: id, Action: ReconcileStart, To: hash})
-			running++
 		case state.RestartHash == chCfg.RestartHash() && !isTerminal(state.Lifecycle):
 			// The hash moved but only in fields the channel re-reads live
 			// (config.LiveFields), and the channel is healthy — so the edit is
@@ -250,7 +299,7 @@ func (h *Hub) plan(next *config.Config) []ReconcileStep {
 	}
 
 	slices.SortFunc(steps, func(a, b ReconcileStep) int { return cmp.Compare(a.Channel, b.Channel) })
-	return steps
+	return steps, refusals
 }
 
 // sortedIDs lists the channels the hub knows about, in channel order.

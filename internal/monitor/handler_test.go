@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
@@ -325,12 +327,53 @@ func controlWith(
 		Clock:     deps.Clock,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:      auth,
+
+		// Document is left nil, and that is this fixture's contribution to a
+		// property rather than an omission. auth_test.go's route walk issues a
+		// *real* request against every registered route with a valid token, so
+		// the handler almost every test in this package is built from has to be
+		// one whose mutating routes have nothing they could write: a fixture
+		// that acquired a writable file would turn the walk into a delete of a
+		// channel called "x". The fixtures that do want a document build one
+		// explicitly (transaction_test.go).
+		//
+		// The refusal is config.OpenDocument's own, resolved from the same empty
+		// source list this fixture's configuration comes from, so what the
+		// surface reports here is what a node started with no -config reports
+		// rather than a sentence written for a test.
+		DocumentRefusal: noWritableDocument(t),
+		//
+		// Reconcile is required by NewControlHandler, so every fixture carries
+		// one. This one converges nothing and plans nothing, which is the whole
+		// truth about a handler with no document to commit; the tests that are
+		// about a plan drive a real hub.
+		Reconcile: noReconcile,
 	}
 	for _, adjust := range tune {
 		adjust(&options)
 	}
 	return NewControlHandler(options), deps
 }
+
+// noWritableDocument is why the fixtures have no document to write: the same
+// answer config.OpenDocument gives a node started with no -config, which is the
+// shape these fixtures are built in.
+func noWritableDocument(t *testing.T) error {
+	t.Helper()
+	document, refusal := config.OpenDocument()
+	if refusal == nil {
+		t.Fatalf("config.OpenDocument() with no sources resolved %s; a node with no file has nothing to write",
+			document.Path())
+	}
+	return refusal
+}
+
+// noReconcile is the reapply hook every fixture with no writable document is
+// built with. NewControlHandler requires one from every caller — a transaction
+// that committed without converging would be a node reporting a change it did
+// not make — and a handler with no document can never reach it, so the honest
+// hook is one that converges nothing and returns no plan.
+func noReconcile(context.Context, *config.Config) []hub.ReconcileStep { return nil }
 
 // do drives one request. headers are name/value pairs; the peer address is
 // fixed at a documentation-range address (RFC 5737) so a test can assert that a

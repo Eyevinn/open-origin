@@ -14,6 +14,7 @@ import (
 	"cuelang.org/go/cue/cuecontext"
 	cueyaml "cuelang.org/go/encoding/yaml"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -246,16 +247,40 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	health.PackWritten(ref, 1, 1)
 	health.PackRefused(ref, 1)
 
-	metrics := NewMetrics()
-	metrics.RegisterHealth(health)
-	metrics.RegisterPreview(previewWithOneFailure(t, clock))
-	metrics.RegisterChannels(fixedChannels{{
+	states := fixedChannels{{
 		ID:            channel,
 		Lifecycle:     hub.LifecycleRunning,
 		Restarts:      1,
 		LastHeartbeat: healthEpoch,
 		HeartbeatAge:  time.Second,
-	}})
+		Weight:        14,
+	}}
+
+	metrics := NewMetrics()
+	metrics.RegisterHealth(health)
+	metrics.RegisterPreview(previewWithOneFailure(t, clock))
+	metrics.RegisterChannels(states)
+	// The node gauges are registered here too, and that is what puts them under
+	// both directions of this file's checks: a rule naming one of them resolves,
+	// and shipping one without a rule or a runbook row fails
+	// TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook. A collector left out
+	// here would be a series this whole file is blind to, which is #67.
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("loading the built-in configuration: %v", err)
+	}
+	metrics.RegisterNode(states, config.NewStore(cfg))
+
+	// MON-8's two TLS series. The handshake is internal/output's and the
+	// collector is this package's, and that split is what makes this line
+	// possible: internal/output imports this package, so a collector declared
+	// there could not be constructed here at all, and both directions of this
+	// file's checks would be structurally blind to it — which is #67, the
+	// failure they were written after. Both are vectors, so both need a child
+	// before a gathered registry reports the family.
+	series := metrics.RegisterTLS()
+	series.Expires("public", healthEpoch)
+	series.RenewalFailed("public")
 
 	// The two request families have no series until something is served, and a
 	// gathered registry only reports families that have children. One request

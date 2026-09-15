@@ -116,3 +116,18 @@ p.note { color: var(--dim); font-size: .8rem; margin: .6rem 0 0; max-width: 52re
 
 footer { color: var(--dim); font-size: .8rem; border-top: 1px solid var(--rule);
          padding-top: .6rem; max-width: 52rem; }
+
+/* The edit view (MON-3's second half). It is a form on a page an operator opens
+   because something is wrong, so it stays the same typeface and the same rules
+   as everything above: a monospace textarea because what is in it is CUE, and a
+   delete button that looks like what it does. */
+section.edit textarea { font: inherit; width: 100%; max-width: 52rem; display: block;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--rule);
+  padding: .5rem; margin: .4rem 0; box-sizing: border-box; }
+section.edit button { font: inherit; padding: .3rem .9rem; cursor: pointer;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--rule); }
+section.edit form.danger { margin-top: 1.2rem; }
+section.edit form.danger button { color: var(--bad); border-color: var(--bad); }
+section.edit details { margin: .6rem 0; max-width: 52rem; }
+section.edit details pre { border: 1px solid var(--rule); padding: .5rem; overflow-x: auto; }
+table.errors td:first-child { color: var(--bad); }

@@ -16,11 +16,15 @@ import (
 // ChannelStates is the read-only view of the running channel set that
 // /api/streams, /readyz and the per-channel collectors are built on.
 //
-// It is an interface rather than *hub.Hub so that this package can only read:
-// there is no mutating control endpoint at M0, and the type system is a cheaper
-// way to keep it that way than a review habit. It is also what lets the response
-// goldens be written against scripted channel states rather than against a
-// running pipeline.
+// It is an interface rather than *hub.Hub so that this package can only read the
+// running channel set. That was true when there was no mutating control
+// endpoint at all, and MON-9's transactions did not change it: a transaction
+// moves a node by writing its configuration document and calling the reapply
+// hook the composition root wires in (transaction.go), never by reaching into a
+// running channel — which is what keeps the API's changes and a SIGHUP's the
+// same change. The type system is a cheaper way to hold that than a review
+// habit. It is also what lets the response goldens be written against scripted
+// channel states rather than against a running pipeline.
 type ChannelStates interface {
 	// Snapshot returns one consistent picture of every channel, in a stable
 	// order.
@@ -83,6 +87,16 @@ type channelState struct {
 	// reason for rejected, the cause for failed.
 	Reason string `json:"reason,omitempty"`
 
+	// Budget is the units arithmetic behind an over_budget refusal, and is
+	// absent for every other lifecycle and every other rejection reason — so a
+	// body that carried none before this field existed still carries none.
+	//
+	// It is an object and not a sentence inside Reason because the numbers are
+	// what a machine renders and subtracts. The sentence exists too, in the log
+	// line the refusal wrote, and it is the operator's half; this is the
+	// dashboard's.
+	Budget *budgetState `json:"budget,omitempty"`
+
 	Restarts int `json:"restarts"`
 
 	// FreshnessSeconds is how long ago each track last completed a segment
@@ -134,6 +148,15 @@ type channelState struct {
 	// stage has reported on.
 	Since      string `json:"since"`
 	StateSince string `json:"state_since,omitempty"`
+}
+
+// budgetState is hub.Budget on the wire: what the refused channel weighs, what
+// the admitted channels weighed at the instant of the refusal, and what the
+// document allows (OPS-1, internal/hub/cost.go).
+type budgetState struct {
+	Weight int `json:"weight"`
+	Used   int `json:"used"`
+	Budget int `json:"budget"`
 }
 
 // trackState is one declared track: whether it is producing, and how much of
@@ -306,6 +329,13 @@ func renderChannel(state hub.State, content ContentHealth, policy config.Readine
 		Restarts:   state.Restarts,
 		ConfigHash: state.ConfigHash,
 		Since:      state.Since.UTC().Format(time.RFC3339),
+	}
+	if state.Budget != nil {
+		rendered.Budget = &budgetState{
+			Weight: state.Budget.Weight,
+			Used:   state.Budget.Used,
+			Budget: state.Budget.Budget,
+		}
 	}
 	if !content.StateSince.IsZero() {
 		rendered.StateSince = content.StateSince.UTC().Format(time.RFC3339)

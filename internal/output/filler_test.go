@@ -34,6 +34,11 @@ import (
 // fragments to disagree in rather than one.
 const fillerChunk = 500 * time.Millisecond
 
+// iframeTrack is the derived track the fixture's v720 is packaged beside. It is
+// spelt out rather than reached for through internal/iframe, so that a change to
+// the suffix has to be made deliberately here too.
+const iframeTrack api.TrackID = "v720-iframe"
+
 // filledSpan is the fixture's filler span, in grid positions: [spanFrom,
 // spanTo) of the Configuration originEpoch opens.
 var (
@@ -104,10 +109,21 @@ func fillLive(t *testing.T) filledChannel {
 		Clock:       timing.NewScriptedClock(originEpoch),
 		Grid:        gridConfig,
 		Tracks:      []api.TrackID{"v720"},
-		Inits: []Init{{
-			Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: slateParamSets},
-			Data: []byte("video-init-bytes"),
-		}},
+		Inits: []Init{
+			{
+				Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: slateParamSets},
+				Data: []byte("video-init-bytes"),
+			},
+			// The I-frame track the packager derives from v720 (PKG-12, AD-3).
+			// It is announced in Inits and not in Tracks, exactly as
+			// internal/channel announces it, because Inits is what the origin
+			// narrows by the {track} path parameter and what configurationOf
+			// reads a regeneration's parameter sets out of.
+			{
+				Ref:  api.InitRef{Track: iframeTrack, Version: 1, ParamSets: slateParamSets},
+				Data: []byte("iframe-init-bytes"),
+			},
+		},
 		Anchor: api.TimingAnchor{PTS: 0, At: originEpoch},
 		Window: 60 * time.Second,
 	})
@@ -122,10 +138,16 @@ func fillLive(t *testing.T) filledChannel {
 	}
 	pack, err := packager.New(packager.Options{
 		Writer: writer,
-		Tracks: []packager.TrackSpec{{
-			ID: "v720", Kind: paramsets.KindVideo,
-			Timescale: timing.VideoTimescale, ParamSets: slateParamSets,
-		}},
+		Tracks: []packager.TrackSpec{
+			{
+				ID: "v720", Kind: paramsets.KindVideo,
+				Timescale: timing.VideoTimescale, ParamSets: slateParamSets,
+			},
+			{
+				ID: iframeTrack, Kind: paramsets.KindVideo, DerivedFrom: "v720",
+				Timescale: timing.VideoTimescale, ParamSets: slateParamSets,
+			},
+		},
 		Clock: timing.NewScriptedClock(originEpoch),
 	})
 	if err != nil {
@@ -152,6 +174,7 @@ func fillLive(t *testing.T) filledChannel {
 			t.Fatalf("Generate(%d): %v", seg, genErr)
 		}
 		writer.MarkFiller("v720", seg)
+		writer.MarkFiller(iframeTrack, seg)
 		for _, unit := range units {
 			if err := pack.Push(timing.GridUnit{
 				Unit: unit, Grid: grid, Anchor: anchor, Segment: seg,
@@ -193,15 +216,39 @@ func (f filledChannel) viewNode(t *testing.T) *Origin {
 	return origin
 }
 
+// originNode is an origin over the live run's own store, for the questions that
+// are about routing rather than about regeneration.
+func (f filledChannel) originNode(t *testing.T) *Origin {
+	t.Helper()
+
+	origin, err := NewOrigin(OriginOptions{
+		Store:    f.segments,
+		Timeline: f.events,
+		Clock:    timing.NewScriptedClock(originEpoch.Add(time.Hour)),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	return origin
+}
+
 // captured is the segment as it was while the span was live, read back off the
 // store the live run wrote into.
 func (f filledChannel) captured(t *testing.T, seg int64) []byte {
 	t.Helper()
+	return f.capturedOn(t, f.track, seg)
+}
+
+// capturedOn is the same read for a named track, which the derived track needs
+// and the ordinary path does not.
+func (f filledChannel) capturedOn(t *testing.T, track api.TrackID, seg int64) []byte {
+	t.Helper()
 
 	reader, size, err := f.segments.Read(
-		api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: f.track}, seg)
+		api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: track}, seg)
 	if err != nil {
-		t.Fatalf("the live run did not store position %d: %v", seg, err)
+		t.Fatalf("the live run did not store position %d of %s: %v", seg, track, err)
 	}
 	body := make([]byte, size)
 	if _, readErr := reader.ReadAt(body, 0); readErr != nil && readErr != io.EOF {

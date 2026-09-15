@@ -17,6 +17,7 @@ import (
 	_ "github.com/Eyevinn/fluxpackr/internal/dash" // registers the DASH renderer
 	_ "github.com/Eyevinn/fluxpackr/internal/hls"  // registers both HLS renderers
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/testgolden"
@@ -112,8 +113,25 @@ func TestTheConfigurationIsOpenedFromWhatTheStreamSaid(t *testing.T) {
 		t.Errorf("availabilityStartTime is %s, want the immutable grid origin %s",
 			lock.Grid.AvailabilityStart, timing.Epoch())
 	}
-	if got, want := len(lock.Inits), 2; got != want {
+	// Three inits for two declared tracks: the capture's video and audio, plus
+	// the I-frame track the packager derives from the video one (PKG-12, AD-3).
+	// It is announced here and nowhere else — ConfigurationOpened.Tracks stays
+	// the operator's set — because Inits is what the origin narrows by the
+	// {track} path parameter and what both renderers read.
+	if got, want := len(lock.Inits), 3; got != want {
 		t.Errorf("the Configuration carries %d inits, want %d", got, want)
+	}
+	derived := 0
+	for _, ref := range lock.Inits {
+		if _, is := iframe.ParentOf(ref.Track); is {
+			derived++
+		}
+	}
+	if derived != 1 {
+		t.Errorf("the Configuration carries %d derived tracks, want one per video rendition (1)", derived)
+	}
+	if got, want := len(lock.Tracks), 2; got != want {
+		t.Errorf("the Configuration states %d tracks, want the %d an operator declared", got, want)
 	}
 
 	// The inits are announced in a stable order, because a follower replays them
@@ -426,9 +444,12 @@ func renderSegments(t *testing.T, run trunkRun) []byte {
 	out.WriteString("# claim: each segment declares the decode time of the sample that opens it, so\n")
 	out.WriteString("# tfdt(N+1) is tfdt(N) plus the durations between them. Video lands on d·N\n")
 	out.WriteString("# exactly (an IDR on every boundary); audio does not, and must not pretend to.\n")
+	out.WriteString("#\n")
+	out.WriteString("# v720-iframe is PKG-12's derived track: one sample per position, so its byte\n")
+	out.WriteString("# count is a picture rather than a position and its tfdt is its parent's.\n")
 	out.WriteString("# track    segment  bytes    tfdt  gridStart\n")
 
-	for _, track := range []api.TrackID{"a-main", "v720"} {
+	for _, track := range []api.TrackID{"a-main", "v720", "v720-iframe"} {
 		ref := api.TrackRef{Channel: "ch-a", ConfigID: run.sink.ConfigID(), Track: track}
 
 		type stored struct {

@@ -2,12 +2,16 @@ package output
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
+	"os"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 )
 
 // ErrDrainDeadline reports that graceful shutdown ran out of time with
@@ -40,6 +44,18 @@ type boundServer struct {
 	name     string
 	server   *http.Server
 	listener net.Listener
+
+	// stopTLS ends the certificate maintenance behind an ACME listener, and is
+	// nil for the two configurations that have none. A renewal loop that
+	// outlives its listener would go on asking a CA for a certificate nothing
+	// can serve, which is a rate limit spent on a socket that is closed.
+	stopTLS func()
+}
+
+func (s *boundServer) stopTermination() {
+	if s.stopTLS != nil {
+		s.stopTLS()
+	}
 }
 
 // Bind binds both listeners and returns before serving, so a caller — or a
@@ -65,37 +81,191 @@ type boundServer struct {
 // a port it chose rather than an ephemeral one, so that the assertion cannot
 // slide off the live path when the order moves — which is what the test it
 // replaced did, by its own admission, from the day it was written.
-func Bind(cfg config.ListenersConfig, control, public http.Handler) (*Listeners, error) {
-	controlServer, err := bind("control", cfg.Control, control)
+func Bind(o BindOptions) (*Listeners, error) {
+	logger := o.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	// One registration for both listeners, made here because MustRegister
+	// panics on a duplicate family and bind runs twice — and made only for a
+	// node that terminates something, so a plaintext node's /metrics is what it
+	// always was. See monitor.TLS.
+	var series *monitor.TLS
+	if o.Metrics != nil && (o.Listeners.Public.TLS != nil || o.Listeners.Control.TLS != nil) {
+		series = o.Metrics.RegisterTLS()
+	}
+
+	controlServer, err := bind("control", o.Listeners.Control, o.Control, logger, series)
 	if err != nil {
 		return nil, err
 	}
-	publicServer, err := bind("public", cfg.Public, public)
+	publicServer, err := bind("public", o.Listeners.Public, o.Public, logger, series)
 	if err != nil {
 		// The control listener is already holding a port; releasing it keeps a
 		// failed start from looking like a running node to anything that probes.
 		_ = controlServer.listener.Close()
+		controlServer.stopTermination()
 		return nil, err
 	}
 	return &Listeners{public: publicServer, control: controlServer}, nil
 }
 
-func bind(name string, cfg config.ListenerConfig, handler http.Handler) (*boundServer, error) {
+// BindOptions is what Bind binds. The two handlers are fields rather than
+// positional arguments for NewOrigin's reason — a composition root that hands
+// the wrong one to the wrong listener should have to misspell a name — and
+// SEC-1 is unchanged by the shape: there is still one handler per server and no
+// router they share.
+//
+// Metrics and Logger are both optional and both mean "no". Nil Metrics is a
+// node that exports no TLS series, which is what a test fixture wants; nil
+// Logger discards, which is what the same fixture wants of certmagic's
+// outcomes.
+type BindOptions struct {
+	Listeners config.ListenersConfig
+	Control   http.Handler
+	Public    http.Handler
+	Metrics   *monitor.Metrics
+	Logger    *slog.Logger
+}
+
+func bind(name string, cfg config.ListenerConfig, handler http.Handler,
+	logger *slog.Logger, series *monitor.TLS) (*boundServer, error) {
 	listener, err := net.Listen("tcp", cfg.Address())
 	if err != nil {
 		return nil, fmt.Errorf("output: binding the %s listener on %s: %w", name, cfg.Address(), err)
 	}
+	// MON-8. A listener with no tls block is the line above and nothing else:
+	// terminationConfig returns a nil *tls.Config, the wrap below does not
+	// happen, and http.Server gets the nil TLSConfig it has always had. That is
+	// mode (a) — plaintext behind a CDN or a load balancer that terminates —
+	// and it is the common deployment rather than a degraded one.
+	//
+	// A certificate this process cannot load releases the port before
+	// returning, for Bind's reason: a failed start that holds a port looks like
+	// a running node to anything that probes it.
+	termination, stopTLS, err := terminationConfig(name, cfg.TLS, logger, series)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	if termination != nil {
+		// The wrapper is what boundServer.listener holds, and all three readers
+		// of that field need it to be: the unwind in Bind closes it,
+		// PublicAddr/ControlAddr read Addr() through it, and serve hands it to
+		// Serve. tls.Listener forwards Addr and Close to the listener above, so
+		// storing the wrapper keeps all three right and keeps the unwind one
+		// line.
+		listener = tls.NewListener(listener, termination)
+	}
 	return &boundServer{
 		name:     name,
 		listener: listener,
+		stopTLS:  stopTLS,
 		server: &http.Server{
 			Handler:           handler,
+			TLSConfig:         termination,
 			ReadHeaderTimeout: cfg.ReadHeaderTimeout.Duration(),
 			ReadTimeout:       cfg.ReadTimeout.Duration(),
 			WriteTimeout:      cfg.WriteTimeout.Duration(),
 			IdleTimeout:       cfg.IdleTimeout.Duration(),
 		},
 	}, nil
+}
+
+// terminationConfig is the one *tls.Config a static listener terminates with,
+// and nil for a listener that speaks plaintext. The same value goes to
+// tls.NewListener and to http.Server.TLSConfig, and NextProtos is what makes
+// that pair safe rather than merely tidy.
+//
+// http.Server.Serve — which is what boundServer.serve calls — decides whether
+// to configure HTTP/2 in shouldConfigureHTTP2ForServe, and the rule is the
+// inverse of what it looks like: a *nil* TLSConfig configures HTTP/2 (the Go
+// 1.6 compatibility case, written for exactly the tls.NewListener arrangement
+// above), while a non-nil one configures it only if it lists "h2" in
+// NextProtos. So handing the server the configuration it is terminating with —
+// which it needs, and which is the point of storing it — is the step that makes
+// NextProtos load-bearing: leave it out and this listener handshakes, serves,
+// passes every test that looks at the certificate, and silently drops the
+// HTTP/2 it would have had with no TLSConfig at all. The hermetic test
+// therefore asserts the protocol that was negotiated and not the handshake
+// alone.
+//
+// MinVersion is stated for MON-8's "minimum TLS version defined" half. It is
+// also the standard library's own server default today, which is exactly why
+// writing it down is worth a line: a default is a decision nobody made.
+//
+// The second return is what stops the certificate maintenance an acme listener
+// starts, and is nil for the other two: plaintext and a static pair have
+// nothing running behind them.
+func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
+	series *monitor.TLS) (*tls.Config, func(), error) {
+
+	switch {
+	case cfg == nil:
+		return nil, nil, nil
+	case cfg.Mode == config.TLSModeACME:
+		// Background, because the composition root has no context to hand down
+		// at this point in a start: cmd/fluxpackr installs its signal handling
+		// after Bind returns. acmeObtainTimeout is what bounds it.
+		return acmeTermination(context.Background(), name, cfg, logger, series)
+	case cfg.Mode != config.TLSModeStatic:
+		// config.Load refuses every other mode, so reaching here means a
+		// hand-built ListenerConfig. Refusing is the only safe answer: the
+		// alternative is a node that was asked for TLS and serves plaintext.
+		return nil, nil, fmt.Errorf("output: the %s listener asks for tls mode %q, which this build does not terminate",
+			name, cfg.Mode)
+	}
+	if cfg.KeyRef == nil {
+		return nil, nil, fmt.Errorf("output: the %s listener asks for static tls with no key reference", name)
+	}
+
+	certPEM, err := os.ReadFile(cfg.Cert)
+	if err != nil {
+		return nil, nil, fmt.Errorf("output: reading the %s listener's certificate: %w", name, err)
+	}
+	keyPEM, err := readSecret(*cfg.KeyRef)
+	if err != nil {
+		return nil, nil, fmt.Errorf("output: reading the %s listener's private key: %w", name, err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		// x509KeyPair's errors describe the shape of the input and never quote
+		// it, and the reference is named rather than the key (OPS-5, DRM-8).
+		return nil, nil, fmt.Errorf("output: the %s listener's certificate %s and key %s are not a pair: %w",
+			name, cfg.Cert, cfg.KeyRef, err)
+	}
+	// A static pair expires too, and the deployment that renews it is not this
+	// process — which is exactly why the gauge is worth exporting here: A24
+	// fires on a certificate nobody replaced, whoever was supposed to.
+	series.Expires(name, pair.Leaf.NotAfter)
+	return &tls.Config{
+		Certificates: []tls.Certificate{pair},
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"h2", "http/1.1"},
+	}, nil, nil
+}
+
+// readSecret resolves a config.SecretRef to the bytes it points at. A key is
+// read once, here, at bind — never per connection — and no error it returns
+// carries the value, only the reference.
+func readSecret(ref config.SecretRef) ([]byte, error) {
+	switch {
+	case ref.Env != "":
+		value, ok := os.LookupEnv(ref.Env)
+		if !ok {
+			return nil, fmt.Errorf("the reference %s names a variable this process's environment does not set", ref)
+		}
+		return []byte(value), nil
+	case ref.File != "":
+		raw, err := os.ReadFile(ref.File)
+		if err != nil {
+			// err carries the path, which is the reference; it cannot carry the
+			// contents, which is the secret.
+			return nil, fmt.Errorf("reading %s: %w", ref, err)
+		}
+		return raw, nil
+	}
+	return nil, fmt.Errorf("the reference is %s; config.Load should have refused this", ref)
 }
 
 // PublicAddr and ControlAddr report the addresses actually bound, which is not
@@ -210,6 +380,9 @@ func (l *Listeners) DrainDelivery(ctx context.Context) error { return l.public.d
 func (l *Listeners) DrainControl(ctx context.Context) error { return l.control.drain(ctx) }
 
 func (s *boundServer) drain(ctx context.Context) error {
+	// This listener is going away, so what renews its certificate goes with it.
+	defer s.stopTermination()
+
 	err := s.server.Shutdown(ctx)
 	if err == nil {
 		return nil
@@ -231,5 +404,7 @@ func (s *boundServer) drain(ctx context.Context) error {
 
 // close drops both listeners immediately, in-flight requests and all.
 func (l *Listeners) close() error {
+	l.public.stopTermination()
+	l.control.stopTermination()
 	return errors.Join(l.public.server.Close(), l.control.server.Close())
 }

@@ -52,6 +52,14 @@ func (r NodeRole) RunsChannels() bool {
 const (
 	ReasonRoleDoesNotRunChannels = "role_does_not_run_channels"
 	ReasonAtCapacity             = "at_capacity"
+
+	// ReasonOverBudget is the node's other sizing gate: the channel count fits
+	// and the cost model does not (OPS-1, cost.go). It is a token of its own
+	// rather than a second sentence under at_capacity, because the two are
+	// different operator acts — one raises maxChannels, the other raises
+	// maxUnits or moves a heavy channel elsewhere — and a dashboard that could
+	// not tell them apart would be back to counting channels.
+	ReasonOverBudget = "over_budget"
 )
 
 // Rejection is why admission refused a channel.
@@ -67,6 +75,33 @@ type Rejection struct {
 	// empty on the sentinels below, which exist to be matched rather than
 	// rendered.
 	Detail string
+
+	// Budget is the same refusal as three numbers, and is set only for
+	// over_budget. Detail's sentence is what an operator reads in a log line and
+	// is the wrong shape for everything else: a renderer cannot put a sentence
+	// in a field, and a dashboard cannot subtract one. Both are kept — see
+	// Budget's own doc comment.
+	Budget *Budget
+}
+
+// Budget is the arithmetic behind an over_budget refusal: what the channel
+// weighs, what the node was already using, and what it is allowed.
+//
+// All three, and not just the shortfall, because each answers a different
+// question an operator asks in the same minute: the weight says whether this
+// channel is unusually expensive, the used says whether the node is full of
+// ordinary channels, and the budget says what the document permits. A single
+// "over by N" number answers none of them.
+type Budget struct {
+	// Weight is what the refused channel costs (Weigh).
+	Weight int
+
+	// Used is what the channels already admitted weigh, at the instant of the
+	// refusal.
+	Used int
+
+	// Budget is node.maxUnits.
+	Budget int
 }
 
 func (r *Rejection) Error() string {
@@ -91,6 +126,10 @@ var (
 
 	// ErrAtCapacity is an operator sizing error, answered honestly.
 	ErrAtCapacity = &Rejection{Reason: ReasonAtCapacity}
+
+	// ErrOverBudget is the same sizing error priced rather than counted: the
+	// node has a slot free and cannot afford what would go in it.
+	ErrOverBudget = &Rejection{Reason: ReasonOverBudget}
 )
 
 // Admission is the gate. It is a value with no state of its own: the running
@@ -100,8 +139,15 @@ type Admission struct {
 	// Role is this node's role (ADR-0013).
 	Role NodeRole
 
-	// MaxChannels is this node's sizing.
+	// MaxChannels is this node's sizing, counted.
 	MaxChannels int
+
+	// MaxUnits is the same sizing priced (node.maxUnits, cost.go). The schema
+	// requires it positive and defaults it, so every gate the node builds comes
+	// through AdmissionFrom with a real budget; a zero here is a hand-built
+	// value, and it admits nothing, because every channel weighs at least the
+	// per-channel floor.
+	MaxUnits int
 }
 
 // AdmissionFrom reads the gate out of a validated node configuration.
@@ -109,12 +155,21 @@ func AdmissionFrom(node config.NodeConfig) Admission {
 	return Admission{
 		Role:        NodeRole(node.Role),
 		MaxChannels: node.MaxChannels,
+		MaxUnits:    node.MaxUnits,
 	}
 }
 
-// Admit reports whether this node runs a channel, given how many it is already
-// running. A nil return admits; anything else is a *Rejection.
-func (a Admission) Admit(running int) error {
+// Admit reports whether this node runs a channel, given how many channels it is
+// already running, how many units those weigh, and what this one would weigh. A
+// nil return admits; anything else is a *Rejection.
+//
+// The three checks answer in a fixed order — role, then the count, then the
+// budget — and that order is a contract rather than an implementation detail. A
+// view node that is also full says what it is and not what it is full of, and a
+// node that is both at maxChannels and over maxUnits says the gate its operator
+// configured first, which is what keeps every at_capacity assertion written
+// before the cost model existed true.
+func (a Admission) Admit(running, used, weight int) error {
 	if !a.Role.RunsChannels() {
 		return &Rejection{
 			Reason: ReasonRoleDoesNotRunChannels,
@@ -125,6 +180,14 @@ func (a Admission) Admit(running int) error {
 		return &Rejection{
 			Reason: ReasonAtCapacity,
 			Detail: fmt.Sprintf("%d channels are running and maxChannels is %d", running, a.MaxChannels),
+		}
+	}
+	if used+weight > a.MaxUnits {
+		return &Rejection{
+			Reason: ReasonOverBudget,
+			Detail: fmt.Sprintf("this channel weighs %d units, %d of maxUnits %d are in use",
+				weight, used, a.MaxUnits),
+			Budget: &Budget{Weight: weight, Used: used, Budget: a.MaxUnits},
 		}
 	}
 	return nil

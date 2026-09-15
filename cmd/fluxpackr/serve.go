@@ -209,18 +209,50 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		},
 	})
 	metrics.RegisterChannels(channels)
+	// The node's own capacity facts (OPS-1), over the same snapshot and the
+	// same configuration store the control handler reads — so what /metrics
+	// says about how full this node is, is what admission used to refuse the
+	// last channel it refused.
+	metrics.RegisterNode(channels, configs)
+
+	// ADR-0011's writable document, resolved here because the precedence chain is
+	// this function's to know. A node with no writable source is an ordinary
+	// shape and not a failure — a configuration that lives only in flags, a
+	// ConfigMap symlink, several files with none marked — so the refusal is
+	// carried to the control plane, which reports it on GET /api/config and
+	// refuses every mutation with it, rather than ending the run. Either way it
+	// is said once at startup, so the answer is in the log of a node nobody has
+	// asked yet.
+	document, documentRefusal := config.OpenDocument(sources...)
+	if documentRefusal != nil {
+		logger.Info("this node has no configuration document it may write, so the control API "+
+			"will refuse every mutation; SIGHUP still applies whatever the sources hold",
+			"reason", documentRefusal.Error())
+	} else {
+		logger.Info("the control API may write this node's configuration document (MON-9)",
+			"path", document.Path())
+	}
 
 	control := monitor.NewControlHandler(monitor.Options{
-		Store:     configs,
-		Channels:  channels,
-		Health:    health,
-		Preview:   previewer,
-		Events:    events,
-		Readiness: readiness,
-		Metrics:   metrics,
-		Clock:     clock,
-		Logger:    logger,
-		Auth:      controlAuth,
+		Store:           configs,
+		Document:        document,
+		DocumentRefusal: documentRefusal,
+		Channels:        channels,
+		Health:          health,
+		Preview:         previewer,
+		Events:          events,
+		Readiness:       readiness,
+		Metrics:         metrics,
+		Clock:           clock,
+		Logger:          logger,
+		Auth:            controlAuth,
+		// The converge the signal path runs, and literally the same function: a
+		// transaction that built its own would be a second place deciding what a
+		// reapply means, and the two would answer differently the first time
+		// either changed.
+		Reconcile: func(ctx context.Context, next *config.Config) []hub.ReconcileStep {
+			return reconcileGeneration(ctx, channels, logger, next)
+		},
 	})
 
 	origin, err := newOrigin(segments, events, clock, configs, slates, metrics)
@@ -228,7 +260,13 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		return err
 	}
 
-	listeners, err := output.Bind(cfg.Listeners, control, origin)
+	listeners, err := output.Bind(output.BindOptions{
+		Listeners: cfg.Listeners,
+		Control:   control,
+		Public:    origin,
+		Metrics:   metrics,
+		Logger:    logger,
+	})
 	if err != nil {
 		return err
 	}
@@ -257,6 +295,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		clock:     clock,
 		flags:     flags,
 		configs:   configs,
+		control:   control,
 		readiness: readiness,
 		channels:  channels,
 		listeners: listeners,
@@ -297,10 +336,16 @@ func logTimeline(ctx context.Context, events *timeline.InProcess, logger *slog.L
 }
 
 type supervision struct {
-	logger    *slog.Logger
-	clock     timing.Clock
-	flags     *serveFlags
-	configs   *config.Store
+	logger  *slog.Logger
+	clock   timing.Clock
+	flags   *serveFlags
+	configs *config.Store
+
+	// control is the control listener's handler, held for the one thing the
+	// reapply has to tell it: the document a reload re-opened (reapply, #143).
+	// The drain needs nothing from it — it stops the listener, not the handler —
+	// which is why the shutdown fixtures in drain_test.go leave it out.
+	control   *monitor.ControlPlane
 	readiness *monitor.Readiness
 	channels  *hub.Hub
 	listeners *output.Listeners
@@ -314,9 +359,12 @@ type supervision struct {
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
 //
 // A file watcher was rejected for the reapply trigger — it applies half-written
-// documents and has to be taught every editor's save behavior — and the control
-// API deliberately has no mutating endpoint, so the file stays the single source
-// of truth (ADR-0011).
+// documents and has to be taught every editor's save behaviour. The file stays
+// the single source of truth (ADR-0011), and since MON-9's transactions landed
+// there are two ways to move it: an operator editing it and sending SIGHUP, and
+// the control API's mutating routes, which write the same file atomically and
+// then run the same converge this loop does. Neither is a watcher, and both end
+// at the document on disk.
 func supervise(s supervision) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
@@ -351,7 +399,11 @@ func (s supervision) reapply() {
 			previous := s.configs.Generation()
 			s.logger.Info("configuration applied",
 				"generation", s.configs.Swap(next), "previous_generation", previous)
-			s.reconcile(next)
+			s.adoptDocument(sources)
+			// Background, because the signal loop has no request to inherit a
+			// deadline from; reconcileGeneration supplies the drain bound
+			// itself, so both callers get it.
+			reconcileGeneration(context.Background(), s.channels, s.logger, next)
 			return
 		}
 	}
@@ -370,19 +422,61 @@ func (s supervision) reapply() {
 	s.logger.Warn("keeping the current configuration", "generation", s.configs.Generation())
 }
 
-// reconcile converges the running channel set on the generation that was just
-// swapped in. It runs after the swap, never before: what the hub converges on
-// has to be what /api/config already reports, or an operator reading the two
-// would see a node running a generation it says it is not.
+// adoptDocument re-opens the writable document from the sources this reload just
+// loaded, and hands it to the control plane.
 //
-// The drain deadline bounds it, because reconcile stops channels and a stop that
-// hangs must not hold the signal loop — the next SIGTERM would have nowhere to
-// be heard.
-func (s supervision) reconcile(next *config.Config) {
-	ctx, cancel := context.WithTimeout(context.Background(), next.Listeners.DrainTimeout.Duration())
+// It is what makes the control API's own refusal true. A mutation compares the
+// file against the bytes the node believes it holds and refuses 409 when they
+// differ, telling the operator to send SIGHUP; the document it would stage into
+// is the syntax tree parsed when that file was opened. Neither moves on a
+// reload unless it is moved here — so before this existed, one edit made behind
+// the node's back left every later transaction refused for the life of the
+// process by a sentence naming a remedy that did nothing (#143).
+//
+// It runs only after config.Load has accepted the reload, and after the swap:
+// what an operator may edit has to be the generation /api/config already
+// reports, which is the ordering the reconcile below follows for the same
+// reason.
+//
+// config.OpenDocument is called here and not inside internal/monitor because
+// resolving which source of the precedence chain is writable is this function's
+// knowledge — the same call, over the same chain, that the startup path makes
+// (ADR-0011). Its refusal is passed through rather than dropped: a file that has
+// become unwritable since startup leaves the node running and every mutation
+// refused with that sentence, exactly as on a node that started with no
+// writable source.
+func (s supervision) adoptDocument(sources []config.Source) {
+	document, refusal := config.OpenDocument(sources...)
+	if refusal != nil {
+		s.logger.Warn("this node has no configuration document it may write, so the control API "+
+			"will refuse every mutation until a reload finds one again",
+			"reason", refusal.Error())
+	}
+	s.control.Adopt(document, refusal)
+}
+
+// reconcileGeneration converges the running channel set on the generation that
+// was just swapped in, and returns what it decided. It runs after the swap,
+// never before: what the hub converges on has to be what /api/config already
+// reports, or an operator reading the two would see a node running a generation
+// it says it is not.
+//
+// The drain deadline bounds it, because a reconcile stops channels and a stop
+// that hangs must not hold its caller — for the signal loop that would mean the
+// next SIGTERM had nowhere to be heard, and for a control transaction it would
+// mean a lock held on the control plane with no bound.
+//
+// It is a function rather than a method on supervision because it has two
+// callers now: the SIGHUP path above, and the mutating control API, which is
+// wired to it at the composition root (MON-9). One converge means one
+// "channels reconciled" line however the generation arrived.
+func reconcileGeneration(
+	ctx context.Context, channels *hub.Hub, logger *slog.Logger, next *config.Config,
+) []hub.ReconcileStep {
+	ctx, cancel := context.WithTimeout(ctx, next.Listeners.DrainTimeout.Duration())
 	defer cancel()
 
-	plan := s.channels.Reconcile(ctx, next)
+	plan := channels.Reconcile(ctx, next)
 	// Rebuilt and updated are counted apart, because Phase 5's whole claim is
 	// that they are different events: an operator turning window wants to read
 	// "0 rebuilt, 1 updated" and know the channel did not go off air. One
@@ -399,8 +493,9 @@ func (s supervision) reconcile(next *config.Config) {
 			rebuilt++
 		}
 	}
-	s.logger.Info("channels reconciled",
+	logger.Info("channels reconciled",
 		"channels", len(plan), "rebuilt", rebuilt, "updated", updated, "untouched", untouched)
+	return plan
 }
 
 // The three phases of NFR-13's drain, named because the overrun line names the

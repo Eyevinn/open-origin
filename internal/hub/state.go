@@ -91,6 +91,30 @@ type State struct {
 	// compare the new config against itself and never see a difference.
 	RestartHash string
 
+	// Weight is what this channel's ChannelConfig costs, in the units of the
+	// cost model (Weigh). It is carried on the state rather than recomputed by a
+	// reader from the hub's configuration, and that is load-bearing rather than
+	// convenient: Reconcile installs the incoming generation before it executes,
+	// and every channel it starts or rebuilds re-runs the gate against the node's
+	// live occupancy (Occupancy, via startChannel). A reader that weighed the
+	// still-running channels out of h.cfg there would price them at what they are
+	// *about to* cost rather than at what they are running on — wrong for exactly
+	// the channel whose ladder changed, which is the one the arithmetic is for.
+	// internal/monitor's node gauge reads it for the same reason: it reports what
+	// the node is carrying now, not what a pending reapply will make of it.
+	//
+	// It is set for every lifecycle, rejected included: it is what the channel
+	// would cost, which is a fact about its configuration rather than about
+	// whether it was admitted.
+	Weight int
+
+	// Budget is the units arithmetic behind an over_budget refusal, and is nil
+	// for every other lifecycle and every other rejection reason. It is a
+	// structured field rather than a sentence inside Reason because the three
+	// numbers are what a machine renders — /api/streams carries them as an
+	// object — while Rejection.Detail's sentence reaches only the log.
+	Budget *Budget
+
 	// Since is when the channel entered its current lifecycle.
 	Since time.Time
 

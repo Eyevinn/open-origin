@@ -78,6 +78,15 @@ type ListenerConfig struct {
 	// still serves both listeners because everything else about them is the
 	// same, and internal/output binds them through one function.
 	Auth *AuthConfig `json:"auth,omitempty"`
+
+	// TLS is nil when the document set nothing, and that is MON-8's first mode
+	// rather than an omission: a delivery origin behind a CDN that terminates
+	// TLS is the common deployment, and it binds plaintext. It sits beside Auth
+	// and is nil for the same reason — the schema declares the field optional,
+	// so an absent block decodes to an absent pointer instead of a zero value
+	// that every reader would then have to tell from a real one. Unlike Auth it
+	// is declared on #Listener, so both listeners may carry one.
+	TLS *TLSConfig `json:"tls,omitempty"`
 }
 
 // Address is the host:port form net.Listen takes.
@@ -127,6 +136,56 @@ type AuthConfig struct {
 	TokenRef *SecretRef `json:"tokenRef,omitempty"`
 }
 
+// TLS mode values, stated here for the same reason the auth-mode block above
+// states its own: internal/output and the loader compare against a constant
+// rather than against a string literal repeated in two packages.
+const (
+	// TLSModeStatic terminates TLS at this listener with a certificate and key
+	// the deployment manages, loaded once at bind (MON-8 (b)).
+	TLSModeStatic = "static"
+
+	// TLSModeACME obtains and renews the certificate itself (MON-8 (c)). The
+	// schema accepts it; the loader refuses it until task #140 lands it.
+	TLSModeACME = "acme"
+)
+
+// TLSConfig is one listener's TLS termination (MON-8). Mode says which of the
+// two modes the rest of the struct is about, and the fields of the other mode
+// are zero — the schema is a disjunction discriminated on mode, and
+// checkListeners is what says, in the operator's words, that one of them is
+// half-filled.
+//
+// There is no third mode for "no TLS": that is a nil *TLSConfig on
+// ListenerConfig, which is MON-8 (a) and which is what every listener bound
+// before this type existed still does.
+type TLSConfig struct {
+	Mode string `json:"mode"`
+
+	// Cert is a path to the PEM chain, leaf first, and KeyRef points at the
+	// private key without carrying it (OPS-5). KeyRef is the whole SecretRef —
+	// env or file — because narrowing it in the schema is what would put a
+	// pasted key into a log line; see #TLS in schema/listeners.cue.
+	Cert   string     `json:"cert,omitempty"`
+	KeyRef *SecretRef `json:"keyRef,omitempty"`
+
+	// The ACME half (MON-8 (c)). Domains and Storage are the two the loader
+	// requires: an order with no names is an order for nothing, and a
+	// certificate that does not survive a restart is a rate-limited CA
+	// reissuing on every deploy.
+	Domains   []string `json:"domains,omitempty"`
+	Email     string   `json:"email,omitempty"`
+	Challenge string   `json:"challenge,omitempty"`
+	Storage   string   `json:"storage,omitempty"`
+	Directory string   `json:"directory,omitempty"`
+
+	// ChallengePort is the port the HTTP-01 solver listens on, zero meaning
+	// 80. It is not the port the CA dials — see #TLS in schema/listeners.cue —
+	// and TrustedRoots is a PEM bundle trusted for the directory endpoint
+	// alone.
+	ChallengePort int    `json:"challengePort,omitempty"`
+	TrustedRoots  string `json:"trustedRoots,omitempty"`
+}
+
 // LoggingConfig is MON-1's posture: stdlib slog, structured, UTC.
 type LoggingConfig struct {
 	Handler string `json:"handler"`
@@ -142,6 +201,13 @@ type NodeConfig struct {
 	// MaxChannels is how many channels this node admits; the excess are
 	// rejected at_capacity and stay visible rather than running badly.
 	MaxChannels int `json:"maxChannels"`
+
+	// MaxUnits is the same sizing priced rather than counted (OPS-1): the node's
+	// budget in the units internal/hub/cost.go weighs a ChannelConfig in. The
+	// excess are rejected over_budget and stay visible for the reason the count's
+	// excess do. Both gates answer and the count answers first, so a document
+	// that never sets this behaves exactly as it did before the field existed.
+	MaxUnits int `json:"maxUnits"`
 
 	// Restart is the supervised-restart policy (NFR-4). It is a node-level
 	// setting at M0: no requirement has yet asked for one channel to be more

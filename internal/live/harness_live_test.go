@@ -1037,45 +1037,25 @@ func repoRoot(t *testing.T) string {
 // would be a second thing to keep honest.
 func startSamplerFor(t *testing.T, h *Harness, seconds int, tracks ...string) *Process {
 	t.Helper()
+	return startSamplerForChannel(t, h, seconds, "ladder", tracks...)
+}
+
+// startSamplerForChannel is startSamplerFor with the channel named, for the
+// lanes whose channels are not called "ladder". Only sample.py's per-channel
+// columns follow the name: RSS, goroutines and the fd count are read from the
+// process and the unlabelled go_goroutines series, so a twenty-channel run
+// watching one channel's freshness still watches the whole node's growth.
+func startSamplerForChannel(t *testing.T, h *Harness, seconds int, channel string, tracks ...string) *Process {
+	t.Helper()
 	sampler := startProcess(t, "sample.py", "python3",
 		filepath.Join(repoRoot(t), "hack", "tsfeed", "sample.py"),
 		"--control", h.controlBase, "--pid", strconv.Itoa(h.node.cmd.Process.Pid),
-		"--duration", strconv.Itoa(seconds), "--channel", "ladder",
+		"--duration", strconv.Itoa(seconds), "--channel", channel,
 		"--tracks", strings.Join(tracks, ","))
 	t.Cleanup(func() { stopProcess(sampler) })
 	return sampler
 }
 
-type sampleRow struct {
-	AtSeconds  float64 `json:"atSeconds"`
-	RSSMB      float64 `json:"rssMB"`
-	Goroutines int     `json:"goroutines"`
-}
-
-// parseSamplerOutput reads sample.py's own printed columns positionally
-// (whitespace-split; every column sample.py prints is itself
-// whitespace-free -- "fresh(...)" values and the trailing
-// "lifecycle/health" column both use "/" rather than a space as their
-// internal separator) rather than re-deriving RSS/goroutines from
-// /metrics directly, so the evidence in the Markdown report is provably
-// the same text sample.py's own stdout carries.
-func parseSamplerOutput(text string) []sampleRow {
-	var rows []sampleRow
-	for _, line := range strings.Split(text, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 8 {
-			continue
-		}
-		at, err := strconv.ParseFloat(fields[0], 64)
-		if err != nil {
-			continue // the header row, or a line sample.py never printed as data
-		}
-		rss, rssErr := strconv.ParseFloat(fields[6], 64)
-		goroutines, goroutinesErr := strconv.Atoi(fields[7])
-		if rssErr != nil || goroutinesErr != nil {
-			continue
-		}
-		rows = append(rows, sampleRow{AtSeconds: at, RSSMB: rss, Goroutines: goroutines})
-	}
-	return rows
-}
+// sampleRow and parseSamplerOutput live in the untagged half of this package
+// (probe_test.go), because the column ordering they depend on is checked by a
+// unit test that has to run inside `make check`.

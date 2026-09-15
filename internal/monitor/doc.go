@@ -1,8 +1,9 @@
-// Package monitor owns what the node says about itself: /healthz, /readyz,
-// /metrics, /preview.jpg, the read-only /api/* control surface, and the
-// operator page over all of it, plus the Prometheus collectors behind them
-// (MON-1, MON-2, MON-3, MON-4, MON-6, MON-14). Everything it serves is mounted
-// on the control listener and nowhere else (SEC-1).
+// Package monitor owns what the node says about itself and, since MON-9, the
+// one way an operator may change it: /healthz, /readyz, /metrics,
+// /preview.jpg, the /api/* control surface — its read half and its mutating
+// half — and the operator page over all of it, plus the Prometheus collectors
+// behind them (MON-1, MON-2, MON-3, MON-4, MON-6, MON-9, MON-14). Everything
+// it serves is mounted on the control listener and nowhere else (SEC-1).
 //
 // The page and /api/streams are rendered from one snapshot() call: the body and
 // the page are two encodings of one value, so a field on one and not the other
@@ -10,12 +11,33 @@
 // The HTML encoding lives in internal/monitor/ui; the value, and every rule
 // about what it says, lives here.
 //
-// It does not own any state it reports. It reads the configuration store and
-// the hub's channel snapshots, and it never mutates either: the control API has
-// no mutating endpoint at M0, because SIGHUP applies and the file stays the
-// single source of truth (ADR-0011). The one write-shaped route, POST
-// /api/config/validate, is a dry run through the same config.Load the signal
-// uses, so an operator's errors and the log's errors cannot disagree.
+// The page edits too, as of #144: two POST routes on its own prefix, each a form
+// decode in front of the same transaction the /api routes call (form.go, AD-5).
+// They are on the page's prefix and not under /api so the two surfaces are
+// legible apart in a log, and they are POSTs because an HTML form has no other
+// verb — a method override would have put a dispatch in front of what the route
+// walk can see.
+//
+// It does not own any state it reports, and it owns no state it changes. It
+// reads the hub's channel snapshots and never writes them; the configuration it
+// does write, it writes as ADR-0011's transaction and nowhere else. The file
+// stays the single source of truth — a mutating route stages the operator's
+// partial into the document config.OpenDocument resolved, validates the whole
+// precedence chain through the same config.Load SIGHUP runs, writes the file,
+// and only then swaps the store and converges the channels through the hook the
+// composition root wires to the signal path's own converge (transaction.go,
+// MON-9, OPS-5). A rejected document reaches neither disk nor memory, which is
+// an ordering property rather than rollback machinery. The dry run, POST
+// /api/config/validate, is that same config.Load with none of the rest, so an
+// operator's errors and the log's errors cannot disagree.
+//
+// Which file that is, this package never decides. The composition root resolves
+// it at startup and re-opens it on every reload it accepts, handing back the
+// document and the bytes it was opened from (ControlPlane.Adopt) — so an
+// operator who edits the file behind the node's back and reloads is adopted
+// rather than refused for the life of the process, and a document that can no
+// longer be opened refuses mutations with config.OpenDocument's own sentence
+// (ADR-0011, #143).
 //
 // What it does decide about the state it reports is how old a reading may be
 // before the node stops vouching for it. A service name and a now/next readout
@@ -35,8 +57,8 @@
 // constructor-injected, which is what keeps a request from moving a channel's
 // grid.
 //
-// Governed by: MON-1, MON-2, MON-3, MON-4, MON-5, MON-6, MON-7, MON-12, MON-14,
-// SEC-1, NFR-13, OPS-5;
+// Governed by: MON-1, MON-2, MON-3, MON-4, MON-5, MON-6, MON-7, MON-9, MON-10,
+// MON-12, MON-14, SEC-1, NFR-13, OPS-5;
 // ADR-0011, ADR-0013.
 //
 // Vocabulary (CONTEXT.md): what /api/streams reports per channel is a

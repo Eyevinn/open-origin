@@ -30,46 +30,74 @@ import (
 // snapshot looks like.
 var pageEpoch = time.Date(2026, time.August, 14, 10, 0, 0, 0, time.UTC)
 
-// TestTheOperatorSurfaceMutatesNothingButTheConfigDryRun is MON-3's read-only
-// half made structural.
+// TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations is what
+// TestTheOperatorSurfaceMutatesNothingButTheConfigDryRun became when MON-9
+// landed, and it is the same property with one clause changed.
 //
-// The property is over *every* registered route rather than over the ones this
-// package's UI added, because the failure being guarded against is a mutating
-// route appearing anywhere on the control listener — and a test that only
-// checked a list of known paths would stay green for the route nobody added to
-// the list. It is the same walk auth_test.go asserts the guard over, for the
-// same reason (internal/testroutes).
+// Before M3 the property was "nothing on this listener mutates but the dry
+// run", and the comment there said this list "is where its routes have to be
+// declared" when ADR-0011's transactional mutation path arrived. It has
+// arrived, so the list is declared — below, as data — and the property is now
+// "nothing on this listener mutates but these". An eighth mutating route, or a
+// ninth non-GET of any kind, still fails here on the commit that adds it.
 //
-// There is exactly one exemption and it is named here rather than derived. When
-// MON-9 lands ADR-0011's transactional CUE-validated mutation path in M3, this
-// list is where its routes have to be declared, which makes adding a mutating
-// control route a deliberate edit to a test that says why.
-func TestTheOperatorSurfaceMutatesNothingButTheConfigDryRun(t *testing.T) {
+// The walk is over *every* registered route rather than over the ones this
+// package's UI added, because the failure being guarded against is a route
+// appearing anywhere on the control listener. It is the same walk auth_test.go
+// asserts the guard over, for the same reason (internal/testroutes).
+func TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations(t *testing.T) {
 	handler, _ := control(t, config.Load, nil)
 
 	// POST /api/config/validate changes nothing — it runs the same config.Load
 	// the signal handler runs and reports what would happen — but it is a POST
-	// because the document is a body, so it is an exemption and not a
-	// counter-example.
-	dryRun := testroutes.Route{Method: http.MethodPost, Pattern: "/api/config/validate"}
+	// because the document is a body, so it is on this list as a dry run rather
+	// than as a mutation.
+	//
+	// The five below are MON-9's transactions (handler.go, transaction.go), and
+	// naming them here is deliberate friction: adding a mutating control route
+	// means editing a test that says what the rule is, rather than widening a
+	// rule by accident.
+	declared := map[testroutes.Route]string{
+		{Method: http.MethodPost, Pattern: "/api/config/validate"}:         "the dry run: validates, changes nothing",
+		{Method: http.MethodPut, Pattern: "/api/config"}:                   "MON-9: replace the whole document",
+		{Method: http.MethodPut, Pattern: "/api/config/channels/{id}"}:     "MON-9: stage one channel",
+		{Method: http.MethodDelete, Pattern: "/api/config/channels/{id}"}:  "MON-9: remove one channel",
+		{Method: http.MethodPut, Pattern: "/api/config/templates/{id}"}:    "MON-9: stage one template",
+		{Method: http.MethodDelete, Pattern: "/api/config/templates/{id}"}: "MON-9: remove one template",
+
+		// MON-3's two forms (#144). They are on the page's own prefix and not
+		// under /api, so the two surfaces stay legible apart here and in a log —
+		// and they are POSTs because an HTML form has no other verb, not
+		// because a method override put a dispatch in front of this walk.
+		{Method: http.MethodPost, Pattern: "/config/channels/{id}"}:  "MON-3: the channel form, over MON-9's transaction",
+		{Method: http.MethodPost, Pattern: "/config/templates/{id}"}: "MON-3: the template form, over the same",
+	}
 
 	routes, err := testroutes.Of(handler)
 	if err != nil {
 		t.Fatalf("walking the control router: %v", err)
 	}
-	if len(routes) < 7 {
+	if len(routes) < 14 {
 		t.Fatalf("the control router walked to only %d routes (%v); the walk is not seeing the tree",
 			len(routes), routes)
 	}
 
+	seen := make(map[testroutes.Route]bool, len(declared))
 	for _, route := range routes {
-		if route == dryRun {
+		if _, ok := declared[route]; ok {
+			seen[route] = true
 			continue
 		}
 		if route.Method != http.MethodGet {
-			t.Errorf("%s is registered on the control listener; every route but %s is a GET, "+
-				"because MON-3's editing half is MON-9's work in M3 and nothing here mutates",
-				route, dryRun)
+			t.Errorf("%s is registered on the control listener and is neither a GET nor one of the "+
+				"declared mutations; every route that changes this node has to be named in this test",
+				route)
+		}
+	}
+	for route, why := range declared {
+		if !seen[route] {
+			t.Errorf("%s is declared here (%s) but is not registered; a rule about a route that does "+
+				"not exist protects nothing", route, why)
 		}
 	}
 }

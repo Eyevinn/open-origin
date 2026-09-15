@@ -70,6 +70,26 @@ type TrackSpec struct {
 	// ParamSets are the codec identity and the raw records the init is built
 	// from.
 	ParamSets api.ParamSets
+
+	// DerivedFrom names the video track this one carries the first sample of,
+	// or is empty for a track the stream actually delivers.
+	//
+	// It is what makes PKG-12's second mechanism a *track* rather than a byte
+	// range (AD-3). A derived track is packaged from the same units as its
+	// parent, one per grid position — the IDR every position opens on (PKG-6) —
+	// so its segment at position n is an I-frame and its playlist is an ordinary
+	// media playlist plus EXT-X-I-FRAMES-ONLY. Nothing about the bytes is
+	// special; what is special is which samples reach it, and that is Push's
+	// answer rather than this file's.
+	//
+	// It is also what keeps the derived track out of MON-11. A sibling that
+	// stalls must not decide readiness for a channel whose real tracks are fine,
+	// so the per-track SLI, the refusal counter, the missed-deadline counter and
+	// the missing-span rows are all withheld for one — see fragmenter.reporter
+	// and fragmenter.recorder. The name is the parent's plus iframe.Suffix, and
+	// internal/config refuses a declared track spelt that way, but nothing here
+	// reads the name: the relationship is stated, not parsed.
+	DerivedFrom api.TrackID
 }
 
 // InitSegment builds one track's CMAF init segment: ftyp plus a moov carrying one

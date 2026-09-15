@@ -51,6 +51,88 @@ func macOSLaneFails(verdicts []macosVerdict) bool {
 	return false
 }
 
+// gradeSoakSample is step 6's verdict: what hack/tsfeed/sample.py's three
+// series did over the run.
+//
+// It is here rather than inside stopSampler for this file's own stated reason --
+// a grader behind `live && darwin` is a grader `make check` never compiles a
+// branch of -- and the branch that most needed compiling is the one that did not
+// exist. stopSampler took this sample from the start, printed the numbers in its
+// Detail and returned verdictPassed unconditionally, so a run whose RSS had
+// doubled reported a passed step with the doubling written out inside it.
+//
+// The bounds are growthSeries' (probe_test.go): the same settled-quarter RSS
+// ratio and absolute goroutine delta `filler-soak` argues, rather than a second
+// pair invented here.
+//
+// The three verdicts, and why each is the one it is:
+//
+//   - no parseable samples at all, or an fd count neither /proc nor lsof would
+//     answer -> inconclusive-harness. A series of -1 is perfectly flat and means
+//     nothing, and which of them this machine can read is a fact about the
+//     machine rather than about the node. macOSLaneFails keys on
+//     measured-not-passed alone, so this is visible in the report and binding on
+//     neither lane.
+//   - a series past a bound -> measured-not-passed, which is binding on whichever
+//     lane ran it.
+//   - otherwise passed, with the numbers.
+func gradeSoakSample(rows []sampleRow) (macosVerdict, string) {
+	if len(rows) == 0 {
+		return verdictInconclusiveHarness, "hack/tsfeed/sample.py produced no parseable RSS/goroutine/fd samples"
+	}
+	growth := summariseGrowth(rows)
+	if !growth.fdsMeasured() {
+		return verdictInconclusiveHarness, fmt.Sprintf(
+			"the fd count was unreadable in %d of %d samples, so this run watched two series and not three: %s",
+			growth.FDsUnreadable, growth.Samples, growth)
+	}
+	if findings := growth.findings(); len(findings) != 0 {
+		return verdictMeasuredNotPassed, strings.Join(findings, "; ") + " -- " + growth.String()
+	}
+	return verdictPassed, growth.String()
+}
+
+func TestTheSoakSampleStepGradesTheSeriesItAlreadyTook(t *testing.T) {
+	flat := make([]sampleRow, 120)
+	for i := range flat {
+		flat[i] = sampleRow{AtSeconds: float64(i), RSSMB: 200, Goroutines: 140, FDs: 51}
+	}
+	doubled := append([]sampleRow(nil), flat...)
+	for i := len(doubled) / 2; i < len(doubled); i++ {
+		doubled[i].RSSMB = 400
+	}
+	unreadable := append([]sampleRow(nil), flat...)
+	for i := range unreadable {
+		unreadable[i].FDs = -1
+	}
+	for _, c := range []struct {
+		name string
+		rows []sampleRow
+		want macosVerdict
+	}{
+		{"a flat run", flat, verdictPassed},
+		{"RSS that doubled", doubled, verdictMeasuredNotPassed},
+		{"an fd count nothing would answer", unreadable, verdictInconclusiveHarness},
+		{"no samples at all", nil, verdictInconclusiveHarness},
+	} {
+		verdict, detail := gradeSoakSample(c.rows)
+		if verdict != c.want {
+			t.Errorf("%s graded %s, want %s (%s)", c.name, verdict, c.want, detail)
+		}
+		if detail == "" {
+			t.Errorf("%s graded %s with no detail", c.name, verdict)
+		}
+	}
+	// And the half that is the point: a doubling is binding on whichever lane
+	// ran it, while a machine that cannot count descriptors is not.
+	if verdict, _ := gradeSoakSample(doubled); !macOSLaneFails([]macosVerdict{verdict}) {
+		t.Error("a run whose RSS doubled does not fail the lane")
+	}
+	if verdict, _ := gradeSoakSample(unreadable); macOSLaneFails([]macosVerdict{verdict}) {
+		t.Error("a machine with no readable fd count fails the lane, which is a fact about the machine")
+	}
+}
+
 // renderPlayerStepVerdict is a deliberate reporting decision over
 // drive.mjs's own JSON, not a change to assertions.mjs's combineVerdicts
 // (left untouched -- its severity lattice honestly reports "we did not get

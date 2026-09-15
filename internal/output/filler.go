@@ -3,6 +3,7 @@ package output
 import (
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -122,6 +123,17 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 	units, err := source.Generator.Generate(target, span)
 	if err != nil || len(units) == 0 {
 		return nil, false
+	}
+	if _, derived := iframe.ParentOf(ref.Track); derived {
+		// One sample, which is what an I-frame track's segment is (AD-3). The
+		// generator was asked for a position and answered with one — every frame
+		// of two seconds of slate — because it generates for a track and knows
+		// nothing about this one being derived. Handing all of it to the
+		// packager would put a full position of slate under a playlist that says
+		// EXT-X-I-FRAMES-ONLY: a segment that would not 404, would not fail a
+		// golden, and would be the one place in the tree where a document
+		// describes bytes that are not what it says they are.
+		units = units[:1]
 	}
 	return o.repackage(target, source.Chunk, seg, units)
 }
@@ -259,16 +271,25 @@ func (o *Origin) repackage(target api.SlateTarget, chunk time.Duration, seg int6
 	if err != nil {
 		return nil, false
 	}
+	spec := packager.TrackSpec{
+		ID:        target.Track,
+		Kind:      paramsets.KindOf(target.ParamSets),
+		Timescale: target.Timescale,
+		ParamSets: target.ParamSets,
+	}
+	// Stated even though the parent is not in this packager, because what it
+	// decides here is the sample's duration: an I-frame track's one sample lasts
+	// its whole position, so a regenerated filled position weighs the same and
+	// spans the same as a live one. The parameter sets are the derived track's
+	// own, read from its own InitRef in the ConfigurationOpened — which is what
+	// having put the derived init on the timeline buys.
+	spec.DerivedFrom, _ = iframe.ParentOf(target.Track)
+
 	sink := &segmentBuffer{}
 	pack, err := packager.New(packager.Options{
 		Writer: sink,
-		Tracks: []packager.TrackSpec{{
-			ID:        target.Track,
-			Kind:      paramsets.KindOf(target.ParamSets),
-			Timescale: target.Timescale,
-			ParamSets: target.ParamSets,
-		}},
-		Clock: o.clk,
+		Tracks: []packager.TrackSpec{spec},
+		Clock:  o.clk,
 	})
 	if err != nil {
 		return nil, false

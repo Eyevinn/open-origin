@@ -34,6 +34,20 @@ than no page.
 </section>
 {{- end}}
 
+{{- /*
+The way into the edit view, and the only way: nothing else on this page points at
+a route that changes anything, and neither of these does either — they are GETs
+onto this same page, which then draws the form (form.go). The template link is
+rendered only when the channel names one, because a link to a document that does
+not exist is a 404 an operator has to read to learn nothing.
+*/}}
+<p class="note">
+  <a href="/?channel={{.Channel.ID}}&amp;edit=channel">edit this channel's declaration</a>
+  {{- if .Template}} ·
+  <a href="/?channel={{.Channel.ID}}&amp;edit=template">edit the template <code>{{.Template}}</code> it is built from</a>
+  {{- end}}
+</p>
+
 <section class="preview">
   <h2>picture</h2>
   {{- if .Preview.Available}}

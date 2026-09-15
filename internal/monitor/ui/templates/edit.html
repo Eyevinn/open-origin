@@ -1,0 +1,77 @@
+{{- /*
+The edit view: one channel's or one template's own declaration, the precondition
+it is pinned against, and a separate form for the delete.
+
+Everything an operator types is in one textarea holding CUE, which is the same
+body PUT /api/config/channels/{id} takes. A form of typed inputs was the other
+option and it is the one that breaks inheritance: it would have to render every
+field the schema has, so a channel built from a template would come back carrying
+its own copy of everything the template supplied, and saving it would sever the
+channel from the template forever after (internal/config/document.go).
+
+There is no <a href> anywhere near a mutation. The delete is a form with its own
+button, because a link that deleted a channel would be a channel deleted by a
+link preloader, a scanner or a middle-clicked tab — every one of them issuing its
+GET with the operator's own credentials.
+
+Both forms carry the hidden if_match, which is the CSRF defence as well as the
+lost-update one: a cross-site POST arrives with the ambient bearer header on it
+but cannot carry a tag its sender was never able to read.
+*/}}
+{{- define "edit"}}
+{{- with .Edit}}
+<section class="edit">
+  <h2>{{if eq .Section "templates"}}template{{else}}channel{{end}} <code>{{.ID}}</code></h2>
+
+  {{- if ne .Status 200}}
+  <p class="explain"><b>Not saved: {{.Status}}.</b> {{.Refusal}}</p>
+  {{- end}}
+  {{- if .Errors}}
+  <table class="errors">
+    <thead><tr><th>field</th><th>what the loader said</th></tr></thead>
+    <tbody>
+    {{- range .Errors}}
+      <tr><td><code>{{if .Path}}{{.Path}}{{else}}—{{end}}</code></td><td>{{.Msg}}</td></tr>
+    {{- end}}
+    </tbody>
+  </table>
+  {{- end}}
+
+  {{- if .Editable}}
+  <form method="post" action="/config/{{.Section}}/{{.ID}}">
+    <input type="hidden" name="if_match" value="{{.IfMatch}}">
+    <input type="hidden" name="channel" value="{{.Channel}}">
+    <textarea name="document" rows="20" spellcheck="false" autocomplete="off">{{.Document}}</textarea>
+    <button type="submit">save</button>
+  </form>
+
+  {{- if .Current}}
+  <details open>
+    <summary>what this node holds now</summary>
+    <pre>{{.Current}}</pre>
+  </details>
+  {{- end}}
+
+  <form method="post" action="/config/{{.Section}}/{{.ID}}" class="danger">
+    <input type="hidden" name="if_match" value="{{.IfMatch}}">
+    <input type="hidden" name="intent" value="delete">
+    <button type="submit">delete this {{if eq .Section "templates"}}template{{else}}channel{{end}}</button>
+  </form>
+  {{- else}}
+  <p class="empty">{{.Refusal}}</p>
+  {{- end}}
+
+  <p class="note">
+    This is the document's own text, not the effective configuration: what a
+    template supplies is not repeated here, and saving this back unchanged
+    changes nothing. The save is the same transaction
+    <code>PUT /api/config/{{.Section}}/{{.ID}}</code> runs — validated whole,
+    written atomically, applied to the running channels or refused entirely —
+    and it is refused if this node's configuration moved since this form was
+    drawn.
+  </p>
+
+  <p class="note"><a href="/?channel={{.Channel}}">back to {{.Channel}}</a></p>
+</section>
+{{- end}}
+{{- end}}

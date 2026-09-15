@@ -9,6 +9,7 @@ import (
 
 	"github.com/Eyevinn/hls-m3u8/m3u8"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -77,7 +78,7 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", err
 	}
 
-	video, audio := renditions(in)
+	video, audio, iframes := renditions(in)
 	group, err := audioGroupOf(in, audio)
 	if err != nil {
 		return nil, "", err
@@ -99,6 +100,11 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 			return nil, "", err
 		}
 	}
+	for _, ref := range iframes {
+		if err := appendIFrameVariant(playlist, in, ref); err != nil {
+			return nil, "", err
+		}
+	}
 	if len(playlist.Variants) == 0 {
 		return nil, "", fmt.Errorf("hls: configuration %d describes no track a variant could be built from",
 			lock.ConfigID)
@@ -115,7 +121,22 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	// a second derivation of it that could disagree. The URI breaks a tie, so two
 	// renditions declared at one bitrate still render in a fixed order and HA-4
 	// holds.
+	//
+	// The class comes first, and it has to: an I-frame variant carries one frame
+	// where its parent carries a position, so its bandwidth is well under the
+	// cheapest playable rendition's and an ordering by bandwidth alone would put
+	// every EXT-X-I-FRAME-STREAM-INF at the top of the document — ahead of the
+	// variant a player with no estimate picks, and that variant is not one a
+	// player can play at all. Within each class the rule is unchanged, so the
+	// ladder reads exactly as it did and the I-frame variants read the same way
+	// after it.
 	slices.SortStableFunc(playlist.Variants, func(a, b *m3u8.Variant) int {
+		if a.Iframe != b.Iframe {
+			if a.Iframe {
+				return 1
+			}
+			return -1
+		}
 		if a.Bandwidth != b.Bandwidth {
 			return cmp.Compare(a.Bandwidth, b.Bandwidth)
 		}
@@ -180,6 +201,97 @@ func appendVideoVariant(
 	if len(group.alternatives) > 0 {
 		params.Audio = audioGroup
 		params.Alternatives = group.alternatives
+	}
+	playlist.Append(mediaPlaylistURI(ref.Track), nil, params)
+	return nil
+}
+
+// appendIFrameVariant adds one derived track's EXT-X-I-FRAME-STREAM-INF: the tag
+// that tells a player where to scrub (PKG-12, OUT-10).
+//
+// It describes the same pictures its parent's variant does — the parent's codec,
+// the parent's resolution, the parent's colour — because a derived track is the
+// parent's own first samples under another key (AD-3). What it does not carry is
+// FRAME-RATE and AUDIO: RFC 8216 §4.3.4.3 lists neither among this tag's
+// attributes, and both would be false anyway. An I-frame track runs at one frame
+// per position rather than at the grid's rate, and it is never played with audio
+// — a player fetching it is scrubbing, not listening.
+//
+// The bitrate is the one number that is genuinely its own, and nobody declared
+// it: the operator declared the rendition. So a nominal figure stands in until
+// the track has weighed a segment, exactly as it does for any track whose
+// Bandwidth is zero, and MeasuredPeak takes over from the first completed
+// segment (bandwidthOf).
+//
+// That nominal figure is the rendition's own — timing.NominalVideoBandwidth at
+// this variant's width and height — undivided by the one frame a derived
+// segment actually carries. An earlier version divided by the frames in a
+// position, on the theory that one frame is one frame's share of the segment;
+// it was wrong, because the one frame here is an IDR, and an IDR is several
+// times an average frame's size, not an average frame's size (measured on this
+// project's own fixtures at roughly a fourteenth of the parent segment, not a
+// fiftieth). RFC 8216 §4.3.4.2 makes BANDWIDTH an upper bound, and a formula
+// that starts every derived track below its true peak stays a Must Fix finding
+// for however long MeasuredPeak takes to catch up — which, against a
+// multivariant playlist a player fetches once at startup, can be the life of
+// the session. The undivided nominal has no such gap: an IDR is one frame
+// *within* the segment, so its bytes cannot exceed the whole segment's, and the
+// whole segment's bytes are exactly what NominalVideoBandwidth already
+// estimates for this rendition — the same estimate, and the same self-correcting
+// relationship to MeasuredPeak once real bytes arrive, that every ordinary
+// rendition's fallback already carries (bandwidthOf's own comment records a
+// live feed running 10.58% above its declaration, corrected the same way).
+//
+// It states no AVERAGE-BANDWIDTH at all, and that is the same cold-start
+// argument reaching the opposite conclusion. BANDWIDTH can be over-declared
+// safely because RFC 8216 §4.3.4.2 makes it an upper bound; AVERAGE-BANDWIDTH
+// is not one — it is the average segment bit rate of the Variant Stream — so
+// there is no figure a renderer may state early and still be right about later.
+// What the measurement offers at render time is the mean of the two or three
+// segments this Configuration has weighed, and the playlist a client fetches
+// once at startup keeps that mean for the session. Measured on the macOS lane
+// at b55d90d: the 640x360 derived track declared 55.62 kb/s off its first
+// segments and delivered 61.67 kb/s over the five minutes that followed —
+// 10.88% out, against mediastreamvalidator's 10% tolerance
+// (ValidatorErrorDomain -50044), and the last Must Fix OUT-10 stood red on.
+//
+// Silence is lawful here and is the honest answer rather than a quieter wrong
+// one. The attribute is OPTIONAL (§4.3.4.3 takes EXT-X-STREAM-INF's attribute
+// set), and hlsreport's "You MUST include the AVERAGE-BANDWIDTH attribute" is
+// scoped to EXT-X-STREAM-INF: removing the declared average from the derived
+// variants of that same run's validator JSON and re-rendering the report leaves
+// only the two named ladder artifacts, while removing it from the ordinary
+// variants raises that MUST for "All Variants". It is also the answer averageOf
+// already gives for a track nobody has measured.
+//
+// An ordinary rendition is exposed to exactly the same freeze and is
+// deliberately not changed here: the same run measured its 640x360 variant
+// 8.43% above its declaration, inside the tolerance rather than outside it. A
+// derived segment is one IDR where its parent's is a position's worth of
+// frames, so its early mean is the noisier estimator of the two and it is the
+// one that crossed first — not a different defect, a smaller sample of the same
+// one, and whether the ladder should stop declaring an average it cannot keep
+// is a wider question than this tag.
+func appendIFrameVariant(playlist *m3u8.MasterPlaylist, in api.ManifestInput, ref api.InitRef) error {
+	codec, err := paramsets.VideoCodecString(ref.ParamSets)
+	if err != nil {
+		return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
+	}
+	width, height, err := paramsets.VideoDimensions(ref.ParamSets)
+	if err != nil {
+		return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
+	}
+	colour, err := paramsets.VideoColour(ref.ParamSets)
+	if err != nil {
+		return fmt.Errorf("hls: describing track %s: %w", ref.Track, err)
+	}
+
+	params := m3u8.VariantParams{
+		Iframe:     true,
+		Bandwidth:  uint32(bandwidthOf(in, ref, timing.NominalVideoBandwidth(width, height, in.Grid.FrameRate))),
+		Codecs:     codec,
+		Resolution: fmt.Sprintf("%dx%d", width, height),
+		VideoRange: videoRange(colour),
 	}
 	playlist.Append(mediaPlaylistURI(ref.Track), nil, params)
 	return nil
@@ -357,10 +469,20 @@ func audioGroupOf(in api.ManifestInput, audio []api.InitRef) (audioRenditions, e
 // forbids. The kind split is fixed rather than derived, for the same reason
 // internal/dash fixes its AdaptationSet order: adding a codec must not reorder an
 // existing playlist.
-func renditions(in api.ManifestInput) (video, audio []api.InitRef) {
+func renditions(in api.ManifestInput) (video, audio, iframes []api.InitRef) {
 	for _, ref := range in.Inits {
 		if paramsets.KindOf(ref.ParamSets) == paramsets.KindAudio {
 			audio = append(audio, ref)
+			continue
+		}
+		// A derived track is a video track by its parameter sets — it carries
+		// its parent's — so the kind split alone would make it a full
+		// EXT-X-STREAM-INF with a bandwidth well under its parent's: a rung
+		// every ABR player would happily select, and one that decodes as a
+		// slideshow. It is a third class here rather than a filter, because the
+		// document does name it, under the tag that says what it is (AD-3).
+		if _, derived := iframe.ParentOf(ref.Track); derived {
+			iframes = append(iframes, ref)
 			continue
 		}
 		video = append(video, ref)
@@ -368,7 +490,8 @@ func renditions(in api.ManifestInput) (video, audio []api.InitRef) {
 	byTrack := func(a, b api.InitRef) int { return strings.Compare(string(a.Track), string(b.Track)) }
 	slices.SortFunc(video, byTrack)
 	slices.SortFunc(audio, byTrack)
-	return video, audio
+	slices.SortFunc(iframes, byTrack)
+	return video, audio, iframes
 }
 
 // mediaPlaylistURI is where a rendition's media playlist lives, relative to the

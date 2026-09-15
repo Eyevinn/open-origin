@@ -1,0 +1,57 @@
+listeners: {
+	public: {
+		host:              ""
+		port:              8081
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+		tls: {
+			mode: "acme"
+			domains: ["origin.example.com", "backup.example.com"]
+			email:     "ops@example.com"
+			challenge: "http-01"
+			storage:   "/var/lib/fluxpackr/acme"
+			directory: "https://acme-staging-v02.api.letsencrypt.org/directory"
+		}
+	}
+	control: {
+		host: "127.0.0.1"
+		port: 8080
+		auth: mode: "none"
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "30s"
+		idleTimeout:       "120s"
+	}
+	drainTimeout: "30s"
+}
+logging: {
+	handler: "text"
+	level:   "info"
+	utc:     true
+}
+node: {
+	role:        "all-in-one"
+	maxChannels: 50
+	maxUnits:    700
+	restart: {
+		base:      "1s"
+		factor:    2.0
+		cap:       "60s"
+		stableFor: "5m"
+		maxIn:     5
+		window:    "10m"
+	}
+}
+readiness: {
+	policy:         "node"
+	freshnessBound: "10s"
+}
+preview: {
+	cadence:   "10s"
+	deadline:  "2s"
+	maxPixels: 8912896
+}
+templates: {}
+channels: {}

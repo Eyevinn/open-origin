@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -93,6 +94,67 @@ func TestStreamsReportsAChannelThatIsNotRunning(t *testing.T) {
 	testgolden.Assert(t, "one-failed-one-rejected", response.Body.Bytes())
 }
 
+// TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal: the second sizing gate's
+// refusal is three numbers, and they have to be renderable by a machine rather
+// than greppable in a log line. This is the assertion that they reach the wire —
+// hub.Rejection.Detail's sentence does not, because NewRejectedChannel keeps only
+// the token — and that no other entry grew a budget object it has no arithmetic
+// for.
+func TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal(t *testing.T) {
+	handler, _ := control(t, config.Load, scripted{
+		{
+			ID: "ch-a", Lifecycle: hub.LifecycleRunning,
+			ConfigHash: "a12f9c04", Since: stateEpoch, Weight: 14,
+		},
+		{
+			ID: "ch-y", Lifecycle: hub.LifecycleRejected,
+			Reason: hub.ReasonAtCapacity, ConfigHash: "0c4419ae", Since: stateEpoch, Weight: 9,
+		},
+		{
+			ID: "ch-z", Lifecycle: hub.LifecycleRejected,
+			Reason: hub.ReasonOverBudget, ConfigHash: "d3391f70", Since: stateEpoch, Weight: 28,
+			Budget: &hub.Budget{Weight: 28, Used: 694, Budget: 700},
+		},
+	})
+
+	var body struct {
+		Channels []struct {
+			ID     string `json:"id"`
+			Reason string `json:"reason"`
+			Budget *struct {
+				Weight int `json:"weight"`
+				Used   int `json:"used"`
+				Budget int `json:"budget"`
+			} `json:"budget"`
+		} `json:"channels"`
+	}
+	response := do(t, handler, http.MethodGet, "/api/streams", nil)
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decoding /api/streams: %v\n%s", err, response.Body)
+	}
+	if len(body.Channels) != 3 {
+		t.Fatalf("the body carries %d channels, want 3", len(body.Channels))
+	}
+
+	for _, channel := range body.Channels {
+		if channel.ID == "ch-z" {
+			if channel.Reason != hub.ReasonOverBudget {
+				t.Errorf("ch-z's reason is %q, want %q", channel.Reason, hub.ReasonOverBudget)
+			}
+			if channel.Budget == nil {
+				t.Fatal("ch-z carries no budget object; the three numbers reach nothing but the log")
+			}
+			if channel.Budget.Weight != 28 || channel.Budget.Used != 694 || channel.Budget.Budget != 700 {
+				t.Errorf("ch-z's budget is %+v, want weight 28, used 694, budget 700", *channel.Budget)
+			}
+			continue
+		}
+		if channel.Budget != nil {
+			t.Errorf("%s carries budget %+v, and nothing computed one for it", channel.ID, *channel.Budget)
+		}
+	}
+}
+
 // TestStreamsCarriesTheNodeFacts is where the accepted-but-inert HA profile
 // becomes visible to monitoring: a node fact, so an alert can fire on it without
 // walking the channel list.
@@ -165,6 +227,83 @@ func TestTheChannelCollectorFollowsTheSnapshot(t *testing.T) {
 	states.set(nil)
 	if strings.Contains(export(), `channel="ch-a"`) {
 		t.Error("a channel the hub no longer reports is still in the export")
+	}
+}
+
+// TestSettingMaxUnitsChangesNothingWhileEveryChannelFits is the negative
+// assertion the second gate owes the first: a document that states a budget its
+// channels fit inside produces byte-identical /api/streams output to one that
+// states none. The gate is a refusal and not a new shape on the wire — the
+// "budget" object appears only on a channel it refused — so an operator who
+// adopts maxUnits and changes nothing else sees nothing change.
+func TestSettingMaxUnitsChangesNothingWhileEveryChannelFits(t *testing.T) {
+	states := scripted{
+		{ID: "ch-a", Lifecycle: hub.LifecycleRunning, ConfigHash: "a12f9c04", Since: stateEpoch, Weight: 14},
+		{ID: "ch-b", Lifecycle: hub.LifecycleAdmitted, ConfigHash: "7f3b1d55", Since: stateEpoch, Weight: 28},
+	}
+	withBudget, _ := control(t, func(sources ...config.Source) (*config.Config, error) {
+		return config.Load(append(sources,
+			config.FromBytes("config.cue", []byte("node: maxUnits: 4242\n")))...)
+	}, states)
+	withoutBudget, _ := control(t, config.Load, states)
+
+	stated := do(t, withBudget, http.MethodGet, "/api/streams", nil).Body.String()
+	silent := do(t, withoutBudget, http.MethodGet, "/api/streams", nil).Body.String()
+	if stated != silent {
+		t.Errorf("stating maxUnits changed the body:\n--- with\n%s\n--- without\n%s", stated, silent)
+	}
+}
+
+// TestTheNodeGaugesAreTheGatesOwnArithmetic: the two capacity gauges are what an
+// operator sizes a node from, so they have to be the numbers admission actually
+// used — not a second summation that agrees with it today. The rejected channel
+// here is the case that separates the two: it is configured, it is visible, and
+// it holds none of the node's units.
+func TestTheNodeGaugesAreTheGatesOwnArithmetic(t *testing.T) {
+	states := scripted{
+		{ID: "ch-a", Lifecycle: hub.LifecycleRunning, Weight: 14},
+		{ID: "ch-b", Lifecycle: hub.LifecycleFailed, Weight: 28},
+		{ID: "ch-z", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonOverBudget, Weight: 40},
+	}
+	cfg, err := config.Load(config.FromBytes("config.cue", []byte("node: maxUnits: 700\n")))
+	if err != nil {
+		t.Fatalf("loading the fixture configuration: %v", err)
+	}
+
+	metrics := NewMetrics()
+	metrics.RegisterNode(states, config.NewStore(cfg))
+	body := do(t, promhttp.HandlerFor(metrics.Registry(), promhttp.HandlerOpts{}),
+		http.MethodGet, "/metrics", nil).Body.String()
+
+	// The failed channel's units are the point of the 42: a channel that was
+	// admitted holds what it was admitted with until an operator repairs or
+	// removes it.
+	for _, want := range []string{
+		"fluxpackr_node_units_used 42",
+		"fluxpackr_node_units_budget 700",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the export does not carry %q:\n%s", want, body)
+		}
+	}
+
+	// A node fact carries no labels. MON-12 asks for bounded cardinality and a
+	// naming contract rather than for no labels at all, so this satisfies it
+	// without being what it demands.
+	// That there is no per-channel units series at all is a separate choice and
+	// not MON-12's doing — channelCollector emits channel-labelled series in the
+	// same package, bounded the way MON-12 requires. The reason there is no
+	// per-channel one here is that the question an operator asks of this gauge —
+	// can another channel land on this node — is answered by two numbers, and
+	// fifty would answer nothing it does not.
+	if strings.Contains(body, "fluxpackr_node_units_used{") ||
+		strings.Contains(body, "fluxpackr_node_units_budget{") {
+		t.Errorf("a node gauge carries labels:\n%s", body)
+	}
+	for _, forbidden := range []string{"fluxpackr_channel_units", "fluxpackr_channel_weight"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("%s is exported; per-channel units are deliberately not a series (MON-12)", forbidden)
+		}
 	}
 }
 

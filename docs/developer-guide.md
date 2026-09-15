@@ -104,8 +104,8 @@ Follow one video frame:
     api.SourceEvent) error` — because what a sink serves when a track goes quiet depends on
     whether the transport said it was gone (MEDIA-2); `pipeline.go`'s tap forks the events to the
     state watcher first and the sink second.
-12. **`internal/monitor`** reads snapshots and publishes `/metrics` and the read-only `/api/*`
-    surface. Stages depend on a small `monitor.Reporter` interface, never on Prometheus; series
+12. **`internal/monitor`** reads snapshots and publishes `/metrics`, the `/api/*` surface — its
+    reads, and since MON-9 its five transactions — and the operator page over both. Stages depend on a small `monitor.Reporter` interface, never on Prometheus; series
     are computed at scrape time from snapshots so they cannot go stale.
 
 `internal/config` (the only package importing CUE) sits beside the pipeline, and
@@ -310,6 +310,8 @@ the Python verdict-parser and tsfeed tests. Everything else is an explicit lane.
 | a template under `hack/live/` | `make check` | `TestEveryLiveTemplateRendersToAValidConfiguration`, hermetically |
 | the fill, the loss detector, the deadline backstop, or a renderer's frontier | **the whole of `make live`**, not one scenario | nothing hermetic. `make live` was red from #7 until #22 and nobody had run it, and its first full run after the fix found two more defects the unit suite could not see (#21's fourth and fifth faces) |
 | filler under sustained churn | `make filler-soak FILLER_SOAK_SECONDS=1200` (7200 is the criterion) | nothing — the soak is the only lane that counts spans against cycles |
+| a channel's cost, admission, or anything that scales per channel | `make scale-load` (~10 min), and `make scale-soak SCALE_SOAK_SECONDS=1800` for growth | nothing — `make check` never starts twenty channels, and the weights in `internal/hub/cost.go` are calibrated from `scale-load`'s recorded numbers |
+| a listener's TLS: the `#TLS` block, `bind`'s wrap, or anything under `internal/output`'s acme path | `make tls-acme-live` (needs `pebble` on `PATH` — `go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest`; the lane starts it and fails by name if it is missing) | nothing — `make check` is hermetic and never completes an ACME exchange, so the whole obtain/renew path is invisible to it. The hermetic tests in `internal/output/tlsmetrics_test.go` cover the metric wiring and the `GetCertificate` wrapper, and nothing else covers the exchange |
 
 Three traps worth stating twice: `make golden` **fails by design** (the run that rewrote
 expectations proves nothing — review the diff, then run `make test`); **never run two live

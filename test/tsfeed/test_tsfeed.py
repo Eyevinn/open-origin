@@ -1,6 +1,8 @@
+import os
 import struct
 import unittest
 
+import sample
 import tsfeed
 
 
@@ -54,6 +56,34 @@ class TSFeedTest(unittest.TestCase):
         pending.push(1, b"one")
         self.assertEqual([b"one"], pending.flush())
         self.assertEqual([], pending.flush())
+
+
+# sample.py is the other half of what `make tsfeed-check` covers, and the fd
+# reader is the part of it with a wrong answer that looks right: a soak asserts
+# the count flat, and a reader that silently returns the same number every
+# second -- because lsof printed nothing, or because it counted its own header
+# row -- passes that assertion while measuring nothing.
+class SampleTest(unittest.TestCase):
+    def test_the_lsof_header_row_is_not_a_descriptor(self):
+        self.assertEqual(2, sample.parse_lsof(
+            "COMMAND PID USER   FD   TYPE\n"
+            "fluxpackr 1 kun cwd DIR\n"
+            "fluxpackr 1 kun txt REG\n"))
+
+    def test_an_lsof_that_declined_to_answer_is_not_a_process_with_no_descriptors(self):
+        self.assertEqual(-1, sample.parse_lsof(""))
+        self.assertEqual(-1, sample.parse_lsof("COMMAND PID USER   FD   TYPE\n"))
+        self.assertEqual(-1, sample.parse_lsof("\n  \n"))
+
+    def test_a_pid_neither_reader_can_answer_for_counts_nothing(self):
+        # 0 is never a process this can open /proc for and never one lsof lists.
+        self.assertEqual(-1, sample.fd_count(0))
+
+    def test_the_reader_counts_this_process_own_descriptors(self):
+        count = sample.fd_count(os.getpid())
+        if count < 0:
+            self.skipTest("neither /proc/<pid>/fd nor lsof answers here")
+        self.assertGreater(count, 0)
 
 
 if __name__ == "__main__":

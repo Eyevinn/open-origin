@@ -3,6 +3,7 @@ package monitor
 import (
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 )
 
@@ -78,6 +79,67 @@ func (c *channelCollector) Collect(out chan<- prometheus.Metric) {
 				c.heartbeatAge, prometheus.GaugeValue, state.HeartbeatAge.Seconds(), channel)
 		}
 	}
+}
+
+// nodeCollector turns the node's own capacity arithmetic into series (OPS-1).
+// It is a third collector rather than fields on the per-channel one because what
+// it reports is not per-channel: how full this node is, is one fact about the
+// node, and the whole point of the budget is that it cannot be recovered by
+// summing a per-channel series — the weights are not exported, and they are not
+// going to be: the question an operator asks of them ("can another channel land
+// here") is answered by two numbers and not by fifty. That is a judgement about
+// what is worth exporting and not a cardinality rule; MON-12 would permit a
+// channel-labelled units series exactly as it permits the ones channelCollector
+// below already exports.
+//
+// Both series are generated on scrape from the hub's snapshot and the live
+// configuration, for the reason the per-channel ones are: a pushed value would
+// keep reporting the budget of a document SIGHUP replaced.
+type nodeCollector struct {
+	channels ChannelStates
+	configs  *config.Store
+
+	unitsUsed   *prometheus.Desc
+	unitsBudget *prometheus.Desc
+}
+
+func newNodeCollector(channels ChannelStates, configs *config.Store) *nodeCollector {
+	return &nodeCollector{
+		channels: channels,
+		configs:  configs,
+		unitsUsed: prometheus.NewDesc(
+			"fluxpackr_node_units_used",
+			"What the channels this node has admitted weigh, in the units of the cost model (internal/hub/cost.go). A channel that was admitted holds its units whatever it has done since — a failed channel included — because the operator's fix is to repair it, not to have the node hand its capacity to another channel. A refused channel holds none. No labels: this is a node fact, and the per-channel weights behind it are deliberately not exported at all — two numbers answer whether another channel can land here, and fifty would not answer it better.",
+			nil, nil,
+		),
+		unitsBudget: prometheus.NewDesc(
+			"fluxpackr_node_units_budget",
+			"This node's node.maxUnits, read from the live configuration at scrape time so it follows a SIGHUP. Read beside fluxpackr_node_units_used it is what says whether another channel can land here; a channel that does not fit is refused over_budget and stays visible in /api/streams rather than running badly.",
+			nil, nil,
+		),
+	}
+}
+
+// Describe delegates to Collect (prometheus.DescribeByCollect), the rule every
+// collector in this file is under.
+func (c *nodeCollector) Describe(out chan<- *prometheus.Desc) {
+	prometheus.DescribeByCollect(c, out)
+}
+
+func (c *nodeCollector) Collect(out chan<- prometheus.Metric) {
+	// The gate's own arithmetic, not a second copy of it: hub.Occupancy is what
+	// admission asks, so the gauge and the refusal cannot disagree about how
+	// full this node is.
+	_, used := hub.Occupancy(c.channels.Snapshot())
+	cfg, _ := c.configs.Current()
+
+	// Both are always present, and neither is conditional on anything having
+	// happened. "How full is this node" is a question a node can answer from its
+	// first scrape, and an absent series would be unalertable in exactly the
+	// case that matters — a node whose budget is full and whose channels are
+	// therefore all refused.
+	out <- prometheus.MustNewConstMetric(c.unitsUsed, prometheus.GaugeValue, float64(used))
+	out <- prometheus.MustNewConstMetric(c.unitsBudget, prometheus.GaugeValue, float64(cfg.Node.MaxUnits))
 }
 
 // healthCollector turns the packager-health snapshot into series. It is a second

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Eyevinn/dash-mpd/mpd"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -80,6 +81,18 @@ func adaptationSets(inits map[api.TrackID]api.InitRef) []adaptationSet {
 
 	byGroup := map[group][]api.InitRef{}
 	for _, ref := range inits {
+		if _, derived := iframe.ParentOf(ref.Track); derived {
+			// PKG-12's I-frame track carries its parent's parameter sets, so the
+			// kind split below would put it in the video AdaptationSet as a
+			// Representation — a rung well under the real bitrate that decodes
+			// as one picture every two seconds. HLS has a tag that says what such
+			// a track is and DASH, here, has none: trick mode would be a
+			// @schemeIdUri, an EssentialProperty and an AdaptationSet of its own,
+			// and AD-3 emits it only if this design makes it free. It does not, so
+			// the honest DASH rendering of an I-frame track is silence rather than
+			// a rung that is simply wrong.
+			continue
+		}
 		key := group{kind: paramsets.KindOf(ref.ParamSets), language: ref.Language}
 		byGroup[key] = append(byGroup[key], ref)
 	}

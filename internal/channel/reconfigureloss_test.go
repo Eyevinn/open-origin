@@ -598,17 +598,32 @@ func TestAConfigurationOpeningBetweenPollsIsNotCalledSilentEarly(t *testing.T) {
 			}
 
 			silence := sinkSegment - pollStep
+
+			// Every instant the two messages below name is a poll's, and a poll
+			// lands on the grid rather than at an offset from the opening: the
+			// opening is off the grid by construction and starve advances from
+			// it, so neither pollStep nor c.polls*pollStep is an instant this
+			// run ever polled at. cells is the grid cell the opening landed in,
+			// counted from sinkEpoch. The first poll at or after the opening is
+			// the end of that cell, and the last of the c.polls that followed
+			// is one cell short of cells+c.polls. Both messages are read exactly
+			// once, by somebody who has no other number for how long the
+			// Configuration had been open when it was judged.
+			cells := int64(openedAt.Sub(sinkEpoch)/pollStep) + 1
 			if degraded := run.states.sawState(monitor.ChannelDegraded); degraded != c.degraded {
 				if c.degraded {
+					lastPoll := time.Duration(cells+int64(c.polls)-1) * pollStep
 					t.Fatalf("a Configuration that opened at %s and received nothing was still "+
-						"not %s %d polls later, %s past the %s silence threshold; states: %v",
-						openedAt.Sub(sinkEpoch), monitor.ChannelDegraded, c.polls,
-						time.Duration(c.polls)*pollStep-silence, silence, run.states.states)
+						"not %s at the poll at %s, %d polls later and %s past its %s silence "+
+						"threshold; states: %v", openedAt.Sub(sinkEpoch), monitor.ChannelDegraded,
+						lastPoll, c.polls, lastPoll-openedAt.Sub(sinkEpoch)-silence, silence,
+						run.states.states)
 				}
+				judged := time.Duration(cells) * pollStep
 				t.Fatalf("a Configuration that opened at %s was called silent at the poll at %s, "+
 					"only %s later and inside its %s threshold: the silence clock did not start "+
 					"at the opening instant; states: %v", openedAt.Sub(sinkEpoch),
-					(pollStep).String(), pollStep-openedAt.Sub(sinkEpoch), silence,
+					judged, judged-openedAt.Sub(sinkEpoch), silence,
 					run.states.states)
 			}
 		})

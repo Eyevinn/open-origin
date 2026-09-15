@@ -1,0 +1,788 @@
+package monitor
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/hub"
+)
+
+// This file is the mutating half of the control plane, and it is one function.
+//
+// MON-9 and OPS-5 ask for the same thing in two vocabularies: a configuration
+// change is atomic, CUE-validated and transactional — the *whole* resulting
+// document is validated, then committed, and a document that does not validate
+// leaves the running node exactly as it was. ADR-0011 settles what "the
+// document" is for a single node: the operator's file, which stays the single
+// source of truth, so a mutation is a transaction against it.
+//
+// Apply is that transaction, in this order: check the precondition, re-read the
+// file, stage the operator's partial into the document they wrote, validate the
+// entire precedence chain the way SIGHUP would, write the file atomically, swap
+// the snapshot, converge the running channels, answer with the plan. The routes
+// in handler.go are body decoders in front of it, and MON-3's page forms (#144)
+// are a second set of decoders in front of the same function — one transaction
+// implementation, one audit line, one lock.
+//
+// Two properties do not come for free from the machinery underneath, and both
+// are why this type holds a mutex of its own.
+//
+// **Nothing below serialises a transaction.** config.Store's mutex guards the
+// pointer swap and nothing else, and Swap neither validates nor can fail. Two
+// concurrent PUTs carrying the same valid If-Match would both pass the
+// precondition, both render, both write — and the second rename would win while
+// both answered 200 with a plan, each describing a node that no longer exists.
+// The mutex here spans stage → validate → write → swap → reconcile, so the
+// second transaction reads the generation the first installed, finds its
+// If-Match stale, and is refused with something an operator can act on. It is
+// deliberately not config.Store's own mutex: that one is taken by every
+// /readyz through Store.Current, and holding it across a reconcile — which
+// stops channels, bounded only by the drain deadline — would block every
+// readiness probe for the length of an edit, which a probe with a timeout reads
+// as a node to take out of rotation.
+//
+// **The ETag is a fact about the loaded generation, not about the file.**
+// Config.ETag hashes the generation and the effective JSON (render.go), so an
+// operator who edits the file by hand and never reapplies moves neither member
+// and leaves the tag exactly where it was. A transaction that trusted If-Match
+// alone would render over that edit and report success. So the file is re-read
+// inside the critical section and compared against the bytes this node believes
+// it last put there, and a difference is refused with 409.
+//
+// That refusal names a reload as the remedy, and it is one because a reload
+// re-opens the document: the composition root loads the sources, and hands the
+// freshly opened *config.Document back through Adopt, under this type's own
+// mutex. Nothing else moves it. Without that hand-back, one edit made behind
+// the node's back would leave every later transaction refused for the life of
+// the process — refused by the very sentence that told the operator to reload —
+// and a hand-back of the bytes alone would be worse still, because the syntax
+// tree a transaction stages into is the one parsed when the document was
+// opened: it would render that stale tree over the operator's edit (#143).
+
+// maxChannelDocument bounds the body of a per-channel or per-template PUT. It is
+// far below maxConfigDocument because a channel is not a document: the largest
+// #ChannelConfig the schema can express is one channel's inputs and their tracks
+// (schema/channel.cue), not a node's worth of channels, and the bound a route
+// accepts should be the size of what it accepts rather than the size of the
+// largest thing any route accepts.
+const maxChannelDocument = 64 << 10 // 64 KiB
+
+// TransactionAction is what a transaction does to the document. There are five,
+// and they are the five mutating routes: one whole-document replacement, and a
+// put and a delete for each of the two sections an operator edits a piece at a
+// time.
+type TransactionAction string
+
+// The five edits a transaction can carry.
+const (
+	// ReplaceDocument is PUT /api/config: the operator's whole file, for the
+	// case where they edit it as a file rather than a channel at a time.
+	ReplaceDocument TransactionAction = "replace-document"
+
+	// PutChannel sets one channel's declaration. The body replaces it rather
+	// than merging into it, because a merge cannot express a removal — see
+	// config.Document.StageChannel, which owns that decision.
+	PutChannel TransactionAction = "put-channel"
+
+	// DeleteChannel removes one channel's declaration.
+	DeleteChannel TransactionAction = "delete-channel"
+
+	// PutTemplate sets one template's declaration.
+	PutTemplate TransactionAction = "put-template"
+
+	// DeleteTemplate removes one template's declaration.
+	DeleteTemplate TransactionAction = "delete-template"
+)
+
+// TransactionRequest is one mutating request with the transport taken off it.
+// It carries no *http.Request on purpose: MON-3's forms post to page routes
+// (AD-5) because an HTML form cannot issue a PUT without script, and those
+// handlers have to be able to build one of these from a form the same way the
+// API handlers build one from a method, a path parameter and a body.
+type TransactionRequest struct {
+	Action TransactionAction
+
+	// ID is the channel or template the edit names, and is empty for
+	// ReplaceDocument.
+	ID string
+
+	// Document is the staged CUE text: a whole file for ReplaceDocument, one
+	// channel's or template's body for the puts, and nothing for the deletes.
+	Document []byte
+
+	// IfMatch is the request's If-Match header verbatim, or the hidden field a
+	// form carries it in. It is required on every route (see Apply).
+	IfMatch string
+
+	// Actor is the *name* of the credential the request arrived with —
+	// Auth.TokenName, which is the reference an operator rotates and never the
+	// token itself (MON-10, OPS-5).
+	Actor string
+
+	// Method and Route are for the audit line and nothing else. Route is the
+	// registered pattern rather than the request path, so an id an operator
+	// typed cannot choose how the log line is shaped.
+	Method, Route string
+}
+
+// target names what this request edits, for the audit line.
+func (r TransactionRequest) target() string {
+	switch r.Action {
+	case ReplaceDocument:
+		return "the whole document"
+	case PutChannel, DeleteChannel:
+		return "channels." + r.ID
+	case PutTemplate, DeleteTemplate:
+		return "templates." + r.ID
+	}
+	return string(r.Action)
+}
+
+// PlanStep is one channel's line of the plan a transaction answers with: what
+// the reapply decided about that channel and why. It is hub.ReconcileStep
+// rendered for the wire rather than the type itself, because internal/hub's
+// struct has no JSON spelling and giving it one would put the control API's
+// field names inside the reconcile engine.
+type PlanStep struct {
+	Channel string `json:"channel"`
+
+	// Action is one of hub's six: unchanged, start, restart, update, stop,
+	// reject (internal/hub/reconcile.go).
+	Action string `json:"action"`
+
+	// From and To are the channel's config hash before and after. A start has no
+	// From and a stop has no To.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+
+	// Reason is the rejection reason, and is empty for every other action.
+	Reason string `json:"reason,omitempty"`
+}
+
+// TransactionResult is what a transaction answers, refusals included.
+//
+// There is one return value and not a (result, error) pair, because every
+// outcome here is an answer to an operator rather than a failure to propagate:
+// a stale If-Match, a document that does not validate and a file edited behind
+// the node's back are all things the caller renders, none of them things it
+// could handle differently. A second channel for failures would mean two ways
+// to say "refused" and two chances to render only one of them.
+type TransactionResult struct {
+	// Status is the HTTP status. The page handlers in #144 read it as a
+	// verdict rather than writing it, which is why it is a status and not a
+	// bool: 412, 409 and 422 are three different things to tell an operator.
+	Status int `json:"-"`
+
+	// ETag is the tag of the generation this answer describes — the new one
+	// after a commit, the current one after a refusal — so an operator whose
+	// If-Match was stale can retry against the tag in the response without a
+	// second GET. It is a header, not a body field.
+	ETag string `json:"-"`
+
+	// Generation is the generation this answer describes, by the same rule.
+	Generation uint64 `json:"generation"`
+
+	Plan []PlanStep `json:"plan,omitempty"`
+
+	// Errors is what config.Load said, in the shape validateResponse already
+	// returns it in (handler.go): one entry per offending path, and never the
+	// offending value — which for a #SecretRef field is by construction the
+	// credential the operator has just pasted (OPS-5, internal/config/render.go).
+	Errors []config.FieldError `json:"errors,omitempty"`
+
+	// Refusal is the one-sentence reason for a refusal that has no field to
+	// point at: a missing precondition, a stale one, a file edited out of band,
+	// a node with nothing it may write.
+	Refusal string `json:"refusal,omitempty"`
+}
+
+// Transactions is ADR-0011's transaction, and a node has exactly one.
+//
+// Its dependencies are injected rather than constructed, the way every other
+// side effect this package has is: the document is opened by the composition
+// root, which is the only place that knows the precedence chain, and the reapply
+// hook is the same converge-and-log the signal path runs.
+type Transactions struct {
+	// mu spans the whole transaction — see the file comment. It is bounded
+	// because reconcile is: the hook the composition root wires in gives the
+	// converge the drain deadline, which is the same bound the signal path's
+	// reapply runs under.
+	mu sync.Mutex
+
+	// writable is the one file this node may write, as one value (see
+	// writableDocument). It is replaced and never edited in place: by a commit,
+	// which moves the bytes, and by a reload, which replaces the document too
+	// (Adopt). Both replacements happen under mu, so a transaction in flight
+	// either finishes before one or begins after it, and never reads half of it.
+	//
+	// The pointer is atomic because the two methods that only *report* this —
+	// WritablePath and Refusal, which GET /api/config answers from — must not
+	// take mu. mu is held across a reconcile, bounded only by the drain
+	// deadline, and making "which file does this node write" wait behind another
+	// operator's edit converging would be a read blocked on a write it has
+	// nothing to do with.
+	writable atomic.Pointer[writableDocument]
+
+	store     *config.Store
+	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
+	logger    *slog.Logger
+
+	// read and write are os.ReadFile and config.WriteDocument in a running
+	// node. They are fields because the ordering property this transaction is
+	// built around — nothing is swapped and nothing is reconciled until the
+	// bytes are on disk — is only observable by making one of them fail at a
+	// chosen moment. A read-only directory is not that: a node whose directory
+	// cannot be written has no document at all, because config.OpenDocument
+	// probes the directory by creating a temporary file in it before it hands
+	// one back (config.writeTarget), and a directory made read-only after that
+	// fails every write from then on rather than the one a test names.
+	read  func(path string) ([]byte, error)
+	write func(path string, doc []byte) error
+}
+
+// writableDocument is what a node may write, as one immutable value: the
+// document opened from the writable source, the bytes this node believes that
+// file currently holds, and — when there is no writable source — the reason
+// there is none. A node with a document has no refusal, and a node with a
+// refusal has no document.
+//
+// The three are one value because they move together and must never be seen
+// apart. A document adopted from a reload while onDisk still held the previous
+// file's bytes would refuse every transaction with 409; bytes adopted without
+// the document would leave a transaction staging into the syntax tree parsed
+// before the edit those bytes came from, and rendering it over that edit.
+//
+// onDisk is not Document.Original() consulted on demand, and the difference was
+// measured rather than assumed. Original() is the file as OpenDocument read it
+// and it never moves again — so comparing the file against it would be correct
+// for exactly one transaction. The second PUT of a process's life would find the
+// file holding what the first PUT wrote, conclude that somebody had edited it
+// behind the node's back, and answer 409 for the rest of the run. So a commit
+// records the bytes it wrote and a reload records the bytes it opened.
+type writableDocument struct {
+	document *config.Document
+	onDisk   []byte
+	refusal  string
+}
+
+// newTransactions builds the node's transaction from the injected Options.
+func newTransactions(o Options) *Transactions {
+	t := &Transactions{
+		store:     o.Store,
+		reconcile: o.Reconcile,
+		logger:    o.Logger,
+		read:      os.ReadFile,
+		write:     config.WriteDocument,
+	}
+	t.install(o.Document, o.DocumentRefusal)
+	return t
+}
+
+// Adopt replaces the document this node edits with the one a reload has just
+// opened, or records why there is no longer one to edit.
+//
+// It is this half of #143's fix; the other half is the call, in the reapply
+// that cmd/fluxpackr/serve.go's signal loop runs. A *config.Document is the syntax tree parsed
+// when it was opened and onDisk is the file as it was at that moment; neither
+// moves on its own, and before this existed the only thing that moved onDisk
+// was a commit. So one edit made behind the node's back put this node into 409
+// for the rest of the process — while the refusal told the operator to reload,
+// which did nothing — and adopting only the bytes would have left the next
+// transaction rendering the stale tree over the edit that was just adopted.
+//
+// It takes the *composition root's* two values — config.OpenDocument's document
+// and its refusal, passed straight through — because resolving which source of
+// the precedence chain is writable is that root's knowledge and not this
+// package's (ADR-0011, cmd/fluxpackr/serve.go).
+//
+// It is called only after config.Load has accepted the reload. A reload that
+// was refused changes nothing here either, which is the same validate-then-swap
+// discipline the generation itself follows: an invalid file leaves the node
+// running what it was running, document included.
+//
+// A document that can no longer be opened — the file replaced by a symlink, its
+// directory made read-only — is neither a reason to stop the node nor a reason
+// to keep the stale tree. The refusal takes over, and every mutation is refused
+// with config.OpenDocument's own sentence exactly as on a node that started
+// with no writable source.
+//
+// It takes mu, so a transaction in flight finishes before the swap and the next
+// one starts after it. There is no moment at which a transaction sees this
+// node's new document beside the old document's bytes.
+func (t *Transactions) Adopt(document *config.Document, refusal error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.install(document, refusal)
+}
+
+// install is the one place the writable value is built, so that a node which has
+// just started and a node which has just reloaded describe an absent document in
+// the same sentence. The caller either holds mu or has not published t yet.
+func (t *Transactions) install(document *config.Document, refusal error) {
+	switch {
+	case document != nil:
+		t.writable.Store(&writableDocument{document: document, onDisk: document.Original()})
+	case refusal != nil:
+		t.writable.Store(&writableDocument{refusal: refusal.Error()})
+	default:
+		// Both nil is a caller that resolved no document and gave no reason.
+		// Saying so is better than reporting an empty refusal, which would read
+		// on the wire as "writable, with no path".
+		t.writable.Store(&writableDocument{
+			refusal: "this node has no writable configuration document, and no reason for it was given"})
+	}
+}
+
+// Writable reports the file a transaction renames onto and, when there is none,
+// why. GET /api/config states both, so an operator learns whether this node can
+// be edited before they try to edit it.
+//
+// One method rather than two, and one Load rather than two, because the pair is
+// the invariant: a node with a document has no refusal and a node with a refusal
+// has no document. Two accessors read two independent snapshots, and an Adopt
+// landing between them would answer with a path and a refusal together, or with
+// neither — and neither is exactly the shape ("writable, with no path") that
+// install's default case exists to keep off the wire. Holding the invariant in
+// the type and then handing callers two ways to break it is not holding it.
+//
+// It takes no mutex. The pointer is swapped whole, so a reader sees the value
+// before an Adopt or the value after it, never a mix — and a report of the
+// generation a transaction is about to replace is a report of a generation that
+// was true when it was read, which is all this endpoint promises.
+func (t *Transactions) Writable() (path, refusal string) {
+	writable := t.writable.Load()
+	if writable.document == nil {
+		return "", writable.refusal
+	}
+	return writable.document.Path(), writable.refusal
+}
+
+// Declared is the text of one channel's or template's declaration as the
+// operator wrote it, or the sentence to print where the form would have been.
+//
+// It exists for MON-3's forms, which prefill from the document and never from
+// the snapshot: /api/streams reports lifecycle, heartbeat age and a config
+// *hash*, none of which is a field an operator edits, and the effective
+// rendering has already merged every template into the channels that named it —
+// so a form built from either would offer a template-shaped channel with no
+// template and sever the link on save (config.Document's opening comment).
+//
+// It takes the action rather than a section name so that what the form reads
+// back and what the form posts are the same value: a page that could ask for a
+// channel and post a template would be a second spelling of the same pair.
+//
+// It takes mu, unlike Writable, because it reads the syntax tree rather than the
+// pointer to it — and that tree is a transaction's scratch space, staged into
+// and unstaged again inside Apply. A read outside the lock could render a
+// rejected edit that the transaction was about to take back. The cost is that
+// opening the form waits behind a transaction in flight, which is the same bound
+// Apply is under and is not a cost /readyz pays.
+func (t *Transactions) Declared(action TransactionAction, id string) (body []byte, refusal string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	writable := t.writable.Load()
+	if writable.document == nil {
+		return nil, "this node has no configuration document it may write: " + writable.refusal
+	}
+
+	var declared bool
+	var err error
+	switch action {
+	case PutChannel, DeleteChannel:
+		body, declared, err = writable.document.DeclaredChannel(id)
+	case PutTemplate, DeleteTemplate:
+		body, declared, err = writable.document.DeclaredTemplate(id)
+	default:
+		return nil, fmt.Sprintf("monitor: %q names nothing this node edits a piece at a time", action)
+	}
+	switch {
+	case err != nil:
+		return nil, "the writable configuration document could not be read: " + err.Error()
+	case !declared:
+		// Not a failure. A node can run a channel that arrived from another
+		// layer of the precedence chain, and editing it here would write a
+		// second declaration of it into a file that never had one.
+		return nil, fmt.Sprintf("%s does not declare %s, so there is nothing here to edit; "+
+			"it reaches this node from another layer of the precedence chain",
+			writable.document.Path(), strings.TrimSpace(TransactionRequest{Action: action, ID: id}.target()))
+	}
+	return body, ""
+}
+
+// Apply runs one transaction and answers with the plan or the refusal.
+//
+// The order below is the contract, not an arrangement, and the first two steps
+// are in front of the staging for two separate reasons.
+//
+// The precondition is first because auth_test.go's route walk issues a *real*
+// request against every registered route — testroutes.Route.Target fills {id}
+// with the literal "x" and the walk presents a valid token — so a
+// DELETE /api/config/channels/{id} that staged before it checked would attempt
+// a real delete of a channel called "x" on every `go test ./internal/monitor`.
+// Refusing a request with no If-Match before anything is touched is what makes
+// the walk harmless, and 428 is not 401, so the walk still passes.
+//
+// The re-read is second because If-Match cannot see the disk: the tag moves
+// with the loaded generation, and an out-of-band edit moves neither member of
+// it (render.go). Both checks happen under the lock, because a precondition
+// evaluated outside it is the concurrent-PUT hole this type exists to close.
+func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) TransactionResult {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	cfg, generation := t.store.Current()
+	result := TransactionResult{Generation: generation, ETag: cfg.ETag(generation)}
+
+	// One line per transaction, applied or refused, written from one place so
+	// the two cannot drift into two vocabularies (MON-9).
+	defer func() { t.audit(ctx, req, result) }()
+
+	if refusal := checkIfMatch(req.IfMatch, result.ETag, generation); refusal != nil {
+		result.Status, result.Refusal = refusal.status, refusal.message
+		return result
+	}
+	// One reading of the writable value for the whole transaction. It cannot
+	// move underneath this: a commit below and a reload's Adopt both replace it
+	// under the mutex this function holds.
+	writable := t.writable.Load()
+	if writable.document == nil {
+		result.Status = http.StatusServiceUnavailable
+		result.Refusal = "this node has no configuration document it may write: " + writable.refusal
+		return result
+	}
+	document := writable.document
+
+	current, err := t.read(document.Path())
+	if err != nil {
+		result.Status = http.StatusInternalServerError
+		result.Refusal = "the writable configuration document could not be read: " + err.Error()
+		return result
+	}
+	if !bytes.Equal(current, writable.onDisk) {
+		result.Status = http.StatusConflict
+		result.Refusal = fmt.Sprintf(
+			"%s has changed since this node last read it, and this transaction would render over that edit; "+
+				"send this node SIGHUP to adopt the file as it stands — the reload re-opens it, and one that "+
+				"cannot load it leaves this node on the generation it is running — then GET /api/config for a "+
+				"fresh ETag and retry",
+			document.Path())
+		return result
+	}
+
+	// The document as it stands, so every refusal after this point can put it
+	// back. A rejected transaction touches neither disk nor memory, and the
+	// in-memory syntax tree is memory: leaving a rejected edit staged in it
+	// would make the *next* transaction write a document nobody submitted.
+	before, err := document.Render()
+	if err != nil {
+		result.Status = http.StatusInternalServerError
+		result.Refusal = "the writable configuration document could not be rendered: " + err.Error()
+		return result
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			// Replace re-parses text this document rendered a moment ago, so
+			// the only way it can fail is a bug in the formatter — and there is
+			// nothing useful to do about that here except say so, since the
+			// refusal the caller is about to read is the more important half.
+			if err := document.Replace(before); err != nil {
+				t.logger.Error("a refused transaction could not be unstaged", "error", err)
+			}
+		}
+	}()
+
+	if status, errs := stage(document, req); status != 0 {
+		result.Status, result.Errors = status, errs
+		if len(errs) == 0 {
+			result.Refusal = "the edit could not be staged"
+		}
+		return result
+	}
+
+	rendered, err := document.Render()
+	if err != nil {
+		result.Status = http.StatusInternalServerError
+		result.Refusal = "the staged document could not be rendered: " + err.Error()
+		return result
+	}
+
+	// The whole precedence chain, not the staged bytes: Document.Sources hands
+	// back the caller's chain with the writable slot replaced, so a flags layer
+	// that contradicts the edit fails here exactly as it would on SIGHUP, and at
+	// the same field (config.Document.Sources).
+	next, err := config.Load(document.Sources()...)
+	if err != nil {
+		var invalid *config.Error
+		if errors.As(err, &invalid) {
+			result.Status, result.Errors = http.StatusUnprocessableEntity, invalid.Fields
+			return result
+		}
+		result.Status = http.StatusInternalServerError
+		result.Refusal = err.Error()
+		return result
+	}
+
+	// Nothing above this line has touched the disk or the running node, which is
+	// what makes the ordering the guarantee rather than rollback machinery
+	// (OPS-5, ADR-0011). Below it, the write is atomic — temp file, rename — so
+	// a reader of the file sees one document or the other and never a mixture.
+	if err := t.write(document.Path(), rendered); err != nil {
+		result.Status = http.StatusInternalServerError
+		result.Refusal = err.Error()
+		return result
+	}
+	// The same document, with the bytes this transaction just put on disk. A
+	// commit moves what this node believes the file holds and nothing else;
+	// replacing the document is a reload's job (Adopt).
+	t.writable.Store(&writableDocument{document: document, onDisk: rendered})
+	committed = true
+
+	// Swap then reconcile, in that order and never the other, for the reason
+	// the signal path states: what the hub converges on has to be what
+	// /api/config already reports, or an operator reading the two sees a node
+	// running a generation it says it is not.
+	//
+	// The snapshot handed to both is the one this transaction validated, so the
+	// document is loaded exactly once per transaction and the plan in the
+	// response is the plan that ran. Calling the signal path's reapply instead
+	// would re-read the sources and load the file a second time.
+	result.Generation = t.store.Swap(next)
+	result.ETag = next.ETag(result.Generation)
+	result.Plan = renderPlan(t.reconcile(ctx, next))
+	result.Status = http.StatusOK
+	return result
+}
+
+// Refuse records a mutating request that never became a transaction, and answers
+// in the shape one would have.
+//
+// A route reads its bounded body before it calls Apply (handler.go), so a
+// document larger than the route accepts is refused at the door. It is still a
+// mutating attempt, and a mutating attempt that left no audit line would be the
+// one hole in MON-9's record — so it is written here, by the same function every
+// other outcome is written by, rather than by a second log call in the handler
+// that could drift into a second vocabulary.
+//
+// It takes no lock: it reads the store, which has its own, and changes nothing.
+func (t *Transactions) Refuse(ctx context.Context, req TransactionRequest, status int, refusal string) TransactionResult {
+	cfg, generation := t.store.Current()
+	result := TransactionResult{
+		Status:     status,
+		Generation: generation,
+		ETag:       cfg.ETag(generation),
+		Refusal:    refusal,
+	}
+	t.audit(ctx, req, result)
+	return result
+}
+
+// stage applies the request's edit to the document the transaction read, and
+// returns the status a failure answers with. A zero status is success.
+//
+// The document is a parameter rather than read from the receiver: a transaction
+// reads the writable value once and every step of it — this one included — works
+// on that reading, so a reload landing between two steps cannot make one step
+// stage into a document another step is not writing (Adopt).
+//
+// The two failure shapes are different answers and not one: a body that is not
+// CUE is the operator's text and comes back as field errors at 422, while a
+// delete of something the document does not declare is 404 — the difference
+// between "this is wrong" and "this was never here", which is the difference
+// between an edit to retry and an edit to stop making.
+func stage(document *config.Document, req TransactionRequest) (int, []config.FieldError) {
+	var err error
+	switch req.Action {
+	case ReplaceDocument:
+		err = document.Replace(req.Document)
+	case PutChannel:
+		err = document.StageChannel(req.ID, req.Document)
+	case DeleteChannel:
+		err = document.DeleteChannel(req.ID)
+	case PutTemplate:
+		err = document.StageTemplate(req.ID, req.Document)
+	case DeleteTemplate:
+		err = document.DeleteTemplate(req.ID)
+	default:
+		return http.StatusInternalServerError, []config.FieldError{
+			{Msg: fmt.Sprintf("monitor: %q is not a transaction this node has", req.Action)}}
+	}
+	if err == nil {
+		return 0, nil
+	}
+
+	var invalid *config.Error
+	if errors.As(err, &invalid) {
+		return http.StatusUnprocessableEntity, invalid.Fields
+	}
+	if req.Action == DeleteChannel || req.Action == DeleteTemplate {
+		return http.StatusNotFound, []config.FieldError{{Path: req.target(), Msg: err.Error()}}
+	}
+	return http.StatusUnprocessableEntity, []config.FieldError{{Path: req.target(), Msg: err.Error()}}
+}
+
+// preconditionRefusal is one If-Match verdict: the status and the sentence.
+type preconditionRefusal struct {
+	status  int
+	message string
+}
+
+// checkIfMatch is the precondition every mutating route requires, and it
+// requires it — there is no unconditional write on this API.
+//
+// Absent is 428 rather than a silent overwrite: two operators editing the same
+// node through the same API is the ordinary case, and a PUT with no
+// precondition is one of them losing an edit without either of them finding
+// out. 428 is the status written for exactly this (RFC 6585 §3): the origin
+// refuses, and names the condition the request has to carry.
+//
+// "Absent is 428" is what *this* function answers, and it is the whole answer
+// only for a request that reaches Apply. A body larger than its route accepts
+// is refused 413 by the route before Apply is called (handler.go's transact,
+// through Refuse), so an oversized document with no If-Match is answered 413 and
+// never 428. That ordering follows from where the precondition lives, which is
+// here: one implementation of it, inside the transaction, reached by a route
+// only after the route has read the body it was handed — so a body too large to
+// read never gets this far. Both outcomes refuse, both leave the same audit line
+// (Refuse), and neither stages anything; the difference is which sentence the
+// operator reads first.
+//
+// "*" is refused rather than honoured. RFC 9110 §13.1.1 gives it the meaning
+// "any current representation", which in an API whose whole point is
+// commit-or-refuse is a way of spelling "overwrite whatever is there" — the one
+// request this route must not accept, and one a client sends by having a
+// precondition-shaped field it never filled in.
+//
+// A weak tag never matches: If-Match is defined to use the strong comparison
+// function, and Config.ETag is a strong tag (render.go).
+func checkIfMatch(header, tag string, generation uint64) *preconditionRefusal {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return &preconditionRefusal{
+			status: http.StatusPreconditionRequired,
+			message: "If-Match is required on every mutating control route: " +
+				"GET /api/config, take its ETag, and send it back — an unconditional write would " +
+				"silently overwrite an edit made between the two requests",
+		}
+	}
+	if header == "*" {
+		return &preconditionRefusal{
+			status: http.StatusPreconditionFailed,
+			message: fmt.Sprintf("If-Match: * means \"any current representation\", which is a way of writing "+
+				"\"overwrite whatever is there\"; this node is at generation %d, "+
+				"send that generation's ETag instead", generation),
+		}
+	}
+	for _, candidate := range strings.Split(header, ",") {
+		if strings.TrimSpace(candidate) == tag {
+			return nil
+		}
+	}
+	return &preconditionRefusal{
+		status: http.StatusPreconditionFailed,
+		message: fmt.Sprintf("the If-Match this request carried is not this node's current entity tag; "+
+			"it is at generation %d, whose tag is on this response — GET /api/config and retry", generation),
+	}
+}
+
+// renderPlan turns the reapply's decision into the body's plan. Every channel
+// the generation knows about is a line, unchanged ones included: the plan is
+// what an operator reads to find out that editing one channel's window did not
+// touch the other forty-nine, and a plan that only listed what moved would leave
+// them to infer it (NFR-4's isolation, made observable).
+func renderPlan(steps []hub.ReconcileStep) []PlanStep {
+	out := make([]PlanStep, 0, len(steps))
+	for _, step := range steps {
+		out = append(out, PlanStep{
+			Channel: string(step.Channel),
+			Action:  string(step.Action),
+			From:    step.From,
+			To:      step.To,
+			Reason:  step.Reason,
+		})
+	}
+	return out
+}
+
+// audit is MON-9's record of a transaction and MON-10's record of who made it,
+// and it is one line whether the transaction applied or was refused.
+//
+// The actor is the credential's *name* — the env:NAME or file:/path reference it
+// was resolved from — because that is what an operator rotates and what a
+// reviewer of this log is allowed to learn. The token itself never reaches
+// Auth's fields (auth.go keeps a digest), so there is nothing here to leak even
+// by accident, and a test asserts the token string appears in neither outcome's
+// line.
+//
+// The route is the registered pattern and the target is the section and id the
+// request named, kept apart on purpose: the pattern is bounded by the router's
+// tree, the id is operator free text, and only the latter is the caller's to
+// choose (MON-12's argument, one surface over).
+func (t *Transactions) audit(ctx context.Context, req TransactionRequest, result TransactionResult) {
+	level, outcome := slog.LevelInfo, "applied"
+	if result.Status != http.StatusOK {
+		level, outcome = slog.LevelWarn, "refused"
+	}
+	t.logger.Log(ctx, level, "control transaction",
+		"actor", req.Actor,
+		"method", req.Method,
+		"route", req.Route,
+		"target", req.target(),
+		"outcome", outcome,
+		"status", result.Status,
+		"generation", result.Generation,
+		"plan", planSummary(result.Plan),
+		"detail", auditDetail(result))
+}
+
+// planSummary renders the plan as the one field a log line can carry it in:
+// "news=restart sports=unchanged". The full plan is in the response body, which
+// is where a machine reads it; this is for the operator reading the log after
+// the connection that made the change has gone.
+func planSummary(plan []PlanStep) string {
+	if len(plan) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(plan))
+	for _, step := range plan {
+		parts = append(parts, step.Channel+"="+step.Action)
+	}
+	return strings.Join(parts, " ")
+}
+
+// auditDetail is why a refused transaction was refused, in the same field for
+// every shape of refusal: the sentence for the ones with no field to point at,
+// and the offending paths for the ones config.Load reported.
+//
+// It carries the paths and not the messages, and never a value. A #SecretRef
+// field's message names the field; the *value* an operator pasted into it is the
+// credential itself, and the log is where a leaked credential lives longest
+// (OPS-5, DRM-8).
+func auditDetail(result TransactionResult) string {
+	if result.Status == http.StatusOK {
+		return ""
+	}
+	if len(result.Errors) > 0 {
+		paths := make([]string, 0, len(result.Errors))
+		for _, field := range result.Errors {
+			if field.Path != "" {
+				paths = append(paths, field.Path)
+			}
+		}
+		if len(paths) > 0 {
+			return "invalid at " + strings.Join(paths, ", ")
+		}
+		return fmt.Sprintf("%d validation errors", len(result.Errors))
+	}
+	return result.Refusal
+}

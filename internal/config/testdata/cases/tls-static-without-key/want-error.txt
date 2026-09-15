@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.control.tls.keyRef: is required when mode is "static": add {env: "VARIABLE"} or {file: "/path/to/key"} (OPS-5)

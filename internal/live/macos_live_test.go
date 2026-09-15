@@ -1044,31 +1044,9 @@ func stopSampler(sampler *Process) macosStep {
 	stopProcess(sampler)
 	output := processText(sampler)
 	rows := parseSamplerOutput(output)
-	if len(rows) == 0 {
-		return macosStep{Name: "6-soak-sample", Verdict: verdictInconclusiveHarness, Detail: "hack/tsfeed/sample.py produced no parseable RSS/goroutine samples", Evidence: map[string]any{"raw": output}}
-	}
-	startRSS, endRSS, peakRSS := rows[0].RSSMB, rows[len(rows)-1].RSSMB, rows[0].RSSMB
-	startG, endG, peakG := rows[0].Goroutines, rows[len(rows)-1].Goroutines, rows[0].Goroutines
-	for _, r := range rows {
-		if r.RSSMB > peakRSS {
-			peakRSS = r.RSSMB
-		}
-		if r.Goroutines > peakG {
-			peakG = r.Goroutines
-		}
-	}
-	detail := fmt.Sprintf(
-		"RSS start=%.1fMB peak=%.1fMB end=%.1fMB over %d samples; goroutines start=%d peak=%d end=%d slope=%+d",
-		startRSS, peakRSS, endRSS, len(rows), startG, peakG, endG, endG-startG)
-	return macosStep{
-		Name: "6-soak-sample", Verdict: verdictPassed, Detail: detail,
-		Evidence: map[string]any{
-			"raw": output, "samples": rows,
-			"startRSSMB": startRSS, "peakRSSMB": peakRSS, "endRSSMB": endRSS,
-			"startGoroutines": startG, "peakGoroutines": peakG, "endGoroutines": endG,
-			"goroutineSlope": endG - startG,
-		},
-	}
+	verdict, detail := gradeSoakSample(rows)
+	return macosStep{Name: "6-soak-sample", Verdict: verdict, Detail: detail,
+		Evidence: map[string]any{"raw": output, "samples": rows, "growth": summariseGrowth(rows)}}
 }
 
 // --- step 7: the dated report ---------------------------------------------

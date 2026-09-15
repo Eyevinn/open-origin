@@ -1,7 +1,19 @@
-// Package output owns the delivery edge: the two HTTP listeners, their timeouts
-// and graceful drain, and the OutputWriter implementations that decide protocol
-// shape. It is where chunked transfer, LL availability, and abuse protection
-// live (OUT-3, OUT-4, NFR-13, SEC-1).
+// Package output owns the delivery edge: the two HTTP listeners, their timeouts,
+// their TLS termination and graceful drain, and the OutputWriter implementations
+// that decide protocol shape. It is where chunked transfer, LL availability,
+// abuse protection and the handshake live (OUT-3, OUT-4, MON-8, NFR-13, SEC-1).
+//
+// The handshake is this package's because the socket is. MON-8's three modes are
+// a per-listener choice an operator writes in the configuration and bind
+// honours, and they are one code path: no tls block is plaintext behind a CDN
+// or a load balancer that terminates, a static block loads a certificate once
+// at bind, and an acme block obtains and renews one through certmagic — after
+// which all three wrap the same net.Listen in the same tls.NewListener. No other
+// package terminates: certmagic is imported here and nowhere else in the tree,
+// and crypto/tls here and in one live lane's test client. That is what makes
+// "where does this node terminate TLS" a question with one answer, and what
+// keeps an ACME library out of the configuration plane and out of pkg/api
+// (NFR-10).
 //
 // It is also where a renderer registers itself. api.RenderManifest is a
 // dispatcher in a package that may not import internal/dash or internal/hls, so
@@ -25,7 +37,7 @@
 // is what makes the live tail and a catch-up window over the same Interval
 // byte-identical by construction (ARC-3, OUT-6, NFR-5).
 //
-// Governed by: OUT-1..9, SEC-1, NFR-13, MON-2, ARC-4; ADR-0004, ADR-0009.
+// Governed by: OUT-1..9, SEC-1, MON-2, MON-8, NFR-13, ARC-4; ADR-0004, ADR-0009.
 //
 // Vocabulary (CONTEXT.md): a DASH "period" is a *rendering* of a media
 // Configuration and belongs only to manifest code — the underlying span is an

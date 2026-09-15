@@ -110,6 +110,9 @@ func TestTheRestartPolicyHasBuiltInValues(t *testing.T) {
 	if cfg.Node.MaxChannels <= 0 {
 		t.Errorf("node.maxChannels = %d, want a positive capacity", cfg.Node.MaxChannels)
 	}
+	if cfg.Node.MaxUnits <= 0 {
+		t.Errorf("node.maxUnits = %d, want a positive budget", cfg.Node.MaxUnits)
+	}
 }
 
 // TestASizingOfZeroIsRejected: maxChannels: 0 would be a node that admits
@@ -118,5 +121,15 @@ func TestTheRestartPolicyHasBuiltInValues(t *testing.T) {
 func TestASizingOfZeroIsRejected(t *testing.T) {
 	if _, err := Load(FromBytes("config.cue", []byte("node: maxChannels: 0\n"))); err == nil {
 		t.Fatal("node.maxChannels: 0 was accepted")
+	}
+}
+
+// TestABudgetOfZeroIsRejected is the same refusal for the second gate. A
+// maxUnits of 0 admits no channel at all — every channel weighs at least the
+// per-channel floor — so it is the same quiet outage written in the other
+// gate's units.
+func TestABudgetOfZeroIsRejected(t *testing.T) {
+	if _, err := Load(FromBytes("config.cue", []byte("node: maxUnits: 0\n"))); err == nil {
+		t.Fatal("node.maxUnits: 0 was accepted")
 	}
 }

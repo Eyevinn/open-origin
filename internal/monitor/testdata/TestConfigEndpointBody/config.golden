@@ -31,6 +31,7 @@
     "node": {
       "role": "all-in-one",
       "maxChannels": 50,
+      "maxUnits": 700,
       "restart": {
         "base": "1s",
         "factor": 2.0,
@@ -51,5 +52,8 @@
     },
     "templates": {},
     "channels": {}
+  },
+  "writable": {
+    "refusal": "config: no configuration file in the precedence chain, so this node has no document it may write"
   }
 }

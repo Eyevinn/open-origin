@@ -41,6 +41,28 @@ LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
 # too short to hold two, so a shortened run says so rather than passing on one
 # outage.
 FILLER_SOAK_SECONDS ?= 7200
+# The twenty-channel soak's window (OPS-3, FR-10). 10800 -- three hours -- is a
+# decision the user made on 2026-09-12 and not a reading of the requirement:
+# OPS-3 says "multi-day" and the PRD's FR-10 spells it 72 h, so the default does
+# not meet either and `make scale-soak SCALE_SOAK_SECONDS=259200` is what does.
+# A verification record written over a three-hour run must say so and mark OPS-3
+# partial. The scenario derives its cycle count from this knob and refuses a
+# window too short to hold two whole live->filler->live transits and one format
+# adoption, so a shortened run says so rather than passing on one cycle.
+SCALE_SOAK_SECONDS ?= 10800
+# What each scale recipe hands `go test -timeout` beyond the window it was
+# asked for. They are not round numbers picked to be generous: a scale lane
+# spends a fixed set of phases outside its window -- the harness coming up,
+# every channel reaching LIVE, the RAM ring filling to its cap, a cost
+# measurement either side, the churn loop overrunning its own reservation, the
+# closing wait, and the report -- and those phases have named durations in
+# internal/live/scale_test.go. TestEachScaleRecipeBudgetsEveryPhaseItRuns sums
+# them and fails `make check` when either number here falls below the sum, which
+# is the only way to catch it: go test kills the run at its -timeout, so an
+# under-budget recipe loses the evidence along with the lane, and only on the
+# long runs where a phase actually reaches its cap.
+SCALE_SOAK_OVERHEAD_SECONDS ?= 2040
+SCALE_LOAD_TIMEOUT_SECONDS  ?= 3480
 # How many live harnesses may run at once: every live scenario calls
 # t.Parallel(), and each harness owns three <=360p encodes. 4 keeps a small CI
 # box's encoder contention from pushing product facts past WaitFor deadlines;
@@ -101,7 +123,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-corruption-soak filler-soak live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
+.PHONY: check build test golden race cover vet-tags conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak scale-soak scale-load live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, and the conformance-verdict tests — the one command CI
@@ -251,6 +273,23 @@ live: build
 		LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SECONDS) \
 		go test -tags live -count=1 -v -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN)
 
+## tls-acme-live: MON-8 (c) end to end — a node with `mode: "acme"` obtains a
+## certificate from a letsencrypt/pebble instance this lane starts, serves the
+## ladder's multivariant playlist over it, exports its expiry, and is restarted
+## to prove the CA hears nothing the second time.
+##
+## NEEDS PEBBLE. Deliberately not a `tool` directive in go.mod: pebble's graph
+## would then land in every `go list` a reviewer runs against NFR-9, which is
+## the review this dependency exists to survive. It is outside `check` for the
+## reason `live` is, and outside `live` too — it talks to a CA, even a local
+## one, and a lane that runs itself whenever a binary happens to be installed is
+## a lane whose absence from a run is invisible.
+tls-acme-live: build
+	@command -v pebble >/dev/null || { echo "make tls-acme-live needs pebble:"; 		echo "  go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest"; 		echo "  and put $$(go env GOPATH)/bin on PATH"; exit 1; }
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr TLS_ACME=1 \
+		go test -tags live -count=1 -v -timeout 300s ./internal/live \
+		-run '^TestAnAcmeListenerObtainsACertificateOnceAndServesTheLadderOverTLS$$'
+
 ## live-corruption-soak: scale every committed malformed-stream phase across a
 ## real soak window (7200s by default), preserving clean recovery phases at
 ## both ends. The Go deadline follows the same knob plus a five-minute margin,
@@ -283,6 +322,48 @@ filler-soak: build
 		FILLER_SOAK=1 FILLER_SOAK_SECONDS=$(FILLER_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(FILLER_SOAK_SECONDS) + 300 ))s ./internal/live \
 		-run '^TestAFillerChannelSoaksThroughPeriodicLoss$$'
+
+## scale-soak: twenty channels from a configuration generated in Go, fed by one
+## ffmpeg fanned out with hack/tsfeed/legrelay.py, for SCALE_SOAK_SECONDS
+## (default 10800s -- three hours; see the knob for why that does not meet OPS-3
+## and what does). Three of the twenty lose and regain their input on the
+## filler lane's own cycle and one adopts a new format mid-run, while RSS,
+## goroutines and open file descriptors are sampled once a second and all three
+## asserted flat. The node-wide refusal gate comes from the harness's teardown
+## sweep, which scrapes /metrics with no channel filter.
+##
+## NEEDS FFMPEG and Python 3. Outside `make check` and outside default
+## `make live`: its default window is a lane nobody runs by accident, and it
+## appears in no CI configuration. go test's deadline follows the knob plus
+## SCALE_SOAK_OVERHEAD_SECONDS, which is every phase the lane runs outside the
+## window and is held against those phases' own durations by `make check`.
+scale-soak: build
+	@command -v ffmpeg >/dev/null || { echo "make scale-soak needs ffmpeg"; exit 1; }
+	@command -v python3 >/dev/null || { echo "make scale-soak needs python3"; exit 1; }
+	@case "$(SCALE_SOAK_SECONDS)" in ''|*[!0-9]*|0) echo "SCALE_SOAK_SECONDS must be a positive integer"; exit 2;; esac
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		SCALE_SOAK=1 SCALE_SOAK_SECONDS=$(SCALE_SOAK_SECONDS) \
+		go test -tags live -count=1 -v -timeout $$(( $(SCALE_SOAK_SECONDS) + $(SCALE_SOAK_OVERHEAD_SECONDS) ))s ./internal/live \
+		-run '^TestTwentyChannelsSoakThroughChurnAndAFormatAdoption$$'
+
+## scale-load: fifty channels -- the shipped maxChannels default -- started at
+## once and asserted LIVE with every declared track producing inside the bound
+## the scenario states, then a fifty-first offered by SIGHUP and asserted
+## refused `over_budget` with its {weight, used, budget}, with the fifty already
+## running untouched in the reapply's plan. Per-channel CPU and RSS are recorded
+## into LIVE_REPORT_DIR beside node.log, feed.log and the sampler's series;
+## task #147 calibrates internal/hub/cost.go's weights from them, so run it on
+## the machine whose numbers you mean to keep.
+##
+## NEEDS FFMPEG and Python 3. Outside `make check` and outside default
+## `make live`.
+scale-load: build
+	@command -v ffmpeg >/dev/null || { echo "make scale-load needs ffmpeg"; exit 1; }
+	@command -v python3 >/dev/null || { echo "make scale-load needs python3"; exit 1; }
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		SCALE_LOAD=1 \
+		go test -tags live -count=1 -v -timeout $(SCALE_LOAD_TIMEOUT_SECONDS)s ./internal/live \
+		-run '^TestFiftyChannelsAreAdmittedAndTheFiftyFirstIsRefusedOverBudget$$'
 
 ## live-diagnose: cut the `hi` leg of a `ladder` channel for twelve seconds and
 ## check every position the channel could not fill was advertised EXT-X-GAP —
@@ -435,8 +516,11 @@ lint:
 
 ## vet-tags: type-check the files `check` would otherwise never compile.
 ##
-## Twenty-four files in internal/live are behind `//go:build live`, and one of
-## those is behind `live && darwin`. `go build`, `go test` and `go vet ./...`
+## Twenty-nine files in internal/live are behind `//go:build live`, and one of
+## those is behind `live && darwin`. (Count them with an anchored pattern —
+## `grep -lE '^//go:build live' internal/live/*.go`. An unanchored grep for the
+## string matches prose in the comments too, and has produced a wrong number
+## here twice.) `go build`, `go test` and `go vet ./...`
 ## all skip them, so an edit to a live lane that does not compile passes every
 ## gate a contributor runs and surfaces only in `make live` or
 ## `make macos-check` — lanes that take minutes, need a node and ffmpeg, and

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"
@@ -156,6 +157,24 @@ func TestEachRenditionCarriesTheBandwidthItWasDeclaredWith(t *testing.T) {
 
 	announced := 0
 	for _, ref := range run.inits(t) {
+		if parent, derived := iframe.ParentOf(ref.Track); derived {
+			// PKG-12's I-frame track is announced beside its parent and declared
+			// by nobody, so the operator's number is not its number: it carries
+			// one frame where the rendition carries a position, and internal/hls
+			// states a nominal for it until a segment has been weighed. Zero is
+			// how an InitRef spells "undeclared", and stating the parent's figure
+			// here would be a variant claiming twenty times the bitrate it
+			// delivers.
+			if _, known := declared[parent]; !known {
+				t.Errorf("the Configuration announces an I-frame track for %s, which is not declared",
+					parent)
+			}
+			if ref.Bandwidth != 0 {
+				t.Errorf("%s is announced at %d bit/s, want no declaration at all",
+					ref.Track, ref.Bandwidth)
+			}
+			continue
+		}
 		want, known := declared[ref.Track]
 		if !known {
 			t.Errorf("the Configuration announces an init for undeclared track %s", ref.Track)
@@ -167,7 +186,7 @@ func TestEachRenditionCarriesTheBandwidthItWasDeclaredWith(t *testing.T) {
 		announced++
 	}
 	if announced != len(declared) {
-		t.Errorf("the Configuration announces %d inits, want one per declared track (%d)",
+		t.Errorf("the Configuration announces %d declared inits, want one per declared track (%d)",
 			announced, len(declared))
 	}
 }

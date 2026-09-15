@@ -55,6 +55,7 @@ logging: {
 node: {
 	role:        "packager"
 	maxChannels: 12
+	maxUnits:    240
 	restart: {
 		base:      "2s"
 		factor:    3.5

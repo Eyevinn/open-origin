@@ -129,6 +129,13 @@ type Channel struct {
 	since         time.Time
 	lastHeartbeat time.Time
 
+	// budget is the units arithmetic of an over_budget refusal, and is nil for
+	// every other channel. It is stored rather than re-derived because the
+	// numbers are the ones that held at the instant of the refusal: the node has
+	// moved on by the time anybody reads /api/streams, and a recomputed "used"
+	// would answer a question nobody asked.
+	budget *Budget
+
 	cancel context.CancelFunc
 	done   chan struct{}
 
@@ -178,6 +185,10 @@ func NewChannel(o ChannelOptions) *Channel {
 func NewRejectedChannel(o ChannelOptions, rejection *Rejection) *Channel {
 	o.Stages = nil
 	c := newChannel(o)
+	// Before enter, which is what publishes the channel's first state: a reader
+	// that saw the rejection without its numbers would be reading a state this
+	// channel was never in.
+	c.budget = rejection.Budget
 	c.enter(LifecycleRejected, rejection.Reason)
 	return c
 }
@@ -318,12 +329,17 @@ func (c *Channel) State() State {
 	defer c.mu.Unlock()
 
 	state := State{
-		ID:            c.id,
-		Lifecycle:     c.lifecycle,
-		Reason:        c.reason,
-		Restarts:      c.restartCount,
-		ConfigHash:    c.cfg.Hash(),
-		RestartHash:   c.cfg.RestartHash(),
+		ID:          c.id,
+		Lifecycle:   c.lifecycle,
+		Reason:      c.reason,
+		Restarts:    c.restartCount,
+		ConfigHash:  c.cfg.Hash(),
+		RestartHash: c.cfg.RestartHash(),
+		// Weighed from the channel's own configuration, beside the two hashes
+		// and for the same reason they are: this is what the channel is running,
+		// not what the hub's current snapshot says it should be.
+		Weight:        Weigh(c.cfg),
+		Budget:        c.budget,
 		Since:         c.since,
 		LastHeartbeat: c.lastHeartbeat,
 	}

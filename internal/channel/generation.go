@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
@@ -128,6 +129,18 @@ type generation struct {
 	// internal/dash/period.go's truncation is for, so it is left to it.
 	wrote  map[api.TrackID]bool
 	tracks int
+
+	// derived is the I-frame track each declared track has, keyed by the track
+	// the units arrive on — so only the video ones are in it (PKG-12).
+	//
+	// It exists for the fill, which has to mark both members of a filled
+	// position rather than only the one the units name. Asking the track set
+	// rather than spelling iframe.TrackFor(track) at the call site is not
+	// tidiness: a mark for a track that never opens a segment is never pruned,
+	// because the prune runs when that same track opens a later position, so
+	// marking an audio track's non-existent sibling would grow a set by one
+	// entry per filled position for the life of the Configuration.
+	derived map[api.TrackID]api.TrackID
 }
 
 // unoccupied is the handover floor of a Configuration with nothing in front of
@@ -227,7 +240,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Checkpoints:    s.options.Timeline,
 		Clock:          s.options.Clock,
 		Grid:           observed.grid.Config(),
-		Tracks:         specNames(specs),
+		Tracks:         declaredNames(specs),
 		Inits:          inits,
 		Classification: s.options.Classification,
 		Anchor:         announced,
@@ -301,7 +314,12 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		anchor:   stated,
 		handover: live,
 		wrote:    make(map[api.TrackID]bool, len(specs)),
-		tracks:   len(specs),
+		// The declared tracks, not every spec: a derived track is packaged from
+		// its parent's units inside packager.Push and never reaches deliver, so
+		// counting it here would make the claim below unreachable and leave every
+		// Configuration's handover floor where the log projected it.
+		tracks:  len(declaredNames(specs)),
+		derived: derivedTracks(specs),
 	}
 
 	// Which of this Configuration's tracks the generator can stand in for, asked
@@ -1008,7 +1026,18 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 	}
 
 	for _, ref := range prior.Inits {
-		stated, known := observed.sets[ref.Track]
+		// A derived track is compared against its parent's observation, because
+		// that is what it was built from: an I-frame track carries the rendition's
+		// own parameter sets under another key (AD-3), and nothing in the stream
+		// ever describes it. Reading its own name out of observed.sets finds
+		// nothing, which is a Configuration that changed — so a restart that
+		// changed nothing would mint a namespace and strand the whole window the
+		// previous one spilled.
+		track := ref.Track
+		if parent, derived := iframe.ParentOf(track); derived {
+			track = parent
+		}
+		stated, known := observed.sets[track]
 		if !known || !sameParamSets(ref.ParamSets, stated) {
 			return false
 		}
@@ -1037,6 +1066,33 @@ func (s *Sink) describeTracks(observed observation) ([]packager.TrackSpec, []out
 		}
 		specs = append(specs, spec)
 		inits = append(inits, init)
+
+		if spec.Kind != paramsets.KindVideo {
+			continue
+		}
+		// PKG-12's second mechanism, and the whole of what it costs to declare
+		// (AD-3): one more track per video rendition, with the parent's codec,
+		// the parent's timescale and therefore the parent's init bytes under its
+		// own key. Nothing here says it carries one sample per position — that is
+		// packager.Push's answer, from the same units — and nothing here has to,
+		// because a derived track is an ordinary track everywhere except in which
+		// samples reach it.
+		derived, derivedInit, err := s.describeTrack(iframe.TrackFor(track.id), sets, observed.grid)
+		if err != nil {
+			return nil, nil, err
+		}
+		derived.DerivedFrom = track.id
+		// The operator declared a bitrate for the rendition, not for its I-frame
+		// sibling, and the sibling's is neither that number nor a fraction of it
+		// anyone measured. Left undeclared, internal/hls states a nominal until
+		// the first segment weighs one — which is exactly what a declaration is
+		// for and exactly what nobody has here.
+		derivedInit.Ref.Bandwidth = 0
+		// LANGUAGE likewise: an I-frame track carries pictures, and the tag it is
+		// named by has no attribute for one.
+		derivedInit.Ref.Language = ""
+		specs = append(specs, derived)
+		inits = append(inits, derivedInit)
 	}
 	return specs, inits, nil
 }
@@ -1047,10 +1103,19 @@ func (s *Sink) describeTracks(observed observation) ([]packager.TrackSpec, []out
 // unpackageable hostile epoch can be quarantined without becoming a channel
 // failure.
 func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Grid) (packager.TrackSpec, output.Init, error) {
+	// A derived track is declared by the packager rather than by the operator, so
+	// the declaration it borrows is its parent's: the same timescale, the same
+	// bandwidth and language fields (which the caller then clears), and the same
+	// refusal if the parent is not declared either.
+	lookup := id
+	if parent, derived := iframe.ParentOf(id); derived {
+		lookup = parent
+	}
+
 	var track trackSpec
 	found := false
 	for _, declared := range s.options.Tracks {
-		if declared.id == id {
+		if declared.id == lookup {
 			track, found = declared, true
 			break
 		}
@@ -1123,6 +1188,40 @@ func sameParamSets(a, b api.ParamSets) bool {
 func specNames(specs []packager.TrackSpec) []api.TrackID {
 	ids := make([]api.TrackID, 0, len(specs))
 	for _, spec := range specs {
+		ids = append(ids, spec.ID)
+	}
+	return ids
+}
+
+// declaredNames is specNames without the derived tracks — what
+// api.ConfigurationOpened.Tracks states.
+//
+// The field is the operator's track set: the monitor renders its length as "N
+// tracks" and a resume compares it against what the declaration still says
+// (sameConfiguration), so an I-frame sibling in it would inflate the first and
+// force a reconfiguration on every restart through the second. The inits are
+// where a derived track is announced, and the inits are what every renderer and
+// the origin's track narrowing read.
+func derivedTracks(specs []packager.TrackSpec) map[api.TrackID]api.TrackID {
+	var out map[api.TrackID]api.TrackID
+	for _, spec := range specs {
+		if spec.DerivedFrom == "" {
+			continue
+		}
+		if out == nil {
+			out = make(map[api.TrackID]api.TrackID, len(specs))
+		}
+		out[spec.DerivedFrom] = spec.ID
+	}
+	return out
+}
+
+func declaredNames(specs []packager.TrackSpec) []api.TrackID {
+	ids := make([]api.TrackID, 0, len(specs))
+	for _, spec := range specs {
+		if spec.DerivedFrom != "" {
+			continue
+		}
 		ids = append(ids, spec.ID)
 	}
 	return ids

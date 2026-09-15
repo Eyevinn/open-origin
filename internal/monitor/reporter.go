@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -587,6 +588,28 @@ func (r channelReporter) FormatChanged(track api.TrackID, n int) {
 // channel out of the api.TrackRef the store already had to build to identify
 // the segments it evicted, rather than being handed one, because the store is
 // node-wide and has no per-channel handle to be handed in the first place.
+//
+// The five per-track ones key it through editTrack rather than edit, because a
+// derived track raises no series here either.
+
+// editTrack is that keying plus the one rule all five per-track methods below
+// are under: an I-frame track (PKG-12's second mechanism) gets no series.
+//
+// It is the store's half of what fragmenter.reporter states for the packager's,
+// and it has to be stated twice because the store cannot state it once: the
+// store is name-blind by design, so a derived track writes partitions and packs
+// under its own keys exactly like a declared one (AD-3) and reaches every method
+// below. MON-12 is what makes that not merely redundant but wrong — one derived
+// track per video rendition doubles the video side of a per-track family's
+// cardinality on every ladder. One place rather than five spellings, for the
+// reason internal/iframe exists at all: the next family added here inherits the
+// rule instead of having to remember it.
+func (h *Health) editTrack(ref api.TrackRef, f func(*channelHealth)) {
+	if _, derived := iframe.ParentOf(ref.Track); derived {
+		return
+	}
+	h.edit(ref.Channel, f)
+}
 
 // PartitionEvicted records the janitor's own eviction count. A zero-segment
 // eviction — a partition the track never wrote into — moves nothing: the
@@ -597,7 +620,7 @@ func (h *Health) PartitionEvicted(ref api.TrackRef, _ int64, segments int) {
 	if segments <= 0 {
 		return
 	}
-	h.edit(ref.Channel, func(c *channelHealth) { c.evictions[ref.Track] += int64(segments) })
+	h.editTrack(ref, func(c *channelHealth) { c.evictions[ref.Track] += int64(segments) })
 }
 
 // Resident records the ring fill right after a sweep. Unlike evictions, a
@@ -605,7 +628,7 @@ func (h *Health) PartitionEvicted(ref api.TrackRef, _ int64, segments int) {
 // track's ring currently holds nothing" is itself the fact worth a memory
 // graph seeing, not an absence of one.
 func (h *Health) Resident(ref api.TrackRef, segments int) {
-	h.edit(ref.Channel, func(c *channelHealth) { c.resident[ref.Track] = int64(segments) })
+	h.editTrack(ref, func(c *channelHealth) { c.resident[ref.Track] = int64(segments) })
 }
 
 // TimeShiftDepth records the depth this channel's retention arithmetic keeps
@@ -625,7 +648,7 @@ func (h *Health) TimeShiftDepth(channel api.ChannelID, depth time.Duration) {
 // set rather than added: the store reports a total it already keeps, so
 // accumulating here would double-count every roll.
 func (h *Health) SpillResident(ref api.TrackRef, bytes int64) {
-	h.edit(ref.Channel, func(c *channelHealth) { c.spillResident[ref.Track] = bytes })
+	h.editTrack(ref, func(c *channelHealth) { c.spillResident[ref.Track] = bytes })
 }
 
 // PackWritten records one committed pack. The byte count is not kept beside
@@ -633,14 +656,14 @@ func (h *Health) SpillResident(ref api.TrackRef, bytes int64) {
 // summing pack sizes would be the same number arrived at differently — which
 // is how two graphs disagree.
 func (h *Health) PackWritten(ref api.TrackRef, _ int64, _ int64) {
-	h.edit(ref.Channel, func(c *channelHealth) { c.packs[ref.Track]++ })
+	h.editTrack(ref, func(c *channelHealth) { c.packs[ref.Track]++ })
 }
 
 // PackRefused records one pack the disk tier would not write. This is the
 // series that says a spill tier is degraded — the resident gauge beside it
 // merely stops growing, which is also what a quiet channel looks like.
 func (h *Health) PackRefused(ref api.TrackRef, _ int64) {
-	h.edit(ref.Channel, func(c *channelHealth) { c.packsRefused[ref.Track]++ })
+	h.editTrack(ref, func(c *channelHealth) { c.packsRefused[ref.Track]++ })
 }
 
 // ContentHealth is one channel's content axis at one instant: what it is

@@ -33,7 +33,13 @@ func TestEveryControlRouteButHealthzIsGuarded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walking the control router: %v", err)
 	}
-	if len(routes) < 5 {
+	// Sixteen at this tip: nine read routes, MON-9's five mutations and MON-3's
+	// two page forms (#144). The
+	// floor is a sanity check on the walk itself — a router that answered with
+	// an empty tree would pass every assertion below it by checking nothing —
+	// so it moves up when routes are added and is never lowered to make a
+	// change fit.
+	if len(routes) < 16 {
 		t.Fatalf("the control router walked to only %d routes (%v); the walk is not seeing the tree",
 			len(routes), routes)
 	}

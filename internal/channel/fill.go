@@ -393,6 +393,20 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	// the archive holds real content only and a read regenerates this position
 	// from the Configuration (ARC-2, ARC-3).
 	s.current.writer.MarkFiller(units[0].TrackID, segment)
+	// And the I-frame sibling, where the filled track has one: the packager
+	// writes it from these same units (AD-3), so its position is filled for
+	// exactly the same reason, and marking only the parent would leave a
+	// generated segment looking like real content to the durable tiers — the one
+	// thing ARC-2 says the archive never holds.
+	//
+	// Asked of the Configuration rather than spelt from the track's name,
+	// because a mark is pruned when the *same* track opens a later position: a
+	// name no track ever opens a segment under would accumulate one unprunable
+	// entry per filled position for the life of the Configuration, which on a
+	// long outage is a leak the audio leg of every fill contributes to.
+	if sibling, has := s.current.derived[units[0].TrackID]; has {
+		s.current.writer.MarkFiller(sibling, segment)
+	}
 	for _, unit := range units {
 		err := s.deliver(timing.GridUnit{
 			Unit:    unit,

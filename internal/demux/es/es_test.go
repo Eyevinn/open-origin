@@ -282,6 +282,91 @@ func TestAnADTSFrameLengthThatOverrunsThePayloadIsRefused(t *testing.T) {
 	}
 }
 
+// adtsFrameChannels builds one ADTS frame carrying a given
+// channel_configuration, which is the one field adtsFrame fixes at stereo. The
+// value is three bits split across two bytes — the low bit of byte 2 and the top
+// two of byte 3 — so it is written here rather than poked at each call site.
+func adtsFrameChannels(payload []byte, channels int) []byte {
+	frame := adtsFrame(payload)
+	frame[2] = frame[2]&^0x01 | byte(channels>>2)&0x01
+	frame[3] = frame[3]&^0xC0 | byte(channels&0x03)<<6
+	return frame
+}
+
+// TestAnADTSChannelConfigurationM1CannotFillIsRefusedBeforeOpeningAnEpoch is
+// #148's regression. A corrupted header read as six channels passed validation,
+// was copied into the AudioSpecificConfig verbatim, and — differing from the
+// announced one — opened an epoch describing a 5.1 track the slate has no
+// silence frame for, so the WARN arrived later and somewhere else, as a missing
+// feature rather than as the malformed header it was.
+//
+// The two admitted arms state 1 and 2 as literals rather than reading the
+// constants they bound, so they are a measurement and not a restatement:
+// widening the ceiling to 7 turns every refusal arm red, and tightening it to 1
+// turns the stereo arm red.
+func TestAnADTSChannelConfigurationM1CannotFillIsRefusedBeforeOpeningAnEpoch(t *testing.T) {
+	// 0 is not a count — it defers the layout to a program_config_element inside
+	// the raw data block — and 3 through 7 are the multichannel layouts the slate
+	// has committed no silence frame for. 6 is the value the committed corruption
+	// plan actually produced.
+	for _, channels := range []int{0, 3, 4, 5, 6, 7} {
+		parser := NewADTS(1 << 20)
+		var units []api.MediaUnit
+		sets, err := parser.Parse(pes.Frame{
+			PTS: 900000, DTS: 900000, HasPTS: true,
+			Payload: adtsFrameChannels(bytes.Repeat([]byte{0x11}, 20), channels),
+		}, &units)
+		if err == nil {
+			t.Errorf("an ADTS header declaring channel_configuration %d was admitted", channels)
+		}
+		if sets != nil || len(units) != 0 {
+			t.Errorf("channel_configuration %d opened epoch %v and emitted %d units", channels, sets, len(units))
+		}
+
+		// And the refusal left no epoch behind for the next frame to be compared
+		// against, which is what makes it a refusal rather than a deferral.
+		var after []api.MediaUnit
+		sets, err = parser.Parse(pes.Frame{
+			PTS: 900000, DTS: 900000, HasPTS: true,
+			Payload: adtsFrameChannels(bytes.Repeat([]byte{0x22}, 20), 2),
+		}, &after)
+		if err != nil {
+			t.Errorf("a stereo frame after the channel_configuration %d refusal: %v", channels, err)
+		}
+		if sets == nil || len(after) != 1 || after[0].ParamSets == nil {
+			t.Errorf("channel_configuration %d advanced the parser's epoch before a stereo frame arrived", channels)
+		}
+	}
+
+	// Mono and stereo are the two internal/slate commits a silence frame for, and
+	// the AudioSpecificConfig each opens carries the count the header declared —
+	// AAC-LC at 48 kHz is 1188 for one channel and 1190 for two.
+	for _, arm := range []struct {
+		channels int
+		asc      []byte
+	}{
+		{channels: 1, asc: []byte{0x11, 0x88}},
+		{channels: 2, asc: []byte{0x11, 0x90}},
+	} {
+		parser := NewADTS(1 << 20)
+		var units []api.MediaUnit
+		sets, err := parser.Parse(pes.Frame{
+			PTS: 900000, DTS: 900000, HasPTS: true,
+			Payload: adtsFrameChannels(bytes.Repeat([]byte{0x11}, 20), arm.channels),
+		}, &units)
+		if err != nil {
+			t.Fatalf("a %d-channel ADTS header was refused: %v", arm.channels, err)
+		}
+		if len(units) != 1 {
+			t.Fatalf("a %d-channel ADTS frame produced %d access units", arm.channels, len(units))
+		}
+		if sets == nil || len(sets.Records) != 1 || !bytes.Equal(sets.Records[0], arm.asc) {
+			t.Errorf("a %d-channel header opened %x, want an AudioSpecificConfig of %x",
+				arm.channels, sets.Records, arm.asc)
+		}
+	}
+}
+
 // The two malformed sets below are the vectors mp4ff v0.56.0's own AVC range
 // checks were written against — avc/pps_test.go's
 // TestPPSParserNumSliceGroupsOutOfRange and avc/sps_test.go's
@@ -398,6 +483,14 @@ func FuzzADTSFrames(f *testing.F) {
 	f.Add([]byte{0xFF, 0xF1, 0x4C, 0x80, 0xFF, 0xFF, 0xFC})
 	f.Add([]byte{0xFF, 0xF0})
 	f.Add([]byte{})
+
+	// #148's vector and the admitted configuration the seeds above do not reach.
+	// 6 is the channel_configuration the committed corruption plan produced, and
+	// every frame above it here is stereo, so 1 is the other end of the bound —
+	// between them the mutator starts from a frame on each side of a field three
+	// bits wide split across two bytes.
+	f.Add(adtsFrameChannels(bytes.Repeat([]byte{0x11}, 20), 6))
+	f.Add(adtsFrameChannels(bytes.Repeat([]byte{0x11}, 20), 1))
 
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		const bound = 2048

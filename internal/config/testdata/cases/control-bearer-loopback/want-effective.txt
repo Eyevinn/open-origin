@@ -29,6 +29,7 @@ logging: {
 node: {
 	role:        "all-in-one"
 	maxChannels: 50
+	maxUnits:    700
 	restart: {
 		base:      "1s"
 		factor:    2.0

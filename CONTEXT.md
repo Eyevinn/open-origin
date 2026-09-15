@@ -125,6 +125,19 @@ Leader-generated (pluggable hi264/hi265 in-process; AV1 has no in-process decode
 avcodec path ADR-0014 names for it is not built) and archived like any track.
 _Avoid_: "I-frame track" (different thing), "preview" (that is the monitor's single latest image)
 
+**I-frame track**:
+A derived video track the packager writes per rendition, whose segment at grid position *n* holds
+that segment's first sample — an IDR, because every segment opens on one — with its own `TrackID`,
+its own init, its own storage keys and its own packaged-through watermark. It exists so the HLS
+ladder can carry an `EXT-X-I-FRAME-STREAM-INF` pointing at an ordinary media playlist marked
+`EXT-X-I-FRAMES-ONLY`, rather than at byte ranges into the rendition's own segments. Its name is the
+rendition's plus a fixed suffix, and a Channel config that declares that name is refused, because a
+track name is a storage key. It is not a Rendition: no client plays it end to end, no
+`EXT-X-STREAM-INF` and no DASH `Representation` names it, and it carries none of the packager-health
+SLIs. Distinct from a Thumbnail track, which yields preview images and no video.
+_Avoid_: "trick-play track" (that names both mechanisms), "keyframe track", "byte-range playlist"
+(which is the design this one replaces)
+
 **ChannelConfig**:
 The operator-authored, declarative setup of a channel (its inputs, outputs, DRM, ad, and other
 settings) — part of the CUE-validated **config plane**, built from templates, edited via UI, and

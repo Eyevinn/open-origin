@@ -17,7 +17,7 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > plus AAC silence only**. HEVC slate and Dolby silence arrived in M3; AV1 slate was deferred past
 > it (`docs/internal/reuse-risks.md` R-2). **And it makes the node legible:** `/readyz`
 > that follows the channels' state, a bearer-guarded control listener that refuses to bind wide
-> without a token, a read-only operator page with a hardened preview decoder, service and programme
+> without a token, an operator page with a hardened preview decoder, service and programme
 > information from SDT/EIT, a tested alert-rules file with the runbook that argues every threshold, a
 > restart that reproduces the grid, and a graceful drain.
 >
@@ -32,7 +32,8 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > #27); all are fixed. The one row still open in the record is the automated browser lane, where
 > hls.js froze on 2 of 9 live→filler→live transits before #70 and has not been re-measured since.
 > **Listed on the M2 roadmap line and not shipped:** Clear Key (DRM-5), deferred to M4 to land
-> beside CPIX and cbcs; and config editing in the operator page (MON-3's second half). The HLS
+> beside CPIX and cbcs. Config editing in the operator page — MON-3's second half — was on that
+> list too and landed in M3, over MON-9's transaction (#143, #144). The HLS
 > authoring-spec items OUT-10 (`EXT-X-INDEPENDENT-SEGMENTS`, `LANGUAGE`) and OUT-11 (negotiated gzip
 > on manifests) were owed from M2 and landed in M3, as #87 and #88. What M2 leaves open is on the M3
 > milestone.
@@ -369,7 +370,7 @@ and a single supervised multi-channel operational shell.
 | ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
 | ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) |
 | ✅ | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, partial-GOP policy, hardened thumbnails, read-only UI behind auth, readiness, alerting and runbook, graceful drain — validated per [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md); Clear Key (DRM-5) and OUT-10/OUT-11 carried forward |
-| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md) |
+| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md), the node-at-scale epic (cost-priced admission, config editing over a transaction, TLS on the control listener) per [`docs/internal/m3-node-at-scale-verification.md`](docs/internal/m3-node-at-scale-verification.md) |
 | | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
 | | **HA** — Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
 | | **M5–M7** — Ads, subtitles, LL, FAST | SGAI for DASH+HLS, teletext/DVB-sub/CTA-608, LL-DASH/LL-HLS, FAST virtual channels |

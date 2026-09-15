@@ -6,6 +6,7 @@ import (
 
 	"github.com/Eyevinn/hls-m3u8/m3u8"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -44,9 +45,18 @@ import (
 // Configuration — see configuration.go for why, and for the rule it shares with
 // internal/dash's Periods.
 
-// mediaPlaylistVersion is the protocol version every media playlist this package
-// renders requires. EXT-X-MAP in a playlist that is not I-frames-only is version 6,
-// and every rendition here has a CMAF init, so there is no lower case.
+// mediaPlaylistVersion is the protocol version a rendition's media playlist
+// requires. EXT-X-MAP in a playlist that is not I-frames-only is version 6, and
+// every rendition here has a CMAF init.
+//
+// There is a lower case, and since PKG-12's I-frame track there is one in this
+// tree: EXT-X-MAP in a playlist that *is* I-frames-only is version 5, because the
+// two tags together say something a version-5 client already knows how to read.
+// This constant does not cover it and is not meant to — it is the floor the
+// multivariant playlist declares, and the multivariant playlist points at the
+// renditions rather than at their I-frame siblings. The media renderer derives
+// every document's own version from its contents, so an I-frame playlist declares
+// 5 and its parent declares 6 from one line of code.
 //
 // The multivariant playlist declares at least this much even though its own tags
 // need far less: a client that cannot parse a rendition cannot play the ladder that
@@ -68,8 +78,19 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", err
 	}
 
+	// A derived track states the exceptions recorded against its parent, never
+	// its own: it produces no SegmentsMissing spans and no concealment rows at
+	// all (internal/packager's fragmenter.recorder), because a position it holds
+	// nothing for is one its parent held nothing for, and the two documents
+	// disagreeing about which positions exist is a player scrubbing into a gap
+	// the video playlist says is fine.
+	parent := ref.Track
+	if declared, derived := iframe.ParentOf(ref.Track); derived {
+		parent = declared
+	}
+
 	chain := configurations(in, lock, viewInstant(in))
-	runs, seq := mediaRuns(in, listable(chain, ref.Track), ref.Track)
+	runs, seq := mediaRuns(in, listable(chain, ref.Track), ref.Track, parent)
 
 	count := uint(0)
 	for _, run := range runs {
@@ -197,6 +218,22 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		}
 	}
 
+	if parent != ref.Track {
+		// EXT-X-I-FRAMES-ONLY: every segment this playlist lists holds one
+		// sample, and that sample is an IDR (PKG-6), so a client may fetch any
+		// one of them on its own and decode a picture — which is the whole of
+		// what scrubbing needs.
+		//
+		// Before the version is computed and after the segments are appended,
+		// because the version is computed from the contents: EXT-X-MAP in an
+		// I-frames-only playlist is 5 and in any other playlist is 6, and the
+		// library is already right about the difference. So the tag has to be on
+		// the playlist before minVersion reads it, or the document would declare
+		// a version higher than it needs and lock out a client that can read
+		// every tag in it.
+		playlist.SetIframeOnly()
+	}
+
 	playlist.SetVersion(minVersion(playlist))
 	return []byte(playlist.String()), contentType, nil
 }
@@ -256,7 +293,16 @@ type mediaRun struct {
 // it is where the live Configuration's window would have begun, which is what a
 // client polling an empty playlist reads and what it will see the first real
 // segment numbered from.
-func mediaRuns(in api.ManifestInput, spans []timing.ConfigSpan, track api.TrackID) ([]mediaRun, int64) {
+//
+// track and judged are the same name for every track an operator declared, and
+// differ for a derived one: what this document lists, is numbered from and is
+// bounded by is the derived track's own — its inits, its watermark, its retention
+// floor — while which of those positions are gaps and which were completed short
+// is read off the track whose rows record it. See renderMedia for why there is
+// only one set of rows to read.
+func mediaRuns(
+	in api.ManifestInput, spans []timing.ConfigSpan, track, judged api.TrackID,
+) ([]mediaRun, int64) {
 	edge := viewInstant(in)
 	if !in.Window.To.IsZero() && in.Window.To.Before(edge) {
 		edge = in.Window.To
@@ -285,7 +331,7 @@ func mediaRuns(in api.ManifestInput, spans []timing.ConfigSpan, track api.TrackI
 		// known produced *or* known missing, and trimming needs to know which of
 		// the two a position at the top is. A span still open extends to this
 		// Configuration's own edge, which for a closed one is its handover.
-		gaps := timing.MissingSegments(in, config.ConfigID, track, listed.Last)
+		gaps := timing.MissingSegments(in, config.ConfigID, judged, listed.Last)
 		if config.Current {
 			if len(runs) == 0 {
 				listed.First = timing.RetainedFrom(in, track, listed)
@@ -307,7 +353,7 @@ func mediaRuns(in api.ManifestInput, spans []timing.ConfigSpan, track api.TrackI
 		}
 		runs = append(runs, mediaRun{
 			span: config, init: config.Inits[track], listed: listed, gaps: gaps,
-			short: timing.Shortfalls(in, config.ConfigID, track),
+			short: timing.Shortfalls(in, config.ConfigID, judged),
 		})
 	}
 	if len(runs) > 0 {

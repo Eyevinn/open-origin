@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -120,6 +121,15 @@ func (m *Metrics) Registry() *prometheus.Registry { return m.registry }
 // no channels at all.
 func (m *Metrics) RegisterChannels(channels ChannelStates) {
 	m.registry.MustRegister(newChannelCollector(channels))
+}
+
+// RegisterNode installs the node-level capacity gauges over the same channel
+// snapshot RegisterChannels reads and the configuration store the control
+// handler reads. It is a separate call for the reason RegisterChannels is: the
+// hub and the store are built after the metrics, and a node may export request
+// metrics with no channels at all.
+func (m *Metrics) RegisterNode(channels ChannelStates, configs *config.Store) {
+	m.registry.MustRegister(newNodeCollector(channels, configs))
 }
 
 // RegisterHealth installs the packager-health collectors over the node's SLI

@@ -20,6 +20,9 @@ import (
 	"cuelang.org/go/cue/cuecontext"
 	cueerrors "cuelang.org/go/cue/errors"
 	"cuelang.org/go/cue/parser"
+
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // The schema travels inside the binary. Shipping a schema/ directory beside the
@@ -56,6 +59,30 @@ const (
 type Source struct {
 	name string
 	read func() ([]byte, error)
+
+	// file records that this layer came from a path on disk, which is the only
+	// kind of layer a node can write back (OpenDocument, document.go). It is set
+	// by FromFile and by nothing else.
+	file bool
+
+	// writable marks this layer as the one to write when the chain holds more
+	// than one file. It is a property of the precedence chain and deliberately
+	// not of the schema: which file a node owns is not something the document
+	// can say about itself without the question becoming circular.
+	writable bool
+}
+
+// Writable marks a file source as the one the node may write back, returning a
+// copy so the marker composes into the same one-expression chain everything else
+// here is built from. It is a method rather than a fourth constructor because
+// the struct's fields stay unexported: a caller outside this package still
+// builds sources only through FromFile, FromBytes and FromFields.
+//
+// Marking a non-file source is not refused here — a Source constructor cannot
+// fail — but OpenDocument refuses it by name.
+func (s Source) Writable() Source {
+	s.writable = true
+	return s
 }
 
 // FromFile reads a CUE document from disk. The path is what appears in error
@@ -63,6 +90,7 @@ type Source struct {
 func FromFile(path string) Source {
 	return Source{
 		name: path,
+		file: true,
 		read: func() ([]byte, error) {
 			b, err := os.ReadFile(path)
 			if err != nil {
@@ -626,32 +654,138 @@ func checkDurations(cfg *Config) error {
 // that is perfectly sound for a node bound on 127.0.0.1, and the flag layer can
 // still move the address after the file was written. It lives in
 // cmd/fluxpackr's startup path (MON-10).
+//
+// #TLS's rules joined them for the same reason (MON-8). They are a relation
+// between mode and the fields the mode needs, and stating them in CUE means
+// making cert and keyRef required in the static branch — which fails
+// concreteness validation as "incomplete value string" before this function is
+// reached, naming the field and then explaining nothing.
 func checkListeners(cfg *Config) error {
-	auth := cfg.Listeners.Control.Auth
-	if auth == nil {
-		// Unreachable through Load — the schema makes control.auth required —
-		// but a zero Config reaches here from a test, and a nil dereference is
-		// a worse answer than none.
+	out := &Error{}
+
+	// Unreachable nil through Load — the schema makes control.auth required —
+	// but a zero Config reaches here from a test, and a nil dereference is a
+	// worse answer than none.
+	if auth := cfg.Listeners.Control.Auth; auth != nil {
+		switch {
+		case auth.Mode == AuthModeBearer && auth.TokenRef == nil:
+			out.Fields = append(out.Fields, FieldError{
+				Path: "listeners.control.auth.tokenRef",
+				Msg: `mode is "bearer" but no token reference is given: ` +
+					`add {env: "VARIABLE"} or {file: "/path/to/secret"} (OPS-5)`,
+			})
+		case auth.Mode != AuthModeBearer && auth.TokenRef != nil:
+			out.Fields = append(out.Fields, FieldError{
+				Path: "listeners.control.auth.mode",
+				Msg: fmt.Sprintf("a tokenRef is set but mode is %q, so the token would be resolved and never compared: "+
+					"set mode to %q, or drop the reference", auth.Mode, AuthModeBearer),
+			})
+		}
+	}
+
+	// Both listeners, because #TLS hangs off #Listener: an operator terminates
+	// TLS on the origin, on the control plane, or on either one alone.
+	out.Fields = append(out.Fields, checkTLS("listeners.public.tls", cfg.Listeners.Public.TLS)...)
+	out.Fields = append(out.Fields, checkTLS("listeners.control.tls", cfg.Listeners.Control.TLS)...)
+
+	if len(out.Fields) == 0 {
+		return nil
+	}
+	return out
+}
+
+// checkTLS is one listener's tls block against its own mode. The messages name
+// the operator's path and never a value: keyRef is by construction where a
+// pasted private key would be, and this error is logged and returned over HTTP
+// (OPS-5, DRM-8).
+func checkTLS(path string, tls *TLSConfig) []FieldError {
+	if tls == nil {
+		// MON-8 (a): no block is plaintext, which is what a CDN-fronted origin
+		// wants and what every listener did before #TLS existed.
 		return nil
 	}
 
-	out := &Error{}
-	switch {
-	case auth.Mode == AuthModeBearer && auth.TokenRef == nil:
-		out.Fields = append(out.Fields, FieldError{
-			Path: "listeners.control.auth.tokenRef",
-			Msg: `mode is "bearer" but no token reference is given: ` +
-				`add {env: "VARIABLE"} or {file: "/path/to/secret"} (OPS-5)`,
-		})
-	case auth.Mode != AuthModeBearer && auth.TokenRef != nil:
-		out.Fields = append(out.Fields, FieldError{
-			Path: "listeners.control.auth.mode",
-			Msg: fmt.Sprintf("a tokenRef is set but mode is %q, so the token would be resolved and never compared: "+
-				"set mode to %q, or drop the reference", auth.Mode, AuthModeBearer),
-		})
-	}
-	if len(out.Fields) == 0 {
-		return nil
+	var out []FieldError
+	switch tls.Mode {
+	case TLSModeStatic:
+		// mode and the pair are one decision written as three fields. Either
+		// half alone is a listener that cannot complete a handshake, and it
+		// would fail at bind — after the node has been declared started.
+		if tls.Cert == "" {
+			out = append(out, FieldError{
+				Path: path + ".cert",
+				Msg: fmt.Sprintf("is required when mode is %q: a listener with no certificate "+
+					"cannot complete a handshake", TLSModeStatic),
+			})
+		}
+		if tls.KeyRef == nil {
+			out = append(out, FieldError{
+				Path: path + ".keyRef",
+				Msg: fmt.Sprintf("is required when mode is %q: "+
+					`add {env: "VARIABLE"} or {file: "/path/to/key"} (OPS-5)`, TLSModeStatic),
+			})
+		}
+
+	case TLSModeACME:
+		// The schema accepts cert and keyRef under acme so that this is the
+		// message an operator gets, rather than "field not allowed" from inside
+		// a failed disjunction — and so that a key pasted here still fails as a
+		// #SecretRef failure, whose message drops the value.
+		if tls.Cert != "" {
+			out = append(out, FieldError{
+				Path: path + ".cert",
+				Msg: fmt.Sprintf("is not used when mode is %q, which obtains its own certificate: "+
+					"drop it, or set mode to %q", TLSModeACME, TLSModeStatic),
+			})
+		}
+		if tls.KeyRef != nil {
+			out = append(out, FieldError{
+				Path: path + ".keyRef",
+				Msg: fmt.Sprintf("is not used when mode is %q, which generates its own key: "+
+					"drop it, or set mode to %q", TLSModeACME, TLSModeStatic),
+			})
+		}
+		// The two the schema leaves optional for checkListeners to state, for
+		// the reason cert and keyRef are optional under static: a required
+		// field fails concreteness validation as "incomplete value string"
+		// before this function runs, so the message an operator reads would
+		// name the field and explain nothing.
+		//
+		// Neither is a preference. An order with no identifiers is an order
+		// for nothing, and a listener with no storage writes its account key
+		// and its certificate under whatever directory the process was started
+		// in — so the next deploy has neither, and asks the CA again. That is
+		// how a node walks into a rate limit, and it is invisible until the
+		// limit is reached.
+		if len(tls.Domains) == 0 {
+			out = append(out, FieldError{
+				Path: path + ".domains",
+				Msg: fmt.Sprintf("is required when mode is %q: a certificate order with no names "+
+					"is an order for nothing", TLSModeACME),
+			})
+		}
+		if tls.Storage == "" {
+			out = append(out, FieldError{
+				Path: path + ".storage",
+				Msg: fmt.Sprintf("is required when mode is %q: a certificate that does not survive "+
+					"a restart is a rate-limited CA reissuing on every deploy", TLSModeACME),
+			})
+		}
+		// email is required for a reason that is not the obvious one. The
+		// obvious one stands — it is the address the CA warns about expiry at,
+		// which is A24's out-of-band half — but the reason it is refused here
+		// rather than merely recommended is that certmagic's synchronous obtain
+		// is an *interactive* one, and an ACME account with no contact and no
+		// account in storage makes it prompt for an address on stdin. A daemon
+		// that reads stdin at startup is a daemon that hangs under a supervisor
+		// on the one run that matters, its first.
+		if tls.Email == "" {
+			out = append(out, FieldError{
+				Path: path + ".email",
+				Msg: fmt.Sprintf("is required when mode is %q: it is where the CA warns about "+
+					"expiry, and a first start without it stops to ask for one", TLSModeACME),
+			})
+		}
 	}
 	return out
 }
@@ -1061,7 +1195,8 @@ func article(kind string) string {
 	return "a " + kind
 }
 
-// checkTrackNames refuses one track name declared on two inputs.
+// checkTrackNames refuses one track name declared on two inputs, and any name a
+// derived track already claims.
 //
 // A track name is a storage-key component: it appears in every segment URL and
 // every store key for that track. The same name on two inputs is therefore two
@@ -1072,6 +1207,14 @@ func article(kind string) string {
 // a copy-pasted input block, because it is one counter climbing on a channel that
 // otherwise looks healthy.
 //
+// PKG-12's I-frame track is the second writer that can arrive on one key, and it
+// arrives without an operator having typed it: the packager writes a sibling of
+// every video track under the parent's name plus iframe.Suffix (AD-3). A declared
+// name ending in that suffix would be that sibling's key, so it is refused here
+// rather than discovered later as the same silent per-segment refusal. It is
+// refused on every track and not only on video ones, because a declaration is
+// judged by the name it claims and not by what the stream turns out to carry.
+//
 // It is checked across the whole channel rather than per input, which is why it is
 // separate from checkTracks: the duplicate is invisible from inside either input.
 func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
@@ -1080,6 +1223,17 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 
 	for _, name := range channel.InputNames() {
 		for i, track := range channel.Inputs[name].Tracks {
+			if iframe.IsDerived(api.TrackID(track.Name)) {
+				out = append(out, FieldError{
+					Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, name, i),
+					Msg: fmt.Sprintf(
+						"%q ends in %q, which names the I-frame track this packager derives from every "+
+							"video rendition (PKG-12): a track name is a storage-key component, so a "+
+							"declared track spelt this way would be two writers on one key",
+						track.Name, iframe.Suffix),
+				})
+				continue
+			}
 			if first, duplicate := declaredOn[track.Name]; duplicate {
 				out = append(out, FieldError{
 					Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, name, i),

@@ -314,6 +314,86 @@ func TestTheMeasuredPeakRaisesADeclarationItExceeds(t *testing.T) {
 	}
 }
 
+// TestTheIFrameColdStartBandwidthIsTheRenditionsWholeSegmentNominal pins the
+// fix for the regression the macOS conformance run caught after #145: before
+// any segment has been measured, a derived track's BANDWIDTH used to be its
+// rendition's nominal bitrate divided by the frames in a position — on the
+// theory that one frame is one frame's share of the segment. That theory is
+// wrong: the one frame a derived segment carries is an IDR, not an average
+// frame, and an IDR is several times an average frame's size. Dividing by
+// the frame count (50, on this fixture's grid) manufactured a BANDWIDTH far
+// below the segment's true peak, which is exactly the under-declaration RFC
+// 8216 §4.3.4.2 forbids.
+//
+// The fix does not divide: the cold-start figure is the rendition's own
+// nominal, undivided. That bounds the true value rather than guessing at
+// it, because the IDR is one frame *within* the segment the nominal already
+// estimates the whole of — a single frame's bytes cannot exceed the whole
+// segment's.
+func TestTheIFrameColdStartBandwidthIsTheRenditionsWholeSegmentNominal(t *testing.T) {
+	body := mustRender(t, ladder(viewInstant6s))
+
+	for _, want := range []string{
+		// timing.NominalVideoBandwidth(960, 540, 25/1) = 600000, undivided.
+		`BANDWIDTH=600000,CODECS="avc1.64001F",RESOLUTION=960x540,VIDEO-RANGE=SDR,URI="v540-iframe.m3u8"`,
+		// timing.NominalVideoBandwidth(1280, 720, 25/1) = 1200000, undivided.
+		`BANDWIDTH=1200000,CODECS="avc1.64001F",RESOLUTION=1280x720,VIDEO-RANGE=SDR,URI="v720-iframe.m3u8"`,
+		// timing.NominalVideoBandwidth(1920, 1080, 25/1) = 2600000, undivided.
+		`BANDWIDTH=2600000,CODECS="avc1.640028",RESOLUTION=1920x1080,VIDEO-RANGE=SDR,URI="v1080-iframe.m3u8"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the ladder does not state %s in\n%s", want, body)
+		}
+	}
+}
+
+// TestTheIFrameColdStartBandwidthCoversTheDerivedSegmentTheIssueMeasured
+// replays the concrete numbers #145's own author measured on this project's
+// golden fixtures against a channel's real output: a derived segment of
+// about 21 KB against its parent's about 302 KB, over a 2-second grid — this
+// fixture's own (480000/240000). That implies a true peak of 21000*8/2 =
+// 84000 bit/s for the derived segment, and RFC 8216 §4.3.4.2 requires
+// BANDWIDTH to be an upper bound on it even before a single segment has been
+// measured, because a client may fetch the multivariant playlist once at
+// startup and never see a later, corrected figure.
+//
+// The formula #145 shipped with (nominal ÷ frames) failed this for every
+// rendition in the ladder — 12000, 24000 and 52000 bit/s, all below the
+// 84000 floor. The fix must not.
+func TestTheIFrameColdStartBandwidthCoversTheDerivedSegmentTheIssueMeasured(t *testing.T) {
+	const (
+		derivedSegmentBytes = 21_000
+		segmentSeconds      = 2 // this fixture's grid: 480000 ticks / 240000 Hz
+	)
+	measuredFloor := derivedSegmentBytes * 8 / segmentSeconds // 84000 bit/s
+
+	body := mustRender(t, ladder(viewInstant6s))
+	for _, track := range []string{"v540-iframe", "v720-iframe", "v1080-iframe"} {
+		line := iframeLine(t, body, track)
+		got := attribute(t, line, "BANDWIDTH=")
+		if got < measuredFloor {
+			t.Errorf("%s declares BANDWIDTH=%d, which under-declares the %d bit/s"+
+				" a real derived segment this size implies:\n%s", track, got, measuredFloor, line)
+		}
+	}
+}
+
+// iframeLine is the one #EXT-X-I-FRAME-STREAM-INF line naming track, so a test
+// can read an attribute that is this variant's rather than the first one in the
+// document.
+func iframeLine(t *testing.T, body, track string) string {
+	t.Helper()
+
+	suffix := `URI="` + track + `.m3u8"`
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "#EXT-X-I-FRAME-STREAM-INF:") && strings.HasSuffix(line, suffix) {
+			return line
+		}
+	}
+	t.Fatalf("no #EXT-X-I-FRAME-STREAM-INF line for %s in\n%s", track, body)
+	return ""
+}
+
 // TestAMeasuredVariantStatesItsAverageBandwidth. Apple's authoring specification
 // asks a variant for AVERAGE-BANDWIDTH and its report reads it back, and it is
 // the counterweight that makes a monotonic peak affordable: a client that plans
@@ -356,6 +436,44 @@ func TestAMeasuredVariantStatesItsAverageBandwidth(t *testing.T) {
 	thinned := mustRender(t, in)
 	if strings.Contains(thinned, "AVERAGE-BANDWIDTH") {
 		t.Errorf("a variant states an average over a group holding an unmeasured rendition:\n%s", thinned)
+	}
+}
+
+// TestAnIFrameVariantStatesNoAverageBandwidth. AVERAGE-BANDWIDTH is the average
+// segment bit rate of the Variant Stream and not an upper bound on it, so the
+// cold-start argument that fixed BANDWIDTH cannot be carried across: there is no
+// figure a renderer may over-state here and still be right about later. What it
+// can state is the mean of however many segments this Configuration has weighed
+// at render time, and a multivariant playlist a player fetches once at startup
+// keeps that mean for the session.
+//
+// The numbers are the macOS lane's own at b55d90d, read out of that run's
+// validator JSON: the 640x360 derived track declared 55_616 bit/s off its first
+// segments and delivered 61_666 over the five minutes that followed.
+// mediastreamvalidator reported it as "Measured average bitrate compared to
+// multivariant playlist declared value exceeds error tolerance" (-50044),
+// 10.88% against a 10% tolerance — the last Must Fix this packager owned.
+//
+// The ordinary variants keep theirs, and that is the half of this test that
+// keeps the fix from over-reaching: one class of variant declines an OPTIONAL
+// attribute, the attribute does not leave the ladder.
+func TestAnIFrameVariantStatesNoAverageBandwidth(t *testing.T) {
+	in := ladder(viewInstant6s)
+	in.MeasuredAverage = map[api.TrackID]int{
+		"v1080": 5_800_000, "v720": 2_900_000, "v540": 1_100_000, "a-main": 120_000,
+		"v1080-iframe": 55_616, "v720-iframe": 41_380, "v540-iframe": 23_192,
+	}
+
+	body := mustRender(t, in)
+	for _, track := range []string{"v540-iframe", "v720-iframe", "v1080-iframe"} {
+		if line := iframeLine(t, body, track); strings.Contains(line, "AVERAGE-BANDWIDTH") {
+			t.Errorf("%s states an average that a player reading this document once keeps"+
+				" for the life of the session:\n  %s", track, line)
+		}
+	}
+	if got, want := strings.Count(body, "AVERAGE-BANDWIDTH="), 3; got != want {
+		t.Errorf("%d variants state an average, want %d — one per declared rendition:\n%s",
+			got, want, body)
 	}
 }
 
@@ -444,6 +562,15 @@ func ladder(at time.Time) api.ManifestInput {
 			"v720":   {Track: "v720", Version: 1, ParamSets: paramSets720, Bandwidth: 3_000_000},
 			"v540":   {Track: "v540", Version: 1, ParamSets: paramSets540, Bandwidth: 1_200_000},
 			"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+			// The I-frame track each video rendition is packaged beside
+			// (PKG-12, AD-3): the parent's parameter sets under its own key, and
+			// no declared bitrate, because the operator declared the rendition.
+			// They are in the fixture rather than in a fixture of their own so
+			// that every test here is run against the ladder a channel actually
+			// announces.
+			"v1080-iframe": {Track: "v1080-iframe", Version: 1, ParamSets: paramSets1080},
+			"v720-iframe":  {Track: "v720-iframe", Version: 1, ParamSets: paramSets720},
+			"v540-iframe":  {Track: "v540-iframe", Version: 1, ParamSets: paramSets540},
 		},
 		Events: []api.TimelineEvent{
 			api.ConfigurationOpened{
@@ -700,6 +827,14 @@ func hdrLadder(at time.Time) api.ManifestInput {
 		"v720":   {Track: "v720", Version: 1, ParamSets: pqParamSets720, Bandwidth: 3_000_000},
 		"v540":   {Track: "v540", Version: 1, ParamSets: pqParamSets540, Bandwidth: 1_200_000},
 		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+		// The I-frame tracks the packager derives from the two rungs (PKG-12).
+		// They are in this fixture as well as in the SDR one because
+		// VIDEO-RANGE is the attribute an HDR ladder is read for, and an
+		// EXT-X-I-FRAME-STREAM-INF that said SDR over a PQ rendition would tell
+		// a client the scrub track is a different stream from the one it is
+		// scrubbing.
+		"v720-iframe": {Track: "v720-iframe", Version: 1, ParamSets: pqParamSets720},
+		"v540-iframe": {Track: "v540-iframe", Version: 1, ParamSets: pqParamSets540},
 	}
 	for i, event := range in.Events {
 		if opened, ok := event.(api.ConfigurationOpened); ok {

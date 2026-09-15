@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -414,6 +415,18 @@ func refused(params string) bool {
 	return false
 }
 
+// gzipWriters is the compressor, kept across requests. gzip.NewWriter allocates
+// deflate's window and hash tables — about 800 KiB at the default level, some
+// three orders of magnitude more than any manifest this serves — and a manifest
+// handler is the one place in this process that would run it per request.
+//
+// It is not the dominant cost of serving a manifest: the document is projected
+// and rendered per request either way, and that is the work. It is, though, the
+// whole of what OUT-11 adds to a request that was going to be answered anyway,
+// which is the cost the requirement's own argument is about, and a pool is the
+// cheapest way not to add it.
+var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
+
 // gzipped compresses a rendered document.
 //
 // It buffers rather than streams because the response carries a Content-Length
@@ -422,7 +435,20 @@ func refused(params string) bool {
 // document it wants whole.
 func gzipped(body []byte) ([]byte, error) {
 	var out bytes.Buffer
-	writer := gzip.NewWriter(&out)
+
+	writer := gzipWriters.Get().(*gzip.Writer)
+	defer func() {
+		// Back to the pool pointed at nothing. A gzip.Writer holds its
+		// destination until the next Reset, and that destination is the buffer
+		// whose array is about to be the response body — so a pool entry that
+		// kept it would keep one served document alive until the next request.
+		// Resetting does not touch what was written, so the bytes returned
+		// below are unaffected.
+		writer.Reset(io.Discard)
+		gzipWriters.Put(writer)
+	}()
+	writer.Reset(&out)
+
 	if _, err := writer.Write(body); err != nil {
 		return nil, fmt.Errorf("output: compressing a manifest: %w", err)
 	}

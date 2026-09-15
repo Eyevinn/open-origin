@@ -177,8 +177,44 @@ func ladder(at time.Time) api.ManifestInput {
 		"v720":   {Track: "v720", Version: 1, ParamSets: paramSets720, Bandwidth: 3_000_000},
 		"v540":   {Track: "v540", Version: 1, ParamSets: paramSets540, Bandwidth: 1_200_000},
 		"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
+		// The I-frame tracks PKG-12 derives from the three rungs. They are in
+		// the fixture rather than in a test of their own precisely because they
+		// must change nothing here: the golden beside this file is the
+		// assertion, and it did not move when they arrived.
+		"v1080-iframe": {Track: "v1080-iframe", Version: 1, ParamSets: paramSets1080},
+		"v720-iframe":  {Track: "v720-iframe", Version: 1, ParamSets: paramSets720},
+		"v540-iframe":  {Track: "v540-iframe", Version: 1, ParamSets: paramSets540},
 	}
 	return in
+}
+
+// TestAnIFrameTrackIsNotARepresentation. A derived track carries its parent's
+// parameter sets, so the kind split in adaptationSets would put it in the video
+// AdaptationSet as a fourth Representation — a rung at a fiftieth of the bitrate
+// that decodes as one picture every two seconds, which an ABR client would select
+// exactly once and then never recover from.
+//
+// DASH gets silence rather than a rendering, and that is a decision rather than an
+// omission: trick mode here would be an EssentialProperty and an AdaptationSet of
+// its own, AD-3 emits it only if the derived-track design makes it free, and it
+// does not. The right DASH answer to "where is the I-frame track" is that this
+// packager does not publish one; the wrong one is a rung that is simply wrong.
+func TestAnIFrameTrackIsNotARepresentation(t *testing.T) {
+	for _, document := range []string{
+		mustRender(t, ladder(renderEpoch.Add(6*time.Second))),
+		mustRenderTimeline(t, ladder(renderEpoch.Add(6*time.Second))),
+	} {
+		for _, derived := range []string{"v1080-iframe", "v720-iframe", "v540-iframe"} {
+			if strings.Contains(document, derived) {
+				t.Errorf("the MPD names %s, which has no DASH rendering at all:\n%s",
+					derived, document)
+			}
+		}
+		if got, want := strings.Count(document, "<Representation"), 4; got != want {
+			t.Errorf("the MPD carries %d Representations, want the fixture's %d:\n%s",
+				got, want, document)
+		}
+	}
 }
 
 // The parameter sets are real, because a renderer derives a codec string and a

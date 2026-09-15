@@ -154,6 +154,12 @@ type Packager struct {
 	tracks map[api.TrackID]*fragmenter
 	order  []api.TrackID
 
+	// derived is the I-frame sibling of each video track that has one, keyed by
+	// the parent's name. It is a second index over tracks rather than a second
+	// set of fragmenters: Push needs to reach a derived track from the unit that
+	// names its parent, and the unit names nothing else.
+	derived map[api.TrackID]*fragmenter
+
 	policy  Policy
 	conceal Concealer
 }
@@ -198,6 +204,33 @@ func New(o Options) (*Packager, error) {
 		}
 		p.order = append(p.order, spec.ID)
 	}
+	for _, spec := range o.Tracks {
+		if spec.DerivedFrom == "" {
+			continue
+		}
+		parent, declared := p.tracks[spec.DerivedFrom]
+		if !declared {
+			// A derived track whose parent this packager does not carry is
+			// packaged as itself, and there is one caller that wants exactly
+			// that: internal/output regenerating a single filled position, which
+			// builds a packager for one track and hands it one unit. The spec
+			// still says what the track *is*, which is what gives its one sample
+			// the position's duration; what it does not get is the fan-out
+			// below, because there is nothing here to fan out from.
+			continue
+		}
+		if parent.spec.DerivedFrom != "" {
+			return nil, fmt.Errorf("packager: track %s is derived from %s, which is itself derived",
+				spec.ID, spec.DerivedFrom)
+		}
+		if _, taken := p.derived[spec.DerivedFrom]; taken {
+			return nil, fmt.Errorf("packager: track %s has more than one derived track", spec.DerivedFrom)
+		}
+		if p.derived == nil {
+			p.derived = make(map[api.TrackID]*fragmenter, len(o.Tracks))
+		}
+		p.derived[spec.DerivedFrom] = p.tracks[spec.ID]
+	}
 	slices.Sort(p.order)
 	return p, nil
 }
@@ -213,7 +246,38 @@ func (p *Packager) Push(gu timing.GridUnit) error {
 	if !declared {
 		return nil
 	}
-	return track.push(gu)
+
+	// Whether this unit opens a grid position *above* the one already open, asked
+	// before the parent's push answers it — a derived track's whole segment is
+	// that first sample and nothing after it (AD-3).
+	//
+	// Neither condition is belt and braces. A unit that opens a position and is
+	// not a sync sample is a position whose head was lost (#70), which the parent
+	// drops through loseHead, and an I-frame track must not be the one place in
+	// the tree that publishes a picture that does not decode. And a unit *below*
+	// the open position names one already settled, which push refuses rather than
+	// acts on (#121) — forwarding it would have the sibling refuse it a second
+	// time and say so in the log a second time.
+	opens := gu.Segment > track.openSeg && gu.Unit.RandomAccess
+
+	if err := track.push(gu); err != nil {
+		return err
+	}
+
+	sibling, hasSibling := p.derived[gu.Unit.TrackID]
+	if !hasSibling || !opens {
+		return nil
+	}
+
+	// After the parent and never before it. The packaged-through watermark moves
+	// on a segment's first Append (internal/output's segmentWriter), so a derived
+	// segment written first would let the I-frame playlist list position n while
+	// its parent's playlist does not — a player scrubbing to a keyframe whose
+	// parent segment nothing has begun writing. The order here is the whole of
+	// the guarantee, and TestTheIFrameTrackNeverRunsAheadOfItsParent is where it
+	// is held rather than a comment.
+	gu.Unit.TrackID = sibling.spec.ID
+	return sibling.push(gu)
 }
 
 // OpenPosition reports the grid position this track is writing a segment for,
@@ -271,6 +335,31 @@ func (p *Packager) Close() error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// reporter and recorder are where this track's health goes, and both are nil for
+// a derived track.
+//
+// MON-11 is about the channel a client watches, and an I-frame track is not one:
+// it carries no content its parent does not, a player that never scrubs never
+// fetches it, and a sibling that stalled while the real tracks kept producing
+// would decide readiness for a channel that is fine. So its segments raise no
+// freshness row, no production counter, no refusal, no missed deadline and no
+// SegmentsMissing span — and the playlist gets its EXT-X-GAP from the parent's
+// spans instead, which is the same fact from the same rows rather than a second
+// opinion about which positions exist (internal/hls's mediaRuns).
+func (f *fragmenter) reporter() Reporter {
+	if f.spec.DerivedFrom != "" {
+		return nil
+	}
+	return f.packager.report
+}
+
+func (f *fragmenter) recorder() MissingRecorder {
+	if f.spec.DerivedFrom != "" {
+		return nil
+	}
+	return f.packager.missing
 }
 
 // noSegment is the open-segment sentinel. It is not zero because segment 0 is a
@@ -832,8 +921,8 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if f.packager.report != nil {
-			f.packager.report.SegmentMissed(f.spec.ID, target)
+		if report := f.reporter(); report != nil {
+			report.SegmentMissed(f.spec.ID, target)
 		}
 		f.expected = target + 1
 		if produced {
@@ -917,10 +1006,11 @@ func (f *fragmenter) completeOverdue(target int64) (bool, error) {
 // range for a track already treats correctly with no change of its own: the
 // latest row's range is always a superset of the ones before it.
 func (f *fragmenter) recordMissingSpan(to int64, now time.Time) error {
-	if f.packager.missing == nil {
+	recorder := f.recorder()
+	if recorder == nil {
 		return nil
 	}
-	return f.packager.missing.RecordMissing(api.SegmentsMissing{
+	return recorder.RecordMissing(api.SegmentsMissing{
 		ConfigID: f.configID,
 		Track:    f.spec.ID,
 		From:     f.missingFrom,
@@ -953,8 +1043,8 @@ func (f *fragmenter) abandon(seg int64, cause error) {
 	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.concealed = 0, 0, 0, nil, nil
 	f.refusedSeg, f.damagedSeg = seg, noSegment
 
-	if f.packager.report != nil {
-		f.packager.report.SegmentRefused(f.spec.ID, seg, cause)
+	if report := f.reporter(); report != nil {
+		report.SegmentRefused(f.spec.ID, seg, cause)
 	}
 }
 
@@ -1023,6 +1113,18 @@ const noNextUnit int64 = math.MinInt64
 // against the sample that would open the *next* chunk, and that sample is not in
 // this fragmenter's hands yet — it is the unit push is placing.
 func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
+	if f.spec.DerivedFrom != "" && f.segTicks > 0 {
+		// A derived track's position holds one sample, so the sample lasts the
+		// position: the span to the next I-frame is d, and that is what an
+		// I-frames-only playlist's EXTINF states. It is taken from the grid
+		// rather than from the step to the next unit because the step is only
+		// d on a healthy channel — a skipped position, a lost head or a
+		// Configuration ending all hand this function something else, and a
+		// derived segment whose sample was a frame long would advertise d and
+		// deliver a fiftieth of it.
+		duration = f.segTicks
+	}
+
 	// Whether the step was measured at all, kept before the fallbacks overwrite
 	// it. Only a measured step may establish the cadence and the stride below: a
 	// unit whose duration was carried or invented describes no rate, and locking
@@ -1284,8 +1386,8 @@ func (f *fragmenter) closeSegment() error {
 		return err
 	}
 
-	if f.packager.report != nil {
-		f.packager.report.SegmentProduced(f.spec.ID, f.openSeg, f.packager.clk.Now())
+	if report := f.reporter(); report != nil {
+		report.SegmentProduced(f.spec.ID, f.openSeg, f.packager.clk.Now())
 	}
 
 	// A completed segment is the only honest close for a missing span: it is

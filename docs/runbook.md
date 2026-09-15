@@ -815,8 +815,31 @@ No `for:`, **ticket**.
 draining and while a channel is holding readiness down; a rule that included it would fire on every
 rolling deploy and would be silenced within a week, taking the real signal with it.
 
-**Why zero tolerance on what is left.** The control listener serves five routes to operators and
-probes. None of them has a legitimate 5xx.
+**Why zero tolerance on what is left.** The control listener registers sixteen handlers over
+thirteen paths — the two probes, `/metrics`, the operator page with its stylesheet and its
+thumbnails, the three reading `/api` routes, the five mutating ones and the page's own two forms
+(`internal/monitor/handler.go`; the enumeration sums to sixteen, and it is meant to). The count in this paragraph said *five* until 2026-09-14 and was
+already wrong before this epic opened; it is corrected here rather than quietly, because a rule that
+claims to cover a listener has to know how wide the listener is.
+
+None of them has a legitimate 5xx, and the routes that write a file do not change that. A mutating
+route refuses a caller's mistake with a 4xx every time — 422 for a document that does not validate,
+412 for a stale `If-Match`, 428 for an absent one, 404 for a delete of an id the document does not
+declare, and 409 when the file on disk has changed since this node last read it, so the transaction
+would render over somebody else's edit.
+
+It reaches a 5xx on seven paths, and six of them are the node failing at its own configuration
+document rather than at the request: it has no document it may write (503), or it could not read,
+render, stage into or write the one it has (500, five paths, `internal/monitor/transaction.go`). Each is a real
+fault with an operator fix behind it — a read-only filesystem, a full disk, a permission that changed
+under a running node — and each is worth the ticket this rule raises.
+
+**The seventh is the one to read first if it ever fires.** `stage`'s `default:` arm answers 500 with
+`"%q is not a transaction this node has"`, and it is reachable only from a handler asking for an
+action the transaction does not implement. That is a programming fault, not an operator's and not a
+disk's, and it means a route was added without its arm. Nothing else on this listener produces it.
+
+What a 500 here never means is "the operator sent something wrong".
 
 **What to do.** The logs. This rule sees a preview-route 5xx without knowing it came from the
 preview route; [A22](#a22-thumbnail-decoder-panic) is the specific one.
@@ -892,6 +915,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_ingest_jitter_seconds`, `fluxpackr_ingest_reordered_packets_total` | Diagnostics for A10, not conditions. Both are absent for plain UDP. |
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition. It is bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer, not whether anything is wrong. Its *absence* of growth is not a fault either: nobody looking at the UI is the normal state. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — counted as `reason="budget"` — and not the distribution beneath it. Useful for choosing `preview.deadline`, which is what it is for. |
+| `fluxpackr_tls_renewal_failures_total` | A diagnostic for [A24](#a24-certificate-close-to-expiry), not a condition. certmagic retries, so one failure is a CA that was busy; a sustained one arrives as a certificate nobody replaced, which A24 already pages on. Alarming on the first increment would page for an outcome that fixes itself twenty minutes later. |
 | `fluxpackr_control_request_duration_milliseconds`, `fluxpackr_delivery_request_duration_milliseconds` | Latency histograms. Necessary for a dashboard and insufficient for an alarm — a request histogram stays green while a channel is silently dead, which is why MON-11 exists. |
 
 ### Conditions the origin cannot observe
@@ -920,20 +944,30 @@ colour it was fed, and it signalled it correctly.
 
 ---
 
-## 8. Conditions that cannot fire in M2
+## 8. Conditions that cannot fire in this build
 
-MON-15 names conditions this milestone cannot express. They are listed rather than omitted, because
+MON-15 names conditions this build cannot express. They are listed rather than omitted, because
 an absent rule and a rule that cannot fire look identical from a dashboard, and the next person to
 read this file needs to know which of the two they are looking at.
 
-| Condition | Status in M2 | Lands with |
+The heading said *in M2* until 2026-09-14. It is this build's list, not one milestone's: a row leaves
+the table on the commit that makes it expressible, whichever milestone that commit belongs to, and
+the two rows that have left so far each left for that reason.
+
+| Condition | Status | Lands with |
 |---|---|---|
 | **DRM key-fetch failure** | Cannot fire. M2 shipped no DRM at all — Clear Key (DRM-5) was deferred to M4 to land beside CPIX and cbcs — so there is no key provider that can fail and no CPIX/SPEKE fetch, and DRM-10's fail-closed behaviour has nothing to fail closed on. | **M4** (DRM-1..5, DRM-10) |
 | **DRM key-rotation failure** | Cannot fire. Key periods are per-Interval by ADR-0005 and the rotation orchestration does not exist. | **M7** (DRM-6) |
-| **Certificate-renewal failure** | Cannot fire. The node terminates no TLS at all — see section [9](#9-security-posture) — so there is no certificate to renew and no ACME account to rate-limit. | **M3** (MON-8) |
 | **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-4) |
 | **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; the ABR ladder is pre-encoded and packaged, never generated here. TRANS-2 — the ffmpeg subprocess an AV1 channel would have filled from — was deferred past M3 with AV1 slate itself (R-2). | **M9** (TRANS-1/2) |
 | **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes, and M3 did not change that: OPS-2's supervisor existed to run the ffmpeg fallback for AV1 slate, and both were deferred past M3 when `hiav1` was still unpublished on 2026-09-09 (`docs/internal/reuse-risks.md` R-2). | **deferred past M3** (OPS-2) |
+
+**The certificate-renewal row is gone too, and it left the way a row should.** It said "Cannot fire.
+The node terminates no TLS at all" and named **M3** (MON-8). MON-8 landed: the control and delivery
+listeners terminate TLS in three modes, `fluxpackr_tls_certificate_expiry_seconds` and
+`fluxpackr_tls_renewal_failures_total` are exported, and section [10](#10-security-posture) argues the
+threshold. The row was deleted by the commit that made it false rather than edited to point at the
+new rule — a condition that now fires does not belong in the list of conditions that cannot.
 
 **The thumbnail row is gone from this table, and what happened to it is the argument for the table.**
 It sat here saying "not expressible today, lands with #32" for an entire epic *after* #32 shipped the
@@ -950,7 +984,164 @@ that looked identical to health from a dashboard and identical to diligence from
 
 ---
 
-## 9. Security posture
+## 9. Capacity: the two gates a node refuses on
+
+Admission answers one question — does this node run this channel — and it answers it before any
+goroutine starts, so a refusal is a channel that never ran rather than a channel that ran badly
+(OPS-1: rejection, not silent degradation). A refused channel stays visible in `/api/streams` with
+`lifecycle: "rejected"` and a reason token, which is what makes "why isn't my channel running?"
+answerable without reading a log. It is also the one lifecycle `/readyz` ignores: a channel this
+node was never supposed to run must not hold it out of rotation.
+
+There are three reasons it can answer with, and they are checked in this order.
+
+| Token | Means | What an operator does |
+|---|---|---|
+| `role_does_not_run_channels` | This node's `node.role` is `view` or `worker`. Its `channels:` block is configuration for the fleet, not work for this node (ADR-0013). | Nothing, usually. If the channel belongs here, the role is wrong. |
+| `at_capacity` | `node.maxChannels` channels are already admitted. | Raise `maxChannels` if the machine has the headroom, or move the channel to another packager node. |
+| `over_budget` | The node has a slot free and cannot afford what would go in it: this channel's weight plus what is already admitted is more than `node.maxUnits`. | Raise `maxUnits` if the machine has the headroom, or move a *heavy* channel — the refusal carries which one is heavy. |
+
+The order is a contract. A view node that is also full says what it is, not what it is full of; a
+node that is both at `maxChannels` and over `maxUnits` says the gate its operator configured first.
+
+**`over_budget` carries its arithmetic.** The other two tokens are the whole answer; this one is
+three numbers, and they are on the channel's own entry in `/api/streams`:
+
+```json
+{ "id": "sports", "lifecycle": "rejected", "reason": "over_budget",
+  "budget": { "weight": 28, "used": 694, "budget": 700 } }
+```
+
+`weight` is what this channel costs, `used` is what the admitted channels weigh at the instant of
+the refusal, and `budget` is `node.maxUnits`. All three, because each answers a different question
+asked in the same minute: whether this channel is unusually expensive, whether the node is simply
+full of ordinary ones, and what the document permits.
+
+### What a channel weighs
+
+A channel is not uniform. A four-rung ladder behind three inputs costs several times a single-track
+channel behind one, and a node sized only by `maxChannels` admits either as one of fifty — which is
+the lie `maxUnits` exists to correct. The weight is a pure function of the ChannelConfig: the floor
+every channel pays, plus a term per declared track and a term per input.
+
+**The anchor is measured; the ratios are not.** `make scale-load` was run at the epic tip on
+2026-09-14 and measured fifty channels of *one* shape — the reference channel — so it can say what a
+reference channel costs and it cannot say whether a large video track really costs four times a small
+one. The ratios below are therefore unchanged from the provisional set that shipped with the gate,
+and they are unchanged deliberately: a ratio moved without evidence is worse than one that is honest
+about being a considered guess. Treat the numbers as an ordering over channel shapes — what they have
+to get right is that a channel costing twice another one weighs about twice as much — and never as
+seconds, bytes or cores.
+
+**What the measurement does tell you when you size a node.** On an arm64 Mac, twenty reference
+channels settled at 275.2 MB RSS and fifty reached 730.6 MB — and the fifty-channel figure is a
+**floor**, because the lane's eight-minute settle budget ran out before the reading ever came back
+below its own peak, where twenty channels settled comfortably. Read "floor" as the settle rule of the
+day rather than as the node: that rule could not end a wait on a process which stops growing *at* its
+peak and hands no pages back, and **#150** has since given it a second exit — twenty-four consecutive
+flat steps — and a twelve-minute budget, so a re-run at fifty channels is what will say whether
+730.6 MB was a plateau or a climb. Per-channel RSS is not linear in the channel count: the
+fifty-channel point sits above the line through the twenty-channel point and a positive intercept.
+So a `maxUnits` sized from a small measurement will be optimistic at the count you actually run, and
+the honest move is to measure at the count you intend to operate at. CPU is the easy half — under
+four thousandths of a core per channel at fifty, about a fifth of one core for the whole node.
+
+The table is generated from `internal/hub/cost.go`, and
+`TestTheRunbookCarriesTheTableTheConstantsRender` fails `make check` when the two disagree, so a
+calibration that forgets this page cannot merge.
+
+<!-- BEGIN GENERATED: internal/hub/cost.go WeightTable -->
+| Term | Constant in `internal/hub/cost.go` | Units |
+|---|---|---|
+| Every channel, before any track or input | `weightChannelBase` | 4 |
+| Video track under 2.5 Mbit/s | `weightVideoSmall` | 4 |
+| Video track from 2.5 up to 9 Mbit/s | `weightVideoMedium` | 8 |
+| Video track at 9 Mbit/s and above | `weightVideoLarge` | 16 |
+| Audio track | `weightAudio` | 1 |
+| Track of any other kind | `weightTrackOther` | 1 |
+| Input over UDP | `weightInputUDP` | 1 |
+| Input over RTP | `weightInputRTP` | 2 |
+| Input over SRT — owed by `m3-contribution` | `weightInputSRT` | 3 |
+| Input over eRTMP — owed by `m3-contribution` | `weightInputRTMP` | 3 |
+| Input over CMAF-Ingest — owed by `m3-contribution` | `weightInputCMAFIngest` | 2 |
+| **The reference channel**: HD video, one audio track, one UDP input | `ReferenceChannelUnits` | 14 |
+<!-- END GENERATED -->
+
+The video term is bucketed by the bandwidth the track declares, and deliberately not by its
+resolution: `resolution` is read only by the cold start and is empty on almost every real channel,
+so a weight bucketed on it would put almost every channel in the cheapest class and understate
+exactly the nodes this gate exists to protect. The bucket names are bitrate bands, not resolution
+classes — a 1.8 Mbit/s 720p rendition of a ladder lands in the small bucket, which is right: what
+the node pays for is bytes through the packager, the store and the origin.
+
+There is no per-channel term for the preview decoder. `preview` is node-scoped by design — there is
+one decode permit for the whole process — so a per-channel budget would be N budgets over one
+resource, and there is no per-channel switch to read.
+
+### What the node exports about itself
+
+Two gauges, both node-level and both without labels. MON-12 asks for bounded cardinality and a
+naming contract rather than for no labels at all, so this satisfies it without being what it
+demands.
+There is deliberately no per-channel units series either — that part is a design choice rather than
+MON-12's doing, since a bounded per-channel series would satisfy it. The question an operator asks
+here, can another channel land on this node, is answered by two numbers; fifty labelled ones would
+answer nothing they do not.
+
+```promql
+fluxpackr_node_units_used     # what the admitted channels weigh, right now
+fluxpackr_node_units_budget   # node.maxUnits, read from the live configuration
+```
+
+Both are generated on scrape, from the same snapshot admission reads and the same arithmetic it
+uses, so the gauge and the refusal cannot disagree about how full the node is. `used` counts every
+channel that was admitted, whatever it has done since — a failed channel included, because the fix
+is to repair it and not to have the node hand its capacity away — and counts nothing for a refused
+one. `budget` follows a SIGHUP that changes `maxUnits`, on the next scrape.
+
+Neither is ever absent. A node whose budget is full and whose channels are therefore all refused is
+exactly the case an alarm has to be able to see, and an absent series cannot be alerted on.
+
+### A23 node nearly out of units
+
+```promql
+fluxpackr_node_units_used / fluxpackr_node_units_budget > 0.95
+```
+
+`for: 15m`, severity **ticket**.
+
+**Why this number.** It is a warning ahead of a refusal, not a report of one. At 95% the node has
+less than a twentieth of its budget left — thirty-five units on a default-sized node, which is two
+reference channels or one modest ladder — so the next few channels an operator adds, or the next
+rungs they add to a ladder, are refused `over_budget`. Firing at 100% would be a rule that arrives
+with the incident rather than before it, and firing lower would fire on every node that is simply
+being used.
+
+**Why fifteen minutes.** Occupancy moves only when an operator reapplies a document or a channel is
+admitted or refused, so this series does not flap on its own. The `for` is there to keep a reapply
+that briefly stops one channel and starts another from paging anybody.
+
+**What to do.** First read `fluxpackr_node_units_used` beside `node.maxChannels`: a node at 95% of
+its budget with slots to spare is carrying heavier channels than its sizing assumed, which is the
+condition this gate exists to expose. Then either raise `maxUnits`, if the machine's CPU and RSS say
+it has the headroom — the weights are an ordering and not a measurement, so the machine's own
+numbers win — or move a heavy channel to another packager node (ADR-0013). `/api/streams` is where
+the heavy channels are: a refusal carries `budget.weight`, and the weight of anything already
+running is what the table above prices its ladder and inputs at.
+
+**What not to do.** Do not raise `maxChannels` in response to this. The count gate is not the one
+refusing, and raising it makes the node admit more channels it cannot afford — which is the failure
+`maxUnits` was added to stop.
+
+**Sizing.** `node.maxUnits` defaults to fifty reference channels: one HD video rendition, one audio
+track, one UDP input, fourteen units each, seven hundred in total. So a node of that shape reaches
+`maxChannels` and `maxUnits` at the same channel, and a node of heavier channels reaches the budget
+first. That is the intended behaviour and not a coincidence to be tuned away: the count is the
+sizing an operator states, and the budget is what stops the count from being a lie.
+
+---
+
+## 10. Security posture
 
 State this plainly, because the rules above assume a scrape reaches `/metrics` and that assumption
 has a shape.
@@ -971,7 +1162,7 @@ inside it. There are exactly two supported ways to open MON-3's UI, and they are
 section already required for everything else:
 
 1. **Behind a proxy that authenticates the human** and sets `Authorization` on the way through. This
-   is the same proxy MON-8 will terminate TLS on, and it is where a login belongs: a session is a
+   is the same proxy MON-8's first mode terminates TLS on, and it is where a login belongs: a session is a
    human-facing concern with its own lifetime, its own CSRF surface and its own audit trail, and
    putting one inside a media node would add all three to the process that packages the stream.
 2. **On a node whose control listener has no token** — the loopback default (#44), reached directly
@@ -983,26 +1174,118 @@ the browser — was rejected because AD-1's guarantee is that **one** middleware
 control router and a route-tree walk proves it; a second scheme is a second thing that walk would
 have to prove, on the node that must never stop packaging while someone is logging in.
 
+**The UI's forms are inside that same guard, and the first way of reaching it is what makes them a
+CSRF surface.** A proxy that authenticates the human holds a session cookie the browser sends with
+*any* request to that origin, so a cross-site POST from a page the operator happens to have open
+arrives here with the `Authorization` header on it exactly as a real submission does. The defence is
+the one the transaction already required: every form carries a hidden `if_match` holding the current
+`ETag`, and a transaction without a matching one is refused — an attacker who cannot read the page
+cannot know the tag. `Sec-Fetch-Site` is checked as a second lock rather than the first — the
+browser computes it from the two origins itself, so a proxy in the middle cannot make it lie, and a
+script cannot set it.
+
+**`Origin` is deliberately not compared against `Host`, and it is worth knowing why before somebody
+adds the check back.** Behind a proxy, `Host` is not this node's identity: rewriting it to the
+upstream address is `proxy_pass`'s default, so the browser sends `Origin: https://operator.example`
+while the node reads `Host: 127.0.0.1:8080`. The two differ on every legitimate save, and comparing
+them refuses the deployment the check exists to protect. This node has no configured public origin
+to compare against instead. There is still no in-node session either, for the reason above: a
+session would add a third thing to defend rather than replace any of these.
+
 The 401 says all of this in its body. That body is a constant, identical for a missing header and a
 wrong token alike, because a 401 that varies with what was presented is an oracle.
 
-**It has no TLS.** Not in M2. TLS modes are MON-8 and land in **M3**: terminated-TLS behind a load
-balancer, static cert/key, or ACME via certmagic, chosen per deployment rather than "TLS everywhere".
-Until then a bearer token on the control listener travels in cleartext, and so does everything
-`/api/config` returns.
+**It terminates TLS, and which of three ways is a per-listener choice** (MON-8). The public origin
+and the control listener each take a `tls` block of their own, and neither inherits the other's —
+an origin terminating at a CDN while the control listener terminates its own is a normal deployment
+rather than an exception.
 
-**So the control listener assumes a trusted management network, or a TLS-terminating proxy in front
-of it.** That is a deployment requirement, not a nice-to-have: binding `:8080` to an interface
-reachable from anywhere untrusted exposes the token and the effective configuration to anyone on the
-path. Bind it to a management interface — `listeners.control.host` takes one — or put a terminating
-proxy in front and let the node bind loopback.
+| `tls` | What the node does | What it is for |
+|---|---|---|
+| absent | Binds plaintext, exactly as it did before the block existed | A delivery origin behind a CDN or a load balancer that terminates. The common case, not a degraded one. |
+| `mode: "static"` | Loads `cert` and `keyRef` once, at bind | A certificate the deployment already manages. The key is named by reference and never appears in the document, in `/api/config`, or in an error (OPS-5). |
+| `mode: "acme"` | Obtains and renews its own certificate through certmagic | A node facing the internet directly. Needs `domains`, `storage` and `email`; the loader refuses a document missing any of them. |
+
+**TLS does not make the token optional.** SEC-1's credential is about who may call the control
+plane and the handshake is about who may read the wire; a listener that terminates its own
+certificate and has no `tokenRef` is still an unauthenticated control plane, and the loader still
+refuses one on a non-loopback address. Nothing above changes the two ways the UI is reached.
+
+**Minimum version is TLS 1.2, and HTTP/2 is negotiated rather than lost.** The one `*tls.Config`
+that wraps the socket is also the one `http.Server` is given, and it lists `h2` — `http.Server`
+configures HTTP/2 for a *nil* TLS configuration and, for a non-nil one, only when `h2` is in
+`NextProtos`, so a listener built without that line would handshake, serve, and silently speak
+HTTP/1.1 to every client that asked for h2.
+
+**`email` is not optional either, and the reason is not the obvious one.** It is the address the CA
+warns about expiry at, which is this alarm's out-of-band half — but it is *refused* rather than
+merely recommended because certmagic's synchronous obtain is an interactive one. An ACME account
+with no contact and no account in storage makes it prompt for an address on **stdin**, and a daemon
+that reads stdin at startup hangs under a supervisor on the one run that matters, its first.
+
+**Storage is not optional under `acme`, and the reason is a rate limit.** `tls.storage` is where the
+ACME account key and the issued certificate persist. A node without it writes both under whatever
+directory the process started in, finds neither on the next deploy, and **orders a new certificate**
+— so the symptom is not a failed start, it is a CA that stops answering weeks later. A restart of a
+node with storage places **no order**: the certificate is read from disk, and orders are what a rate
+limit counts. It is not silent towards the CA — ARI and OCSP stapling are left on, so a restart may
+still fetch an OCSP staple and ask for renewal information — but neither of those is rate-limited
+the way issuance is.
+
+**A control listener with no `tls` block still assumes a trusted management network, or a
+TLS-terminating proxy in front of it.** That is a deployment requirement, not a nice-to-have:
+binding `:8080` to an interface reachable from anywhere untrusted exposes the token and the
+effective configuration to anyone on the path. Bind it to a management interface —
+`listeners.control.host` takes one — put a terminating proxy in front and let the node bind
+loopback, or give the listener its own `tls` block.
+
+### A24 certificate close to expiry
+
+```promql
+fluxpackr_tls_certificate_expiry_seconds - time() < 7 * 86400
+```
+
+`for: 1h`, severity **page**.
+
+**Why this number.** It is the gap between "renewal should have happened by now" and "the handshake
+starts failing", and seven days is where that gap is widest for the certificate almost every
+deployment has. certmagic begins renewing at a third of the lifetime remaining, which on a 90-day
+certificate is 30 days out — so a certificate seven days from expiry is one whose renewal has been
+failing for three weeks, and there is no reading of that which is not an incident. Firing earlier
+would fire on the normal renewal window; firing later leaves no working day to fix it in.
+
+**Change it if your certificates are short-lived.** The threshold is stated in absolute time because
+this node does not export the issued lifetime, and a six-day certificate would sit permanently under
+seven days. If you issue anything shorter than about three weeks, set this to a third of the
+lifetime, which is the renewal window certmagic is actually working to. A `static` listener is the
+other direction: a certificate the deployment renews out of band has no renewal window here at all,
+and seven days is simply notice.
+
+**The gauge is exported for every terminating listener, `static` and `acme` alike.** That is
+deliberate. A static certificate expires too, and the process that was supposed to replace it is not
+this one — which is the case where nobody is watching.
+
+**What to do.** Read `fluxpackr_tls_renewal_failures_total{listener}` first: it is the leading
+indicator, and its value separates the two shapes of this incident. Non-zero and climbing means the
+node is asking and the CA is refusing — check the HTTP-01 path, which is the CA dialling port 80 on
+each of `tls.domains` and reaching this node's challenge port, and read certmagic's own lines in the
+node's stderr for the CA's reason. Zero means nothing is even trying: on `acme` that is a node that
+has not restarted since the certificate was issued and whose maintenance goroutine is gone, and on
+`static` it is a deployment that stopped renewing. Either way the last resort is the same — obtain a
+certificate out of band and restart the node with `mode: "static"` pointing at it, which costs one
+drain and no CA round trip.
+
+**What not to do.** Do not delete `tls.storage` to "start fresh". A node with an empty storage
+directory asks the CA for a new certificate and a new account, which is the request most likely to
+be the one the rate limit refuses, and it discards the certificate that is still valid for seven
+more days.
 
 Prometheus scrapes the control listener, so the scrape carries the token and inherits all of the
 above.
 
 ---
 
-## 10. SLOs
+## 11. SLOs
 
 Three objectives, each with the window it is measured over and the error budget that follows from
 it. All three are stated for a **single-node standalone deployment**, which is M2's only profile —
@@ -1110,7 +1393,7 @@ latency.
 
 ---
 
-## 11. Deploying the rules
+## 12. Deploying the rules
 
 ```bash
 promtool check rules deploy/alerts.yaml     # syntax and PromQL, offline

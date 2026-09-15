@@ -237,6 +237,437 @@ func ParseMetrics(body []byte) map[string]float64 {
 	return values
 }
 
+// sampleRow is one line of hack/tsfeed/sample.py's stdout: the three growth
+// series a soak gates on, at the instant the sampler read them.
+type sampleRow struct {
+	AtSeconds  float64 `json:"atSeconds"`
+	RSSMB      float64 `json:"rssMB"`
+	Goroutines int     `json:"goroutines"`
+	FDs        int     `json:"fds"`
+}
+
+// parseSamplerOutput reads sample.py's own printed columns positionally
+// (whitespace-split; every column sample.py prints is itself whitespace-free --
+// "fresh(...)" values and the trailing "lifecycle/health" column both use "/"
+// rather than a space as their internal separator) rather than re-deriving
+// RSS/goroutines/fds from /metrics directly, so the evidence in the Markdown
+// report is provably the same text sample.py's own stdout carries.
+//
+// Positional is the whole hazard, and it is why this function and its test are
+// here rather than behind `//go:build live` with the two soak lanes that call
+// it. The failure mode of every guard below is `continue`: a row that does not
+// parse is dropped silently, and a row that parses as the wrong quantity is
+// kept silently. So a column added to sample.py at or before index 7 does not
+// break this parser -- it makes the filler soak compare goroutine counts as
+// megabytes for two hours and pass. TestTheSamplerColumnsAreReadWhereSamplePy
+// PrintsThem feeds it a committed line of real sample.py output and is the only
+// thing that can see that; keep the line, and add the next column at the end.
+func parseSamplerOutput(text string) []sampleRow {
+	var rows []sampleRow
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 9 {
+			continue
+		}
+		at, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil {
+			continue // the header row, or a line sample.py never printed as data
+		}
+		rss, rssErr := strconv.ParseFloat(fields[6], 64)
+		goroutines, goroutinesErr := strconv.Atoi(fields[7])
+		fds, fdsErr := strconv.Atoi(fields[8])
+		if rssErr != nil || goroutinesErr != nil || fdsErr != nil {
+			continue
+		}
+		rows = append(rows, sampleRow{AtSeconds: at, RSSMB: rss, Goroutines: goroutines, FDs: fds})
+	}
+	return rows
+}
+
+// samplerFixture is real `hack/tsfeed/sample.py` stdout, captured verbatim on
+// 2026-09-12 against a stub control listener: the header row it prints once and
+// three data rows. It is committed rather than hand-written because a
+// hand-written line is a restatement of what this parser already believes, and
+// what is under test is exactly the disagreement between the two files.
+const samplerFixture = `     t     state restarts         fresh(v720/a-main)  dropped  refused  rssMB goroutines    fds  streams
+   0.0      LIVE        0                    1.4/0.9        0        0    2.9        187      8  running/healthy
+   1.2      LIVE        0                    1.4/0.9        0        0    2.9        187      8  running/healthy
+   2.3      LIVE        0                    1.4/0.9        0        0    2.9        187      8  running/healthy
+`
+
+func TestTheSamplerColumnsAreReadWhereSamplePyPrintsThem(t *testing.T) {
+	rows := parseSamplerOutput(samplerFixture)
+	want := []sampleRow{
+		{AtSeconds: 0.0, RSSMB: 2.9, Goroutines: 187, FDs: 8},
+		{AtSeconds: 1.2, RSSMB: 2.9, Goroutines: 187, FDs: 8},
+		{AtSeconds: 2.3, RSSMB: 2.9, Goroutines: 187, FDs: 8},
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("parsed %d rows from %d data lines of sample.py output: %+v", len(rows), len(want), rows)
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Errorf("row %d: %+v, want %+v", i, rows[i], want[i])
+		}
+	}
+	// The header is not a sample. It has the same number of fields as a data
+	// row, so nothing but the leading "t" keeps it out.
+	if got := parseSamplerOutput(strings.SplitN(samplerFixture, "\n", 2)[0]); got != nil {
+		t.Errorf("the header row parsed as %d samples: %+v", len(got), got)
+	}
+	// And the shape a column inserted before rssMB produces: every field moves
+	// one to the right, "2.9" is read where a goroutine count is expected, and
+	// the row leaves through `continue` without a word. A soak fed a whole run
+	// of these sees an empty series, not an error -- which is the cheaper half
+	// of this failure; the expensive half is a shift where every field still
+	// parses and the lane gates on the wrong quantity. Both are why the fd
+	// column goes last.
+	shifted := "   0.0      LIVE        0                    1.4/0.9        0        0      8    2.9        187  running/healthy"
+	if got := parseSamplerOutput(shifted); got != nil {
+		t.Errorf("a line with the fd column printed before rssMB parsed as %+v; "+
+			"the fd column belongs after goroutines", got)
+	}
+}
+
+// The bounds every lane that gates on growth argues against. They are one set
+// and not one per lane: `filler-soak`, the composed macOS soak and `scale-soak`
+// are asking the same question of the same three series, and a second pair of
+// numbers somewhere else is a second thing to keep honest.
+//
+// The three are argued differently, and each difference is deliberate:
+//
+//   - RSS is a proportion plus a slack rather than a number of megabytes,
+//     because a channel's working set is a function of its window and its
+//     ladder and the claim is only that churn does not grow it. It is measured
+//     between quarter means, for the reason growthSeries states.
+//   - File descriptors are an absolute delta between the same two quarter
+//     means. A count, so a proportion would say nothing; between quarters,
+//     because the node's segment files open with its ring exactly as its memory
+//     does, so the first row is no more a baseline here than it is for RSS.
+//   - Goroutines are an absolute delta between the first and last rows, which is
+//     how the milestone words the criterion and the one place this file follows
+//     a wording rather than an argument. A goroutine set is up before the first
+//     sample in a way a filled ring is not.
+//
+// Either count catching a leak needs no margin beyond this: one per cycle is
+// arithmetic in the cycle count long before a soak is up.
+const (
+	growthRSSRatio       = 1.15
+	growthRSSSlackMB     = 8.0
+	growthGoroutineSlack = 8
+	growthFDSlack        = 8.0
+
+	// growthReadableFraction is how much of a run's fd or goroutine series has
+	// to have answered for the series to be a measurement at all.
+	//
+	// It is a fraction and not zero misses. `lsof` is a process this sampler
+	// forks once a second -- seven thousand times over a two-hour soak -- and a
+	// single fork that loses to a loaded machine is a fact about that second,
+	// not about the node; the goroutine scrape can miss the same way. A tenth
+	// of a run unreadable is a different statement: the harness could not watch
+	// the thing it claims to watch, and a lane that gates on either must say so
+	// rather than pass. The misses in between are dropped from the means (fds)
+	// or from the start/end rows (goroutines) rather than counted as a count of
+	// minus one.
+	growthReadableFraction = 0.9
+)
+
+// growthSeries is what hack/tsfeed/sample.py's three series did over one run.
+//
+// The quarters are where the flatness claim is actually made, and the first row
+// is deliberately not a baseline: a channel's RAM ring is empty when it opens
+// and fills to its window over the first minute, and its segment files open with
+// it, so comparing the end of a soak against the instant the node started would
+// charge the ring's own steady state to the churn. The second quarter is past
+// that fill and still early; the last quarter is the end.
+//
+// Start/peak/end are kept beside them because they are what a reader of the
+// report wants, not because anything gates on them -- except goroutines, whose
+// claim is the plain end-against-start delta the milestone worded it as.
+type growthSeries struct {
+	Samples         int     `json:"samples"`
+	StartRSSMB      float64 `json:"startRSSMB"`
+	PeakRSSMB       float64 `json:"peakRSSMB"`
+	EndRSSMB        float64 `json:"endRSSMB"`
+	SettledRSSMB    float64 `json:"settledRSSMB"`
+	FinalRSSMB      float64 `json:"finalRSSMB"`
+	StartGoroutines int     `json:"startGoroutines"`
+	PeakGoroutines  int     `json:"peakGoroutines"`
+	EndGoroutines   int     `json:"endGoroutines"`
+	StartFDs        int     `json:"startFDs"`
+	PeakFDs         int     `json:"peakFDs"`
+	EndFDs          int     `json:"endFDs"`
+	SettledFDs      float64 `json:"settledFDs"`
+	FinalFDs        float64 `json:"finalFDs"`
+
+	// FDsUnreadable is how many samples the fd reader answered -1 for: neither
+	// /proc/<pid>/fd nor lsof could be read. Those samples are left out of every
+	// fd figure above rather than averaged in as a count of minus one.
+	//
+	// It is reported separately from the growth findings below and never folded
+	// into them, because a series of -1 is perfectly flat and means nothing at
+	// all -- the one shape a lane that gates on file descriptors must not pass.
+	// fdsMeasured is where that line is drawn; every caller asks it.
+	FDsUnreadable int `json:"fdsUnreadable"`
+
+	// GoroutinesUnreadable is how many samples the goroutine reader answered -1
+	// for: sample.py initialises the column to -1 before it scrapes /metrics and
+	// only overwrites it on a successful go_goroutines read, exactly the sentinel
+	// the fd column beside it uses. Start/Peak/EndGoroutines above are taken from
+	// the first and last samples that answered, not from rows[0] and the last
+	// row unconditionally, for the same reason FDsUnreadable's are: a miss is not
+	// a process with minus one goroutines. goroutinesMeasured is where the line
+	// is drawn for whether the series means anything at all.
+	GoroutinesUnreadable int `json:"goroutinesUnreadable"`
+}
+
+// fdsMeasured reports whether enough of this run's fd samples answered for the
+// series to mean anything. See growthReadableFraction.
+func (g growthSeries) fdsMeasured() bool {
+	return g.Samples > 0 && float64(g.Samples-g.FDsUnreadable) >= float64(g.Samples)*growthReadableFraction
+}
+
+// goroutinesMeasured is fdsMeasured for the goroutine column: whether enough
+// samples answered for Start/EndGoroutines to mean anything. See
+// growthReadableFraction.
+func (g growthSeries) goroutinesMeasured() bool {
+	return g.Samples > 0 && float64(g.Samples-g.GoroutinesUnreadable) >= float64(g.Samples)*growthReadableFraction
+}
+
+func summariseGrowth(rows []sampleRow) growthSeries {
+	if len(rows) == 0 {
+		return growthSeries{}
+	}
+	g := growthSeries{
+		Samples:         len(rows),
+		StartRSSMB:      rows[0].RSSMB,
+		PeakRSSMB:       rows[0].RSSMB,
+		EndRSSMB:        rows[len(rows)-1].RSSMB,
+		StartGoroutines: -1,
+		PeakGoroutines:  -1,
+		EndGoroutines:   -1,
+		StartFDs:        -1,
+		PeakFDs:         -1,
+		EndFDs:          -1,
+	}
+	for _, row := range rows {
+		g.PeakRSSMB = max(g.PeakRSSMB, row.RSSMB)
+		// The goroutine figures are over the samples that answered, the same
+		// way the fd figures below are. A miss is not a process with minus one
+		// goroutines, and rows[0]/rows[len-1] are not necessarily readable.
+		if row.Goroutines < 0 {
+			g.GoroutinesUnreadable++
+		} else {
+			if g.StartGoroutines < 0 {
+				g.StartGoroutines = row.Goroutines
+			}
+			g.EndGoroutines, g.PeakGoroutines = row.Goroutines, max(g.PeakGoroutines, row.Goroutines)
+		}
+		// The fd figures are over the samples that answered. A miss is not a
+		// process with minus one descriptors, and one averaged in as if it were
+		// moves every fd number in the report.
+		if row.FDs < 0 {
+			g.FDsUnreadable++
+			continue
+		}
+		if g.StartFDs < 0 {
+			g.StartFDs = row.FDs
+		}
+		g.EndFDs, g.PeakFDs = row.FDs, max(g.PeakFDs, row.FDs)
+	}
+	settled, final := rows[len(rows)/4:len(rows)/2], rows[len(rows)-len(rows)/4:]
+	g.SettledRSSMB, g.FinalRSSMB = meanOf(settled, func(r sampleRow) float64 { return r.RSSMB }), meanOf(final, func(r sampleRow) float64 { return r.RSSMB })
+	g.SettledFDs, g.FinalFDs = meanReadableFDs(settled), meanReadableFDs(final)
+	return g
+}
+
+// meanReadableFDs averages one slice's fd column over the samples that answered,
+// and is zero for a slice where none did -- which cannot produce a finding,
+// because a quarter with nothing in it can only read lower than the one before.
+func meanReadableFDs(rows []sampleRow) float64 {
+	total, read := 0.0, 0
+	for _, row := range rows {
+		if row.FDs >= 0 {
+			total, read = total+float64(row.FDs), read+1
+		}
+	}
+	if read == 0 {
+		return 0
+	}
+	return total / float64(read)
+}
+
+// meanOf averages one slice of one series. A mean rather than a single row
+// because ps reports whole kilobytes and a GC cycle moves the number between two
+// adjacent samples; one row either side of a two-hour window would be comparing
+// two GC phases.
+func meanOf(rows []sampleRow, of func(sampleRow) float64) float64 {
+	if len(rows) == 0 {
+		return 0
+	}
+	total := 0.0
+	for _, row := range rows {
+		total += of(row)
+	}
+	return total / float64(len(rows))
+}
+
+// findings is the growth verdict: one sentence per series that grew, and an
+// empty slice for a run that stayed flat. It says nothing about FDsUnreadable
+// or GoroutinesUnreadable, which every caller checks itself -- see the fields.
+func (g growthSeries) findings() []string {
+	var findings []string
+	if g.FinalRSSMB > g.SettledRSSMB*growthRSSRatio+growthRSSSlackMB {
+		findings = append(findings, fmt.Sprintf(
+			"RSS grew %.1f → %.1f MB between the settled quarter and the last one (start %.1f, peak %.1f, end %.1f)",
+			g.SettledRSSMB, g.FinalRSSMB, g.StartRSSMB, g.PeakRSSMB, g.EndRSSMB))
+	}
+	if g.goroutinesMeasured() && g.EndGoroutines > g.StartGoroutines+growthGoroutineSlack {
+		findings = append(findings, fmt.Sprintf("goroutines grew %d → %d (peak %d)",
+			g.StartGoroutines, g.EndGoroutines, g.PeakGoroutines))
+	}
+	if g.fdsMeasured() && g.FinalFDs > g.SettledFDs+growthFDSlack {
+		findings = append(findings, fmt.Sprintf(
+			"file descriptors grew %.1f → %.1f between the settled quarter and the last one (start %d, peak %d, end %d)",
+			g.SettledFDs, g.FinalFDs, g.StartFDs, g.PeakFDs, g.EndFDs))
+	}
+	return findings
+}
+
+func (g growthSeries) String() string {
+	return fmt.Sprintf("RSS %.1f→%.1f MB (peak %.1f, settled quarter %.1f, last quarter %.1f), "+
+		"goroutines %d→%d (peak %d), fds %d→%d (peak %d, settled quarter %.1f, last quarter %.1f), %d samples",
+		g.StartRSSMB, g.EndRSSMB, g.PeakRSSMB, g.SettledRSSMB, g.FinalRSSMB,
+		g.StartGoroutines, g.EndGoroutines, g.PeakGoroutines,
+		g.StartFDs, g.EndFDs, g.PeakFDs, g.SettledFDs, g.FinalFDs, g.Samples)
+}
+
+func TestAFlatRunHasNoGrowthFindingsAndEachLeakHasExactlyOne(t *testing.T) {
+	flat := make([]sampleRow, 200)
+	for i := range flat {
+		flat[i] = sampleRow{AtSeconds: float64(i), RSSMB: 120, Goroutines: 90, FDs: 44}
+	}
+	if findings := summariseGrowth(flat).findings(); len(findings) != 0 {
+		t.Errorf("a flat run reported %v", findings)
+	}
+	leaks := map[string]func(*sampleRow, int){
+		"RSS":              func(r *sampleRow, i int) { r.RSSMB += float64(i) },
+		"goroutines":       func(r *sampleRow, i int) { r.Goroutines += i },
+		"file descriptors": func(r *sampleRow, i int) { r.FDs += i },
+	}
+	for name, leak := range leaks {
+		rows := append([]sampleRow(nil), flat...)
+		for i := range rows {
+			leak(&rows[i], i)
+		}
+		findings := summariseGrowth(rows).findings()
+		if len(findings) != 1 || !strings.HasPrefix(findings[0], name+" grew") {
+			t.Errorf("one unit of %s leaked per sample reported %v", name, findings)
+		}
+	}
+}
+
+func TestAnFDSeriesNobodyCouldReadIsNotAFlatOne(t *testing.T) {
+	rows := make([]sampleRow, 200)
+	for i := range rows {
+		rows[i] = sampleRow{AtSeconds: float64(i), RSSMB: 120, Goroutines: 90, FDs: -1}
+	}
+	g := summariseGrowth(rows)
+	if g.FDsUnreadable != len(rows) {
+		t.Errorf("%d of %d samples were unreadable, want all of them", g.FDsUnreadable, len(rows))
+	}
+	if g.fdsMeasured() {
+		t.Error("a run where nothing answered counts as a measured fd series")
+	}
+	if findings := g.findings(); len(findings) != 0 {
+		t.Errorf("an unreadable fd series reported growth findings %v; it is the caller that must refuse it", findings)
+	}
+}
+
+// TestOneMissedFDSampleDoesNotSinkARunAndASustainedRunOfThemDoes is the other
+// half of the same property. `lsof` is forked once a second -- seven thousand
+// times over a two-hour soak -- and a single fork losing to a loaded machine is
+// a fact about that second. Before this, one miss in seven thousand refused the
+// whole run.
+func TestOneMissedFDSampleDoesNotSinkARunAndASustainedRunOfThemDoes(t *testing.T) {
+	rows := make([]sampleRow, 1000)
+	for i := range rows {
+		rows[i] = sampleRow{AtSeconds: float64(i), RSSMB: 120, Goroutines: 90, FDs: 44}
+	}
+	rows[500].FDs = -1
+	g := summariseGrowth(rows)
+	if !g.fdsMeasured() {
+		t.Errorf("one missed sample in %d left the fd series unmeasured", len(rows))
+	}
+	// And the miss is dropped rather than averaged in as a count of minus one,
+	// which is what would otherwise move every fd figure in the report.
+	if g.StartFDs != 44 || g.EndFDs != 44 || g.PeakFDs != 44 {
+		t.Errorf("a missed sample reached the fd figures: start=%d end=%d peak=%d", g.StartFDs, g.EndFDs, g.PeakFDs)
+	}
+	for _, unreadable := range []int{101, 500} {
+		some := append([]sampleRow(nil), rows...)
+		for i := range unreadable {
+			some[i*7%len(some)].FDs = -1
+		}
+		if summariseGrowth(some).fdsMeasured() {
+			t.Errorf("%d unreadable samples in %d still counts as a measured fd series", unreadable, len(some))
+		}
+	}
+}
+
+// TestAnUnreadableFinalGoroutineSampleDoesNotHideALeak pins the failure a real
+// three-hour soak logged: goroutines 215->-1. Taking End from rows[len-1]
+// unconditionally makes the gate `-1 > 215+8`, which is always false, so a
+// goroutine leak of any size passes with nobody the wiser. End has to come
+// from the last sample that answered, exactly as EndFDs already does.
+func TestAnUnreadableFinalGoroutineSampleDoesNotHideALeak(t *testing.T) {
+	rows := make([]sampleRow, 100)
+	for i := range rows {
+		rows[i] = sampleRow{AtSeconds: float64(i), RSSMB: 120, FDs: 44, Goroutines: 100 + i}
+	}
+	// The scrape failed on the last three samples -- the goroutine count did
+	// not actually vanish.
+	for i := len(rows) - 3; i < len(rows); i++ {
+		rows[i].Goroutines = -1
+	}
+	g := summariseGrowth(rows)
+	if g.GoroutinesUnreadable != 3 {
+		t.Fatalf("GoroutinesUnreadable = %d, want 3", g.GoroutinesUnreadable)
+	}
+	if want := rows[len(rows)-4].Goroutines; g.EndGoroutines != want {
+		t.Fatalf("EndGoroutines = %d, want the last readable sample's %d", g.EndGoroutines, want)
+	}
+	findings := g.findings()
+	if len(findings) != 1 || !strings.HasPrefix(findings[0], "goroutines grew") {
+		t.Fatalf("a goroutine count that grew from %d to %d reported %v; an unreadable final sample must not hide it",
+			rows[0].Goroutines, rows[len(rows)-4].Goroutines, findings)
+	}
+}
+
+// TestAnUnreadableFirstGoroutineSampleDoesNotManufactureALeak is the other
+// direction of the same defect. Taking Start from rows[0] unconditionally
+// makes the gate `end > -1+8` for an unreadable first sample, which almost any
+// healthy goroutine count exceeds, reporting a leak in a run that never grew
+// one. Start has to come from the first sample that answered.
+func TestAnUnreadableFirstGoroutineSampleDoesNotManufactureALeak(t *testing.T) {
+	rows := make([]sampleRow, 100)
+	for i := range rows {
+		rows[i] = sampleRow{AtSeconds: float64(i), RSSMB: 120, FDs: 44, Goroutines: 90}
+	}
+	rows[0].Goroutines = -1
+	rows[1].Goroutines = -1
+	g := summariseGrowth(rows)
+	if g.GoroutinesUnreadable != 2 {
+		t.Fatalf("GoroutinesUnreadable = %d, want 2", g.GoroutinesUnreadable)
+	}
+	if g.StartGoroutines != 90 {
+		t.Fatalf("StartGoroutines = %d, want the first readable sample's 90", g.StartGoroutines)
+	}
+	if findings := g.findings(); len(findings) != 0 {
+		t.Fatalf("a flat goroutine count with an unreadable first sample reported %v", findings)
+	}
+}
+
 type healthSampleFacts struct {
 	Live                   bool    `json:"live"`
 	AudioFreshness         float64 `json:"audioFreshnessSeconds"`

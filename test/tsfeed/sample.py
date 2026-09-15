@@ -3,7 +3,7 @@
 
   ./sample.py --pid $(cat server.pid) --duration 95 --tracks v1080,v720,a-main
 """
-import argparse, re, subprocess, time, urllib.request
+import argparse, os, re, subprocess, time, urllib.request
 
 
 def scrape(url):
@@ -12,6 +12,38 @@ def scrape(url):
             return r.read().decode()
     except Exception as e:
         return f"#ERR {e}"
+
+
+# lsof prints one header line ("COMMAND PID USER FD ...") and one line per open
+# file. An empty capture is not a process with no descriptors -- every process
+# has at least stdin -- it is lsof declining to answer, which is -1 here for the
+# same reason an unreadable /proc is: a soak that cannot see the count must not
+# read as a flat one.
+def parse_lsof(out):
+    lines = [line for line in out.splitlines() if line.strip()]
+    return len(lines) - 1 if len(lines) > 1 else -1
+
+
+# fd_count is the third growth series, beside RSS and goroutines, and it is the
+# one that catches what neither of those does: a socket or a segment file the
+# node opens per cycle and never closes moves RSS by kilobytes and goroutines not
+# at all, and shows up here as a slope (OPS-3).
+#
+# /proc first, then lsof, rather than branching on sys.platform: /proc/<pid>/fd
+# is exact and costs one readdir where it exists, and lsof is what answers on
+# Darwin. -n and -P are asked for because this runs once a second and neither
+# host nor port names are printed here.
+def fd_count(pid):
+    try:
+        return len(os.listdir(f"/proc/{pid}/fd"))
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["lsof", "-nP", "-p", str(pid)],
+                             capture_output=True, text=True).stdout
+    except Exception:
+        return -1
+    return parse_lsof(out)
 
 
 def rss_kb(pid):
@@ -44,8 +76,12 @@ def main():
     # runtime collector specifically so a soak can watch this (OPS-3): a
     # released fixed sample interval that leaks a goroutine per iteration
     # shows up here as a slope, not just a single end-of-run number.
+    # The fd column is appended *after* goroutines, and that is load-bearing:
+    # internal/live/probe_test.go's parseSamplerOutput reads these columns
+    # positionally, so a column inserted at or before "goroutines" would shift
+    # both soak lanes' readings without any of them erroring.
     print(f"{'t':>6} {'state':>9} {'restarts':>8} {'fresh(' + header + ')':>26} "
-          f"{'dropped':>8} {'refused':>8} {'rssMB':>6} {'goroutines':>10}  streams", flush=True)
+          f"{'dropped':>8} {'refused':>8} {'rssMB':>6} {'goroutines':>10} {'fds':>6}  streams", flush=True)
     while time.monotonic() - t0 < args.duration:
         t = time.monotonic() - t0
         body = scrape(args.control + "/metrics")
@@ -80,7 +116,8 @@ def main():
         lifecycle = ",".join(sorted(set(re.findall(r'"lifecycle":\s*"([^"]+)"', streams)))) or "-"
         f = "/".join(f"{fresh.get(k, float('nan')):.1f}" for k in tracks)
         print(f"{t:6.1f} {state:>9} {restarts:>8} {f:>26} {dropped:8.0f} {refused:8.0f} "
-              f"{rss_kb(args.pid)/1024:6.1f} {goroutines:10d}  {lifecycle}/{health}", flush=True)
+              f"{rss_kb(args.pid)/1024:6.1f} {goroutines:10d} {fd_count(args.pid):6d}  "
+              f"{lifecycle}/{health}", flush=True)
         time.sleep(1)
 
 

@@ -1340,21 +1340,6 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 
 // --- the soak ---------------------------------------------------------------
 
-// meanRSS averages one slice of the sampler's series. A mean rather than a
-// single row because ps reports whole kilobytes and a GC cycle moves the number
-// between two adjacent samples; one row either side of a two-hour window would
-// be comparing two GC phases.
-func meanRSS(rows []sampleRow) float64 {
-	if len(rows) == 0 {
-		return 0
-	}
-	total := 0.0
-	for _, row := range rows {
-		total += row.RSSMB
-	}
-	return total / float64(len(rows))
-}
-
 // TestAFillerChannelSoaksThroughPeriodicLoss is the milestone's two-hour soak,
 // and it is opt-in for the reason every long lane here is: a two-hour default
 // is a lane nobody runs. `make filler-soak` sets FILLER_SOAK=1 and the window.
@@ -1426,36 +1411,17 @@ func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 	if len(rows) < int(window.Seconds())/2 {
 		t.Fatalf("the sampler produced %d rows over %s, too few to be a memory series", len(rows), window)
 	}
-	startRSS, endRSS, peakRSS := rows[0].RSSMB, rows[len(rows)-1].RSSMB, rows[0].RSSMB
-	startG, endG, peakG := rows[0].Goroutines, rows[len(rows)-1].Goroutines, rows[0].Goroutines
-	for _, row := range rows {
-		peakRSS = max(peakRSS, row.RSSMB)
-		peakG = max(peakG, row.Goroutines)
-	}
-	// The two numbers the flatness claim is actually made between. The first
-	// row is not a baseline: a channel's RAM ring is empty when it opens and
-	// fills to its window over the first minute, so comparing the end of a
-	// two-hour soak against the instant the node started would charge the ring's
-	// own steady state to the churn. The second quarter is past that fill and
-	// still early; the last quarter is the end. A leak of one cursor per cycle
-	// is arithmetic in the cycle count and shows up between them.
-	settledRSS := meanRSS(rows[len(rows)/4 : len(rows)/2])
-	finalRSS := meanRSS(rows[len(rows)-len(rows)/4:])
+	growth := summariseGrowth(rows)
 
 	records := timelineRecords(t, h)
 	opened := recordsOfType(records, "filler.opened")
 	closed := recordsOfType(records, "filler.closed")
 	evidence := map[string]any{
-		"window": window.String(), "cycles": cycles,
-		"startRSSMB": startRSS, "peakRSSMB": peakRSS, "endRSSMB": endRSS,
-		"settledRSSMB": settledRSS, "finalRSSMB": finalRSS,
-		"startGoroutines": startG, "peakGoroutines": peakG, "endGoroutines": endG,
-		"fillerOpened": len(opened), "fillerClosed": len(closed), "samples": len(rows),
+		"window": window.String(), "cycles": cycles, "growth": growth,
+		"fillerOpened": len(opened), "fillerClosed": len(closed),
 	}
 	dir := h.persistReport("filler-soak", evidence)
-	t.Logf("%d cycles over %s: RSS %.1f→%.1f MB (peak %.1f, settled quarter %.1f, last quarter %.1f) over %d samples, "+
-		"goroutines %d→%d (peak %d), %d spans; evidence in %s",
-		cycles, window, startRSS, endRSS, peakRSS, settledRSS, finalRSS, len(rows), startG, endG, peakG, len(opened), dir)
+	t.Logf("%d cycles over %s: %s, %d spans; evidence in %s", cycles, window, growth, len(opened), dir)
 
 	// One span per cycle, both ends. Fewer means a cycle did not reach slate and
 	// the soak was measuring a healthy channel; more means the channel flapped.
@@ -1464,18 +1430,20 @@ func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 			cycles, len(opened), len(closed), dir)
 	}
 
-	// Flat, as the criterion words it, against bounds that are proportions
-	// rather than absolute megabytes: a channel's working set is a function of
-	// its window and its ladder, and the claim is that the churn does not grow
-	// it. A leak of one generator cursor per cycle is arithmetic in the cycle
-	// count, which either of these catches long before two hours are up.
-	if finalRSS > settledRSS*1.15+8 {
-		t.Errorf("RSS grew %.1f → %.1f MB between the settled quarter and the last one (start %.1f, peak %.1f) "+
-			"over %d cycles; evidence in %s", settledRSS, finalRSS, startRSS, peakRSS, cycles, dir)
+	// Flat, as the criterion words it, against the bounds every lane that gates
+	// on growth shares (growthSeries, probe_test.go). A leak of one generator
+	// cursor -- or one socket, or one segment file left open -- per cycle is
+	// arithmetic in the cycle count, which these catch long before two hours are
+	// up.
+	for _, finding := range growth.findings() {
+		t.Errorf("%s over %d cycles; evidence in %s", finding, cycles, dir)
 	}
-	if endG > startG+8 {
-		t.Errorf("goroutines grew %d → %d (peak %d) over %d cycles; evidence in %s",
-			startG, endG, peakG, cycles, dir)
+	// A file-descriptor series nobody could read is flat and says nothing. This
+	// lane claims to watch descriptors, so a run that could not watch them fails
+	// rather than reporting the claim.
+	if !growth.fdsMeasured() {
+		t.Errorf("the fd count was unreadable in %d of %d samples, so this run gates on two series and not three; evidence in %s",
+			growth.FDsUnreadable, growth.Samples, dir)
 	}
 	h.Close()
 }

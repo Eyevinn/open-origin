@@ -373,6 +373,7 @@ func TestReadyzAnswersTheDrainBeforeConsultingAnyChannel(t *testing.T) {
 		Clock:     clock,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:      unguardedAuth(t, io.Discard),
+		Reconcile: noReconcile,
 	})
 
 	drain.BeginDrain()

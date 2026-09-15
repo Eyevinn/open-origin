@@ -861,6 +861,19 @@ type recordingWriter struct {
 
 	// concealed is every position RecordConcealed was asked to keep.
 	concealed []api.SegmentConcealed
+
+	// advances is every call that moves a track's packaged-through watermark in
+	// the real writer — an Append or a Complete — in the order the packager made
+	// them. internal/output's segmentWriter advances on both, so this double
+	// records both, and a test about which of two tracks is advertised first can
+	// be written against the writer rather than against a live run.
+	advances []advance
+}
+
+// advance is one watermark-moving call: which track, and which grid position.
+type advance struct {
+	track api.TrackID
+	seg   int64
 }
 
 type segmentKey struct {
@@ -979,11 +992,13 @@ func (s *recordingSegmentWriter) Append(chunk []byte) error {
 	}
 	s.recorded.appends++
 	s.recorded.body.Write(chunk)
+	s.writer.advances = append(s.writer.advances, advance{track: s.track, seg: s.seg})
 	return nil
 }
 
 func (s *recordingSegmentWriter) Complete() error {
 	s.recorded.complete = true
+	s.writer.advances = append(s.writer.advances, advance{track: s.track, seg: s.seg})
 	return nil
 }
 

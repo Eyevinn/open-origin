@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -183,5 +184,56 @@ func TestSpillSeriesAreANoOpForAnUnknownChannel(t *testing.T) {
 
 	if exported := scrape(t, health); strings.Contains(exported, "ch-ghost") {
 		t.Errorf("a channel that was never registered exports a series:\n%s", exported)
+	}
+}
+
+// TestTheStoresPerTrackSeriesWithholdADerivedTrack: the five methods above are
+// the store's per-track families, and the store is name-blind — an I-frame track
+// writes partitions and packs under its own keys like any other (AD-3), so a
+// derived track reaches every one of them. MON-12 is why that is not allowed to
+// show: PKG-12's second mechanism mints one derived track per video rendition,
+// so a family that took them would double the video side of its cardinality on
+// every ladder. The packager already withholds the derived track from the health
+// rows it owns (fragmenter.reporter); these are withheld for the same reason.
+func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+	health.Channel("ch-a")
+
+	derived := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: iframe.TrackFor("v720")}
+	health.Resident(derived, 2)
+	health.PartitionEvicted(derived, 4, 15)
+	health.SpillResident(derived, 4096)
+	health.PackWritten(derived, 1, 4096)
+	health.PackRefused(derived, 2)
+
+	exported := scrape(t, health)
+	for _, line := range strings.Split(exported, "\n") {
+		if strings.Contains(line, `-iframe"`) {
+			t.Errorf("a series carries a derived track as a label value: %s", line)
+		}
+	}
+
+	// The parent still gets all five, so what is withheld is the derived name and
+	// not the family: a filter that silenced the whole of the janitor's reporting
+	// would pass the loop above and lose every series MON-12 does permit.
+	parent := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+	health.Resident(parent, 2)
+	health.PartitionEvicted(parent, 4, 15)
+	health.SpillResident(parent, 4096)
+	health.PackWritten(parent, 1, 4096)
+	health.PackRefused(parent, 2)
+
+	exported = scrape(t, health)
+	for _, want := range []string{
+		`fluxpackr_partition_resident_segments{channel="ch-a",track="v720"} 2`,
+		`fluxpackr_partition_evictions_total{channel="ch-a",track="v720"} 15`,
+		`fluxpackr_spill_resident_bytes{channel="ch-a",track="v720"} 4096`,
+		`fluxpackr_spill_packs_total{channel="ch-a",track="v720"} 1`,
+		`fluxpackr_spill_packs_refused_total{channel="ch-a",track="v720"} 1`,
+	} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("the declared track lost its series %q:\n%s", want, exported)
+		}
 	}
 }

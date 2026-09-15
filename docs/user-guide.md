@@ -64,7 +64,8 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   the milestone's headline success criterion, and it is measured, not assumed.
 - **Time-shift/DVR**: a configurable window, backed by a RAM ring that spills to local disk, with
   seek-back past the RAM ring served from the spill tier.
-- Operations: config validation and live reload (SIGHUP), graceful drain (SIGTERM), health/readiness
+- Operations: config validation, live reload (SIGHUP) and **editing the configuration over the API or
+  the operator page**, graceful drain (SIGTERM), health/readiness
   endpoints, and ~20 Prometheus metric families including the one that actually tells you a channel
   is alive (`fluxpackr_segment_freshness_seconds`).
 - **Slate/filler.** An input that stops is stood in for by generated slate on the same grid, under
@@ -118,10 +119,11 @@ Milestone 1 is the "end-to-end pipe". Inside that scope, the pipeline is real an
   measure. Both are player-side behaviours.
 - A ladder whose legs have different frame rates is served, but every variant *declares* the
   anchoring leg's rate.
-- Apple's stricter authoring-spec report (`hlsreport`) still lists one advisory this build does not
-  close: no I-frame playlist. The multivariant playlist now carries `EXT-X-INDEPENDENT-SEGMENTS`,
-  which states what the segmenter already guarantees — every segment opens on an IDR — and `LANGUAGE`
-  appears on `EXT-X-MEDIA` whenever you declare one in config. A track you declared no language for
+- Apple's stricter authoring-spec report (`hlsreport`) is down to findings that belong to the test
+  ladder rather than to the packager. The multivariant playlist carries `EXT-X-INDEPENDENT-SEGMENTS`,
+  which states what the segmenter already guarantees — every segment opens on an IDR — `LANGUAGE`
+  appears on `EXT-X-MEDIA` whenever you declare one in config, and every video rendition is named by
+  an `EXT-X-I-FRAME-STREAM-INF` (see below). A track you declared no language for
   still carries none, and that is deliberate: the placeholder `"und"` is what Apple's validator
   refuses. Gzip on playlists is no longer among the advisories either — the origin negotiates it,
   section 8. Also, for about three seconds after a channel opens, the multivariant playlist has no
@@ -288,6 +290,8 @@ Three rules worth knowing before they surprise you:
 
 - **Track names are storage keys.** They appear in every segment URL. Two inputs may not declare the
   same track name — that would be two byte streams competing for one key, and the channel refuses it.
+  For the same reason a name ending in `-iframe` is refused outright: that is how the node names the
+  I-frame track it derives from each video rendition, below.
 - **Bandwidths are floors, not truth.** HLS requires the declared `BANDWIDTH` to be the real peak,
   so manifests state `max(what you declared, what the segments actually weighed)`.
 - **`startPolicy: "strict"`** (the default): at startup, a declared track whose input never arrives
@@ -302,6 +306,46 @@ pre-flight a document without applying it:
 ```sh
 curl -X POST --data-binary @mychannels.cue localhost:8080/api/config/validate
 ```
+
+**Editing without touching the file** is the third move, and it is the one the operator page uses.
+Five `/api/config` routes replace the document, or one channel, or one template — each a transaction
+pinned with `If-Match`, each validating the whole resulting document before anything is written,
+each answering with the per-channel plan. Section 8 has the routes, the `ETag` handshake and the
+rule about which file a transaction writes.
+
+### Scrubbing: the I-frame playlist you did not configure
+
+Every video rendition you declare is published beside a second, derived track, and there is no field
+for it because there is no decision to make: its segment at each grid position holds that position's
+first picture — a keyframe, because every segment opens on one — and nothing else. The HLS ladder
+names it with an `EXT-X-I-FRAME-STREAM-INF`, and a player uses it to paint the frames a viewer sees
+while dragging the scrub bar. It is what Apple's authoring specification asks for, and without it
+`hlsreport` records a Must Fix.
+
+What you can see of it:
+
+- **One more track name per video rendition**, spelled `v1080-iframe` beside `v1080`. It appears in
+  the delivery URL space exactly as any track does — `…/hls/v1080-iframe.m3u8`,
+  `…/{configID}/v1080-iframe/{number}.m4s` — so a CDN needs no new rule and the origin has no new
+  route.
+- **One more init and one more key namespace per rendition**, and twice as many video segment
+  *objects*. The bytes are small — one picture rather than a position, measured at about 7% of the
+  parent's segment on a 2 s grid — but if you size storage by object count rather than by bytes,
+  count it.
+- **No `AVERAGE-BANDWIDTH` on its `EXT-X-I-FRAME-STREAM-INF`**, where every ordinary variant carries
+  one. That attribute is the *average* segment bit rate rather than a ceiling, and a multivariant
+  playlist is read once at startup — so the only figure the origin could state is the mean of the
+  first segment or two, kept for the rest of the session. One keyframe per position is a noisy
+  enough sample that Apple's validator measured that frozen mean 10.88% out over five minutes.
+  `BANDWIDTH` is there, and being an upper bound it is the number a player scrubbing needs.
+- **Nothing in `/api/streams`, nothing in the metrics, and nothing in readiness.** A derived track
+  is not a track a viewer plays end to end, so it raises no freshness series, no filled counter and
+  no state of its own: a channel's health is decided by the renditions you declared. Its playlist
+  carries the same `EXT-X-GAP` and `EXT-X-DISCONTINUITY` markers its parent's does, from the same
+  rows, so the two documents never disagree about which positions exist.
+- **Nothing in DASH.** There is no trick-mode AdaptationSet: DASH's signalling for this is a
+  different mechanism, and publishing a rung that decodes as one picture every two seconds would be
+  worse than publishing nothing.
 
 ### Colour in the manifests, and what you cannot configure
 
@@ -827,7 +871,12 @@ segment is stored whole the way every other segment carrying real content is.
   A Dolby track whose `dac3` or `dec3` record differs in **any** of those fields is refused by name
   rather than filled, and that is deliberate rather than a gap. AAC is different: a silent AAC-LC
   frame of the right channel count is decodable silence for any AAC-LC stream, so the channel count
-  is the whole question there. A Dolby record says much more, and all of it is stated once in the
+  is the whole question there — and it is the only form the question takes, because an ADTS header
+  declaring anything but mono or stereo (0, which defers the layout to a `program_config_element` and
+  so states no count at all, and 3 through 7, the multichannel layouts no silence frame is committed
+  for) is refused at the demux, costing one dropped unit and the `a transport packet on this input
+  could not be demuxed` WARN and opening no Configuration, so a channel count reaches the generator
+  only as 1 or 2 (#148). A Dolby record says much more, and all of it is stated once in the
   init that the live media and the slate share — so a frame at a different `bit_rate_code` is a
   different number of bytes at the same rate, and a frame at a different `acmod` or `lfeon` carries
   a different set of channels than the init describes. Either one is a fragment the player's decoder
@@ -1330,7 +1379,7 @@ refuses a window too short to hold two cycles.
 
 | Port | Purpose | Endpoints |
 |---|---|---|
-| `:8080` (control) | operators only | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `/` (the UI), `/ui.css`, `/preview.jpg` |
+| `:8080` (control) | operators only | `/healthz`, `/readyz`, `/metrics`, `/api/streams`, `/api/config`, `POST /api/config/validate`, `PUT /api/config`, `PUT\|DELETE /api/config/channels/{id}`, `PUT\|DELETE /api/config/templates/{id}`, `/` (the UI), `/ui.css`, `/preview.jpg`, `POST /config/channels/{id}`, `POST /config/templates/{id}` (the UI's own forms) |
 | `:8081` (public) | players/CDN only | `/channels/{ch}/hls/index.m3u8`, `/channels/{ch}/hls/{track}.m3u8`, `/channels/{ch}/dash/manifest.mpd`, `/channels/{ch}/dash/timeline.mpd`, `/channels/{ch}/{configID}/{track}/init-{v}.mp4`, `…/{number}.m4s`, `…/time/{time}.m4s` |
 
 **Compression on the public port is negotiated, and only for the documents.** A player or CDN that
@@ -1363,12 +1412,139 @@ written, so its length is not known until it is complete — and a `HEAD` states
 rather than waiting for the segment to finish in order to have a number to print. Init segments and
 all four manifests do carry a length.
 
+**The five mutating API routes are transactions**, and every one of them requires `If-Match`. Take
+the `ETag` off `GET /api/config`, send it back, and the node either applies the whole document or
+refuses it entirely: a document that does not validate reaches neither the file nor the running
+channels, and the response body is the per-channel plan — which channels restart, which update, and
+which were not touched. A stale `If-Match` is a 412 carrying the current tag, so an operator who
+lost a race retries rather than overwrites.
+
+**Which file gets written.** A node's configuration is a precedence chain — built-in defaults, then
+whatever files and flags you gave it — and a transaction has to write exactly one of them. The rule
+is: if the chain holds **one** file, that file is the writable one; if it holds several, exactly one
+must be marked writable. None marked, or two, and the node refuses to write at all and names the
+files — `this node has no configuration document it may write`, with the reason. A source that is
+not a file cannot be the writable one whatever it is marked.
+
+Two consequences worth knowing. The document that is written back is **your own CUE**, not the
+effective rendering — your comments, your templates and your field order survive an edit made through
+the API or the page. And the write is atomic: a temp file in the same directory, then a rename, so a
+reader sees one document or the other and never a mixture.
+
+**The UI edits too**, through the same transaction. Open a channel, follow *edit*, and what is in
+the textarea is the operator's own CUE — the channel's declaration as the file holds it, not the
+effective rendering, so a channel built from a template still says so and the template is editable
+in its own right. The save is refused whole exactly as the API's is, and the form is redrawn with
+the errors beside it and nothing written. The delete is a button and never a link, because a link
+preloader would delete a channel.
+
 **Opening the UI.** Everything on `:8080` except `/healthz` needs the bearer token when one is
-configured, and that includes the UI page, its stylesheet and its thumbnails. A browser cannot supply
+configured, and that includes the UI page, its stylesheet, its thumbnails and its forms. A browser cannot supply
 a bearer token on its own — there is no login page and no `?token=` — so either bind the control
 listener to loopback with no token and reach it directly or over a port-forward, which is the
 default, or put a proxy in front that authenticates you and sets the `Authorization` header. The 401
-you get otherwise says so. `docs/runbook.md` section 9 is the full posture.
+you get otherwise says so, and the page's forms post back through whichever of the two delivered the
+page. `docs/runbook.md` section 10 is the full posture.
+
+The proxy is not the only way to get TLS on this listener any more: the control listener can
+terminate its own, in either of the two modes below. That answers confidentiality; it does not
+answer authentication, and a browser still cannot send a bearer token on its own.
+
+### TLS: three modes, and the first one is no TLS
+
+Either listener can terminate TLS, and they choose independently — a `tls` block hangs off the
+listener, not off the node. There are three modes and the first is the absence of the block:
+
+| Mode | What you write | When it is right |
+|---|---|---|
+| **(a) plaintext** | no `tls` block at all | a delivery origin behind a CDN that terminates TLS, and a control listener on loopback or behind a management proxy. This is the default and for the public port it is usually the correct answer. |
+| **(b) static** | `mode: "static"`, a `cert` path and a `keyRef` | the certificate is already managed — by the platform, by cert-manager, by whatever writes secrets into the container |
+| **(c) acme** | `mode: "acme"`, `domains`, `email`, `storage` | the node faces the internet directly and should obtain and renew its own certificate |
+
+```cue
+listeners: control: {
+    host: "0.0.0.0"
+    port: 8080
+    auth: {mode: "bearer", tokenRef: {env: "FLUXPACKR_CONTROL_TOKEN"}}
+    tls: {
+        mode:    "static"
+        cert:    "/etc/fluxpackr/tls/fullchain.pem"
+        keyRef: {file: "/etc/fluxpackr/tls/privkey.pem"}
+    }
+}
+```
+
+The certificate path is a path because a certificate is not a secret — it is the half of the pair
+handed to every client that connects. The key is a `#SecretRef`, the same shape as the bearer token,
+so it is never a literal in the document.
+
+ACME asks for four fields and refuses without three of them:
+
+```cue
+listeners: public: {
+    host: "0.0.0.0"
+    port: 443
+    tls: {
+        mode:    "acme"
+        domains: ["origin.example.com"]
+        email:   "ops@example.com"
+        storage: "/var/lib/fluxpackr/acme"
+    }
+}
+```
+
+- **`email` is required**, and the reason is not politeness. The ACME client prompts on **stdin** for
+  a contact address it does not have, so a node started under a supervisor with a terminal attached
+  would hang at startup instead of binding — a refusal at load is the only safe answer. The address
+  is also where the CA sends expiry warnings.
+- **`storage` must survive restarts** and be absolute. It holds the account key and the issued
+  certificates; a node that loses it asks a rate-limited CA for a new certificate on every deploy.
+  A node that still has a valid certificate there serves it without talking to the CA at all.
+- **`domains` must be resolvable to this node**, and the challenge is HTTP-01 only. The CA dials
+  port 80. If something in front forwards 80 to a port an unprivileged process can take, name that
+  port in `challengePort`.
+- `directory` points the node at a different ACME directory — a staging endpoint while you work out
+  a rate-limit budget, or a private CA.
+
+**The metrics**, labelled by listener and by nothing else.
+`fluxpackr_tls_certificate_expiry_seconds` comes with both (b) and (c) — alert on it; the runbook
+argues the threshold. `fluxpackr_tls_renewal_failures_total` comes with **(c) only**: it counts
+certificates this node could not obtain or renew, and a static listener never tries, so the family
+has no child on a node that terminates only with (b). A plaintext node exports neither.
+
+**TLS does not make the token optional.** A listener that terminates TLS and has no bearer token is
+still a control plane anyone who can route to it may read. The two settings answer different
+questions — TLS says who may *see* the traffic, `auth` says who may *send* it — and the node's
+startup refusal for a non-loopback bind with no token is unchanged by a `tls` block.
+
+### How many channels a node takes
+
+Two numbers, both on `node`, and a channel has to pass both:
+
+```cue
+node: {
+    maxChannels: 50   // the default
+    maxUnits:    700  // the default
+}
+```
+
+`maxChannels` counts. `maxUnits` prices, because channels are not uniform — a four-rung HDR ladder
+behind three inputs is one channel exactly as a single-track SD channel is, and the difference
+between them is the difference between a node that is comfortable and one that is thrashing. Each
+channel is weighed from its declaration alone: a floor per channel, a term per track bucketed by the
+bandwidth it declares, a term per input bucketed by transport. The weight table is in
+`docs/runbook.md` section 9 and is generated from the constants, so it cannot drift from them.
+
+A channel that does not fit is **refused, not admitted and left to degrade**, and the refusal says
+which gate it hit — `at_capacity` when the slots are full, `over_budget` when there is a slot free
+and not enough budget. `over_budget` carries its arithmetic: what this channel weighs, what is
+already used, and the ceiling. The rest of the node keeps serving; nothing running is disturbed.
+
+The defaults are sized so that a node of **reference channels** — one HD video rendition, one audio
+track, one UDP input, fourteen units — reaches both gates at the same channel. A node of heavier
+channels reaches the budget first, which is the point. Watch `fluxpackr_node_units_used` against
+`fluxpackr_node_units_budget` — the budget gauge is read from the live configuration at scrape time,
+so it follows a SIGHUP — and the runbook argues when to raise which gate.
 
 The metrics to alert on, in order of usefulness:
 

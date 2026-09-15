@@ -4,6 +4,9 @@
 # claim: each segment declares the decode time of the sample that opens it, so
 # tfdt(N+1) is tfdt(N) plus the durations between them. Video lands on d·N
 # exactly (an IDR on every boundary); audio does not, and must not pretend to.
+#
+# v720-iframe is PKG-12's derived track: one sample per position, so its byte
+# count is a picture rather than a position and its tfdt is its parent's.
 # track    segment  bytes    tfdt  gridStart
 a-main   893352600  17753  85761849600000 85761849600000
 a-main   893352601  18172  85761849696256 85761849696000
@@ -12,3 +15,6 @@ a-main   893352603    143  85761849888768 85761849888000
 v720     893352600 302072 428809248000000 428809248000000
 v720     893352601 272983 428809248480000 428809248480000
 v720     893352602 248796 428809248960000 428809248960000
+v720-iframe 893352600  21299 428809248000000 428809248000000
+v720-iframe 893352601  18366 428809248480000 428809248480000
+v720-iframe 893352602  16953 428809248960000 428809248960000

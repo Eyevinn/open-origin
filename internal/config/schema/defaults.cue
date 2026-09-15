@@ -69,6 +69,18 @@ node: {
 	// /api/streams instead of from the load average.
 	maxChannels: 50
 
+	// Fifty reference channels, priced by internal/hub/cost.go: one HD video
+	// rendition, one audio track and one UDP input each, plus the per-channel
+	// floor — fourteen units apiece. So a node of the shape maxChannels above is
+	// sized for meets both gates at the same channel, and a node of heavier ones
+	// — ladders, several inputs — meets this gate first, which is the whole
+	// point of pricing a channel rather than counting it (OPS-1).
+	//
+	// This number is derived and not chosen: the weights are provisional until
+	// task #147 calibrates them, and TestTheDefaultBudgetIsFiftyReferenceChannels
+	// in internal/hub fails if this line and cost.go stop agreeing.
+	maxUnits: 700
+
 	// The numbers matter less than the two properties: the delay is a pure
 	// function of the attempt count (no jitter), and the storm limit is
 	// terminal.

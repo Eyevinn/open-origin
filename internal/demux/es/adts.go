@@ -21,6 +21,25 @@ const (
 	// either would defer the refusal until a reconfiguration reaches the
 	// packager, turning hostile input into a channel restart (ING-12).
 	maxAACSampleEntryRate = 1<<16 - 1
+
+	// minAACChannelConfiguration and maxAACChannelConfiguration bound the
+	// three-bit channel_configuration to the layouts this node carries end to
+	// end, which is mono and stereo.
+	//
+	// The ceiling is the slate's rather than the packager's. describeAAC copies
+	// whatever count the AudioSpecificConfig declares into the mp4a sample entry,
+	// so 3 through 7 — 7 being 7.1 — would be described faithfully and would play,
+	// and that is exactly what makes admitting one dangerous: internal/slate
+	// commits one silence frame per channel configuration and has committed 1 and
+	// 2 (GEN-3), so such a track runs until the first outage and then has no
+	// filler. The refusal has to be taken here or not at all.
+	//
+	// The floor is 0, which is not a count. It defers the layout to a
+	// program_config_element inside the raw data block, so the header declares
+	// nothing about it, encodeAudioSpecificConfig copies the nothing, and the
+	// sample entry and the playlist's CHANNELS both describe a zero-channel track.
+	minAACChannelConfiguration = 1
+	maxAACChannelConfiguration = 2
 )
 
 // samplesPerBlock is one AAC raw data block. An ADTS header may declare several
@@ -134,6 +153,15 @@ func validateADTSForM1(header adtsHeader) error {
 	if header.sampleRate > maxAACSampleEntryRate {
 		return fmt.Errorf("es: an AAC sampling frequency of %d Hz does not fit M1's mp4a sample entry",
 			header.sampleRate)
+	}
+	if header.channels < minAACChannelConfiguration || header.channels > maxAACChannelConfiguration {
+		// Nothing bounded this field, so a corrupted header reading as six
+		// channels was copied into the AudioSpecificConfig, differed from the
+		// announced one, and opened an epoch — a Configuration for a 5.1 track
+		// nobody fed and the slate cannot fill. The consequence arrived later and
+		// somewhere else, as a WARN about a missing silence frame (#148, ING-12).
+		return fmt.Errorf("es: an AAC channel_configuration of %d is neither mono nor stereo, which are the only two M1 packages and the only two its slate can fill",
+			header.channels)
 	}
 	return nil
 }

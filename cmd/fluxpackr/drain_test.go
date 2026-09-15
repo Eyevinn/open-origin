@@ -52,7 +52,7 @@ func TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran(t *testing.T) {
 	})
 
 	cfg := drainOnly(t, 50*time.Millisecond)
-	listeners, err := output.Bind(cfg.Listeners, http.NewServeMux(), public)
+	listeners, err := output.Bind(output.BindOptions{Listeners: cfg.Listeners, Control: http.NewServeMux(), Public: public})
 	if err != nil {
 		t.Fatalf("Bind: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestAnOverrunBehindAnOverrunIsStillReported(t *testing.T) {
 	delivery, control := make(chan struct{}), make(chan struct{})
 
 	cfg := drainOnly(t, 50*time.Millisecond)
-	listeners, err := output.Bind(cfg.Listeners, blocking(control), blocking(delivery))
+	listeners, err := output.Bind(output.BindOptions{Listeners: cfg.Listeners, Control: blocking(control), Public: blocking(delivery)})
 	if err != nil {
 		t.Fatalf("Bind: %v", err)
 	}

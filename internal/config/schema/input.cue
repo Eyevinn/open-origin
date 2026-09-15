@@ -43,6 +43,12 @@ package schema
 	// name is a storage-key component: it appears in every segment URL and every
 	// store key for this track, so it is operator-chosen and stable and is never
 	// derived from stream contents.
+	//
+	// One spelling is unavailable: a name ending in `-iframe` is refused, because
+	// that is how the packager names the I-frame track it derives from every video
+	// rendition (PKG-12), and two writers on one storage key is not a diagnosable
+	// failure. The refusal lives in Go rather than here so the message can say
+	// which track and why.
 	name: string & !=""
 
 	// kind is how demuxed PIDs map onto declared tracks.
