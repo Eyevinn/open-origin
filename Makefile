@@ -36,6 +36,12 @@ LIVE_CORRUPTION_SECONDS ?= 48
 # this full window. Keep ordinary `make live` short; the soak target derives
 # both the scenario duration and go test's deadline from this one knob.
 LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
+
+# drift-soak's knobs: an hour each way at the criterion's 50 ppm, and no feed
+# unless one is named (each lane then generates its own).
+LIVE_DRIFT_SECONDS ?= 3600
+LIVE_DRIFT_PPM ?= 50
+LIVE_DRIFT_FEED ?=
 # The always-on channel's own soak window (GEN-7). 7200 is the milestone's own
 # criterion; the scenario derives its cycle count from it and refuses a window
 # too short to hold two, so a shortened run says so rather than passing on one
@@ -123,7 +129,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak scale-soak scale-load live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
+.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak scale-soak scale-load live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, and the conformance-verdict tests — the one command CI
@@ -169,20 +175,47 @@ cover:
 ## stream, and HLS's EXT-X-PROGRAM-DATE-TIME tag, which is a wire literal in
 ## internal/hls and three goldens (CONTEXT.md: since the timeline says
 ## `programme`, the spelling is the only thing separating the schedule entry from
-## the multiplex), pkg/api's two requirement-ID allowlist copies agree, and the
-## control plane's credential comparison in internal/monitor/auth.go stays
-## constant-time (MON-10, SEC-1). Each is a grep; the property is the contract.
+## the multiplex), pkg/api's two requirement-ID allowlist copies agree,
+## github.com/abema/go-mp4 is never imported, and the two credential comparisons
+## — the control plane's in internal/monitor/auth.go and the contribution
+## stream key's in internal/ingest/ertmp.go — stay constant-time (MON-10, SEC-1).
+## Each is a grep; the property is the contract.
 ##
-## The auth rule is here because its property is the one kind a test cannot see.
-## Swapping subtle.ConstantTimeCompare for bytes.Equal over the same two digests
-## leaves every test in this repository green — constant time is a timing
-## property, and Go's testing cannot observe a nanosecond on a loaded machine
-## (#65; the mutation register in docs/internal/m2-operability-verification.md
-## has the round it survived). So the guard is a gate instead of a test. It
-## reads one named file rather than the tree, so NOT_REPOSITORY_CONTENT does not
-## apply to it; the cost is that the guard travels with the file's name, which
-## is why the last of its three checks is fail-closed — a Verify this grep
-## cannot find is a Verify that fails the rule.
+## The go-mp4 rule is here and not in api-deps because api-deps cannot see it.
+## api-deps reads `go list -deps ./pkg/api` and nothing else, and go-mp4 is not
+## reachable from pkg/api at all: it arrives as a *direct require of gortmplib*
+## (gortmplib@v1.0.2/go.mod) and therefore lands in our go.mod as an indirect,
+## where no gate this repository had would notice an import of it appearing in a
+## file. This tree already has one MP4 library — Eyevinn/mp4ff — and it is the
+## one every init segment, every fragment and every golden is written by
+## (m3-contribution's dependency row). A second one reached transitively is a
+## graph fact we accept; a second one *imported* is two box vocabularies, two
+## sets of allocation bounds and two answers to "what does this init say", which
+## is the question #100's four allocation fixes were about. So the rule refuses
+## the import and not the module: the require stays and the `import` never
+## appears. It greps *.go under NOT_REPOSITORY_CONTENT and excludes go.mod and
+## go.sum by reading only Go files, which is what lets the require it names in
+## go.mod coexist with the refusal.
+##
+## The credential rules are here because their property is the one kind a test
+## cannot see. Swapping subtle.ConstantTimeCompare for bytes.Equal over the same
+## two digests leaves every test in this repository green — constant time is a
+## timing property, and Go's testing cannot observe a nanosecond on a loaded
+## machine (#65; the mutation register in
+## docs/internal/m2-operability-verification.md has the round it survived). So
+## the guard is a gate instead of a test. It reads named files rather than the
+## tree, so NOT_REPOSITORY_CONTENT does not apply to it; the cost is that the
+## guard travels with each file's name, which is why the last check per file is
+## fail-closed — a comparison function this grep cannot find is a comparison
+## that fails the rule.
+##
+## internal/ingest/ertmp.go is the second file, and it is the reason this rule's
+## own residual paragraph asked to be extended. An Enhanced RTMP stream key is a
+## bearer credential exactly as a control-plane token is — whoever has it can
+## publish to the channel — and the door compares it once, in routeForKey, over
+## every candidate on the app with no early exit on the match. A `==` or a
+## bytes.Equal there passes every test in this repository and leaks the key a
+## byte at a time to a peer on a low-latency path.
 ##
 ## All three checks read the comment-stripped text, and the third one has to:
 ## reading the raw file let a comment naming subtle.ConstantTimeCompare satisfy
@@ -190,12 +223,18 @@ cover:
 ## most likely artefact of exactly the refactor this rule exists to stop (found
 ## in review of PR #118, 2026-09-11, and the reason this line is here).
 ##
-## Two residuals it does not close, stated rather than implied. A comparison
-## moved out of Verify into a helper this file does not name is caught only by
-## the third check, so keep the call inside Verify. And a length test before the
-## constant-time call — `if len(presented) != n` — reintroduces a timing oracle
-## that no grep here refuses; the digests are fixed-length, so there is nothing
-## legitimate to length-test, and a reviewer who sees one should refuse it.
+## Three residuals it does not close, stated rather than implied. A comparison
+## moved out of Verify (or out of routeForKey) into a helper this file does not
+## name is caught only by the per-file fail-closed check, so keep each call
+## inside the named function. A length test before the constant-time call —
+## `if len(presented) != n` — reintroduces a timing oracle that no grep here
+## refuses; the control plane's digests are fixed-length, so there is nothing
+## legitimate to length-test there, and a reviewer who sees one should refuse it.
+## And on the stream key that residual cannot be closed at all rather than
+## merely not being closed: a stream key is variable-length by nature, so
+## subtle.ConstantTimeCompare's own length check is itself a length oracle. The
+## answer is the one ertmp.go states — a key's length is not its value — and not
+## a grep.
 ##
 ## NOT_REPOSITORY_CONTENT is what the recursive spelling grep below must not
 ## read. Every entry is gitignored, and `grep -r .` walks a gitignored tree just
@@ -233,6 +272,26 @@ conventions:
 		echo "$$anglicised"; fail=1; }; \
 	[ "$$(grep -h 'notRequirements = \[\]string' pkg/api/freeze_test.go pkg/api/gen.go | sort -u | wc -l | tr -d ' ')" = 1 ] || { \
 		echo "pkg/api's two notRequirements copies disagree"; fail=1; }; \
+	gomp4=$$(grep -rIn 'github.com/abema/go-mp4' --include='*.go' $(NOT_REPOSITORY_CONTENT) . || true); \
+	[ -z "$$gomp4" ] || { \
+		echo "github.com/abema/go-mp4 is a forbidden import; this tree's MP4 library is Eyevinn/mp4ff."; \
+		echo "It is a transitive require of gortmplib and api-deps cannot see it, which is why this is a rule:"; \
+		echo "$$gomp4"; fail=1; }; \
+	keyguard=internal/ingest/ertmp.go; \
+	keycode=$$(sed 's|//.*||' $$keyguard); \
+	keyfn=$$(printf '%s\n' "$$keycode" | awk '/^func \(d \*ertmpDoor\) routeForKey\(/,/^}/'); \
+	printf '%s\n' "$$keyfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
+		echo "$$keyguard: ertmpDoor.routeForKey does not call subtle.ConstantTimeCompare (#65)"; fail=1; }; \
+	keyloose=$$(printf '%s\n' "$$keyfn" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
+	[ -z "$$keyloose" ] || { \
+		echo "$$keyguard: routeForKey compares with a variable-time helper; a stream key is a bearer credential (#65, OPS-5):"; \
+		echo "$$keyloose"; fail=1; }; \
+	keyeq=$$(printf '%s\n' "$$keycode" | grep -inE '(streamkey|presented|candidate\.key)' \
+		| grep -E '[!=]=|bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' \
+		| grep -v 'subtle\.ConstantTimeCompare' | grep -vE '[!=]=[[:space:]]*(""|nil|0|1)' || true); \
+	[ -z "$$keyeq" ] || { \
+		echo "$$keyguard compares a stream key with == or a variable-time helper; use subtle.ConstantTimeCompare (#65):"; \
+		echo "$$keyeq"; fail=1; }; \
 	authguard=internal/monitor/auth.go; \
 	authcode=$$(sed 's|//.*||' $$authguard); \
 	looseeq=$$(printf '%s\n' "$$authcode" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
@@ -302,6 +361,29 @@ live-corruption-soak: build
 		LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(LIVE_CORRUPTION_SOAK_SECONDS) + 300 ))s ./internal/live \
 		-run '^TestACommittedCorruptionPlanNeverRestartsTheChannel$$'
+
+## drift-soak: TIME-5's clock-skew lanes. A source clock LIVE_DRIFT_PPM out
+## (default 50, the criterion's number, taken as a magnitude) for
+## LIVE_DRIFT_SECONDS each way (default 3600), then the +1 % lane, one at a
+## time. The Go deadline follows the same knob plus ten minutes, so the three
+## lanes and the feed generation between them are not killed by go test's
+## 10-minute default.
+##
+## It is its own target and not part of `make live` because an hour is what
+## these lanes need: the correction's filter and slope window take
+## timing.DriftCorrectionWarmUp units to come in — 696 s at 25 fps — and at the
+## tens of ppm a real clock drifts by, one frame of drift takes thirteen
+## minutes to accumulate. A three-minute version of this asserts a count of
+## zero against a count of zero, and the first one written did.
+##
+## LIVE_DRIFT_FEED names a pre-generated transport stream muxed at tsfeed's own
+## 1.5 Mbit/s; without it each lane generates its own, which is ~700 MB for an
+## hour. NEEDS FFMPEG.
+drift-soak: build
+	@command -v ffmpeg >/dev/null || { echo "make drift-soak needs ffmpeg"; exit 1; }
+	@command -v python3 >/dev/null || { echo "make drift-soak needs python3"; exit 1; }
+	@case "$(LIVE_DRIFT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_DRIFT_SECONDS must be a positive integer"; exit 2;; esac
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) 		LIVE_DRIFT_SECONDS=$(LIVE_DRIFT_SECONDS) LIVE_DRIFT_PPM=$(LIVE_DRIFT_PPM) 		LIVE_DRIFT_FEED=$(LIVE_DRIFT_FEED) 		go test -tags live -count=1 -v -parallel 1 		-timeout $$(( 2 * $(LIVE_DRIFT_SECONDS) + 600 ))s ./internal/live 		-run '^TestA(Fast|Slow)SourceClockIsAbsorbedInContentAndNeverMovesTheGrid|TestAOnePercentSourceClockIsNotAStepBreakAndIsNotCorrected$$'
 
 ## filler-soak: the always-on channel under periodic input loss for
 ## FILLER_SOAK_SECONDS (default 7200s, the milestone's own criterion), with RSS

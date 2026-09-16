@@ -330,6 +330,9 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 	reporter := health.Channel("ch-a")
 
 	reporter.IngestClockSkew("v720", 125*time.Millisecond)
+	// The slope beside the distance (TIME-5): a source clock 50 ppm fast, which
+	// the seconds gauge above cannot express and which no rescaling of it is.
+	reporter.IngestClockSkewPPM("v720", 50)
 	reporter.AVDrift(42 * time.Millisecond)
 	reporter.IngestJitter("hi", 7*time.Millisecond)
 	reporter.Reordered("hi", 3)
@@ -338,6 +341,7 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 	exported := scrape(t, health)
 	wants := []string{
 		`fluxpackr_ingest_clock_skew_seconds{channel="ch-a",track="v720"} 0.125`,
+		`fluxpackr_ingest_clock_skew_ppm{channel="ch-a",track="v720"} 50`,
 		`fluxpackr_av_drift_seconds{channel="ch-a"} 0.042`,
 		`fluxpackr_ingest_jitter_seconds{channel="ch-a",input="hi"} 0.007`,
 		`fluxpackr_ingest_reordered_packets_total{channel="ch-a",input="hi"} 3`,

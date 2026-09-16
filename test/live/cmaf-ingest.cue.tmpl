@@ -1,0 +1,46 @@
+// A CMAF-Ingest channel for the live harness: one contribution door, one input,
+// and the two tracks both of the lane's feeders produce (ING-14).
+//
+// The track names are the muxer's and not an aesthetic choice. Both feeders name
+// their objects from a DASH $RepresentationID$ — hack/cmafposter reads one
+// directory per track and ffmpeg's dash muxer templates the same value — so
+// declaring stream0 and stream1 is what makes one path routable by both without
+// the receiver guessing. A track name is a storage-key component, so it is
+// declared here and never derived from the wire.
+//
+// The door has no tls block, which is mode (a): plaintext, which is what a
+// CDN-fronted or in-datacentre contribution door wants and what the harness can
+// drive without a certificate. The TLS wrap is the door's and is exercised by the
+// pair's own scenarios.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	cmafIngest: {
+		host: "127.0.0.1"
+		port: @CMAF_INGEST_PORT@
+
+		// readTimeout is the one field an operator has to think about on this
+		// door, and the lane is where that shows: a long-running chunked POST
+		// is read over the length of the stream, so a readTimeout of the
+		// pair's default would close a healthy encoder's connection
+		// mid-stream. Zero is no timeout, which is what a connection an
+		// encoder intends to hold open for hours needs.
+		readTimeout: "0s"
+		auth: mode: "none"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: contribution: {
+		address: {transport: "cmaf-ingest", path: "/live/ladder"}
+		tracks: [
+			{name: "stream0", kind: "video", bandwidth: 3000000},
+			{name: "stream1", kind: "audio", bandwidth: 128000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}

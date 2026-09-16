@@ -15,15 +15,22 @@
 //     the only edge in the pipeline where loss is permitted, and the next one
 //     down must not (NFR-3, ING-11).
 //
-// It also owns the composition of a channel's source. One branch per input reads
-// its socket and runs its own demux session, and a merge goroutine fans the
-// branches into the single access-unit stream internal/hub supervises. That is
-// this package's because api.MediaUnit — an access unit — is the only currency on
-// a hub edge, so a hub-level demux transform would have to smuggle transport bytes
-// through a payload field. It is also where the blast radius is set: a branch that
-// loses its group redials without touching anything shared, so a dropped input
-// leaves the channel running degraded on its remaining tracks rather than
-// restarting it (ADR-0012).
+// It also owns the composition of a channel's source. One branch per input is
+// one api.IngestSource — the shared lifecycle around a small producer seam with
+// two shapes, a datagram reader whose payloads go to a demux session and an
+// access-unit producer with no transport stream in the path (seam.go) — and a
+// merge goroutine fans the branches into the single access-unit stream
+// internal/hub supervises. That is this package's because api.MediaUnit — an
+// access unit — is the only currency on a hub edge, so a hub-level demux
+// transform would have to smuggle transport bytes through a payload field. It is
+// also where the blast radius is set: a branch that loses its group redials
+// without touching anything shared, so a dropped input leaves the channel
+// running degraded on its remaining tracks rather than restarting it (ADR-0012).
+//
+// The seam is also where the transports are enumerated, and they are enumerated
+// once: each transport's own file registers its constructor, and a document that
+// declares a transport no constructor has registered is refused at load rather
+// than accepted and silently unserved ("declared, not built").
 //
 // It does not own the meaning of the bytes. Parsing PAT/PMT/PES, detecting a
 // codec, and tracking parameter sets are internal/demux's; this package binds the
@@ -33,10 +40,13 @@
 // a branch reports what its transport lost and its demuxer detected, and the
 // verdict is a channel-level fact one branch cannot see (DEMUX-10).
 //
-// null.go is a slot-holder, not a transport. It emits no media and one heartbeat
-// event per configured interval from an injected clock. Now that composite.go
-// exists it is reached only from internal/hub's own supervision topology, which is
-// its whole remaining purpose; it goes away with the last of those.
+// There is no slot-holder transport. This paragraph described a null.go that
+// emits no media and one heartbeat per interval, and there is no such file in
+// the package and no reference to an ingest.Null anywhere in the tree — the
+// charter named a file a reader could not open. What a channel with no inputs
+// gets is not a null transport but a composite with no branches, which carries
+// nothing and says so: the honest state of a node being set up rather than a
+// channel that looks alive and carries no media (see CompositeOptions.Inputs).
 //
 // Governed by: ING-1..14, MEDIA-1, MEDIA-2, MEDIA-3, NFR-3, NFR-4, NFR-6,
 // NFR-13, MON-11; ADR-0002, ADR-0012, ADR-0013.

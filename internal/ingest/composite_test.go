@@ -293,13 +293,13 @@ func TestAnUndeclaredTransportIsRefusedBeforeAnythingBinds(t *testing.T) {
 		Heartbeat: time.Second,
 		Inputs: []InputSpec{{
 			Name:    "main",
-			Address: Address{Transport: "srt", Host: "127.0.0.1", Port: 5000},
+			Address: Address{Transport: "moq"},
 			Tracks:  []demux.TrackBinding{{ID: videoTrack, Kind: demux.KindVideo}},
 		}},
 	})
 
 	if _, _, err := source(t.Context()); err == nil {
-		t.Fatal("a source declaring an SRT transport started; the transport is a closed set")
+		t.Fatal("a source declaring a transport with no reader started; the registry is a closed set")
 	}
 }
 
@@ -542,11 +542,11 @@ func (r *recordingReporter) FormatChanged(track api.TrackID, n int) {
 
 func TestRTPJitterUsesTheRTPClockAndHandlesTimestampWrap(t *testing.T) {
 	recorder := &recordingReporter{}
-	b := &branch{input: InputSpec{Name: "hi"}, report: report{to: recorder}}
+	r := testRTPReader(recorder, 4)
 	start := epoch
 
-	b.observeRTPJitter(^uint32(0)-449, start)
-	b.observeRTPJitter(450, start.Add(11*time.Millisecond))
+	r.observeJitter(^uint32(0)-449, start)
+	r.observeJitter(450, start.Add(11*time.Millisecond))
 
 	recorder.mu.Lock()
 	got := recorder.jitter["hi"]
@@ -558,22 +558,39 @@ func TestRTPJitterUsesTheRTPClockAndHandlesTimestampWrap(t *testing.T) {
 
 func TestAnUnexpectedRTPPayloadTypeIsDroppedBeforeTheReorderWindow(t *testing.T) {
 	recorder := &recordingReporter{}
-	b := &branch{
-		input:  InputSpec{Name: "rtp", Address: Address{Transport: TransportRTP}},
-		report: report{to: recorder}, window: newWindow(4), said: map[string]bool{},
-		log: slog.New(slog.DiscardHandler),
-	}
+	r := testRTPReader(recorder, 4)
 	datagram := rtpDatagram(7, []byte{0x47})
 	datagram[1] = 96
 
-	if released := b.depacketize(datagram, epoch); len(released) != 0 {
+	if released := r.depacketize(datagram, epoch); len(released) != 0 {
 		t.Fatalf("unexpected payload type released %d datagrams, want none", len(released))
 	}
 	if got := recorder.dropped(""); got != 1 {
 		t.Fatalf("dropped packets = %d, want 1", got)
 	}
-	if b.window.started || b.haveRTPTransit {
+	if r.window.started || r.haveTransit {
 		t.Fatal("unexpected payload type changed reorder or jitter state")
+	}
+}
+
+// testRTPReader is an RTP reader with no socket behind it, for the two decisions
+// that happen entirely above one: the jitter estimate and the payload-type
+// refusal. Both are the reader's now rather than the branch's, which is the
+// whole of the seam — the window and the estimator moved with the transport that
+// numbers its packets.
+func testRTPReader(recorder Reporter, size int) *rtpReader {
+	said := map[string]bool{}
+	log := slog.New(slog.DiscardHandler)
+	return &rtpReader{
+		datagramSocket: &datagramSocket{report: report{to: recorder}, input: "hi"},
+		window:         newWindow(size),
+		once: func(key, message string, args ...any) {
+			if said[key] {
+				return
+			}
+			said[key] = true
+			log.Warn(message, args...)
+		},
 	}
 }
 
@@ -784,12 +801,18 @@ func TestOneBranchDyingLeavesTheChannelRunningOnTheRest(t *testing.T) {
 	}
 }
 
-// TestTheGoroutineBudgetIsThreePerBranchPlusTwo holds the number in this
+// TestTheGoroutineBudgetIsFourPerBranchPlusOne holds the number in this
 // package's own charter comment to account. It is asserted exactly rather than as
-// an upper bound: a fourth goroutine per branch added without a thought is the way
+// an upper bound: a fifth goroutine per branch added without a thought is the way
 // a per-channel cost becomes a per-node problem at fifty channels, and an
 // inequality would let it through.
-func TestTheGoroutineBudgetIsThreePerBranchPlusTwo(t *testing.T) {
+//
+// It was three per branch plus two until the branch became an
+// api.IngestSource. The frozen contract says Start closes both of its channels
+// when it stops, so a branch owns its event channel rather than sharing the
+// source's — which buys an event relay per branch and gives back the single
+// closer. The number is asserted here and argued in the package comment.
+func TestTheGoroutineBudgetIsFourPerBranchPlusOne(t *testing.T) {
 	inputs := ladderTracks()
 	for i := range inputs {
 		inputs[i].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
@@ -824,11 +847,12 @@ func TestTheGoroutineBudgetIsThreePerBranchPlusTwo(t *testing.T) {
 		}
 	}
 
-	const perBranch, fixed = 3, 2
+	const perBranch, fixed = 4, 1
 	want := baseline + perBranch*len(inputs) + fixed
 	if got := settledGoroutines(t); got != want {
 		t.Errorf("three branches cost %d goroutines against a baseline of %d, want %d "+
-			"(%d per branch — reader, heartbeat, forwarder — plus %d: merge and the event closer)",
+			"(%d per branch — producer loop, heartbeat, unit forwarder, event relay — plus %d: "+
+			"the merge, which also closes both of the source's channels)",
 			got, baseline, want, perBranch, fixed)
 	}
 

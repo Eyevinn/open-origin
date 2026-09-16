@@ -22,6 +22,7 @@ import (
 	"cuelang.org/go/cue/parser"
 
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -688,8 +689,66 @@ func checkListeners(cfg *Config) error {
 	out.Fields = append(out.Fields, checkTLS("listeners.public.tls", cfg.Listeners.Public.TLS)...)
 	out.Fields = append(out.Fields, checkTLS("listeners.control.tls", cfg.Listeners.Control.TLS)...)
 
+	out.Fields = append(out.Fields, checkIngestDoors(cfg.Listeners)...)
+
 	if len(out.Fields) == 0 {
 		return nil
+	}
+	return out
+}
+
+// checkIngestDoors is the three contribution doors' own rules
+// (m3-contribution AD-4).
+//
+// Each door takes the same #TLS the pair takes, so each gets the same check —
+// with one exception stated as a refusal rather than as an absent field. SRT
+// terminates no TLS: its encryption is AES with a pre-shared key negotiated in
+// the handshake, so a tls block on that door would be a setting the node accepts
+// and ignores, which is the failure #ControlListener's own comment refuses for
+// auth on the public origin. The field reaches here rather than being removed
+// from the shape so the refusal is in the operator's words instead of CUE's
+// "field not allowed" from inside a failed disjunction — the same argument
+// #TLS's acme branch makes for accepting cert and keyRef.
+func checkIngestDoors(l ListenersConfig) []FieldError {
+	var out []FieldError
+
+	if door := l.SRT; door != nil {
+		if door.TLS != nil {
+			out = append(out, FieldError{
+				Path: "listeners.srt.tls",
+				Msg: "is not this door's: SRT carries its own encryption, negotiated in the " +
+					"handshake from passphraseRef, and terminates no TLS — so a tls block here " +
+					"would be accepted and ignored",
+			})
+		}
+	}
+
+	if door := l.RTMP; door != nil {
+		out = append(out, checkTLS("listeners.rtmp.tls", door.TLS)...)
+	}
+
+	if door := l.CMAFIngest; door != nil {
+		out = append(out, checkTLS("listeners.cmafIngest.tls", door.TLS)...)
+
+		// The same relation the control listener's auth has, and it is stated
+		// here for the same reason: it is a rule between two fields of one
+		// struct, which CUE can only express as a hidden assertion that reports
+		// its own name instead of the operator's field.
+		switch auth := door.Auth; {
+		case auth.Mode != IngestAuthNone && auth.CredentialRef == nil:
+			out = append(out, FieldError{
+				Path: "listeners.cmafIngest.auth.credentialRef",
+				Msg: fmt.Sprintf("mode is %q but no credential reference is given: "+
+					`add {env: "VARIABLE"} or {file: "/path/to/secret"} (OPS-5)`, auth.Mode),
+			})
+		case auth.Mode == IngestAuthNone && auth.CredentialRef != nil:
+			out = append(out, FieldError{
+				Path: "listeners.cmafIngest.auth.mode",
+				Msg: fmt.Sprintf("a credentialRef is set but mode is %q, so the credential would be "+
+					"resolved and never compared: set mode to %q or %q, or drop the reference",
+					IngestAuthNone, IngestAuthBearer, IngestAuthBasic),
+			})
+		}
 	}
 	return out
 }
@@ -905,6 +964,9 @@ func checkChannels(cfg *Config) error {
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
+		out.Fields = append(out.Fields, checkRouting(channel, prefix)...)
+		out.Fields = append(out.Fields, checkTransports(channel, prefix)...)
+		out.Fields = append(out.Fields, checkTimescales(channel, prefix, ingest.SourceTimescale)...)
 	}
 	if len(out.Fields) == 0 {
 		return nil
@@ -1257,11 +1319,195 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 // field would be accepted, carried, and silently filter nothing — and an operator
 // who named sources would believe in a protection the socket does not have. The
 // group has to be a literal address for the same reason the join needs one.
+// checkRouting holds the per-transport address rules CUE cannot state: the ones
+// that are relations between two fields of one struct, or between two inputs.
+//
+// A hidden CUE assertion can bound a field against a constant and report it in
+// the operator's words; it cannot say "a caller needs a peer" without reporting
+// the assertion's own name, and it cannot compare two inputs at all.
+//
+// It says nothing about a transport this build does not implement — that
+// refusal is checkTransports's, and one mistake earns one message. These rules
+// are here rather than with the readers because they are true of the document
+// whichever build reads it: an SRT listener input with a host is a document its
+// author misunderstood, in this build and in the one that lands the reader.
+func checkRouting(channel ChannelConfig, prefix string) []FieldError {
+	var out []FieldError
+	paths := map[string]string{}
+
+	for _, name := range channel.InputNames() {
+		address := channel.Inputs[name].Address
+		at := prefix + "inputs." + name + ".address."
+
+		switch address.Transport {
+		case "srt":
+			// The two directions are opposite deployments, and the fields that
+			// mean something differ between them. A caller with no peer would
+			// dial nothing; a listener with a peer names an address the socket
+			// it arrives on does not belong to (listeners.srt is node-level),
+			// so the value would be carried and never used.
+			switch address.Mode {
+			case SRTCaller:
+				if address.Host == "" || address.Port == 0 {
+					out = append(out, FieldError{
+						Path: at + "host",
+						Msg: fmt.Sprintf("a %q input dials out, so it needs a host and a port: "+
+							"got %q and %d", SRTCaller, address.Host, address.Port),
+					})
+				}
+				if len(address.AllowSources) > 0 {
+					// The allowlist is a peer comparison the accept path
+					// makes, and a caller has no accept path: it has one peer,
+					// the one it dials. A list here would be addresses nothing
+					// ever compares anything against.
+					out = append(out, FieldError{
+						Path: at + "allowSources",
+						Msg: fmt.Sprintf("names sources on a %q input, which dials one peer and "+
+							"accepts nothing: the allowlist is a comparison made on connections "+
+							"arriving at the node's srt listener, so here it would be carried and "+
+							"never used", SRTCaller),
+					})
+				}
+			case SRTListener:
+				if address.Host != "" || address.Port != 0 {
+					out = append(out, FieldError{
+						Path: at + "host",
+						Msg: fmt.Sprintf("a %q input has no address of its own — connections arrive "+
+							"on the node's srt listener and are routed by streamid — so a host and "+
+							"a port here would be carried and never used", SRTListener),
+					})
+				}
+				if address.StreamID == "" {
+					out = append(out, FieldError{
+						Path: at + "streamid",
+						Msg: fmt.Sprintf("is required on a %q input: it is the whole of what routes "+
+							"a connection to this input", SRTListener),
+					})
+				}
+			}
+
+		case "cmaf-ingest":
+			// Interface 1 appends the track and the fragment to the declared
+			// path, so the match is a prefix match — and two inputs whose paths
+			// are prefixes of one another would have the receiver choose
+			// between them per request. Refused here rather than raced there.
+			for path, other := range paths {
+				if strings.HasPrefix(address.Path, path) || strings.HasPrefix(path, address.Path) {
+					out = append(out, FieldError{
+						Path: at + "path",
+						Msg: fmt.Sprintf("%q and input %s's %q are prefixes of one another: "+
+							"CMAF-Ingest appends the track and the fragment to the declared path, "+
+							"so the match is a prefix match and a fragment could reach either input",
+							address.Path, other, path),
+					})
+					break
+				}
+			}
+			paths[address.Path] = name
+		}
+	}
+	return out
+}
+
+// checkTransports refuses an input whose transport this build has no reader
+// for — "declared, not built", the same rule the anchor-source check above
+// states, for the same reason and in the same wording.
+//
+// The schema declares five transports so that SRT, Enhanced RTMP and
+// CMAF-Ingest need no schema change when they land, and a channel that asked
+// for one of them before its reader existed would be a channel that binds
+// nothing and reports nothing about it. When a reader lands, one init() in
+// internal/ingest registers it and neither this function nor the schema is
+// touched.
+//
+// It is a registry lookup and not a list of supported transports beside
+// SupportedAnchorSource. A list here would be the shared line three parallel
+// tasks would queue on, and worse, it could disagree with what the binary can
+// actually build: a transport could be listed and have no constructor. The
+// lookup cannot — it is the constructor table itself. The import that makes it
+// answer correctly is this package's direct one on internal/ingest: a registry
+// in a leaf package both imported would be empty in a test binary that links
+// only this one, and would refuse every transport including the two that work.
+func checkTransports(channel ChannelConfig, prefix string) []FieldError {
+	var out []FieldError
+	for _, name := range channel.InputNames() {
+		transport := channel.Inputs[name].Address.Transport
+		if ingest.Implemented(transport) {
+			continue
+		}
+		out = append(out, FieldError{
+			Path: prefix + "inputs." + name + ".address.transport",
+			Msg:  ingest.UnimplementedTransport(transport),
+		})
+	}
+	return out
+}
+
+// checkTimescales refuses a channel whose inputs count their timestamps in
+// different timescales.
+//
+// The anchoring stage holds one SourceTimescale for the whole channel
+// (internal/timing's StageOptions), because inbound timestamps are rescaled onto
+// one grid and a grid has one origin. An MPEG-2 transport stream counts in
+// 90 kHz and an Enhanced RTMP publisher counts in milliseconds, so a channel
+// binding one of each is a channel asking for one number to be two — and the
+// input that loses the argument would be placed ninety times too far along the
+// timeline. Which is why this is a refusal at load and not a warning: there is
+// no degraded behaviour to fall back to.
+//
+// The lookup is a parameter rather than a direct call so the rule is provable
+// before the transport that can break it exists. Every transport this build
+// reads answers 90 kHz, so no document an operator can write reaches the
+// refusal today; the task that lands a millisecond producer declares one number
+// in one line and inherits a checked rule rather than having to invent it.
+//
+// A zero is "this build has no reader for that transport" and is skipped rather
+// than compared. Such a document is refused, but by the registry lookup and in
+// the registry's words: two refusals for one mistake would leave an operator
+// changing the wrong field.
+func checkTimescales(channel ChannelConfig, prefix string, timescale func(transport string) int64) []FieldError {
+	var out []FieldError
+	agreed, agreedOn := int64(0), ""
+	for _, name := range channel.InputNames() {
+		transport := channel.Inputs[name].Address.Transport
+		scale := timescale(transport)
+		if scale == 0 {
+			continue
+		}
+		if agreed == 0 {
+			agreed, agreedOn = scale, name
+			continue
+		}
+		if scale == agreed {
+			continue
+		}
+		out = append(out, FieldError{
+			Path: prefix + "inputs." + name + ".address.transport",
+			Msg: fmt.Sprintf(
+				"%q counts its timestamps in %d units per second and input %s counts in %d: a channel "+
+					"has one anchoring stage and the stage holds one source timescale, so two inputs "+
+					"on different clocks cannot both be placed on its grid",
+				transport, scale, agreedOn, agreed),
+		})
+	}
+	return out
+}
+
 func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
 	for _, name := range channel.InputNames() {
 		address := channel.Inputs[name].Address
 		if len(address.AllowSources) == 0 {
+			continue
+		}
+		if address.Transport != "udp" && address.Transport != "rtp" {
+			// The rule below is about a kernel join, and only these two
+			// transports perform one. An SRT listener's allowlist is a
+			// comparison the process makes in its accept path (ING-4), so it
+			// filters exactly what it says on a host that is not a multicast
+			// group — which is the one thing the refusal says it cannot do.
+			// Naming the transports the rule is *about* rather than the one it
+			// must skip keeps it correct for the transports still to land.
 			continue
 		}
 		if ip := net.ParseIP(address.Host); ip == nil || !ip.IsMulticast() {

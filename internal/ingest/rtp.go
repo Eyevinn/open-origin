@@ -1,8 +1,12 @@
 package ingest
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // The RTP fixed header, in house and not from pion (ING-2).
@@ -120,3 +124,142 @@ func Depacketize(datagram []byte) (RTPPacket, error) {
 	packet.Payload = datagram[offset:end]
 	return packet, nil
 }
+
+// rtpReader is ING-2's producer: the fixed header stripped, the interarrival
+// jitter estimated, and the bounded reorder window ING-11 asks for.
+//
+// The window is here and in no other reader, which is FR-6's negative stated as
+// a type: it belongs to the one transport that numbers its packets. An ordered
+// transport gets no second window — SRT is ordered by TSBPD, RTMP and
+// CMAF-Ingest by TCP — so newWindow(defaultWindow) has exactly one caller in the
+// package and a reader that grew a second one would be paying for a recovery its
+// transport has already performed.
+//
+// Everything in it is per session. A redial builds a new reader, which is what
+// makes "the sequence numbers on the far side of a reconnect are a different
+// sender's" true without a reset method the branch has to remember to call.
+type rtpReader struct {
+	*datagramSocket
+
+	window *window
+
+	// released is what the last socket read freed from the window, queued
+	// because ReadDatagram hands over one datagram per call: a read that closed
+	// a gap releases a run of them, and the branch above must not learn that
+	// any reordering happened.
+	released [][]byte
+
+	// arrival is the instant of the read that released the queue. Every
+	// datagram in it carries that instant, which is the arrival the pre-seam
+	// branch stamped a late-released datagram with too.
+	arrival time.Time
+
+	// The RFC 3550 interarrival-jitter estimator's state.
+	lastArrival   time.Time
+	lastTimestamp uint32
+	haveTransit   bool
+	jitter        float64
+
+	once func(key, message string, args ...any)
+}
+
+// ReadDatagram releases the next transport-stream payload, reading the socket as
+// often as it has to.
+//
+// A datagram that is not RTP, or is RTP on the wrong payload type, is counted
+// and named once and then does not exist: the loop reads again rather than
+// returning an error, because on a multicast group a stray datagram from
+// something else entirely is an ordinary event and not a reason to rebind the
+// input.
+func (r *rtpReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error) {
+	for {
+		if len(r.released) > 0 {
+			payload := r.released[0]
+			r.released = r.released[1:]
+			return payload, r.arrival, nil
+		}
+
+		datagram, arrival, err := r.read(ctx)
+		if err != nil || datagram == nil {
+			// A nil datagram with no error is the cancelled read: the socket
+			// was closed by the context and there is nothing more to release.
+			return nil, time.Time{}, err
+		}
+		r.released, r.arrival = r.depacketize(datagram, arrival), arrival
+	}
+}
+
+// depacketize turns one datagram into the payloads it released, which for RTP
+// means stripping the header and passing the result through the bounded reorder
+// window.
+func (r *rtpReader) depacketize(datagram []byte, arrival time.Time) [][]byte {
+	packet, err := Depacketize(datagram)
+	if err != nil {
+		r.report.Dropped(r.edge, 1)
+		r.once("not-rtp", "a datagram on this input is not an RTP packet", "error", err)
+		return nil
+	}
+	if packet.PayloadType != RTPPayloadTypeMP2T {
+		r.report.Dropped(r.edge, 1)
+		r.once("payload-type", "this input's RTP payload type is not MPEG-2 transport stream",
+			"type", packet.PayloadType, "want", RTPPayloadTypeMP2T)
+		return nil
+	}
+	r.observeJitter(packet.Timestamp, arrival)
+
+	released, lost, recovered := r.window.add(packet.Sequence, packet.Payload)
+	r.report.Dropped(r.edge, lost)
+	r.report.Reordered(r.input, recovered)
+	return released
+}
+
+// observeJitter is RFC 3550's smoothed interarrival-jitter estimator. Transit is
+// measured in the RTP clock domain so sender pacing and receiver arrival are
+// compared without treating the RTP timestamp as media presentation time.
+func (r *rtpReader) observeJitter(timestamp uint32, arrival time.Time) {
+	if r.haveTransit {
+		// Relative deltas are equivalent to subtracting two transit values and
+		// avoid converting an epoch-sized Unix timestamp into 90 kHz ticks. The
+		// int32 subtraction is the RTP timestamp's wrap-aware distance.
+		arrivalDelta := float64(arrival.Sub(r.lastArrival)) * float64(RTPClockRate) / float64(time.Second)
+		timestampDelta := float64(int32(timestamp - r.lastTimestamp))
+		delta := arrivalDelta - timestampDelta
+		if delta < 0 {
+			delta = -delta
+		}
+		r.jitter += (delta - r.jitter) / 16
+		r.report.IngestJitter(r.input,
+			time.Duration(r.jitter*float64(time.Second)/float64(RTPClockRate)))
+	}
+	r.lastArrival = arrival
+	r.lastTimestamp = timestamp
+	r.haveTransit = true
+}
+
+// Depth is how many datagrams the window is holding, which on this transport is
+// the reorder term of fluxpackr_queue_depth.
+func (r *rtpReader) Depth() int { return r.window.depth() }
+
+// dialRTP opens one RTP session.
+func dialRTP(ctx context.Context, b *branch) (session, error) {
+	socket, err := dialSocket(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	return b.tsSession(&rtpReader{
+		datagramSocket: socket,
+		window:         newWindow(defaultWindow),
+		once:           b.once,
+	})
+}
+
+var (
+	_ datagramReader   = (*rtpReader)(nil)
+	_ constructor      = newRTPSource
+	_ api.IngestSource = (*branch)(nil)
+)
+
+// newRTPSource is ING-2's constructor.
+var newRTPSource = branchSource(dialRTP)
+
+func init() { register(TransportRTP, newRTPSource) }

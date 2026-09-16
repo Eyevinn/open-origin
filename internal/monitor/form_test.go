@@ -606,41 +606,165 @@ func TestTheEditViewDoesNotRefreshItselfAndTheReadingViewsStillDo(t *testing.T) 
 
 // --- secrets ---------------------------------------------------------------
 
-// TestNoPositionTheseFormsEditIsASecretReference is this task's acceptance
-// criterion rewritten to what is true, and the rewrite is deliberate.
+// TestARefusedSaveNeverEchoesALiteralSecret is what #144's acceptance criterion
+// asked for and could not have until m3-contribution moved.
 //
-// 144.md asks for "a form field in a #SecretRef position" that "accepts env:NAME
-// or an absolute file: path and nothing else", and for a test that submits a
-// literal and asserts the 422's rendered body does not contain it. There is no
-// such position to build the field on: the schema's only three #SecretRef
-// positions are listeners.*.auth.tokenRef, listeners.*.tls.keyRef and
-// node.database.dsn, and none of them is inside #ChannelConfig, #ChannelTemplate,
-// #Input or #Track — the four definitions these two forms can reach. The
-// assertion as written would also contradict the two criteria above it, which
-// require the operator's submitted values to come back on a refusal.
+// 144.md asked for "a form field in a #SecretRef position" and for a test that
+// submits a literal and asserts the 422's rendered body does not contain it.
+// There was no such position: the schema's #SecretRef positions were
+// listeners.*.auth.tokenRef, listeners.*.tls.keyRef and node.database.dsn, none
+// of them inside the four definitions these two forms reach — #ChannelConfig,
+// #ChannelTemplate, #Input and #Track. This test therefore asserted the stronger
+// property that *was* available, that the forms could not carry a secret at all,
+// and said in so many words what would have to happen if that stopped being
+// true: "the first channel-scoped credential, an SRT passphrase — this test fails
+// on the commit that adds it, and whoever adds it has to give the re-render a
+// redaction rule before the form can carry the field."
 //
-// So the property asserted is the stronger one that is actually available: these
-// forms cannot carry a secret at all, because nothing they edit is a place a
-// secret goes. If that ever stops being true — the first channel-scoped
-// credential, an SRT passphrase — this test fails on the commit that adds it,
-// and whoever adds it has to give the re-render a redaction rule before the form
-// can carry the field.
-func TestNoPositionTheseFormsEditIsASecretReference(t *testing.T) {
-	for _, file := range []string{"channel.cue", "input.cue"} {
-		source, err := os.ReadFile("../config/schema/" + file)
-		if err != nil {
-			t.Fatalf("reading the schema: %v", err)
-		}
-		if bytes.Contains(source, []byte("#SecretRef")) {
-			t.Errorf("%s now declares a #SecretRef position, which these forms edit; "+
-				"the re-render of a refused save echoes what was submitted, so a secret-bearing "+
-				"field needs a redaction rule before the form may carry it (form.go)", file)
+// #155 added exactly that. #Address now carries an SRT input's passphraseRef and
+// an eRTMP input's streamKeyRef, so input.cue declares two #SecretRef positions
+// inside a document this form edits, and the grep this test used to be went red
+// on that commit. The redaction rule is form.go's redactSecrets, and this is the
+// assertion #144 wrote down.
+//
+// The property is narrow on purpose. A *reference* comes back untouched, because
+// it is not a secret and losing it would be losing the operator's work; only a
+// literal is replaced, and a literal in that position is by construction the
+// mistake the refusal is about.
+func TestARefusedSaveNeverEchoesALiteralSecret(t *testing.T) {
+	// The positions these forms can reach, so the test fails if the schema
+	// grows one this rule was not told about.
+	source, err := os.ReadFile("../config/schema/input.cue")
+	if err != nil {
+		t.Fatalf("reading the schema: %v", err)
+	}
+	for _, position := range []string{"passphraseRef?: #SecretRef", "streamKeyRef: #SecretRef"} {
+		if !bytes.Contains(source, []byte(position)) {
+			t.Errorf("input.cue no longer declares %q; if a #SecretRef position moved, "+
+				"redactSecrets in form.go has to move with it", position)
 		}
 	}
 
-	// The other half, and the half that is not a grep: whatever an operator
-	// types is validated by the same config.Load the API's transaction runs, so
-	// a field the schema does not have is refused whole rather than written.
+	const literal = "a-real-srt-passphrase-nobody-should-see"
+	node := newMutableNode(t, operatorDocument)
+	before := node.file(t)
+	_, form := formOf(t, node, "/?channel=sports&edit=channel")
+	// A whole channel declaration whose one fault is the pasted credential, so
+	// the refusal is the #SecretRef one and the re-render is the path under
+	// test.
+	form.Set("document", `{inputs: main: {`+
+		`address: {transport: "srt", mode: "listener", streamid: "sports", `+
+		`passphraseRef: "`+literal+`"}, `+
+		`tracks: [{name: "v1080", kind: "video", bandwidth: 6000000}]}}`)
+
+	response := node.post(t, "/config/channels/sports", form)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a pasted credential = %d, want %d: %s",
+			response.Code, http.StatusUnprocessableEntity, response.Body)
+	}
+	if body := response.Body.String(); strings.Contains(body, literal) {
+		t.Fatalf("the re-rendered form echoes the pasted credential:\n%s", body)
+	}
+	if body := response.Body.String(); !strings.Contains(body, "redacted") {
+		t.Errorf("the re-render dropped the field rather than redacting it, so the operator "+
+			"cannot see which line to correct:\n%s", body)
+	}
+	if after := node.file(t); !bytes.Equal(before, after) {
+		t.Error("a refused save wrote to the document")
+	}
+}
+
+// A reference is not a secret and comes back untouched: losing it would be
+// losing the operator's work, and every other field of the document has to
+// survive a refusal too.
+func TestARefusedSaveKeepsASecretReferenceAndEverythingElse(t *testing.T) {
+	node := newMutableNode(t, operatorDocument)
+	_, form := formOf(t, node, "/?channel=sports&edit=channel")
+	// heartbeatInterval is the fault; the reference and the streamid are the
+	// work that must survive it.
+	form.Set("document", `{heartbeatInterval: "0s", inputs: main: {`+
+		`address: {transport: "srt", mode: "listener", streamid: "keep-this-streamid", `+
+		`passphraseRef: {env: "KEEP_THIS_REFERENCE"}}, `+
+		`tracks: [{name: "v1080", kind: "video", bandwidth: 6000000}]}}`)
+
+	response := node.post(t, "/config/channels/sports", form)
+	if response.Code == http.StatusSeeOther {
+		t.Fatal("the document was accepted; this test needs a refusal")
+	}
+	body := response.Body.String()
+	for _, want := range []string{"KEEP_THIS_REFERENCE", "keep-this-streamid"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a refusal lost %q, which is the operator's work:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "redacted") {
+		t.Errorf("a #SecretRef given as a reference was redacted:\n%s", body)
+	}
+}
+
+// The unit the two tests above exercise through HTTP, at its own level: which
+// shapes are replaced and which are not.
+func TestRedactSecretsReplacesOnlyALiteralInASecretPosition(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		keep     []string
+		gone     []string
+	}{
+		{
+			name:     "a literal passphrase",
+			document: `{passphraseRef: "hunter2"}`,
+			gone:     []string{"hunter2"},
+		},
+		{
+			name:     "a literal stream key with escapes in it",
+			document: `{streamKeyRef: "live\"key\\9f3"}`,
+			gone:     []string{"9f3"},
+		},
+		{
+			name:     "spacing an operator might use",
+			document: `{tokenRef :   "a-token"}`,
+			gone:     []string{"a-token"},
+		},
+		{
+			name:     "a reference",
+			document: `{passphraseRef: {env: "SRT_PASSPHRASE"}}`,
+			keep:     []string{"SRT_PASSPHRASE"},
+		},
+		{
+			name:     "a field that only looks like one",
+			document: `{name: "passphraseRefreshInterval", note: "passphraseRef is elsewhere"}`,
+			keep:     []string{"passphraseRefreshInterval", "passphraseRef is elsewhere"},
+		},
+		{
+			name:     "everything else",
+			document: `{heartbeatInterval: "2s", inputs: main: address: streamid: "sports"}`,
+			keep:     []string{`"2s"`, `"sports"`},
+		},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			got := redactSecrets(each.document)
+			for _, want := range each.keep {
+				if !strings.Contains(got, want) {
+					t.Errorf("redactSecrets dropped %q: %s", want, got)
+				}
+			}
+			for _, want := range each.gone {
+				if strings.Contains(got, want) {
+					t.Errorf("redactSecrets kept %q: %s", want, got)
+				}
+			}
+		})
+	}
+	if got := redactSecrets(""); got != "" {
+		t.Errorf("redactSecrets(\"\") = %q", got)
+	}
+}
+
+// The half that is not about secrets: whatever an operator types is validated by
+// the same config.Load the API's transaction runs, so a field the schema does
+// not have is refused whole rather than written.
+func TestAFieldTheSchemaDoesNotHaveIsRefusedWhole(t *testing.T) {
 	node := newMutableNode(t, operatorDocument)
 	before := node.file(t)
 	_, form := formOf(t, node, "/?channel=sports&edit=channel")

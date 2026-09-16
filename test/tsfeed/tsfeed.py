@@ -82,6 +82,29 @@ MUXRATE_BPS = 1_500_000
 CORRUPTION_PROB = 0.30
 
 
+def send_period(ppm=0.0):
+    """Seconds between datagrams, at a requested source-clock skew.
+
+    The file's own mux rate is what a datagram is worth in source time; ppm
+    scales how long the feeder waits before sending the next one. Positive ppm
+    is a *fast source clock*: the same timestamps leave sooner in wall time, so
+    the media runs ahead of the node's clock.
+
+    That is the only way a clock skew can be reproduced against this packager
+    at all. Drift is measured against arrival — internal/timing's drift
+    compares a unit's PTS-implied grid position against the instant
+    internal/ingest stamped it with as it read the socket — so a fast source
+    clock is the same file delivered sooner and never a rewritten PTS, which
+    TIME-8 forbids anyway.
+
+    It bounds the lane's precision from below rather than above: time.sleep at
+    this ~7 ms period accumulates its own error, so a lane asserting a
+    correction count computes the ppm it *realised* from its own datagram count
+    and elapsed time rather than from the number it asked for.
+    """
+    return DGRAM / (MUXRATE_BPS / 8.0) / (1.0 + ppm / 1_000_000.0)
+
+
 def corrupt(mode, data, rng, prob):
     if mode == "clean":
         return data
@@ -126,6 +149,10 @@ def main():
     ap.add_argument("--seed", type=int, default=20260820)
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--transport", choices=("udp", "rtp"), default="udp")
+    ap.add_argument("--ppm", type=float, default=0.0,
+                    help="source-clock skew in parts per million; positive is a fast "
+                         "source clock, so datagrams leave sooner than the file's own "
+                         "mux rate (default 0)")
     ap.add_argument("--rtp-loss-every", type=int, default=0,
                     help="in RTP mode, omit every Nth packet")
     ap.add_argument("--rtp-reorder-every", type=int, default=0,
@@ -149,8 +176,7 @@ def main():
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
     dst = (args.host, args.port)
 
-    byterate = MUXRATE_BPS / 8.0
-    period = DGRAM / byterate
+    period = send_period(args.ppm)
     t0 = time.monotonic()
     sent = dropped = 0
     pos = 0
@@ -161,7 +187,7 @@ def main():
     reported_loss = False
     ssrc = rng.randrange(1 << 32)
 
-    print(f"transport={args.transport} duration={total:.1f}s"
+    print(f"transport={args.transport} duration={total:.1f}s ppm={args.ppm:+.1f}"
           f" rtp_loss_every={args.rtp_loss_every} rtp_reorder_every={args.rtp_reorder_every}",
           file=sys.stderr, flush=True)
 

@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.srt.tls: is not this door's: SRT carries its own encryption, negotiated in the handshake from passphraseRef, and terminates no TLS — so a tls block here would be accepted and ignored

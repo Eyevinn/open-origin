@@ -2151,3 +2151,130 @@ func specFor(t *testing.T, units []api.MediaUnit, track api.TrackID) TrackSpec {
 	t.Fatalf("no unit of %s carries parameter sets", track)
 	return spec
 }
+
+// TestADriftPadAddsOneFrameToTheOpenPosition is TIME-5's slow-clock correction
+// seen from the packager: the timing stage decides it (observeDrift), and what
+// lands here is one more sample continuing the payload the position last
+// received — through addSample, from gop.go's policy, and not a second writer
+// path.
+//
+// The two numbers the criterion asks for are stated as a *difference* against
+// the same fixture packaged without the pad, and deliberately: the sample count
+// and the covered span of an on-grid fixture's position are properties of the
+// fixture's own alignment, while "one more sample, one frame further" is the
+// property of the mechanism. A slow clock is what makes the position short in
+// the first place, and no fixture that is short by one frame can also be fed
+// without tripping lostFrames.
+func TestADriftPadAddsOneFrameToTheOpenPosition(t *testing.T) {
+	const padAt = 25 // mid-position, so the pad has a payload to continue
+
+	plain := packagePaddedRun(t, -1)
+	padded := packagePaddedRun(t, padAt)
+
+	completed := plain.completed("v720")
+	if len(completed) == 0 {
+		t.Fatal("the unpadded run completed no position")
+	}
+	position := completed[0]
+	body, found := plain.segment("v720", position)
+	if !found {
+		t.Fatalf("the unpadded run completed no position %d", position)
+	}
+	paddedBody, found := padded.segment("v720", position)
+	if !found {
+		t.Fatalf("the padded run completed no position %d", position)
+	}
+
+	samples, paddedSamples := allSamples(t, body), allSamples(t, paddedBody)
+	if got, want := len(paddedSamples), len(samples)+1; got != want {
+		t.Errorf("the padded position holds %d samples, want %d — one more than the %d it was fed",
+			got, want, len(samples))
+	}
+
+	// segEnd is what GEN-8 measures a shortfall against, and a pad moves it by
+	// exactly one frame duration: 9600 ticks at 25 fps in the 240000 grid.
+	frame := int64(timing.VideoTimescale) / 25
+	if got, want := coveredTicks(t, paddedBody), coveredTicks(t, body)+frame; got != want {
+		t.Errorf("the padded position covers %d ticks, want %d — one frame duration (%d) more",
+			got, want, frame)
+	}
+
+	// And the extra sample is a continuation of the last picture rather than a
+	// frame the feed carried twice.
+	fed := map[string]bool{}
+	for _, sample := range samples {
+		fed[string(sample.Data)] = true
+	}
+	invented := 0
+	for _, sample := range paddedSamples {
+		if !fed[string(sample.Data)] {
+			invented++
+		}
+	}
+	if invented != 1 {
+		t.Errorf("the padded position holds %d samples the feed did not carry, want exactly the one pad", invented)
+	}
+}
+
+// TestADriftPadWithNothingToContinueIsANoOp: the pad is conceal's own fallback
+// and not a new rule — a position with no sample yet has no picture to hold, so
+// the correction is skipped rather than invented.
+func TestADriftPadWithNothingToContinueIsANoOp(t *testing.T) {
+	padded := packagePaddedRun(t, 0)
+	plain := packagePaddedRun(t, -1)
+
+	position := plain.completed("v720")[0]
+	body, _ := padded.segment("v720", position)
+	plainBody, _ := plain.segment("v720", position)
+	if got, want := len(allSamples(t, body)), len(allSamples(t, plainBody)); got != want {
+		t.Errorf("a pad on a position's first unit added %d samples, want %d", got-want, 0)
+	}
+}
+
+// packagePaddedRun packages the reordered fixture's video track with
+// GridUnit.Pad set on the video unit at index padAt of the first position (or
+// on none, for a negative index).
+//
+// The fixture's real access units and not synthetic bytes: the pad comes from
+// the slate generator continuing the last picture, and RepeatAVC needs a
+// decodable slice to continue — a run of invented payloads would make the pad
+// silently decline and the test pass for the wrong reason.
+func packagePaddedRun(t *testing.T, padAt int) *recordingWriter {
+	t.Helper()
+
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		GOPPolicy: PolicyShort,
+		Conceal:   newSlateConcealerFor(t, bframeFixture),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	video := make([]api.MediaUnit, 0)
+	for _, unit := range readBFrameFixture(t) {
+		if unit.TrackID == "v720" {
+			video = append(video, unit)
+		}
+	}
+
+	placed := placeOnTheGrid(t, video)
+	first := placed[0].Segment
+	index := 0
+	for _, unit := range placed {
+		if unit.Segment == first {
+			unit.Pad = index == padAt
+			index++
+		}
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	if err := media.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return written
+}

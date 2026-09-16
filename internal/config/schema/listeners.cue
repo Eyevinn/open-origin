@@ -15,6 +15,27 @@ package schema
 	// an operator and a scrape target reach, and it is never public.
 	control: #ControlListener
 
+	// The three contribution doors (m3-contribution AD-4). Each is optional and
+	// absent by default, which is what makes them additive: a document written
+	// before they existed renders exactly as it did.
+	//
+	// They are node-level and not per-input because all three are *routed*: a
+	// connection arrives at the node and says which channel and input it is for
+	// — an SRT streamid, an RTMP app plus stream key, a URL path — so the
+	// listener cannot belong to an input that does not exist until the
+	// connection names it. What an input declares is the transport and the key
+	// that routes to it (#Address); only SRT caller mode is outbound, and it
+	// binds no listener at all.
+	//
+	// Each carries its own host and port, which is SEC-1 expressed the way this
+	// file already expresses it: there is no way to write a configuration that
+	// gives a contribution door the delivery port or the control port, because
+	// the bind address is a field of the door and not a mode of another
+	// listener.
+	srt?:        #SRTListener
+	rtmp?:       #RTMPListener
+	cmafIngest?: #CMAFIngestListener
+
 	// drainTimeout bounds graceful shutdown (NFR-13): on SIGTERM readiness fails
 	// first, then the process has this long to finish in-flight responses. An
 	// overrun is logged as its own outcome rather than as a silent exit.
@@ -212,4 +233,143 @@ package schema
 	// fail as a #SecretRef failure, whichever mode it was pasted under.
 	cert?:   string
 	keyRef?: #SecretRef
+}
+
+
+// #IngestDoor is what the three contribution doors share: where they bind, what
+// they terminate, and what they bound. What differs between them is who they
+// admit, which is the field each one adds below.
+//
+// It embeds #Listener, so a door takes the same host, port, timeouts and #TLS
+// the delivery origin and the control plane take. Two consequences are worth
+// stating rather than discovering:
+//
+//   - The four timeouts are defaulted *here* and not in defaults.cue. A door
+//     block is optional, and defaults.cue cannot default a field inside a block
+//     that may be absent — so an operator who declares a door writes a port and
+//     nothing else. The values are the delivery listener's, for the same
+//     reasons stated there.
+//   - Two of the three doors are not HTTP, and they read the timeouts as
+//     connection deadlines rather than as request ones. That is a deliberate
+//     reuse of one vocabulary: an operator who has learnt what readTimeout
+//     means on the origin has learnt what it means on a door.
+#IngestDoor: {
+	#Listener
+
+	// host defaults to every interface, as the delivery listener's does: a
+	// contribution door exists to be reached from outside the node.
+	host: string | *""
+
+	readHeaderTimeout: #Duration | *"10s"
+	readTimeout:       #Duration | *"30s"
+	writeTimeout:      #Duration | *"0s"
+	idleTimeout:       #Duration | *"120s"
+
+	// limits are this door's own bounds (ING-12, m3-contribution AD-9). Per
+	// door and not per node, because the three transports cost different
+	// amounts per connection and a single number would have to be the smallest
+	// of the three.
+	limits: #DoorLimits
+}
+
+// #DoorLimits is the shared door limiter's bounds, and every one of them is
+// zero by default, which means "no limit" rather than "refuse everything".
+//
+// That direction is chosen rather than inherited. A bound whose unset value
+// refused every connection would make declaring a door a way to break it, and
+// the door is the feature; a bound whose unset value admits everything makes
+// the limiter something an operator turns on when they know their numbers. What
+// keeps that honest is that the refusals are counted, so an operator can see
+// what a bound would have refused before they set it.
+#DoorLimits: {
+	// connections is how many connections this door holds at once. It is the
+	// bound that protects memory: each connection costs a demux session or a
+	// parser and a buffer.
+	connections: int & >=0 | *0
+
+	// attemptsPerMinute is how often one source may try to connect. It is the
+	// bound that protects the handshake, which is the expensive part of SRT and
+	// of TLS — a source that reconnects in a loop costs far more than one that
+	// stays connected.
+	attemptsPerMinute: int & >=0 | *0
+
+	// bytesPerSecond is how fast one connection may deliver, measured before
+	// the demux. It is the bound that protects the parser: a source that sends
+	// faster than its declared bitrate is either misconfigured or hostile, and
+	// either way the cost lands on this node's CPU.
+	bytesPerSecond: int & >=0 | *0
+}
+
+// #SRTListener is the SRT door (ING-4): one UDP socket in listener mode, with
+// every connection routed by its streamid.
+//
+// Its admission rule is a passphrase and not a token, because that is what the
+// protocol has: SRT's encryption is AES with a pre-shared key, negotiated in the
+// handshake, so refusing a connection and encrypting it are the same act. It is
+// a #SecretRef or a schema error, exactly as tokenRef is above (OPS-5).
+//
+// A tls block on this door is a validation error and not a second layer. SRT
+// carries its own encryption and terminates no TLS, so a tls block here would be
+// a setting the node accepts and ignores — the failure mode this file's own
+// #ControlListener comment refuses for auth on the public origin. The field
+// reaches the loader rather than being removed from the shape, so the refusal is
+// in the operator's words instead of CUE's "field not allowed".
+#SRTListener: {
+	#IngestDoor
+
+	// passphraseRef points at the pre-shared key every connection to this door
+	// must present. Absent admits unencrypted connections, which is what a
+	// closed contribution network on its own VLAN wants and what no door
+	// reachable from the internet should have.
+	passphraseRef?: #SecretRef
+}
+
+// #RTMPListener is the Enhanced RTMP door (ING-5): a TCP socket this node
+// accepts on, with each publish routed by its app and stream key.
+//
+// RTMPS is the same #TLS wrap every other listener takes — the accept loop is
+// ours either way, and a tls block turns the socket into a TLS one before the
+// RTMP handshake begins.
+#RTMPListener: {
+	#IngestDoor
+
+	// streamKeyRef is a door-level stream key: one key for every publish to
+	// this node, for a deployment that would rather rotate one secret than one
+	// per input. Absent leaves admission entirely to the per-input
+	// #Address.streamKeyRef, which is the finer-grained answer and the one a
+	// multi-tenant node wants.
+	streamKeyRef?: #SecretRef
+}
+
+// #CMAFIngestListener is the DASH-IF CMAF-Ingest Interface 1 door (ING-14): an
+// HTTP door with one handler, routed by URL path.
+//
+// It is HTTP, so it takes #TLS and the four timeouts mean exactly what they mean
+// on the delivery origin — with the one exception writeTimeout already
+// documents: a long-running POST is read over the length of the stream, so
+// readTimeout on this door bounds a connection an encoder intends to hold open
+// for hours and is the one field an operator has to think about.
+#CMAFIngestListener: {
+	#IngestDoor
+
+	auth: #IngestAuth
+}
+
+// #IngestAuth is how the CMAF-Ingest door is guarded.
+//
+// Interface 1 names bearer and basic, and this declares both rather than
+// picking: an encoder that can only do basic is common enough that refusing it
+// would mean refusing the feature. "none" is here for the same reason it is on
+// the control listener — a door on a closed network — and the loader treats it
+// the same way, as something defensible only where the bind address makes it so.
+#IngestAuth: {
+	// mode is "none", "bearer" or "basic".
+	mode: *"none" | "bearer" | "basic"
+
+	// credentialRef points at the expected bearer token, or at the
+	// "user:password" a basic credential is compared against. It never carries
+	// the value (OPS-5), and it is one field rather than two because the two
+	// modes are exclusive and a second field would be a second thing to leave
+	// half-set.
+	credentialRef?: #SecretRef
 }

@@ -47,6 +47,18 @@ type Reporter interface {
 	// and how long ago it was taken is the whole of what separates "arriving at
 	// zero" from "not arriving". The consumer decides how old is too old; this
 	// side only says when.
+	//
+	// Only a datagram transport calls this, and that is deliberate. The meter
+	// lives on the socket (datagramSocket), counts what the kernel handed over
+	// before an RTP header is stripped or a reorder window holds anything
+	// back, and an access-unit producer has no datagrams to count at all — its
+	// wire format frames access units and never datagrams of transport
+	// stream. So on such an input fluxpackr_ingest_datagrams_per_second is
+	// **absent** rather than zero, which is the same rule the series already
+	// follows before an input has delivered a full window: a reading nobody
+	// took is an absence, and a zero would read as "no datagrams arriving" on
+	// a transport that is delivering media perfectly well. The bitrate half is
+	// absent with it, for the same reason and from the same meter.
 	IngestRate(input string, bits, packets float64, at time.Time)
 
 	// FormatChanged reports parameter-set changes after a track's opening epoch.

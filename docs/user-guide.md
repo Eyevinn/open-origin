@@ -618,6 +618,10 @@ What follows from a declaration:
   reconfiguration through the path a mid-stream format change already takes.
   "Matching" means byte-identical parameter sets, so a stream with identical records but a different
   frame rate would keep the declared grid — unreachable in practice, and stated rather than enforced.
+- A declared `frameRate` is also **what the grid is built with**, so a declared channel locks its
+  rate on its first frame rather than after sixty of them. It is checked as well as taken: a stream
+  whose own inter-frame steps contradict the declaration by more than a timestamp quantum is logged
+  once, with both rates written as exact ratios, and the declaration is kept.
 - Only `avc` and `hevc` video and `aac` audio can be synthesised. A channel that declares another
   codec is refused at load rather than discovered at three in the morning. An HEVC declaration
   carries one extra rule: both halves of `resolution` must be multiples of 8, because an HEVC
@@ -1172,6 +1176,47 @@ publishing rather than restarting the channel.
 `hack/tsfeed/tsfeed.py --transport rtp` sender. It requires sender evidence for both impairments,
 non-zero ingest loss accounting, advancing production, a fetchable advertised position, and zero
 channel restarts.
+
+### A source clock that drifts
+
+**Scenario.** A contribution encoder's clock is not this node's. A free-running one at a few tens of
+parts per million produces media a fraction of a second longer or shorter than the wall time it
+took to deliver, every hour, forever — and that is not a fault, it is what an encoder without a
+locked reference does. Nothing about it should reach a player.
+
+**Outcome.** Inside ±1000 ppm the channel absorbs the drift in *content*: it drops one frame when
+the source clock is fast and pads one when it is slow, per track, one frame per frame of
+accumulated drift. The grid never moves (TIME-1), no Interval opens, no DASH Period and no
+`EXT-X-DISCONTINUITY` appear, and no position is concealed. At 50 ppm on a 25 fps channel that is
+about four and a half corrections an hour — four frames of the ninety thousand an hour holds.
+
+Two readings say which is happening. `fluxpackr_ingest_clock_skew_seconds` is the distance media
+time currently sits from arrival time; `fluxpackr_ingest_clock_skew_ppm` beside it is the *rate* it
+is moving at, measured over a bounded window of inter-frame steps and signed, positive for a fast
+source clock — video tracks only, and with a noise floor of a few hundred ppm, so read it as a
+trend and not against a threshold. A steady ppm with a climbing seconds gauge is a drifting clock;
+a large flat seconds gauge with ppm inside that floor is a one-off offset, which is a different
+thing entirely. The corrections
+themselves are `fluxpackr_drift_corrections_total{track,direction}`, `direction` being `drop` or
+`pad`. Runbook [A16](runbook.md#a16-ingest-clock-skew) holds the alarm rules and the
+arithmetic for reading the three together.
+
+What the correction does *not* do is stop the skew: it changes the content, not the encoder's
+timestamps, so a clock that keeps drifting still walks the seconds gauge steadily away from zero and
+eventually into the 60 s plausibility clamp. A16 is where that ends up, and NTP on the encoder is
+the fix. Past ±1000 ppm nothing is corrected at all, because one correction pays for one frame and
+an order of magnitude past that bound the drift outruns the frames available to pay with. It does
+not open a boundary either, at any magnitude: a steady skew never *steps*, so it is never the break
+a new Interval is for (TIME-8) — it walks into the clamp instead, which is A16's business.
+
+**Tests.** Live: `TestAFastSourceClockIsAbsorbedInContentAndNeverMovesTheGrid` and
+`TestASlowSourceClockIsAbsorbedInContentAndNeverMovesTheGrid`
+(`internal/live/drift_live_test.go`), on `hack/live/drift.cue.tmpl`, fed by
+`hack/tsfeed/tsfeed.py --ppm`. Pacing is the only way to reproduce a clock skew against this
+packager: drift is measured against arrival, so a fast source clock is the same timestamps
+delivered sooner and never a rewritten PTS. The lanes compute the corrections they expect from the
+ppm the run *realised* — the feeder's own datagram count over its own elapsed time — rather than
+from the number they asked for.
 
 ### Multicast input
 

@@ -17,6 +17,30 @@ class TSFeedTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "positive"):
             tsfeed.parse_plan("clean:8", 0)
 
+    def test_the_send_period_scales_with_the_requested_clock_skew(self):
+        # The nominal period: 1316 bytes at 1.5 Mbit/s, which is the file's own
+        # mux rate and what a zero-ppm feeder waits.
+        nominal = tsfeed.send_period()
+        self.assertAlmostEqual(1316 / (1_500_000 / 8.0), nominal, places=12)
+        self.assertEqual(nominal, tsfeed.send_period(0))
+
+        # Positive ppm is a fast source clock, so the datagram leaves *sooner*:
+        # the period is shorter by exactly that fraction. This is the sign
+        # convention the runbook's A16 rule and the drift lanes both read.
+        fast = tsfeed.send_period(50)
+        slow = tsfeed.send_period(-50)
+        self.assertLess(fast, nominal)
+        self.assertGreater(slow, nominal)
+        self.assertAlmostEqual(nominal / (1 + 50 / 1e6), fast, places=15)
+        self.assertAlmostEqual(nominal / (1 - 50 / 1e6), slow, places=15)
+
+        # And the skew the feeder realises over a run is the ppm asked for,
+        # which is what makes the lane's expected correction count computable:
+        # a thousand datagrams of media delivered in a thousand periods.
+        for ppm in (50, -50):
+            realised = (nominal / tsfeed.send_period(ppm) - 1) * 1e6
+            self.assertAlmostEqual(ppm, realised, places=6)
+
     def test_rtp_packet_uses_mp2t_header_and_sequence(self):
         packet = tsfeed.rtp_packet(b"transport", 0x1234, 0x89ABCDEF, 0x01020304)
         self.assertEqual((2, 33, 0x1234, 0x89ABCDEF, 0x01020304),

@@ -149,6 +149,7 @@ func (c *nodeCollector) Collect(out chan<- prometheus.Metric) {
 type healthCollector struct {
 	health *Health
 
+	doorRefusals  *prometheus.Desc
 	freshness     *prometheus.Desc
 	state         *prometheus.Desc
 	segments      *prometheus.Desc
@@ -164,6 +165,8 @@ type healthCollector struct {
 	reanchors     *prometheus.Desc
 	stateTime     *prometheus.Desc
 	clockSkew     *prometheus.Desc
+	clockSkewPPM  *prometheus.Desc
+	driftFixed    *prometheus.Desc
 	avDrift       *prometheus.Desc
 	ingestJitter  *prometheus.Desc
 	ingestBitrate *prometheus.Desc
@@ -171,6 +174,7 @@ type healthCollector struct {
 	ingestRateAge *prometheus.Desc
 	reordered     *prometheus.Desc
 	formatChanges *prometheus.Desc
+	adoptions     *prometheus.Desc
 
 	resident       *prometheus.Desc
 	evictions      *prometheus.Desc
@@ -183,6 +187,11 @@ type healthCollector struct {
 func newHealthCollector(health *Health) *healthCollector {
 	return &healthCollector{
 		health: health,
+		doorRefusals: prometheus.NewDesc(
+			"fluxpackr_ingest_refusals_total",
+			"Connections a contribution door turned away, by transport and by reason. It is the one refusal counter the contribution doors have, and it is node-level and not per-channel deliberately: a door is bound by the node, its refusals happen before, after and between the channels routed through it, and a connection refused at admission has usually not named a channel at all — a hostile one never will. The transport label is #Address's own vocabulary, so the series and the document use one word for the transport. The reason label is a closed set internal/ingest declares (MON-12); the shared door limiter contributes three of them — connections, when the door already holds as many as it may; attempts, when one source has tried too often inside the last minute; bytes, when one connection is delivering faster than it may before the demux — and each transport declares its own beside them in its own file. Neither label is ever a value the peer supplied: one attacker able to choose a label would be a thousand series. Absent until a door has refused something, so a node that refuses nothing exports nothing here rather than a wall of zeroes across a vocabulary that is mostly about other transports.",
+			[]string{"transport", "reason"}, nil,
+		),
 		freshness: prometheus.NewDesc(
 			"fluxpackr_segment_freshness_seconds",
 			"Time since the track last completed a segment. This is the primary liveness SLI: it moves within one segment duration of an input going away, which a request histogram does not. Absent until the track's first segment.",
@@ -230,7 +239,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		depth: prometheus.NewDesc(
 			"fluxpackr_queue_depth",
-			"What the edge is currently holding, in the unit that edge queues: datagrams in the reorder window plus bytes held by a frame in progress on ingest-demux.",
+			"What the edge is currently holding, in the unit that edge queues: on ingest-demux, datagrams in the reorder window plus bytes held by a frame in progress. Both terms are per transport and a transport that has neither reports 0 rather than being absent, so the series never changes its meaning between two inputs of one channel: a plain UDP reader holds no reorder window, since UDP carries no sequence number to reorder by, and so contributes only the part-built frame; an access-unit transport — one whose wire format already frames access units rather than transport-stream datagrams — has neither, and reads 0 while it is delivering media perfectly well. On demux-trunk the unit is different again and is documented by the series' own reading: it is the number of forwarders blocked waiting for the write chain, so one per input is the trunk keeping up and N sustained is the write chain being the bottleneck rather than the network.",
 			[]string{"channel", "edge"}, nil,
 		),
 		implausible: prometheus.NewDesc(
@@ -258,6 +267,21 @@ func newHealthCollector(health *Health) *healthCollector {
 			"Signed difference between the track's PTS-derived grid time and wall-clock arrival time, measured by the timing stage.",
 			[]string{"channel", "track"}, nil,
 		),
+		clockSkewPPM: prometheus.NewDesc(
+			"fluxpackr_ingest_clock_skew_ppm",
+			"Rate at which the track's source clock is running against this node's, in parts per million, signed: positive means the source clock is fast. It is a slope, measured by the timing stage over a bounded window of 1024 inter-frame decode-timestamp steps — 41 s at 25 fps, 17 s at 60 — and restarted whenever the track's timeline breaks. Video tracks only, and measured rather than simplified: a multiplexed audio track arrives in bursts of several frames, so its window reads the mux's interleaving and not the clock — between 11 000 and 38 000 ppm on a feed measured to be 50 ppm fast. Read it as a trend and not against a threshold: the window's own endpoint noise is the arrival stamp of a variable-size access unit, which is hundreds of ppm on a 1.2 Mbit/s feed, so a reading of a few hundred ppm is the floor rather than a skew. This is a rate and not a distance, which is the whole of its difference from fluxpackr_ingest_clock_skew_seconds beside it: a momentary excursion moves that gauge and leaves this one where it was, and a clock that is merely fast moves this one and walks that one steadily away from zero. Absent until the track has taken a step within one window.",
+			[]string{"channel", "track"}, nil,
+		),
+		adoptions: prometheus.NewDesc(
+			"fluxpackr_format_adoptions_total",
+			"What the channel did about each format change, per track and per outcome (ADR-0008's response set). outcome is closed at three values: \"absorbed\" is a parameter-set change carried inband that altered no init-defining field, so the Configuration and its init stand and no boundary opens; \"adopted\" is one that altered an init-defining field, so a Configuration and a new init are announced; \"rate\" is a frame rate that settled at a new value, which opens a Configuration for a change no parameter set carries. Read beside fluxpackr_format_changes_total, which counts the same changes at the ingest edge where the outcome is not yet decided: changes without adoptions are changes the channel is still assembling, and adoptions without changes are the rate, which the demux never sees. Absent until the track's first adoption.",
+			[]string{"channel", "track", "outcome"}, nil,
+		),
+		driftFixed: prometheus.NewDesc(
+			"fluxpackr_drift_corrections_total",
+			"Frames the timing stage removed from or added to the track's content to absorb accumulated clock drift, per direction (TIME-5, ADR-0008's constant-frame-rate response). direction is closed at two values: \"drop\" is one frame removed because the source clock is fast, \"pad\" is one frame added because it is slow. One correction is owed per frame of drift, so the count is the run's elapsed time times fluxpackr_ingest_clock_skew_ppm beside it times the frame rate — a count climbing faster than that is not drift. It climbing at all is normal on a free-running encoder and costs no boundary: fluxpackr_reanchors_total stays flat, no position is concealed, and fluxpackr_segments_refused_total and fluxpackr_pts_implausible_total stay flat with it. Absent until the track's first correction.",
+			[]string{"channel", "track", "direction"}, nil,
+		),
 		avDrift: prometheus.NewDesc(
 			"fluxpackr_av_drift_seconds",
 			"Absolute difference between the latest signed PTS-grid-minus-arrival skew of the reference audio and video tracks.",
@@ -275,7 +299,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		ingestPackets: prometheus.NewDesc(
 			"fluxpackr_ingest_datagrams_per_second",
-			"Datagrams arriving on one input over the same window fluxpackr_ingest_bitrate_bps is measured on.",
+			"Datagrams arriving on one input over the same window fluxpackr_ingest_bitrate_bps is measured on. Counted off the wire, before an RTP header is stripped or a reorder window holds anything back, so it is what the kernel handed over and not what reached the demuxer. It is absent — not zero — on an input whose transport has no datagrams at all, which is any transport whose wire format frames access units rather than transport-stream datagrams: a reading nobody took is an absence, and a zero there would read as 'no datagrams arriving' on an input that is delivering media. The bitrate series beside it is absent with it, from the same meter, for the same reason.",
 			[]string{"channel", "input"}, nil,
 		),
 		ingestRateAge: prometheus.NewDesc(
@@ -337,6 +361,13 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 
 	c.health.mu.RLock()
 	defer c.health.mu.RUnlock()
+
+	// The node-level series first, and outside the per-channel loop, because a
+	// door's refusals belong to no channel: see Health.DoorRefused.
+	for cell, count := range c.health.doorRefusals {
+		out <- prometheus.MustNewConstMetric(
+			c.doorRefusals, prometheus.CounterValue, float64(count), cell.transport, cell.reason)
+	}
 
 	for id, channel := range c.health.channels {
 		name := string(id)
@@ -426,6 +457,21 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 			c.reanchors, prometheus.CounterValue, float64(channel.reanchors), name)
 		for track, skew := range channel.clockSkew {
 			out <- prometheus.MustNewConstMetric(c.clockSkew, prometheus.GaugeValue, skew.Seconds(), name, string(track))
+		}
+		for track, ppm := range channel.clockSkewPPM {
+			out <- prometheus.MustNewConstMetric(c.clockSkewPPM, prometheus.GaugeValue, ppm, name, string(track))
+		}
+		for track, outcomes := range channel.adoptions {
+			for outcome, count := range outcomes {
+				out <- prometheus.MustNewConstMetric(c.adoptions, prometheus.CounterValue,
+					float64(count), name, string(track), string(outcome))
+			}
+		}
+		for track, directions := range channel.driftCorrections {
+			for direction, count := range directions {
+				out <- prometheus.MustNewConstMetric(c.driftFixed, prometheus.CounterValue,
+					float64(count), name, string(track), string(direction))
+			}
 		}
 		if channel.hasAVDrift {
 			out <- prometheus.MustNewConstMetric(c.avDrift, prometheus.GaugeValue, channel.avDrift.Seconds(), name)

@@ -49,8 +49,13 @@ type IngestSource interface {
 //
 // Stability: frozen
 //
-// Designed against: MEDIA-2 (the runtime event taxonomy), ING-8 (the events
-// channel's payload), MON-11 (channel state changes are driven by these).
+// Designed against: MEDIA-2 (the runtime event taxonomy, which is why a
+// republish and a source switch are kinds here rather than fields on
+// SourceEvent — a consumer that switches on this value keeps compiling, and
+// the two that were added for M3's contribution transports cost nothing to a
+// consumer that ignores them), ING-8 (the events channel's payload), ING-13
+// (input redundancy is observable only if the switch is an event the channel
+// can see), MON-11 (channel state changes are driven by these).
 type SourceEventKind string
 
 // The event kinds M0 through M2 need. A later transport adds a kind rather than
@@ -70,6 +75,27 @@ const (
 
 	// SourceReconnected is the transport coming back after a loss.
 	SourceReconnected SourceEventKind = "reconnected"
+
+	// SourceRepublished is a second publisher having replaced the first on the
+	// same routing key — an eRTMP app and stream key, a CMAF-Ingest path, an
+	// SRT streamid. It is a kind of its own and not a reconnect because the
+	// stream on the far side is a different encoder's: its timestamps are a
+	// different clock, so the channel treats it as a re-anchor rather than as
+	// the same feed resuming (MEDIA-2's republish signal).
+	//
+	// Whether a republish is accepted at all is the door's policy and not this
+	// event's: the event reports what happened after the decision.
+	SourceRepublished SourceEventKind = "republished"
+
+	// SourceSwitched is the arbiter having moved the channel from one declared
+	// input to another — the active leg failed and its standby took over, or an
+	// operator asked for the switch back. Detail names both inputs.
+	//
+	// It is the event ING-13's redundancy is observable through, and like a
+	// republish it is a re-anchor: two encoders feeding one channel are two
+	// clocks, and a switch is the instant the channel starts believing the
+	// other one (MEDIA-2, ING-13).
+	SourceSwitched SourceEventKind = "switched"
 )
 
 // SourceEvent is one runtime fact about a source.
@@ -112,7 +138,11 @@ type SourceEvent struct {
 //
 // Designed against: ING-8 (Describe on the transport seam), MON-14 (/api/streams
 // reports what a channel is ingesting), OPS-5 (a description is logged and
-// served, so it carries references and endpoints, never credentials).
+// served, so it carries references and endpoints, never credentials), ING-14
+// (a CMAF-Ingest source inherits the encoder's timeline, and this is the
+// interface ING-14 says Describe exists for: whether the grid is the source's
+// own is a fact about the source, known before it starts, and a field here is
+// what lets a channel read it without asking the transport what it is).
 type SourceInfo struct {
 	// Transport is the transport's own name — "udp", "rtp", "srt", "ertmp",
 	// "cmaf-ingest", "null".
@@ -126,4 +156,18 @@ type SourceInfo struct {
 	// Tracks are the tracks the source expects to produce, when it knows before
 	// it starts. It is empty for transports that only learn from the stream.
 	Tracks []TrackID
+
+	// TimelineInherited says the source carries its own timeline rather than
+	// one this node derives from arrival (ING-14). It is true for CMAF-Ingest,
+	// whose fragments state the grid position exactly in the encoder's own
+	// timescale, and false for every transport whose grid has to be estimated
+	// from when bytes showed up.
+	//
+	// It is a property of the source and not of a unit, which is why it is
+	// here: it is known before the first fragment, it does not change while the
+	// source runs, and a channel decides on the strength of it whether it
+	// estimates an anchor at all. A false reading on a source that does carry a
+	// timeline is a channel whose grid is reproducible and does not say so; a
+	// true one on a source that does not is a channel with no anchor.
+	TimelineInherited bool
 }

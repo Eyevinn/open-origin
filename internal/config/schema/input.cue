@@ -18,10 +18,32 @@ package schema
 	tracks: [...#Track] & [_, ...]
 }
 
+// #Address is where an input is read from, as a disjunction discriminated on
+// transport rather than as one struct with every transport's fields in it.
+//
+// The discrimination is the point, and it is the same shape #TLS uses for the
+// same reason: transport is what says which set of fields a block is about, and
+// a field that belongs to another transport is then a validation error rather
+// than a setting the node accepts and ignores. A multicast group with a stream
+// key, an SRT caller with an allowSources list, an eRTMP publish with a port —
+// each of those is a document somebody wrote in the belief that it did
+// something.
+//
+// transport is declared and never sniffed. Guessing a framing from the first
+// datagram is a decision made on adversarial input (ING-12), and the operator
+// already knows which one they configured.
+//
+// **The whole vocabulary is here and this build implements a subset of it.** SRT,
+// Enhanced RTMP and CMAF-Ingest are declarable today and refused at load, by
+// name, until a reader for each is registered — the same rule the anchor-source
+// hierarchy has followed since M1, and what makes those tasks Go-only. The
+// refusal names the transports that do work, so an operator who declared one
+// too early is told what to write instead (checkTransports).
 #Address: {
-	// transport is declared, never sniffed. Guessing a framing from the first
-	// datagram is a decision made on adversarial input (ING-12), and the operator
-	// already knows which one they configured.
+	// A transport-stream feed over plain UDP or RTP, unicast or multicast
+	// (ING-1, ING-2, ING-3). These two share every field, which is why they
+	// share a branch: the difference between them is the framing on the wire
+	// and nothing about how the input is addressed.
 	transport: "udp" | "rtp"
 
 	// host is the unicast listen address or the multicast group.
@@ -37,6 +59,97 @@ package schema
 	// allowSources is an optional SSM or ACL allowlist. Anyone on the segment can
 	// inject into a multicast group, so a source that can be named should be.
 	allowSources?: [...string]
+} | {
+	// SRT (ING-4). The only transport with two directions, which is why mode is
+	// required and not defaulted: an operator who does not say is an operator
+	// who has not decided which end dials, and the two are opposite deployments.
+	transport: "srt"
+
+	// mode is which end connects. "listener" waits on listeners.srt, which is
+	// node-level, and routes by streamid; "caller" dials out from this node and
+	// therefore needs a host and a port of its own.
+	mode: "listener" | "caller"
+
+	// host and port are the peer, and they are the caller's alone: a listener
+	// input has no address until a connection arrives, and the socket it would
+	// arrive on belongs to listeners.srt. They are optional here rather than in
+	// a fourth branch because "a caller needs a peer" is a relation between two
+	// fields, which CUE can only state as a hidden assertion that reports its
+	// own name — so the loader states it in the operator's words.
+	host?: string
+	port?: int & >=1 & <=65535
+
+	// latency is SRT's TSBPD delay: how long the receiver holds a packet
+	// waiting for a retransmission before it gives up on it. It is the one
+	// number an SRT deployment is actually tuned by, and 120 ms is the
+	// protocol's own default — about four times a typical contribution RTT,
+	// which is the rule of thumb the reference implementation documents.
+	latency: #Duration | *"120ms"
+
+	// streamid is the routing key a listener-mode connection presents, and the
+	// one a caller sends. It is free text on the wire and it is matched exactly:
+	// a prefix match would let one input claim another's feed.
+	streamid?: string
+
+	// passphraseRef is this input's own pre-shared key, for a caller dialling a
+	// peer that expects one, or a listener input that wants a key of its own
+	// rather than the door's. It never carries the value (OPS-5).
+	passphraseRef?: #SecretRef
+
+	// allowSources is a peer-address allowlist, and it is the **same field
+	// name** as the udp branch's above meaning a different mechanism — which
+	// is deliberate reuse and not an accident, so it is worth stating here
+	// rather than leaving to be discovered.
+	//
+	// On a multicast group it is a source-specific join and the *kernel*
+	// filters senders, which is why the loader refuses it there on a unicast
+	// host: the field would be carried and would silently filter nothing. On
+	// an SRT listener there is no join to make — the door is one UDP socket
+	// the node binds — so it is a comparison *this process* makes in the
+	// accept path, before a connection is admitted and before a payload byte
+	// is read. It therefore filters exactly what it says on any host, which is
+	// why the loader's multicast rule does not run for this transport.
+	//
+	// It belongs to listener mode alone. A caller has one peer, the one it
+	// dials, so an allowlist on a caller would be a list of addresses nothing
+	// compares anything against; the loader refuses that in the operator's
+	// words (checkRouting) rather than this file refusing it as "field not
+	// allowed" from inside a failed disjunction — the same bargain host and
+	// port above are on.
+	allowSources?: [...string]
+} | {
+	// Enhanced RTMP v2 (ING-5). The publisher dials this node, so there is no
+	// address here at all: what an input declares is the pair a publish is
+	// routed by.
+	transport: "ertmp"
+
+	// app is the RTMP application name — the first half of the routing key, and
+	// the half that is not a secret.
+	app: string
+
+	// streamKeyRef is the second half, and it is a #SecretRef and not a string
+	// because a stream key is a bearer credential: whoever has it can publish
+	// to this channel. A literal here is a validation error whose message drops
+	// the value (OPS-5, and isSecretRef in load.go).
+	streamKeyRef: #SecretRef
+
+	// republish is what happens when a second publisher arrives with the same
+	// app and stream key while the first is live. "refuse" keeps the incumbent,
+	// which is what a contribution feed with one encoder wants; "replace" hands
+	// the channel over and emits a republish event, which is what an operator
+	// switching encoders by hand wants. The default is the conservative one: a
+	// stolen stream key must not be able to take a live channel off air.
+	republish: *"refuse" | "replace"
+} | {
+	// DASH-IF CMAF-Ingest Interface 1 (ING-14). The encoder POSTs to a path on
+	// listeners.cmafIngest, so the path is the whole of the address.
+	transport: "cmaf-ingest"
+
+	// path is the URL path prefix this input receives on. It is matched as a
+	// prefix and not exactly, because Interface 1 appends the track and the
+	// fragment to it — which is also why two inputs whose paths are prefixes of
+	// one another is a load-time refusal rather than a race.
+	path: string
 }
 
 #Track: {

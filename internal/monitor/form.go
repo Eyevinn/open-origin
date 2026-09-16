@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 
 	"github.com/go-chi/chi/v5"
 
@@ -269,7 +270,7 @@ func (h *controlHandler) refused(
 		Section:  sectionOf(put),
 		ID:       id,
 		Channel:  r.PostForm.Get("channel"),
-		Document: r.PostForm.Get("document"),
+		Document: redactSecrets(r.PostForm.Get("document")),
 		IfMatch:  result.ETag,
 		Errors:   result.Errors,
 		Refusal:  result.Refusal,
@@ -282,13 +283,58 @@ func (h *controlHandler) refused(
 	if result.Status == http.StatusPreconditionFailed || result.Status == http.StatusPreconditionRequired ||
 		result.Status == http.StatusConflict {
 		if current, refusal := h.transactions.Declared(put, id); refusal == "" {
-			edit.Current = string(current)
+			edit.Current = redactSecrets(string(current))
 		}
 	}
 	if result.Status == http.StatusServiceUnavailable {
 		edit.Editable = false
 	}
 	h.render(w, r, pageData{Snapshot: h.snapshot(), Edit: edit}, result.Status)
+}
+
+// secretPosition matches a #SecretRef field given a string literal instead of a
+// reference, in the CUE an operator submitted.
+//
+// It is a match on the *field name* and not on the value, because the value is
+// by construction unrecognisable: a pasted credential is an arbitrary string. The
+// names are the schema's #SecretRef positions, and the two that these forms can
+// actually reach are passphraseRef and streamKeyRef — an SRT input's pre-shared
+// key and an eRTMP input's stream key, which m3-contribution put inside #Input
+// and so inside the two documents this form edits. The other four are listener-
+// and node-scoped and unreachable from here; they are matched anyway, because a
+// redaction rule that only covered today's reachable set would be a rule that
+// silently stopped covering when a schema moved.
+var secretPosition = regexp.MustCompile(
+	`(\b(?:passphraseRef|streamKeyRef|tokenRef|keyRef|credentialRef|dsn)\s*:\s*)"(?:[^"\\]|\\.)*"`)
+
+// redactedSecret is what a literal is replaced by. It is deliberately not
+// valid-looking: an operator who sees it has to retype the field as a reference,
+// which is the correction the refusal is asking for.
+const redactedSecret = `"«redacted: give a secret by reference, not as a literal»"`
+
+// redactSecrets replaces every literal in a #SecretRef position with a
+// placeholder.
+//
+// It exists because of what refused does above: a refused save re-renders the
+// document the operator submitted, with what they typed still in it, and that is
+// the one thing a refusal must not cost them. The moment #Input gained a
+// #SecretRef position, that promise and OPS-5 became opposite promises about the
+// same bytes — a pasted passphrase would be echoed into the response body, the
+// browser's history and anything between them.
+//
+// So the text comes back and the value does not. A *reference* — {env: "NAME"}
+// or {file: "/path"} — is untouched, because it is not a secret and losing it
+// would be losing the operator's work; only a literal is replaced, and a literal
+// there is by construction the mistake the refusal is about.
+//
+// It is applied on the refusal path and not on the accepted one, because an
+// accepted save answers 303 and renders no document at all, and applying it to a
+// document on the way *in* would write the placeholder to the file.
+func redactSecrets(document string) string {
+	if document == "" {
+		return document
+	}
+	return secretPosition.ReplaceAllString(document, "${1}"+redactedSecret)
 }
 
 // crossSite is the second lock on this form, and it is deliberately the second

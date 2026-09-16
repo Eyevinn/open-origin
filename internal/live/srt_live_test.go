@@ -1,0 +1,494 @@
+//go:build live
+
+package live
+
+import (
+	"bytes"
+	"fmt"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+// SRT's two directions, and the one thing SRT changes downstream (ING-4).
+//
+// The transport itself is the least of what these lanes measure, because the
+// transport is structurally the same as UDP: srtReader is a third
+// datagramReader behind #155's producer seam and the payload reaches the demux
+// session UDP already feeds, so "the same bytes arrive" is true by construction
+// (m3-contribution AD-2) and the lanes only have to show that bytes arrive at
+// all.
+//
+// What is genuinely new is the loss signal. lossDetector.observe treats
+// SourceLost as authoritative — a closed socket is a fact, not an inference —
+// and on UDP that event fires only when the socket itself fails, which is why
+// the user guide says it almost never does. A disconnect *is* the loss here, so
+// the fill decision is made at the instant the connection dies rather than after
+// a starvation timeout, and that difference is the whole of ING-4's operational
+// value. TestASRTDisconnectReachesFillerAheadOfTheStarvationPath is what
+// measures it, and it records both instants and the margin rather than asserting
+// a bound and throwing the numbers away.
+
+// TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvation
+// is the listener direction end to end: ffmpeg dials the node's own SRT door
+// with the streamid that routes it, the channel goes LIVE on both declared
+// tracks, and a real media position is fetchable.
+func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvation(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "srt")
+
+	// The node is the side that binds, so the harness started it with no feed
+	// at all and this is where the feeder joins. startSRTFeed waits for the
+	// node's own log line naming the address its door took, which is proof the
+	// socket exists rather than the two seconds a person would allow.
+	h.startSRTFeed()
+	waitForLive(t, h, "v1080", "a-main")
+
+	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
+	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
+	refusalPrefix := "fluxpackr_ingest_refusals_total"
+	restartsBefore, _, _, _ := h.metric(restartKey)
+	producedBefore, _, _, _ := h.metric(producedKey)
+
+	h.WaitFor(20*time.Second, "continued production over SRT with no refusal and no restart",
+		func() (bool, string, error) {
+			body, err := h.metrics()
+			values := ParseMetrics(body)
+			// A refused connection on this door would mean the streamid did not
+			// route, which is a different lane's failure arriving here as a
+			// silence: the channel would simply never go live.
+			if strings.Contains(string(body), refusalPrefix) {
+				return false, "the door refused something:\n" + string(body), nil
+			}
+			ready := values[producedKey] > producedBefore && values[restartKey] == restartsBefore
+			return ready, fmt.Sprintf("produced=%.0f->%.0f restarts=%.0f->%.0f",
+				producedBefore, values[producedKey], restartsBefore, values[restartKey]), err
+		})
+
+	var positions []Position
+	h.WaitFor(15*time.Second, "an SRT-backed video position", func() (bool, string, error) {
+		var body string
+		var err error
+		positions, body, err = mediaPositions(h, "v1080")
+		return err == nil && len(positions) > 0, body, err
+	})
+	position := positions[len(positions)-1]
+	report, err := ProbeAvailability(t.Context(), h.public, []Position{position})
+	requireCompleteAvailability(t, "SRT v1080", []Position{position}, report, err)
+	if report.Positions[0].Status != 200 {
+		t.Fatalf("SRT-backed position %d returned HTTP %d, want 200: %#v",
+			position.Number, report.Positions[0].Status, report)
+	}
+
+	// **OPS-5, and it is measured against the value the door was configured
+	// with.** The harness wrote a pre-shared key into the file the rendered
+	// document points at and the feeder presented the same one, so a
+	// successfully live channel means the encrypted handshake happened — and
+	// the key must appear in no line of the node's log.
+	if log := processText(h.node); strings.Contains(log, srtLanePassphrase) {
+		t.Fatalf("the node's log carries the configured SRT passphrase (OPS-5):\n%s", log)
+	}
+
+	// The endpoint rendering, asserted where it is actually observable.
+	//
+	// Address.String() is what branch's logger is built from, so every node log
+	// line about this input carries it — which is the same string
+	// api.SourceInfo.Endpoint would carry, and the trap #155 left behind is
+	// that a listener-mode SRT input has no host and no port and a single
+	// rendering would have logged "srt://:0" for the life of the channel.
+	//
+	// It is **not** read off /api/streams, and that is a finding rather than a
+	// choice: nothing in non-test code calls api.IngestSource.Describe() at
+	// all, so no SourceInfo reaches internal/monitor and the inputs block that
+	// response carries is the arrival-rate reading and nothing else. Recorded
+	// for the coordinator; plumbing it would be a new edge through
+	// internal/hub and internal/channel, which this task may not touch.
+	log := processText(h.node)
+	if !strings.Contains(log, "address=srt://"+srtLaneStreamID) {
+		t.Fatalf("no node log line renders this input by its routing key %q:\n%s", srtLaneStreamID, log)
+	}
+	if strings.Contains(log, "srt://:0") {
+		t.Fatalf("the node renders a listener-mode SRT input as srt://:0:\n%s", log)
+	}
+
+	// The measurement. The margin is between two paths to the same state:
+	//
+	//   - the SourceLost path, which is this transport's own: the connection
+	//     dies, the read fails, the branch emits SourceLost, and the detector
+	//     treats it as satisfying the loss timeout outright;
+	//   - the starvation path, which is every M1 transport's: nothing arrives,
+	//     and the gap reaches lossTimeout.
+	//
+	// The template's lossTimeout is five segments precisely so the two are
+	// distinguishable at all, and the claim is that the first beats the second
+	// by at least one segment duration.
+	const (
+		lossTimeout     = 10 * time.Second
+		segmentDuration = 2 * time.Second
+	)
+	disconnect := h.cutSRTFeed()
+
+	h.WaitFor(lossTimeout, "channel_state FILLER after the SRT disconnect", func() (bool, string, error) {
+		body, err := h.metrics()
+		if err != nil {
+			return false, string(body), err
+		}
+		return strings.Contains(string(body),
+			`fluxpackr_channel_state{channel="ladder",state="FILLER"} 1`), string(body), nil
+	})
+	filled := time.Since(disconnect)
+	margin := lossTimeout - filled
+
+	// The loss the fill was decided on, as the node reported it: the peer it
+	// was with, the reason the read failed, and no credential. On UDP there is
+	// no such line at all — the socket stays bound and silent — which is why
+	// this is the one assertion in this lane that could not be made about any
+	// M1 transport.
+	lost := processText(h.node)
+	if !strings.Contains(lost, "the input went away; rebinding") {
+		t.Fatalf("the node reported no loss after the SRT peer was killed:\n%s", lost)
+	}
+	if !strings.Contains(lost, "127.0.0.1:") || !strings.Contains(lost, "error=") {
+		t.Fatalf("the loss line carries neither the peer nor a reason:\n%s", lost)
+	}
+	if strings.Contains(lost, srtLanePassphrase) {
+		t.Fatalf("the loss line carries the configured passphrase (OPS-5):\n%s", lost)
+	}
+
+	// Recorded rather than only asserted: the verification record carries both
+	// instants and the margin, the way the restart lanes carry theirs.
+	t.Logf("SRT disconnect measurement: disconnect at %s, FILLER %s later; "+
+		"the starvation path would have reached it at lossTimeout = %s, so the margin is %s (one segment is %s)",
+		disconnect.Format(time.RFC3339Nano), filled, lossTimeout, margin, segmentDuration)
+
+	if margin < segmentDuration {
+		t.Fatalf("FILLER %s after the disconnect against a %s loss timeout leaves a margin of %s, "+
+			"which is less than the %s segment duration: the SourceLost path is not measurably ahead "+
+			"of the starvation path", filled, lossTimeout, margin, segmentDuration)
+	}
+
+	// And it comes back. The restore is the other half of the connection-
+	// oriented cut, and what it shows is that the door's lifetime is right: the
+	// listener never stopped listening, and the branch's route stayed
+	// registered across the disconnect — so a new peer presenting the same
+	// streamid is re-accepted rather than refused as a stopped channel.
+	//
+	// **The assertion is the re-accept and resumed production, and deliberately
+	// not a return to LIVE.** A killed feeder is replaced by a new ffmpeg, and
+	// a new ffmpeg is a new *timeline*: its timestamps restart, so the node
+	// closes the interval with `reason: "anchor-broken"` and opens another on a
+	// new anchor (TIME-8). How quickly a re-anchored channel re-reaches LIVE is
+	// the anchoring stage's business and #160's and #161's subject; it is not
+	// this door's, and asserting it here would make an SRT lane fail for a
+	// reason that has nothing to do with SRT. Measured on the first run of this
+	// lane: the channel re-anchored 14 ms after the re-accept and read DEGRADED
+	// five seconds later, producing on some positions and padding others.
+	//
+	// That a reconnecting encoder which restarts its timestamps costs exactly
+	// one Interval is itself worth knowing on a connection-oriented transport,
+	// and it is recorded in the verification record rather than asserted here.
+	producedBefore, _, _, _ = h.metric(producedKey)
+	restored := h.restoreSRTFeed()
+
+	h.WaitFor(30*time.Second, "a second bind of this input and production resuming after it",
+		func() (bool, string, error) {
+			body, err := h.metrics()
+			if err != nil {
+				return false, string(body), err
+			}
+			log := processText(h.node)
+			binds := strings.Count(log, "bound the input")
+			produced := ParseMetrics(body)[producedKey]
+			// Two binds and not one: the branch opened a second session on the
+			// same route, which is the re-accept. A single bind would mean the
+			// route had gone away with the first connection, which is the bug
+			// the registration's own lifetime exists to prevent — and which a
+			// unit test found this way before this lane existed.
+			return binds >= 2 && produced > producedBefore,
+				fmt.Sprintf("binds=%d produced=%.0f->%.0f", binds, producedBefore, produced), nil
+		})
+	t.Logf("SRT reconnect: the feeder returned at %s and the input was re-accepted with production "+
+		"resuming %s later", restored.Format(time.RFC3339Nano), time.Since(restored))
+
+	// The re-accept is a *re*connection and not a first connection, which is
+	// what keeps the recovery edge the one every other transport reports.
+	if log := processText(h.node); !strings.Contains(log, "kind=source detail=reconnected") {
+		t.Fatalf("the node never traced a source reconnection after the peer came back:\n%s", log)
+	}
+	h.Close()
+}
+
+// TestASRTCallerModeInputDialsItsPeerAndServesAChannel is the other direction,
+// and it is deliberately narrow: what is new is which end connects, and
+// everything downstream of the first payload byte is the listener lane's and the
+// UDP lanes' already.
+//
+// ffmpeg is the listener here and the node dials it, so the harness's ordinary
+// feed-first order is the right one — and the two smoke-test gotchas are the
+// feeder's: the listening side starts first, and it carries `-f mpegts`
+// explicitly because ffmpeg cannot infer a container for an srt:// output it has
+// not connected yet.
+func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "srt-caller")
+
+	// A caller dials out, so a caller whose peer is gone reports the loss — and
+	// at teardown the peer *is* gone: Close stops the feeder before it stops the
+	// node, so whether the branch gets one redial in before the node shuts down
+	// is a race with the process teardown.
+	//
+	// It is declared rather than avoided, and re-running this lane is how it was
+	// found: the first run of it passed, because that redial lost the race. A
+	// declaration that only holds when a race goes one way is a lane that fails
+	// one run in some number, which is worse than a lane that says what its own
+	// teardown does.
+	h.expectsWarning("ingest: dialling srt://",
+		"a caller-mode input dials out, and Close stops the feeder before the node: "+
+			"a redial that lands in that window finds no peer and reports the loss")
+
+	waitForLive(t, h, "v1080", "a-main")
+
+	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
+	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
+	producedBefore, _, _, _ := h.metric(producedKey)
+	restartsBefore, _, _, _ := h.metric(restartKey)
+
+	h.WaitFor(20*time.Second, "continued production over a dialled SRT connection",
+		func() (bool, string, error) {
+			body, err := h.metrics()
+			values := ParseMetrics(body)
+			ready := values[producedKey] > producedBefore && values[restartKey] == restartsBefore
+			return ready, fmt.Sprintf("produced=%.0f->%.0f restarts=%.0f->%.0f",
+				producedBefore, values[producedKey], restartsBefore, values[restartKey]), err
+		})
+
+	var positions []Position
+	h.WaitFor(15*time.Second, "a position served from a dialled SRT connection", func() (bool, string, error) {
+		var body string
+		var err error
+		positions, body, err = mediaPositions(h, "v1080")
+		return err == nil && len(positions) > 0, body, err
+	})
+	position := positions[len(positions)-1]
+	report, err := ProbeAvailability(t.Context(), h.public, []Position{position})
+	requireCompleteAvailability(t, "SRT caller v1080", []Position{position}, report, err)
+
+	// A caller's endpoint *is* a host and a port, unlike a listener's, so the
+	// same rendering that must not say "srt://:0" for one must say exactly this
+	// for the other. Read off the node's log for the reason the listener lane
+	// states: Describe() has no consumer, so SourceInfo reaches no surface.
+	want := fmt.Sprintf("address=srt://127.0.0.1:%d", h.ports.SRT)
+	if log := processText(h.node); !strings.Contains(log, want) {
+		t.Fatalf("no node log line renders the caller's peer as %q:\n%s", want, log)
+	}
+	h.Close()
+}
+
+// TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes is the epic's
+// first success criterion, measured.
+//
+// The claim is structural before it is measured: srtReader is a third
+// datagramReader behind #155's producer seam, b.tsSession wraps it in the demux
+// session UDP already feeds, and there is one demuxer, one grid and one set of
+// parsers (m3-contribution AD-2). So the only thing that can differ between two
+// datagram transports is which bytes arrive — and on the same capture, the same
+// bytes do. This lane is the confirmation, not the argument.
+//
+// It is one node with two channels and **one feeder**, because the one thing
+// that is not deterministic across two runs is the anchor: every source in this
+// build anchors from the wall-clock arrival of an IDR (ADR-0002). One ffmpeg
+// replaying the capture with `-c copy` to two outputs gives both channels the
+// same bytes at the same instant, so both anchor from the same IDR and the
+// segments are comparable at the same {track, number} — which is what
+// "compared as bytes over the same positions, not as a manifest diff" asks for.
+func TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "srt-identity")
+	h.startSRTIdentityFeed()
+
+	const (
+		overSRT = "srt"
+		overUDP = "udp"
+	)
+	tracks := []string{"v1080", "a-main"}
+	for _, channel := range []string{overSRT, overUDP} {
+		waitForLiveChannel(t, h, channel, tracks...)
+	}
+
+	// Enough positions on both channels that the comparison is over a run of
+	// segments and not over one that happened to line up.
+	const want = 3
+	positions := map[string]map[string][]Position{}
+	h.WaitFor(40*time.Second, fmt.Sprintf("%d shared positions on both channels", want),
+		func() (bool, string, error) {
+			positions = map[string]map[string][]Position{}
+			var observed []string
+			for _, channel := range []string{overSRT, overUDP} {
+				positions[channel] = map[string][]Position{}
+				for _, track := range tracks {
+					found, body, err := channelPositions(h, channel, track)
+					if err != nil {
+						return false, body, err
+					}
+					positions[channel][track] = found
+					observed = append(observed, fmt.Sprintf("%s/%s=%d", channel, track, len(found)))
+				}
+			}
+			for _, channel := range []string{overSRT, overUDP} {
+				for _, track := range tracks {
+					if len(positions[channel][track]) < want {
+						return false, strings.Join(observed, " "), nil
+					}
+				}
+			}
+			return true, strings.Join(observed, " "), nil
+		})
+
+	compared, initsCompared := 0, 0
+	for _, track := range tracks {
+		srtSide, udpSide := positions[overSRT][track], positions[overUDP][track]
+
+		// The alignment, stated rather than searched for. If the shared IDR's
+		// arrival straddled a grid boundary the two channels differ by exactly
+		// one segment for the life of the anchor — which is what
+		// fluxpackr_channel_anchor_nondeterministic's own description warns
+		// about — and the honest thing is to say so rather than to slide one
+		// sequence along the other until the bytes agree.
+		shared := sharedPositions(srtSide, udpSide)
+		if len(shared) == 0 {
+			t.Fatalf("%s: the two channels share no position number (srt %d..%d, udp %d..%d). "+
+				"The shared IDR's arrival straddled a grid boundary, which ADR-0002 makes possible: "+
+				"re-run rather than compare misaligned bytes",
+				track, srtSide[0].Number, srtSide[len(srtSide)-1].Number,
+				udpSide[0].Number, udpSide[len(udpSide)-1].Number)
+		}
+		t.Logf("%s: comparing %d shared position(s) %d..%d",
+			track, len(shared), shared[0], shared[len(shared)-1])
+
+		bySRT, byUDP := byNumber(srtSide), byNumber(udpSide)
+		for _, number := range shared {
+			srtPosition, udpPosition := bySRT[number], byUDP[number]
+
+			// The init segment first: the EXT-X-MAP each side is under carries
+			// the parameter sets and the timescale, so two channels whose
+			// inits differed would be two channels whose segments could not be
+			// compared at all.
+			if srtPosition.Init != "" && udpPosition.Init != "" {
+				srtInit, udpInit := fetchBytes(t, h, srtPosition.Init), fetchBytes(t, h, udpPosition.Init)
+				if !bytes.Equal(srtInit, udpInit) {
+					t.Fatalf("%s position %d: the init segments differ (%d vs %d bytes, first difference at %d)",
+						track, number, len(srtInit), len(udpInit), firstDifference(srtInit, udpInit))
+				}
+				initsCompared++
+			}
+
+			srtBytes, udpBytes := fetchBytes(t, h, srtPosition.URI), fetchBytes(t, h, udpPosition.URI)
+			if len(srtBytes) == 0 {
+				t.Fatalf("%s position %d over SRT is empty", track, number)
+			}
+			if !bytes.Equal(srtBytes, udpBytes) {
+				t.Fatalf("%s position %d is NOT byte-identical: %d bytes over SRT against %d over UDP, "+
+					"first difference at byte %d. One demuxer feeds both transports, so a difference here "+
+					"is a difference in what arrived",
+					track, number, len(srtBytes), len(udpBytes), firstDifference(srtBytes, udpBytes))
+			}
+			compared++
+			t.Logf("%s position %d: %d bytes, byte-identical over SRT and UDP", track, number, len(srtBytes))
+		}
+	}
+	if compared < want {
+		t.Fatalf("only %d segment(s) were compared, want at least %d", compared, want)
+	}
+	t.Logf("byte-identity: %d segments and %d init segments compared across %v, all byte-identical",
+		compared, initsCompared, tracks)
+	h.Close()
+}
+
+// waitForLiveChannel is waitForLive for a node running more than one channel.
+// The existing helper names "ladder" throughout, and this scenario's channels
+// are named after their transports on purpose.
+func waitForLiveChannel(t *testing.T, h *Harness, channel string, tracks ...string) {
+	t.Helper()
+	h.WaitFor(40*time.Second, "LIVE channel "+channel, func() (bool, string, error) {
+		body, err := h.metrics()
+		text := string(body)
+		if err != nil {
+			return false, text, err
+		}
+		if !strings.Contains(text, fmt.Sprintf(`fluxpackr_channel_state{channel=%q,state="LIVE"} 1`, channel)) {
+			return false, text, nil
+		}
+		for _, track := range tracks {
+			if !strings.Contains(text,
+				fmt.Sprintf(`fluxpackr_track_missing{channel=%q,track=%q} 0`, channel, track)) {
+				return false, text, nil
+			}
+		}
+		return true, text, nil
+	})
+}
+
+// channelPositions is mediaPositions for a named channel.
+func channelPositions(h *Harness, channel, track string) ([]Position, string, error) {
+	target := h.publicBase + "/channels/" + channel + "/hls/" + track + ".m3u8"
+	body, status, err := h.get(h.public, target)
+	if err != nil {
+		return nil, "", err
+	}
+	if status != 200 {
+		return nil, string(body), fmt.Errorf("playlist status %d", status)
+	}
+	base, _ := url.Parse(target)
+	positions, err := ParseMediaPlaylist(base, body)
+	return positions, string(body), err
+}
+
+// sharedPositions is the position numbers both sides advertise, in order.
+//
+// Neither side's window is the other's — one channel may have rolled a position
+// off while the other has not — so the comparison is over the intersection, and
+// an empty intersection is the straddled-boundary case rather than a failure to
+// find one.
+func sharedPositions(left, right []Position) []int64 {
+	present := map[int64]bool{}
+	for _, position := range right {
+		present[position.Number] = true
+	}
+	var shared []int64
+	for _, position := range left {
+		if present[position.Number] {
+			shared = append(shared, position.Number)
+		}
+	}
+	return shared
+}
+
+func byNumber(positions []Position) map[int64]Position {
+	out := make(map[int64]Position, len(positions))
+	for _, position := range positions {
+		out[position.Number] = position
+	}
+	return out
+}
+
+// fetchBytes reads one media or init segment off the delivery origin.
+func fetchBytes(t *testing.T, h *Harness, target string) []byte {
+	t.Helper()
+	body, status, err := h.get(h.public, target)
+	if err != nil || status != 200 {
+		t.Fatalf("GET %s = %d: %v", target, status, err)
+	}
+	return body
+}
+
+// firstDifference is where two byte slices part, for a failure message that
+// says where rather than only that.
+func firstDifference(left, right []byte) int {
+	for i := range min(len(left), len(right)) {
+		if left[i] != right[i] {
+			return i
+		}
+	}
+	return min(len(left), len(right))
+}

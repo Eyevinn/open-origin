@@ -1,0 +1,1377 @@
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/bluenviron/gortmplib"
+	"github.com/bluenviron/gortmplib/pkg/codecs"
+	"github.com/bluenviron/gortmplib/pkg/message"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/ac3"
+
+	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// Enhanced RTMP (ING-5, MEDIA-2, FR-2): the first access-unit producer behind
+// the seam, and the engine behind the node's RTMP door.
+//
+// An Enhanced RTMP publisher delivers access units already framed, so nothing
+// in this file builds or reads a transport stream: FLV tags become
+// api.MediaUnits directly (m3-contribution AD-2's second producer shape) and
+// the sequence header's parameter sets become an epoch's records. There is no
+// demux.Session anywhere in the path, which is the structural half of what
+// makes an eRTMP channel cheaper than a TS one rather than merely different.
+//
+// Three shapes of this transport decide the design, and none of them is what
+// "run an RTMP server" suggests.
+//
+// **There is no server.** gortmplib v1.0.2 exports ServerConn over an
+// io.ReadWriter and nothing else: no listener, no accept loop, no place to hand
+// a *tls.Config. So the accept loop is ours (ertmpDoor.accept below), it is
+// what #155's output.IngestDoor.Accept takes, and RTMPS is free — the loop is
+// handed a listener internal/output has already wrapped in the door's own #TLS
+// termination, and it cannot tell the difference.
+//
+// **The codec gate has two points, and each is the only one that fires for some
+// real publisher.** ServerConn.Initialize fills FourCcList from the connect
+// command's fourCcList, before the connection is accepted at all — that is
+// where "told at connect time, not on air" is literally possible. But ffmpeg
+// 9.0.1 publishing over flv sends no fourCcList whatsoever (measured for AVC,
+// HEVC and AV1 against a real ServerConn; see ertmpfloor_test.go), and
+// gortmplib's own client sends one only when it is playing. A publisher that
+// declares nothing is caught by Track.Codec instead, which is known only after
+// the sequence headers and is therefore a refusal on air. Both gates refuse
+// under one reason and each log line says which gate refused, because the
+// operator's next question is whether their encoder declares its codecs.
+//
+// **Milliseconds are the only timescale that works for both tracks.** RTMP
+// counts in milliseconds and timing.StageOptions.SourceTimescale is one value
+// for the whole channel, so converting video to 240000 and audio to 48000 on
+// the way in would give one stage two source timescales. 1000 divides both
+// exactly (×240 and ×48), so the producer keeps the publisher's milliseconds,
+// SourceTimescale reports 1000 for this transport, and every later conversion
+// is integer. The cost is stated rather than discovered: an AAC frame at 48 kHz
+// is 21⅓ ms, so a publisher's integer-millisecond timestamps already carry a
+// rounding this file cannot remove.
+
+// TransportERTMP is the transport name, as the schema spells it.
+const TransportERTMP = "ertmp"
+
+// ERTMPTimescale is the timescale an Enhanced RTMP publisher's timestamps
+// arrive counted in. See the header for why it is not converted on the way in.
+const ERTMPTimescale int64 = 1000
+
+// The reasons this transport refuses, beside the limiter's three in limits.go.
+// They are constants here for the reason those are constants there: the label
+// on fluxpackr_ingest_refusals_total is a closed set the code declares and the
+// wire cannot widen (MON-12).
+const (
+	// RefusedFourCC is a codec this packager cannot carry, at either gate.
+	RefusedFourCC = "fourcc"
+
+	// RefusedStreamKey is a publish whose stream key matches no declared
+	// input on the app it named.
+	RefusedStreamKey = "stream-key"
+
+	// RefusedRoute is a publish whose app and key are declared by no input
+	// that is currently bound — a channel that is not running, or a path with
+	// no room for both halves of the routing pair.
+	RefusedRoute = "route"
+
+	// RefusedPlay is a player on a contribution door. The door takes
+	// contribution and delivery is internal/output's; a play here is a
+	// misconfigured client, not a viewer.
+	RefusedPlay = "play"
+
+	// The reason a second publisher on a live routing key earns is
+	// RefusedRepublish, and it is declared in srt.go rather than here: SRT and
+	// Enhanced RTMP refuse the same fact for the same reason, and MON-12 wants
+	// one label for it and not two spellings of one. Whichever transport's file
+	// it sits in, the vocabulary is the package's.
+
+	// RefusedTracks is a publisher offering a track set this input cannot bind
+	// — a second video or a second audio stream (see the multitrack note on
+	// ertmpProducer.bind).
+	RefusedTracks = "tracks"
+)
+
+// ertmpHandshakeDeadline bounds the whole of connect, publish and the routing
+// decision. A peer that completes the handshake and then says nothing holds a
+// connection slot, and the slot is the memory bound the door limiter exists to
+// protect (AD-9); #163 hardens the rest of this surface.
+//
+// It is real time and not the injected clock's, because a net.Conn deadline is
+// an absolute wall instant the kernel enforces and no scripted clock can move
+// it. Nothing about media time is decided here: the deadline is cleared before
+// the connection is handed to a branch, and every instant that reaches a
+// MediaUnit comes off CompositeOptions.Clock.
+const ertmpHandshakeDeadline = 15 * time.Second
+
+// maxERTMPParamSet bounds one parameter-set record off the wire before
+// internal/paramsets parses it, on internal/demux's rule: the record is
+// attacker-influenced and reaches an SPS parser, a macroblock grid and the
+// MPD's @width.
+const maxERTMPParamSet = 1 << 20
+
+// fourCCName renders a FourCC as the four-character string the connect
+// command carries. The constants are integers and the wire is text, so the gate
+// compares names and this is the conversion — pinned by the floor test, because
+// a library that respelled one would leave the gate refusing nothing.
+func fourCCName(c message.FourCC) string {
+	return string([]byte{byte(c >> 24), byte(c >> 16), byte(c >> 8), byte(c)})
+}
+
+// refusedFourCCs are the four an ingest cannot advertise, by the 2026-09-09 M3
+// decision and ING-5's own rule: a codec this packager cannot carry is never
+// accepted, so it is never advertised either.
+//
+// They are named rather than derived because that is what the connect gate has:
+// a list of strings a publisher sent, with no track and no bitstream behind it.
+func refusedFourCCs() []string {
+	return []string{
+		fourCCName(message.FourCCAV1),
+		fourCCName(message.FourCCVP9),
+		fourCCName(message.FourCCOpus),
+		fourCCName(message.FourCCFLAC),
+	}
+}
+
+// refusedInDeclaredList is gate one: the FourCC a publisher declared that this
+// build will not carry, or "" if the list is clear.
+//
+// A list that names nothing refused is admitted, and so is an absent list —
+// which is every ffmpeg publish. That is not a hole, it is the division of
+// labour with gate two; see the header.
+func refusedInDeclaredList(declared []any) string {
+	refused := refusedFourCCs()
+	for _, entry := range declared {
+		name, ok := entry.(string)
+		if !ok {
+			// A non-string in a strict array is a malformed connect object,
+			// not a codec. It is ignored here and the handshake's own parsers
+			// keep their own opinions about the message.
+			continue
+		}
+		for _, no := range refused {
+			if name == no {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// ertmpRouteID is what a publish is routed to: one input of one channel.
+//
+// It is deliberately not the routing *key*. The app and the stream key are what
+// the far side presents and the key is a bearer credential, so the table a
+// branch registers itself in is keyed by identity the node already knows, and
+// the secret lives only in the door's own key list where one constant-time
+// comparison reaches it (OPS-5).
+type ertmpRouteID struct {
+	channel api.ChannelID
+	input   string
+}
+
+func (id ertmpRouteID) String() string { return string(id.channel) + "/" + id.input }
+
+// ertmpRoutes is this node's rendezvous between the accept loop, which learns a
+// routing pair at publish time, and the branches, which declared theirs at
+// load.
+//
+// It is a package-level table for registry.go's reason: registration happens in
+// one process, from two directions, and a table handed through a constructor
+// would have to be handed through api.IngestSource's frozen signature. Tests
+// build their own router and drive both sides of it.
+var ertmpRoutes = newERTMPRouter()
+
+// ertmpRouter is the table. One entry per bound input, created by the branch's
+// first dial and removed when its context ends.
+type ertmpRouter struct {
+	mu     sync.Mutex
+	routes map[ertmpRouteID]*ertmpRoute
+}
+
+func newERTMPRouter() *ertmpRouter {
+	return &ertmpRouter{routes: map[ertmpRouteID]*ertmpRoute{}}
+}
+
+// ertmpRoute is one input's side of the rendezvous.
+type ertmpRoute struct {
+	id ertmpRouteID
+
+	// router is the table this route lives in, so a session's teardown
+	// releases its hold without reaching for the package-level one — which is
+	// what lets a test drive both sides of its own router.
+	router *ertmpRouter
+
+	// republish is this input's policy for a second publisher on its routing
+	// key: "refuse" keeps the incumbent, "replace" hands the channel over.
+	republish string
+
+	// arrivals carries the accepted publisher to the branch. It holds one,
+	// because the branch takes it as soon as it dials and a second publisher
+	// waiting behind the first is what the republish policy decides about
+	// rather than a queue.
+	arrivals chan *ertmpPublisher
+
+	// held is the publisher this route has handed over or is about to, and it
+	// is the whole of "is this input live" as the republish policy sees it. It
+	// is guarded by the router's mutex and not by the route's, so that the
+	// match, the policy decision and the handover are one atomic step.
+	held *ertmpPublisher
+}
+
+// await returns this branch's route, registering it on the first call.
+//
+// The route outlives one session deliberately: a branch redials after every
+// loss, and a table entry that came and went with each session would leave a
+// window in which a publisher's reconnect is refused as an unknown route. The
+// entry is removed when the branch's context ends, and only the call that
+// created it registers that — so a branch that redials a hundred times leaves
+// one registration on the pipeline context rather than a hundred.
+func (r *ertmpRouter) await(ctx context.Context, b *branch) *ertmpRoute {
+	id := ertmpRouteID{channel: b.options.Channel, input: b.input.Name}
+
+	r.mu.Lock()
+	route, registered := r.routes[id]
+	if !registered {
+		route = &ertmpRoute{
+			id:        id,
+			router:    r,
+			republish: b.input.Address.Republish,
+			arrivals:  make(chan *ertmpPublisher, 1),
+		}
+		r.routes[id] = route
+	}
+	r.mu.Unlock()
+
+	if !registered {
+		context.AfterFunc(ctx, func() { r.withdraw(route) })
+	}
+	return route
+}
+
+// withdraw removes a route and hangs up on whatever was waiting on it. A
+// channel that has stopped must not leave a publisher connected to nothing.
+func (r *ertmpRouter) withdraw(route *ertmpRoute) {
+	r.mu.Lock()
+	delete(r.routes, route.id)
+	held := route.held
+	route.held = nil
+	r.mu.Unlock()
+
+	select {
+	case waiting := <-route.arrivals:
+		waiting.hangUp()
+	default:
+	}
+	if held != nil {
+		held.hangUp()
+	}
+}
+
+// errNoRoute and errRepublishRefused are the two ways a delivery fails, named
+// because the door answers the peer differently for each and counts them under
+// different reasons.
+var (
+	errNoRoute          = errors.New("ingest: no bound input is waiting on this routing pair")
+	errRepublishRefused = errors.New("ingest: an input already has a publisher and refuses a republish")
+)
+
+// deliver hands an accepted publisher to its input, applying the republish
+// policy.
+//
+// Under "replace" the incumbent is hung up on here rather than left for the
+// branch to notice: the branch is blocked reading a socket, and closing that
+// socket is what turns the replacement into an immediate SourceLost followed by
+// the redial that picks the new publisher up (MEDIA-2).
+func (r *ertmpRouter) deliver(id ertmpRouteID, publisher *ertmpPublisher) error {
+	r.mu.Lock()
+	route, registered := r.routes[id]
+	if !registered {
+		r.mu.Unlock()
+		return errNoRoute
+	}
+
+	incumbent := route.held
+	if incumbent != nil && route.republish != "replace" {
+		r.mu.Unlock()
+		return errRepublishRefused
+	}
+
+	publisher.republished = incumbent != nil
+	route.held = publisher
+	// The buffer holds one and the incumbent was taken out of it when the
+	// branch dialled, so this send cannot block — unless the incumbent was
+	// never taken, in which case it is the stale one and it goes now.
+	select {
+	case stale := <-route.arrivals:
+		stale.hangUp()
+	default:
+	}
+	route.arrivals <- publisher
+	r.mu.Unlock()
+
+	if incumbent != nil {
+		incumbent.hangUp()
+	}
+	return nil
+}
+
+// release records that a session has ended. It is a no-op for a publisher that
+// has already been replaced, which is what makes the replacement's own release
+// harmless.
+func (r *ertmpRouter) release(route *ertmpRoute, publisher *ertmpPublisher) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if route.held == publisher {
+		route.held = nil
+	}
+}
+
+// ertmpPublisher is one accepted publish: the connection, the handshaken
+// server side of it, and the door's hold on its own limits.
+//
+// It carries the door's refusal hook rather than the door, so that the producer
+// can count a refusal it decides on its own — the track gate is behind the
+// handshake and therefore behind the door — without this file's media path
+// knowing what a door is.
+type ertmpPublisher struct {
+	conn   net.Conn
+	server *gortmplib.ServerConn
+
+	// peer is what the door named the far side by before it trusted anything
+	// the far side said: an address, never a streamid or a key.
+	peer string
+
+	// admitted is this connection's hold on the door's connection count. It is
+	// released exactly once, with the connection.
+	admitted *Connection
+
+	// refused counts one refusal on the door this publisher arrived at. Never
+	// nil once the door has built the publisher; nil in a test that drives the
+	// producer without one.
+	refused func(reason string)
+
+	// republished records that this publisher displaced an incumbent, which is
+	// what the branch turns into api.SourceRepublished.
+	republished bool
+
+	closing sync.Once
+}
+
+// hangUp releases the connection and the door slot, idempotently — under
+// api.IngestSource.Close's rule and for the same reason: a replacement, a
+// withdrawal and a session teardown can all reach it, and a door handed back
+// capacity twice is a door with capacity it does not have.
+func (p *ertmpPublisher) hangUp() {
+	p.closing.Do(func() {
+		_ = p.conn.Close()
+		if p.admitted != nil {
+			p.admitted.Close()
+		}
+	})
+}
+
+func (p *ertmpPublisher) refuse(reason string) {
+	if p.refused != nil {
+		p.refused(reason)
+	}
+}
+
+// ERTMPKey is one input's resolved routing pair, as the composition root hands
+// it to the door.
+//
+// The key is bytes and not a config.SecretRef because internal/ingest must not
+// import internal/config (limits.go's header says why): the #SecretRef is
+// resolved once, at the composition root, and what crosses into this package is
+// the value. It is never logged, never rendered into an api.SourceInfo and
+// never a map key (OPS-5).
+type ERTMPKey struct {
+	Channel api.ChannelID
+	Input   string
+	App     string
+	Key     []byte
+}
+
+// ERTMPDoorOptions is what the node's RTMP door is built from.
+type ERTMPDoorOptions struct {
+	// Keys is every declared eRTMP input's routing pair, and it is a function
+	// rather than a slice for the reason #156's SRT door reads its route
+	// declarations live: a table built once at bind would leave a
+	// SIGHUP-added channel's encoder refused as an unknown key until the
+	// process restarted, and the operator's own fix — edit the document, send
+	// SIGHUP — would look like it had not worked.
+	//
+	// It is consulted once per publish, after the handshake and before the
+	// action is accepted, which is the one moment the answer is needed. Nil,
+	// or a function returning nothing, is a door that accepts connections and
+	// refuses every publish — the honest answer for a node that declared a
+	// door with no input behind it.
+	Keys func() []ERTMPKey
+
+	// Limits are the door's bounds (AD-9). Zero on any of them is no limit.
+	Limits Limits
+
+	// Clock paces the limiter. Nil is a programming error, as it is for
+	// NewLimiter.
+	Clock timing.Clock
+
+	// Report counts refusals under fluxpackr_ingest_refusals_total. Nil counts
+	// nothing.
+	Report DoorReporter
+
+	// Logger is where refusals and handshake failures go. Nil discards.
+	Logger *slog.Logger
+
+	// Routes is the rendezvous table the branches register in. Nil is the
+	// node's, which is what the composition root wants; a test supplies its
+	// own.
+	Routes *ertmpRouter
+}
+
+// NewERTMPDoor builds the accept loop that serves the node's RTMP door.
+//
+// The returned function is what output.IngestDoor.Accept takes: it is handed a
+// listener internal/output has already bound and already wrapped in the door's
+// TLS termination, it owns every connection it accepts, and it returns when
+// that listener closes (#155's AcceptLoop contract). The type is a bare
+// func(net.Listener) error rather than output.AcceptLoop because internal/output
+// imports internal/config which imports this package, so naming the type here
+// would close a cycle; cmd/fluxpackr does the conversion, which is where the
+// two halves are meant to meet.
+func NewERTMPDoor(o ERTMPDoorOptions) (func(net.Listener) error, error) {
+	limiter, err := NewLimiter(TransportERTMP, o.Limits, o.Clock, o.Report)
+	if err != nil {
+		return nil, err
+	}
+	logger := o.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	routes := o.Routes
+	if routes == nil {
+		routes = ertmpRoutes
+	}
+	keys := o.Keys
+	if keys == nil {
+		keys = func() []ERTMPKey { return nil }
+	}
+	door := &ertmpDoor{
+		keys:    keys,
+		limiter: limiter,
+		report:  o.Report,
+		log:     logger.With("door", "rtmp", "transport", TransportERTMP),
+		routes:  routes,
+	}
+	door.handle = door.serve
+	return door.accept, nil
+}
+
+type ertmpDoor struct {
+	keys    func() []ERTMPKey
+	limiter *Limiter
+	report  DoorReporter
+	log     *slog.Logger
+	routes  *ertmpRouter
+
+	// handle is what one accepted connection is given to, and it is a field so
+	// that the guard around it can be proved: a test builds a door whose
+	// handler panics and asserts that the door keeps accepting. It is always
+	// serve in a built door.
+	handle func(net.Conn)
+}
+
+// accept is the loop. One goroutine per connection, each guarded, because a
+// panic parsing an adversarial handshake must cost one connection and not the
+// node (NFR-4, ING-12) — the same rule branch.run applies one layer down.
+func (d *ertmpDoor) accept(listener net.Listener) error {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				// The deliberate stop: internal/output closed the door.
+				return nil
+			}
+			return fmt.Errorf("ingest: accepting on the rtmp door: %w", err)
+		}
+		go func() {
+			if err := guarded("an rtmp publish", func() { d.handle(conn) }); err != nil {
+				d.log.Error("an rtmp connection failed and was dropped", "error", err)
+				_ = conn.Close()
+			}
+		}()
+	}
+}
+
+// serve takes one connection from the handshake to the branch that wanted it,
+// or refuses it by name.
+func (d *ertmpDoor) serve(conn net.Conn) {
+	peer := peerName(conn)
+	admitted, err := d.limiter.Admit(peer)
+	if err != nil {
+		// Counted by the limiter under its own reason.
+		d.log.Warn("the rtmp door refused a connection", "peer", peer, "error", err)
+		_ = conn.Close()
+		return
+	}
+
+	publisher := &ertmpPublisher{conn: conn, peer: peer, admitted: admitted, refused: d.refuse}
+	handed := false
+	defer func() {
+		if !handed {
+			publisher.hangUp()
+		}
+	}()
+
+	_ = conn.SetDeadline(time.Now().Add(ertmpHandshakeDeadline))
+
+	server := &gortmplib.ServerConn{RW: conn}
+	if err := server.Initialize(); err != nil {
+		d.log.Warn("an rtmp handshake did not complete", "peer", peer, "error", err)
+		return
+	}
+	publisher.server = server
+
+	// Gate one, before the connection is accepted: what the publisher said it
+	// would send. It is the only refusal that reaches a publisher before it is
+	// on air.
+	if name := refusedInDeclaredList(server.FourCcList); name != "" {
+		d.refuse(RefusedFourCC)
+		d.log.Warn("the rtmp door refused a publisher that declared a codec this build cannot carry",
+			"peer", peer, "gate", "connect", "fourCC", name, "flashVer", server.FlashVer,
+			"carried", "avc1, hvc1, mp4a, ac-3")
+		return
+	}
+
+	if err := server.AcceptConn(); err != nil {
+		d.log.Warn("an rtmp connection was not accepted", "peer", peer, "error", err)
+		return
+	}
+	if !server.Publish {
+		d.refuse(RefusedPlay)
+		d.log.Warn("the rtmp door refused a play; this is a contribution door and it serves nothing",
+			"peer", peer, "url", server.URL.Path)
+		_ = server.RejectAction()
+		return
+	}
+
+	app, key, err := splitPublishPath(server.URL.Path)
+	if err != nil {
+		d.refuse(RefusedRoute)
+		d.log.Warn("the rtmp door refused a publish whose path is not an app and a stream key",
+			"peer", peer, "error", err)
+		_ = server.RejectAction()
+		return
+	}
+
+	id, matched := d.routeForKey(app, key)
+	if !matched {
+		d.refuse(RefusedStreamKey)
+		// The app and never the key (OPS-5). An operator reading this line
+		// knows which application was addressed and that the credential did
+		// not match; the credential itself is theirs to look up.
+		d.log.Warn("the rtmp door refused a publish whose stream key matches no input on this app",
+			"peer", peer, "app", app)
+		_ = server.RejectAction()
+		return
+	}
+
+	// Cleared before the handover: from here the branch owns the read loop, and
+	// a session with a handshake deadline still on it would die fifteen seconds
+	// into a healthy publish.
+	_ = conn.SetDeadline(time.Time{})
+
+	if err := d.routes.deliver(id, publisher); err != nil {
+		reason := RefusedRoute
+		if errors.Is(err, errRepublishRefused) {
+			reason = RefusedRepublish
+		}
+		d.refuse(reason)
+		d.log.Warn("the rtmp door refused a publish",
+			"peer", peer, "app", app, "input", id.String(), "reason", reason, "error", err)
+		_ = server.RejectAction()
+		return
+	}
+	handed = true
+	d.log.Info("an rtmp publish was routed to an input",
+		"peer", peer, "app", app, "input", id.String(), "republish", publisher.republished)
+}
+
+func (d *ertmpDoor) refuse(reason string) {
+	if d.report != nil {
+		d.report.DoorRefused(TransportERTMP, reason)
+	}
+}
+
+// routeForKey is the stream-key comparison, and it is constant-time on purpose.
+//
+// The comparison is subtle.ConstantTimeCompare and never == or bytes.Equal. A
+// stream key is a bearer credential: whoever has it can publish to this
+// channel, and a comparison that returned early on the first differing byte
+// would let a peer on a low-latency path recover the key one byte at a time.
+// Nothing in this repository's tests can observe that — constant time is a
+// timing property and Go's testing cannot see a nanosecond on a loaded machine
+// (#65) — which is why make conventions names this file as well as
+// internal/monitor/auth.go.
+//
+// Every candidate is compared even after one matches, for the same reason: a
+// loop that stopped at the first match would leak the position of the matching
+// input in the door's own list. The residual the Makefile's rule states applies
+// here too and cannot be closed: a stream key is variable-length by nature, so
+// ConstantTimeCompare's own length check is a length oracle, and the only
+// answer is that a key's length is not its value.
+func (d *ertmpDoor) routeForKey(app string, presented []byte) (ertmpRouteID, bool) {
+	var found ertmpRouteID
+	matched := false
+	for _, candidate := range d.keys() {
+		if candidate.App != app {
+			continue
+		}
+		if subtle.ConstantTimeCompare(candidate.Key, presented) == 1 && !matched {
+			found = ertmpRouteID{channel: candidate.Channel, input: candidate.Input}
+			matched = true
+		}
+	}
+	return found, matched
+}
+
+// splitPublishPath reads the routing pair off the accepted URL's path.
+//
+// The stream key is the last path element and the app is everything before it.
+// It is read here and not off ServerConn's own app field because that field is
+// unexported (server_conn.go's Initialize fills c.app): what the library gives
+// a caller is joinURL(tcURL, streamKey) as ServerConn.URL, so "/live/secret" is
+// the app "live" and the key "secret", and an app with a slash in it —
+// "/live/eu/secret" — is the app "live/eu" and the key "secret". A path with
+// room for only one element declares an app and no key, or a key and no app,
+// and either way it is not a routing pair this door can act on.
+func splitPublishPath(path string) (app string, key []byte, err error) {
+	elements := strings.Split(strings.Trim(path, "/"), "/")
+	if len(elements) < 2 || elements[len(elements)-1] == "" {
+		return "", nil, fmt.Errorf("ingest: %q is not an application and a stream key", path)
+	}
+	app = strings.Join(elements[:len(elements)-1], "/")
+	if app == "" {
+		return "", nil, fmt.Errorf("ingest: %q names no application", path)
+	}
+	return app, []byte(elements[len(elements)-1]), nil
+}
+
+// peerName is what the limiter counts attempts against: the far side's address
+// and nothing the far side chose.
+func peerName(conn net.Conn) string {
+	addr := conn.RemoteAddr()
+	if addr == nil {
+		return "unknown"
+	}
+	if host, _, err := net.SplitHostPort(addr.String()); err == nil {
+		return host
+	}
+	return addr.String()
+}
+
+// dialERTMP is this transport's half of the seam: it waits for the door to
+// route a publisher to this input, then turns the publish into a producer.
+//
+// There is nothing to dial. An eRTMP input declares a routing pair and waits,
+// so a "dial" here is a rendezvous — which is why the branch's redial loop is
+// exactly right for it: a publisher that goes away leaves the branch waiting
+// for the next one on the same key, and the branch reports SourceLost
+// immediately and SourceReconnected when it comes back.
+func dialERTMP(ctx context.Context, b *branch) (session, error) {
+	route := ertmpRoutes.await(ctx, b)
+	return awaitERTMPPublisher(ctx, b, route)
+}
+
+// awaitERTMPPublisher is the half of dialERTMP that does not name the
+// package-level table, so a test can drive a router of its own.
+func awaitERTMPPublisher(ctx context.Context, b *branch, route *ertmpRoute) (session, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case publisher := <-route.arrivals:
+		producer, err := newERTMPProducer(ctx, b, route, publisher)
+		if err != nil {
+			publisher.hangUp()
+			route.router.release(route, publisher)
+			return nil, err
+		}
+		if publisher.republished {
+			// A re-anchor and not a reconfiguration (TIME-8): the new
+			// publisher's clock is a different one, so internal/channel opens
+			// a new Interval on the same configID. The detail names the app
+			// and the input and never the key (OPS-5).
+			b.emit(api.SourceEvent{
+				Kind:   api.SourceRepublished,
+				At:     b.options.Clock.Now(),
+				Detail: b.input.Address.String() + " input " + b.input.Name,
+			})
+		}
+		return &unitSession{branch: b, producer: producer}, nil
+	}
+}
+
+var (
+	_ unitProducer     = (*ertmpProducer)(nil)
+	_ constructor      = newERTMPSource
+	_ api.IngestSource = (*branch)(nil)
+)
+
+// newERTMPSource is ING-5's constructor: the shared branch lifecycle around one
+// rendezvous.
+var newERTMPSource = branchSource(dialERTMP)
+
+// This file is the whole of Enhanced RTMP, registration included: nothing
+// shared is edited to add or remove a transport (registry.go).
+func init() { register(TransportERTMP, newERTMPSource) }
+
+// ertmpProducer is the access-unit producer: one publisher's tracks, mapped
+// into api.MediaUnits on the branch's own goroutine.
+//
+// gortmplib's reader calls a callback per tag, synchronously, from inside
+// Read. So Produce reads until at least one callback has appended something,
+// which keeps the whole of this transport on one goroutine and inside the
+// branch's guard — a malformed tag panics into branch.run's recover and costs
+// one publish, not the node (NFR-4).
+type ertmpProducer struct {
+	branch    *branch
+	route     *ertmpRoute
+	publisher *ertmpPublisher
+	reader    *gortmplib.Reader
+	clock     timing.Clock
+
+	// video and audio are the declared track names this publish binds to, and
+	// the empty string for a kind this input does not declare.
+	video, audio api.TrackID
+
+	// videoCodec is the epoch's codec identity, which decides how a NAL unit's
+	// type is read.
+	videoCodec api.CodecID
+
+	// pendingVideo and pendingAudio are the epochs waiting to be stamped on
+	// the next unit of their track, and nil once stamped. api.MediaUnit's rule
+	// is that the sets ride on the one unit that opens the epoch, and this is
+	// the only place that knows which unit that is.
+	pendingVideo, pendingAudio *api.ParamSets
+
+	// videoEpoch and audioEpoch are the sets in force, so that an in-band
+	// repeat of the ones already announced opens nothing (ADR-0004).
+	videoEpoch, audioEpoch *api.ParamSets
+
+	// queue is what the callbacks appended since the last Produce.
+	queue []api.MediaUnit
+
+	// release cancels the context.AfterFunc that closes the connection on
+	// cancellation, so a branch that redials does not accumulate one
+	// registration per publish on the pipeline context.
+	release func() bool
+}
+
+// newERTMPProducer accepts the publish, reads its tracks, gates them and wires
+// the callbacks.
+//
+// The order is forced by the library and worth stating because it is the reason
+// gate two is on air: a publisher sends nothing until the action is accepted,
+// and its tracks are known only from what it then sends. gortmplib's
+// Reader.Initialize buffers analyzePeriod (two seconds) of media before it
+// returns and replays it through a rewindable connection, so nothing is lost —
+// but the opening two seconds reach the branch in one burst, and an eRTMP
+// channel's anchor is therefore snapped about two seconds after the publisher
+// started. That is a property of this transport, not a defect, and #164's
+// declared-rate check is where it matters.
+func newERTMPProducer(
+	ctx context.Context, b *branch, route *ertmpRoute, publisher *ertmpPublisher,
+) (*ertmpProducer, error) {
+	// A read in flight cannot be cancelled, so the context closes the
+	// connection and the read fails — dialSocket's rule, one transport down.
+	stop := context.AfterFunc(ctx, func() { publisher.hangUp() })
+
+	producer := &ertmpProducer{
+		branch:    b,
+		route:     route,
+		publisher: publisher,
+		clock:     b.options.Clock,
+		release:   stop,
+	}
+	if err := publisher.server.AcceptAction(); err != nil {
+		return nil, fmt.Errorf("ingest: accepting the publish on %s: %w", b.input.Name, err)
+	}
+	producer.reader = &gortmplib.Reader{Conn: publisher.server}
+	if err := producer.reader.Initialize(); err != nil {
+		return nil, fmt.Errorf("ingest: reading the tracks of the publish on %s: %w", b.input.Name, err)
+	}
+	if err := producer.bind(producer.reader.Tracks()); err != nil {
+		return nil, err
+	}
+	return producer, nil
+}
+
+// bind is gate two and the track binding in one pass, because they are one
+// decision: which of this publisher's tracks this input carries, and whether it
+// can carry them at all.
+//
+// **The switch is exhaustive over the library's codec set and its default
+// refuses.** That is the whole of why it is written out rather than as a pair of
+// positive cases: a gortmplib bump that adds a codec must not widen this door
+// silently, and a codec this packager has never carried must not arrive as a
+// track with no parameter sets and a sample nothing can describe.
+//
+// **One video and one audio track, and a second of a kind is refused by name.**
+// A demuxed input disambiguates two streams of one kind with the operator's own
+// pid selector (internal/config's #Address), and an eRTMP publish has no PIDs to
+// select on — so matching by arrival order would be this file guessing which of
+// two video tracks is the ladder's. Enhanced RTMP multitrack needs a wider
+// selector in the schema and it is not built here; internal/demux takes the
+// same posture for the same reason (its unsupportedOnce).
+func (p *ertmpProducer) bind(tracks []*gortmplib.Track) error {
+	for _, declared := range p.branch.input.Tracks {
+		switch declared.Kind {
+		case demux.KindVideo:
+			p.video = declared.ID
+		case demux.KindAudio:
+			p.audio = declared.ID
+		}
+	}
+
+	var video, audio *gortmplib.Track
+	for _, track := range tracks {
+		switch codec := track.Codec.(type) {
+		// The admitted four. Each one's parameter sets come off the track and
+		// not off the bitstream, which is what an out-of-band sequence header
+		// is for.
+		case *codecs.H264:
+			if second, err := p.claim(&video, track, "avc1"); second {
+				return err
+			}
+			p.videoCodec = api.CodecAVC
+			sets, err := ertmpVideoEpoch(api.CodecAVC, [][]byte{codec.SPS, codec.PPS})
+			if err != nil {
+				return fmt.Errorf("ingest: the AVC sequence header on %s: %w", p.branch.input.Name, err)
+			}
+			p.pendingVideo, p.videoEpoch = sets, sets
+		case *codecs.H265:
+			if second, err := p.claim(&video, track, "hvc1"); second {
+				return err
+			}
+			p.videoCodec = api.CodecHEVC
+			sets, err := ertmpVideoEpoch(api.CodecHEVC, [][]byte{codec.VPS, codec.SPS, codec.PPS})
+			if err != nil {
+				return fmt.Errorf("ingest: the HEVC sequence header on %s: %w", p.branch.input.Name, err)
+			}
+			p.pendingVideo, p.videoEpoch = sets, sets
+		case *codecs.MPEG4Audio:
+			if second, err := p.claim(&audio, track, "mp4a"); second {
+				return err
+			}
+			sets, err := ertmpAACEpoch(codec)
+			if err != nil {
+				return fmt.Errorf("ingest: the AAC sequence header on %s: %w", p.branch.input.Name, err)
+			}
+			p.pendingAudio, p.audioEpoch = sets, sets
+		case *codecs.AC3:
+			if second, err := p.claim(&audio, track, "ac-3"); second {
+				return err
+			}
+			// AC-3's epoch record is a dac3 box and gortmplib's track carries
+			// only a sample rate and a channel count, so the record is built
+			// from the first syncframe instead — in the callback, which is the
+			// first place the bytes exist.
+
+		// The four refused by name. This is gate two: on air, because a
+		// publisher's tracks cannot be known any earlier, and counted under the
+		// same reason as gate one so that an operator watching
+		// fluxpackr_ingest_refusals_total sees one number for "a codec I
+		// cannot carry" however it was declared.
+		case *codecs.AV1:
+			return p.refuseCodec("av01", codec.IsVideo())
+		case *codecs.VP9:
+			return p.refuseCodec("vp09", codec.IsVideo())
+		case *codecs.Opus:
+			return p.refuseCodec("Opus", codec.IsVideo())
+		case *codecs.FLAC:
+			return p.refuseCodec("fLaC", codec.IsVideo())
+
+		// The rest of the library's set, refused for the same reason and named
+		// individually so the log line says what arrived rather than "%T".
+		case *codecs.MPEG1Audio:
+			return p.refuseCodec(".mp3", codec.IsVideo())
+		case *codecs.G711:
+			return p.refuseCodec("g711", codec.IsVideo())
+		case *codecs.LPCM:
+			return p.refuseCodec("lpcm", codec.IsVideo())
+
+		default:
+			// The fail-closed default. A gortmplib bump that adds a codec
+			// reaches here, and reaching here is a refusal.
+			return p.refuseCodec(fmt.Sprintf("%T", track.Codec), false)
+		}
+	}
+
+	if video != nil && p.video == "" {
+		return fmt.Errorf("ingest: the publish on %s carries video and the input declares no video track",
+			p.branch.input.Name)
+	}
+	if audio != nil && p.audio == "" {
+		return fmt.Errorf("ingest: the publish on %s carries audio and the input declares no audio track",
+			p.branch.input.Name)
+	}
+	if video == nil && audio == nil {
+		return fmt.Errorf("ingest: the publish on %s offered no track this build can carry",
+			p.branch.input.Name)
+	}
+
+	if p.reader == nil {
+		// The gate on its own, which is what a test that drives it without a
+		// publisher has: the callbacks belong to a reader and the decision
+		// above does not.
+		return nil
+	}
+	if video != nil {
+		switch p.videoCodec {
+		case api.CodecHEVC:
+			p.reader.OnDataH265(video, p.onVideo)
+		default:
+			p.reader.OnDataH264(video, p.onVideo)
+		}
+	}
+	if audio != nil {
+		switch audio.Codec.(type) {
+		case *codecs.AC3:
+			p.reader.OnDataAC3(audio, p.onAC3)
+		default:
+			p.reader.OnDataMPEG4Audio(audio, p.onAAC)
+		}
+	}
+	return nil
+}
+
+// claim records the one track of a kind this publish may have, and refuses a
+// second by name.
+func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, name string) (bool, error) {
+	if *held == nil {
+		*held = track
+		return false, nil
+	}
+	p.publisher.refuse(RefusedTracks)
+	kind := "audio"
+	if track.Codec.IsVideo() {
+		kind = "video"
+	}
+	p.branch.log.Warn("this publish offers more than one stream of a kind and one of them is refused; "+
+		"Enhanced RTMP multitrack needs a track selector this schema does not have yet",
+		"kind", kind, "fourCC", name, "peer", p.publisher.peer)
+	return true, fmt.Errorf("ingest: the publish on %s offers a second %s stream (%s)",
+		p.branch.input.Name, kind, name)
+}
+
+// refuseCodec is gate two's refusal: counted, named in the log with the gate
+// that caught it, and returned so the branch drops the publish.
+func (p *ertmpProducer) refuseCodec(name string, video bool) error {
+	p.publisher.refuse(RefusedFourCC)
+	kind := "audio"
+	if video {
+		kind = "video"
+	}
+	p.branch.log.Warn("this publish sends a codec this build cannot carry and is refused; "+
+		"the encoder declared no codec list at connect, so the refusal is on air",
+		"gate", "track", "kind", kind, "fourCC", name, "peer", p.publisher.peer,
+		"carried", "avc1, hvc1, mp4a, ac-3")
+	return fmt.Errorf("ingest: the publish on %s sends %s, which this build cannot carry",
+		p.branch.input.Name, name)
+}
+
+// Produce reads until the publisher has delivered at least one access unit.
+func (p *ertmpProducer) Produce(ctx context.Context, units *[]api.MediaUnit) error {
+	for len(p.queue) == 0 {
+		if ctx.Err() != nil {
+			// The cancelled read: the pipeline is stopping, and there is
+			// nothing to hand over. The branch's loop sees the same
+			// cancellation and returns without reporting a loss.
+			return nil
+		}
+		if err := p.reader.Read(); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			// A TCP close is observed synchronously, which is what makes a
+			// disconnect an immediate SourceLost rather than one that waits
+			// for a heartbeat boundary.
+			return fmt.Errorf("ingest: reading the publish on %s: %w", p.branch.input.Name, err)
+		}
+	}
+	*units = append(*units, p.queue...)
+	p.queue = p.queue[:0]
+	return nil
+}
+
+// Close releases the publish and the door slot it held.
+func (p *ertmpProducer) Close() error {
+	if p.release != nil {
+		p.release()
+		p.release = nil
+	}
+	p.publisher.hangUp()
+	p.route.router.release(p.route, p.publisher)
+	return nil
+}
+
+// onVideo maps one video access unit.
+//
+// An access unit carrying no coded picture is not a sample: the legacy FLV
+// video path delivers the sequence header through this same callback as an
+// access unit of nothing but parameter sets (gortmplib's OnDataH264 on a
+// VideoTypeConfig message), and a sample holding only an SPS and a PPS would
+// reach the packager with a duration and no picture in it. So such an access
+// unit is read for its parameter sets and dropped, which is also how a
+// mid-stream sequence-header change opens a Configuration: the sets differ, the
+// epoch becomes pending, and the next real picture carries it (ADR-0004).
+//
+// The Enhanced RTMP path has no equivalent. gortmplib's Reader.Read does not
+// dispatch a VideoExSequenceStart at all, so an HEVC or Enhanced-RTMP AVC
+// publisher that changes its parameter sets mid-stream is not observed here —
+// stated rather than discovered, and a follow-up rather than something this
+// task can fix inside the library's reader.
+func (p *ertmpProducer) onVideo(pts, dts time.Duration, au [][]byte) {
+	unit, coded := ertmpVideoUnit(p.videoCodec, p.video, pts, dts, au)
+	if sets, err := ertmpSequenceHeader(p.videoCodec, au); err == nil && sets != nil {
+		if !sameERTMPSets(sets, p.videoEpoch) {
+			p.pendingVideo, p.videoEpoch = sets, sets
+		}
+	} else if err != nil {
+		p.branch.report.Dropped(p.branch.options.Edge, 1)
+		p.branch.once("ertmp-paramsets",
+			"a sequence header on this publish could not be read and the epoch it would have opened is ignored",
+			"error", err)
+	}
+	if !coded {
+		return
+	}
+	unit.ArrivalTS = p.clock.Now()
+	if p.pendingVideo != nil {
+		unit.ParamSets = p.pendingVideo
+		p.pendingVideo = nil
+	}
+	p.queue = append(p.queue, unit)
+}
+
+// onAAC maps one AAC access unit. The payload is the raw access unit with no
+// ADTS header, which is what internal/demux's ADTS parser also emits, and DTS
+// is PTS because an audio frame has no reordering to describe.
+func (p *ertmpProducer) onAAC(pts time.Duration, au []byte) {
+	p.audioUnit(pts, au, nil)
+}
+
+// onAC3 maps one AC-3 syncframe, and mints the epoch off the first one.
+//
+// The record is a dac3 box and gortmplib's *codecs.AC3 carries only a sample
+// rate and a channel count, so it is built here from the syncframe's own
+// bit-stream information — the same box internal/demux/es/ac3.go encodes from a
+// transport stream, so an AC-3 track reaches the packager identically whichever
+// door it came in by.
+func (p *ertmpProducer) onAC3(pts time.Duration, frame []byte) {
+	var sets *api.ParamSets
+	if p.audioEpoch == nil {
+		record, err := ac3Record(frame)
+		if err != nil {
+			p.branch.report.Dropped(p.branch.options.Edge, 1)
+			p.branch.once("ertmp-ac3",
+				"an AC-3 syncframe on this publish could not be read, so no audio epoch has opened yet",
+				"error", err)
+			return
+		}
+		sets = &api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{record}}
+	}
+	p.audioUnit(pts, frame, sets)
+}
+
+// audioUnit is the shared tail of both audio callbacks.
+func (p *ertmpProducer) audioUnit(pts time.Duration, payload []byte, opened *api.ParamSets) {
+	if len(payload) == 0 {
+		return
+	}
+	if opened != nil {
+		p.pendingAudio, p.audioEpoch = opened, opened
+	}
+	unit := api.MediaUnit{
+		TrackID:   p.audio,
+		Payload:   bytes.Clone(payload),
+		PTS:       durationToMillis(pts),
+		ArrivalTS: p.clock.Now(),
+		// An audio frame is a random-access point by construction: there is no
+		// prediction across frames to resume from, which is the same answer
+		// internal/demux's ADTS and AC-3 parsers give.
+		RandomAccess: true,
+	}
+	unit.DTS = unit.PTS
+	if p.pendingAudio != nil {
+		unit.ParamSets = p.pendingAudio
+		p.pendingAudio = nil
+	}
+	p.queue = append(p.queue, unit)
+}
+
+// durationToMillis is the whole of the timescale conversion, and it is a
+// division rather than a rescale because the producer keeps the publisher's own
+// resolution: gortmplib carries an FLV timestamp as a time.Duration built from
+// integer milliseconds, so this recovers exactly the integer the wire had.
+func durationToMillis(d time.Duration) int64 { return int64(d / time.Millisecond) }
+
+// ertmpVideoUnit maps one video access unit's NAL units into a MediaUnit,
+// reporting whether the access unit carried a coded picture at all.
+//
+// Three things happen here and each is a decision:
+//
+//   - The payload is re-framed as length-prefixed records with a four-byte
+//     prefix, which is the shape internal/demux/es emits and internal/packager
+//     writes into an mdat. gortmplib hands over the NAL units already split.
+//   - Every NAL unit travels, parameter sets included. That is the AVC
+//     parser's own posture — the bytes this packager writes are the bytes it
+//     was given — and under Enhanced RTMP it costs nothing in the ordinary
+//     case, because a sequence header is a message of its own and a picture
+//     access unit does not normally carry one.
+//   - RandomAccess is read off the bitstream and never off a container hint:
+//     an IDR slice for AVC, any unit in the IRAP range for HEVC, which is the
+//     same rule and the same range internal/demux/es uses (an open-GOP CRA is
+//     a boundary a player can start at, and marking only IDR would refuse a
+//     legal ladder a segment start).
+func ertmpVideoUnit(
+	codec api.CodecID, track api.TrackID, pts, dts time.Duration, au [][]byte,
+) (api.MediaUnit, bool) {
+	var (
+		coded  bool
+		random bool
+		size   int
+	)
+	for _, nalu := range au {
+		if len(nalu) == 0 {
+			continue
+		}
+		vcl, irap := ertmpNALKind(codec, nalu)
+		coded = coded || vcl
+		random = random || irap
+		size += 4 + len(nalu)
+	}
+	if !coded {
+		return api.MediaUnit{}, false
+	}
+
+	payload := make([]byte, 0, size)
+	for _, nalu := range au {
+		if len(nalu) == 0 {
+			continue
+		}
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(nalu)))
+		payload = append(payload, nalu...)
+	}
+	return api.MediaUnit{
+		TrackID:      track,
+		Payload:      payload,
+		PTS:          durationToMillis(pts),
+		DTS:          durationToMillis(dts),
+		RandomAccess: random,
+	}, true
+}
+
+// The NAL unit types this file has an opinion about, restated from
+// internal/demux/es rather than imported: this path shares no code with the
+// demuxer by design (AD-2), and the two numbers are the standards' and not the
+// tree's.
+const (
+	avcNALSliceIDR    = 5
+	avcNALSliceNonIDR = 1
+	avcNALSPS         = 7
+	avcNALPPS         = 8
+
+	// The IRAP range, BLA_W_LP (16) through RSV_IRAP_VCL23 (23), and the VCL
+	// range below it: an HEVC VCL unit is type 0..31.
+	hevcNALVCLLast    = 31
+	hevcNALIRAPBegin  = 16
+	hevcNALIRAPEnd    = 23
+	hevcNALParamFirst = 32
+	hevcNALParamLast  = 34
+)
+
+// ertmpNALKind classifies one NAL unit: whether it codes a picture, and
+// whether a decoder can start at it.
+func ertmpNALKind(codec api.CodecID, nalu []byte) (vcl, irap bool) {
+	switch codec {
+	case api.CodecHEVC:
+		kind := nalu[0] >> 1 & 0x3F
+		return kind <= hevcNALVCLLast, kind >= hevcNALIRAPBegin && kind <= hevcNALIRAPEnd
+	default:
+		kind := nalu[0] & 0x1F
+		return kind >= avcNALSliceNonIDR && kind <= avcNALSliceIDR, kind == avcNALSliceIDR
+	}
+}
+
+// ertmpSequenceHeader extracts a parameter-set epoch from an access unit's NAL
+// units, or nil when it carries none.
+//
+// It is the same function the sequence header and an in-band repeat go through,
+// which is the point: a sequence header under Enhanced RTMP is a message of its
+// own, under legacy FLV it is an access unit of parameter sets, and an encoder
+// that re-sends its SPS on a bitrate change puts them in a picture access unit.
+// Three shapes, one reading, one comparison against the epoch in force.
+func ertmpSequenceHeader(codec api.CodecID, au [][]byte) (*api.ParamSets, error) {
+	var records [][]byte
+	for _, nalu := range au {
+		if len(nalu) == 0 {
+			continue
+		}
+		switch codec {
+		case api.CodecHEVC:
+			if kind := nalu[0] >> 1 & 0x3F; kind >= hevcNALParamFirst && kind <= hevcNALParamLast {
+				records = append(records, nalu)
+			}
+		default:
+			if kind := nalu[0] & 0x1F; kind == avcNALSPS || kind == avcNALPPS {
+				records = append(records, nalu)
+			}
+		}
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
+	return ertmpVideoEpoch(codec, records)
+}
+
+// ertmpVideoEpoch validates a video epoch's records and packs them.
+//
+// It validates rather than merely packing, and the validation is
+// internal/paramsets' own: a record set the packager cannot split into an avcC
+// or an hvcC, or whose SPS no reader can size a picture from, is a publish this
+// door must refuse — and finding that out here, where the failure names the
+// sequence header, beats finding it out three stages later where it names an
+// init segment. VideoDimensions and VideoCodecString are the two readers that
+// decide whether a manifest can be written at all, so both are asked.
+//
+// The order of the records is part of the value (api.ParamSets), and it is the
+// bitstream's: VPS, SPS, PPS as an HEVC sequence header carries them, SPS then
+// PPS for AVC. Two epochs are the same epoch only when their records are equal
+// as an ordered sequence, so a producer that reordered them would mint a
+// Configuration on a stream that had not changed.
+func ertmpVideoEpoch(codec api.CodecID, records [][]byte) (*api.ParamSets, error) {
+	kept := make([][]byte, 0, len(records))
+	for _, record := range records {
+		if len(record) == 0 {
+			continue
+		}
+		if len(record) > maxERTMPParamSet {
+			return nil, fmt.Errorf("a parameter-set record of %d bytes exceeds the %d-byte bound",
+				len(record), maxERTMPParamSet)
+		}
+		kept = append(kept, bytes.Clone(record))
+	}
+	if len(kept) == 0 {
+		return nil, errors.New("a video sequence header carries no parameter set")
+	}
+
+	sets := &api.ParamSets{Codec: codec, Records: kept}
+	switch codec {
+	case api.CodecHEVC:
+		if _, _, _, err := paramsets.SplitHEVC(kept); err != nil {
+			return nil, err
+		}
+	default:
+		if _, _, err := paramsets.SplitAVC(kept); err != nil {
+			return nil, err
+		}
+	}
+	if _, _, err := paramsets.VideoDimensions(*sets); err != nil {
+		return nil, err
+	}
+	if _, err := paramsets.VideoCodecString(*sets); err != nil {
+		return nil, err
+	}
+	return sets, nil
+}
+
+// ertmpAACEpoch turns the track's AudioSpecificConfig back into the record
+// api.ParamSets carries.
+//
+// It re-encodes rather than keeping the bytes the wire carried, because
+// gortmplib hands over a parsed struct and not the record — and the re-encoded
+// form is what internal/demux's ADTS parser produces too, so an AAC track's
+// epoch is the same value whichever door it came in by. That is what makes the
+// slate's shared init (GEN-4) and the Configuration comparison work across a
+// transport change.
+func ertmpAACEpoch(codec *codecs.MPEG4Audio) (*api.ParamSets, error) {
+	if codec == nil || codec.Config == nil {
+		return nil, errors.New("the AAC track carries no AudioSpecificConfig")
+	}
+	record, err := codec.Config.Marshal()
+	if err != nil {
+		return nil, fmt.Errorf("re-encoding the AudioSpecificConfig: %w", err)
+	}
+	sets := &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{record}}
+	if _, _, _, err := paramsets.AudioCodecString(*sets); err != nil {
+		return nil, err
+	}
+	return sets, nil
+}
+
+// ac3Record encodes the dac3 box one AC-3 syncframe declares.
+//
+// The two parses are mediacommon's, which gortmplib already brings, and the box
+// is mp4ff's, which this repository already has: the record is the encoded box
+// because that is the raw-bytes shape api.ParamSets carries and the shape
+// internal/packager decodes back.
+func ac3Record(frame []byte) ([]byte, error) {
+	var info ac3.SyncInfo
+	if err := info.Unmarshal(frame); err != nil {
+		return nil, fmt.Errorf("reading the AC-3 sync information: %w", err)
+	}
+	var bsi ac3.BSI
+	if err := bsi.Unmarshal(frame[5:]); err != nil {
+		return nil, fmt.Errorf("reading the AC-3 bit-stream information: %w", err)
+	}
+	lfe := byte(0)
+	if bsi.LfeOn {
+		lfe = 1
+	}
+	box := &mp4.Dac3Box{
+		FSCod: info.Fscod, BSID: bsi.Bsid, BSMod: bsi.Bsmod,
+		ACMod: bsi.Acmod, LFEOn: lfe,
+		// The bit-rate code is the frame-size code without its padding bit,
+		// which is the one field of the box the syncframe does not carry
+		// directly (ETSI TS 102 366 F.4).
+		BitRateCode: info.Frmsizecod >> 1,
+	}
+	var encoded bytes.Buffer
+	if err := box.Encode(&encoded); err != nil {
+		return nil, fmt.Errorf("encoding the dac3 record: %w", err)
+	}
+	return encoded.Bytes(), nil
+}
+
+// sameERTMPSets is api.ParamSets' own equality: the codec and the records as an
+// ordered sequence of byte strings.
+func sameERTMPSets(a, b *api.ParamSets) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Codec != b.Codec || len(a.Records) != len(b.Records) {
+		return false
+	}
+	for i := range a.Records {
+		if !bytes.Equal(a.Records[i], b.Records[i]) {
+			return false
+		}
+	}
+	return true
+}

@@ -148,14 +148,28 @@ func TestBindFailsWhenAPortIsTaken(t *testing.T) {
 // because under today's order that is the combination where the unwind actually
 // runs: reverse the bind order and this subtest stops carrying weight the same
 // way the first two trade it.
+//
+// The last two are the same claim over the contribution doors
+// (m3-contribution AD-4), and they are why the name says *neither* rather than
+// "the other one": the set is no longer a pair, so the property is that a Bind
+// returning an error holds no port at all, whatever the document declared. The
+// fourth fails on the door and the pair has to be given back; the fifth binds a
+// terminating door and then fails on a second one, which is the only
+// arrangement where a *door's* tls.NewListener wrapper is what the unwind has
+// to close — the same weight the third subtest carries for the pair, and for
+// the same reason: a set the unwind names one member at a time is a set the
+// unwind stops covering the moment a member is added.
 func TestAFailedBindHoldsNeitherPort(t *testing.T) {
 	for _, subtest := range []struct {
+		doors     []string
 		occupied  string
 		terminate string
 	}{
 		{occupied: "public"},
 		{occupied: "control"},
 		{occupied: "public", terminate: "control"},
+		{doors: []string{"rtmp"}, occupied: "rtmp"},
+		{doors: []string{"rtmp", "cmafIngest"}, occupied: "cmafIngest", terminate: "rtmp"},
 	} {
 		occupied := subtest.occupied
 		name := "the " + occupied + " port is taken"
@@ -165,18 +179,51 @@ func TestAFailedBindHoldsNeitherPort(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			taken := start(t, http.NewServeMux(), http.NewServeMux())
 
+			terminates := func(listener string) *config.TLSConfig {
+				if subtest.terminate != listener {
+					return nil
+				}
+				block, _ := staticTermination(t)
+				return block
+			}
 			cfg := loopback(t)
 			cfg.Public.Port, cfg.Control.Port = freePort(t), freePort(t)
-			if occupied == "public" {
-				cfg.Public.Port = port(t, taken.PublicAddr())
-			} else {
-				cfg.Control.Port = port(t, taken.ControlAddr())
-			}
-			if subtest.terminate == "control" {
-				cfg.Control.TLS, _ = staticTermination(t)
+			cfg.Public.TLS, cfg.Control.TLS = terminates("public"), terminates("control")
+			// ports is every port this Bind is asked for, so the check below is
+			// over the whole set rather than over the two the pair used to be.
+			// Each is a port the test picked, which is what makes a listener
+			// still holding one something the test can go and look at.
+			ports := map[string]int{"public": cfg.Public.Port, "control": cfg.Control.Port}
+
+			var doors []IngestDoor
+			for _, door := range subtest.doors {
+				listener := doorListener(t)
+				listener.Port = freePort(t)
+				listener.TLS = terminates(door)
+				ports[door] = listener.Port
+				doors = append(doors, IngestDoor{Name: door, Listener: listener, Handler: http.NewServeMux()})
 			}
 
-			_, err := Bind(BindOptions{Listeners: cfg, Control: http.NewServeMux(), Public: http.NewServeMux()})
+			// One port in the set is one something else is holding, and which
+			// one is what each subtest varies.
+			held := port(t, taken.ControlAddr())
+			ports[occupied] = held
+			switch occupied {
+			case "public":
+				cfg.Public.Port = held
+			case "control":
+				cfg.Control.Port = held
+			default:
+				for i := range doors {
+					if doors[i].Name == occupied {
+						doors[i].Listener.Port = held
+					}
+				}
+			}
+
+			_, err := Bind(BindOptions{
+				Listeners: cfg, Control: http.NewServeMux(), Public: http.NewServeMux(), Ingest: doors,
+			})
 			if err == nil {
 				t.Fatalf("binding an occupied %s port succeeded", occupied)
 			}
@@ -184,7 +231,7 @@ func TestAFailedBindHoldsNeitherPort(t *testing.T) {
 				t.Fatalf("Bind failed for some other reason than the port under test: %v", err)
 			}
 
-			for name, number := range map[string]int{"public": cfg.Public.Port, "control": cfg.Control.Port} {
+			for name, number := range ports {
 				if name == occupied {
 					continue
 				}

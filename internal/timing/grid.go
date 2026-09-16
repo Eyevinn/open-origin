@@ -2,6 +2,7 @@ package timing
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -299,6 +300,127 @@ func (t TrackGrid) Segment(tGrid int64) int64 { return floorDiv(tGrid, t.Segment
 
 // PresentationStart is segment N's start in this track's timescale, d·N.
 func (t TrackGrid) PresentationStart(seg int64) int64 { return t.SegmentDuration * seg }
+
+// broadcastRates is every frame rate a contribution feed carries: TIME-2's 24,
+// 25, 30, 50 and 60, and each of the three that have one over 1001. It is the
+// set TIME-2 chose the 240000 timescale for — every one of these has an exact
+// integer frame duration in it — and the set the rate fit below is allowed to
+// name.
+//
+// It lives here rather than in a test so that the golden which checks TIME-2's
+// claim and the fit which relies on it read the same list. A rate added to one
+// and not the other is the defect this placement removes.
+var broadcastRates = []api.Rational{
+	{Num: 24, Den: 1},
+	{Num: 24000, Den: 1001},
+	{Num: 25, Den: 1},
+	{Num: 30, Den: 1},
+	{Num: 30000, Den: 1001},
+	{Num: 50, Den: 1},
+	{Num: 60, Den: 1},
+	{Num: 60000, Den: 1001},
+}
+
+// isBroadcastRate reports whether a rate is one of them, compared as the exact
+// reduced ratio RateFromStep produces rather than as a float.
+func isBroadcastRate(rate api.Rational) bool {
+	return slices.Contains(broadcastRates, rate)
+}
+
+// timestampQuantisation is the coarsest timestamp granularity the rate fit
+// admits, and the whole derivation of its tolerance.
+//
+// One millisecond, because that is what the contribution formats count in:
+// FLV and Enhanced RTMP timestamps are milliseconds, and CMAF-Ingest arrives on
+// whatever timescale its encoder chose. At 90 kHz a millisecond is 90 ticks
+// against a 3003-tick step at 29.97 fps, which is where the fit's tolerance
+// comes from — the quantisation, and not a guess about how wrong a feed may be.
+const timestampQuantisation = time.Millisecond
+
+// stepFits reports whether one observed inter-frame step is the rate's, to
+// within the quantisation tolerance: |step − T·Den/Num| <= tolerance, cleared
+// of denominators.
+//
+// It is the one-step form of fitBroadcastRate's first condition, for the
+// declared-rate check — where there is a rate to test rather than a set to
+// search, and where the answer must not depend on how many steps have been seen
+// (TIME-3 keeps the operator's declaration either way; what this decides is
+// whether to say so).
+func stepFits(sourceTimescale, step int64, rate api.Rational) bool {
+	if sourceTimescale <= 0 || step <= 0 || rate.Num <= 0 || rate.Den <= 0 {
+		return false
+	}
+	off := step*rate.Num - sourceTimescale*rate.Den
+	if off < 0 {
+		off = -off
+	}
+	return off <= TicksIn(timestampQuantisation, sourceTimescale)*rate.Num
+}
+
+// fitBroadcastRate fits a run of inter-frame steps to the nearest rate a
+// broadcast feed carries, for a feed whose timestamps are too coarse to state
+// one exactly.
+//
+// span is how far the run's decode timestamps travelled and steps is how many
+// steps it took, so span/steps is the mean step — exactly, as a rational. The
+// arithmetic is integer throughout and deliberately: a mean in float64 compared
+// against a bound derived from integers is two kinds of number in one
+// comparison, and the two candidates this has to separate are one part in a
+// thousand apart.
+//
+// Two conditions, both from the quantisation.
+//
+// The mean step must be within timestampQuantisation of the candidate's exact
+// step. The mean of n quantised steps is within one quantum of the true mean by
+// construction, because the span it is taken over is a difference of two
+// rounded values, so a candidate the feed really is will always pass and one it
+// is not will pass only if it is within a quantum — which is why the *nearest*
+// passing candidate is the answer and not the first.
+//
+// And every individual step must be within one source tick of one of the two
+// quantised values the candidate admits, which are the floor and ceiling of its
+// exact step. This is the condition that keeps genuine variable frame rate out:
+// a feed whose steps swing by ten milliseconds has a mean like everything else
+// and is not a constant frame rate at any tolerance.
+func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep int64) (api.Rational, bool) {
+	if sourceTimescale <= 0 || span <= 0 || steps <= 0 {
+		return api.Rational{}, false
+	}
+	tolerance := TicksIn(timestampQuantisation, sourceTimescale)
+
+	var best api.Rational
+	var bestNum, bestDen int64
+	for _, candidate := range broadcastRates {
+		// The candidate's exact step, as stepNum/stepDen ticks.
+		stepNum, stepDen := sourceTimescale*candidate.Den, candidate.Num
+
+		// Every step within one tick of floor or ceil of it.
+		floor := stepNum / stepDen
+		ceiling := floor
+		if stepNum%stepDen != 0 {
+			ceiling++
+		}
+		if minStep < floor-1 || maxStep > ceiling+1 {
+			continue
+		}
+
+		// |span/steps - stepNum/stepDen| as num/den, and the tolerance check
+		// num/den <= tolerance as num <= tolerance*den.
+		num := span*stepDen - stepNum*int64(steps)
+		if num < 0 {
+			num = -num
+		}
+		den := int64(steps) * stepDen
+		if num > tolerance*den {
+			continue
+		}
+		// Nearer than the best so far: num/den < bestNum/bestDen.
+		if best.Num == 0 || num*bestDen < bestNum*den {
+			best, bestNum, bestDen = candidate, num, den
+		}
+	}
+	return best, best.Num != 0
+}
 
 // RateFromStep reads the frame rate off the bitstream: the exact reduced ratio
 // of the source timescale to the observed inter-frame timestamp step.

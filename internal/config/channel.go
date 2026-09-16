@@ -124,17 +124,77 @@ type Input struct {
 // Address is where an input is read from. It is structured fields rather than a
 // URL for the reason the schema states: a URL is one opaque leaf CUE cannot
 // constrain.
+//
+// It is one struct against a schema that is a disjunction discriminated on
+// Transport, so the fields of the transports a document did not declare are
+// zero. That asymmetry is deliberate and is the same one TLSConfig carries: CUE
+// holds the shape, so a field that belongs to another transport never reaches
+// here at all, and a reader of this struct therefore only has to know which
+// fields its own transport uses. Which transport a field belongs to is stated on
+// the field.
 type Address struct {
 	Transport string `json:"transport"`
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
+
+	// Host and Port are udp, rtp and SRT caller mode. A listener-mode SRT
+	// input, an eRTMP publish and a CMAF-Ingest POST have no configured address
+	// at all: the listener is node-level and the peer is learnt at connect.
+	Host string `json:"host"`
+	Port int    `json:"port"`
 
 	// Interface is the interface the IGMP join happens on (ING-3).
 	Interface string `json:"interface,omitempty"`
 
 	// AllowSources is an optional SSM or ACL allowlist.
 	AllowSources []string `json:"allowSources,omitempty"`
+
+	// Mode is SRT's direction: "listener" or "caller" (ING-4).
+	Mode string `json:"mode,omitempty"`
+
+	// Latency is SRT's TSBPD delay.
+	Latency Duration `json:"latency,omitempty"`
+
+	// StreamID is SRT's routing key, matched exactly.
+	StreamID string `json:"streamid,omitempty"`
+
+	// PassphraseRef is this SRT input's own pre-shared key, and never carries
+	// it (OPS-5).
+	PassphraseRef *SecretRef `json:"passphraseRef,omitempty"`
+
+	// App and StreamKeyRef are Enhanced RTMP's routing pair (ING-5): the
+	// application name, which is not a secret, and the stream key, which is a
+	// bearer credential and therefore a reference.
+	App          string     `json:"app,omitempty"`
+	StreamKeyRef *SecretRef `json:"streamKeyRef,omitempty"`
+
+	// Republish is what a second publisher on one routing key does: "refuse"
+	// keeps the incumbent, "replace" hands the channel over (MEDIA-2).
+	Republish string `json:"republish,omitempty"`
+
+	// Path is the CMAF-Ingest URL path prefix this input receives on (ING-14).
+	Path string `json:"path,omitempty"`
 }
+
+// SRT modes, stated here so the loader and internal/ingest compare against a
+// constant rather than against a string literal in two packages.
+const (
+	// SRTListener waits on the node's SRT door and routes by streamid.
+	SRTListener = "listener"
+
+	// SRTCaller dials out from this node and needs a peer of its own.
+	SRTCaller = "caller"
+)
+
+// Republish policies (MEDIA-2, ING-5).
+const (
+	// RepublishRefuse keeps the incumbent publisher. It is the default,
+	// because a stolen stream key must not be able to take a live channel off
+	// air.
+	RepublishRefuse = "refuse"
+
+	// RepublishReplace hands the channel to the new publisher and emits a
+	// republish event.
+	RepublishReplace = "replace"
+)
 
 // Track is one declared elementary stream: the name it is stored and served
 // under, what it carries, and the bandwidth a manifest states for it.

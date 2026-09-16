@@ -32,7 +32,7 @@ import "github.com/Eyevinn/fluxpackr/pkg/api"
 // a bitflip does not know what value to repeat. A run whose steps do not agree
 // this way is Concealed: nothing about it is trusted, and — critically — it is
 // not what a real discontinuity looks like, so no boundary is opened for it.
-func classify(held []api.MediaUnit, policy api.ClassificationPolicy) Verdict {
+func classify(held []api.MediaUnit, policy api.ClassificationPolicy, locked lockedRate) Verdict {
 	if len(held) == 0 {
 		return VerdictUndecided
 	}
@@ -48,10 +48,104 @@ func classify(held []api.MediaUnit, policy api.ClassificationPolicy) Verdict {
 		return VerdictUndecided
 	}
 
-	if corroborated(held) {
-		return VerdictReanchored
+	if !corroborated(held, locked.tolerance()) {
+		return VerdictConcealed
 	}
-	return VerdictConcealed
+	if _, settled := settledRate(held, locked); settled {
+		return VerdictRerated
+	}
+	return VerdictReanchored
+}
+
+// lockedRate is the Configuration's own timing as classify needs it: the
+// timescale inbound timestamps are counted in, and the frame rate the grid was
+// built with.
+//
+// It is a third parameter and not a field on api.ClassificationPolicy, and it
+// keeps classify the pure function its doc comment claims: the locked rate is
+// *also* adopted with the Configuration — api.GridConfig carries FrameRate and
+// rides on ConfigurationOpened — so a follower replaying the log has this as
+// surely as it has the policy, and reaches the same verdict without recomputing
+// a threshold of its own (HA-4).
+//
+// Its zero value is a caller with no Configuration open yet, and it restores
+// this function's behaviour exactly as it was before the rate fit: a tolerance
+// of zero is the exact-equality corroboration rule, and no locked rate means
+// nothing for a settled one to differ from.
+type lockedRate struct {
+	// SourceTimescale is the clock held DTS values are counted in. Zero means
+	// unknown, which is the zero value's whole meaning.
+	sourceTimescale int64
+
+	// rate is the grid's frame rate, exactly as api.GridConfig carries it.
+	rate api.Rational
+}
+
+// tolerance is how far two steps of one run may sit apart and still be the same
+// cadence: one timestamp quantum on this feed's clock, or zero when the clock
+// is unknown.
+func (l lockedRate) tolerance() int64 {
+	if l.sourceTimescale <= 0 {
+		return 0
+	}
+	return TicksIn(timestampQuantisation, l.sourceTimescale)
+}
+
+// settledRate reports whether a corroborated run has settled at a *different*
+// rate from the one in force, and which one.
+//
+// It is the difference between ADR-0008's two continuing answers. A run that
+// corroborates at the rate already locked is a stream that kept going from a
+// new baseline: a re-anchor, same Configuration, the answer TIME-8 has always
+// given. A run that corroborates at another rate is a frame-rate change, and
+// the frame rate belongs to the Configuration (TIME-1, ADR-0004) — so it opens
+// one rather than re-anchoring into a grid that no longer describes it.
+//
+// Two conditions, in this order, and the order is the safety.
+//
+// The run's mean step has to differ from the locked rate's exact step by more
+// than one timestamp quantum. Without this a millisecond-quantised feed
+// re-rates on every held run it ever produces, because its steps are never the
+// locked rate's exact step and never will be.
+//
+// And the new rate has to be *nameable*: a member of the broadcast set, fitted
+// by the same function observeRate fits with. A Configuration carries a rate
+// and a grid derived from it, so a run whose cadence fits nothing has no
+// Configuration to open — it re-anchors, which is today's answer and the safe
+// one. This is also why a small rate change cannot be decided on a short run:
+// separating 30 from 30000/1001 needs the steps maxRateSteps is derived from,
+// and a Debounce of three does not have them.
+func settledRate(held []api.MediaUnit, locked lockedRate) (api.Rational, bool) {
+	if locked.sourceTimescale <= 0 || locked.rate.Num <= 0 || locked.rate.Den <= 0 || len(held) < 2 {
+		return api.Rational{}, false
+	}
+
+	steps := int64(len(held) - 1)
+	span := held[len(held)-1].DTS - held[0].DTS
+	if span <= 0 {
+		return api.Rational{}, false
+	}
+	minStep, maxStep := span, int64(0)
+	for i := 1; i < len(held); i++ {
+		step := held[i].DTS - held[i-1].DTS
+		minStep, maxStep = min(minStep, step), max(maxStep, step)
+	}
+
+	// Still the locked rate? |span/steps - T·Den/Num| <= tolerance, cleared of
+	// denominators: |span·Num - T·Den·steps| <= tolerance·steps·Num.
+	off := span*locked.rate.Num - locked.sourceTimescale*locked.rate.Den*steps
+	if off < 0 {
+		off = -off
+	}
+	if off <= locked.tolerance()*steps*locked.rate.Num {
+		return api.Rational{}, false
+	}
+
+	fitted, fits := fitBroadcastRate(locked.sourceTimescale, span, int(steps), minStep, maxStep)
+	if !fits || fitted == locked.rate {
+		return api.Rational{}, false
+	}
+	return fitted, true
 }
 
 // Verdict is classify's decision for one held run. ADR-0008's inband-absorbed
@@ -75,6 +169,16 @@ const (
 	// VerdictReconfigured says the run carries a paramset epoch: a new
 	// Configuration, decided the moment it is seen rather than debounced.
 	VerdictReconfigured
+
+	// VerdictRerated says the run corroborates a sustained shift *and* settled
+	// at a different frame rate: a new Configuration, because the frame rate
+	// belongs to the Configuration (TIME-1, ADR-0004) and the grid the open one
+	// was built with no longer describes the stream. It is distinct from
+	// VerdictReanchored, which is the same evidence at the same rate, and from
+	// VerdictReconfigured, which is an epoch the encoder restated — a rate
+	// change carries no epoch, which is why GridUnit needed a discriminator of
+	// its own (see stage.go's Reconfigures).
+	VerdictRerated
 )
 
 // String renders the verdict the way a golden fixture reads it.
@@ -88,6 +192,8 @@ func (v Verdict) String() string {
 		return "re-anchor"
 	case VerdictReconfigured:
 		return "reconfigure"
+	case VerdictRerated:
+		return "re-rate"
 	default:
 		return "unknown"
 	}
@@ -107,7 +213,17 @@ func carriesParamSets(held []api.MediaUnit) bool {
 }
 
 // corroborated reports whether every consecutive pair in the held run steps
-// forward by the same positive amount.
+// forward by the same positive amount, to within tolerance.
+//
+// The tolerance is one timestamp quantum of the feed's own clock and is zero
+// for a clock this stage cannot name, which is the exact-equality rule this
+// function had before the rate fit. It is not slack. Exact equality demanded
+// that a stream state its own cadence exactly, and a millisecond-quantised feed
+// structurally cannot: at any ×1001 rate its steps are 33 and 34 ms, so no held
+// run on an Enhanced RTMP input ever corroborated, every real break on one
+// classified as Concealed, and the grid did not move for an encoder restart. A
+// consequence of quantisation the PRD's Story 5 does not mention, and the
+// second place the fit tolerance has to reach.
 //
 // A single held unit corroborates nothing — there is no second step to agree
 // with it — which is what keeps a lone anomaly from ever reaching Reanchored
@@ -130,7 +246,7 @@ func carriesParamSets(held []api.MediaUnit) bool {
 // refused seven segments and never re-anchored. internal/demux guarantees the
 // field is populated: pes sets DTS to PTS when the header carries no DTS, and
 // the ADTS framer does the same, so this is never reading a zero.
-func corroborated(held []api.MediaUnit) bool {
+func corroborated(held []api.MediaUnit, tolerance int64) bool {
 	if len(held) < 2 {
 		return false
 	}
@@ -139,7 +255,7 @@ func corroborated(held []api.MediaUnit) bool {
 		return false
 	}
 	for i := 2; i < len(held); i++ {
-		if held[i].DTS-held[i-1].DTS != step {
+		if off := held[i].DTS - held[i-1].DTS - step; off < -tolerance || off > tolerance {
 			return false
 		}
 	}

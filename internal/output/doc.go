@@ -1,7 +1,17 @@
-// Package output owns the delivery edge: the two HTTP listeners, their timeouts,
-// their TLS termination and graceful drain, and the OutputWriter implementations
-// that decide protocol shape. It is where chunked transfer, LL availability,
-// abuse protection and the handshake live (OUT-3, OUT-4, MON-8, NFR-13, SEC-1).
+// Package output owns the delivery edge: the node's bound listeners, their
+// timeouts, their TLS termination and graceful drain, and the OutputWriter
+// implementations that decide protocol shape. It is where chunked transfer, LL
+// availability, abuse protection and the handshake live (OUT-3, OUT-4, MON-8,
+// NFR-13, SEC-1).
+//
+// The listeners are the public delivery and control pair plus the contribution
+// doors a document declares (m3-contribution AD-4), and the doors are here for
+// the same reason the pair is: the socket, its termination and its place in the
+// drain are this package's. What answers on a contribution door is not — the
+// protocol behind listeners.rtmp and listeners.cmafIngest is internal/ingest's,
+// this package takes one handler or one accept loop, and the composition root
+// connects the two. A door for a transport nothing has registered for is bound
+// and serves nothing, which is a state only this package can produce.
 //
 // The handshake is this package's because the socket is. MON-8's three modes are
 // a per-listener choice an operator writes in the configuration and bind
@@ -43,5 +53,8 @@
 // Configuration and belongs only to manifest code — the underlying span is an
 // "Interval", never a "period", "session", or "segment". "Filler span" — never
 // "gap" (it is filled, not a hole) and never "slate" (slate is the content).
-// The two listeners are "public delivery" and "control"; neither is "the server".
+// The two of the pair are "public delivery" and "control"; neither is "the
+// server". An ingest listener is a "contribution door", never an "ingest
+// endpoint" (an endpoint is a URL) and never "the ingest listener" when a node
+// may bind more than one.
 package output

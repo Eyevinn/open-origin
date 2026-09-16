@@ -11,3 +11,7 @@ a paramset epoch is reconfigure even before debounce is met  reconfigure
 debounce of zero behaves as one                              concealed
 a longer debounce still needs every one of its units to agree re-anchor
 a B-frame run corroborates on decode order, not presentation order re-anchor
+a quantised run at the locked rate corroborates and reanchors re-anchor
+a quantised run that settled at another broadcast rate re-rates re-rate
+a run at a rate outside the broadcast set reanchors rather than re-rating re-anchor
+the fit tolerance does not rescue a run whose steps swing    concealed

@@ -18,16 +18,13 @@ import (
 
 // rateTable is the rates TIME-2 names: 24, 25, 30, 50 and 60, and each of them
 // over 1001.
-var rateTable = []api.Rational{
-	{Num: 24, Den: 1},
-	{Num: 24000, Den: 1001},
-	{Num: 25, Den: 1},
-	{Num: 30, Den: 1},
-	{Num: 30000, Den: 1001},
-	{Num: 50, Den: 1},
-	{Num: 60, Den: 1},
-	{Num: 60000, Den: 1001},
-}
+//
+// It is the package's own broadcastRates and no longer a second copy of it: the
+// rate fit names members of that set (grid.go's fitBroadcastRate), so the claim
+// this golden checks — that every one of them has an exact frame duration in
+// 240000 — has to be checked over the same list the fit reads, or a rate added
+// to one and not the other is a rate the grid cannot express.
+var rateTable = broadcastRates
 
 func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testing.T) {
 	var out strings.Builder

@@ -1,0 +1,284 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+)
+
+// The fixture is what gen.go says it is, and the two tracks disagree about
+// their timescale — which is the measurement the receiver's wire-learned
+// timescale decision rests on, so it is asserted here rather than remembered.
+func TestTheCommittedFixtureIsTwoTracksThatDisagreeAboutTheirTimescale(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	if len(tracks) != 2 {
+		t.Fatalf("got %d tracks, want the muxer's two", len(tracks))
+	}
+
+	timescales := map[string]uint32{}
+	for _, track := range tracks {
+		if len(track.Fragments) != 2 {
+			t.Errorf("track %s carries %d fragments, want 2", track.Name, len(track.Fragments))
+		}
+		if track.Duration == 0 {
+			t.Errorf("track %s has a zero fixture duration", track.Name)
+		}
+		timescales[track.Name] = track.Timescale
+	}
+	if timescales["stream0"] != 90000 {
+		t.Errorf("the video track's mdhd timescale is %d, want 90000", timescales["stream0"])
+	}
+	if timescales["stream1"] != 48000 {
+		t.Errorf("the audio track's mdhd timescale is %d, want 48000", timescales["stream1"])
+	}
+}
+
+// The fixture's own duration is measured from the fragments and not assumed
+// from a nominal segment length, which is what makes a loop a continuation.
+func TestTheFixtureDurationIsTheSpanTheFragmentsActuallyCover(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	for _, track := range tracks {
+		first, err := decodeTime(track.Fragments[0])
+		if err != nil {
+			t.Fatalf("%s: %v", track.Name, err)
+		}
+		last, err := decodeTime(track.Fragments[len(track.Fragments)-1])
+		if err != nil {
+			t.Fatalf("%s: %v", track.Name, err)
+		}
+		span, err := fragmentDuration(track.Fragments[len(track.Fragments)-1])
+		if err != nil {
+			t.Fatalf("%s: %v", track.Name, err)
+		}
+		if want := last + span - first; track.Duration != want {
+			t.Errorf("%s: duration %d, want %d", track.Name, track.Duration, want)
+		}
+
+		// And it is about four seconds, which is what gen.go asks ffmpeg for.
+		seconds := float64(track.Duration) / float64(track.Timescale)
+		if seconds < 3.5 || seconds > 4.5 {
+			t.Errorf("%s: the fixture covers %.3f s, want about 4", track.Name, seconds)
+		}
+	}
+}
+
+// Shifting a fragment's decode time moves the tfdt and nothing else: the
+// samples a receiver decodes out of a shifted fragment are byte-identical to
+// the ones it decodes out of the original, which is what makes looping a
+// continuation of the encoder's timeline rather than a second stream.
+func TestShiftingAFragmentMovesTheTfdtAndNoSampleBytes(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	track := tracks[0]
+	original := track.Fragments[1]
+
+	const by = 12_345_678
+	shifted, err := shiftDecodeTime(original, by)
+	if err != nil {
+		t.Fatalf("shifting: %v", err)
+	}
+
+	before, err := decodeTime(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := decodeTime(shifted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before+by {
+		t.Errorf("the tfdt moved from %d to %d, want %d", before, after, before+by)
+	}
+
+	if samplesOf(t, original) != samplesOf(t, shifted) {
+		t.Error("shifting the tfdt changed the sample bytes")
+	}
+	if a, b := durationOf(t, original), durationOf(t, shifted); a != b {
+		t.Errorf("shifting the tfdt changed the fragment duration from %d to %d", a, b)
+	}
+
+	// A zero shift is the identity, byte for byte, so the first loop posts the
+	// committed bytes and not a re-encoding of them.
+	same, err := shiftDecodeTime(original, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(same, original) {
+		t.Error("a zero shift re-encoded the fragment")
+	}
+}
+
+// Looping is what the receiver sees: each loop's first fragment continues where
+// the previous loop's last one ended, with no gap and no overlap.
+func TestEachLoopContinuesWhereTheLastOneEnded(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	for _, track := range tracks {
+		var times []uint64
+		for loop := range 3 {
+			for _, original := range track.Fragments {
+				shifted, err := shiftDecodeTime(original, uint64(loop)*track.Duration)
+				if err != nil {
+					t.Fatalf("%s: %v", track.Name, err)
+				}
+				at, err := decodeTime(shifted)
+				if err != nil {
+					t.Fatalf("%s: %v", track.Name, err)
+				}
+				times = append(times, at)
+			}
+		}
+		for i := 1; i < len(times); i++ {
+			span := durationOf(t, track.Fragments[(i-1)%len(track.Fragments)])
+			if got := times[i] - times[i-1]; got != span {
+				t.Errorf("%s: fragment %d starts %d ticks after the one before, whose own "+
+					"duration is %d", track.Name, i, got, span)
+			}
+		}
+	}
+}
+
+// The oversize fragment declares more than it should and carries the bytes to
+// back the claim, so a receiver refuses it on the declared size rather than on
+// a malformation — the bound under test rather than the decoder.
+func TestTheOversizeFragmentDeclaresAnOversizeMdatAndCarriesIt(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	original := tracks[0].Fragments[0]
+
+	const size = 1 << 20
+	big, err := oversizeFragment(original, size)
+	if err != nil {
+		t.Fatalf("building the oversize fragment: %v", err)
+	}
+
+	at := bytes.Index(big, []byte("mdat"))
+	if at < 4 {
+		t.Fatal("the oversize fragment has no mdat")
+	}
+	if declared := binary.BigEndian.Uint32(big[at-4:]); declared != size+8 {
+		t.Errorf("the mdat declares %d bytes, want %d", declared, size+8)
+	}
+	if got := len(big) - at - 4; got != size {
+		t.Errorf("the mdat carries %d bytes and declares %d", got, size)
+	}
+
+	// The moof in front of it is untouched, so the receiver reaches the mdat
+	// header with a fragment already in progress.
+	if !bytes.Equal(big[:at-4], original[:bytes.Index(original, []byte("mdat"))-4]) {
+		t.Error("the oversize fragment's moof is not the original's")
+	}
+}
+
+// A track directory with no header, or no fragments, is a fixture the poster
+// refuses rather than a feed that posts nothing.
+func TestAnIncompleteFixtureIsRefused(t *testing.T) {
+	empty := t.TempDir()
+	if _, err := readFixture(empty); err == nil {
+		t.Error("a fixture with no track directories was accepted")
+	}
+	if _, err := readTrack(empty, "stream0"); err == nil {
+		t.Error("a track directory with no init.cmf was accepted")
+	}
+}
+
+func samplesOf(t *testing.T, body []byte) string {
+	t.Helper()
+	fragment, err := parseFragment(body)
+	if err != nil {
+		t.Fatalf("parsing a fragment: %v", err)
+	}
+	samples, err := fragment.GetFullSamples(nil)
+	if err != nil {
+		t.Fatalf("reading samples: %v", err)
+	}
+	var out bytes.Buffer
+	for i := range samples {
+		out.Write(samples[i].Data)
+	}
+	return out.String()
+}
+
+func durationOf(t *testing.T, body []byte) uint64 {
+	t.Helper()
+	span, err := fragmentDuration(body)
+	if err != nil {
+		t.Fatalf("reading a fragment duration: %v", err)
+	}
+	return span
+}
+
+// A refused fragment does not stop the track: the poster reconnects and carries
+// on from the next one, which is what §6.2 item 5 asks of an ingest source and
+// what makes a lane's "the channel keeps producing" a statement about the
+// encoder rather than about the receiver's filler.
+//
+// Asserted against a real server that refuses one POST, because the property is
+// the reconnect and a reconnect has no meaning against a function call.
+func TestARefusedFragmentDoesNotStopTheTrack(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+
+	var mu sync.Mutex
+	var bodies []int
+	refuseThird := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		read, _ := io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		bodies = append(bodies, int(read))
+		// The third body is the first fragment after two headers-and-fragments,
+		// and refusing it stands in for the receiver refusing an oversize one.
+		refuseThird++
+		if refuseThird == 3 {
+			w.Header().Set("Connection", "close")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	feed := feeder{
+		base:  server.URL + "/stream0",
+		track: tracks[0],
+		shape: "per-fragment",
+		loops: 3,
+		pace:  false,
+	}
+	if err := feed.run(); err != nil {
+		t.Fatalf("the feeder gave up: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Three loops of two fragments is six, one of which was refused, plus a
+	// CMAF header per connection — so more than six bodies arrived and the
+	// feeder posted past the refusal rather than stopping at it.
+	if len(bodies) < 7 {
+		t.Fatalf("the server saw %d bodies, want at least seven: two connections' headers and "+
+			"six fragments with one refused", len(bodies))
+	}
+	if refuseThird <= 3 {
+		t.Fatalf("the server refused the third body and then saw %d in total, so the track stopped "+
+			"at the refusal", refuseThird)
+	}
+}

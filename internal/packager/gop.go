@@ -362,6 +362,64 @@ func (f *fragmenter) conceal() error {
 	return nil
 }
 
+// padOne adds one frame of continuation to the open position: TIME-5's
+// slow-clock drift correction, applied in content rather than by bending the
+// grid (TIME-1 forbids the grid moving, and ADR-0008's answer to a clock that
+// is merely slow is "drift is absorbed (drop/pad)" and no boundary).
+//
+// It is gop.go's policy and not a second writer path. The frame comes from the
+// same Concealer that covers a GEN-8 shortfall, continuing f.lastPayload at the
+// cadence measured from the stream, and it enters through addSample like every
+// other sample — so the two running maxima the boundary rules read, chunkEnd
+// and segEnd, move by exactly one frame duration and nothing else in this file
+// learns that a pad happened.
+//
+// PolicyPad whatever the channel's GOP policy is, and that is deliberate rather
+// than an oversight: the GOP policy answers "what completes a position whose
+// media stopped short of its boundary", and this is not that question. A drift
+// pad holds the last picture for one frame so the position reaches its boundary
+// with the media its encoder's clock owes it, on a channel that asked for
+// `short` as readily as on one that asked for `pad`.
+//
+// A no-op where there is nothing to continue — no concealer configured, no
+// sample in the open position yet, no measured cadence, or a generator that
+// declines — which is conceal's own fallback rather than a new rule. The
+// correction is then simply not applied; the counter the stage moved says one
+// was owed, which is the same relationship fluxpackr_segments_filled_total has
+// with a generator that refuses.
+func (f *fragmenter) padOne() error {
+	if f.packager.conceal == nil || f.lastPayload == nil || f.frameDuration <= 0 {
+		return nil
+	}
+
+	units, err := f.packager.conceal.Conceal(Concealment{
+		Track:     f.spec.ID,
+		Segment:   f.openSeg,
+		Timescale: f.spec.Timescale,
+		From:      f.segEnd,
+		To:        f.segEnd + f.frameDuration,
+		Last:      f.lastPayload,
+		Step:      f.frameDuration,
+		Policy:    PolicyPad,
+	})
+	if err != nil {
+		return fmt.Errorf("packager: padding position %d of %s for clock drift: %w",
+			f.openSeg, f.spec.ID, err)
+	}
+	if len(units) == 0 {
+		return nil
+	}
+
+	return f.addSample(mp4.FullSample{
+		Sample: mp4.Sample{
+			Flags: sampleFlags(units[0]),
+			Size:  uint32(len(units[0].Payload)),
+			Dur:   uint32(f.frameDuration),
+		},
+		Data: slices.Clone(units[0].Payload),
+	}, noNextUnit)
+}
+
 // stageConcealed settles the row for the open position: the shortfall the
 // arithmetic measured and the answer that was applied to it, both of which are
 // decided here and not when the frames land. A generator that then hands back

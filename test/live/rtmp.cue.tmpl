@@ -1,0 +1,47 @@
+// One Enhanced RTMP input on the node's own RTMP door, published to by ffmpeg
+// over plain rtmp (ING-5).
+//
+// The routing pair is the whole of what reaches this input: the app "ladder" and
+// the stream key, which is a #SecretRef and never a literal — the harness writes
+// the value into the file this document points at, before the node starts, and
+// gives the same value to ffmpeg as the last element of the publish URL. A
+// literal here would be a credential in a committed file (OPS-5).
+//
+// A **file** reference and not an environment one, which is the same choice
+// srt.cue.tmpl makes and for a reason worth stating: an environment variable is
+// process-wide and this suite runs four harnesses at once, so a t.Setenv would
+// either forbid t.Parallel here or silently change the key under the scenarios
+// beside it. A file in the harness's own temporary directory is per scenario.
+//
+// **The lane runs at 25 fps and that is a property of the transport rather than
+// a preference.** Enhanced RTMP counts in milliseconds, so a 25 fps publisher
+// steps exactly 40 ms a frame and 1000/40 locks 25/1. A 30000/1001 publisher's
+// steps alternate 33 and 34 ms and no two consecutive steps are ever equal, so
+// the rate lock every other lane relies on is structurally unreachable at this
+// timescale: the tolerant fit that does reach it is #160's and the 29.97 fps
+// assertion over this door is #164's. Changing this to 29.97 would not measure a
+// broadcast rate, it would measure the gap.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	rtmp: {host: "127.0.0.1", port: @RTMP_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: hi: {
+		address: {
+			transport:    "ertmp"
+			app:          "ladder"
+			streamKeyRef: file: @SEGDIR@ + "/rtmp-stream-key"
+		}
+		tracks: [
+			{name: "v1080", kind: "video", bandwidth: 3000000},
+			{name: "a-main", kind: "audio", bandwidth: 128000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}

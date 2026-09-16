@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.main.address.allowSources: names sources on a "caller" input, which dials one peer and accepts nothing: the allowlist is a comparison made on connections arriving at the node's srt listener, so here it would be carried and never used

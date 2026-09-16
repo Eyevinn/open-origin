@@ -1,0 +1,64 @@
+// One SRT listener-mode input on the node's own SRT door, exercised by the live
+// harness in both directions (ING-4).
+//
+// The streamid is the whole of what routes a connection here: it parses to one
+// channel and one input, matched exactly, so "ladder/hi" reaches this input and
+// nothing else does.
+//
+// lossTimeout is deliberately five segments and not the derived default of two,
+// and the arithmetic is the lane's subject rather than a preference. A
+// disconnect on a connection-oriented transport *is* the loss, so the fill
+// decision is made on the SourceLost the door's dead connection produces —
+// within one evaluation tick of the cut. The starvation path that every M1
+// transport is on reaches the same state one lossTimeout after the last real
+// unit. The lane's claim is that the first beats the second by at least one
+// segment duration, so the two have to be distinguishable at all: at 2 s
+// segments and a 10 s timeout the margin is about five segments, which is a
+// measurement, where at the default 4 s it would be two and the poll interval
+// would be a material share of it. It is the same deviation
+// filler-slow.cue.tmpl makes, for the opposite reason — that one lengthens the
+// wait to reach the deadline backstop, this one lengthens it to make the wait
+// worth beating.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	// The door carries a pre-shared key, so the lane exercises the encrypted
+	// path the protocol actually deploys on — SRT's encryption *is* its
+	// admission rule, and an unencrypted lane would leave the only path an
+	// operator uses unmeasured. It also gives OPS-5 something to grep for: the
+	// harness writes this file, the feeder presents the same value, and the
+	// teardown sweep reads every node log line for it.
+	//
+	// A file reference and not an environment one because the harness writes it
+	// beside the rendered document: a t.Setenv cannot be used by a scenario
+	// that calls t.Parallel, and every scenario here does.
+	srt: {
+		host: "127.0.0.1", port: @SRT_PORT@
+		passphraseRef: file: @SEGDIR@ + "/srt-passphrase"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: hi: {
+		address: {
+			transport: "srt", mode: "listener", streamid: "ladder/hi"
+			// The peer allowlist, and this is the only place it gets end-to-end
+			// evidence from a document: it is a comparison the node makes in
+			// the accept path, so the feeder dialling from loopback is admitted
+			// by a rule that would refuse anything else. On a multicast group
+			// the same field name is a kernel join, which is why the loader's
+			// multicast refusal does not run for this transport.
+			allowSources: ["127.0.0.1"]
+		}
+		tracks: [
+			{name: "v1080", kind: "video", bandwidth: 3000000},
+			{name: "a-main", kind: "audio", bandwidth: 128000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+	filler: lossTimeout: "10s"
+}

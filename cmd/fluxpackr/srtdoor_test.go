@@ -1,0 +1,253 @@
+package main
+
+import (
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	srt "github.com/datarhei/gosrt"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The composition root's half of the SRT door: where it binds, what it resolves,
+// and what it tells the door about the document.
+//
+// It is here rather than in internal/ingest because every one of those is this
+// package's decision — the door is bound from `listeners.srt` and from nothing
+// else, the #SecretRefs are resolved by the one component allowed to read the
+// environment and the filesystem, and the view of the live configuration is
+// read off the store this package owns.
+
+// srtDoorEpoch is the instant the scripted clocks in this file start at.
+var srtDoorEpoch = time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
+
+// freePort takes a port from the kernel and gives it straight back, which is
+// enough for a test that only needs three numbers that are not each other's.
+func freePort(t *testing.T) int {
+	t.Helper()
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	return port
+}
+
+func srtConfig(t *testing.T, shape func(*config.Config)) *config.Config {
+	t.Helper()
+
+	cfg := &config.Config{
+		Listeners: config.ListenersConfig{
+			Control: config.ListenerConfig{Host: "127.0.0.1", Port: freePort(t)},
+			Public:  config.ListenerConfig{Host: "127.0.0.1", Port: freePort(t)},
+			SRT: &config.SRTListenerConfig{
+				IngestDoorConfig: config.IngestDoorConfig{
+					ListenerConfig: config.ListenerConfig{Host: "127.0.0.1", Port: 0},
+				},
+			},
+		},
+		Channels: map[api.ChannelID]config.ChannelConfig{},
+	}
+	if shape != nil {
+		shape(cfg)
+	}
+	return cfg
+}
+
+// TestTheSRTDoorBindsItsOwnSocketAndNeitherOfTheNodesListeners is SEC-1 on this
+// door, asserted the way internal/monitor/auth_test.go asserts the route tree:
+// an SRT listener reachable on the control or the public port is a **test
+// failure** and not a review comment.
+//
+// The negative half is the one that matters and it is falsifiable: after the
+// door is bound, an SRT listener can still be opened on the control port and on
+// the public port, which is only true if this node's SRT door is holding
+// neither.
+func TestTheSRTDoorBindsItsOwnSocketAndNeitherOfTheNodesListeners(t *testing.T) {
+	cfg := srtConfig(t, nil)
+	door, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
+		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("binding the srt door: %v", err)
+	}
+	if door == nil {
+		t.Fatal("a document declaring listeners.srt produced no door")
+	}
+	t.Cleanup(func() { _ = door.Close() })
+
+	host, port, err := net.SplitHostPort(door.Addr())
+	if err != nil {
+		t.Fatalf("the door's address %q is not an address: %v", door.Addr(), err)
+	}
+	if host != "127.0.0.1" {
+		t.Errorf("the door bound %q, want the host its own block names", host)
+	}
+	taken, _ := strconv.Atoi(port)
+	for name, other := range map[string]int{
+		"control": cfg.Listeners.Control.Port,
+		"public":  cfg.Listeners.Public.Port,
+	} {
+		if taken == other {
+			t.Fatalf("the srt door took the %s port %d (SEC-1)", name, other)
+		}
+		// And nothing of this node's is listening for SRT there, which is the
+		// assertion a shared port would break.
+		guard, err := srt.Listen("srt", net.JoinHostPort("127.0.0.1", strconv.Itoa(other)), srt.DefaultConfig())
+		if err != nil {
+			t.Fatalf("an SRT listener could not be opened on the %s port %d, so something already "+
+				"holds it for SRT (SEC-1): %v", name, other, err)
+		}
+		guard.Close()
+	}
+
+	// And the door really is an SRT listener on its own port: a peer that dials
+	// it is refused by the door's own admission decision rather than by the
+	// absence of a listener.
+	if conn, err := srt.Dial("srt", door.Addr(), srt.DefaultConfig()); err == nil {
+		_ = conn.Close()
+		t.Error("the door admitted a connection with no streamid at all")
+	}
+}
+
+// TestANodeThatDeclaresNoSRTListenerBindsNone: the doors are additive, so a
+// document written before they existed renders — and runs — exactly as it did.
+func TestANodeThatDeclaresNoSRTListenerBindsNone(t *testing.T) {
+	cfg := srtConfig(t, func(c *config.Config) { c.Listeners.SRT = nil })
+	door, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
+		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("a node with no srt block failed to start: %v", err)
+	}
+	if door != nil {
+		_ = door.Close()
+		t.Fatal("a node that declares no srt listener bound one")
+	}
+}
+
+// TestTheDoorsViewOfTheDocumentTellsTheFourWrongRoutesApart is what makes four
+// of the door's refusal reasons reachable. A node-level listener is reachable
+// before a channel starts, after it stops, and by a peer naming something that
+// never existed, and an operator does a different thing about each.
+func TestTheDoorsViewOfTheDocumentTellsTheFourWrongRoutesApart(t *testing.T) {
+	cfg := srtConfig(t, func(c *config.Config) {
+		c.Channels["ladder"] = config.ChannelConfig{Inputs: map[string]config.Input{
+			"hi":     {Address: config.Address{Transport: "srt", Mode: "listener", StreamID: "ladder/hi"}},
+			"caller": {Address: config.Address{Transport: "srt", Mode: "caller", Host: "10.0.0.9", Port: 6000}},
+			"plain":  {Address: config.Address{Transport: "udp", Host: "127.0.0.1", Port: 5000}},
+		}}
+	})
+	declares := srtRouteDeclaration(config.NewStore(cfg))
+
+	for name, each := range map[string]struct {
+		channel, input string
+		want           ingest.RouteDeclaration
+	}{
+		"a declared SRT listener input":         {"ladder", "hi", ingest.RouteDeclaredSRT},
+		"a channel this node does not declare":  {"news", "hi", ingest.RouteUnknownChannel},
+		"a channel that declares no such input": {"ladder", "mid", ingest.RouteUnknownInput},
+		// A caller dials out from this node, so it is never reached through the
+		// door — the operator's fix is a document edit and not a channel start.
+		"an SRT caller input": {"ladder", "caller", ingest.RouteNotSRT},
+		"a plain UDP input":   {"ladder", "plain", ingest.RouteNotSRT},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := declares(each.channel, each.input); got != each.want {
+				t.Errorf("declares(%q, %q) = %v, want %v", each.channel, each.input, got, each.want)
+			}
+		})
+	}
+
+	// It reads the *live* configuration, which is the whole reason it is a
+	// function: a SIGHUP that adds a channel must not leave the door refusing
+	// its encoder as an unknown channel until the process restarts.
+	store := config.NewStore(cfg)
+	declares = srtRouteDeclaration(store)
+	if got := declares("news", "hi"); got != ingest.RouteUnknownChannel {
+		t.Fatalf("declares on an undeclared channel = %v", got)
+	}
+	next := srtConfig(t, func(c *config.Config) {
+		c.Channels["news"] = config.ChannelConfig{Inputs: map[string]config.Input{
+			"hi": {Address: config.Address{Transport: "srt", Mode: "listener", StreamID: "news/hi"}},
+		}}
+	})
+	store.Swap(next)
+	if got := declares("news", "hi"); got != ingest.RouteDeclaredSRT {
+		t.Errorf("after the store was replaced, declares(news, hi) = %v, want the new document's answer", got)
+	}
+}
+
+// TestEverySRTInputsPassphraseIsResolvedOnceAtBindAndKeyedByItsRoute is the
+// resolution side of OPS-5: the composition root reads the environment and the
+// filesystem, and internal/ingest is handed bytes it cannot trace back to a
+// reference.
+func TestEverySRTInputsPassphraseIsResolvedOnceAtBindAndKeyedByItsRoute(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "callers-key")
+	// The trailing newline a secret mount writes, which ResolveSecret drops for
+	// a file reference and would not for a variable.
+	if err := os.WriteFile(path, []byte("the-callers-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLUXPACKR_TEST_SRT_KEY", "the-listeners-key")
+
+	cfg := srtConfig(t, func(c *config.Config) {
+		c.Channels["ladder"] = config.ChannelConfig{Inputs: map[string]config.Input{
+			"hi": {Address: config.Address{
+				Transport: "srt", Mode: "listener", StreamID: "ladder/hi",
+				PassphraseRef: &config.SecretRef{Env: "FLUXPACKR_TEST_SRT_KEY"},
+			}},
+			"out": {Address: config.Address{
+				Transport: "srt", Mode: "caller", Host: "10.0.0.9", Port: 6000,
+				PassphraseRef: &config.SecretRef{File: path},
+			}},
+			"bare":  {Address: config.Address{Transport: "srt", Mode: "listener", StreamID: "ladder/bare"}},
+			"plain": {Address: config.Address{Transport: "udp", Host: "127.0.0.1", Port: 5000}},
+		}}
+	})
+
+	resolved, err := srtPassphrases(cfg)
+	if err != nil {
+		t.Fatalf("resolving the document's SRT passphrases: %v", err)
+	}
+	for route, want := range map[ingest.SRTRoute]string{
+		{Channel: "ladder", Input: "hi"}:  "the-listeners-key",
+		{Channel: "ladder", Input: "out"}: "the-callers-key",
+	} {
+		if got := string(resolved[route]); got != want {
+			t.Errorf("the key for %s/%s = %q, want %q", route.Channel, route.Input, got, want)
+		}
+	}
+	// An input with no reference gets no entry, so "has a passphrase" and "has
+	// an empty passphrase" stay different facts at the door.
+	for _, absent := range []ingest.SRTRoute{
+		{Channel: "ladder", Input: "bare"}, {Channel: "ladder", Input: "plain"},
+	} {
+		if _, present := resolved[absent]; present {
+			t.Errorf("%s/%s declares no passphraseRef and got an entry", absent.Channel, absent.Input)
+		}
+	}
+
+	// A reference that cannot be resolved fails the start, naming the channel,
+	// the input and the reference — and never the value.
+	broken := srtConfig(t, func(c *config.Config) {
+		c.Channels["ladder"] = config.ChannelConfig{Inputs: map[string]config.Input{
+			"hi": {Address: config.Address{
+				Transport: "srt", Mode: "listener", StreamID: "ladder/hi",
+				PassphraseRef: &config.SecretRef{Env: "FLUXPACKR_TEST_SRT_KEY_UNSET"},
+			}},
+		}}
+	})
+	if _, err := srtPassphrases(broken); err == nil {
+		t.Fatal("a passphrase reference nothing resolves started the node")
+	}
+}

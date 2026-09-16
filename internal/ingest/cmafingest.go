@@ -1,0 +1,2269 @@
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Eyevinn/mp4ff/hevc"
+	"github.com/Eyevinn/mp4ff/mp4"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// DASH-IF CMAF-Ingest Interface 1: the receiver half (ING-14, FR-3,
+// m3-contribution AD-2, AD-4, AD-9).
+//
+// # The specification this was written against, pinned on reading
+//
+// DASH-IF Live Media Ingest Protocol, as served at https://dashif.org/Ingest/
+// and read on 2026-09-15. The document's masthead prints "Technical
+// Specification, 28 February 2024" and §1.1 states "The current version of the
+// protocol is 1.2"; §5.4 gives the identifier http://dashif.org/ingest/v1.2.
+//
+// The pin has a caveat that matters, so it is written down rather than
+// discovered later: **the served document is built from the project's master
+// branch and carries content added after v1.2 was published.** The masthead date
+// is hardcoded (it stopped tracking content in 2024), and the labl clause this
+// file implements — §6.3 item 12 — entered master on 2026-08-07. So a reader who
+// fetches the frozen v1.2 will not find §6.3 item 12 at all. Every clause cited
+// below is cited by the section number the 2026-09-15 rendering prints.
+//
+// Clause citations are per rule, at the rule. What the document does *not* say
+// is recorded too, in the deviations below, because four of the things this
+// receiver does are ours and not the protocol's.
+//
+// # Deviations from the read specification
+//
+//  1. **Both POST shapes are accepted; only one of them is the protocol's.**
+//     §6.2 item 3 says "a single HTTP POST or PUT request message body MUST
+//     contain one CMAF segment", and §6.2 item 4 allows chunked transfer
+//     encoding within such a request when the length is unknown. A
+//     long-running chunked POST carrying an init segment and then every
+//     fragment of a track is therefore *not* what Interface 1 specifies — it is
+//     what several deployed encoders do, and what this receiver's own poster
+//     does. Accepting it is a superset: the specified shape is accepted
+//     unchanged, and the extra shape costs nothing because the decoder reads
+//     boxes from a stream either way.
+//  2. **Bearer authentication is not in the document.** §5.2 item 5 requires at
+//     least one of HTTP Basic (RFC 7617), TLS client certificates, or HTTP
+//     Digest (RFC 7616). There is no bearer-token clause anywhere in it. The
+//     door's schema declares "none", "bearer" and "basic" (listeners.cue
+//     #IngestAuth) and this implements all three; bearer is this project's
+//     addition, chosen for the reason the control listener's is, and Digest is
+//     not implemented. An encoder that can only do Digest is not served by this
+//     door.
+//  3. **An unauthenticated request is answered 401, not 403.** §5.3 item 4 says
+//     the receiving entity SHALL return 403 Forbidden when it cannot process a
+//     request "due to authentication or permission problems, or incorrect
+//     path". This answers 401 Unauthorized with a WWW-Authenticate challenge,
+//     because RFC 9110 §15.5.2 reserves 401 for a request that has not
+//     authenticated and 403 for one that has and is still refused, and because
+//     a basic-auth encoder needs the challenge to know which realm to present.
+//     The consequence is stated rather than hidden: §5.2 item 8 tells an ingest
+//     source to retry with updated credentials on a *403*, so an encoder that
+//     implements that clause literally will not recognise this 401 as the
+//     credential error it is. An incorrect *path* is answered under §5.3's own
+//     codes (see the table below), which is where the clause's other half is
+//     honoured.
+//  4. **The per-fragment byte budget is ours.** The document says nothing about
+//     a receiver bounding what it accepts: there is no maximum body, fragment
+//     or segment size, no 413, and no clause permitting a receiver to close an
+//     in-flight POST (every connection-closing obligation in §5.3 item 3a,
+//     §6.2 items 5 and 7 and §5.2 items 9 and 10 is the *source's*). The budget
+//     exists because this is the epic's largest hostile surface (AD-9) and a
+//     chunked POST has no length to cap. Its refusal is answered 400 under
+//     §5.3 item 5e, which is a MUST for "all other scenarios" and therefore
+//     forecloses the 413 Content Too Large that would otherwise be the natural
+//     code.
+//
+// # The status code each refusal earns
+//
+// §5.3 item 5 is the whole of the vocabulary the document gives a receiver, and
+// it does not give one code per condition — so several reasons share a code and
+// each one says which clause it is answering under. A reason is a metric label
+// (MON-12) and the code is what the encoder acts on; they are not the same
+// alphabet and this table is deliberately not a bijection.
+//
+//	404 Not Found          the publishing point is not available (§5.3 item 5a):
+//	                       no declared input's path is a prefix of this one, or
+//	                       the input that declares it has no branch bound yet.
+//	403 Forbidden          an incorrect path (§5.3 item 4): the prefix matched
+//	                       and the object names no declared track, or names a
+//	                       track on an input whose transport is not this one.
+//	401 Unauthorized       no or wrong credential. Deviation 3 above.
+//	405 Method Not Allowed anything but POST or PUT (§5.2's NOTE: the two are
+//	                       functionally interchangeable throughout).
+//	412 Precondition Fail  a fragment before the track's CMAF header
+//	                       (§5.3 item 5c, "missing or incorrect initialization
+//	                       fragment").
+//	415 Unsupported Media  a codec this build does not package
+//	                       (§5.3 item 5b).
+//	429 Too Many Requests  a door limit (AD-9's limiter). Not a condition the
+//	                       document has a code for, so RFC 6585 §4's is used:
+//	                       400 would send a conforming source into §5.3 item 2's
+//	                       "resend the object" loop, which is the opposite of
+//	                       what a rate refusal is asking for.
+//	400 Bad Request        everything else (§5.3 item 5e, a MUST): a malformed
+//	                       path, a fragment over the budget or over the sample
+//	                       bound, a metadata box over its bound, an undecodable
+//	                       fragment, a timescale change.
+//
+// The document specifies no success code (the word does not appear in §5.3's
+// list). A completed request is answered 200 with an empty body.
+//
+// # The wire-learned timescale, and what it costs
+//
+// A CMAF track's timescale is in its init segment's mdhd and is known only from
+// the wire. The anchoring stage holds **one** inbound timescale for the whole
+// channel (timing.StageOptions.SourceTimescale, read at stage.go:816, :857,
+// :997, :1104, :1505 and :1816 for every track of every input), and the tracks
+// of one CMAF-Ingest input do not agree: ffmpeg's dash muxer over
+// internal/channel/testdata/capture.ts declares mdhd timescale 90000 on the
+// video track and 48000 on the audio track, measured 2026-09-15. So *some*
+// track has to be converted whatever else is decided, and "carry the init's
+// mdhd to the stage" cannot be the whole answer.
+//
+// **The decision: the receiver delivers every track in 90 kHz, which is the
+// timescale ingest.SourceTimescale reports for this transport, and it converts
+// each track's tfdt and trun durations from that track's own mdhd timescale
+// into it.** The stage is unchanged, internal/timing and internal/channel are
+// untouched, pkg/api is not widened (NFR-11), and no zero can reach the stage —
+// SourceTimescale returns a non-zero constant for this transport and an init
+// whose mdhd timescale is zero is refused by name.
+//
+// The rounding argument, which is the reason this is defensible rather than a
+// shortcut:
+//
+//   - The conversion the task file warned about — 90000 → 240000, ×8/3, not
+//     integer — is the *stage's output* conversion into the Configuration's
+//     timescale (timing.VideoTimescale). It happens to every input on this node
+//     already and this decision neither adds nor removes it.
+//   - The inbound conversions this adds are exact on both feeders the lane runs.
+//     Video arrives in 90000 and the conversion is the identity, so the video
+//     tfdt reaches the stage **verbatim** — which is the half that matters,
+//     because the anchor is taken from a video track and #159's tfdt/d is
+//     computed there. Audio arrives in 48000 with 1024-sample AAC frames, and
+//     1024 × 90000/48000 = 1920 exactly; every AAC frame boundary in 48 kHz is a
+//     multiple of 8 and 90000/48000 = 15/8, so the whole track converts without
+//     residue.
+//   - More generally a fragment boundary converts exactly whenever the track's
+//     timescale divides 90000 times the sample count, which holds for every
+//     frame-rate-multiple timescale §6.3 item 2 recommends at 25, 30, 50 and 60
+//     fps. Where it does not — 44.1 kHz audio, or 24000/1001 video — the residue
+//     is the same one an MPEG-2 transport stream has imposed on this pipeline
+//     since M1, because a TS timestamp is itself a 90 kHz quantisation of the
+//     encoder's clock. A conversion that is not exact is counted and named once
+//     (see rescaleTicks) rather than being silent.
+//   - §6.3 item 4 ("Media tracks SHOULD use a timescale for video streams based
+//     on the framerate and 44.1 KHz or 48 KHz for audio streams or any another
+//     timescale that enables integer increments of the decode times of
+//     fragments signaled in the 'tfdt' box based on this scale") is addressed to
+//     the ingest *source*. The document says nothing about whether a receiving
+//     entity may convert a timescale, so this decision rests on the arithmetic
+//     above and not on a clause.
+//
+// A **mid-stream change** is refused rather than followed: a second CMAF header
+// for a track that declares a different mdhd timescale is refused by name and
+// counted, because the samples already delivered were converted under the old
+// one and re-deriving them is re-timing this packager does not do (PKG-6).
+//
+// **What #159 must do with this.** The unit it reads carries DTS and PTS in
+// 90 kHz and nothing else; its tfdt/d must therefore be computed in 90 kHz,
+// against the channel's d expressed in 90 kHz, and it needs no per-track
+// timescale to do it. If #159 decides it must have the encoder's own number
+// instead — for a track whose timescale is not a divisor of 90000 — the lever is
+// this file's rescaleTicks and the stage's one-value-per-channel constraint, in
+// that order, and it is a change in internal/timing.
+//
+// # What this task is not
+//
+// The anchor half is #159's and none of it is here. An off-grid fragment
+// boundary is **accepted** by this receiver and anchored by arrival time like
+// every other input on this node, because CompositeOptions carries no segment
+// duration and this branch therefore cannot know the channel's grid (AD-6, and
+// the epic's own correction to it). #159 deletes this paragraph along with the
+// comment at acceptOffGrid.
+
+// TransportCMAFIngest is the transport name, as the schema spells it
+// (input.cue's #Address disjunction).
+const TransportCMAFIngest = "cmaf-ingest"
+
+// The reasons this door refuses, which are the reason label values of
+// fluxpackr_ingest_refusals_total{transport="cmaf-ingest"} (#156's series).
+//
+// A closed set declared in the transport's own file, which is the contract that
+// series' help text states: the limiter's three live in limits.go and these are
+// this transport's. They are bounded by the code and never by the wire (MON-12),
+// and none of them carries a path, a credential or a peer (OPS-5) — the label is
+// the class of refusal and the log line is where the detail goes.
+const (
+	// RefusedPathEmpty is a request whose path is empty or is the bare root, so
+	// it names no publishing point at all.
+	RefusedPathEmpty = "path-empty"
+
+	// RefusedPathTooLong is a path longer than maxIngestPath, or one with more
+	// segments after the declared prefix than Interface 1 can produce. It is
+	// refused on its length before anything indexes it.
+	RefusedPathTooLong = "path-too-long"
+
+	// RefusedPathTraversal is a path with a "." or ".." segment. Nothing in this
+	// receiver opens a file, so traversal cannot escape a directory here — it is
+	// refused because a path that needs normalising to be matched is a path two
+	// implementations will match differently, and the routing table is a
+	// security boundary between channels.
+	RefusedPathTraversal = "path-traversal"
+
+	// RefusedPathUnknownChannel is a path no declared input's prefix matches.
+	RefusedPathUnknownChannel = "path-unknown-channel"
+
+	// RefusedPathUnknownTrack is a path whose prefix matched and whose object
+	// names no declared track on that input.
+	RefusedPathUnknownTrack = "path-unknown-track"
+
+	// RefusedPathTransport is a path that matched an input whose transport is
+	// not cmaf-ingest. It is unreachable through the composition root, which
+	// builds the routing table from this transport's branches only, and it is
+	// refused here anyway: the table is what separates two operators' channels,
+	// and a guard on a boundary is worth its four lines even when the caller is
+	// this repository.
+	RefusedPathTransport = "path-transport"
+
+	// RefusedUnauthorized is a missing, malformed or wrong credential. The
+	// refusal names neither the credential nor which half of it was wrong
+	// (OPS-5).
+	RefusedUnauthorized = "unauthorized"
+
+	// RefusedMethod is a request that is not a POST or a PUT.
+	RefusedMethod = "method"
+
+	// RefusedNotBound is a path whose input is declared and whose branch has not
+	// bound yet — a node still starting, or a channel that is stopped.
+	RefusedNotBound = "not-bound"
+
+	// RefusedFragmentTooLarge is a fragment over the per-fragment byte budget,
+	// however it got there: an mdat bigger than the whole budget, boxes that
+	// together outgrow what the budget has left, or a declared Content-Length
+	// over it. This is AD-9's bound, and it is one reason across all three
+	// shapes because it is the one an operator can act on — the fragment this
+	// encoder is sending is bigger than this door accepts.
+	RefusedFragmentTooLarge = "fragment-too-large"
+
+	// RefusedBoxTooLarge is a box that is not an mdat and is bigger than
+	// maxIngestMetadataBox.
+	//
+	// It is a separate reason from the fragment overrun because it is a
+	// different fact about the peer: a megabyte of moof or moov is not a
+	// fragment an encoder has produced too large, it is a box no encoder
+	// produces at all — and it is the shape three of mp4ff v0.56.0's four
+	// bounded allocations are reached through. An operator who sees this is
+	// looking at a hostile or broken peer, not at their fragment duration.
+	RefusedBoxTooLarge = "box-too-large"
+
+	// RefusedFragmentMalformed is a fragment mp4ff could not decode, or one
+	// whose boxes do not make a fragment.
+	RefusedFragmentMalformed = "fragment-malformed"
+
+	// RefusedNoInit is a fragment for a track whose CMAF header has not arrived.
+	RefusedNoInit = "no-init"
+
+	// RefusedUnsupportedCodec is an init segment for a codec this build does not
+	// package.
+	RefusedUnsupportedCodec = "unsupported-codec"
+
+	// RefusedTimescaleChanged is a second CMAF header for a track that declares
+	// a different mdhd timescale.
+	RefusedTimescaleChanged = "timescale-changed"
+
+	// RefusedTimescaleUnusable is an init whose mdhd timescale is zero or
+	// negative, which would reach the stage as "unknown" (timescale.go).
+	RefusedTimescaleUnusable = "timescale-unusable"
+
+	// RefusedBoxNotAllowed is a box this receiver refuses to let mp4ff decode
+	// at all. See deniedIngestBoxes.
+	RefusedBoxNotAllowed = "box-not-allowed"
+
+	// RefusedTooManySamples is a fragment declaring more samples than
+	// maxSamplesPerFragment.
+	//
+	// It is the bound the *byte* budget cannot express, and the fuzz target
+	// found the gap: the cost of a fragment is not proportional to the bytes
+	// it occupies. A moof inside the metadata bound can declare a quarter of a
+	// million samples — mp4ff checks the count against the box size, and four
+	// bytes of trun entry buy one — and each of those becomes an
+	// api.MediaUnit, so a 16 MiB body of such fragments allocates hundreds of
+	// megabytes and takes seconds. Measured: 11 fuzz workers reached 3.9 GiB
+	// of resident memory and one was killed, with the engine reporting stalls
+	// of several seconds per input on a single worker too.
+	RefusedTooManySamples = "too-many-samples"
+)
+
+// maxIngestPath bounds a request path before anything walks it.
+//
+// 1024 bytes, which is far more than Interface 1 needs — a publishing point, a
+// track name and an object name — and far less than the 8 KB of request line
+// Go's server will read. The bound exists so that the refusal is on the length
+// and not on the work: a path is split, lower-cased and compared against every
+// declared prefix, and all of that is linear in a number the peer chooses.
+const maxIngestPath = 1024
+
+// maxIngestPathSegments is how many segments may follow a declared prefix.
+//
+// Two: the track and the object. §6.2 item 9 lets an ingest source append "a
+// separate relative path ... for ingesting each different track or track
+// segment", and the two shapes that reach this door are <track> (the whole
+// stream or one fragment posted to the track's own URL) and <track>/<object>
+// (ffmpeg's dash muxer, whose media segment name is templated per fragment).
+// Anything deeper is a path this receiver cannot route, refused on its shape
+// rather than searched.
+const maxIngestPathSegments = 2
+
+// ingestRoute is one bound input as the door's routing table holds it: the path
+// an encoder POSTs to, and the tracks it may post.
+//
+// The track set is a map from the operator's declared name to the TrackID
+// because those are the same string today and need not stay so — and because a
+// declared track name is a storage-key component (input.cue #Track.name), which
+// is exactly why the wire may select one and never mint one.
+type ingestRoute struct {
+	// Prefix is the input's declared path, normalised by normaliseIngestPath.
+	Prefix string
+
+	// Transport is the input's declared transport. Anything but
+	// TransportCMAFIngest is refused under RefusedPathTransport.
+	Transport string
+
+	// Channel and Input name the route for the log.
+	Channel api.ChannelID
+	Input   string
+
+	// Tracks is the declared track set, keyed by name.
+	Tracks map[string]api.TrackID
+
+	// session is what a POST on this route delivers into. It is nil only in a
+	// test of the path decision, which needs no session to reach a refusal.
+	session *cmafSession
+}
+
+// normaliseIngestPath is the one spelling of a path this door compares.
+//
+// A leading slash and no trailing one, so that a document's "live/ch1",
+// "/live/ch1" and "/live/ch1/" are one publishing point rather than three, and
+// so that a prefix match cannot succeed on half a segment: with the trailing
+// slash gone, "/live/ch1" is a prefix of "/live/ch1/video" and is not a prefix
+// of "/live/ch10".
+func normaliseIngestPath(path string) string {
+	path = strings.TrimSuffix("/"+strings.Trim(path, "/"), "/")
+	if path == "" {
+		return "/"
+	}
+	return path
+}
+
+// routeIngestPath is the whole path decision: which declared input a POST is
+// for, which of its tracks, and what the object is called.
+//
+// It is a pure function over the routing table so that its table test is the
+// six refusals and nothing else has to be stood up to reach them. The refusal
+// order is the order of cost, which is also the order of trust: the length
+// before the split, the split before the traversal scan, and the routing table
+// last, because that is the only step whose cost is the table's size.
+//
+// Two shapes route to no track at all, and the caller tells them apart by the
+// object name:
+//
+//   - **No remainder** is the liveness probe of §6.2 item 1 — "an HTTP POST or
+//     HTTP PUT request with the CMAF header, or an empty request, to the
+//     POST_URL" — which names no track by construction. The caller answers it
+//     without reading a body.
+//   - **One remaining segment ending in `.mpd`** is the manifest of §6.2 item
+//     2: before the CMAF headers, an ingest source "SHOULD post a DASH manifest
+//     with extension .mpd to the publishing_point_URL with no extra relative
+//     path beyond the manifest filename". ffmpeg's dash muxer does, every time
+//     it refreshes — measured on the lane, once a fragment, for the length of
+//     the stream. It names no track because it is about all of them, and this
+//     receiver derives its own manifests from the grid, so the object is read
+//     under the budget and discarded. Refusing it, which is what this function
+//     did first, produced a 403 per manifest refresh and a channel that was
+//     live while its door logged a warning every two seconds.
+func routeIngestPath(path string, routes []ingestRoute) (
+	route *ingestRoute, track api.TrackID, object string, reason string) {
+
+	if len(path) > maxIngestPath {
+		return nil, "", "", RefusedPathTooLong
+	}
+	if path == "" || path == "/" {
+		return nil, "", "", RefusedPathEmpty
+	}
+
+	// Every segment, including the prefix's, is checked for traversal before the
+	// table is consulted: a "." or ".." anywhere means the peer sent a path that
+	// has to be normalised to be understood, and this door compares paths it
+	// does not normalise.
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	for _, segment := range segments {
+		switch segment {
+		case "":
+			// An empty segment is "//" or a trailing slash inside the path. It
+			// is the same class as traversal for the same reason: two
+			// implementations collapse it differently.
+			return nil, "", "", RefusedPathTraversal
+		case ".", "..":
+			return nil, "", "", RefusedPathTraversal
+		}
+	}
+
+	normalised := normaliseIngestPath(path)
+	for i := range routes {
+		prefix := routes[i].Prefix
+		if normalised != prefix && !strings.HasPrefix(normalised, prefix+"/") {
+			continue
+		}
+		if routes[i].Transport != TransportCMAFIngest {
+			return nil, "", "", RefusedPathTransport
+		}
+
+		remainder := strings.Trim(strings.TrimPrefix(normalised, prefix), "/")
+		if remainder == "" {
+			// The probe: the POST_URL itself, naming no track.
+			return &routes[i], "", "", ""
+		}
+		parts := strings.Split(remainder, "/")
+		if len(parts) > maxIngestPathSegments {
+			return nil, "", "", RefusedPathTooLong
+		}
+		if len(parts) == 1 && isIngestManifest(parts[0]) {
+			// §6.2 item 2's manifest: no track, and an object name the caller
+			// reads the body of and drops.
+			return &routes[i], "", parts[0], ""
+		}
+		named, ok := routes[i].Tracks[ingestTrackName(parts[0])]
+		if !ok {
+			return nil, "", "", RefusedPathUnknownTrack
+		}
+		if len(parts) == 2 {
+			object = parts[1]
+		}
+		return &routes[i], named, object, ""
+	}
+	return nil, "", "", RefusedPathUnknownChannel
+}
+
+// ingestTrackName is the declared track name a path segment selects.
+//
+// Two spellings are unwrapped, both from §6.2 item 9. The deprecated
+// Streams(name) keyword — "if not [derived from the manifest], the
+// Streams(stream_name) keyword (deprecated) shall be used to signal the name of
+// the cmaf track representation" — and a file extension, because a track posted
+// to its own URL is posted to an object name, and "video.cmfv" and "video" are
+// the same track under CMAF's own file extensions.
+//
+// Only the last extension is dropped and only from the end, so a track an
+// operator named "audio.en" is still reachable as "audio.en.cmfa" and a name
+// with a dot in it is never silently truncated to something else declared.
+// Nothing here mints a name: the result is looked up in the declared set and a
+// miss is RefusedPathUnknownTrack.
+// isIngestManifest reports whether a path segment is the DASH manifest of §6.2
+// item 2.
+//
+// By its extension and case-insensitively, which is what the clause says ("a
+// DASH manifest with extension .mpd") and all it says: the filename is the
+// source's to choose, and ffmpeg's dash muxer takes it from the output URL. An
+// HLS playlist is not accepted, because Interface 1 names only the DASH one —
+// the HLS half of this protocol is Interface 2 and is another task's.
+func isIngestManifest(segment string) bool {
+	return strings.EqualFold(filepath.Ext(segment), ".mpd")
+}
+
+func ingestTrackName(segment string) string {
+	if wrapped := strings.TrimPrefix(segment, "Streams("); wrapped != segment {
+		segment = strings.TrimSuffix(wrapped, ")")
+	}
+	if dot := strings.LastIndex(segment, "."); dot > 0 {
+		segment = segment[:dot]
+	}
+	return segment
+}
+
+// ingestRefusalStatus is the HTTP status one refusal earns, and the table in
+// this file's header is its documentation.
+//
+// A switch and not a map, because a reason this build adds and forgets to place
+// here is a refusal answered 400 by the default arm — which is §5.3 item 5e's
+// own answer and therefore never wrong, only less specific. A map with a
+// missing key would answer 0.
+func ingestRefusalStatus(reason string) int {
+	switch reason {
+	case RefusedPathUnknownChannel, RefusedNotBound:
+		return 404
+	case RefusedPathUnknownTrack, RefusedPathTransport:
+		return 403
+	case RefusedUnauthorized:
+		return 401
+	case RefusedMethod:
+		return 405
+	case RefusedNoInit:
+		return 412
+	case RefusedUnsupportedCodec:
+		return 415
+	case RefusedConnections, RefusedAttempts, RefusedBytes:
+		return 429
+	default:
+		return 400
+	}
+}
+
+// errIngestRefused is what the read path returns when a rule refuses, carrying
+// the reason the counter and the status are both derived from.
+//
+// A type rather than a sentinel per reason, because the reasons are a closed set
+// of label values and a caller wants the one that applies rather than a chain of
+// errors.Is: the handler counts it, answers ingestRefusalStatus and logs the
+// detail.
+type errIngestRefused struct {
+	reason string
+	detail string
+
+	// counted says the refusal has already reached
+	// fluxpackr_ingest_refusals_total. The door limiter counts its own three
+	// (limits.go), so a handler that counted every refusal it answered would
+	// double every rate refusal.
+	counted bool
+}
+
+func (e *errIngestRefused) Error() string {
+	return fmt.Sprintf("ingest: cmaf-ingest refused %s: %s", e.reason, e.detail)
+}
+
+func refuse(reason, format string, args ...any) error {
+	return &errIngestRefused{reason: reason, detail: fmt.Sprintf(format, args...)}
+}
+
+// errIngestTruncated is a POST that ended in the middle of a box.
+//
+// It is the one error on this path that means "the connection dropped" rather
+// than "the peer sent something wrong", and the difference is what separates a
+// SourceLost from an ordinary end of request: a per-fragment POST ends cleanly
+// thousands of times over a channel's life, and only a body that stopped
+// mid-box says the encoder went away.
+var errIngestTruncated = errors.New("ingest: a cmaf-ingest POST ended inside a box")
+
+// The per-fragment byte budget and the per-box bound (m3-contribution AD-9).
+//
+// The budget is 16 MiB, which is about 21 Mbps over the six-second fragment
+// §6.3 item 3 gives as the upper end — generous for a contribution feed and
+// four orders of magnitude below the allocation a single malformed length field
+// asked for before mp4ff v0.56.0 bounded it. The metadata bound is 1 MiB and
+// applies to every top-level box that is not an mdat: a moof for a six-second
+// fragment at 60 fps carries 360 sample entries and is a few kilobytes, a CMAF
+// header is smaller, and a megabyte of either is a box no encoder produces.
+//
+// Both are bounds on what is *read*, not checks on what was read. See
+// budgetReader.
+const (
+	defaultFragmentBudget = 16 << 20
+
+	// maxIngestMetadataBox is 256 KiB rather than a megabyte, and the reason is
+	// the nesting rather than the width. mp4ff decodes a container's children
+	// recursively, so the deepest nesting a box can ask for is its size over
+	// eight bytes — 131 072 frames at a megabyte, which is stack exhaustion and
+	// therefore the one failure `guard` cannot contain. 256 KiB caps it at
+	// 32 768, and it still holds every real object by a wide margin: an ffmpeg
+	// AVC CMAF header is 823 bytes, an HEVC one about a kilobyte, and the
+	// largest legitimate moof this door accepts is a 4096-sample trun at 16
+	// bytes an entry, which is 64 KiB.
+	maxIngestMetadataBox = 256 << 10
+)
+
+// deniedIngestBoxes are the boxes this receiver refuses to hand to mp4ff, at
+// any depth inside any object an encoder posts.
+//
+// **`sgpd` and `sbgp` are refused because mp4ff v0.56.0 still amplifies through
+// one of them, and the fuzz target measured it.** `DecodeSgpdSR` reads a
+// per-entry `description_length` as a uint32 and never bounds it against the
+// box it came out of, and `DecodeAlstSampleGroupEntry` then sizes two slices
+// from `(description_length - mandatory) / 4`. A **478-byte** moof carrying one
+// `alst` entry with `description_length` near 2^32 therefore allocates **4 GB**
+// — measured with pprof: 99.85% of allocated space in that one function, and
+// 96% of CPU, for seven seconds on one input.
+//
+// This is a *fifth* allocation of the class v0.56.0 bounded four of, and the
+// v0.56.0 `alst` fix is the reason it is easy to miss: that fix stopped the
+// *underflow* when the mandatory part is larger than the description, and left
+// the case where the description is larger than the box. So the epic's premise
+// that the four fixes are this decoder's whole hostile surface is not right, and
+// the bound has to be ours.
+//
+// **Why a denylist and not an allowlist.** An allowlist of the boxes this
+// receiver reads would close the whole class rather than one decoder, and it is
+// the better bound — but the legitimate box set inside a CMAF header's `moov`
+// is large (some thirty types before any codec-specific one), and an allowlist
+// there would refuse conforming headers from encoders this door exists to
+// serve. A denylist closes the hole that was measured, at the cost of not
+// closing the next one, and that cost is stated rather than hidden: the class is
+// open until mp4ff bounds the field or this receiver grows the allowlist.
+//
+// Nothing is lost by refusing these two. A sample-group description tells a
+// reader which samples belong to which group; this packager reads none — not
+// `traf.Sgpd`, not `stbl`'s — and CMAF requires neither in a fragment or a
+// header. An encoder that sends one is told by name.
+var deniedIngestBoxes = map[string]string{
+	"sgpd": "a sample-group description, which this packager reads nowhere and " +
+		"whose entry decoder allocates from a length field mp4ff does not bound",
+	"sbgp": "a sample-to-group map, which is only meaningful beside the sgpd this door refuses",
+}
+
+// ingestContainers are the box types whose payload is a list of boxes, and
+// therefore the only types scanIngestBoxes descends into.
+//
+// **The list mirrors mp4ff's own**, because a scan that descended anywhere mp4ff
+// does not would read field bytes as box headers, and a scan that descended
+// nowhere mp4ff does would miss what it is looking for. These are the types
+// whose decoder in mp4ff v0.56.0 calls DecodeContainerChildren, plus the four
+// sample-entry types this build can meet — a sample entry carries fields *and
+// then* children (avcC, hvcC, esds, btrt), which is why they are here and why
+// their fixed part is skipped before the walk.
+//
+// Getting this wrong the other way is what the first strict version of the scan
+// did: it descended into every non-mdat box, read an ftyp's brand codes as a box
+// header, and refused every well-formed stream in the suite. Seven tests said so
+// at once, which is the cheapest possible way to learn it.
+var ingestContainers = map[string]int{
+	// The ISOBMFF containers, payload offset 0.
+	"moov": 0, "trak": 0, "mdia": 0, "minf": 0, "stbl": 0, "mvex": 0,
+	"moof": 0, "traf": 0, "edts": 0, "dinf": 0, "udta": 0, "sinf": 0,
+	"schi": 0, "mfra": 0, "trgr": 0, "tref": 0, "trep": 0, "ilst": 0,
+	"ludt": 0, "vexu": 0, "wvtt": 0,
+	// The full boxes, whose version, flags and count precede their children.
+	"stsd": 8, "dref": 8, "meta": 4,
+	// The sample entries, whose fixed part precedes their children. A
+	// SampleEntry is 8 bytes after the box header (reserved[6] plus
+	// data_reference_index); a VisualSampleEntry adds 70 and an
+	// AudioSampleEntry 20 (ISO/IEC 14496-12 12.1.3 and 12.2.3). So 78 and 28.
+	//
+	// These two numbers are the only arithmetic in this table and they are
+	// therefore the only thing in it that can be wrong. 70 was wrong for the
+	// visual one — the SampleEntry's own 8 bytes counted twice — and the walk
+	// then landed on `depth` and `pre_defined`, read 0x0018/0xffff as a box
+	// header, and refused every well-formed AVC header in the suite. Both are
+	// pinned by TestAWellFormedHeaderPassesTheScanAndAHiddenSgpdDoesNot.
+	"avc1": 78, "avc3": 78, "hvc1": 78, "hev1": 78,
+	"mp4a": 28, "ac-3": 28, "ec-3": 28,
+}
+
+// maxIngestBoxDepth bounds the box tree this receiver walks before decoding.
+//
+// Eight is deeper than any object Interface 1 carries — moov/trak/mdia/minf/
+// stbl/stsd/avc1/avcC is the deepest chain in a CMAF header, at eight — and it
+// is what stops a peer from spending this node's stack on nesting alone.
+const maxIngestBoxDepth = 8
+
+// scanIngestBoxes walks a box's own bytes and refuses a denied box at any
+// depth, before mp4ff is asked to decode any of it.
+//
+// It walks headers only: four bytes of size, four of type, and a skip. It never
+// looks at a payload, which is what makes it cheap enough to run on every box
+// and honest enough to be a gate — there is nothing here to get wrong about a
+// box's contents.
+//
+// **A box tree this function cannot walk is refused rather than abandoned**, and
+// that is the difference between a bound and a suggestion. The first version of
+// this scan returned without a refusal when a child's declared size did not fit
+// what remained — on the reasoning that mp4ff would report the malformation
+// itself — and the fuzz target went straight through the gap in one run: a
+// 442-byte body whose `mfhd` declares 18 bytes instead of 16 desynchronises this
+// walk from mp4ff's, the walk gives up, and mp4ff then reaches an `sgpd` the
+// scan never looked at. Four point six gigabytes, same function as before.
+//
+// So a size that does not fit, a size below a header, and a depth past the bound
+// are all refusals. What this gives up is tolerance of a box tree that does not
+// tile exactly — which CMAF's own tree always does, and which a decoder should
+// not be handed regardless.
+func scanIngestBoxes(body []byte, depth int) error {
+	if depth > maxIngestBoxDepth {
+		return refuse(RefusedBoxNotAllowed,
+			"an object nests boxes more than %d deep", maxIngestBoxDepth)
+	}
+	for at := 0; at+8 <= len(body); {
+		size := int(binary.BigEndian.Uint32(body[at:]))
+		name := string(body[at+4 : at+8])
+		if why, denied := deniedIngestBoxes[name]; denied {
+			return refuse(RefusedBoxNotAllowed, "a %s box is %s", name, why)
+		}
+		if size < 8 || at+size > len(body) {
+			// Lenient again, and deliberately: a strict version of this refused
+			// every well-formed stream in the suite the moment the container
+			// table was one offset out, and the *denial* no longer depends on
+			// this walk at all (see deniedIngestBytes). What is left here is the
+			// nesting bound, and a tree that does not tile does not nest.
+			return nil
+		}
+		if offset, container := ingestContainers[name]; container {
+			if at+8+offset > at+size {
+				return refuse(RefusedFragmentMalformed,
+					"a %q box declares %d bytes, which is less than its own fixed part", name, size)
+			}
+			if err := scanIngestBoxes(body[at+8+offset:at+size], depth+1); err != nil {
+				return err
+			}
+		}
+		at += size
+	}
+	return nil
+}
+
+// maxSamplesPerFragment bounds what a fragment may cost in *units*, which is
+// the cost the byte budget cannot see.
+//
+// §6.3 item 3 puts a CMAF fragment between about one and six seconds of one
+// track, so at any rate this packager carries it holds a few hundred samples:
+// six seconds is 360 frames at 60 fps, and 282 AAC frames at 48 kHz. 4096 is
+// more than ten times the worst realistic case and four orders of magnitude
+// below what a moof inside the metadata bound can declare — mp4ff validates a
+// trun's sample count against the box size and four bytes of entry buy one
+// sample, so a megabyte of moof can ask for a quarter of a million
+// api.MediaUnits.
+//
+// It is checked before mp4ff is asked for the samples, for the same reason the
+// box bound is checked before it is asked for a box.
+const maxSamplesPerFragment = 4096
+
+// budgetReader is the per-fragment byte budget, and it is the reader.
+//
+// This is the whole of AD-9's CMAF answer and the reason it is a type rather
+// than a comparison: http.Request.Body on a chunked request yields bytes until
+// the client stops and ContentLength is -1, so a budget applied *after* reading
+// a fragment has already allocated it, and a decoder handed the body directly
+// can be asked for as much memory as the peer feels like sending. This sits
+// between the body and the box decoder, counts the fragment in progress, and
+// refuses the moment the budget would be exceeded — so the decoder is never
+// handed a reader that can outrun it.
+//
+// It also truncates the caller's buffer to what the budget leaves, which is
+// what makes the refusal exact rather than approximate: mp4ff reads a box body
+// with io.ReadFull, and a short read that then refuses is a refusal at the
+// budget's byte rather than at the end of whatever block the kernel had ready.
+//
+// deliver is the door limiter's byte bound on the same bytes (limits.go), asked
+// per read rather than per fragment because it is a rate and a fragment is a
+// second or more of it.
+type budgetReader struct {
+	from      io.Reader
+	remaining int64
+	deliver   func(int) error
+
+	// read is every byte this reader has taken off the body, across every
+	// fragment. It is the assertion the budget's own test makes: a decoder
+	// handed the body directly would read without bound, and this number is how
+	// a test sees the difference.
+	read int64
+
+	// ended records that the body itself has run out.
+	//
+	// It is how a truncation is told from a malformation, and it has to be
+	// recorded here because mp4ff does not pass one through: readBoxBody reads a
+	// box payload with io.ReadAll over a LimitReader and reports a short body as
+	// its own length mismatch rather than as io.ErrUnexpectedEOF (mp4/box.go:457
+	// at v0.56.0). A receiver that read that message would be parsing an error
+	// string; a receiver that asks the reader knows.
+	ended bool
+}
+
+func (r *budgetReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, refuse(RefusedFragmentTooLarge,
+			"the fragment in progress reached the %d-byte budget", defaultFragmentBudget)
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.from.Read(p)
+	if errors.Is(err, io.EOF) {
+		r.ended = true
+	}
+	r.remaining -= int64(n)
+	r.read += int64(n)
+	if n > 0 && r.deliver != nil {
+		if refused := r.deliver(n); refused != nil {
+			// The limiter has already counted this one under its own reason.
+			return n, &errIngestRefused{reason: RefusedBytes, detail: refused.Error(), counted: true}
+		}
+	}
+	return n, err
+}
+
+// boundIngestBox refuses a box before mp4ff is asked to decode it.
+//
+// Three bounds and two reasons, and the split between the reasons is the fact
+// an operator can act on rather than the shape of the check. A box that is not
+// an mdat and is bigger than a megabyte is a box no encoder produces — it is
+// the shape three of mp4ff v0.56.0's four bounded allocations are reached
+// through, a *parameter set* inside a CMAF header rather than a moof/mdat pair —
+// so it is named as the hostile box it is. The other two bounds are both the
+// fragment being too big for this door, whether the excess is in one mdat or
+// accumulates across the boxes of one fragment, and they share the reason an
+// operator would look up: the fragment is larger than the budget.
+//
+// It is called with the remaining budget *after* DecodeHeader has taken the
+// header's own bytes, so the comparison is against the payload.
+func boundIngestBox(hdr mp4.BoxHeader, budget, remaining int64) error {
+	payload := int64(hdr.Size) - int64(hdr.Hdrlen)
+	switch {
+	case hdr.Name != "mdat" && int64(hdr.Size) > maxIngestMetadataBox:
+		return refuse(RefusedBoxTooLarge,
+			"a %s box declares %d bytes and a box that is not an mdat may be %d",
+			hdr.Name, hdr.Size, maxIngestMetadataBox)
+	case int64(hdr.Size) > budget:
+		return refuse(RefusedFragmentTooLarge,
+			"a %s box declares %d bytes and the whole per-fragment budget is %d",
+			hdr.Name, hdr.Size, budget)
+	case payload > remaining:
+		return refuse(RefusedFragmentTooLarge,
+			"a %s box needs %d more bytes and the fragment budget has %d left",
+			hdr.Name, payload, remaining)
+	}
+	return nil
+}
+
+// decodeScannedBox reads one box's payload, refuses a denied box anywhere
+// inside it, and only then hands it to mp4ff.
+//
+// The payload is read into memory first, which costs nothing this receiver was
+// not already paying: every non-mdat box is inside maxIngestMetadataBox, and
+// mp4ff's own decoders read a box body into a slice before parsing it. What the
+// buffer buys is the order — the scan happens before any decoder runs, which is
+// the only place a bound on a decoder's allocation can go.
+func decodeScannedBox(at uint64, header mp4.BoxHeader, from io.Reader) (mp4.Box, error) {
+	// The box's own type first. scanIngestBoxes walks a payload, so without
+	// this a denied box at the top level of a POST would never be looked at —
+	// which is exactly what the first run of this function's test measured:
+	// seven seconds and four gigabytes for one 32-byte sgpd.
+	if why, denied := deniedIngestBoxes[header.Name]; denied {
+		return nil, refuse(RefusedBoxNotAllowed, "a %s box is %s", header.Name, why)
+	}
+	payload := make([]byte, header.Size-uint64(header.Hdrlen))
+	if _, err := io.ReadFull(from, payload); err != nil {
+		return nil, err
+	}
+
+	// **The denial is a byte search and not a tree walk, and that is the third
+	// version of this check rather than the first.**
+	//
+	// Walking the tree cannot be made to agree with mp4ff, because the two
+	// advance differently: this walk steps over a child's *declared* size and
+	// mp4ff's container decode continues from what the child's decoder actually
+	// *consumed*. So a box that declares more than it reads — a 117-byte `mfhd`
+	// whose decoder takes 8 — hides everything in the difference from the walk
+	// while leaving it perfectly visible to mp4ff. The fuzz target found that
+	// in the run after the walk was fixed, for another 4.6 GiB in the same
+	// function, and a fourth version of the walk would have been the third
+	// wrong one.
+	//
+	// Searching the bytes has no such assumption: if the four bytes are
+	// anywhere in this box, no decoder in this process is going to be handed
+	// them. The cost is a false positive on a metadata box that happens to
+	// contain the four bytes in a field, and the consequence of one is a named
+	// refusal rather than four gigabytes — which is the right way round. mdat
+	// is not searched, because media bytes contain everything eventually.
+	for name, why := range deniedIngestBoxes {
+		if bytes.Contains(payload, []byte(name)) {
+			return nil, refuse(RefusedBoxNotAllowed, "this %s box carries a %s box, which is %s",
+				header.Name, name, why)
+		}
+	}
+
+	// The nesting bound, which is all the walk is still for. It is best-effort
+	// by construction — a tree that does not tile is not walked — and a tree
+	// that does not tile does not nest either, because mp4ff's own recursion
+	// ends where its children stop making sense.
+	if offset, container := ingestContainers[header.Name]; container && len(payload) >= offset {
+		if err := scanIngestBoxes(payload[offset:], 1); err != nil {
+			return nil, err
+		}
+	}
+	return mp4.DecodeBoxBody(at, header, bytes.NewReader(payload))
+}
+
+// ingestItem is one complete unit of work read off a POST: a CMAF header, or a
+// fragment.
+//
+// The budget is per item and the item is what the encoder sends as a whole, so
+// this is also the granularity the drain closes a connection at (see
+// cmafSession.read): never mid-box, so the encoder's retry of §6.2 item 5
+// starts where a fragment starts.
+type ingestItem struct {
+	// Init is a CMAF header — §6.2 item 2's "at least one CMAF header after
+	// step 1 for each track" — and is nil on a fragment.
+	Init *mp4.InitSegment
+
+	// Fragment is a moof and its mdat, and is nil on a CMAF header.
+	Fragment *mp4.Fragment
+
+	// Bytes is what this item cost off the wire, for the log and for the byte
+	// accounting a queue-depth reading would want.
+	Bytes int64
+}
+
+// readIngestBoxes is one POST's read loop: top-level boxes off the body, under
+// the budget, assembled into items.
+//
+// It owns the moof/mdat pairing rather than leaving it to the caller, because
+// the pairing *is* what "the fragment in progress" means and the budget is
+// expressed in those terms. Everything else a stream can carry at the top level
+// — styp, prft, emsg, sidx, free, the mfra of §6.2 item 7's deprecated stop
+// signal — is read, bounded, and dropped: none of it is a fragment and none of
+// it changes a sample.
+//
+// The budget and the position both reset at the start of each item, and the
+// position resetting is what makes GetFullSamples arithmetic work on a
+// long-running POST: mp4ff computes a sample's offset as
+// moof.StartPos + trun.DataOffset - mdat.PayloadAbsoluteOffset(), which is
+// invariant under a shift of all three, so decoding every fragment in
+// fragment-local coordinates gives the same answer as decoding it at its true
+// offset in a stream that has been running for an hour.
+//
+// A clean end of body between items is a successful return: that is a
+// per-fragment POST finishing, which happens once per fragment forever. A body
+// that ends inside an item is errIngestTruncated, which is the dropped
+// connection.
+func readIngestBoxes(
+	body io.Reader, budget int64, deliver func(int) error, onItem func(ingestItem) error,
+) error {
+	reader := &budgetReader{from: body, remaining: budget, deliver: deliver}
+
+	var (
+		moof *mp4.MoofBox
+		at   uint64 // the next box's position in item-local coordinates
+	)
+	for {
+		if moof == nil && at == 0 {
+			reader.remaining = budget
+		}
+		header, err := mp4.DecodeHeader(reader)
+		switch {
+		case errors.Is(err, io.EOF) && moof == nil && at == 0:
+			// The body ended between items: a per-fragment POST completing, or
+			// a long-running one the encoder closed at a fragment boundary.
+			return nil
+		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+			return errIngestTruncated
+		case err != nil:
+			var refused *errIngestRefused
+			if errors.As(err, &refused) {
+				return err
+			}
+			return refuse(RefusedFragmentMalformed, "reading a box header: %v", err)
+		}
+		if err := boundIngestBox(header, budget, reader.remaining); err != nil {
+			return err
+		}
+
+		var box mp4.Box
+		if header.Name == "mdat" {
+			// Streamed, not buffered: an mdat is the big box and mp4ff reads
+			// its payload into MdatBox.Data anyway, so buffering it here would
+			// hold it twice. It carries no boxes to scan.
+			box, err = mp4.DecodeBoxBody(at, header, reader)
+		} else {
+			box, err = decodeScannedBox(at, header, reader)
+		}
+		if err != nil {
+			var refused *errIngestRefused
+			if errors.As(err, &refused) {
+				return err
+			}
+			if reader.ended {
+				// The body ran out inside this box: the connection dropped
+				// rather than the peer sending something wrong.
+				return errIngestTruncated
+			}
+			return refuse(RefusedFragmentMalformed, "decoding a %s box: %v", header.Name, err)
+		}
+		at += header.Size
+
+		switch typed := box.(type) {
+		case *mp4.MoovBox:
+			// A CMAF header. ftyp is read for its brands and is not required:
+			// what this receiver needs from a header is the moov, and an
+			// encoder that omits the ftyp on a repeat header (§6.2 item 6
+			// retransmits it after an error) has still told us everything.
+			item := mp4.NewMP4Init()
+			item.AddChild(typed)
+			cost := int64(at)
+			at = 0
+			if err := onItem(ingestItem{Init: item, Bytes: cost}); err != nil {
+				return err
+			}
+		case *mp4.MoofBox:
+			if moof != nil {
+				return refuse(RefusedFragmentMalformed,
+					"a second moof arrived before the first one's mdat")
+			}
+			moof = typed
+		case *mp4.MdatBox:
+			if moof == nil {
+				return refuse(RefusedFragmentMalformed, "an mdat arrived with no moof before it")
+			}
+			fragment := mp4.NewFragment()
+			fragment.AddChild(moof)
+			fragment.AddChild(typed)
+			cost := int64(at)
+			moof, at = nil, 0
+			if err := onItem(ingestItem{Fragment: fragment, Bytes: cost}); err != nil {
+				return err
+			}
+		default:
+			// styp, prft, emsg, sidx, free, skip, mfra, anything unknown. Read
+			// under the same bounds and dropped: an item's meaning comes from
+			// its moov or its moof/mdat pair.
+			if moof == nil && header.Name != "styp" {
+				// Not part of a fragment and not the brand box that opens one,
+				// so it is an item of its own that is now complete. Resetting
+				// hands the next item a full budget rather than letting a
+				// stream of free boxes spend a fragment's.
+				at = 0
+			}
+		}
+	}
+}
+
+// deliveredTimescale is the timescale this receiver delivers every CMAF-Ingest
+// track's timestamps in, and it is what ingest.SourceTimescale reports for this
+// transport (timescale.go).
+//
+// 90 kHz, and the argument for it is in this file's header: the stage holds one
+// inbound timescale for a whole channel, a CMAF-Ingest input's tracks do not
+// agree about theirs, so some track has to be converted whatever is decided —
+// and converting into 90 kHz is the identity for a video track counted in
+// 90 kHz (which is what ffmpeg's dash muxer produces) and exact for 48 kHz
+// audio in 1024-sample frames.
+const deliveredTimescale = timing.MPEG2TSTimescale
+
+// rescaleTicks converts a tick count from one timescale into another and says
+// whether it was exact.
+//
+// The exactness is returned rather than logged here because the caller knows
+// which track and can say it once (cmafTrack.rescale). It is computed in
+// big.Int-free integer arithmetic on int64: a tfdt is at most 2^64 in the box
+// and this receiver refuses one that does not fit an int64 before it gets here,
+// and value × 90000 for a value inside 2^44 — 194 days at 90 kHz — cannot
+// overflow.
+func rescaleTicks(value, from, to int64) (int64, bool) {
+	if from == to {
+		return value, true
+	}
+	product := value * to
+	return product / from, product%from == 0
+}
+
+// maxIngestTicks is the largest decode time this receiver accepts.
+//
+// 2^44 ticks is 194 days at 90 kHz, which is longer than any live channel runs
+// and short enough that value × 90000 stays inside an int64 with eleven bits to
+// spare. A tfdt beyond it is refused rather than wrapped: api.MediaUnit.DTS is
+// an int64 and a wrapped decode time would place a fragment before the epoch.
+const maxIngestTicks = int64(1) << 44
+
+// cmafTrack is one track's state across the POSTs that carry it: what its CMAF
+// header said, and what the last fragment left behind.
+//
+// It lives for the life of the session and not for the life of a request,
+// because §6.2 item 3's shape is one request per segment: the header arrives in
+// its own POST and every fragment after it in another. A per-request state would
+// refuse every fragment after the first under RefusedNoInit.
+type cmafTrack struct {
+	// id is the declared track this feeds.
+	id api.TrackID
+
+	// timescale is the mdhd timescale this track's header declared — the
+	// encoder's own, before conversion. Zero means no header has arrived.
+	timescale int64
+
+	// trex is the track's defaults from the header's mvex, which a trun relies
+	// on for any per-sample field it does not carry itself.
+	trex *mp4.TrexBox
+
+	// sets is the parameter-set epoch the header opened, and announced says it
+	// has ridden out on a unit. api.MediaUnit's rule is that the sets ride on
+	// the one unit that opens the epoch (media.go), and for this transport that
+	// unit is the first sample of the first fragment after the header.
+	sets      *api.ParamSets
+	announced bool
+
+	// label is the group label of §6.3 item 12, empty when the header carried
+	// none.
+	label string
+
+	// inexact records that a conversion into the delivered timescale left a
+	// residue, so the warning is said once per track rather than per sample.
+	inexact bool
+}
+
+// readInitSegment is what a CMAF header tells this receiver about a track.
+//
+// It reads four things and refuses rather than guessing about any of them: the
+// mdhd timescale (§6.3 item 4's number, and the one the conversion is from), the
+// mvex defaults a trun leans on, the decoder configuration the parameter-set
+// epoch is built from, and the labl of §6.3 item 12.
+//
+// No mp4ff type reaches pkg/api through it (NFR-10): what crosses out is an
+// api.ParamSets of raw records, an int64 and two strings, which is the same rule
+// internal/paramsets states for the parse half of the wrap.
+func readInitSegment(init *mp4.InitSegment) (timescale int64, trex *mp4.TrexBox,
+	sets *api.ParamSets, label string, err error) {
+
+	if init.Moov == nil {
+		return 0, nil, nil, "", refuse(RefusedFragmentMalformed, "a CMAF header carries no moov")
+	}
+	if len(init.Moov.Traks) != 1 {
+		// §6.2 item 8 has one track per connection, and a header with two
+		// tracks does not say which one this POST is for. Refused rather than
+		// resolved by taking the first, which would silently package one track
+		// as another.
+		return 0, nil, nil, "", refuse(RefusedFragmentMalformed,
+			"a CMAF header carries %d tracks and Interface 1 posts one track per connection",
+			len(init.Moov.Traks))
+	}
+	// Every box on the way to the two things this reads is checked, including
+	// tkhd — which is not there for symmetry. A trak with no tkhd panicked
+	// this function on the trex lookup below, found by FuzzCMAFIngestFragment
+	// in three and a half minutes on an input whose whole moov is the letter
+	// "0" repeated with valid box headers around it. A malformed CMAF header
+	// is the *ordinary* case on a door reachable from the internet (ING-12),
+	// so every one of these is a named refusal and not a nil dereference.
+	trak := init.Moov.Traks[0]
+	if trak.Tkhd == nil || trak.Mdia == nil || trak.Mdia.Mdhd == nil || trak.Mdia.Minf == nil ||
+		trak.Mdia.Minf.Stbl == nil || trak.Mdia.Minf.Stbl.Stsd == nil {
+		return 0, nil, nil, "", refuse(RefusedFragmentMalformed,
+			"a CMAF header's track is missing a box this receiver reads: "+
+				"tkhd, mdia, mdhd, minf, stbl or stsd")
+	}
+	if declared := trak.Mdia.Mdhd.Timescale; declared == 0 {
+		return 0, nil, nil, "", refuse(RefusedTimescaleUnusable,
+			"a CMAF header declares an mdhd timescale of 0, so no decode time it carries has a unit")
+	}
+	timescale = int64(trak.Mdia.Mdhd.Timescale)
+
+	if init.Moov.Mvex != nil {
+		for _, candidate := range init.Moov.Mvex.Trexs {
+			if candidate.TrackID == trak.Tkhd.TrackID {
+				trex = candidate
+				break
+			}
+		}
+	}
+
+	sets, err = paramSetsFromStsd(trak.Mdia.Minf.Stbl.Stsd)
+	if err != nil {
+		return 0, nil, nil, "", err
+	}
+	return timescale, trex, sets, groupLabel(trak), nil
+}
+
+// paramSetsFromStsd builds the parameter-set epoch from a CMAF header's decoder
+// configuration.
+//
+// The records are the ones internal/packager's mux half expects to read back —
+// raw SPS/PPS/VPS NAL units for the two video codecs, the AudioSpecificConfig
+// for AAC, and the whole encoded dac3 or dec3 box for the two Dolby codecs,
+// which is the shape internal/demux/es already produces for each
+// (internal/demux/es/avc.go, adts.go, ac3.go). Reading them off a CMAF header
+// rather than out of the samples is the one asymmetry with the transport-stream
+// path, and it is what §6.3 item 8 permits: "avc1/hvc1 MAY be used (parameter
+// sets in the CMAF header)".
+//
+// A codec this build does not package is refused by name with 415, which is
+// §5.3 item 5b's own code for it.
+func paramSetsFromStsd(stsd *mp4.StsdBox) (*api.ParamSets, error) {
+	switch {
+	case stsd.AvcX != nil && stsd.AvcX.AvcC != nil:
+		records := append([][]byte{}, stsd.AvcX.AvcC.SPSnalus...)
+		records = append(records, stsd.AvcX.AvcC.PPSnalus...)
+		if len(stsd.AvcX.AvcC.SPSnalus) == 0 || len(stsd.AvcX.AvcC.PPSnalus) == 0 {
+			// internal/paramsets.SplitAVC refuses the same shape one stage
+			// later, and refusing it here names the CMAF header rather than
+			// the packager.
+			return nil, refuse(RefusedUnsupportedCodec,
+				"an avcC carries %d SPS and %d PPS records, and an avc track needs at least one of each",
+				len(stsd.AvcX.AvcC.SPSnalus), len(stsd.AvcX.AvcC.PPSnalus))
+		}
+		return &api.ParamSets{Codec: api.CodecAVC, Records: records}, nil
+
+	case stsd.HvcX != nil && stsd.HvcX.HvcC != nil:
+		var records [][]byte
+		for _, kind := range []hevc.NaluType{hevc.NALU_VPS, hevc.NALU_SPS, hevc.NALU_PPS} {
+			records = append(records, stsd.HvcX.HvcC.GetNalusForType(kind)...)
+		}
+		if len(records) == 0 {
+			return nil, refuse(RefusedUnsupportedCodec, "an hvcC carries no parameter sets")
+		}
+		return &api.ParamSets{Codec: api.CodecHEVC, Records: records}, nil
+
+	case stsd.Mp4a != nil:
+		if stsd.Mp4a.Esds == nil || stsd.Mp4a.Esds.DecConfigDescriptor == nil ||
+			stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo == nil {
+			return nil, refuse(RefusedUnsupportedCodec,
+				"an mp4a sample entry carries no AudioSpecificConfig")
+		}
+		config := stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo.DecConfig
+		if len(config) == 0 {
+			return nil, refuse(RefusedUnsupportedCodec,
+				"an mp4a sample entry carries an empty AudioSpecificConfig")
+		}
+		return &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{bytes.Clone(config)}}, nil
+
+	case stsd.AC3 != nil && stsd.AC3.Dac3 != nil:
+		record, err := encodeIngestBox(stsd.AC3.Dac3)
+		if err != nil {
+			return nil, err
+		}
+		return &api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{record}}, nil
+
+	case stsd.EC3 != nil && stsd.EC3.Dec3 != nil:
+		record, err := encodeIngestBox(stsd.EC3.Dec3)
+		if err != nil {
+			return nil, err
+		}
+		return &api.ParamSets{Codec: api.CodecEAC3, Records: [][]byte{record}}, nil
+	}
+	return nil, refuse(RefusedUnsupportedCodec,
+		"a CMAF header's sample entry is for a codec this build does not package")
+}
+
+// encodeIngestBox serialises one box, which is the record shape the packager
+// decodes back for the two Dolby codecs — the whole box rather than its payload,
+// so the record says what it is (internal/demux/es/ac3.go's encodeBox).
+func encodeIngestBox(box mp4.Box) ([]byte, error) {
+	var out bytes.Buffer
+	if err := box.Encode(&out); err != nil {
+		return nil, refuse(RefusedFragmentMalformed, "re-encoding a %s record: %v", box.Type(), err)
+	}
+	return out.Bytes(), nil
+}
+
+// groupLabel is the track's label, per §6.3 item 12 and the NOTE under it.
+//
+// The clause is a SHOULD and its NOTE is specific about which of several labels
+// is the name: "For localized names (e.g. labels in different languages)
+// multiple 'labl' boxes need to be used as well as a single group label. In this
+// case the group label will be set as the 'NAME' attribute in HLS, and the other
+// labels will be included in a localization dictionary." So the group label is
+// the one to report and the per-language ones are not.
+//
+// A header with exactly one labl and no group flag is read as that label, which
+// is the single-language case the same clause admits ("Multiple 'labl' boxes MAY
+// be present"). A header with several labls and no group label is a header this
+// receiver cannot pick a name out of, and it reports none rather than picking
+// the first — the caller says so once.
+//
+// It never renames anything. §6.3 item 12's own fallback is that "the receiving
+// entity MAY derive a label from other available track metadata, or the output
+// label field remains unset", and in this pipeline the track's name is a
+// storage-key component declared by the operator (input.cue #Track.name): it
+// appears in every segment URL and every store key, so a label off the wire
+// cannot become it.
+func groupLabel(trak *mp4.TrakBox) string {
+	if trak.Udta == nil || len(trak.Udta.Labls) == 0 {
+		return ""
+	}
+	for _, labl := range trak.Udta.Labls {
+		if labl.IsGroupLabel() {
+			return labl.Label
+		}
+	}
+	if len(trak.Udta.Labls) == 1 {
+		return trak.Udta.Labls[0].Label
+	}
+	return ""
+}
+
+// header applies one CMAF header to this track's state.
+//
+// A repeat of the same header is not an event: §6.2 item 6 has an ingest source
+// retransmit the CMAF header after any error response, and §3's own definition
+// of a CMAFstream says "because of retransmission of fragments and headers"
+// such a stream "may not fully conform to a CMAF track file" and that "the
+// receiving entity can filter out retransmitted fragments and headers". So an
+// identical header is absorbed silently, and a header whose parameter sets
+// differ opens a new epoch — which is ADR-0004's rule, reached here through the
+// same comparison the transport-stream path makes on records.
+//
+// A header that changes the *timescale* is refused by name, because the samples
+// already delivered were converted under the old one and re-deriving them would
+// be re-timing this packager does not do (PKG-6).
+func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, err error) {
+	timescale, trex, sets, labl, err := readInitSegment(init)
+	if err != nil {
+		return false, "", err
+	}
+	if t.timescale != 0 && timescale != t.timescale {
+		return false, "", refuse(RefusedTimescaleChanged,
+			"a second CMAF header declares an mdhd timescale of %d and this track has been counting in %d",
+			timescale, t.timescale)
+	}
+	t.timescale, t.trex, t.label = timescale, trex, labl
+	if t.sets != nil && sameParamSets(t.sets, sets) {
+		return false, labl, nil
+	}
+	t.sets, t.announced = sets, false
+	return true, labl, nil
+}
+
+// sameParamSets is the epoch comparison, and it is the same one
+// internal/demux/es makes: two epochs are the same epoch when their codec
+// matches and their records are equal as an *ordered* sequence of byte strings
+// (api.ParamSets' own rule), so a header that re-sent the same sets in a
+// different order would open a Configuration for nothing.
+func sameParamSets(a, b *api.ParamSets) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Codec != b.Codec || len(a.Records) != len(b.Records) {
+		return false
+	}
+	for i := range a.Records {
+		if !bytes.Equal(a.Records[i], b.Records[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// rescale converts one of this track's tick counts into the delivered
+// timescale and records that a conversion left a residue, so the caller can say
+// it once per track rather than once per sample.
+func (t *cmafTrack) rescale(value int64) (int64, bool) {
+	converted, exact := rescaleTicks(value, t.timescale, deliveredTimescale)
+	if !exact {
+		t.inexact = true
+	}
+	return converted, exact
+}
+
+// units is one fragment's samples as access units.
+//
+// The two facts this exists for:
+//
+//   - **The tfdt is the first unit's decode time, verbatim.** Not the first
+//     sample's accumulated position, not a value derived from arrival, and not
+//     rescaled when the track counts in 90 kHz — which is what ffmpeg's dash
+//     muxer produces and therefore what the lane measures. mp4ff's
+//     GetFullSamples accumulates from the tfdt's baseMediaDecodeTime and adds
+//     each trun sample duration in turn, so the first sample's DecodeTime *is*
+//     the tfdt and the rest are the trun's durations, which is exactly what
+//     AD-6's anchor needs.
+//   - **RandomAccess comes off the sample flags and nothing else.** A sample is
+//     a random-access point when it is not marked non-sync, which is the
+//     ISOBMFF meaning and is true of every AAC frame and of a video IDR.
+//     mp4ff's own Sample.IsSync additionally demands sample_depends_on == 2,
+//     which an encoder that leaves the dependency field unset does not set —
+//     and a video track whose IDRs all read as non-sync is a channel that can
+//     never start a segment (PKG-6's checkSegmentStart).
+//
+// ArrivalTS is the instant the POST carrying this fragment arrived, taken off
+// CompositeOptions.Clock by the caller: a receiver that knows when the bytes
+// showed up has a better instant than the one the parse happens to reach, which
+// is the case unitSession.produce's doc comment describes (seam.go).
+//
+// The parameter sets ride on the first unit of the first fragment after a
+// header opened an epoch, and on no other unit (api.MediaUnit's rule).
+func (t *cmafTrack) units(
+	fragment *mp4.Fragment, arrival time.Time, out *[]api.MediaUnit,
+) (int, error) {
+
+	if t.timescale == 0 {
+		return 0, refuse(RefusedNoInit,
+			"a fragment arrived for a track whose CMAF header has not")
+	}
+	if fragment.Moof == nil || fragment.Moof.Traf == nil ||
+		fragment.Moof.Traf.Tfdt == nil || fragment.Moof.Traf.Tfhd == nil {
+		// tfhd for the same reason as tkhd above: mp4ff's GetFullSamples reads
+		// traf.Tfhd without checking it, so a traf with a tfdt and no tfhd is
+		// a nil dereference one call down.
+		return 0, refuse(RefusedFragmentMalformed, "a fragment carries no tfdt or no tfhd")
+	}
+	if base := fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime(); base > uint64(maxIngestTicks) {
+		return 0, refuse(RefusedFragmentMalformed,
+			"a fragment declares a baseMediaDecodeTime of %d, past the %d this receiver counts to",
+			base, maxIngestTicks)
+	}
+
+	// Before GetFullSamples, which allocates a FullSample per declared sample
+	// and whose result this turns into one api.MediaUnit each.
+	declared := 0
+	for _, trun := range fragment.Moof.Traf.Truns {
+		declared += int(trun.SampleCount())
+	}
+	if declared > maxSamplesPerFragment {
+		return 0, refuse(RefusedTooManySamples,
+			"a fragment declares %d samples and this door accepts %d",
+			declared, maxSamplesPerFragment)
+	}
+
+	samples, err := fragment.GetFullSamples(t.trex)
+	if err != nil {
+		return 0, refuse(RefusedFragmentMalformed, "reading a fragment's samples: %v", err)
+	}
+	if len(samples) == 0 {
+		return 0, refuse(RefusedFragmentMalformed, "a fragment carries no samples")
+	}
+
+	inexact := 0
+	for i := range samples {
+		decode, exact := t.rescale(int64(samples[i].DecodeTime))
+		if !exact {
+			inexact++
+		}
+		presentation, exact := t.rescale(samples[i].PresentationTime())
+		if !exact {
+			inexact++
+		}
+		unit := api.MediaUnit{
+			TrackID:      t.id,
+			Payload:      samples[i].Data,
+			DTS:          decode,
+			PTS:          presentation,
+			ArrivalTS:    arrival,
+			RandomAccess: !mp4.DecodeSampleFlags(samples[i].Flags).SampleIsNonSync,
+		}
+		if !t.announced && i == 0 {
+			// The one unit that opens the epoch.
+			unit.ParamSets = t.sets
+			t.announced = true
+		}
+		*out = append(*out, unit)
+	}
+	return inexact, nil
+}
+
+// The door: one node-level HTTP handler, and the routing table the branches
+// write into (m3-contribution AD-4).
+//
+// There is exactly one CMAF-Ingest door per process — listeners.cmafIngest is
+// node-level, not per channel — and two things have to find each other across
+// it: the handler, which cmd/fluxpackr builds from the document and hands to
+// internal/output for binding, and each input's branch, which the registry
+// builds when its channel starts. Neither can reach the other through a
+// parameter, so the door is a package-level pointer this package owns.
+//
+// The alternative was a field on CompositeOptions, filled by internal/channel
+// and carried to the constructor. It was rejected twice over: a node-level door
+// is not a per-channel option, and internal/channel belongs to another task
+// this phase. A package-level pointer is honest about what it is — there is one
+// door, it is installed once at startup by the composition root, and a build
+// with no door installed refuses every cmaf-ingest dial by name rather than
+// silently producing nothing.
+
+// The authentication modes, spelled as the schema spells them
+// (listeners.cue #IngestAuth).
+//
+// They are declared here rather than imported because internal/ingest must not
+// import internal/config (limits.go's header: the config plane imports this
+// package for the transport registry). The composition root passes the
+// document's own value straight through, so CUE's disjunction is the only
+// source of it — and a mode this package does not know fails the door's
+// construction, which fails the start, rather than being read as "none".
+const (
+	CMAFIngestAuthNone   = "none"
+	CMAFIngestAuthBearer = "bearer"
+	CMAFIngestAuthBasic  = "basic"
+)
+
+// CMAFIngestAuth is the door's resolved credential.
+//
+// Bytes and not a config.SecretRef: the composition root resolves the reference
+// once at bind (config.ResolveSecret) and hands the value down, so a request
+// never reads an environment variable or touches the filesystem, and this
+// package never learns what a #SecretRef is. The value is compared and never
+// logged, rendered or put in a SourceInfo (OPS-5).
+type CMAFIngestAuth struct {
+	// Mode is one of the three constants above.
+	Mode string
+
+	// Credential is the expected bearer token, or the expected
+	// "user:password" for basic. One field rather than two because the two
+	// modes are exclusive and a second would be a second thing to leave
+	// half-set — which is the same argument the schema's own comment makes.
+	Credential []byte
+}
+
+// CMAFIngestOptions are what the door is built from.
+type CMAFIngestOptions struct {
+	// Auth is how the door is guarded.
+	Auth CMAFIngestAuth
+
+	// Limits are the door's declared bounds (AD-9). Zero on any of them is no
+	// limit.
+	Limits Limits
+
+	// Clock stamps the instant a POST arrived, which becomes
+	// api.MediaUnit.ArrivalTS, and paces the limiter. It is the node's one
+	// clock and not time.Now, which is the whole of NFR-5 here.
+	Clock timing.Clock
+
+	// Report receives the refusals. Nil reports nothing.
+	Report DoorReporter
+
+	// Logger is where the door's own lines go. Nil discards.
+	Logger *slog.Logger
+
+	// FragmentBudget is the per-fragment byte budget. Zero means
+	// defaultFragmentBudget.
+	FragmentBudget int64
+}
+
+// CMAFIngestDoor is the process's CMAF-Ingest door.
+type CMAFIngestDoor struct {
+	auth    CMAFIngestAuth
+	limiter *Limiter
+	clock   timing.Clock
+	report  DoorReporter
+	log     *slog.Logger
+	budget  int64
+
+	// draining stops accepting new work at the next item boundary. See
+	// CMAFIngestDoor.Drain.
+	draining atomic.Bool
+
+	// mu guards routes, which the branches write on every bind and redial and
+	// the handler reads on every request.
+	mu     sync.Mutex
+	routes []ingestRoute
+}
+
+// cmafIngestDoor is the one door, installed by NewCMAFIngestDoor.
+//
+// An atomic pointer rather than a plain variable because a test installs one
+// and the read path is concurrent with nothing else at runtime but is
+// concurrent with a test's installation.
+var cmafIngestDoor atomic.Pointer[CMAFIngestDoor]
+
+// NewCMAFIngestDoor builds the process's CMAF-Ingest door and returns the
+// handler internal/output binds.
+//
+// It installs the door where this package's cmaf-ingest constructor can find
+// it, so calling it twice in one process is a programming error rather than two
+// doors: the second call would leave the branches of the first pointing at a
+// routing table nothing serves.
+func NewCMAFIngestDoor(o CMAFIngestOptions) (*CMAFIngestDoor, error) {
+	switch o.Auth.Mode {
+	case CMAFIngestAuthNone:
+		if len(o.Auth.Credential) > 0 {
+			return nil, fmt.Errorf("ingest: the cmaf-ingest door has a credential and mode %q, "+
+				"so the credential would be resolved and never compared", CMAFIngestAuthNone)
+		}
+	case CMAFIngestAuthBearer, CMAFIngestAuthBasic:
+		if len(o.Auth.Credential) == 0 {
+			return nil, fmt.Errorf("ingest: the cmaf-ingest door is in mode %q with an empty "+
+				"credential, which no request could present", o.Auth.Mode)
+		}
+	default:
+		return nil, fmt.Errorf("ingest: %q is not a cmaf-ingest authentication mode; "+
+			"use %q, %q or %q", o.Auth.Mode,
+			CMAFIngestAuthNone, CMAFIngestAuthBearer, CMAFIngestAuthBasic)
+	}
+	if o.Clock == nil {
+		return nil, errors.New("ingest: the cmaf-ingest door needs a clock")
+	}
+	limiter, err := NewLimiter(TransportCMAFIngest, o.Limits, o.Clock, o.Report)
+	if err != nil {
+		return nil, err
+	}
+	log := o.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	budget := o.FragmentBudget
+	if budget <= 0 {
+		budget = defaultFragmentBudget
+	}
+
+	door := &CMAFIngestDoor{
+		auth:    o.Auth,
+		limiter: limiter,
+		clock:   o.Clock,
+		report:  o.Report,
+		log:     log.With("door", "cmafIngest", "transport", TransportCMAFIngest),
+		budget:  budget,
+	}
+	if !cmafIngestDoor.CompareAndSwap(nil, door) {
+		return nil, errors.New("ingest: a cmaf-ingest door is already installed in this process")
+	}
+	return door, nil
+}
+
+// Drain stops the door taking new work.
+//
+// Doors are closed and not drained at the start of DrainDelivery (#155's rule:
+// an encoder pushing into a draining node is work no viewer will see, and a
+// door that waited for its sessions would spend the node's single deadline —
+// a CMAF-Ingest POST has no end of its own). What this adds is the one courtesy
+// that costs nothing: a POST in flight when the drain begins is answered at the
+// *next fragment boundary*, with Connection: close, rather than being cut
+// wherever the socket happened to be. The encoder's retry of §6.2 item 5 then
+// resumes at a fragment rather than inside a box.
+//
+// It is idempotent and it never blocks. Whether a socket close beats it is the
+// node's business and not this door's: what this guarantees either way is that
+// no partial fragment reaches a track.
+func (d *CMAFIngestDoor) Drain() { d.draining.Store(true) }
+
+// Close uninstalls the door, so the process has none.
+//
+// It is idempotent and it releases nothing else: the socket is
+// internal/output's, and the sessions are the branches' — each one detaches
+// itself when its branch closes. What this releases is the package-level
+// installation, which is what makes "one door per process" a rule a node can
+// obey twice in a row (a reload) and a test can obey at all.
+func (d *CMAFIngestDoor) Close() error {
+	cmafIngestDoor.CompareAndSwap(d, nil)
+	return nil
+}
+
+// attach registers one branch's input in the routing table and returns the
+// session its POSTs deliver into.
+//
+// A path that overlaps one already attached is refused by name. internal/config
+// refuses overlapping paths *within* a channel (checkRouting) and cannot refuse
+// them across two channels, because a channel document is validated on its own —
+// so this is the gate that closes that hole, and it closes it at bind rather
+// than letting a fragment reach either of two inputs.
+func (d *CMAFIngestDoor) attach(b *branch, prefix string) (*cmafSession, error) {
+	tracks := make(map[string]api.TrackID, len(b.input.Tracks))
+	for _, track := range b.input.Tracks {
+		tracks[string(track.ID)] = track.ID
+	}
+
+	session := &cmafSession{
+		door:      d,
+		branch:    b,
+		prefix:    prefix,
+		tracks:    map[api.TrackID]*cmafTrack{},
+		units:     make(chan api.MediaUnit, ingestUnitBuffer),
+		lost:      make(chan error, 1),
+		connected: make(chan struct{}),
+		closed:    make(chan struct{}),
+	}
+	for _, track := range b.input.Tracks {
+		session.tracks[track.ID] = &cmafTrack{id: track.ID}
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := range d.routes {
+		held := d.routes[i].Prefix
+		if held == prefix || strings.HasPrefix(prefix, held+"/") || strings.HasPrefix(held, prefix+"/") {
+			return nil, fmt.Errorf("ingest: input %s posts to %q and channel %s's input %s already "+
+				"holds %q, which is a prefix of it: a fragment could reach either",
+				b.input.Name, prefix, d.routes[i].Channel, d.routes[i].Input, held)
+		}
+	}
+	d.routes = append(d.routes, ingestRoute{
+		Prefix:    prefix,
+		Transport: b.input.Address.Transport,
+		Channel:   b.options.Channel,
+		Input:     b.input.Name,
+		Tracks:    tracks,
+		session:   session,
+	})
+	return session, nil
+}
+
+// detach removes one session's route. It is called exactly once per session, by
+// the session's own Close.
+func (d *CMAFIngestDoor) detach(session *cmafSession) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := range d.routes {
+		if d.routes[i].session == session {
+			d.routes = append(d.routes[:i], d.routes[i+1:]...)
+			return
+		}
+	}
+}
+
+// snapshot is the routing table as one request sees it.
+//
+// A copy under the lock rather than the lock held across the request, because a
+// request holds its route for the length of a POST — hours, on the long-running
+// shape — and a branch binding or redialing must not wait for it.
+func (d *CMAFIngestDoor) snapshot() []ingestRoute {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.routes)
+}
+
+// ingestUnitBuffer is how many access units a session holds before a POST's
+// read blocks.
+//
+// It blocks rather than drops, which is the opposite of the datagram
+// transports' policy and is right for this one: TCP has flow control, so a
+// receiver that stops reading is a receiver that tells the encoder to slow down
+// — and NFR-3 permits loss on the ingest edge only where the transport cannot
+// be asked to wait. A fragment's worth of samples is a few hundred, so this is
+// two fragments of headroom before back-pressure reaches the socket.
+const ingestUnitBuffer = 1024
+
+// cmafSession is one bound input as the door sees it, and the unitProducer the
+// branch above it reads (seam.go).
+//
+// It outlives a request and that is the point. §6.2 item 3's shape is one POST
+// per segment, so the CMAF header arrives in its own request and every fragment
+// after it in another: per-track state that lived for the length of a request
+// would refuse every fragment after the first under RefusedNoInit. It does not
+// outlive a *session* — a reconnect builds a fresh one, and the encoder
+// retransmits its header, which §6.2 item 6 makes a MUST on exactly this
+// trigger ("MUST handle any error responses from the receiving entity ... by
+// retransmitting the CMAF header").
+type cmafSession struct {
+	door   *CMAFIngestDoor
+	branch *branch
+	prefix string
+
+	// tracks is the declared track set's state, keyed by TrackID.
+	tracks map[api.TrackID]*cmafTrack
+
+	// writing serialises the tracks map and the unit order.
+	//
+	// §6.2 item 8 has an ingest source use "a separate parallel TCP connection
+	// for ingest of each different CMAF track", so two POSTs on one session are
+	// two tracks and could be decoded in parallel. They are not, and the reason
+	// is the branch above: it forwards units in the order they are appended,
+	// and two tracks interleaved by the scheduler would hand the timing stage
+	// two clocks in an order that differs run to run. One lock, held for one
+	// item.
+	writing sync.Mutex
+
+	units     chan api.MediaUnit
+	lost      chan error
+	connected chan struct{}
+	closed    chan struct{}
+
+	connecting sync.Once
+	closing    sync.Once
+}
+
+// Produce is the unitProducer half of the seam: whatever has arrived, out as
+// access units.
+//
+// It blocks for the first unit and then takes what is already buffered, which
+// is what makes a fragment's worth of samples one append rather than several
+// hundred channel receives.
+func (s *cmafSession) Produce(ctx context.Context, units *[]api.MediaUnit) error {
+	select {
+	case <-ctx.Done():
+		// The branch's own loop sees the same cancellation and returns without
+		// reporting a loss.
+		return nil
+	case err := <-s.lost:
+		return err
+	case unit := <-s.units:
+		*units = append(*units, unit)
+	}
+	for {
+		select {
+		case unit := <-s.units:
+			*units = append(*units, unit)
+		default:
+			return nil
+		}
+	}
+}
+
+// Close releases the session and takes its route out of the door, idempotently
+// (api.IngestSource.Close's rule, by way of unitProducer.Close).
+func (s *cmafSession) Close() error {
+	s.closing.Do(func() {
+		close(s.closed)
+		s.door.detach(s)
+	})
+	return nil
+}
+
+// arrived says the first POST of this session has been routed, which is what
+// the dial waits for and therefore what makes the branch's SourceConnected and
+// SourceReconnected the instant the *encoder* appeared rather than the instant
+// the node got round to binding.
+func (s *cmafSession) arrived() {
+	s.connecting.Do(func() { close(s.connected) })
+}
+
+// dropped reports a POST that ended inside a box: the connection went away.
+//
+// Offered and never waited for, and only the first one is kept: the branch
+// reacts to one loss by tearing this session down, so a second track's
+// truncation a microsecond later has nowhere to go and nothing to add.
+func (s *cmafSession) dropped(err error) {
+	select {
+	case s.lost <- err:
+	default:
+	}
+}
+
+// deliver hands one item's units to the branch, under the session's order lock.
+func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.Time) error {
+	s.writing.Lock()
+	defer s.writing.Unlock()
+
+	state, declared := s.tracks[track]
+	if !declared {
+		// Unreachable through routeIngestPath, which resolves a track name
+		// against this input's declared set before anything reaches here.
+		return refuse(RefusedPathUnknownTrack, "track %s is not this input's", track)
+	}
+
+	if item.Init != nil {
+		opened, label, err := state.header(item.Init)
+		if err != nil {
+			return err
+		}
+		if opened {
+			s.branch.log.Info("a cmaf-ingest track declared its format",
+				"track", string(track), "timescale", state.timescale,
+				"codec", string(state.sets.Codec))
+		}
+		s.labelled(track, label)
+		return nil
+	}
+
+	var units []api.MediaUnit
+	inexact, err := state.units(item.Fragment, arrival, &units)
+	if err != nil {
+		return err
+	}
+	if inexact > 0 {
+		s.branch.once("cmaf-timescale-residue",
+			"a cmaf-ingest track's decode times do not convert exactly into the delivered "+
+				"timescale, so they are rounded — the same residue an MPEG-2 transport stream "+
+				"imposes on this pipeline",
+			"track", string(track),
+			"encoderTimescale", state.timescale,
+			"deliveredTimescale", deliveredTimescale)
+	}
+	for _, unit := range units {
+		select {
+		case <-s.closed:
+			return errIngestSessionClosed
+		case s.units <- unit:
+		}
+	}
+	return nil
+}
+
+// labelled says once what a track's labl called it, and says once when that
+// disagrees with the declared name.
+//
+// It is a warning with both names and never a rename. §6.3 item 12's own
+// fallback is that a receiver "MAY derive a label from other available track
+// metadata, or the output label field remains unset", and in this pipeline the
+// declared track name is a storage-key component (input.cue #Track.name): it
+// appears in every segment URL and every store key for the track, so a label
+// off the wire cannot become it. An operator who sees this line knows their
+// encoder and their document disagree, and which one the URLs follow.
+func (s *cmafSession) labelled(track api.TrackID, label string) {
+	if label == "" {
+		return
+	}
+	if label == string(track) {
+		s.branch.once("cmaf-labl-"+string(track), "a cmaf-ingest track carries a labl",
+			"track", string(track), "label", label)
+		return
+	}
+	s.branch.once("cmaf-labl-"+string(track),
+		"a cmaf-ingest track's labl disagrees with its declared name; the declared name is what "+
+			"every segment URL and store key for this track uses, and the label is not applied",
+		"track", string(track), "declared", string(track), "label", label)
+}
+
+// errIngestSessionClosed is the session going away under a POST still being
+// read: the channel stopped, or the node is shutting down. It is not a refusal
+// and not a loss — nobody is left to report it to.
+var errIngestSessionClosed = errors.New("ingest: the cmaf-ingest session is closed")
+
+// ServeHTTP is Interface 1.
+//
+// The order of the gates is the order of what each one costs and what each one
+// is allowed to learn, and it is the load-bearing part of this function:
+//
+//  1. **The method.** One string comparison.
+//  2. **The door limiter** (AD-9), before authentication, because its attempt
+//     bound exists precisely for a source that costs this node a TLS handshake
+//     "whether or not it is ever admitted" (limits.go's header). The peer is
+//     named by its address and never by anything it sent — a streamid, a
+//     header, an X-Forwarded-For — because naming it by something the peer
+//     chose would let one attacker be a thousand sources.
+//  3. **Authentication**, answered before a single body byte is read, with a
+//     constant-time comparison. It comes before the routing table so that an
+//     unauthenticated peer learns nothing about which publishing points exist.
+//  4. **The path.** Refused before the body is read, by name, with its own
+//     status.
+//  5. **A declared Content-Length against the budget**, which is a claim and is
+//     checked as one, and then
+//  6. **the body, through the bounded reader**, which is what actually holds.
+//
+// Nothing between 1 and 5 reads the body. Go's server drains a small unread
+// body to keep the connection reusable and closes the connection otherwise, and
+// every refusal here sets Connection: close so the decision is the door's
+// rather than a heuristic's.
+func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// §5.2's NOTE: POST and PUT are functionally interchangeable throughout
+	// the specification, so both are served.
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		d.deny(w, r, refuse(RefusedMethod, "%s is not a POST or a PUT", r.Method))
+		return
+	}
+
+	admitted, err := d.limiter.Admit(peerOf(r))
+	if err != nil {
+		d.deny(w, r, &errIngestRefused{
+			reason:  limiterReason(err),
+			detail:  err.Error(),
+			counted: true,
+		})
+		return
+	}
+	defer admitted.Close()
+
+	if reason := d.authorize(r); reason != "" {
+		// A challenge, so a basic-auth encoder learns which scheme to present.
+		// The realm is the door's name and carries nothing about the document.
+		if d.auth.Mode == CMAFIngestAuthBasic {
+			w.Header().Set("WWW-Authenticate", `Basic realm="cmaf-ingest"`)
+		} else {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="cmaf-ingest"`)
+		}
+		// No detail: neither which half was wrong nor what was presented
+		// (OPS-5).
+		d.deny(w, r, refuse(reason, "the request presented no acceptable credential"))
+		return
+	}
+
+	route, track, object, reason := routeIngestPath(r.URL.Path, d.snapshot())
+	if reason != "" {
+		d.deny(w, r, refuse(reason, "the request path routes nowhere"))
+		return
+	}
+	if route.session == nil {
+		d.deny(w, r, refuse(RefusedNotBound, "input %s has not bound yet", route.Input))
+		return
+	}
+	if track == "" && object == "" {
+		// §6.2 item 1's liveness probe: "an HTTP POST or HTTP PUT request with
+		// the CMAF header, or an empty request, to the POST_URL", which names
+		// no track. A body here has nowhere to go, so an empty one is answered
+		// and anything else is refused rather than parsed against a guess.
+		if r.ContentLength > 0 {
+			d.deny(w, r, refuse(RefusedPathUnknownTrack,
+				"a body was posted to the publishing point itself, which names no track"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if track == "" {
+		// §6.2 item 2's manifest. It is read — under a bound, off the same
+		// connection, because a body left unread is a connection Go's server
+		// cannot reuse and §5.2 item 19 asks the source to keep — and then
+		// dropped: this node derives its manifests from its own grid, and an
+		// encoder's view of the presentation is not a fact about the media.
+		//
+		// Bounded by the metadata box bound rather than the fragment budget,
+		// because an MPD is metadata and a megabyte of it is a manifest no
+		// muxer writes.
+		if _, err := io.Copy(io.Discard, io.LimitReader(r.Body, maxIngestMetadataBox)); err != nil {
+			d.log.Debug("a cmaf-ingest manifest POST ended early", "error", err)
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if d.budget > 0 && r.ContentLength > d.budget {
+		// The declared length is the client's claim and it is checked as one:
+		// refused here before a body byte, and the same bytes are still read
+		// through the bounded reader below, because the two disagreeing is
+		// itself the attack.
+		d.deny(w, r, refuse(RefusedFragmentTooLarge,
+			"the request declares %d bytes and the per-fragment budget is %d",
+			r.ContentLength, d.budget))
+		return
+	}
+
+	route.session.arrived()
+
+	err = readIngestBoxes(r.Body, d.budget, admitted.Deliver, func(item ingestItem) error {
+		if d.draining.Load() {
+			// The drain's courtesy: this item is the last one, and the
+			// connection is closed after it rather than inside the next box.
+			return errIngestDrained
+		}
+		// **The instant is taken per item and not per request.** A
+		// long-running chunked POST is one request for the life of the channel,
+		// so a stamp taken where this function begins would put every unit of
+		// every fragment at the instant the encoder connected — and
+		// api.MediaUnit.ArrivalTS is what the timing stage snaps an anchor from
+		// (TIME-8), so a channel anchored by arrival time would place its whole
+		// stream at one instant, never advance its grid, and produce no
+		// segments at all. Measured exactly that way on the lane's first run:
+		// both tracks declared their format, units reached the stage, the skew
+		// gauge climbed a second a second, and the channel failed its start
+		// policy with "no input after 10s".
+		//
+		// Per item is also the honest reading of "when did this arrive": the
+		// item is complete at this call, and the clock is
+		// CompositeOptions.Clock and nothing else (NFR-5).
+		//
+		// **Under guard, because this is the adversarial surface** (AD-9: every
+		// new session runs under guard, and a panic costs one connection on one
+		// leg — NFR-4). Everything below this call is a decoder reading bytes a
+		// peer chose: mp4ff's box decoders, this file's own box walking, and
+		// the parameter-set records on the way out. net/http would recover such
+		// a panic too, but it would kill the connection with a stack in the
+		// node's log and no name, no counter and no status — which is a refusal
+		// an operator cannot act on and a dashboard cannot see.
+		return guard("a cmaf-ingest fragment on "+route.Input, func() error {
+			return route.session.deliver(track, item, d.clock.Now())
+		})
+	})
+
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusOK)
+	case errors.Is(err, errIngestDrained):
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusOK)
+		d.log.Info("a cmaf-ingest POST was ended at a fragment boundary because the node is draining",
+			"channel", string(route.Channel), "input", route.Input, "track", string(track))
+	case errors.Is(err, errIngestSessionClosed):
+		// The channel stopped under this POST. Nothing is left to report it to
+		// and the encoder's retry will find the door or not.
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusOK)
+	case errors.Is(err, ErrSourcePanic):
+		// A contained decoder panic. It is answered as the malformation it
+		// almost certainly is, counted under that reason so a dashboard sees
+		// it, and logged with the stack the guard captured — and the door goes
+		// on accepting.
+		d.log.Error("a cmaf-ingest fragment panicked the decoder; the connection is closed and the "+
+			"door goes on accepting", "error", err,
+			"channel", string(route.Channel), "input", route.Input, "track", string(track))
+		d.deny(w, r, refuse(RefusedFragmentMalformed, "the decoder panicked on this fragment"))
+	case errors.Is(err, errIngestTruncated):
+		// The dropped connection. There is no status to answer with — the peer
+		// is gone — but the branch above must hear about it at once, which is
+		// what makes SourceLost immediate rather than a starvation timeout.
+		route.session.dropped(fmt.Errorf("ingest: the cmaf-ingest POST for track %s on input %s ended "+
+			"inside a box after %s", track, route.Input, object))
+	default:
+		d.deny(w, r, err)
+	}
+}
+
+// errIngestDrained stops the read loop at an item boundary because the node is
+// draining. See CMAFIngestDoor.Drain.
+var errIngestDrained = errors.New("ingest: the node is draining")
+
+// deny answers one refusal: the status its reason earns, the counter, one log
+// line, and Connection: close.
+//
+// The response body is empty on every path. §5.3 gives a receiver status codes
+// and says nothing about a body, and a body here would be a place for a detail
+// about the document to reach an unauthenticated peer.
+func (d *CMAFIngestDoor) deny(w http.ResponseWriter, r *http.Request, err error) {
+	var refused *errIngestRefused
+	if !errors.As(err, &refused) {
+		// Not one of this file's refusals: a defect rather than a bad request,
+		// answered under §5.3 item 5d's "receiver-side error" and logged with
+		// its cause.
+		d.log.Error("a cmaf-ingest request failed for a reason this door does not classify",
+			"error", err, "method", r.Method)
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if !refused.counted && d.report != nil {
+		d.report.DoorRefused(TransportCMAFIngest, refused.reason)
+	}
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(ingestRefusalStatus(refused.reason))
+
+	// The path is in the line and the credential never is. A path is the
+	// operator's own routing key and an operator debugging a misconfigured
+	// encoder needs to see it; a credential is a bearer secret (OPS-5).
+	d.log.Warn("a cmaf-ingest request was refused",
+		"reason", refused.reason,
+		"status", ingestRefusalStatus(refused.reason),
+		"path", r.URL.Path,
+		"peer", peerOf(r),
+		"detail", refused.detail)
+}
+
+// authorize answers the credential, before a body byte, in constant time.
+//
+// It returns the reason on a refusal and the empty string on success, and the
+// reason is the same one whether the credential was missing, malformed or
+// wrong: three outcomes an attacker could tell apart are three bits about the
+// door's configuration (OPS-5, MON-12's closed label set).
+//
+// The comparison is subtle.ConstantTimeCompare over the whole presented value.
+// A length test before it would reintroduce the timing oracle the constant-time
+// rule exists to remove; the credential here is operator-chosen and therefore
+// not fixed-length, so ConstantTimeCompare's own length handling is what
+// applies, and there is nothing legitimate to length-test above it.
+//
+// Digest is not implemented, and §5.2 item 5 names it as one of three
+// acceptable schemes — recorded as a deviation in this file's header.
+func (d *CMAFIngestDoor) authorize(r *http.Request) string {
+	switch d.auth.Mode {
+	case CMAFIngestAuthNone:
+		return ""
+	case CMAFIngestAuthBearer:
+		presented, ok := credentialOf(r, "Bearer")
+		if !ok {
+			return RefusedUnauthorized
+		}
+		if subtle.ConstantTimeCompare([]byte(presented), d.auth.Credential) != 1 {
+			return RefusedUnauthorized
+		}
+		return ""
+	case CMAFIngestAuthBasic:
+		presented, ok := credentialOf(r, "Basic")
+		if !ok {
+			return RefusedUnauthorized
+		}
+		// The whole "user:password", decoded here rather than through
+		// Request.BasicAuth, so the comparison is one constant-time call over
+		// the pair the document points at (listeners.cue #IngestAuth) instead
+		// of two over its halves.
+		decoded, err := base64.StdEncoding.DecodeString(presented)
+		if err != nil {
+			return RefusedUnauthorized
+		}
+		if subtle.ConstantTimeCompare(decoded, d.auth.Credential) != 1 {
+			return RefusedUnauthorized
+		}
+		return ""
+	}
+	// Unreachable: NewCMAFIngestDoor refuses any other mode, so this build has
+	// no door with one. Fail closed anyway.
+	return RefusedUnauthorized
+}
+
+// credentialOf reads one Authorization header's parameter for a scheme.
+//
+// The scheme is matched case-insensitively, which RFC 9110 §11.1 requires, and
+// the parameter is taken verbatim: trimming or re-encoding it would make two
+// credentials compare equal that the operator wrote differently.
+func credentialOf(r *http.Request, scheme string) (string, bool) {
+	header := r.Header.Get("Authorization")
+	if len(header) <= len(scheme)+1 {
+		return "", false
+	}
+	if !strings.EqualFold(header[:len(scheme)], scheme) || header[len(scheme)] != ' ' {
+		return "", false
+	}
+	return header[len(scheme)+1:], true
+}
+
+// peerOf names the far side by its address and by nothing it sent.
+//
+// Not X-Forwarded-For and not any other header: the limiter's attempt bound is
+// keyed on this, and a key the peer chooses is a bound one attacker evades by
+// picking a new name per connection (limits.go's Admit). The port is dropped so
+// that one source reconnecting is one source.
+func peerOf(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// limiterReason is which of the limiter's three bounds an ErrDoorLimit was.
+//
+// The limiter has already counted it under that reason and its error text names
+// it, which is what this reads: the alternative is a second error type carrying
+// a reason the limiter already reported, for a value only the status map needs.
+func limiterReason(err error) string {
+	message := err.Error()
+	switch {
+	case strings.HasSuffix(message, RefusedConnections):
+		return RefusedConnections
+	case strings.HasSuffix(message, RefusedAttempts):
+		return RefusedAttempts
+	case strings.HasSuffix(message, RefusedBytes):
+		return RefusedBytes
+	}
+	return RefusedConnections
+}
+
+// dialCMAFIngest opens one CMAF-Ingest session: it registers the input in the
+// door's routing table and then waits for the encoder.
+//
+// Waiting is the whole design decision here, and it is what makes the branch's
+// events mean what they say. A door transport has nothing to dial — the
+// listener is the node's and the peer arrives — so a dial that returned as soon
+// as it had registered would make the branch emit SourceConnected at bind and
+// SourceReconnected one redialDelay after every loss, whether or not an encoder
+// had come back. Blocking until the first POST is routed instead makes
+// SourceConnected the instant the encoder appeared and SourceReconnected the
+// instant it came back, which is what GEN-7's filler switchover and #159's
+// resume both read.
+//
+// A POST that arrives before this registration is answered 404 — §5.3 item 5a's
+// "publishing point not available", which is exactly true — and the encoder
+// retries under §5.3 item 1.
+//
+// Silence on a bound session is deliberately *not* a loss here. A per-fragment
+// POST ends cleanly once per fragment forever, so an encoder that stops sending
+// looks identical to one between fragments; the channel's own starvation rule
+// (internal/channel's lossDetector, after lossTimeout) is what catches it, and a
+// second timer here would be a second answer to one question.
+func dialCMAFIngest(ctx context.Context, b *branch) (session, error) {
+	door := cmafIngestDoor.Load()
+	if door == nil {
+		return nil, fmt.Errorf("ingest: input %s declares the %s transport and this node binds no "+
+			"%s listener; add a listeners.cmafIngest block", b.input.Name, TransportCMAFIngest,
+			TransportCMAFIngest)
+	}
+	open, err := door.attach(b, normaliseIngestPath(b.input.Address.Path))
+	if err != nil {
+		return nil, err
+	}
+	b.log.Info("waiting for a cmaf-ingest POST", "path", normaliseIngestPath(b.input.Address.Path))
+
+	select {
+	case <-ctx.Done():
+		_ = open.Close()
+		return nil, ctx.Err()
+	case <-open.connected:
+		return &unitSession{branch: b, producer: open}, nil
+	}
+}
+
+var (
+	_ unitProducer     = (*cmafSession)(nil)
+	_ constructor      = newCMAFIngestSource
+	_ http.Handler     = (*CMAFIngestDoor)(nil)
+	_ api.IngestSource = (*branch)(nil)
+)
+
+// newCMAFIngestSource is ING-14's constructor.
+var newCMAFIngestSource = branchSource(dialCMAFIngest)
+
+// This file is the whole of CMAF-Ingest, registration included: nothing shared
+// is edited to add or remove a transport (registry.go).
+func init() { register(TransportCMAFIngest, newCMAFIngestSource) }

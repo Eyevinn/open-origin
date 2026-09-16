@@ -52,13 +52,107 @@ type Config struct {
 	effectiveJSON []byte
 }
 
-// ListenersConfig is SEC-1 in the type system: two listeners, never one.
+// ListenersConfig is SEC-1 in the type system: two listeners, never one — plus
+// the three contribution doors, each of which is a third, fourth and fifth
+// (m3-contribution AD-4).
+//
+// The doors are pointers and nil when the document declared none, which is what
+// makes them additive: a node configured before they existed binds exactly the
+// pair it bound before. They are node-level rather than per-input because all
+// three transports are routed — a connection arrives and says which input it is
+// for — so the listener cannot belong to an input that does not exist until the
+// connection names it.
 type ListenersConfig struct {
 	Public  ListenerConfig `json:"public"`
 	Control ListenerConfig `json:"control"`
 
+	// SRT, RTMP and CMAFIngest are the contribution doors, nil unless the
+	// document declared one. Each embeds IngestDoorConfig, which embeds
+	// ListenerConfig, so a caller that binds a door reads
+	// Listeners.RTMP.ListenerConfig and hands it to the same bind path the
+	// pair goes through.
+	SRT        *SRTListenerConfig        `json:"srt,omitempty"`
+	RTMP       *RTMPListenerConfig       `json:"rtmp,omitempty"`
+	CMAFIngest *CMAFIngestListenerConfig `json:"cmafIngest,omitempty"`
+
 	// DrainTimeout bounds graceful shutdown (NFR-13).
 	DrainTimeout Duration `json:"drainTimeout"`
+}
+
+// IngestDoorConfig is what the three contribution doors share: a listener and
+// the limiter's bounds. The listener is embedded rather than named because the
+// door block is flat in the document — a door *is* a listener plus an admission
+// rule, and a nested "listener" key would be a level an operator has to type
+// for no reason.
+type IngestDoorConfig struct {
+	ListenerConfig
+
+	// Limits are this door's own bounds (ING-12). Zero on any of them means no
+	// limit rather than refuse everything, which is why declaring a door is not
+	// a way to break it — see #DoorLimits in schema/listeners.cue.
+	Limits DoorLimits `json:"limits"`
+}
+
+// DoorLimits is the shared door limiter's bounds, per door.
+type DoorLimits struct {
+	// Connections is how many connections this door holds at once.
+	Connections int `json:"connections"`
+
+	// AttemptsPerMinute is how often one source may try to connect.
+	AttemptsPerMinute int `json:"attemptsPerMinute"`
+
+	// BytesPerSecond is how fast one connection may deliver, measured before
+	// the demux.
+	BytesPerSecond int `json:"bytesPerSecond"`
+}
+
+// SRTListenerConfig is the SRT door (ING-4). Its admission rule is a passphrase
+// and not a token, because in SRT refusing a connection and encrypting it are
+// the same act.
+type SRTListenerConfig struct {
+	IngestDoorConfig
+
+	// PassphraseRef points at the pre-shared key every connection must
+	// present, and never carries it (OPS-5). Nil admits unencrypted
+	// connections.
+	PassphraseRef *SecretRef `json:"passphraseRef,omitempty"`
+}
+
+// RTMPListenerConfig is the Enhanced RTMP door (ING-5). RTMPS is the same TLS
+// wrap every other listener takes.
+type RTMPListenerConfig struct {
+	IngestDoorConfig
+
+	// StreamKeyRef is a door-level stream key, nil when admission is left
+	// entirely to the per-input one.
+	StreamKeyRef *SecretRef `json:"streamKeyRef,omitempty"`
+}
+
+// CMAFIngestListenerConfig is the DASH-IF CMAF-Ingest Interface 1 door
+// (ING-14): an HTTP door with one handler, routed by URL path.
+type CMAFIngestListenerConfig struct {
+	IngestDoorConfig
+
+	Auth IngestAuthConfig `json:"auth"`
+}
+
+// Ingest-door auth modes. Interface 1 names bearer and basic; "none" is here
+// for the reason AuthModeNone is, and the loader treats it the same way.
+const (
+	IngestAuthNone   = "none"
+	IngestAuthBearer = "bearer"
+	IngestAuthBasic  = "basic"
+)
+
+// IngestAuthConfig is how the CMAF-Ingest door is guarded.
+type IngestAuthConfig struct {
+	Mode string `json:"mode"`
+
+	// CredentialRef points at the expected bearer token, or at the
+	// "user:password" a basic credential is compared against. One field and
+	// not two, because the modes are exclusive and a second field would be a
+	// second thing to leave half-set.
+	CredentialRef *SecretRef `json:"credentialRef,omitempty"`
 }
 
 // ListenerConfig is one bound HTTP server's address and timeouts.

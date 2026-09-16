@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,11 +38,25 @@ import (
 // count is ordinary operation on a lossy network, and on the trunk edge it is an
 // assertion that nothing in merge can discard a unit.
 //
-// The goroutine budget per channel is 3N+2: a reader and a heartbeat per branch, a
-// forwarder per branch inside the merge, and two that outlive them — the merge
-// itself, and the one that closes the event channel once every branch has stopped
-// emitting. All of them return before Start's channels close, which is what
-// internal/hub's leak check holds them to.
+// The goroutine budget per channel is 4N+1, and it is the same for both producer
+// shapes: per input, a producer loop and a heartbeat inside the branch, and a
+// unit forwarder and an event relay inside the merge; plus one that outlives
+// them all, which runs the merge, closes the trunk output, and closes the
+// source's event channel once every relay has stopped.
+//
+// It was 3N+2 before the branch became an api.IngestSource. The frozen contract
+// says Start closes both of its channels when it stops for any reason, so a
+// branch owns its event channel instead of sharing the source's — which buys a
+// relay per branch and gives back the single closer. That is the whole of the
+// arithmetic, and it is per input rather than per channel: it is paid once by a
+// single-input channel and three times by a ladder.
+//
+// A door-based transport (#156, #157, #158) adds nothing here. A listener's
+// accept loop belongs to the node and not to a branch, so a branch that reads a
+// connection somebody else accepted still costs these four.
+//
+// All of them return before Start's channels close, which is what internal/hub's
+// leak check holds them to.
 
 // InputSpec is one input: where to read it and what it contributes.
 type InputSpec struct {
@@ -57,6 +70,18 @@ type InputSpec struct {
 
 	// Limits bounds the demuxer's allocations for this input.
 	Limits demux.Limits
+
+	// Timescale is the timescale this input's timestamps arrive counted in,
+	// which is a property of the transport and not of the stream: 90 kHz for
+	// the transport-stream readers, milliseconds for an eRTMP publisher. It is
+	// filled from SourceTimescale by whoever builds the spec and is never an
+	// operator's field — a document that could declare it would be a document
+	// able to tell the stage that a 90 kHz feed counts in milliseconds.
+	//
+	// internal/channel carries it to timing.StageOptions.SourceTimescale. The
+	// stage holds one value for the whole channel, so a channel whose inputs
+	// disagree is refused at load (see timescale.go).
+	Timescale int64
 }
 
 // CompositeOptions are what a channel's source is built from.
@@ -111,11 +136,20 @@ const eventBuffer = 64
 // process; this is not one.
 const redialDelay = time.Second
 
-// Composite returns the channel's source.
+// Composite returns the channel's source: the merge of one api.IngestSource per
+// declared input.
 //
-// The signature is written out rather than named hub.Source because internal/hub
-// imports this package; Go's assignability rules make the two the same function
-// type at the call site.
+// The signature is written out rather than named hub.Source, and the reason
+// stated here for two milestones was wrong — nothing in internal/hub's
+// non-test code imports this package, so there is no cycle to avoid. The real
+// reason is the other direction: internal/channel is what assigns this to a
+// hub.Source (stages.go), Go's assignability rules make the two the same
+// function type at that call site, and naming hub.Source here would make this
+// package import internal/hub to describe its own return value.
+//
+// It stays a function and not an api.IngestSource. The hub consumes this shape
+// (pipeline.go), the branches behind it are each an api.IngestSource, and
+// nothing in internal/hub changes because the seam landed one level down.
 func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 	return func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 		if err := o.validate(); err != nil {
@@ -131,56 +165,103 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 		units := make(chan api.MediaUnit)
 		events := make(chan api.SourceEvent, eventBuffer)
 
-		branches := make([]*branch, 0, len(o.Inputs))
+		legs := make([]leg, 0, len(o.Inputs))
 		for _, input := range o.Inputs {
-			branches = append(branches, newBranch(o, input, log, events))
-		}
-
-		var running sync.WaitGroup
-		for _, each := range branches {
-			running.Add(2)
-			go func(b *branch) {
-				defer running.Done()
-				b.run(ctx)
-			}(each)
-			go func(b *branch) {
-				defer running.Done()
-				// Guarded here rather than inside beat because there is nothing
-				// above it to catch one: run's panics become a SourceLost the
-				// branch reports and retries, and this goroutine has no such
-				// loop to return into (guard.go).
-				if err := guarded("the heartbeat for "+b.input.Name, func() { b.beat(ctx) }); err != nil {
-					b.log.Error("the heartbeat stopped", "error", err)
-				}
-			}(each)
-		}
-
-		// events is the parent's, so closing it is one act after every emitter
-		// has stopped rather than a rule each branch has to remember. The buffer
-		// is what lets a branch send without waiting; emit drops rather than
-		// blocks when it fills.
-		go func() {
-			running.Wait()
-			close(events)
-		}()
-
-		// merge owns the source's output. It is the trunk edge, where NFR-3
-		// forbids dropping, so it forwards by blocking and never by discarding.
-		go func() {
-			defer close(units)
-			// The whole merge, not only the per-branch forwarders inside it:
-			// merge zeroes the trunk gauge after the last forwarder stops, and
-			// that call runs here rather than in any forwarder's guard. A panic
-			// on this goroutine would take the node down with close(units)
-			// already deferred — the tidiest possible crash (guard.go).
-			if err := guarded("the merge for "+string(o.Channel), func() {
-				merge(ctx, branches, units, report{to: o.Report}, o.TrunkEdge)
-			}); err != nil {
-				log.Error("the merge stopped", "error", err)
+			// One api.IngestSource per input, from the transport's own
+			// constructor. Composite consumes each one through exactly the
+			// channels the interface hands out, which is what keeps the merge
+			// honest: there is no privileged path a branch this package
+			// happens to have written could take.
+			source, err := newSource(o, input, log)
+			if err != nil {
+				return nil, nil, err
 			}
+			from, err := source.Start(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			legs = append(legs, leg{
+				source: source,
+				units:  from,
+				events: source.Events(),
+				name:   input.Name,
+				log:    log.With("input", input.Name),
+			})
+		}
+
+		// One goroutine owns both of the source's outputs. It runs the merge,
+		// closes the trunk output when the last unit forwarder has stopped,
+		// and closes the event channel when the last relay has — in that
+		// order, because a consumer that has finished the units still wants
+		// the SourceLost the branch emitted on its way out.
+		go func() {
+			defer close(events)
+
+			var relaying sync.WaitGroup
+			for _, each := range legs {
+				relaying.Add(1)
+				go func(l leg) {
+					defer relaying.Done()
+					relayEvents(l, events)
+				}(each)
+			}
+
+			func() {
+				defer close(units)
+				// The whole merge, not only the per-branch forwarders inside
+				// it: merge zeroes the trunk gauge after the last forwarder
+				// stops, and that call runs here rather than in any
+				// forwarder's guard. A panic on this goroutine would take the
+				// node down with close(units) already deferred — the tidiest
+				// possible crash (guard.go).
+				if err := guarded("the merge for "+string(o.Channel), func() {
+					merge(ctx, legs, units, report{to: o.Report}, o.TrunkEdge)
+				}); err != nil {
+					log.Error("the merge stopped", "error", err)
+				}
+			}()
+			relaying.Wait()
 		}()
 
 		return units, events, nil
+	}
+}
+
+// leg is one started source as the merge sees it: the two channels
+// api.IngestSource handed over, and the two things a guard's message and a log
+// line need. Composite holds this and not the implementation, so the merge is
+// written against the frozen interface and a transport that ever provides its
+// own lifetime is merged by the same code.
+type leg struct {
+	source api.IngestSource
+	units  <-chan api.MediaUnit
+	events <-chan api.SourceEvent
+	name   string
+	log    *slog.Logger
+}
+
+// relayEvents forwards one source's events onto the composite's channel and
+// never waits for one to be taken.
+//
+// It ranges to completion without the context, which is the frozen ownership
+// rule made physical: Start closes what it created, so this returns because the
+// source stopped and not because somebody cancelled it. The offer is
+// non-blocking for emit's reason — a transport event is a signal, and dropping
+// one is preferable to stalling the goroutine that would report the recovery.
+// The drop is said once for the reason branch.once exists: a channel being torn
+// down produces this line as fast as the relay can write it.
+func relayEvents(l leg, events chan<- api.SourceEvent) {
+	said := false
+	for event := range l.events {
+		select {
+		case events <- event:
+		default:
+			if !said {
+				said = true
+				l.log.Warn("the source's event channel is full; dropping a transport event",
+					"kind", string(event.Kind))
+			}
+		}
 	}
 }
 
@@ -192,11 +273,13 @@ func (o CompositeOptions) validate() error {
 		return fmt.Errorf("ingest: a composite source needs a positive heartbeat, got %v", o.Heartbeat)
 	}
 	for _, input := range o.Inputs {
-		switch input.Address.Transport {
-		case TransportUDP, TransportRTP:
-		default:
-			return fmt.Errorf("ingest: input %s declares transport %q, which is neither udp nor rtp",
-				input.Name, input.Address.Transport)
+		// The registry and not a list of transports: this is the second gate on
+		// one fact, the first being the loader's, and both read the same
+		// registration so an operator who fixes the first never meets a
+		// differently-worded second (registry.go).
+		if !Implemented(input.Address.Transport) {
+			return fmt.Errorf("ingest: input %s: %s",
+				input.Name, UnimplementedTransport(input.Address.Transport))
 		}
 		if len(input.Tracks) == 0 {
 			return fmt.Errorf("ingest: input %s declares no tracks", input.Name)
@@ -205,28 +288,47 @@ func (o CompositeOptions) validate() error {
 	return nil
 }
 
-// branch is one input's whole pipeline: a socket, a depacketizer, a reorder window
-// and a demux session, with the access-unit channel it alone owns.
+// branch is one input's whole lifetime: the shared lifecycle around one
+// transport, and the access-unit channel it alone owns.
+//
+// It is the package's one api.IngestSource. Every transport this build reads is
+// a branch with a different dial behind it, which is the point of the producer
+// seam: the guard, the redial, the heartbeat, the connected/lost edge, the
+// arrival meter, the Reporter calls and the once-log are written once.
 type branch struct {
 	options CompositeOptions
 	input   InputSpec
 	log     *slog.Logger
 	report  report
 
-	// out is this branch's access-unit stream. The branch creates it and is the
-	// only thing that closes it.
-	out chan api.MediaUnit
+	// dial opens one session of this branch's transport (seam.go).
+	dial dial
 
-	// events is the source's shared event channel. A branch only ever sends on it,
-	// and never blocks doing so.
-	events chan<- api.SourceEvent
+	// out is this branch's access-unit stream, and events is its transport
+	// events. The branch creates both and is the only thing that closes them,
+	// which is the ownership rule the frozen api.IngestSource doc states.
+	//
+	// They are created here rather than in Start because the same doc says
+	// Events is valid before Start — a consumer subscribes without racing the
+	// first event, and a channel that did not exist yet could not be handed
+	// out. What Start owns is the close, and it closes both on every exit path.
+	out    chan api.MediaUnit
+	events chan api.SourceEvent
 
-	window                *window
+	// starting and stopping make Start once and Close idempotent. Close has to
+	// be: merge's panic path drains a branch's channel while the branch is
+	// still sending, and a Close that released a transport twice would turn a
+	// contained panic into a second failure on the way out.
+	starting sync.Once
+	stopping sync.Once
+	stop     func()
+	started  atomic.Bool
+
+	// bound records that this branch has had a session, so the second one
+	// reports SourceReconnected rather than SourceConnected.
+	bound bool
+
 	said                  map[string]bool
-	rtpArrival            time.Time
-	rtpTimestamp          uint32
-	haveRTPTransit        bool
-	rtpJitter             float64
 	reportedFormatChanges map[api.TrackID]int
 
 	// reportedService and reportedProgrammes are the instants of the last
@@ -236,24 +338,123 @@ type branch struct {
 	// re-announced is exactly the freshness evidence a staleness rule reads.
 	reportedService    time.Time
 	reportedProgrammes [2]time.Time
-
-	// rate is this input's arrival meter (MON-3). It is accumulated on the read
-	// loop's own goroutine and published once a window, never per datagram.
-	rate rateMeter
 }
 
-func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, events chan<- api.SourceEvent) *branch {
+func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, open dial) *branch {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return &branch{
 		options:               o,
 		input:                 input,
 		log:                   log.With("input", input.Name, "address", input.Address.String()),
 		report:                report{to: o.Report},
+		dial:                  open,
 		out:                   make(chan api.MediaUnit),
-		events:                events,
-		window:                newWindow(defaultWindow),
+		events:                make(chan api.SourceEvent, eventBuffer),
 		said:                  map[string]bool{},
 		reportedFormatChanges: map[api.TrackID]int{},
 	}
+}
+
+// Start begins producing media, and is the only thing that closes either of this
+// source's channels.
+//
+// The context it derives from is what Close cancels, so a source stops either
+// way round: a cancelled pipeline and a Close reach the same two returns.
+func (b *branch) Start(ctx context.Context) (<-chan api.MediaUnit, error) {
+	err := errors.New("ingest: input " + b.input.Name + " has already been started")
+	b.starting.Do(func() {
+		err = nil
+		ctx, cancel := context.WithCancel(ctx)
+		b.stop = cancel
+		b.started.Store(true)
+
+		go func() {
+			// Both channels, on every exit path, exactly once: the deferred
+			// closes run whether run returned normally, panicked past its own
+			// guard, or left because the context ended.
+			defer close(b.events)
+			defer close(b.out)
+			defer cancel()
+
+			var beating sync.WaitGroup
+			beating.Add(1)
+			go func() {
+				defer beating.Done()
+				// Guarded here rather than inside beat because there is
+				// nothing above it to catch one: run's panics become a
+				// SourceLost the branch reports and retries, and this
+				// goroutine has no such loop to return into (guard.go).
+				if err := guarded("the heartbeat for "+b.input.Name, func() { b.beat(ctx) }); err != nil {
+					b.log.Error("the heartbeat stopped", "error", err)
+				}
+			}()
+
+			b.run(ctx)
+			// The heartbeat is still emitting on b.events until it sees the
+			// same cancellation, so the closes above wait for it.
+			beating.Wait()
+		}()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return b.out, nil
+}
+
+// Events reports what happens to this input while it runs. It is valid before
+// Start, and it is closed by Start when the branch stops — so a consumer ranges
+// it to completion without the context.
+func (b *branch) Events() <-chan api.SourceEvent { return b.events }
+
+// Describe is what this input says about itself, for /api/streams and for logs.
+//
+// Endpoint is Address.String(), which renders per transport and never renders a
+// credential: a passphrase and a stream key are #SecretRefs the document points
+// at and this struct never sees (OPS-5).
+func (b *branch) Describe() api.SourceInfo {
+	tracks := make([]api.TrackID, 0, len(b.input.Tracks))
+	for _, track := range b.input.Tracks {
+		tracks = append(tracks, track.ID)
+	}
+	return api.SourceInfo{
+		Transport: b.input.Address.Transport,
+		Endpoint:  b.input.Address.String(),
+		Tracks:    tracks,
+		// CMAF-Ingest is the one transport in this build that carries its own
+		// timeline: its fragments state the grid position exactly, in the
+		// encoder's own timescale, so a channel fed over it has an anchor to
+		// read rather than one to estimate (ING-14). Every other transport
+		// estimates its grid from arrival.
+		//
+		// It is answered from the declared transport and not from anything the
+		// wire said, because SourceInfo's own rule is that this is known before
+		// the first fragment and does not change while the source runs — and
+		// because a field that became true when a header arrived would make a
+		// channel's answer depend on when it was asked.
+		TimelineInherited: b.input.Address.Transport == TransportCMAFIngest,
+	}
+}
+
+// Close stops the branch and releases its transport, idempotently.
+//
+// Idempotence is load-bearing rather than tidy. merge's panic path drains a
+// branch's channel because the branch still owns it and is still sending, so a
+// Close can be reached from the drain and from the ordinary teardown, and a
+// second release of a socket is a second failure on a path that is already
+// recovering from one.
+//
+// It returns without waiting. A Close that blocked until the read loop returned
+// would deadlock against exactly the drain it has to survive: the drain is what
+// unblocks the branch's send, and it is the caller.
+func (b *branch) Close() error {
+	b.stopping.Do(func() {
+		if b.stop != nil {
+			b.stop()
+		}
+	})
+	return nil
 }
 
 // run binds, reads, and rebinds until the context ends.
@@ -265,25 +466,23 @@ func newBranch(o CompositeOptions, input InputSpec, log *slog.Logger, events cha
 // stage, one dropped input would have restarted the whole channel, which is the
 // wrong blast radius.
 func (b *branch) run(ctx context.Context) {
-	defer close(b.out)
-
-	bound := false
 	for ctx.Err() == nil {
-		// Everything downstream of the socket runs inside this call — the read
-		// loop, the reorder window, and the whole demuxer. It is the surface
-		// ING-12 calls adversarial, and it is on the far side of the boundary
-		// internal/hub can reach, so the recover that keeps one malformed
-		// datagram from taking down every channel on the node is this one
-		// (guard.go).
+		// Everything downstream of the transport runs inside this call — the
+		// producer loop, any reorder window it keeps, and the whole demuxer. It
+		// is the surface ING-12 calls adversarial, and it is on the far side of
+		// the boundary internal/hub can reach, so the recover that keeps one
+		// malformed datagram from taking down every channel on the node is this
+		// one (guard.go).
 		//
 		// A contained panic leaves by the same door a dead socket does: a
 		// SourceLost carrying the cause, then a rebind. That is deliberate. The
-		// session builds a fresh demuxer every time, so the state a poison
-		// datagram corrupted does not survive into the retry, and a defect that
-		// is not input-shaped becomes a once-a-second SourceLost with a stack in
-		// the log rather than a silent stop — visible to the heartbeat, the
-		// channel state, and the restart policy that already watch this edge.
-		err := guard("the "+b.input.Name+" input", func() error { return b.session(ctx, &bound) })
+		// session builds a fresh producer and a fresh demuxer every time, so the
+		// state a poison datagram corrupted does not survive into the retry, and
+		// a defect that is not input-shaped becomes a once-a-second SourceLost
+		// with a stack in the log rather than a silent stop — visible to the
+		// heartbeat, the channel state, and the restart policy that already
+		// watch this edge.
+		err := guard("the "+b.input.Name+" input", func() error { return b.session(ctx) })
 		if ctx.Err() != nil {
 			return
 		}
@@ -299,23 +498,22 @@ func (b *branch) run(ctx context.Context) {
 		if !b.wait(ctx, redialDelay) {
 			return
 		}
-		// The sequence numbers on the far side of a reconnect are a different
-		// sender's. Comparing them to the old ones would report a window's worth
-		// of loss that never happened.
-		b.window.reset()
-		b.haveRTPTransit = false
-		b.rtpJitter = 0
-		b.rate = rateMeter{}
+		// Everything the far side of a reconnect invalidates is per session and
+		// goes away with the producer this one is about to drop: an RTP reorder
+		// window whose sequence numbers are a different sender's, the jitter
+		// estimator's transit, and the arrival meter's half-open window. What is
+		// reset here is what the branch itself keeps — the per-track format
+		// change counts, which are counts on a demuxer that no longer exists.
 		b.reportedFormatChanges = map[api.TrackID]int{}
 	}
 }
 
 // beat reports liveness on the injected scheduler.
 //
-// It is a goroutine of its own rather than a case in the read loop because the read
-// loop is blocked in the kernel: an input that is bound and silent is exactly the
-// case the freshness SLI exists to catch, and a heartbeat that only fired when a
-// datagram arrived would report nothing at all about it.
+// It is a goroutine of its own rather than a case in the producer loop because
+// that loop is blocked in the kernel: an input that is bound and silent is
+// exactly the case the freshness SLI exists to catch, and a heartbeat that only
+// fired when a datagram arrived would report nothing at all about it.
 func (b *branch) beat(ctx context.Context) {
 	ticker := b.options.Clock.NewTicker(b.options.Heartbeat)
 	defer ticker.Stop()
@@ -348,68 +546,47 @@ func (b *branch) wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// session binds the socket once and reads until it fails or the context ends.
-func (b *branch) session(ctx context.Context, bound *bool) error {
-	conn, err := listen(ctx, b.input.Address)
+// session opens the transport once and produces until it fails or the context
+// ends.
+func (b *branch) session(ctx context.Context) error {
+	open, err := b.dial(ctx, b)
 	if err != nil {
 		return err
 	}
-	// A UDP read in flight cannot be cancelled, so the context closes the socket
-	// and the read fails. This is the whole of the shutdown path: no read deadline
-	// to tune, and no polling loop that would make a drain take up to one timeout.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	defer func() { _ = conn.Close() }()
-
-	session, err := demux.New(demux.Options{
-		Input:  b.input.Name,
-		Tracks: b.input.Tracks,
-		Limits: b.input.Limits,
-		Logger: b.log,
-	})
-	if err != nil {
-		return err
-	}
+	defer func() { _ = open.close() }()
 
 	kind := api.SourceConnected
-	if *bound {
+	if b.bound {
 		kind = api.SourceReconnected
 	}
-	*bound = true
+	b.bound = true
 	b.emit(api.SourceEvent{Kind: kind, At: b.options.Clock.Now(), Detail: b.input.Address.String()})
 	b.log.Info("bound the input")
 
-	return b.read(ctx, conn, session)
+	return b.produce(ctx, open)
 }
 
-// read is the branch's hot loop: one datagram in, access units out.
+// produce is the branch's hot loop: whatever the transport has, out as access
+// units.
 //
-// Reading and demuxing in one goroutine is deliberate. Splitting them would buy a
-// queue between two steps that are both cheap, and the parallelism that matters is
-// already there: N branches are N goroutines, so one input's parser work never
-// delays another's.
-func (b *branch) read(ctx context.Context, conn *net.UDPConn, session *demux.Session) error {
-	buffer := make([]byte, readBufferSize)
-
+// Producing and forwarding in one goroutine is deliberate. Splitting them would
+// buy a queue between two steps that are both cheap, and the parallelism that
+// matters is already there: N branches are N goroutines, so one input's parser
+// work never delays another's.
+func (b *branch) produce(ctx context.Context, open session) error {
 	var units []api.MediaUnit
 	for {
-		read, _, err := conn.ReadFromUDP(buffer)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("ingest: reading %s: %w", b.input.Address, err)
+		if ctx.Err() != nil {
+			// A cancelled producer reports no error: the supervisor cancelled
+			// the pipeline to stop the channel, and run must not turn that into
+			// a SourceLost with a rebind behind it.
+			return nil
 		}
-		arrival := b.options.Clock.Now()
-		if bits, packets, ready := b.rate.observe(read, arrival); ready {
-			b.report.IngestRate(b.input.Name, bits, packets, arrival)
-		}
-
 		units = units[:0]
-		for _, datagram := range b.depacketize(buffer[:read], arrival) {
-			b.demux(session, datagram, arrival, &units)
+		if err := open.produce(ctx, &units); err != nil {
+			return err
 		}
-		b.report.QueueDepth(b.options.Edge, b.window.depth()+session.Buffered())
+		b.report.QueueDepth(b.options.Edge, open.depth())
 
 		for _, unit := range units {
 			select {
@@ -421,62 +598,31 @@ func (b *branch) read(ctx context.Context, conn *net.UDPConn, session *demux.Ses
 	}
 }
 
-// depacketize turns one datagram into the transport-stream payloads it carried,
-// which for RTP means stripping the header and passing the result through the
-// bounded reorder window.
-func (b *branch) depacketize(datagram []byte, arrival time.Time) [][]byte {
-	if b.input.Address.Transport != TransportRTP {
-		// Plain UDP carries no sequence number, so there is nothing to reorder by
-		// and nothing to count here: the demuxer's continuity counters are the
-		// only evidence of loss, and they are one layer down.
-		return [][]byte{datagram}
-	}
-
-	packet, err := Depacketize(datagram)
+// tsSession wraps one datagram reader in the transport-stream half every
+// datagram transport shares: the demux session, built fresh per bind so the
+// state a poison datagram corrupted does not survive a redial.
+func (b *branch) tsSession(reader datagramReader) (session, error) {
+	demuxer, err := demux.New(demux.Options{
+		Input:  b.input.Name,
+		Tracks: b.input.Tracks,
+		Limits: b.input.Limits,
+		Logger: b.log,
+	})
 	if err != nil {
-		b.report.Dropped(b.options.Edge, 1)
-		b.once("not-rtp", "a datagram on this input is not an RTP packet", "error", err)
-		return nil
+		_ = reader.Close()
+		return nil, err
 	}
-	if packet.PayloadType != RTPPayloadTypeMP2T {
-		b.report.Dropped(b.options.Edge, 1)
-		b.once("payload-type", "this input's RTP payload type is not MPEG-2 transport stream",
-			"type", packet.PayloadType, "want", RTPPayloadTypeMP2T)
-		return nil
-	}
-	b.observeRTPJitter(packet.Timestamp, arrival)
-
-	released, lost, recovered := b.window.add(packet.Sequence, packet.Payload)
-	b.report.Dropped(b.options.Edge, lost)
-	b.report.Reordered(b.input.Name, recovered)
-	return released
+	return &tsSession{branch: b, reader: reader, demux: demuxer}, nil
 }
 
-// observeRTPJitter is RFC 3550's smoothed interarrival-jitter estimator. Transit
-// is measured in the RTP clock domain so sender pacing and receiver arrival are
-// compared without treating the RTP timestamp as media presentation time.
-func (b *branch) observeRTPJitter(timestamp uint32, arrival time.Time) {
-	if b.haveRTPTransit {
-		// Relative deltas are equivalent to subtracting two transit values and
-		// avoid converting an epoch-sized Unix timestamp into 90 kHz ticks. The
-		// int32 subtraction is the RTP timestamp's wrap-aware distance.
-		arrivalDelta := float64(arrival.Sub(b.rtpArrival)) * float64(RTPClockRate) / float64(time.Second)
-		timestampDelta := float64(int32(timestamp - b.rtpTimestamp))
-		delta := arrivalDelta - timestampDelta
-		if delta < 0 {
-			delta = -delta
-		}
-		b.rtpJitter += (delta - b.rtpJitter) / 16
-		b.report.IngestJitter(b.input.Name,
-			time.Duration(b.rtpJitter*float64(time.Second)/float64(RTPClockRate)))
-	}
-	b.rtpArrival = arrival
-	b.rtpTimestamp = timestamp
-	b.haveRTPTransit = true
-}
-
-// demux feeds one datagram's packets, counting what it could not use.
-func (b *branch) demux(session *demux.Session, datagram []byte, arrival time.Time, units *[]api.MediaUnit) {
+// demuxDatagram feeds one datagram's packets, counting what it could not use.
+//
+// It is the branch's and not a reader's, because it is what every datagram
+// transport does with a payload once it has one: the readers differ in how a
+// datagram is obtained and agree completely about what it contains.
+func (b *branch) demuxDatagram(
+	session *demux.Session, datagram []byte, arrival time.Time, units *[]api.MediaUnit,
+) {
 	transport, err := packets(datagram)
 	if err != nil {
 		b.report.Dropped(b.options.Edge, 1)
@@ -586,29 +732,35 @@ func (b *branch) emit(event api.SourceEvent) {
 // honest reading of "what is this edge holding": one per branch is the trunk
 // keeping up, and N sustained is the write chain being the bottleneck rather than
 // the network.
-func merge(ctx context.Context, branches []*branch, out chan<- api.MediaUnit, to report, edge string) {
+func merge(ctx context.Context, legs []leg, out chan<- api.MediaUnit, to report, edge string) {
 	var (
 		forwarding sync.WaitGroup
 		waiting    atomic.Int64
 	)
-	for _, each := range branches {
+	for _, each := range legs {
 		forwarding.Add(1)
-		go func(b *branch) {
+		go func(l leg) {
 			defer forwarding.Done()
 			// The trunk edge forwards values it does not parse, so the defect
 			// this contains is not an input one: it is the injected Reporter,
 			// somebody else's code called on the media path. A monitoring bug
 			// must cost metrics, never the node (guard.go).
-			if err := guarded("the trunk edge for "+b.input.Name, func() {
-				forwardBranch(ctx, b, out, to, edge, &waiting)
+			if err := guarded("the trunk edge for "+l.name, func() {
+				forwardLeg(ctx, l, out, to, edge, &waiting)
 			}); err != nil {
-				b.log.Error("the trunk edge stopped", "error", err)
-				// The branch owns b.out and is still sending into it, so the
+				l.log.Error("the trunk edge stopped", "error", err)
+				// The source owns the channel it is still sending into, so the
 				// receive has to continue even though the forwarding has
-				// stopped. Abandoning it would leave the branch blocked on a
+				// stopped. Abandoning it would leave the source blocked on a
 				// send nobody takes, which is the one way to turn a contained
 				// panic back into the wedged channel it was contained to avoid.
-				for range b.out {
+				//
+				// The source is closed too, because this leg is over and a
+				// transport nobody is reading is a socket nobody is reading.
+				// api.IngestSource.Close is idempotent for exactly this path:
+				// the ordinary teardown will reach it again.
+				_ = l.source.Close()
+				for range l.units {
 				}
 			}
 		}(each)
@@ -619,19 +771,19 @@ func merge(ctx context.Context, branches []*branch, out chan<- api.MediaUnit, to
 	}
 }
 
-// forwardBranch is one branch's half of the trunk edge, lifted out of merge so
+// forwardLeg is one source's half of the trunk edge, lifted out of merge so
 // the guard there has a named function to call rather than a closure spanning
 // the whole loop body.
-func forwardBranch(
-	ctx context.Context, b *branch, out chan<- api.MediaUnit, to report, edge string, waiting *atomic.Int64,
+func forwardLeg(
+	ctx context.Context, l leg, out chan<- api.MediaUnit, to report, edge string, waiting *atomic.Int64,
 ) {
-	for unit := range b.out {
+	for unit := range l.units {
 		if edge != "" {
 			to.QueueDepth(edge, int(waiting.Add(1)))
 		}
 		select {
 		case <-ctx.Done():
-			// Drain rather than return: the branch owns its channel and closes
+			// Drain rather than return: the source owns its channel and closes
 			// it, and abandoning the receive would leave it blocked on a send
 			// nobody takes.
 		case out <- unit:

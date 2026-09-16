@@ -1,0 +1,39 @@
+// The other SRT direction: the node dials out (ING-4).
+//
+// This is `hack/live/srt.cue.tmpl` turned around and it exists because the two
+// modes are opposite deployments, not two settings of one. There is **no
+// `listeners.srt` block here at all** — a caller binds nothing — so the port
+// `@SRT_PORT@` names is bound by the *feeder*, which is an SRT listener that
+// ffmpeg holds, and the node dials it from the branch's ordinary redial loop.
+// The harness's enforced feed-first order is therefore the right one for this
+// template and inverted for the other.
+//
+// Its lane is the narrow one: that the direction works, that the payload reaches
+// the same demuxer, and that a peer going away is still a SourceLost. Everything
+// measured about *what* SRT changes downstream — the disconnect beating the
+// starvation path, the byte-identity against a UDP replay — is measured on the
+// listener template, because a contribution deployment is a listener and
+// measuring the same thing twice in two templates is two things to keep in step.
+//
+// The grid is the listener template's, so the two lanes' segments are
+// comparable and neither has a timing argument of its own.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: hi: {
+		address: {transport: "srt", mode: "caller", host: "127.0.0.1", port: @SRT_PORT@}
+		tracks: [
+			{name: "v1080", kind: "video", bandwidth: 3000000},
+			{name: "a-main", kind: "audio", bandwidth: 128000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+	filler: lossTimeout: "10s"
+}

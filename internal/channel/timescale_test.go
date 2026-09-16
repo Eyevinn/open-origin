@@ -1,0 +1,74 @@
+package channel
+
+import (
+	"testing"
+
+	"github.com/Eyevinn/fluxpackr/internal/config"
+
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+)
+
+// The stage holds one SourceTimescale for the whole channel, so what reaches it
+// is the timescale the channel's inputs agree on. The loader is what makes
+// "agree" true (internal/config's checkTimescales); this is the reading that
+// carries the agreed value, and the fallback for a channel with no inputs at
+// all, which has no transport to ask.
+func TestTheStageTakesItsSourceTimescaleFromTheChannelsInputs(t *testing.T) {
+	for _, each := range []struct {
+		name  string
+		specs []ingest.InputSpec
+		want  int64
+	}{
+		{
+			name:  "no inputs at all falls back to the transport-stream clock",
+			specs: nil,
+			want:  timing.MPEG2TSTimescale,
+		},
+		{
+			name:  "the transport-stream readers",
+			specs: []ingest.InputSpec{{Name: "hi", Timescale: 90000}, {Name: "lo", Timescale: 90000}},
+			want:  90000,
+		},
+		{
+			name: "a millisecond producer is carried and not defaulted away",
+			// What #157's eRTMP reader declares. Nothing in this build can
+			// produce it yet, which is exactly why it is asserted here: the
+			// plumbing has to carry a value it has never seen.
+			specs: []ingest.InputSpec{{Name: "publish", Timescale: 1000}},
+			want:  1000,
+		},
+		{
+			name:  "a transport with no reader contributes no reading",
+			specs: []ingest.InputSpec{{Name: "future", Timescale: 0}},
+			want:  timing.MPEG2TSTimescale,
+		},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			if got := sourceTimescale(each.specs); got != each.want {
+				t.Fatalf("sourceTimescale = %d, want %d", got, each.want)
+			}
+		})
+	}
+}
+
+// inputs() is the one construction site, so it is the one place the transport's
+// timescale is read — an operator's document never carries the field.
+func TestEveryInputSpecLeavesTheConstructionSiteCarryingItsTimescale(t *testing.T) {
+	cfg := socketConfig(15000)
+	cfg.Inputs["standby"] = config.Input{
+		Address: config.Address{Transport: "rtp", Host: "127.0.0.1", Port: 15002},
+		Tracks:  cfg.Inputs["main"].Tracks,
+	}
+	specs := inputs(cfg)
+	if len(specs) == 0 {
+		t.Fatal("the fixture declares no inputs")
+	}
+	for _, spec := range specs {
+		want := ingest.SourceTimescale(spec.Address.Transport)
+		if spec.Timescale != want {
+			t.Errorf("input %s declares timescale %d, want %d for transport %q",
+				spec.Name, spec.Timescale, want, spec.Address.Transport)
+		}
+	}
+}

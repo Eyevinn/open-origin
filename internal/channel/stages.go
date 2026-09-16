@@ -2,7 +2,6 @@ package channel
 
 import (
 	"log/slog"
-	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,9 +183,10 @@ func Stages(o Options) hub.Stages {
 		// merge a bounded window may drop with gap accounting, and below it
 		// dropping is forbidden, so the trunk's counter is an assertion that stays
 		// at zero rather than a measurement.
+		specs := inputs(stage.Config)
 		source := ingest.Composite(ingest.CompositeOptions{
 			Channel:   stage.ID,
-			Inputs:    inputs(stage.Config),
+			Inputs:    specs,
 			Clock:     stage.Clock,
 			Heartbeat: stage.Config.HeartbeatInterval.Duration(),
 			Report:    report,
@@ -210,6 +210,7 @@ func Stages(o Options) hub.Stages {
 			Tracks:          declaredTracks(stage.Config),
 			SegmentDuration: stage.Config.SegmentDuration.Duration(),
 			ChunkDuration:   stage.Config.ChunkDuration.Duration(),
+			SourceTimescale: sourceTimescale(specs),
 			Window:          stage.Config.Window.Duration(),
 			Classification:  classificationPolicy(stage.Config),
 			StartPolicy:     stage.Config.StartPolicy,
@@ -345,18 +346,56 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 		input := cfg.Inputs[name]
 		specs = append(specs, ingest.InputSpec{
 			Name: name,
-			Address: ingest.Address{
-				Transport:    input.Address.Transport,
-				Host:         input.Address.Host,
-				Port:         input.Address.Port,
-				Interface:    input.Address.Interface,
-				AllowSources: input.Address.AllowSources,
-			},
-			Tracks: bindings(input),
-			Limits: demux.DefaultLimits(),
+			// Every routing field of every transport, through the one
+			// translation ingestAddress is (below). They are copied in one
+			// place rather than by each transport's task because three tasks
+			// each adding a field to one literal is three tasks queueing on
+			// one line — and because the message that names a declared
+			// address renders it from the same value, which is how the two
+			// came to disagree before ingestAddress existed.
+			//
+			// What is deliberately *not* copied is any credential. An SRT
+			// passphrase and an eRTMP stream key are #SecretRefs in the
+			// document and the composition root resolves them for the
+			// transport that needs one; ingest.Address carries none, which is
+			// what makes its String() safe in a log line and in
+			// api.SourceInfo.Endpoint with no redaction pass to remember
+			// (OPS-5).
+			Address: ingestAddress(input.Address),
+			Tracks:  bindings(input),
+			Limits:  demux.DefaultLimits(),
+			// The transport's timescale, read here because this is the one
+			// place an InputSpec is built. It is never the operator's: a
+			// document able to declare it would be a document able to tell
+			// the stage that a 90 kHz feed counts in milliseconds.
+			Timescale: ingest.SourceTimescale(input.Address.Transport),
 		})
 	}
 	return specs
+}
+
+// sourceTimescale is the one timescale the anchoring stage counts inbound
+// timestamps in, taken off the inputs that will feed it.
+//
+// The stage holds one value and a channel may bind N inputs, so this reads the
+// first input that has an answer rather than reconciling them: making them
+// agree is the loader's job (internal/config's checkTimescales refuses a channel
+// whose inputs disagree, by name), and a disagreement that reached here would
+// already be a document the loader let through.
+//
+// Two cases fall back to the transport-stream clock, which is also
+// timing.StageOptions.SourceTimescale's own default, so this function changes
+// nothing about them. A channel with no inputs has no transport to ask — it is a
+// node being set up, and it opens no Configuration anyway. A transport with no
+// reader in this build reports zero, and the loader refuses such a document
+// before a stage is ever built ("declared, not built").
+func sourceTimescale(specs []ingest.InputSpec) int64 {
+	for _, spec := range specs {
+		if spec.Timescale > 0 {
+			return spec.Timescale
+		}
+	}
+	return timing.MPEG2TSTimescale
 }
 
 // bindings is one input's declared tracks as the demux matches them: by kind, with
@@ -426,8 +465,42 @@ func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 // address renders an input's address the way a log line and a rejection reason
 // want it. It is this package's rendering rather than internal/ingest's because a
 // channel can be rejected before a source is ever built.
-func address(a config.Address) string {
-	return a.Transport + "://" + net.JoinHostPort(a.Host, strconv.Itoa(a.Port))
+// address is how a declared input is named in the one message that names it: the
+// start-deadline defect, which tells an operator which address produced nothing.
+//
+// It renders through ingest.Address.String() and no longer has a rendering of
+// its own. The private one it replaced predated per-transport rendering and was
+// wrong for three of the five transports the schema now has: a listener-mode
+// SRT input, an eRTMP publish and a CMAF-Ingest POST each declare a routing key
+// and no host or port, so `host:port` came out as ":0" and a channel whose
+// eRTMP encoder never arrived reported "no input at ertmp://:0" — an address the
+// operator cannot find in their document because it is not in it. `4ad96a8`
+// added the per-transport rendering for exactly that reason and this was the
+// second renderer it did not know about. Measured on a real node, 2026-09-15,
+// while bringing up the eRTMP door.
+//
+// One renderer and not two is the point rather than a tidy-up: both call sites
+// now build the same ingest.Address from the same fields, so a sixth transport
+// is rendered correctly in this message by being rendered correctly once.
+func address(a config.Address) string { return ingestAddress(a).String() }
+
+// ingestAddress is the one translation from the document's address to the
+// reader's, shared by the InputSpec every channel is built from and by the
+// message above. A second copy of this mapping is how the two came to disagree.
+func ingestAddress(a config.Address) ingest.Address {
+	return ingest.Address{
+		Transport:    a.Transport,
+		Host:         a.Host,
+		Port:         a.Port,
+		Interface:    a.Interface,
+		AllowSources: a.AllowSources,
+		Mode:         a.Mode,
+		StreamID:     a.StreamID,
+		Latency:      a.Latency.Duration(),
+		App:          a.App,
+		Republish:    a.Republish,
+		Path:         a.Path,
+	}
 }
 
 // kindOf maps the declared kind onto internal/paramsets'.

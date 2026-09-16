@@ -719,6 +719,58 @@ are derived from that one number rather than invented beside it.
 climbing past 30 s, expect [A8](#a8-implausible-timestamps) next, and expect the affected track to
 go missing when it fires.
 
+**The rate beside the distance.** `fluxpackr_ingest_clock_skew_seconds` is one reading: how far this
+track's media time currently sits from its arrival time. The rule above argues that "a drifting
+clock drifts steadily", which is a statement about the *slope* — and the slope is a different
+series, with no alert rule of its own on purpose (see the noise floor below):
+
+`fluxpackr_ingest_clock_skew_ppm{channel,track}` is signed, positive for a source clock faster than
+this node's, and measured over a bounded window of 1024 inter-frame steps — 41 s at 25 fps, 17 s at
+60. **Video tracks only**, and read as a trend rather than against a threshold: the window's
+endpoint is the arrival stamp of a variable-size access unit, which on a 1.2 Mbit/s feed is worth
+hundreds of ppm on its own, so a reading of a few hundred is this series' floor and not a skew. A
+multiplexed audio track has no reading at all, because its arrival stamps are the mux's
+interleaving — measured between 11 000 and 38 000 ppm on a feed whose clock was 50 ppm fast.
+
+Read the two together:
+
+| seconds | ppm | What it is |
+|---|---|---|
+| climbing | steady, inside a few hundred | a free-running encoder clock. Expected, absorbed, and not a ticket — see below |
+| climbing | climbing with it | the encoder's clock is not merely fast but coming loose. NTP on the encoder |
+| large, flat | ~0 | a one-off offset, not drift: an encoder that started its timeline in the wrong place, or a feed being replayed |
+| moving | very large (10⁴ and up) | not a clock at all — a capture being replayed faster than real time, or a post-stall catch-up |
+
+**A drifting clock costs content, not boundaries.** Within ±1000 ppm the channel absorbs the drift
+one frame at a time rather than moving the grid (TIME-5, ADR-0008): it drops a frame when the source
+clock is fast and pads one when it is slow, counted per track and per direction as
+
+```promql
+rate(fluxpackr_drift_corrections_total[1h])
+```
+
+One correction is owed per frame of accumulated drift, so the count over a window is that window's
+seconds times the ppm above times the frame rate — 50 ppm on a 25 fps channel is about four and a
+half corrections an hour. A count climbing faster than that arithmetic is not drift. `direction` is
+closed at `drop` and `pad`.
+
+Every declared track is corrected, audio included, at *its own* frame duration — so an audio track
+takes roughly twice a 25 fps video track's count, because a 1024-sample AAC frame is 21 ms against
+40. Audio has no ppm reading of its own (above), and does not need one: the clock being corrected
+for is the input's, read off the anchoring video track.
+
+What the corrections buy is that **nothing else moves**: `fluxpackr_reanchors_total` stays flat, no
+`EXT-X-DISCONTINUITY` or DASH Period appears, no position is concealed, and
+`fluxpackr_segments_refused_total` and `fluxpackr_pts_implausible_total` stay at zero. So a
+`drift_corrections_total` that climbs while those stay flat is the channel working, and needs no
+action. What needs action is the seconds gauge above reaching 5 s, which no amount of correction
+prevents — a correction changes the content, not the encoder's timestamps.
+
+Past ±1000 ppm nothing is corrected, because a clock that far out is not a clock this mechanism can
+keep up with: one correction pays for one frame, and an order of magnitude past that bound the drift
+outruns the frames available to pay with. Such a channel walks steadily into the clamp and is this
+alarm's business rather than TIME-5's.
+
 ### A17 audio video drift
 
 ```promql

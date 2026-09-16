@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -140,6 +141,115 @@ func drainOnly(t *testing.T, deadline time.Duration) *config.Config {
 			DrainTimeout: config.Duration(deadline),
 		},
 	}
+}
+
+// TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt is the whole of
+// what this epic ships for the doors (m3-contribution AD-4), read from the
+// composition root: a document that declares listeners.rtmp gets the port held,
+// nothing answering on it, one log line saying why, and the port back when the
+// node drains.
+//
+// The log line is the observable that matters most, because from outside the
+// process a bound port nothing serves and a node that is broken look the same.
+// One line per door per start is the cadence: per connection would be a line an
+// encoder could flood, and once per process would not say which door. It is
+// counted rather than merely found, because "logs once" is the claim.
+//
+// The drain is the other half and is why this test lives in this file. A
+// contribution door stops accepting in the delivery phase
+// (output.Listeners.DrainDelivery), so the supervised drain the composition root
+// runs is what gives an operator their port back — and a door still held by a
+// node that has finished draining is a port the node started in its place
+// cannot have.
+func TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt(t *testing.T) {
+	var log bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+
+	// The door this test declares is listeners.cmafIngest and not
+	// listeners.rtmp, because the claim below is about a door this build has no
+	// *reader* for — and since #157 the RTMP door has one, so on that door
+	// readerImplemented reads true and the line means the opposite of what this
+	// test was written to assert. CMAF-Ingest is the remaining door with no
+	// reader; #158 inherits this same move when it lands one.
+	cfg := drainOnly(t, 5*time.Second)
+	cfg.Listeners.CMAFIngest = &config.CMAFIngestListenerConfig{
+		IngestDoorConfig: config.IngestDoorConfig{
+			ListenerConfig: config.ListenerConfig{
+				Host:              "127.0.0.1",
+				Port:              0,
+				ReadHeaderTimeout: config.Duration(5 * time.Second),
+				IdleTimeout:       config.Duration(10 * time.Second),
+			},
+		},
+	}
+
+	// Both engines are nil, because what is being tested is a declared door
+	// with nothing serving it. That state is no longer reachable through serve
+	// — every transport the schema carries now has a reader and the
+	// composition root gives every declared door its engine — so it is reached
+	// here by handing ingestDoors nothing, which is exactly what a composition
+	// root that forgot a door would do.
+	doors := ingestDoors(cfg.Listeners, nil, nil, logger)
+	if len(doors) != 1 || doors[0].Name != "cmafIngest" {
+		t.Fatalf("ingestDoors() = %+v, want one door named cmafIngest", doors)
+	}
+	if doors[0].Handler != nil || doors[0].Accept != nil {
+		t.Error("the cmafIngest door was handed an engine; no transport has registered one, and a " +
+			"door with an engine nothing implements would answer requests from nowhere")
+	}
+	if got := strings.Count(log.String(), "no transport answers on it"); got != 1 {
+		t.Errorf("the start said the door is unserved %d times, want exactly once:\n%s", got, log.String())
+	}
+	if !strings.Contains(log.String(), "door=cmafIngest") {
+		t.Errorf("the line does not name the door, so an operator with two cannot tell which:\n%s", log.String())
+	}
+	// The registry's answer, which is the fact an operator can act on. It reads
+	// true now that CMAF-Ingest's reader has landed, and that is the more
+	// useful line of the two: a door with no engine on a build that *does*
+	// implement the transport is a composition-root defect rather than a
+	// feature that has not shipped, and the two are what an operator has to
+	// tell apart.
+	if !strings.Contains(log.String(), "readerImplemented=true") {
+		t.Errorf("the line does not carry the registry's answer:\n%s", log.String())
+	}
+
+	listeners, err := output.Bind(output.BindOptions{
+		Listeners: cfg.Listeners,
+		Control:   http.NewServeMux(),
+		Public:    http.NewServeMux(),
+		Ingest:    doors,
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- listeners.Serve() }()
+
+	addr := listeners.IngestAddrs()[0].Addr
+	if held, err := net.Listen("tcp", addr); err == nil {
+		_ = held.Close()
+		t.Fatalf("the declared door reports %s and holds nothing", addr)
+	}
+
+	shutdown := supervision{
+		logger:    logger,
+		clock:     timing.SystemClock{},
+		configs:   config.NewStore(cfg),
+		readiness: &monitor.Readiness{},
+		channels: hub.New(hub.Options{Config: cfg, Clock: timing.SystemClock{},
+			Logger: slog.New(slog.DiscardHandler), Stages: noStages}),
+		listeners: listeners,
+		served:    served,
+	}
+	if err := shutdown.drain(); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	released, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("the contribution door still holds %s after the node drained: %v", addr, err)
+	}
+	_ = released.Close()
 }
 
 // TestAnOverrunBehindAnOverrunIsStillReported is the other half of one deadline

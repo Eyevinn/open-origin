@@ -38,7 +38,24 @@ import (
 // for readiness. A caller that cannot express its wait as an observe function
 // is missing evidence, not missing a longer sleep.
 
-type Ports struct{ Control, Public, Hi, Mid, Lo, RelayHi, RelayMid, RelayLo int }
+// Ports is one scenario's port set: the node's two listeners, the three input
+// ports it reads media on, the three relay ports the PTS taps forward from —
+// and the three contribution doors (m3-contribution AD-4).
+//
+// The doors are reserved for every scenario and named by only the templates
+// that declare one, which is the same bargain INPUT_MID_PORT and INPUT_LO_PORT
+// are already on: reserving costs one socket per door per scenario and closes
+// the window #58 was about, while nodeOwnedPorts below is what decides which
+// of them are handed to the node.
+//
+// SRT is a **UDP** port and comes from the datagram pool: the SRT door is a
+// UDP socket with its own encryption (m3-contribution AD-4), not a TCP one.
+// eRTMP and CMAF-Ingest are TCP and come from the stream pool.
+type Ports struct {
+	Control, Public, Hi, Mid, Lo, RelayHi, RelayMid, RelayLo int
+
+	SRT, RTMP, CMAFIngest int
+}
 
 type Process struct {
 	name string
@@ -77,10 +94,61 @@ type Harness struct {
 	configPath                                         string
 	multicastGroup, multicastLocal, multicastInterface string
 	rtp                                                bool
-	taps                                               map[string]*udpPTSTap
-	reservation                                        *portReservation
-	nodePorts                                          []int
-	closed                                             bool
+
+	// drift marks the scenario whose feed is tsfeed pacing a long capture at a
+	// deliberate source-clock skew (TIME-5's lanes). It is a template flag for
+	// the reason rtp is: the feed command is a different program, not a
+	// different argument to the same one.
+	drift bool
+
+	// srtListener and srtCaller mark the two SRT scenarios, and they are two
+	// flags rather than one because the direction decides which side binds and
+	// therefore which side has to start first (startSRTFeed).
+	//
+	// srtListener is the node holding the socket: `listeners.srt` binds it and
+	// ffmpeg dials in as a caller, so the **node** starts first and the enforced
+	// feed-then-origin order is inverted for this one scenario — the same
+	// exception coldStart already makes, for a different reason.
+	//
+	// srtCaller is ffmpeg holding it: the node's input dials out, so the feeder
+	// starts first exactly as every UDP scenario's does, and the port named by
+	// @SRT_PORT@ is bound by the feeder rather than by the node.
+	srtListener, srtCaller bool
+
+	// srtIdentity is the byte-identity scenario: one node, two channels, and
+	// one ffmpeg replaying a committed capture with `-c copy` to an SRT output
+	// and a UDP one. The node is a listener here too, so it starts first for
+	// srtListener's reason — but its feeder is a different command, its
+	// streamid names a different route, and its door carries no key, so it is
+	// its own flag rather than a case inside that one.
+	srtIdentity bool
+
+	// rtmpPublish marks the scenario whose feed is ffmpeg publishing to the
+	// node's own RTMP door (ING-5). It is a template flag for the reason
+	// srtListener is one: the feed command is a different program with a
+	// different URL, not a different argument to the same one. There is only
+	// one shape of it, because an Enhanced RTMP publisher always dials — so the
+	// node is always the side that binds and the feed always starts second.
+	rtmpPublish bool
+
+	// cmafIngestPost marks the scenario whose feed POSTs CMAF objects at the
+	// node's own CMAF-Ingest door (ING-14). It is a template flag for
+	// rtmpPublish's reason and it has rtmpPublish's shape: an encoder always
+	// dials, so the node is always the side that binds and the feed always
+	// starts second.
+	//
+	// It is the one door whose feeder this repository *ships*: hack/cmafposter,
+	// rather than ffmpeg, because task #159's two-node lane needs one poster
+	// feeding two nodes. The lane runs ffmpeg's dash muxer at the same door as
+	// its second feeder (see cmafIngestFFmpegArgs), which is what makes the
+	// receiver's two accepted POST shapes both measured rather than one
+	// measured and one asserted.
+	cmafIngestPost bool
+
+	taps        map[string]*udpPTSTap
+	reservation *portReservation
+	nodePorts   []int
+	closed      bool
 
 	// movingCounters and allowedWarnings are what this scenario declares to the
 	// teardown sweep; quiet_live_test.go owns both and the reason they are
@@ -123,6 +191,29 @@ type feedChoice struct {
 	// A name this build of ffmpeg does not have is a failure here rather than a
 	// substitution, for videoEncoder's own stated reason.
 	videoEncoder string
+
+	// driftPPM is the source-clock skew, in parts per million, the drift
+	// template's feeder paces at: positive for a fast source clock. Zero is a
+	// feeder at the file's own mux rate, which is every other scenario.
+	//
+	// It is pinned per harness rather than read from the environment for
+	// feedChoice's stated reason: this suite runs several harnesses at once and
+	// a process-wide variable would silently skew the feed of the scenarios
+	// beside this one.
+	driftPPM float64
+
+	// driftSeconds is how long the drift feeder's plan runs. The feeder exits
+	// when it elapses and prints its own datagram count and wall time, which is
+	// where the lane's *realised* ppm comes from — time.sleep at this ~7 ms
+	// period accumulates, so the number asked for is not the number delivered.
+	driftSeconds int
+
+	// driftFeed is the path of the long, 1.5 Mbit/s transport stream the drift
+	// feeder paces. It is an argument rather than a constant because the file
+	// is a lane input and not a fixture: an hour of media at the mux rate
+	// tsfeed assumes is ~700 MB, which is not something to commit, so the lane
+	// generates it once and names it here (see the lane's own comment).
+	driftFeed string
 
 	// audio replaces the `-c:a aac -b:a 96k` every leg otherwise carries. It is
 	// the whole audio half of the command, so a scenario pinning it states the
@@ -217,19 +308,22 @@ func reservePorts(t *testing.T) *portReservation {
 	t.Helper()
 	portHandover.Lock()
 	defer portHandover.Unlock()
-	r := &portReservation{tcp: make(map[int]net.Listener, 2), udp: make(map[int]*net.UDPConn, 6), sinks: map[int]chan struct{}{}}
-	control := make([]int, 0, 2)
-	for range 2 {
+	r := &portReservation{tcp: make(map[int]net.Listener, 4), udp: make(map[int]*net.UDPConn, 7), sinks: map[int]chan struct{}{}}
+	// Four stream ports: control, public, and the two TCP contribution doors.
+	stream := make([]int, 0, 4)
+	for range 4 {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		port := listener.Addr().(*net.TCPAddr).Port
 		r.tcp[port] = listener
-		control = append(control, port)
+		stream = append(stream, port)
 	}
-	datagram := make([]int, 0, 6)
-	for range 6 {
+	// Seven datagram ports: the three inputs, the three relays, and the SRT
+	// door.
+	datagram := make([]int, 0, 7)
+	for range 7 {
 		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 		if err != nil {
 			t.Fatal(err)
@@ -238,7 +332,12 @@ func reservePorts(t *testing.T) *portReservation {
 		r.udp[port] = socket
 		datagram = append(datagram, port)
 	}
-	r.ports = Ports{control[0], control[1], datagram[0], datagram[1], datagram[2], datagram[3], datagram[4], datagram[5]}
+	r.ports = Ports{
+		Control: stream[0], Public: stream[1],
+		Hi: datagram[0], Mid: datagram[1], Lo: datagram[2],
+		RelayHi: datagram[3], RelayMid: datagram[4], RelayLo: datagram[5],
+		SRT: datagram[6], RTMP: stream[2], CMAFIngest: stream[3],
+	}
 	return r
 }
 
@@ -383,7 +482,15 @@ func (h *Harness) nodeOwnedPorts(template []byte) []int {
 	for _, input := range []struct {
 		placeholder string
 		port        int
-	}{{"INPUT_HI_PORT", h.ports.Hi}, {"INPUT_MID_PORT", h.ports.Mid}, {"INPUT_LO_PORT", h.ports.Lo}} {
+	}{
+		{"INPUT_HI_PORT", h.ports.Hi}, {"INPUT_MID_PORT", h.ports.Mid}, {"INPUT_LO_PORT", h.ports.Lo},
+		// The three contribution doors. A door is node-owned in exactly the
+		// same sense an input port is — the rendered document tells the node to
+		// bind it — so a template that declares one has to hand it over, and
+		// one that does not must keep the reservation rather than leave the
+		// number in the kernel's pool for the length of the test (#58).
+		{"SRT_PORT", h.ports.SRT}, {"RTMP_PORT", h.ports.RTMP}, {"CMAF_INGEST_PORT", h.ports.CMAFIngest},
+	} {
 		if bytes.Contains(template, []byte(input.placeholder)) {
 			ports = append(ports, input.port)
 		}
@@ -402,6 +509,18 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	h := &Harness{t: t, tmp: t.TempDir(), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
 	h.choice = choice
 	h.rtp = template == "rtp"
+	h.drift = template == "drift"
+	// The two SRT shapes, and they are separate booleans rather than one
+	// because the *direction* decides which side binds and therefore which side
+	// has to start first (see startSRTFeed).
+	h.srtListener = template == "srt"
+	h.srtCaller = template == "srt-caller"
+	// Enhanced RTMP has one shape and not two: a publisher always dials, so
+	// the node is always the side that binds and the feed always starts after
+	// it — the same order as SRT listener mode and for the same reason.
+	h.rtmpPublish = template == "rtmp"
+	h.cmafIngestPost = template == "cmaf-ingest"
+	h.srtIdentity = template == "srt-identity"
 	if template == "multicast" {
 		h.multicastLocal = os.Getenv("LIVE_MULTICAST_LOCALADDR")
 		var resolveErr error
@@ -434,7 +553,7 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 		h.nodePorts = h.nodeOwnedPorts(body)
 		h.controlBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Control)
 		h.publicBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Public)
-		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconv.Quote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface}
+		replacements := map[string]string{"CONTROL_PORT": fmt.Sprint(h.ports.Control), "PUBLIC_PORT": fmt.Sprint(h.ports.Public), "INPUT_HI_PORT": fmt.Sprint(h.ports.Hi), "INPUT_MID_PORT": fmt.Sprint(h.ports.Mid), "INPUT_LO_PORT": fmt.Sprint(h.ports.Lo), "SEGDIR": strconv.Quote(h.tmp), "MULTICAST_GROUP": h.multicastGroup, "MULTICAST_INTERFACE": h.multicastInterface, "SRT_PORT": fmt.Sprint(h.ports.SRT), "RTMP_PORT": fmt.Sprint(h.ports.RTMP), "CMAF_INGEST_PORT": fmt.Sprint(h.ports.CMAFIngest)}
 		rendered, renderErr := RenderTemplate(body, replacements)
 		if renderErr != nil {
 			t.Fatal(renderErr)
@@ -442,7 +561,37 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 		if err := os.WriteFile(configPath, rendered, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if template != "multicast" && !h.rtp {
+		if h.srtListener {
+			// The SRT door's pre-shared key, written where the rendered
+			// document points at it and before the node starts — a #SecretRef
+			// is resolved once, at bind, so a file that arrived later would be
+			// a startup failure rather than a late success.
+			//
+			// With a trailing newline **on purpose**: that is what a secret
+			// mount writes, and config.ResolveSecret trims it for a file
+			// reference precisely so a passphrase that differs from the peer's
+			// by a "\n" cannot fail in the least diagnosable way there is.
+			if err := os.WriteFile(filepath.Join(h.tmp, "srt-passphrase"),
+				[]byte(srtLanePassphrase+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if h.rtmpPublish {
+			// The RTMP door's stream key, on the same rule as the SRT
+			// passphrase above: written where the rendered document points at
+			// it and before the node starts, because a #SecretRef is resolved
+			// at bind and a file that arrived later would be a startup failure
+			// rather than a late success. With a trailing newline on purpose —
+			// that is what a secret mount writes, and config.ResolveSecret
+			// trims it for a file reference precisely so a credential off by a
+			// "\n" cannot fail in the least diagnosable way there is.
+			if err := os.WriteFile(filepath.Join(h.tmp, "rtmp-stream-key"),
+				[]byte(rtmpLaneStreamKey+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if template != "multicast" && !h.rtp && !h.drift && !h.srtListener && !h.srtCaller &&
+			!h.srtIdentity && !h.rtmpPublish && !h.cmafIngestPost {
 			if err := h.startTaps(); err != nil {
 				if attempt == 3 {
 					t.Fatalf("PTS taps did not bind on attempt %d: %v", attempt, err)
@@ -457,12 +606,33 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 		// is not at risk: a channel that declares its tracks does not wait for
 		// media to open its first Configuration, which is the whole property
 		// under test.
-		if !h.choice.coldStart {
+		// The enforced order — feed evidence first, then the origin — with its
+		// two documented exceptions. A cold-start channel has no feed to take
+		// evidence from. And an **SRT listener-mode** scenario cannot be fed
+		// first at all: the node is the side that binds, so there is nothing to
+		// dial until it is up. Its feed is started by startSRTFeed once the
+		// node's own log line has named the address its door took, which is a
+		// stronger readiness signal than the ~2 s an operator at a terminal
+		// would give it.
+		if !h.choice.coldStart && !h.srtListener && !h.srtIdentity && !h.rtmpPublish &&
+			!h.cmafIngestPost {
 			h.startFeed()
-			h.WaitFor(15*time.Second, "feed progress", func() (bool, string, error) {
-				log := processText(h.feed)
-				return strings.Contains(log, "frame=") || h.rtp && strings.Contains(log, "-> clean"), log, nil
-			})
+			// The wait has a third exception, and it is the mirror of the
+			// second: an SRT *caller*-mode scenario's feeder is the listener,
+			// and a listener with no peer produces no frames at all — it is
+			// blocked in accept until the node dials it. So the feeder is
+			// started first, as the order requires, and its evidence is taken
+			// after the node is up rather than before. What replaces the wait
+			// is not nothing: the lane's own waitForLive is evidence of the
+			// same fact one layer further on, and a feeder that never accepted
+			// would fail it.
+			if !h.srtCaller {
+				h.WaitFor(15*time.Second, "feed progress", func() (bool, string, error) {
+					log := processText(h.feed)
+					return strings.Contains(log, "frame=") ||
+						(h.rtp || h.drift) && strings.Contains(log, "-> clean"), log, nil
+				})
+			}
 		}
 		if h.startNode(10 * time.Second) {
 			return h
@@ -601,6 +771,44 @@ func (h *Harness) startFeed() {
 			"--transport", "rtp", "--rtp-loss-every", "503", "--rtp-reorder-every", "11", "--plan", "clean:300", "--loop")
 		return
 	}
+	if h.drift {
+		// The lane's whole subject: the same timestamps delivered sooner or
+		// later in wall time than the file's own mux rate says. Not --loop —
+		// looping a capture restarts its timestamps, which is a discontinuity
+		// every few seconds and the one thing a lane asserting zero re-anchors
+		// cannot have. The file is long enough for the lane instead.
+		h.feed = startProcess(h.t, "tsfeed drift", "python3",
+			filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+			"--file", h.choice.driftFeed,
+			"--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
+			"--ppm", fmt.Sprint(h.choice.driftPPM),
+			"--plan", fmt.Sprintf("clean:%d", h.choice.driftSeconds))
+		return
+	}
+	if h.srtCaller {
+		// The node dials out, so ffmpeg is the listener and starts first — the
+		// ordinary order. The two gotchas are enforced here and not noted in a
+		// comment: `-f mpegts` is explicit on the listening side, because
+		// ffmpeg cannot infer a container for an output it has not connected
+		// yet, and `listen_timeout` is set, because an SRT listener with no
+		// peer waits forever and a lane that hung would report a timeout
+		// against whatever it was waiting for next.
+		// The feeder is the child that binds @SRT_PORT@ in this direction, so
+		// it is handed the number the same way startNode is handed the node's:
+		// under the hand-over read lock, a few instructions before exec, so it
+		// is never a number the kernel could give to somebody else. nodeOwnedPorts
+		// lists the placeholder for both templates because its real question is
+		// "which child binds this", and yield is idempotent.
+		func() {
+			portHandover.RLock()
+			defer portHandover.RUnlock()
+			h.reservation.yield(h.ports.SRT)
+			h.feed = startProcess(h.t, "ffmpeg srt-listener", "ffmpeg", h.srtFeedArgs(
+				fmt.Sprintf("srt://127.0.0.1:%d?mode=listener&latency=120000&listen_timeout=30000000",
+					h.ports.SRT))...)
+		}()
+		return
+	}
 	if h.multicastGroup != "" {
 		args := []string{"-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000", "-map", "0:v", "-map", "1:a"}
 		args = append(args, h.videoEncoder()...)
@@ -644,6 +852,335 @@ func (h *Harness) restartFeed() {
 		log := processText(h.feed)
 		return strings.Contains(log, "frame="), log, nil
 	})
+}
+
+// srtFeedArgs is the one ffmpeg command both SRT directions use, differing only
+// in the URL.
+//
+// One 720p video and one AAC audio track into one transport stream, which is
+// what a listener-mode SRT input receives: the streamid routes a whole SPTS to
+// one input, so there is no ladder to split across three legs the way a UDP
+// scenario does.
+//
+// `pkt_size=1316` is the payload every other feeder in this file uses and it
+// matters more here than there: 1316 is seven 188-byte transport packets, which
+// is the payload internal/ingest's packets() takes unchanged and the number the
+// byte-identity measurement depends on. A different size would still work and
+// would stop the two replays being the same bytes in the same datagrams.
+func (h *Harness) srtFeedArgs(url string) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-re",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
+	args = append(args, h.videoEncoder()...)
+	// -f mpegts before the output URL, always and on both sides. On the
+	// listening side it is the gotcha: ffmpeg cannot infer a container from an
+	// srt:// output it has not connected yet, and without it the run dies with
+	// "Unable to find a suitable output format".
+	return append(args, "-c:a", "aac", "-b:a", "96k", "-f", "mpegts",
+		url+"&pkt_size=1316", "-progress", "pipe:1", "-nostats")
+}
+
+// startSRTFeed starts the listener-mode scenario's feeder: ffmpeg as an SRT
+// **caller** dialling the door the node has just bound, with the streamid that
+// routes it to the channel's one input.
+//
+// Both of the smoke-test gotchas are enforced in code rather than noted. The
+// listening side starts first and is given time to bind — and the wait is an
+// observation and not the ~2 s a person would allow, because the node logs the
+// address its door actually took and that line is proof the socket exists. The
+// caller's own connect timeout is left at gosrt's 3 s, so a dial that loses the
+// race retries inside the deadline below rather than failing the lane.
+//
+// It returns the instant the feeder first reported progress, which is the near
+// end of every interval this lane measures.
+// rtmpLaneStreamKey is the stream key the RTMP lane publishes with. It is a
+// literal here and a file reference in the template, because a committed
+// document must not carry a credential (OPS-5) — the harness writes it where
+// the document points.
+const rtmpLaneStreamKey = "fluxpackr-rtmp-lane-stream-key"
+
+// rtmpLaneApp is the application half of the routing pair, and it is not a
+// secret: it is what the template declares and what ffmpeg puts in the URL.
+const rtmpLaneApp = "ladder"
+
+// startRTMPFeed publishes to the node's own RTMP door once the node has said
+// which address it took.
+//
+// The wait is on the node's log line rather than on a sleep, for startSRTFeed's
+// reason: the node is the side that binds here, so there is nothing to publish
+// to until it is up, and its own line is a stronger readiness signal than the
+// two seconds an operator at a terminal would give it.
+func (h *Harness) startRTMPFeed() time.Time {
+	h.t.Helper()
+
+	h.WaitFor(15*time.Second, "the node's rtmp door to name the address it bound", func() (bool, string, error) {
+		log := processText(h.node)
+		return strings.Contains(log, fmt.Sprintf("rtmp=127.0.0.1:%d", h.ports.RTMP)), log, nil
+	})
+
+	h.feed = startProcess(h.t, "ffmpeg rtmp-publish", "ffmpeg",
+		h.rtmpFeedArgs(h.videoEncoder(), h.rtmpURL())...)
+	h.WaitFor(30*time.Second, "rtmp feed progress", func() (bool, string, error) {
+		log := processText(h.feed)
+		return strings.Contains(log, "frame="), log, nil
+	})
+	return time.Now()
+}
+
+// cmafIngestLanePath is the publishing point the template declares, and it is
+// what both of the lane's feeders append a track to.
+const cmafIngestLanePath = "/live/ladder"
+
+// startCMAFIngestFeed starts hack/cmafposter against the node's own
+// CMAF-Ingest door once the node has said which address it took.
+//
+// The wait is on the node's log line rather than on a sleep, for startRTMPFeed's
+// reason: the node is the side that binds here, so there is nothing to POST to
+// until it is up, and its own line is a stronger readiness signal than the two
+// seconds an operator at a terminal would give it.
+//
+// `go run` and not a built binary, because the poster is one of this
+// repository's own programs and `go run` uses the build cache the suite has
+// already warmed — a lane that built its feeder into a temporary file would add
+// a path to clean up and a failure mode ("the binary is stale") the cache does
+// not have.
+//
+// The readiness evidence is the poster's own line rather than "frame=": it is
+// not ffmpeg. It prints the track count and the shape it is posting before the
+// first request, which is the same class of evidence — the feeder has read its
+// fixture and is about to deliver.
+func (h *Harness) startCMAFIngestFeed(extra ...string) time.Time {
+	h.t.Helper()
+
+	h.WaitFor(15*time.Second, "the node's cmafIngest door to name the address it bound",
+		func() (bool, string, error) {
+			log := processText(h.node)
+			return strings.Contains(log, fmt.Sprintf("cmafIngest=127.0.0.1:%d", h.ports.CMAFIngest)),
+				log, nil
+		})
+
+	args := append([]string{"run", filepath.Join("..", "..", "hack", "cmafposter"),
+		"-url", h.cmafIngestURL(),
+		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata")}, extra...)
+	h.feed = startProcess(h.t, "cmafposter", "go", args...)
+	h.WaitFor(30*time.Second, "the poster to read its fixture and start posting",
+		func() (bool, string, error) {
+			log := processText(h.feed)
+			return strings.Contains(log, "tracks from"), log, nil
+		})
+	return time.Now()
+}
+
+// cmafIngestURL is the publishing point, with no track path: Interface 1 appends
+// the track and the object, which is what makes the receiver's match a prefix
+// match.
+func (h *Harness) cmafIngestURL() string {
+	return fmt.Sprintf("http://127.0.0.1:%d%s", h.ports.CMAFIngest, cmafIngestLanePath)
+}
+
+// cmafIngestFFmpegArgs is the lane's second feeder: ffmpeg's dash muxer posting
+// per-fragment to the same door.
+//
+// This is §6.2 item 3's shape — one CMAF segment per request — and the four
+// flags that make it one are `-method POST` (post rather than write files),
+// `-streaming 1` and `-http_persistent 1` (deliver as it is produced, on one
+// connection, §5.2 item 19), and the two segment-name templates that put the
+// track first in the path so the receiver routes on it.
+//
+// Two flags are needed for a reason that is not about ingest at all: `-tag:v
+// avc1` and `-tag:a mp4a` are absent here because the source is lavfi rather
+// than the transport-stream capture, so the codec tags the mp4 muxer refuses
+// never arise. `-g 50` is two seconds at 25 fps, so a key frame lands on every
+// segment boundary the template declares.
+func (h *Harness) cmafIngestFFmpegArgs(encoder []string) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-re",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
+	args = append(args, encoder...)
+	return append(args, "-g", "50", "-c:a", "aac", "-b:a", "96k",
+		"-f", "dash", "-seg_duration", "2", "-use_template", "1", "-use_timeline", "0",
+		"-method", "POST", "-streaming", "1", "-http_persistent", "1",
+		"-init_seg_name", "stream$RepresentationID$/init.cmf",
+		"-media_seg_name", "stream$RepresentationID$/$Number%04d$.cmf",
+		h.cmafIngestURL()+"/manifest.mpd", "-progress", "pipe:1", "-nostats")
+}
+
+// rtmpURL is the publish URL: the app and then the stream key, which is exactly
+// the path the door splits into a routing pair.
+func (h *Harness) rtmpURL() string {
+	return fmt.Sprintf("rtmp://127.0.0.1:%d/%s/%s", h.ports.RTMP, rtmpLaneApp, rtmpLaneStreamKey)
+}
+
+// rtmpFeedArgs is one ffmpeg publish over plain rtmp.
+//
+// **25 fps and not 29.97, and that is the transport's arithmetic rather than a
+// preference.** Enhanced RTMP counts in milliseconds, so a 25 fps publisher
+// steps exactly 40 ms a frame and 1000/40 locks 25/1. A 30000/1001 publisher's
+// steps alternate 33 and 34 ms and no two consecutive ones are ever equal, so
+// the rate lock every other lane relies on is structurally unreachable at this
+// timescale — the tolerant fit that reaches it is #160's and the 29.97 fps
+// assertion over this door is #164's.
+//
+// The encoder is a parameter rather than h.videoEncoder(), so the refusal lane
+// can pass libsvtav1 without the harness's own choice getting in the way.
+func (h *Harness) rtmpFeedArgs(encoder []string, url string) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-re",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
+	args = append(args, encoder...)
+	// -g 50 is two seconds at 25 fps, so a key frame lands on every segment
+	// boundary the template declares. -f flv before the output URL, because
+	// rtmp:// is the one container ffmpeg will not infer from a scheme.
+	return append(args, "-g", "50", "-c:a", "aac", "-b:a", "96k", "-f", "flv",
+		url, "-progress", "pipe:1", "-nostats")
+}
+
+func (h *Harness) startSRTFeed() time.Time {
+	h.t.Helper()
+
+	h.WaitFor(15*time.Second, "the node's srt door to name the address it bound", func() (bool, string, error) {
+		log := processText(h.node)
+		return strings.Contains(log, fmt.Sprintf("srt=127.0.0.1:%d", h.ports.SRT)), log, nil
+	})
+
+	h.feed = startProcess(h.t, "ffmpeg srt-caller", "ffmpeg", h.srtFeedArgs(
+		fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&latency=120000&streamid=%s&passphrase=%s",
+			h.ports.SRT, srtLaneStreamID, srtLanePassphrase))...)
+	h.WaitFor(20*time.Second, "srt feed progress", func() (bool, string, error) {
+		log := processText(h.feed)
+		return strings.Contains(log, "frame="), log, nil
+	})
+	return time.Now()
+}
+
+// srtLaneStreamID is the route hack/live/srt.cue.tmpl declares, and the exact
+// string the feeder presents: internal/ingest parses it into (channel, input)
+// and matches it exactly, so a near miss reaches no input at all.
+const srtLaneStreamID = "ladder/hi"
+
+// startSRTIdentityFeed starts the one feeder the byte-identity measurement has:
+// a single ffmpeg replaying the committed capture with `-c copy` to two
+// outputs, one SRT and one UDP.
+//
+// One process and two outputs is the whole design. The two channels then receive
+// the same bytes at the same instant, so both anchor from the arrival of the
+// same IDR and their segments are comparable at the same {track, number} — which
+// is what "as bytes over the same positions" asks for, and what two runs of two
+// templates could not give without an alignment nobody should have to trust
+// (ADR-0002: every anchor in this build is arrival-time).
+//
+// `-c copy` and not an encode. A feeder that re-encoded would produce different
+// bytes on every run and different bytes on each of its two outputs, and the
+// measurement would be of the encoder rather than of the transport.
+//
+// The UDP port is yielded before exec for the reason the caller lane's is: in
+// this scenario the *node* binds it, so it is yielded by startNode — and the
+// SRT door's port likewise. Nothing here binds anything, so nothing here
+// yields.
+func (h *Harness) startSRTIdentityFeed() {
+	h.t.Helper()
+
+	h.WaitFor(15*time.Second, "the node's srt door to name the address it bound", func() (bool, string, error) {
+		log := processText(h.node)
+		return strings.Contains(log, fmt.Sprintf("srt=127.0.0.1:%d", h.ports.SRT)), log, nil
+	})
+
+	h.feed = startProcess(h.t, "ffmpeg srt+udp replay", "ffmpeg",
+		"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
+		"-i", filepath.Join("..", "channel", "testdata", "capture.ts"),
+		"-map", "0", "-c", "copy", "-f", "mpegts",
+		fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&latency=120000&streamid=%s&pkt_size=1316",
+			h.ports.SRT, srtIdentityStreamID),
+		"-map", "0", "-c", "copy", "-f", "mpegts",
+		fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.Hi),
+		"-progress", "pipe:1", "-nostats")
+	h.WaitFor(20*time.Second, "the replay feed's progress", func() (bool, string, error) {
+		log := processText(h.feed)
+		return strings.Contains(log, "frame="), log, nil
+	})
+}
+
+// srtIdentityStreamID is the route hack/live/srt-identity.cue.tmpl's SRT channel
+// declares. It is "srt/hi" and not "ladder/hi" because the route is the
+// channel's name and the input's, and that template's channels are named after
+// their transports.
+const srtIdentityStreamID = "srt/hi"
+
+// srtLanePassphrase is the door's pre-shared key: the value the harness writes
+// into the file the rendered document points at, and the one the feeder
+// presents. It is the string the teardown sweep greps every node log line for
+// (OPS-5), so it has to be distinctive enough that a coincidence is not
+// mistaken for a leak — and at least ten bytes, which is the protocol's own
+// minimum.
+const srtLanePassphrase = "fluxpackr-srt-lane-passphrase"
+
+// cutSRTFeed is the connection-oriented cutLeg: an SRT leg is cut by killing
+// the feeder, because there is no relay socket to close — the node holds the
+// only socket and the peer is what goes away.
+//
+// The existing UDP relay path is untouched, and the two quiet-sweep
+// declarations cutLeg makes are **re-derived here rather than copied**, which is
+// the point of not reusing it:
+//
+//   - `fluxpackr_dropped_units_total` is declared, for cutLeg's own reason and
+//     with it confirmed for this shape: the cut lands wherever the stream
+//     happens to be, so the last message the node read can be half a PES
+//     packet. SRT does not change that — the cut is on a message boundary, but
+//     a message boundary is not a PES boundary — and the demuxer drops that
+//     unit and says so once per branch.
+//   - The "could not be demuxed" warning is declared for the same reason and
+//     from the same cause.
+//
+// What is *not* carried over is any expectation about the reorder window: cutLeg
+// says "the two counters #79 was about are untouched", and on SRT there is no
+// window at all to be untouched (FR-6), so the sentence would be true and
+// meaningless.
+func (h *Harness) cutSRTFeed() time.Time {
+	h.t.Helper()
+
+	h.expectsCounterToMove("fluxpackr_dropped_units_total",
+		"killing the SRT feeder can leave the demux half a PES packet: an SRT message boundary is not a PES one")
+	h.expectsWarning("a transport packet on this input could not be demuxed",
+		"the same half a PES packet, announced once per branch")
+	// The third declaration is the one cutLeg does **not** make, and it is the
+	// whole difference between a connectionless transport and this one: on UDP
+	// the socket stays bound and silent when the sender goes away, no read
+	// fails, and nothing is logged at all. Here the read fails, the branch
+	// reports SourceLost and says so once per rebind — which is exactly the
+	// event the fill decision is made on, so a lane that suppressed the line
+	// would be hiding its own subject.
+	h.expectsWarning("the input went away; rebinding",
+		"a killed SRT peer closes the connection, so the read fails and the branch reports the loss: "+
+			"this is the signal the disconnect measurement is about")
+
+	// The instant is taken before the signal and not after, so every interval
+	// measured from it is at least as long as the real one: a margin computed
+	// from a later instant would be a margin this lane had flattered.
+	at := time.Now()
+	h.stopFeed()
+	return at
+}
+
+// restoreSRTFeed is the connection-oriented restoreLeg: an SRT leg comes back
+// by starting a new feeder, because the peer is what went away.
+//
+// There is no port to reclaim and no socket to adopt, which is the whole
+// difference from restoreLeg and the reason that function's retry loop has no
+// counterpart here. The node's door never stopped listening — it is node-level
+// and outlives every channel — and the branch's route stays registered for the
+// branch's lifetime rather than per session, so a reconnecting encoder is not
+// refused as a stopped channel for the second it takes the branch to come back
+// round its redial loop. Dialling is therefore the whole of the restore, and a
+// dial that fails is a real failure rather than a lost race.
+//
+// It returns the instant the new feeder reported progress, which is the near
+// end of a recovery interval measured from here.
+func (h *Harness) restoreSRTFeed() time.Time {
+	h.t.Helper()
+	return h.startSRTFeed()
 }
 
 // startColdStartFeed starts the single leg a cold-start template names, at the

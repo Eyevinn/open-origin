@@ -111,6 +111,32 @@ const (
 // different things to alert on.
 func AllEdges() []Edge { return []Edge{EdgeIngestDemux, EdgeDemuxTrunk} }
 
+// Adoption is what a channel did about a format change, and it is the closed
+// label vocabulary of fluxpackr_format_adoptions_total (MON-12, ADR-0008's
+// response set).
+//
+// This type, the series and its help text are the one signature tasks #160 and
+// #161 share; a second spelling of either would be two series an operator has
+// to add together.
+type Adoption string
+
+const (
+	// AdoptionAbsorbed is a parameter-set change carried inband that altered no
+	// init-defining field: same Configuration, same init, no boundary
+	// (m3-contribution AD-8).
+	AdoptionAbsorbed Adoption = "absorbed"
+
+	// AdoptionAdopted is a format change that altered one: a new Configuration
+	// and a new init, announced.
+	AdoptionAdopted Adoption = "adopted"
+
+	// AdoptionRate is a frame rate that settled at a new value: a new
+	// Configuration for a change the bitstream states nowhere, since the frame
+	// rate belongs to the Configuration (TIME-1) and no parameter set carries
+	// it (TIME-5, classify's VerdictRerated).
+	AdoptionRate Adoption = "rate"
+)
+
 // Reporter is what one channel's media stages see of monitoring. Later phases add
 // methods — missed deadlines, re-anchors — and each one is a method here rather
 // than a metric in the stage, so label cardinality stays a decision this package
@@ -189,6 +215,20 @@ type Reporter interface {
 	// IngestClockSkew reports signed PTS-derived grid time minus arrival time.
 	IngestClockSkew(track api.TrackID, skew time.Duration)
 
+	// IngestClockSkewPPM reports the rate at which a track's source clock is
+	// running against this node's, in parts per million and signed, as the
+	// timing stage measures it over a bounded window of inter-frame steps
+	// (TIME-5). It is a slope where IngestClockSkew is a distance: the two
+	// answer different questions about the same pair of clocks, which is why
+	// the second one was added beside the first rather than replacing it.
+	IngestClockSkewPPM(track api.TrackID, ppm float64)
+
+	// DriftCorrected reports one drift correction the timing stage applied to a
+	// track's content: a frame dropped because its source clock is fast, or one
+	// padded because it is slow (TIME-5, ADR-0008's "drift is absorbed"). The
+	// direction is timing's own closed two-value vocabulary (MON-12).
+	DriftCorrected(track api.TrackID, direction timing.DriftDirection)
+
 	// AVDrift reports the absolute difference between reference audio and video
 	// PTS-grid-minus-arrival skew measured by the timing stage.
 	AVDrift(drift time.Duration)
@@ -208,6 +248,12 @@ type Reporter interface {
 
 	// FormatChanged reports parameter-set changes after a track's opening epoch.
 	FormatChanged(track api.TrackID, n int)
+
+	// FormatAdopted reports what the channel *did* about a format change, which
+	// is the question FormatChanged cannot answer: it is counted at the ingest
+	// edge, where the outcome is not yet decided (ADR-0008, m3-contribution
+	// AD-8). The vocabulary is closed at three values (MON-12).
+	FormatAdopted(track api.TrackID, outcome Adoption)
 
 	// SegmentFilled reports that the generator, rather than the ingest, produced
 	// the track's segment (GEN-4).
@@ -290,7 +336,26 @@ type Health struct {
 
 	mu       sync.RWMutex
 	channels map[api.ChannelID]*channelHealth
+
+	// doorRefusals is the one node-level fact this store holds, and it is here
+	// rather than in channelHealth because a contribution door is not a
+	// channel's (m3-contribution AD-4, AD-9): the door is bound by the node,
+	// it outlives and predates every channel routed through it, and a
+	// connection refused at admission has not named a channel it could be
+	// counted against — a hostile one never will.
+	//
+	// So it is keyed by transport and reason and nothing else, which is also
+	// what MON-12 asks of it: both halves are closed vocabularies
+	// internal/ingest declares, and neither is a string the peer chose.
+	doorRefusals map[doorRefusal]int64
 }
+
+// doorRefusal is one cell of fluxpackr_ingest_refusals_total: which door, and
+// which of the reasons that door may refuse for.
+//
+// A struct key rather than two nested maps, because every use of it walks the
+// whole set and nothing ever asks for one door's refusals alone.
+type doorRefusal struct{ transport, reason string }
 
 type channelHealth struct {
 	state      api.ChannelState
@@ -350,10 +415,16 @@ type channelHealth struct {
 	// channel's Interval boundary, not a fact about one rendition.
 	reanchors    int64
 	clockSkew    map[api.TrackID]time.Duration
-	avDrift      time.Duration
-	hasAVDrift   bool
-	ingestJitter map[string]time.Duration
-	reordered    map[string]int64
+	clockSkewPPM map[api.TrackID]float64
+
+	// driftCorrections is per track and per direction, absent until the first
+	// correction like refused and missed: a channel whose clock does not drift
+	// must not grow two zero series per track.
+	driftCorrections map[api.TrackID]map[timing.DriftDirection]int64
+	avDrift          time.Duration
+	hasAVDrift       bool
+	ingestJitter     map[string]time.Duration
+	reordered        map[string]int64
 
 	// ingestRate is the last arrival reading per input, with the instant its
 	// window closed. It is a reading and not a rate held live: nothing here
@@ -364,6 +435,10 @@ type channelHealth struct {
 	// A format change is detected by one input's demux session on one track.
 	// Keeping that scope identifies which independently encoded ladder leg moved.
 	formatChanges map[api.TrackID]int64
+
+	// adoptions is what the channel did about each of them, per track and per
+	// outcome, absent until the first one for refused's reason.
+	adoptions map[api.TrackID]map[Adoption]int64
 
 	// resident and evictions are the janitor's own two per-track series
 	// (internal/store/partition.go). resident is a gauge — zero is a real
@@ -415,7 +490,11 @@ type channelHealth struct {
 
 // NewHealth builds the SLI store over the node's clock.
 func NewHealth(clk timing.Clock) *Health {
-	return &Health{clk: clk, channels: map[api.ChannelID]*channelHealth{}}
+	return &Health{
+		clk:          clk,
+		channels:     map[api.ChannelID]*channelHealth{},
+		doorRefusals: map[doorRefusal]int64{},
+	}
 }
 
 // Channel returns the Reporter one channel's stages write through. Calling it
@@ -428,23 +507,27 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 
 	if _, known := h.channels[id]; !known {
 		channel := &channelHealth{
-			state:         ChannelStopped,
-			stateSince:    h.clk.Now(),
-			produced:      map[api.TrackID]time.Time{},
-			segments:      map[api.TrackID]int64{},
-			refused:       map[api.TrackID]int64{},
-			missing:       map[api.TrackID]bool{},
-			dropped:       map[Edge]int64{},
-			depth:         map[Edge]int64{},
-			implausible:   map[api.TrackID]int64{},
-			missed:        map[api.TrackID]int64{},
-			clockSkew:     map[api.TrackID]time.Duration{},
-			ingestJitter:  map[string]time.Duration{},
-			ingestRate:    map[string]InputRate{},
-			reordered:     map[string]int64{},
-			formatChanges: map[api.TrackID]int64{},
-			resident:      map[api.TrackID]int64{},
-			evictions:     map[api.TrackID]int64{},
+			state:        ChannelStopped,
+			stateSince:   h.clk.Now(),
+			produced:     map[api.TrackID]time.Time{},
+			segments:     map[api.TrackID]int64{},
+			refused:      map[api.TrackID]int64{},
+			missing:      map[api.TrackID]bool{},
+			dropped:      map[Edge]int64{},
+			depth:        map[Edge]int64{},
+			implausible:  map[api.TrackID]int64{},
+			missed:       map[api.TrackID]int64{},
+			clockSkew:    map[api.TrackID]time.Duration{},
+			clockSkewPPM: map[api.TrackID]float64{},
+
+			driftCorrections: map[api.TrackID]map[timing.DriftDirection]int64{},
+			ingestJitter:     map[string]time.Duration{},
+			ingestRate:       map[string]InputRate{},
+			reordered:        map[string]int64{},
+			formatChanges:    map[api.TrackID]int64{},
+			adoptions:        map[api.TrackID]map[Adoption]int64{},
+			resident:         map[api.TrackID]int64{},
+			evictions:        map[api.TrackID]int64{},
 
 			spillResident: map[api.TrackID]int64{},
 			packs:         map[api.TrackID]int64{},
@@ -554,6 +637,19 @@ func (r channelReporter) IngestClockSkew(track api.TrackID, skew time.Duration) 
 	r.edit(func(c *channelHealth) { c.clockSkew[track] = skew })
 }
 
+func (r channelReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
+	r.edit(func(c *channelHealth) { c.clockSkewPPM[track] = ppm })
+}
+
+func (r channelReporter) DriftCorrected(track api.TrackID, direction timing.DriftDirection) {
+	r.edit(func(c *channelHealth) {
+		if c.driftCorrections[track] == nil {
+			c.driftCorrections[track] = map[timing.DriftDirection]int64{}
+		}
+		c.driftCorrections[track][direction]++
+	})
+}
+
 func (r channelReporter) AVDrift(drift time.Duration) {
 	r.edit(func(c *channelHealth) { c.avDrift, c.hasAVDrift = drift, true })
 }
@@ -573,6 +669,15 @@ func (r channelReporter) Reordered(input string, n int) {
 		return
 	}
 	r.edit(func(c *channelHealth) { c.reordered[input] += int64(n) })
+}
+
+func (r channelReporter) FormatAdopted(track api.TrackID, outcome Adoption) {
+	r.edit(func(c *channelHealth) {
+		if c.adoptions[track] == nil {
+			c.adoptions[track] = map[Adoption]int64{}
+		}
+		c.adoptions[track][outcome]++
+	})
 }
 
 func (r channelReporter) FormatChanged(track api.TrackID, n int) {
@@ -664,6 +769,38 @@ func (h *Health) PackWritten(ref api.TrackRef, _ int64, _ int64) {
 // merely stops growing, which is also what a quiet channel looks like.
 func (h *Health) PackRefused(ref api.TrackRef, _ int64) {
 	h.editTrack(ref, func(c *channelHealth) { c.packsRefused[ref.Track]++ })
+}
+
+// DoorRefused records one connection a contribution door turned away, under the
+// transport that refused it and the reason it refused for (ING-12,
+// m3-contribution AD-9).
+//
+// It is a method on this type and not on the per-channel Reporter, which is the
+// one place this file departs from the interface every media stage writes
+// through. Three reasons, and they compound:
+//
+//   - The fact is not a channel's. A door is bound by the node and its
+//     refusals happen before, after and between the channels routed through it;
+//     a refusal at admission has usually not named a channel at all, and a
+//     hostile connection never will. channelReporter.edit is a no-op for an
+//     unknown channel, so routing this through it would silently discard
+//     exactly the refusals that matter most.
+//   - The composition root is the caller. All three doors are bound in
+//     cmd/fluxpackr, which already holds this object and already asserts that
+//     it satisfies store.Reporter in the same way — one more narrow interface
+//     resolving to this type is the pattern and not an exception.
+//   - Adding it to the Reporter interface would break every implementation of
+//     that interface, which is what internal/channel's own recording fakes are.
+//
+// `door` is the transport name from #Address's vocabulary — "srt", "ertmp",
+// "cmaf-ingest" — so the label and the document's own word for the transport
+// are the same string. `reason` is a closed set internal/ingest declares.
+// Neither is ever anything the peer supplied: one attacker who could choose a
+// label value would be a thousand series (MON-12).
+func (h *Health) DoorRefused(door, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.doorRefusals[doorRefusal{transport: door, reason: reason}]++
 }
 
 // ContentHealth is one channel's content axis at one instant: what it is

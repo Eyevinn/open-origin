@@ -1,0 +1,1157 @@
+package ingest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	srt "github.com/datarhei/gosrt"
+
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// SRT, ING-4: a transport stream over a connection, in both directions.
+//
+// This file is the whole of it — the reader, the two modes, the streamid parser,
+// the node-level door and the registration — and that is the registry's promise
+// made good (registry.go): nothing shared is edited to add a transport.
+//
+// # It is a third datagram reader and not a third branch kind
+//
+// SRT carries MPEG-2 transport stream, so it goes behind the same producer seam
+// UDP and RTP are behind (seam.go, m3-contribution AD-2): srtReader is a
+// datagramReader, b.tsSession wraps it in the demux session every datagram
+// transport shares, and the branch above it does not learn that a connection
+// exists. That is what makes "the same capture over SRT is byte-identical to the
+// same capture over UDP" true **by construction**: there is one demuxer, one
+// grid and one set of parsers, and the only thing that can differ between two
+// datagram transports is which bytes arrive. The lane measures it; the structure
+// is what makes the measurement worth taking.
+//
+// It holds no reorder window, and FR-6 makes that a property rather than an
+// omission — the same statement udpReader makes for the opposite reason. UDP has
+// nothing to reorder by; SRT has already done it. TSBPD delivers in sequence or
+// gives up on a packet and says so in its statistics, so a window here would be
+// a second one in front of a transport that has its own, adding its latency to
+// the one number an SRT deployment is actually tuned by.
+//
+// # The two modes are opposite deployments, and only one of them binds
+//
+// **Caller** mode is per input and binds nothing: it dials a peer from the
+// branch's existing redial loop, whose flat one-second delay (composite.go) is
+// exactly right for a connection that comes back when the network does.
+//
+// **Listener** mode is node-level. One socket for the node (listeners.srt), and
+// a connection says which channel and input it is for in its streamid — so the
+// admission decision happens in the accept path, before a single payload byte is
+// read, which is ING-4's own wording. Three consequences do not exist for UDP,
+// where the socket and the branch have one lifetime:
+//
+//   - The listener outlives a channel and predates it. A connection whose
+//     streamid names a channel that is not running is refused at accept with its
+//     own reason, and a channel that stops has its route removed without
+//     dropping any other channel's connections.
+//   - The branch finds the door rather than owning it. See theSRT.
+//   - A panic in the admission decision must cost one connection. The decision
+//     runs on the door's own accept goroutine, which is none of the three
+//     goroutines guard.go already wraps, so it is wrapped here (Serve).
+//
+// # It is not an internal/output door
+//
+// internal/output binds the listeners a node terminates TLS on, and SRT
+// terminates none: its encryption is AES with a pre-shared key negotiated in the
+// handshake, on a UDP socket (m3-contribution AD-4). There is no net.Listener
+// for that package to hand over, so this file binds the socket and cmd/fluxpackr
+// starts it — which is stated in ingestDoors' own doc comment rather than left
+// to be noticed.
+
+// TransportSRT is the transport as the schema spells it.
+const TransportSRT = "srt"
+
+// The two directions, as #Address.mode spells them. They are declared here and
+// not taken from internal/config because this package must not import that one
+// (limits.go's header): the loader validates the word and this file acts on it.
+const (
+	SRTModeListener = "listener"
+	SRTModeCaller   = "caller"
+)
+
+// The reasons an SRT door refuses, which are fluxpackr_ingest_refusals_total's
+// reason label beside the limiter's three (limits.go). A closed set, bounded by
+// this file and never by the wire: every value below is a conclusion this
+// process reached, and none of them is a string the peer supplied (MON-12).
+//
+// They are distinct rather than folded into one "refused" because an operator
+// does a different thing about each. A streamid this node cannot parse is a
+// scan; one naming a channel that is not running is a channel to start or an
+// encoder started early; one naming an input that is not an SRT input is a
+// document to correct; an unencrypted peer on an input with a passphrase is a
+// misconfigured encoder. One label for all of them would need a log dive to tell
+// them apart, and the log is what MON-12's counters exist to save.
+const (
+	// RefusedStreamID is a streamid that is not a routable id at all — empty,
+	// longer than the protocol permits, carrying a control character, or not
+	// shaped like a route.
+	RefusedStreamID = "streamid"
+
+	// RefusedChannel is a well-formed streamid naming a channel this node does
+	// not route.
+	RefusedChannel = "channel"
+
+	// RefusedInput is a well-formed streamid whose channel is routed and which
+	// names an input that channel does not declare.
+	RefusedInput = "input"
+
+	// RefusedTransport is a streamid naming an input that exists and is not an
+	// SRT listener-mode input — a UDP input, or an SRT caller.
+	RefusedTransport = "transport"
+
+	// RefusedStopped is a streamid naming a channel and input this node's
+	// document declares and which is not running: the door is node-level, so it
+	// is reachable before a channel starts and after it stops.
+	RefusedStopped = "stopped"
+
+	// RefusedEncryption is a connection to an input that has a passphrase, made
+	// without encryption. It is refused before any key comparison, because
+	// there is no key to compare.
+	RefusedEncryption = "encryption"
+
+	// RefusedPeer is a peer the input's source allowlist does not name. On UDP
+	// an allowlist is a source-specific join the kernel filters; on an SRT
+	// listener it is this comparison.
+	RefusedPeer = "peer"
+
+	// RefusedRepublish is a second connection for a route that already has one.
+	// SRT declares no republish policy of its own (#Address), so the answer is
+	// the conservative one MEDIA-2 defaults to: the incumbent keeps the input,
+	// because a stolen streamid must not be able to take a live channel off
+	// air.
+	RefusedRepublish = "republish"
+)
+
+// maxStreamID is the longest streamid this door will look at, in bytes.
+//
+// It is the protocol's own bound, taken from the library rather than written out
+// so that the two cannot disagree — and enforcing it here rather than trusting
+// it is the point: the handshake extension is attacker-controlled, gosrt's own
+// bound is on what it will *send*, and a bound this process does not check is a
+// bound this process does not have against a peer that is not gosrt. It is
+// checked before the id is split, parsed or looked up, so a long id costs one
+// length comparison.
+//
+// One consequence is worth writing down where the next person looks: an
+// over-long id cannot be produced by a gosrt peer at all, so the door's
+// length refusal is unreachable from a test that dials one. Its coverage is the
+// parser's table and the fuzz target, which is where a defence against a
+// non-gosrt peer belongs anyway.
+const maxStreamID = srt.MAX_STREAMID_SIZE
+
+// srtStreamIDPrefix is SRT's own Access Control convention: a streamid beginning
+// "#!::" is a comma-separated list of key=value pairs, of which "r" is the
+// resource being asked for.
+//
+// Both forms are accepted — "#!::r=ladder/hi" and the bare "ladder/hi" — because
+// both are what encoders in the field send, and refusing the standard one would
+// make the feature unusable with the software that has it. Nothing else in the
+// list is read: "m=publish" is the only other key a contribution encoder sends
+// and this door receives in one direction only, so honouring it would be
+// honouring a request to do what it already does.
+const srtStreamIDPrefix = "#!::"
+
+// srtResourceKey is the Access Control pair that carries the route.
+const srtResourceKey = "r="
+
+// The refusals parseStreamID produces. Named rather than formatted, so the table
+// test asserts which rule fired and not how it was worded, and so the door maps
+// each to its label without parsing a message.
+var (
+	errStreamIDEmpty   = errors.New("ingest: the connection presented no streamid")
+	errStreamIDTooLong = errors.New("ingest: the streamid is longer than the protocol permits")
+	errStreamIDControl = errors.New("ingest: the streamid carries a control character")
+	errStreamIDShape   = errors.New("ingest: the streamid does not name one channel and one input")
+)
+
+// The refusals the route lookup and the admission checks produce.
+var (
+	errUnknownChannel = errors.New("ingest: the streamid names a channel this node does not route")
+	errUnknownInput   = errors.New("ingest: the streamid names an input that channel does not declare")
+	errNotSRTInput    = errors.New("ingest: the streamid names an input that is not an SRT listener input")
+	errChannelStopped = errors.New("ingest: the streamid names a channel that is not running")
+	errPeerNotAllowed = errors.New("ingest: the peer is not named by this input's source allowlist")
+	errNotEncrypted   = errors.New("ingest: the input expects a passphrase and the connection is not encrypted")
+	errAlreadyBound   = errors.New("ingest: this input already has a connection")
+)
+
+// errNoSRTDoor is a listener-mode input on a node whose document declares no
+// listeners.srt. The loader cannot refuse it — checkIngestDoors judges the door
+// block and this is a channel's input — so it is a refusal at dial, named.
+var errNoSRTDoor = errors.New(
+	"ingest: this node binds no srt listener, so a listener-mode input can never be reached")
+
+// SRTRoute is what a streamid resolves to: one channel and one input.
+//
+// It is the door's routing key and it is matched **exactly**. A prefix match
+// would let one input claim another's feed, which is the reason #Address's own
+// streamid comment gives for the same rule.
+//
+// Exported because the composition root has to build one: it resolves each SRT
+// input's #SecretRef and hands the values down keyed by the route they belong
+// to, so the key type has to be nameable from outside this package. Nothing
+// else about the routing is.
+type SRTRoute struct{ Channel, Input string }
+
+func (r SRTRoute) String() string { return r.Channel + "/" + r.Input }
+
+// parseStreamID turns the streamid a connection presented into the route it
+// names, or reports why it is not a route.
+//
+// It is a function of a string and nothing else — no door, no clock, no
+// document — which is what makes it fuzzable (FuzzParseStreamID) and what makes
+// its table test exhaustive over the shapes rather than illustrative.
+//
+// Every refusal here is reached **before the route is looked up and before a
+// payload byte is read**, on a string that arrived in a handshake extension from
+// an unauthenticated peer. So the order is cheapest first and allocation last: a
+// length check, a scan for control characters, then one split.
+//
+// Control characters are refused rather than stripped, and that is the rule
+// worth stating. This string reaches a log line, a SourceEvent detail and
+// /api/streams; a newline in it is a forged log record and a NUL is a truncated
+// one, and sanitising would mean two ids that differ only in an escape becoming
+// one route. Refusing keeps the routing key and the rendered key the same
+// string.
+func parseStreamID(raw string) (SRTRoute, error) {
+	if raw == "" {
+		return SRTRoute{}, errStreamIDEmpty
+	}
+	if len(raw) > maxStreamID {
+		return SRTRoute{}, fmt.Errorf("%w: %d bytes", errStreamIDTooLong, len(raw))
+	}
+	for i := range len(raw) {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return SRTRoute{}, fmt.Errorf("%w: 0x%02x at byte %d", errStreamIDControl, raw[i], i)
+		}
+	}
+
+	resource := raw
+	if after, wrapped := strings.CutPrefix(raw, srtStreamIDPrefix); wrapped {
+		resource = ""
+		for _, pair := range strings.Split(after, ",") {
+			if value, isResource := strings.CutPrefix(pair, srtResourceKey); isResource {
+				resource = value
+				break
+			}
+		}
+	}
+
+	channel, input, split := strings.Cut(resource, "/")
+	if !split || channel == "" || input == "" || strings.Contains(input, "/") {
+		return SRTRoute{}, fmt.Errorf("%w: %q", errStreamIDShape, resource)
+	}
+	return SRTRoute{Channel: channel, Input: input}, nil
+}
+
+// srtReader is ING-4's producer: whole SRT messages of transport-stream payload,
+// with the arrival meter that belongs to whoever is reading them.
+//
+// # The read buffer is sized from the library's own maximum message
+//
+// datagramSocket's buffer is 4·datagramSize + 1 (udp.go), and the odd byte is
+// load-bearing there: a UDP read truncates to the buffer's length, so a cut
+// landing on a whole number of 188-byte packets would parse as a transport
+// stream that happens to end early, and the extra byte moves every truncation
+// onto a length packets() already refuses.
+//
+// That hazard is different in kind here, so the trick is not what protects. SRT
+// delivers **messages**: one Read returns one whole message, and a message
+// longer than the buffer is an error rather than a silent prefix. So the buffer
+// is srt.MAX_PAYLOAD_SIZE — the largest message the protocol can carry at the
+// maximum MSS, measured at 1456 bytes by the floor test — and a payload that
+// does not fit is a fact about the peer's configuration rather than a stream
+// that resumes mid-packet.
+type srtReader struct {
+	conn srtConn
+
+	// peer is the far side's address, held rather than asked for per read: it
+	// goes into the error a failed read returns, which is what carries the peer
+	// into the SourceLost the branch emits. The passphrase is not here and
+	// never was — a #SecretRef's value reaches this file as bytes the
+	// composition root resolved, and no error or log line in it holds them
+	// (OPS-5).
+	peer   string
+	buffer []byte
+
+	clock  timing.Clock
+	report report
+	input  string
+	edge   string
+
+	// admitted is this connection's hold on the door's connection count and its
+	// byte budget (limits.go). Nil on a caller-mode connection, which this node
+	// opened itself and is therefore not admitting.
+	admitted *Connection
+
+	// release cancels the context.AfterFunc that closes the connection on
+	// cancellation, so a branch that redials does not accumulate one
+	// registration per bind on the pipeline context — datagramSocket's rule,
+	// for datagramSocket's reason.
+	release func() bool
+
+	// rate is this input's arrival meter (MON-3), accumulated on the read
+	// loop's own goroutine and published once a window.
+	rate rateMeter
+
+	// stats and dropped are TLPKTDROP's accounting. The protocol's receiver
+	// gives up on a packet it can no longer deliver in time and counts it; that
+	// is a gap at the demux edge and never a stall, so it is read after every
+	// message and the delta reported. The counter is held across reads because
+	// the library's is cumulative and the series is a delta.
+	stats   srt.Statistics
+	dropped uint64
+}
+
+// srtConn is the slice of gosrt's Conn this reader uses, declared here for the
+// reason Reporter is declared in this package: it is the documentation of what
+// the reader needs from a connection, and it is what lets a test drive a
+// TLPKTDROP gap, which loopback cannot be made to produce on demand.
+type srtConn interface {
+	Read(p []byte) (int, error)
+	Stats(s *srt.Statistics)
+	Close() error
+}
+
+// ReadDatagram takes one message off the connection, accounts it against the
+// door's byte budget, meters it, and reports the instant it arrived.
+//
+// The arrival comes off the injected clock, which is the whole of NFR-5 on this
+// path — it becomes api.MediaUnit.ArrivalTS, and a scripted-clock test and a
+// live node have to agree about the same line.
+func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error) {
+	read, err := r.conn.Read(r.buffer)
+	if err != nil {
+		if ctx.Err() != nil {
+			// The cancelled read: the context closed the connection and there
+			// is nothing to demux. tsSession reads the nil payload as exactly
+			// that, and the branch's loop sees the same cancellation and
+			// returns without reporting a loss.
+			return nil, time.Time{}, nil
+		}
+		return nil, time.Time{}, fmt.Errorf("ingest: reading %s from %s: %w", r.input, r.peer, err)
+	}
+	arrival := r.clock.Now()
+
+	// The byte bound, before the demux and before the meter, because that is
+	// where ING-12 states it: the cost this bound protects is the parser's, so
+	// the refusal has to come before the parse. A refusal is this connection's
+	// and not the door's — the caller closes it and the door goes on admitting
+	// others — which is what returning the error does: the branch reports
+	// SourceLost and waits for the next connection.
+	if r.admitted != nil {
+		if err := r.admitted.Deliver(read); err != nil {
+			return nil, time.Time{}, fmt.Errorf("ingest: %s from %s: %w", r.input, r.peer, err)
+		}
+	}
+
+	if bits, packets, ready := r.rate.observe(read, arrival); ready {
+		r.report.IngestRate(r.input, bits, packets, arrival)
+	}
+	r.countDrops()
+	return r.buffer[:read], arrival, nil
+}
+
+// countDrops reports what TSBPD gave up on since the last message, as a gap on
+// the ingest-demux edge.
+//
+// It is a counted gap and never a stall, which is the whole of this transport's
+// loss story below the branch: the receiver decided a packet could no longer be
+// delivered inside its latency window, delivered what it had, and the reader
+// returns to reading. The count is the protocol's own, so it is a measurement
+// rather than an inference — unlike plain UDP, where the same series is close to
+// blind to the wire (fluxpackr_dropped_units_total's own description says so).
+func (r *srtReader) countDrops() {
+	r.conn.Stats(&r.stats)
+	total := r.stats.Accumulated.PktRecvDrop
+	if total <= r.dropped {
+		// Cumulative and monotonic, so equal is the ordinary case and smaller
+		// can only be a counter that was reset. Neither is a gap to report.
+		r.dropped = total
+		return
+	}
+	r.report.Dropped(r.edge, int(total-r.dropped))
+	r.dropped = total
+}
+
+// Depth is zero because this reader holds nothing back, and FR-6 makes the zero
+// a statement: SRT's own receiver has already reordered, so there is no second
+// window here to occupy. See datagramReader.Depth for why the zero is reported
+// rather than left out.
+func (r *srtReader) Depth() int { return 0 }
+
+// Close releases the connection and the door capacity it held.
+//
+// Both, in that order, and idempotently under api.IngestSource.Close's rule:
+// Connection.Close is what hands the door back its connection count, and a
+// teardown that forgot it would leak the door's own capacity one dead encoder at
+// a time.
+func (r *srtReader) Close() error {
+	if r.release != nil {
+		r.release()
+		r.release = nil
+	}
+	err := r.conn.Close()
+	if r.admitted != nil {
+		r.admitted.Close()
+	}
+	return err
+}
+
+// dialSRT opens one SRT session in whichever direction the input declared.
+func dialSRT(ctx context.Context, b *branch) (session, error) {
+	var (
+		taken srtConnection
+		err   error
+	)
+	switch b.input.Address.Mode {
+	case SRTModeCaller:
+		taken, err = dialSRTCaller(b)
+	case SRTModeListener:
+		taken, err = acceptSRTListener(ctx, b)
+	default:
+		// #Address makes mode a required two-value disjunction, so this is a
+		// hand-built InputSpec rather than an operator's document.
+		err = fmt.Errorf("ingest: input %s declares srt mode %q, which is neither %q nor %q",
+			b.input.Name, b.input.Address.Mode, SRTModeListener, SRTModeCaller)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	stop := context.AfterFunc(ctx, func() { _ = taken.conn.Close() })
+	return b.tsSession(&srtReader{
+		conn:     taken.conn,
+		peer:     taken.peer,
+		buffer:   make([]byte, srt.MAX_PAYLOAD_SIZE),
+		clock:    b.options.Clock,
+		report:   b.report,
+		input:    b.input.Name,
+		edge:     b.options.Edge,
+		admitted: taken.held,
+		release:  stop,
+	})
+}
+
+// srtConnection is one open connection as a dial hands it over: the connection,
+// the peer it is with, and the door capacity it holds if a door admitted it.
+type srtConnection struct {
+	conn srtConn
+	peer string
+	held *Connection
+}
+
+// dialSRTCaller dials the peer this input names.
+//
+// No rendezvous and no bonding: the library implements neither and this epic
+// builds neither, so there is one direction to dial in and one connection to
+// dial it with.
+func dialSRTCaller(b *branch) (srtConnection, error) {
+	config := srt.DefaultConfig()
+	config.StreamId = b.input.Address.StreamID
+	if latency := b.input.Address.Latency; latency > 0 {
+		// One field and not three: gosrt reads a positive Latency as both the
+		// receiver's and the peer's, which is what a document naming one number
+		// means.
+		config.Latency = latency
+	}
+	if passphrase := srtPassphrase(routeOf(b)); len(passphrase) > 0 {
+		config.Passphrase = string(passphrase)
+	}
+
+	address := net.JoinHostPort(b.input.Address.Host, strconv.Itoa(b.input.Address.Port))
+	conn, err := srt.Dial("srt", address, config)
+	if err != nil {
+		// The address and never the passphrase (OPS-5). Address.String() cannot
+		// render one — it does not hold one — and neither does this line.
+		return srtConnection{}, fmt.Errorf("ingest: dialling %s: %w", b.input.Address, err)
+	}
+	return srtConnection{conn: conn, peer: conn.RemoteAddr().String()}, nil
+}
+
+// acceptSRTListener registers this input's route with the node's door and waits
+// for a connection to arrive on it.
+//
+// It blocks, and the blocking is the design rather than a cost. A listener-mode
+// input has no peer until one dials, so there is nothing to fail and nothing to
+// retry: a branch waiting here is an input that is bound and silent, which is
+// exactly the state the freshness SLI and the filler exist to cover — and it
+// produces no SourceLost of its own, so a channel waiting for its first encoder
+// does not log one a second.
+//
+// The route is registered once per branch and removed when the branch's context
+// ends, not per dial. A route that came and went with each session would be
+// missing for the second between a connection dropping and the branch coming
+// back round the redial loop, and a reconnecting encoder would be refused as a
+// stopped channel for exactly as long as it takes to reconnect.
+func acceptSRTListener(ctx context.Context, b *branch) (srtConnection, error) {
+	door := srtDoor()
+	if door == nil {
+		return srtConnection{}, errNoSRTDoor
+	}
+	route := routeOf(b)
+	if declared, err := parseStreamID(b.input.Address.StreamID); err != nil {
+		// checkRouting requires a streamid on a listener input, so this is a
+		// document whose streamid is not a route: refused here rather than
+		// registered as a route nothing can ever present.
+		return srtConnection{}, fmt.Errorf("ingest: input %s: %w", b.input.Name, err)
+	} else if declared != route {
+		// The streamid an encoder presents is parsed into a route and the route
+		// is what the table is keyed by, so a document whose streamid names
+		// some other channel or input would register a route no connection to
+		// this input could ever reach.
+		return srtConnection{}, fmt.Errorf(
+			"ingest: input %s declares the streamid %q, which routes to %s and not to %s",
+			b.input.Name, b.input.Address.StreamID, declared, route)
+	}
+
+	arriving, err := door.register(ctx, route, b.input.Address.AllowSources, b.log)
+	if err != nil {
+		return srtConnection{}, err
+	}
+	select {
+	case <-ctx.Done():
+		return srtConnection{}, ctx.Err()
+	case taken := <-arriving:
+		return taken, nil
+	}
+}
+
+// routeOf is the route one branch's input is reached at: its channel's name and
+// its own.
+//
+// The channel comes off CompositeOptions and the input off the InputSpec, which
+// is why nothing has to be plumbed through internal/channel for a door to know
+// which input a connection is for.
+func routeOf(b *branch) SRTRoute {
+	return SRTRoute{Channel: string(b.options.Channel), Input: b.input.Name}
+}
+
+var (
+	_ datagramReader   = (*srtReader)(nil)
+	_ constructor      = newSRTSource
+	_ srtConn          = (srt.Conn)(nil)
+	_ api.IngestSource = (*branch)(nil)
+)
+
+// newSRTSource is ING-4's constructor: the same branch lifecycle every datagram
+// transport shares, around one SRT dial.
+var newSRTSource = branchSource(dialSRT)
+
+// This file is the whole of SRT, registration included: nothing shared is
+// edited to add or remove a transport (registry.go).
+func init() { register(TransportSRT, newSRTSource) }
+
+// theSRT is what the composition root resolved for SRT, or nil on a node that
+// declares no SRT at all.
+//
+// A package-level handle, and it is the shape of the problem rather than a
+// convenience. Both things in it are **node-level**: the door is bound by the
+// composition root and outlives and predates every channel routed through it,
+// and a passphrase is a #SecretRef resolved once at bind by the one component
+// that may read the filesystem and the environment. CompositeOptions is per
+// channel and is built by internal/channel, which would have to grow two fields
+// and carry them for a transport it otherwise knows nothing about — so a branch
+// finds these the same way it finds its transport constructor: through a table
+// this package owns.
+//
+// An atomic pointer rather than a variable with a mutex because it is written
+// once, at startup, before any channel is admitted, and read by every SRT branch
+// from its own goroutine. There is no operation that reads and writes it
+// together.
+var theSRT atomic.Pointer[SRTSettings]
+
+// SRTSettings is everything the composition root resolves for SRT.
+type SRTSettings struct {
+	// Door is the node's SRT listener, or nil on a node whose document declares
+	// no listeners.srt. A listener-mode input on such a node is refused at dial
+	// and named, because nothing else in the process would ever say so.
+	Door *SRTDoor
+
+	// Passphrases is each declared SRT input's own pre-shared key, resolved
+	// from its #Address.passphraseRef and keyed by the route it is reached at.
+	//
+	// Bytes and not a config.SecretRef, because internal/ingest must not import
+	// internal/config (limits.go's header) — and the direction is the right one
+	// anyway: the composition root resolves the reference and hands the value
+	// down, so a credential exists in this package as a []byte with no idea
+	// where it came from, and no log line here can name a reference it does not
+	// hold (OPS-5).
+	Passphrases map[SRTRoute][]byte
+}
+
+// InstallSRT makes the node's SRT settings reachable by the branches that need
+// them, and returns what was installed before — so a caller can put it back,
+// which is what a test that installs one needs.
+//
+// Called once, by the composition root, after the door has bound and before any
+// channel is admitted.
+func InstallSRT(settings *SRTSettings) *SRTSettings { return theSRT.Swap(settings) }
+
+func srtDoor() *SRTDoor {
+	if settings := theSRT.Load(); settings != nil {
+		return settings.Door
+	}
+	return nil
+}
+
+func srtPassphrase(route SRTRoute) []byte {
+	if settings := theSRT.Load(); settings != nil {
+		return settings.Passphrases[route]
+	}
+	return nil
+}
+
+// SRTDoorOptions is what a door is bound from.
+type SRTDoorOptions struct {
+	// Host and Port are where the door binds. An empty host binds every
+	// interface, which is what a contribution door reachable from outside the
+	// node wants and what #IngestDoor defaults to.
+	Host string
+	Port int
+
+	// Limits are this door's bounds (ING-12, m3-contribution AD-9). Zero on any
+	// of them is no limit.
+	Limits Limits
+
+	// Passphrase is the door's own pre-shared key, resolved from
+	// listeners.srt.passphraseRef. It is the key every connection must present
+	// unless the input it routes to declares one of its own; absent admits
+	// unencrypted connections, which is what a closed contribution network on
+	// its own VLAN wants and what no door reachable from the internet should
+	// have.
+	Passphrase []byte
+
+	// Latency is the door's TSBPD delay, the one number an SRT deployment is
+	// tuned by. Zero takes the protocol's own 120 ms default.
+	Latency time.Duration
+
+	// Clock paces the limiter. It is required, for NewLimiter's reason: a bound
+	// nobody can test is a comment.
+	Clock timing.Clock
+
+	// Report receives the refusals. Nil reports nothing, which is what a test
+	// that only cares about the decision wants.
+	Report DoorReporter
+
+	// Logger is where refusals are named once each. Nil discards.
+	Logger *slog.Logger
+
+	// Declares is what the node's *document* says about a route the door has no
+	// registration for, which is the question a node-level listener has to
+	// answer and a per-input socket never does: a connection can arrive for a
+	// channel that never existed, for one that exists and declares no such
+	// input, for an input that is not an SRT input at all, and for one that is
+	// all three and simply is not running yet. An operator does a different
+	// thing about each, so each earns its own reason (MON-12's vocabulary is
+	// closed, not small).
+	//
+	// It is a function and not a table because the answer follows the live
+	// configuration: a SIGHUP that adds a channel must not leave this door
+	// refusing its encoder as an unknown channel until the process restarts. It
+	// reads the document and nothing else — no channel state, no hub snapshot —
+	// because whether a channel is *running* is exactly what the registration
+	// already says.
+	//
+	// Nil is honest rather than fatal: a door built without it reports every
+	// unregistered route as a stopped one, which is what a test that only cares
+	// about the routing wants.
+	Declares func(channel, input string) RouteDeclaration
+}
+
+// RouteDeclaration is what the node's document says about a route, and it is the
+// closed vocabulary behind four of this file's refusal reasons.
+type RouteDeclaration int
+
+const (
+	// RouteUnknownChannel is a channel this node's document does not declare.
+	RouteUnknownChannel RouteDeclaration = iota
+
+	// RouteUnknownInput is a declared channel that declares no such input.
+	RouteUnknownInput
+
+	// RouteNotSRT is a declared input that is not an SRT listener-mode input —
+	// a UDP or RTP input, or an SRT caller, which dials out and is never
+	// reached through this door.
+	RouteNotSRT
+
+	// RouteDeclaredSRT is a declared SRT listener-mode input, which means the
+	// only thing wrong is that its channel is not running.
+	RouteDeclaredSRT
+)
+
+// SRTDoor is the node's SRT listener: one UDP socket, and every connection on it
+// routed by its streamid.
+//
+// It is node-level and therefore has a lifetime of its own, which is the whole
+// difference from a UDP input's socket. It binds before any channel is admitted
+// and closes after the last one has stopped, and in between channels register
+// and deregister routes on it — so a connection can arrive for a channel that
+// has not started, for one that has stopped, or for one that never existed, and
+// each of those is a refusal with its own reason rather than an accepted
+// connection nothing reads.
+type SRTDoor struct {
+	listener srt.Listener
+	options  SRTDoorOptions
+	limiter  *Limiter
+	log      *slog.Logger
+
+	// parse is parseStreamID, held as a field so that the containment the
+	// accept loop promises can actually be asserted. A parser that panics is a
+	// bug, and a bug cannot be scheduled — so the only way to show that a panic
+	// in the admission decision costs one connection rather than the node's
+	// whole SRT door is to substitute one that does (NFR-4, guard.go). It is
+	// never set to anything else in this build.
+	parse func(string) (SRTRoute, error)
+
+	mu     sync.Mutex
+	routes map[SRTRoute]*srtRegistration
+
+	// said names each refusal reason once, for branch.once's reason: a scan
+	// produces the same line as fast as the door can write it, and the line
+	// that matters is the first one.
+	said map[string]bool
+}
+
+// srtRegistration is one listener-mode input's claim on a route: who holds it,
+// where to hand a connection, and what the input will admit.
+type srtRegistration struct {
+	// owner is the branch's context, and it is what makes register idempotent
+	// for the branch that already holds this route while still refusing a
+	// second branch that wants it. A branch registers on every dial — the seam
+	// gives it no other hook — and its context is the same one across every
+	// session of its life, so the same branch coming back round its redial loop
+	// is recognised and a different input asking for a taken route is not.
+	owner context.Context
+
+	// arriving carries the connection to the branch waiting in
+	// acceptSRTListener. Buffered by one so the door never blocks on a branch
+	// that has not come back round its redial loop yet; a second connection
+	// while one is queued is a republish, and SRT's answer is to keep the
+	// incumbent.
+	arriving chan srtConnection
+
+	// allow is the input's source allowlist, as peer addresses. Empty admits
+	// any peer.
+	//
+	// On UDP the same field is a source-specific multicast join the kernel
+	// filters (udp.go), which is why checkAddresses refuses it on a unicast
+	// host: there, the field would be carried and silently filter nothing. Here
+	// it is a comparison this process makes, so it filters exactly what it
+	// says.
+	allow []string
+}
+
+// NewSRTDoor binds the node's SRT listener.
+//
+// It binds and does not serve: Serve is a separate call, so a composition root
+// fails a start on a port it cannot take before it has started anything else —
+// the rule internal/output's Bind is on, for the same reason.
+func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
+	if options.Clock == nil {
+		return nil, errors.New("ingest: an srt door needs a clock")
+	}
+	limiter, err := NewLimiter(TransportSRT, options.Limits, options.Clock, options.Report)
+	if err != nil {
+		return nil, err
+	}
+
+	config := srt.DefaultConfig()
+	if options.Latency > 0 {
+		config.Latency = options.Latency
+	}
+	// The door's key is not set on the listener's own config. A listener-mode
+	// connection's passphrase is per connection — the input it routes to may
+	// declare one of its own — so it is set in the accept path, on the request,
+	// after the streamid has said which input this is for.
+
+	address := net.JoinHostPort(options.Host, strconv.Itoa(options.Port))
+	listener, err := srt.Listen("srt", address, config)
+	if err != nil {
+		return nil, fmt.Errorf("ingest: binding the srt door on %s: %w", address, err)
+	}
+
+	log := options.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &SRTDoor{
+		listener: listener,
+		options:  options,
+		limiter:  limiter,
+		parse:    parseStreamID,
+		log:      log.With("door", TransportSRT, "address", listener.Addr().String()),
+		routes:   map[SRTRoute]*srtRegistration{},
+		said:     map[string]bool{},
+	}, nil
+}
+
+// Addr reports the address the door actually took, which is not always the
+// configured one: port 0 asks the kernel to choose.
+func (d *SRTDoor) Addr() string { return d.listener.Addr().String() }
+
+// Close stops the door. It is what ends Serve.
+func (d *SRTDoor) Close() error {
+	d.listener.Close()
+	return nil
+}
+
+// Serve accepts until the door is closed.
+//
+// Every admission decision runs inside guarded, and that is not decoration.
+// guard.go's three call sites wrap the branch's session, the heartbeat and each
+// trunk forwarder, and NFR-4's rule is that a panic costs one connection on one
+// leg of one channel. This goroutine is none of those three: a streamid parser
+// panicking here would take the node's whole SRT door down and with it every
+// channel fed through it, which is a blast radius two orders of magnitude wider
+// than the rule allows. So the decision is guarded, the connection is refused,
+// and the door goes on accepting — asserted by a test that panics in the parser
+// and then connects again.
+func (d *SRTDoor) Serve() error {
+	for {
+		request, err := d.listener.Accept2()
+		if err != nil {
+			if errors.Is(err, srt.ErrListenerClosed) {
+				// A deliberate stop, read the way internal/output's AcceptLoop
+				// contract reads net.ErrClosed: not a failure, and not
+				// reported.
+				return nil
+			}
+			return fmt.Errorf("ingest: accepting on the srt door: %w", err)
+		}
+		d.serveOne(request)
+	}
+}
+
+// serveOne makes one admission decision, contained.
+//
+// answered is set by admit immediately before it accepts or rejects, so a panic
+// leaves it false and this can refuse a request that was never answered — and
+// cannot re-answer one that was.
+func (d *SRTDoor) serveOne(request srt.ConnRequest) {
+	answered := false
+	peer := request.RemoteAddr().String()
+	if err := guarded("the srt door's admission of "+peer, func() { d.admit(request, &answered) }); err != nil {
+		d.log.Error("the srt door's admission decision panicked; the connection is refused "+
+			"and the door goes on accepting", "peer", peer, "error", err)
+		if !answered {
+			request.Reject(srt.REJ_IPE)
+		}
+	}
+}
+
+// admit is the whole decision, in the order the costs argue for.
+//
+// The limiter comes first, before the streamid is even looked at, and that is
+// deliberate: its attempt bound exists for a source that reconnects in a loop,
+// and a peer sending a fresh hostile streamid every time is exactly that source.
+// A parse that came first would be a parse a flood could make this node do
+// unboundedly.
+//
+// Everything after it is a refusal **at accept**, which is ING-4's own wording:
+// no payload byte is read to reach any of these conclusions, so a connection
+// that is not going to be routed never costs a demux session.
+func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
+	peer := request.RemoteAddr().String()
+
+	// The peer's IP and not its streamid, because Admit's own doc says so: a
+	// source named by something the peer chose would let one attacker be a
+	// thousand sources. The port is dropped for the same reason — a reconnect
+	// loop draws a fresh source port every time.
+	held, err := d.limiter.Admit(peerHost(peer))
+	if err != nil {
+		// The limiter counted this itself, under its own reason.
+		d.refuse(request, answered, srt.REJ_BACKLOG, peer, "", err)
+		return
+	}
+
+	route, err := d.parse(request.StreamId())
+	if err != nil {
+		held.Close()
+		d.refuseCounted(request, answered, srt.REJ_ROGUE, peer, "", RefusedStreamID, err)
+		return
+	}
+
+	registration, reason, err := d.lookup(route, peer, request.IsEncrypted())
+	if err != nil {
+		held.Close()
+		d.refuseCounted(request, answered, rejectionFor(reason), peer, route.String(), reason, err)
+		return
+	}
+
+	// The passphrase, for this connection and from the input's own key if it
+	// declared one. It is set after the streamid has said which input this is
+	// for, which is why it cannot be a field of the listener's config.
+	if passphrase := d.keyFor(route); len(passphrase) > 0 {
+		if err := request.SetPassphrase(string(passphrase)); err != nil {
+			held.Close()
+			// The error is the library's report that the key did not work. It
+			// is logged as a refusal and never with the key: the reference was
+			// resolved by the composition root and this process holds bytes it
+			// cannot name.
+			d.refuseCounted(request, answered, srt.REJ_BADSECRET, peer, route.String(),
+				RefusedEncryption, err)
+			return
+		}
+	}
+
+	*answered = true
+	conn, err := request.Accept()
+	if err != nil {
+		held.Close()
+		d.log.Warn("an srt connection this door admitted could not be established",
+			"peer", peer, "route", route.String(), "error", err)
+		return
+	}
+
+	select {
+	case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held}:
+		d.log.Info("an srt connection was routed to an input",
+			"peer", peer, "route", route.String(), "encrypted", request.IsEncrypted())
+	default:
+		// A second connection while one is already queued for this input. SRT
+		// declares no republish policy, so the conservative default holds: the
+		// incumbent keeps the input, because a stolen streamid must not be able
+		// to take a live channel off air (MEDIA-2).
+		_ = conn.Close()
+		held.Close()
+		d.count(RefusedRepublish)
+		d.once(RefusedRepublish, "an srt connection was refused: a connection for this input is "+
+			"already waiting", "peer", peer, "route", route.String(), "error", errAlreadyBound)
+	}
+}
+
+// lookup resolves a parsed route to the registration that may have it, and says
+// which reason a refusal is under.
+//
+// The four route refusals are separate because an operator does a different
+// thing about each, and the order is the order the facts become available: this
+// node's document, then the channel's inputs, then that input's transport, then
+// whether the channel is running at all.
+//
+// It holds the door's lock for the lookup and nothing else. The allowlist
+// comparison and the encryption check are inside it because both read the
+// registration, and a registration read under the lock and used after it is a
+// registration a stopping channel could have removed in between.
+func (d *SRTDoor) lookup(route SRTRoute, peer string, encrypted bool) (*srtRegistration, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	registration, running := d.routes[route]
+	if !running {
+		// The door is node-level, so "not registered" covers four different
+		// facts and only the document can tell them apart.
+		reason, cause := d.undeclared(route)
+		return nil, reason, cause
+	}
+
+	if len(registration.allow) > 0 && !allowsPeer(registration.allow, peer) {
+		return nil, RefusedPeer, fmt.Errorf("%w: %s", errPeerNotAllowed, peer)
+	}
+	if len(d.keyFor(route)) > 0 && !encrypted {
+		// Refused before any key comparison, because there is no key to
+		// compare: an unencrypted connection negotiated no keying material at
+		// all, so SetPassphrase would have nothing to apply.
+		return nil, RefusedEncryption, fmt.Errorf("%w: %s", errNotEncrypted, route)
+	}
+	return registration, "", nil
+}
+
+// undeclared says why a route with no registration has none, by asking the
+// document.
+//
+// The order is the order the facts become available — this node's channels, then
+// that channel's inputs, then that input's transport — so one mistake earns one
+// message, which is the rule the loader's own checks are under.
+func (d *SRTDoor) undeclared(route SRTRoute) (string, error) {
+	if d.options.Declares == nil {
+		// A door that cannot read the document says the one thing it knows for
+		// certain: nothing is listening for this route now.
+		return RefusedStopped, fmt.Errorf("%w: %s", errChannelStopped, route)
+	}
+	switch d.options.Declares(route.Channel, route.Input) {
+	case RouteUnknownChannel:
+		return RefusedChannel, fmt.Errorf("%w: %s", errUnknownChannel, route.Channel)
+	case RouteUnknownInput:
+		return RefusedInput, fmt.Errorf("%w: %s on channel %s", errUnknownInput, route.Input, route.Channel)
+	case RouteNotSRT:
+		return RefusedTransport, fmt.Errorf("%w: %s", errNotSRTInput, route)
+	case RouteDeclaredSRT:
+		return RefusedStopped, fmt.Errorf("%w: %s", errChannelStopped, route)
+	}
+	// An unnamed RouteDeclaration is a programming error in the composition
+	// root, and refusing is the only safe answer: the alternative is admitting
+	// a connection on a verdict nothing in this file understands.
+	return RefusedStopped, fmt.Errorf("%w: %s", errChannelStopped, route)
+}
+
+// keyFor is the passphrase one route's connections must present: the input's
+// own if it declared one, and the door's otherwise.
+//
+// The input wins, which is what #Address.passphraseRef's own comment describes
+// — "a listener input that wants a key of its own rather than the door's" — and
+// it is the direction that makes a per-tenant key possible on a shared door.
+func (d *SRTDoor) keyFor(route SRTRoute) []byte {
+	if key := srtPassphrase(route); len(key) > 0 {
+		return key
+	}
+	return d.options.Passphrase
+}
+
+// register claims a route for one input and returns the channel its connections
+// will arrive on.
+//
+// The deregistration is a context.AfterFunc on the branch's context, which is
+// dialSocket's idiom and has the property this needs: a channel stopping cancels
+// its branches' contexts, so the route goes away with the channel and **no other
+// channel's connections are touched** — the door's lock is held for one map
+// delete and nothing else.
+func (d *SRTDoor) register(
+	ctx context.Context, route SRTRoute, allow []string, log *slog.Logger,
+) (<-chan srtConnection, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if held, taken := d.routes[route]; taken {
+		if held.owner == ctx {
+			// The same branch, back round its redial loop. The registration
+			// outlives a session deliberately: a route that came and went with
+			// each connection would be missing for the second it takes a branch
+			// to rebind, and a reconnecting encoder would be refused as a
+			// stopped channel for exactly as long as it takes to reconnect.
+			return held.arriving, nil
+		}
+		// Two inputs on one route. checkTrackNames refuses two inputs on one
+		// track name for the same shape of reason; this one the loader cannot
+		// see, because the route is derived from the channel's name and a
+		// second channel of the same name is not a document.
+		return nil, fmt.Errorf("ingest: the srt route %s is already registered", route)
+	}
+	registration := &srtRegistration{owner: ctx, arriving: make(chan srtConnection, 1), allow: allow}
+	d.routes[route] = registration
+
+	context.AfterFunc(ctx, func() {
+		d.mu.Lock()
+		if current, still := d.routes[route]; still && current == registration {
+			delete(d.routes, route)
+		}
+		d.mu.Unlock()
+
+		// Whatever was queued and never taken is a connection nobody will read.
+		// Closing it releases the door capacity it held, which is the one thing
+		// a dropped registration must not leak.
+		for {
+			select {
+			case orphan := <-registration.arriving:
+				_ = orphan.conn.Close()
+				if orphan.held != nil {
+					orphan.held.Close()
+				}
+			default:
+				return
+			}
+		}
+	})
+	log.Info("this input is reachable on the node's srt door", "route", route.String(), "door", d.Addr())
+	return registration.arriving, nil
+}
+
+// refuse rejects a connection the limiter already counted.
+func (d *SRTDoor) refuse(
+	request srt.ConnRequest, answered *bool, rejection srt.RejectionReason, peer, route string, cause error,
+) {
+	*answered = true
+	request.Reject(rejection)
+	d.once("limit", "an srt connection was refused by this door's limits",
+		"peer", peer, "route", route, "error", cause)
+}
+
+// refuseCounted rejects a connection and counts it under this file's own
+// reason.
+func (d *SRTDoor) refuseCounted(
+	request srt.ConnRequest, answered *bool, rejection srt.RejectionReason,
+	peer, route, reason string, cause error,
+) {
+	d.count(reason)
+	*answered = true
+	request.Reject(rejection)
+	d.once(reason, "an srt connection was refused",
+		"peer", peer, "route", route, "reason", reason, "error", cause)
+}
+
+func (d *SRTDoor) count(reason string) {
+	if d.options.Report != nil {
+		d.options.Report.DoorRefused(TransportSRT, reason)
+	}
+}
+
+// once names a refusal reason the first time this door sees it. A scan produces
+// the same line thousands of times a minute and the one that matters is the
+// first; the counter beside it is what carries the rest (MON-12).
+func (d *SRTDoor) once(reason, message string, args ...any) {
+	d.mu.Lock()
+	said := d.said[reason]
+	d.said[reason] = true
+	d.mu.Unlock()
+	if !said {
+		d.log.Warn(message, args...)
+	}
+}
+
+// rejectionFor is the protocol-level reason a refused peer is told, which is not
+// the same vocabulary as the counter's: SRT has a fixed set an encoder's UI
+// renders, and this is the closest member of it to each of ours.
+//
+// Nothing more specific is sent deliberately. A peer that could tell "this
+// channel is not running" from "this input is not an SRT input" would have been
+// handed a map of the node's configuration by a refused handshake.
+func rejectionFor(reason string) srt.RejectionReason {
+	switch reason {
+	case RefusedEncryption:
+		return srt.REJ_UNSECURE
+	case RefusedPeer:
+		return srt.REJ_PEER
+	default:
+		return srt.REJ_ROGUE
+	}
+}
+
+// allowsPeer reports whether an allowlist names this peer.
+//
+// The comparison is on the address and not on the port, because a port is the
+// peer's ephemeral choice: an allowlist naming one would admit an encoder until
+// it reconnected. An entry may be written with or without a port, so an operator
+// who wrote "10.0.0.4:9000" is matched on the address half of it rather than
+// silently never matched.
+func allowsPeer(allow []string, peer string) bool {
+	host := peerHost(peer)
+	for _, entry := range allow {
+		if peerHost(entry) == host {
+			return true
+		}
+	}
+	return false
+}
+
+// peerHost is the address half of a peer, with the ephemeral port dropped.
+func peerHost(peer string) string {
+	if host, _, err := net.SplitHostPort(peer); err == nil {
+		return host
+	}
+	return peer
+}

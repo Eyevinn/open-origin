@@ -1,0 +1,93 @@
+listeners: {
+	public: {
+		host:              ""
+		port:              8081
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+	}
+	control: {
+		host: "127.0.0.1"
+		port: 8080
+		auth: mode: "none"
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "30s"
+		idleTimeout:       "120s"
+	}
+	srt: {
+		host: ""
+		passphraseRef: env: "SRT_PASSPHRASE"
+		port:              6000
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+		limits: {
+			connections:       0
+			attemptsPerMinute: 0
+			bytesPerSecond:    0
+		}
+	}
+	rtmp: {
+		host:              ""
+		port:              1935
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+		limits: {
+			connections:       8
+			attemptsPerMinute: 30
+			bytesPerSecond:    12000000
+		}
+	}
+	cmafIngest: {
+		auth: {
+			mode: "bearer"
+			credentialRef: file: "/run/secrets/cmaf-token"
+		}
+		host:              "10.0.0.3"
+		port:              9000
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+		limits: {
+			connections:       0
+			attemptsPerMinute: 0
+			bytesPerSecond:    0
+		}
+	}
+	drainTimeout: "30s"
+}
+logging: {
+	handler: "text"
+	level:   "info"
+	utc:     true
+}
+node: {
+	role:        "all-in-one"
+	maxChannels: 50
+	maxUnits:    700
+	restart: {
+		base:      "1s"
+		factor:    2.0
+		cap:       "60s"
+		stableFor: "5m"
+		maxIn:     5
+		window:    "10m"
+	}
+}
+readiness: {
+	policy:         "node"
+	freshnessBound: "10s"
+}
+preview: {
+	cadence:   "10s"
+	deadline:  "2s"
+	maxPixels: 8912896
+}
+templates: {}
+channels: {}

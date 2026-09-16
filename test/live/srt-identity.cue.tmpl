@@ -1,0 +1,74 @@
+// Runtime media scratch: @SEGDIR@
+//
+// The byte-identity measurement, and the reason it is one template with two
+// channels rather than two runs of two templates.
+//
+// The epic's first success criterion is that `capture.ts` over SRT is
+// byte-identical to the same capture over UDP. That is structurally true —
+// srtReader is a third datagramReader behind #155's producer seam and both
+// transports feed the same demux.Session, so there is one demuxer, one grid and
+// one set of parsers (m3-contribution AD-2) — and the measurement only confirms
+// it. But confirming it is harder than it sounds, because the one thing that is
+// *not* deterministic across two runs is the anchor: every source in this build
+// anchors from the wall-clock arrival of an IDR (ADR-0002), so two runs of the
+// same capture land on different grid positions and their segments are
+// comparable only after an alignment nobody should have to trust.
+//
+// One node, two channels, **one feeder** removes that. A single ffmpeg replays
+// the capture with `-c copy` to two outputs, so the two channels receive the
+// same bytes at the same instant; both anchor from the arrival of the same IDR,
+// microseconds apart; and the segments can then be compared at the same
+// `{track, number}` on both channels, which is what "as bytes over the same
+// positions, not as a manifest diff" asks for.
+//
+// `-c copy` is load-bearing. A feeder that re-encoded `testsrc2` would produce
+// different bytes on every run and different bytes on each of two outputs, and
+// the measurement would be of the encoder.
+//
+// The one residual non-determinism is stated rather than hidden: if the shared
+// IDR's arrival straddles a grid boundary the two channels differ by exactly one
+// segment for the life of the anchor, which is precisely what
+// `fluxpackr_channel_anchor_nondeterministic`'s own description warns about. The
+// lane detects that as unequal position ranges and says so instead of comparing
+// misaligned bytes.
+//
+// The tracks are `capture.ts`'s, the same two `rtp.cue.tmpl` declares for the
+// same file.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	srt: {host: "127.0.0.1", port: @SRT_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: {
+	// The two channels are identical in every respect except the transport,
+	// which is the whole design of the measurement: anything that differs
+	// between their segments is the transport's doing and nothing else's.
+	srt: {
+		inputs: hi: {
+			address: {transport: "srt", mode: "listener", streamid: "srt/hi"}
+			tracks: [
+				{name: "v1080", kind: "video", bandwidth: 3000000},
+				{name: "a-main", kind: "audio", bandwidth: 128000},
+			]
+		}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "20s"
+		startPolicy:     "strict"
+	}
+	udp: {
+		inputs: hi: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [
+				{name: "v1080", kind: "video", bandwidth: 3000000},
+				{name: "a-main", kind: "audio", bandwidth: 128000},
+			]
+		}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "20s"
+		startPolicy:     "strict"
+	}
+}

@@ -85,7 +85,7 @@ func TestEveryLiveTemplateRendersToAValidConfiguration(t *testing.T) {
 		t.Fatal("no live templates found")
 	}
 	segdir := t.TempDir()
-	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconv.Quote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0"}
+	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconv.Quote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0", "SRT_PORT": "15003", "RTMP_PORT": "11935", "CMAF_INGEST_PORT": "18082"}
 	for _, name := range templates {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			body, err := os.ReadFile(name)
@@ -191,6 +191,145 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if address.Host != "239.192.0.77" || address.Interface != "en0" || address.Port != 15000 {
 			t.Fatalf("multicast address = %#v, want rendered group, interface, and port", address)
 		}
+	case "srt-identity.cue.tmpl":
+		// The measurement's whole design is that the two channels are identical
+		// in every respect except the transport, so anything that differs
+		// between their segments is the transport's doing and nothing else's.
+		// A template that drifted — a different grid, a different track set, a
+		// window on one and not the other — would still load, and the lane
+		// would compare bytes that were never supposed to match.
+		overSRT, overUDP := cfg.Channels["srt"], cfg.Channels["udp"]
+		if len(overSRT.Inputs) != 1 || len(overUDP.Inputs) != 1 {
+			t.Fatalf("srt-identity declares %d and %d inputs, want one each",
+				len(overSRT.Inputs), len(overUDP.Inputs))
+		}
+		if overSRT.SegmentDuration != overUDP.SegmentDuration ||
+			overSRT.ChunkDuration != overUDP.ChunkDuration ||
+			overSRT.Window != overUDP.Window ||
+			overSRT.StartPolicy != overUDP.StartPolicy {
+			t.Fatalf("srt-identity's two channels do not share a grid: %#v against %#v",
+				overSRT, overUDP)
+		}
+		if fmt.Sprint(overSRT.Inputs["hi"].Tracks) != fmt.Sprint(overUDP.Inputs["hi"].Tracks) {
+			t.Fatalf("srt-identity's two channels declare different tracks: %#v against %#v",
+				overSRT.Inputs["hi"].Tracks, overUDP.Inputs["hi"].Tracks)
+		}
+		srtSide, udpSide := overSRT.Inputs["hi"].Address, overUDP.Inputs["hi"].Address
+		if srtSide.Transport != "srt" || srtSide.Mode != "listener" || srtSide.StreamID != "srt/hi" {
+			t.Fatalf("srt-identity's srt channel = %#v, want a listener-mode input routed by srt/hi", srtSide)
+		}
+		if udpSide.Transport != "udp" || udpSide.Port != 15000 {
+			t.Fatalf("srt-identity's udp channel = %#v, want the rendered @INPUT_HI_PORT@", udpSide)
+		}
+	case "srt-caller.cue.tmpl":
+		// The turned-around direction, and the assertion is the absence: a
+		// caller binds nothing, so a listeners.srt block here would be a door
+		// this scenario never uses and a port nobody dials.
+		if cfg.Listeners.SRT != nil {
+			t.Fatalf("srt-caller declares a listeners.srt door; a caller-mode input binds nothing")
+		}
+		address := ladder.Inputs["hi"].Address
+		if address.Transport != "srt" || address.Mode != "caller" {
+			t.Fatalf("srt-caller address = %#v, want a caller-mode SRT input", address)
+		}
+		if address.Host != "127.0.0.1" || address.Port != 15003 {
+			t.Fatalf("srt-caller peer = %s:%d, want the rendered @SRT_PORT@ on loopback",
+				address.Host, address.Port)
+		}
+		// The same grid as the listener template, so the two lanes' segments
+		// are comparable and neither direction has a timing argument of its own.
+		if ladder.SegmentDuration.Duration() != 2*time.Second {
+			t.Fatalf("srt-caller segmentDuration = %s, want the listener template's 2s", ladder.SegmentDuration)
+		}
+	case "srt.cue.tmpl":
+		// The template loading at all is the assertion #156 owes: config.Load
+		// refused a document naming transport "srt" until the reader
+		// registered a constructor for it (checkTransports), so this case
+		// existing and this test being green *is* "a document naming srt now
+		// loads".
+		if cfg.Listeners.SRT == nil {
+			t.Fatalf("srt declares no listeners.srt door; a listener-mode input has nothing to arrive on")
+		}
+		if cfg.Listeners.SRT.Port != 15003 {
+			t.Fatalf("srt door port = %d, want the rendered @SRT_PORT@", cfg.Listeners.SRT.Port)
+		}
+		address := ladder.Inputs["hi"].Address
+		if address.Transport != "srt" || address.Mode != "listener" {
+			t.Fatalf("srt address = %#v, want a listener-mode SRT input", address)
+		}
+		// The streamid is asserted as the route it has to resolve to and not
+		// as a string: internal/ingest parses it into (channel, input) and
+		// registers the route under that, so a streamid naming some other
+		// channel would register a route no connection to this input could
+		// reach — and the template would load and the lane would time out.
+		if address.StreamID != "ladder/hi" {
+			t.Fatalf("srt streamid = %q, want the route this input is reached at", address.StreamID)
+		}
+		// The allowlist reaches the decoded document, which is the half a
+		// loader that accepted the field and dropped it would fail silently —
+		// the same silent nothing the multicast refusal exists to prevent. The
+		// lane then admits a peer dialling from exactly this address.
+		if len(address.AllowSources) != 1 || address.AllowSources[0] != "127.0.0.1" {
+			t.Fatalf("srt allowSources = %#v, want the loopback the feeder dials from", address.AllowSources)
+		}
+		// lossTimeout is the lane's subject and it is asserted as the relation
+		// the measurement needs, never as a literal: the claim is that a
+		// disconnect reaches FILLER at least one segment duration ahead of the
+		// starvation path, so the two paths have to be distinguishable at all.
+		// Five segments is the deviation the template's own comment argues
+		// for; drifted back to the derived two, the margin would be two
+		// segments with the poll interval a material share of it.
+		if want := 5 * ladder.SegmentDuration.Duration(); ladder.Filler.LossTimeout.Duration() != want {
+			t.Fatalf("srt lossTimeout = %s, want five of the %s grid: the disconnect-beats-starvation "+
+				"margin is measured against it", ladder.Filler.LossTimeout, ladder.SegmentDuration)
+		}
+		if ladder.SegmentDuration.Duration() != 2*time.Second {
+			t.Fatalf("srt segmentDuration = %s, want 2s", ladder.SegmentDuration)
+		}
+	case "rtmp.cue.tmpl":
+		// The template loading at all is the assertion #157 owes, the same way
+		// #156's srt case is: config.Load refused a document naming transport
+		// "ertmp" until the reader registered a constructor for it
+		// (checkTransports), so this case existing and this test being green
+		// *is* "a document naming ertmp now loads".
+		if cfg.Listeners.RTMP == nil {
+			t.Fatalf("rtmp declares no listeners.rtmp door; a publish has nothing to arrive on")
+		}
+		if cfg.Listeners.RTMP.Port != 11935 {
+			t.Fatalf("rtmp door port = %d, want the rendered @RTMP_PORT@", cfg.Listeners.RTMP.Port)
+		}
+		address := ladder.Inputs["hi"].Address
+		if address.Transport != "ertmp" {
+			t.Fatalf("rtmp address = %#v, want an Enhanced RTMP input", address)
+		}
+		// The app is asserted as the routing key it has to be and not as a
+		// string: the door splits a publish's URL path into an app and a
+		// stream key and matches the app exactly, so an app naming something
+		// else would register a route no publish to this input could reach —
+		// and the template would load and the lane would time out.
+		if address.App != "ladder" {
+			t.Fatalf("rtmp app = %q, want the application this input is published to", address.App)
+		}
+		// The stream key is a #SecretRef and never a literal, which is the
+		// half of OPS-5 a committed template can break on its own. A file
+		// reference specifically, because the harness writes the value into
+		// its own temporary directory: an env reference would be process-wide
+		// and this suite runs four harnesses at once.
+		if address.StreamKeyRef == nil {
+			t.Fatal("rtmp declares no streamKeyRef; the door would admit any publish on the app")
+		}
+		if address.StreamKeyRef.File == "" {
+			t.Fatalf("rtmp streamKeyRef = %#v, want a file reference the harness can write",
+				*address.StreamKeyRef)
+		}
+		// Two seconds of grid, so the lane's -g 50 at 25 fps puts a key frame
+		// on every segment boundary. Drifted, the publish would still work and
+		// the segments would open on non-sync samples, which is a different
+		// lane's failure (PKG-6) reported against this one.
+		if ladder.SegmentDuration.Duration() != 2*time.Second {
+			t.Fatalf("rtmp segmentDuration = %s, want 2s: the lane's GOP of 50 at 25 fps is derived "+
+				"from it", ladder.SegmentDuration)
+		}
 	case "rtp.cue.tmpl":
 		address := ladder.Inputs["rtp"].Address
 		if address.Transport != "rtp" || address.Host != "127.0.0.1" || address.Port != 15000 {
@@ -207,6 +346,55 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		}
 		if ladder.Filler.Hysteresis.Duration() != 5*time.Second {
 			t.Fatalf("filler-slow hysteresis = %s, want the default; only lossTimeout may differ from filler.cue.tmpl", ladder.Filler.Hysteresis)
+		}
+	case "cmaf-ingest.cue.tmpl":
+		// Three things this template must keep, and all three are invisible in
+		// the rendered file: it would still load, and every other scenario
+		// would still pass, with any of them changed.
+		//
+		// The track names are the first, and they are the muxer's rather than
+		// an aesthetic choice: both of the lane's feeders name their objects
+		// from a DASH $RepresentationID$ — hack/cmafposter reads one directory
+		// per track and ffmpeg's dash muxer templates the same value — so
+		// stream0 and stream1 are what make one path routable by both without
+		// the receiver guessing. A track name is a storage-key component, so
+		// renaming one here silently changes every segment URL the lane
+		// fetches, and the lane would then fail on a missing position rather
+		// than on the rename.
+		tracks := ladder.Inputs["contribution"].Tracks
+		if len(tracks) != 2 || tracks[0].Name != "stream0" || tracks[1].Name != "stream1" {
+			t.Fatalf("cmaf-ingest tracks = %#v, want stream0 (video) and stream1 (audio)", tracks)
+		}
+		if tracks[0].Kind != "video" || tracks[1].Kind != "audio" {
+			t.Fatalf("cmaf-ingest track kinds = %q and %q, want video and audio",
+				tracks[0].Kind, tracks[1].Kind)
+		}
+
+		// The publishing point is the second, and the lane's feeders append a
+		// track to exactly this string (cmafIngestLanePath in the harness).
+		if got := ladder.Inputs["contribution"].Address.Path; got != "/live/ladder" {
+			t.Fatalf("cmaf-ingest path = %q, want /live/ladder", got)
+		}
+
+		// And the door's readTimeout is the third, asserted as the *zero* it
+		// has to be rather than as a number that happens to be large. A
+		// long-running chunked POST is read over the length of the stream, so
+		// any positive readTimeout closes a healthy encoder's connection
+		// mid-stream — and the failure that produces is a channel that goes to
+		// filler every readTimeout seconds, which reads as a flaky lane rather
+		// than as a configuration this template got wrong.
+		door := cfg.Listeners.CMAFIngest
+		if door == nil {
+			t.Fatal("cmaf-ingest.cue.tmpl declares no cmafIngest door")
+		}
+		if door.ReadTimeout.Duration() != 0 {
+			t.Fatalf("cmaf-ingest readTimeout = %s, want 0s: a long-running POST is read over the "+
+				"length of the stream", door.ReadTimeout)
+		}
+		if door.Auth.Mode != "none" {
+			t.Fatalf("cmaf-ingest auth mode = %q, want none: the lane drives the door without a "+
+				"credential, and mode (a) is what a plaintext contribution door is",
+				door.Auth.Mode)
 		}
 	case "filler.cue.tmpl", "filler-deadline.cue.tmpl":
 		// Video and audio on two separate inputs is the whole partial-loss

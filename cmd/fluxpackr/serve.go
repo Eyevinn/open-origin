@@ -25,6 +25,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/channel"
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
@@ -260,22 +261,89 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		return err
 	}
 
+	// The SRT door binds before the pair, so a node that cannot take its
+	// contribution port fails the start before anything is serving on any other
+	// one — the rule output.Bind is on, applied to the door output.Bind cannot
+	// hold (see srtDoor).
+	srt, err := srtDoor(configs, clock, health, logger)
+	if err != nil {
+		return err
+	}
+	if srt != nil {
+		// Closed at the end of the run and not in the drain, which is the same
+		// answer internal/output gives its own doors for the same reason: a
+		// contribution session has no end of its own, so a door that waited for
+		// one would spend the node's single drain deadline and leave delivery
+		// none of it (NFR-13).
+		defer func() { _ = srt.Close() }()
+		go func() {
+			if err := srt.Serve(); err != nil {
+				// A door that dies is logged and left dead; delivery and the
+				// control plane go on (NFR-4). The channels routed through it
+				// go to filler, which is the behaviour a dead encoder already
+				// produces.
+				logger.Error("the srt contribution door stopped accepting", "error", err)
+			}
+		}()
+	}
+
+	// The RTMP door's engine, built before the bind because internal/output
+	// binds the socket and this package supplies what answers on it: a
+	// document whose stream key cannot be read fails the start here rather
+	// than refusing every publish later (see ertmpAccept).
+	rtmp, err := ertmpAccept(configs, clock, health, logger)
+	if err != nil {
+		return err
+	}
+
+	// The CMAF-Ingest door's handler, built here for the same reason and with
+	// the same failure: a document whose credential cannot be read fails the
+	// start rather than answering 401 to every POST for the life of the node
+	// (see cmafIngestHandler).
+	cmafIngest, err := cmafIngestHandler(cfg.Listeners, clock, health, logger)
+	if err != nil {
+		return err
+	}
+	if cmafIngest != nil {
+		// Uninstalled at the end of the run for srtDoor's reason: a node that
+		// left the process's one door installed could not install another, and
+		// a reload is exactly that.
+		defer func() { _ = cmafIngest.Close() }()
+	}
+
 	listeners, err := output.Bind(output.BindOptions{
 		Listeners: cfg.Listeners,
 		Control:   control,
 		Public:    origin,
+		Ingest:    ingestDoors(cfg.Listeners, rtmp, cmafIngest, logger),
 		Metrics:   metrics,
 		Logger:    logger,
 	})
 	if err != nil {
 		return err
 	}
-	logger.Info("listening",
-		"control", listeners.ControlAddr(),
-		"public", listeners.PublicAddr(),
-		"generation", configs.Generation())
-	_, _ = fmt.Fprintf(stdout, "fluxpackr serving: control %s, public %s\n",
+	// The start line names every port this node took, contribution doors
+	// included (m3-contribution AD-4): an operator who declared a door and
+	// cannot find it here declared it somewhere this process did not read. The
+	// two lines are built in one loop because they answer the same question in
+	// two places, and a node that declares no door prints exactly what it
+	// always did.
+	doors := listeners.IngestAddrs()
+	if srt != nil {
+		// The SRT door is not one of output.Bind's, so it is added here rather
+		// than coming back from IngestAddrs — and it is added first, in the
+		// order the document declares the three.
+		doors = append([]output.IngestAddr{{Name: "srt", Addr: srt.Addr()}}, doors...)
+	}
+	bound := []any{"control", listeners.ControlAddr(), "public", listeners.PublicAddr()}
+	line := fmt.Sprintf("fluxpackr serving: control %s, public %s",
 		listeners.ControlAddr(), listeners.PublicAddr())
+	for _, door := range doors {
+		bound = append(bound, door.Name, door.Addr)
+		line += fmt.Sprintf(", %s %s", door.Name, door.Addr)
+	}
+	logger.Info("listening", append(bound, "generation", configs.Generation())...)
+	_, _ = fmt.Fprintln(stdout, line)
 
 	// The timeline watcher is registered before the channels start, so the
 	// events a channel opens with are logged rather than missed.
@@ -291,16 +359,17 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	go func() { served <- listeners.Serve() }()
 
 	return supervise(supervision{
-		logger:    logger,
-		clock:     clock,
-		flags:     flags,
-		configs:   configs,
-		control:   control,
-		readiness: readiness,
-		channels:  channels,
-		listeners: listeners,
-		spill:     spill,
-		served:    served,
+		logger:     logger,
+		clock:      clock,
+		flags:      flags,
+		configs:    configs,
+		control:    control,
+		readiness:  readiness,
+		channels:   channels,
+		listeners:  listeners,
+		spill:      spill,
+		served:     served,
+		cmafIngest: cmafIngest,
 	})
 }
 
@@ -354,6 +423,13 @@ type supervision struct {
 	// same way reclaimSegDir does at the other end of the process's life.
 	spill  store.WriteThrough
 	served <-chan error
+
+	// cmafIngest is the CMAF-Ingest door, or nil on a node that declares none.
+	// The drain has one thing to ask of it — stop taking new work at the next
+	// fragment boundary — and the shutdown fixtures in drain_test.go leave it
+	// out for the reason they leave control out: a nil door is a node without
+	// one, which is every node this repository had before this epic.
+	cmafIngest *ingest.CMAFIngestDoor
 }
 
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
@@ -554,6 +630,15 @@ func (s supervision) drain() error {
 	// killed or crashed (sealOpenPacks, reclaimSegDir), which is not what a slow
 	// delivery drain is. A listener left accepting connections after a drain is
 	// worse than a slow exit, for the neighbouring reason.
+	// The CMAF-Ingest door is told first, so a POST in flight is ended after
+	// the fragment in progress rather than wherever the socket happened to be
+	// (§6.2 item 5's retry then resumes at a fragment). It is a courtesy and
+	// not a wait: DrainDelivery closes the door's socket immediately after, so
+	// whether the boundary arrives first is this node's timing. What holds
+	// either way is that no partial fragment ever reached a track.
+	if s.cmafIngest != nil {
+		s.cmafIngest.Drain()
+	}
 	delivery := s.listeners.DrainDelivery(ctx)
 	stopped := s.channels.Stop(ctx)
 	if stopped == nil {
@@ -1028,6 +1113,379 @@ const ramOnlyWindowWarning = 1 << 30
 // correct and covered while this one call supplied none of it, so a node 404'd
 // a filler span it had itself just served and no test could see it (#15). A
 // delivery edge a test can build is one where that gap fails by name.
+// ingestDoors is the composition root's half of m3-contribution AD-4: which
+// declared listener becomes a contribution door, and what answers on it.
+//
+// internal/output binds a door, terminates its TLS and places it in the drain;
+// the protocol behind listeners.rtmp and listeners.cmafIngest is
+// internal/ingest's. Connecting the two is this function's whole job, and today
+// it connects nothing: no transport has registered anything to serve a door, so
+// each declared one is handed over with no engine — bound, holding its port,
+// answering nothing.
+//
+// listeners.srt is the third door the document can declare and it is
+// deliberately not here. SRT is its own UDP socket with its own encryption
+// (AD-4), and internal/output binds TCP: there is no listener for this function
+// to hand over, so task #156 binds it inside internal/ingest instead. A door
+// this function does not name is one nothing in this process binds, which is
+// why the absence is stated rather than left to be noticed.
+func ingestDoors(
+	cfg config.ListenersConfig, rtmp output.AcceptLoop, cmafIngest *ingest.CMAFIngestDoor,
+	logger *slog.Logger,
+) []output.IngestDoor {
+	var doors []output.IngestDoor
+	if cfg.RTMP != nil {
+		door := output.IngestDoor{Name: "rtmp", Listener: cfg.RTMP.ListenerConfig}
+		door.Accept = rtmp
+		doors = append(doors, announceUnserved(door, "ertmp", logger))
+	}
+	if cfg.CMAFIngest != nil {
+		door := output.IngestDoor{Name: "cmafIngest", Listener: cfg.CMAFIngest.ListenerConfig}
+		if cmafIngest != nil {
+			// The nil check is not defensive: a typed nil in an interface field
+			// is not nil, so assigning unconditionally would hand
+			// internal/output a Handler that is non-nil and panics — and
+			// announceUnserved would then stop saying the door is unserved.
+			door.Handler = cmafIngest
+		}
+		doors = append(doors, announceUnserved(door, "cmaf-ingest", logger))
+	}
+	return doors
+}
+
+// cmafIngestHandler builds the CMAF-Ingest door's one http.Handler, or returns
+// nil on a document that declares no such door (ING-14, m3-contribution AD-4).
+//
+// internal/output binds the socket and terminates its TLS; what answers on it is
+// internal/ingest's, and connecting the two is this function's whole job. The
+// split is the reason the credential is resolved **here**: internal/ingest must
+// not import internal/config (its limits.go says why), so the composition root
+// resolves the #SecretRef once at bind and hands the bytes down — which is also
+// what keeps a request from ever reading an environment variable or touching the
+// filesystem (OPS-5).
+//
+// A credential that cannot be read fails the start. The alternative is a door
+// that binds and answers 401 to every POST for the life of the node, which looks
+// to an operator exactly like an encoder with the wrong key.
+//
+// The door's declared bounds go through doorLimits like the other two, and the
+// clock is the node's one clock: it stamps the instant a POST arrived, which
+// becomes api.MediaUnit.ArrivalTS and is what the timing stage snaps an anchor
+// from (NFR-5, TIME-8).
+func cmafIngestHandler(
+	listeners config.ListenersConfig, clock timing.Clock, health *monitor.Health,
+	logger *slog.Logger,
+) (*ingest.CMAFIngestDoor, error) {
+	door := listeners.CMAFIngest
+	if door == nil {
+		return nil, nil
+	}
+
+	auth := ingest.CMAFIngestAuth{Mode: door.Auth.Mode}
+	if door.Auth.CredentialRef != nil {
+		credential, err := config.ResolveSecret(*door.Auth.CredentialRef)
+		if err != nil {
+			return nil, fmt.Errorf("resolving listeners.cmafIngest.auth.credentialRef: %w", err)
+		}
+		auth.Credential = credential
+	}
+
+	return ingest.NewCMAFIngestDoor(ingest.CMAFIngestOptions{
+		Auth:   auth,
+		Limits: doorLimits(door.Limits),
+		Clock:  clock,
+		Report: health,
+		Logger: logger,
+	})
+}
+
+// srtDoor binds the node's SRT listener and makes it reachable by the inputs
+// routed through it, or returns nil on a document that declares none.
+//
+// It is here and not in internal/output because SRT terminates no TLS and binds
+// no net.Listener: its encryption is AES with a pre-shared key negotiated in a
+// UDP handshake (m3-contribution AD-4), so there is nothing for that package's
+// bind-and-TLS-wrap path to do. What this function is, is the rest of what a
+// composition root owes a contribution door — the resolved credentials, the
+// declared bounds, and the view of the document a node-level listener needs to
+// tell four kinds of wrong streamid apart.
+//
+// Every #SecretRef is resolved **here**, once, at bind: the door's own and each
+// SRT input's. internal/ingest must not import internal/config (its limits.go
+// says why), and the direction is the right one anyway — the one component
+// allowed to read the environment and the filesystem resolves the reference and
+// hands the value down, so a passphrase exists inside internal/ingest as bytes
+// with no idea where it came from and no log line there can name a reference it
+// does not hold (OPS-5).
+func srtDoor(
+	configs *config.Store, clock timing.Clock, health *monitor.Health, logger *slog.Logger,
+) (*ingest.SRTDoor, error) {
+	cfg, _ := configs.Current()
+	passphrases, err := srtPassphrases(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Listeners.SRT == nil {
+		// No door, and possibly still per-input keys: a caller-mode input
+		// dials out and needs its passphrase without any listener existing.
+		ingest.InstallSRT(&ingest.SRTSettings{Passphrases: passphrases})
+		return nil, nil
+	}
+
+	declared := cfg.Listeners.SRT
+	var passphrase []byte
+	if declared.PassphraseRef != nil {
+		if passphrase, err = config.ResolveSecret(*declared.PassphraseRef); err != nil {
+			return nil, fmt.Errorf("reading the srt door's passphrase: %w", err)
+		}
+	}
+
+	door, err := ingest.NewSRTDoor(ingest.SRTDoorOptions{
+		Host:       declared.Host,
+		Port:       declared.Port,
+		Limits:     doorLimits(declared.Limits),
+		Passphrase: passphrase,
+		Clock:      clock,
+		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
+		// same satisfaction store.Reporter gets from it and is asserted the same
+		// way at the foot of this file.
+		Report: health,
+		Logger: logger,
+		// Read from the live configuration rather than from the document this
+		// start was given, so a SIGHUP that adds a channel stops this door
+		// refusing its encoder as an unknown channel.
+		Declares: srtRouteDeclaration(configs),
+	})
+	if err != nil {
+		return nil, err
+	}
+	ingest.InstallSRT(&ingest.SRTSettings{Door: door, Passphrases: passphrases})
+	return door, nil
+}
+
+// srtPassphrases resolves every SRT input's own pre-shared key, keyed by the
+// route it is reached at.
+//
+// Per input and not per door, because #Address.passphraseRef is what a
+// multi-tenant node uses: one door, one key per channel, and no tenant holding
+// another's. A caller-mode input's key is resolved by the same loop, because it
+// is the same field and the same resolution — only the direction differs.
+func srtPassphrases(cfg *config.Config) (map[ingest.SRTRoute][]byte, error) {
+	resolved := map[ingest.SRTRoute][]byte{}
+	for id, channel := range cfg.Channels {
+		for name, input := range channel.Inputs {
+			if input.Address.Transport != ingest.TransportSRT || input.Address.PassphraseRef == nil {
+				continue
+			}
+			value, err := config.ResolveSecret(*input.Address.PassphraseRef)
+			if err != nil {
+				return nil, fmt.Errorf("reading the passphrase for channel %s input %s: %w", id, name, err)
+			}
+			resolved[ingest.SRTRoute{Channel: string(id), Input: name}] = value
+		}
+	}
+	return resolved, nil
+}
+
+// srtRouteDeclaration is the door's view of the document: what the node
+// declares about a route it has no running input for.
+//
+// It answers from the *live* configuration on every call, which is the whole
+// reason it is a function. A table built at bind would leave a SIGHUP-added
+// channel's encoder refused as an unknown channel until the process restarted,
+// and the operator's own fix — edit the document, send SIGHUP — would look like
+// it had not worked.
+//
+// It reads the document and nothing else. Whether a channel is *running* is
+// what the door's own registrations already say, so asking the hub here would be
+// two sources for one fact.
+func srtRouteDeclaration(configs *config.Store) func(string, string) ingest.RouteDeclaration {
+	return func(channel, input string) ingest.RouteDeclaration {
+		cfg, _ := configs.Current()
+		if cfg == nil {
+			return ingest.RouteUnknownChannel
+		}
+		declared, known := cfg.Channels[api.ChannelID(channel)]
+		if !known {
+			return ingest.RouteUnknownChannel
+		}
+		address, declares := declared.Inputs[input]
+		if !declares {
+			return ingest.RouteUnknownInput
+		}
+		if address.Address.Transport != ingest.TransportSRT || address.Address.Mode != ingest.SRTModeListener {
+			// A UDP or RTP input, or an SRT caller: this door is never how any
+			// of them is reached, and an operator's fix for each is a different
+			// edit.
+			return ingest.RouteNotSRT
+		}
+		return ingest.RouteDeclaredSRT
+	}
+}
+
+// doorLimits translates one door's declared bounds into the shared limiter's
+// (ING-12, m3-contribution AD-9).
+//
+// Four lines, and they earn a named function for the reason the limiter's own
+// bounds are a struct of internal/ingest's rather than config.DoorLimits: that
+// package must not import internal/config — internal/config imports it for the
+// transport registry — so the translation has to happen somewhere on this side
+// of the edge, and doing it inline in each of three doors' blocks is where two
+// of the three eventually disagree about which field is which.
+//
+// It is total: every field of config.DoorLimits has a counterpart, and a bound
+// this forgot would be a bound an operator set and the node ignored. Zero stays
+// zero on every one of them, which is "no limit" and not "refuse everything" —
+// the direction the schema chose, because a bound whose unset value refused
+// every connection would make declaring a door a way to break it.
+func doorLimits(limits config.DoorLimits) ingest.Limits {
+	return ingest.Limits{
+		Connections:       limits.Connections,
+		AttemptsPerMinute: limits.AttemptsPerMinute,
+		BytesPerSecond:    limits.BytesPerSecond,
+	}
+}
+
+// ertmpAccept builds the accept loop that serves the node's RTMP door, or
+// returns nil on a document that declares none.
+//
+// It is here and not in internal/ingest for the reason srtDoor's credentials
+// are: internal/ingest must not import internal/config (its limits.go says
+// why), so the one component allowed to read the environment and the filesystem
+// resolves every #SecretRef and hands the value down. A stream key exists
+// inside internal/ingest as bytes with no idea where it came from, and no log
+// line there can name a reference it does not hold (OPS-5).
+//
+// The keys are resolved **twice, deliberately**. Once here, at bind, so a
+// document naming a reference this node cannot read fails the start rather than
+// refusing every publish with an error nobody is watching for; and once per
+// publish through the closure below, so a channel added by SIGHUP is
+// publishable without a restart. Both calls go through the same function, so
+// the two answers cannot disagree about what a key is.
+func ertmpAccept(
+	configs *config.Store, clock timing.Clock, health *monitor.Health, logger *slog.Logger,
+) (output.AcceptLoop, error) {
+	cfg, _ := configs.Current()
+	if cfg == nil || cfg.Listeners.RTMP == nil {
+		return nil, nil
+	}
+	if _, err := ertmpKeys(cfg); err != nil {
+		return nil, err
+	}
+
+	accept, err := ingest.NewERTMPDoor(ingest.ERTMPDoorOptions{
+		Keys: func() []ingest.ERTMPKey {
+			// From the *live* configuration, which is the whole reason this is
+			// a closure. A resolution that fails now is logged and costs only
+			// the input it belongs to: the keys that did resolve are still
+			// returned, because one tenant's broken reference must not take
+			// another tenant's encoder off air.
+			live, _ := configs.Current()
+			keys, err := ertmpKeys(live)
+			if err != nil {
+				logger.Error("an rtmp stream key could not be read; publishes routed by it are refused",
+					"error", err)
+			}
+			return keys
+		},
+		Limits: doorLimits(cfg.Listeners.RTMP.Limits),
+		Clock:  clock,
+		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
+		// same satisfaction srtDoor takes and is asserted the same way at the
+		// foot of this file.
+		Report: health,
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return accept, nil
+}
+
+// ertmpKeys resolves every Enhanced RTMP input's routing pair.
+//
+// Per input and not per door, because #Address.streamKeyRef is what a
+// multi-tenant node uses: one door, one key per channel, and no tenant holding
+// another's. listeners.rtmp.streamKeyRef is the fallback for the deployment
+// that would rather rotate one secret than one per input, which is what the
+// schema says it is for.
+//
+// It returns what it could resolve alongside the failures, rather than the
+// first failure and nothing: the caller at bind treats any error as fatal, and
+// the caller per publish keeps the keys that worked.
+func ertmpKeys(cfg *config.Config) ([]ingest.ERTMPKey, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	var (
+		keys     []ingest.ERTMPKey
+		problems []error
+	)
+	// Both walks are over the config's own sorted accessors, so two runs of one
+	// document produce the same list in the same order. It matters for exactly
+	// one pathological case — two inputs declaring the same app and the same
+	// key — where the winner would otherwise be whichever the map walk reached
+	// first, and a routing decision that differed between restarts is worse
+	// than a routing decision that is simply wrong.
+	for _, id := range cfg.ChannelIDs() {
+		channel := cfg.Channels[id]
+		for _, name := range channel.InputNames() {
+			input := channel.Inputs[name]
+			if input.Address.Transport != ingest.TransportERTMP {
+				continue
+			}
+			ref := input.Address.StreamKeyRef
+			if ref == nil && cfg.Listeners.RTMP != nil {
+				ref = cfg.Listeners.RTMP.StreamKeyRef
+			}
+			if ref == nil {
+				problems = append(problems, fmt.Errorf(
+					"channel %s input %s declares no streamKeyRef and listeners.rtmp declares none either",
+					id, name))
+				continue
+			}
+			value, err := config.ResolveSecret(*ref)
+			if err != nil {
+				problems = append(problems, fmt.Errorf(
+					"reading the stream key for channel %s input %s: %w", id, name, err))
+				continue
+			}
+			keys = append(keys, ingest.ERTMPKey{
+				Channel: id, Input: name, App: input.Address.App, Key: value,
+			})
+		}
+	}
+	return keys, errors.Join(problems...)
+}
+
+// announceUnserved says, once, that nothing answers on a door that has no
+// engine, and returns the door unchanged.
+//
+// Once per door per start is the cadence a line like this wants: per connection
+// would be a line an encoder could flood, and once per process would not say
+// which door. It is the only observable the state has — from outside, a bound
+// port nothing serves and a node that is broken look the same — so it names the
+// door the operator wrote, the transport it is for, and the address it took.
+//
+// ingest.Implemented answers for the transport's *reader*, which is what a
+// channel input needs rather than what a door needs; a reader and a door engine
+// are two registrations. It goes in the line rather than being the condition
+// because it is the fact an operator can act on: false means this build has no
+// such transport at all, so the door is a feature that has not shipped rather
+// than a document to correct.
+func announceUnserved(door output.IngestDoor, transport string, logger *slog.Logger) output.IngestDoor {
+	if door.Handler != nil || door.Accept != nil {
+		return door
+	}
+	logger.Warn("this node binds a contribution door that nothing has registered to serve; "+
+		"the port is held and no transport answers on it",
+		"door", door.Name,
+		"transport", transport,
+		"address", door.Listener.Address(),
+		"readerImplemented", ingest.Implemented(transport))
+	return door
+}
+
 func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Clock,
 	configs *config.Store, slates *channel.Slates, metrics *monitor.Metrics) (*output.Origin, error) {
 
@@ -1119,6 +1577,15 @@ func channelRetention(configs *config.Store) func(api.ChannelID) store.Retention
 // internal/store just to state a fact only this composition root's wiring
 // depends on.
 var _ store.Reporter = (*monitor.Health)(nil)
+
+// And the same statement for the contribution doors' one narrow interface.
+// internal/ingest declares DoorReporter because it must not import
+// internal/monitor (the cycle its reporter.go's header describes), and
+// internal/monitor declares DoorRefused on *Health because the fact is
+// node-level rather than a channel's — so this is the one package that can say
+// the two fit, and the srtDoor call above is what would otherwise fail
+// obscurely.
+var _ ingest.DoorReporter = (*monitor.Health)(nil)
 
 // var _ segDirReclaimer = (*store.Spill)(nil) states the other satisfaction this
 // file's wiring depends on, and it is the one whose absence would be silent:

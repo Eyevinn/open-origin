@@ -20,6 +20,12 @@ func TestTheClassifyDecisionTableIsAGolden(t *testing.T) {
 		name   string
 		held   []api.MediaUnit
 		policy api.ClassificationPolicy
+		// locked is the Configuration's own timing, and its zero value — no
+		// source timescale, no rate — is every row this table carried before
+		// the rate fit existed. That is what keeps those rows byte-identical:
+		// a tolerance of zero is the exact-equality corroboration rule, and no
+		// locked rate means nothing for a settled one to differ from.
+		locked lockedRate
 	}{
 		{
 			name:   "empty",
@@ -94,12 +100,58 @@ func TestTheClassifyDecisionTableIsAGolden(t *testing.T) {
 			held:   bFrameRun(3),
 			policy: classifyPolicy,
 		},
+		{
+			// The rows the rate fit adds, all four with a Configuration open, so
+			// every row above stays exactly what it was.
+			//
+			// A millisecond-quantised feed at the locked rate: the steps are 33,
+			// 34, 33 and no two are equal, which is why exact corroboration
+			// concealed every real break on an Enhanced RTMP input. Within one
+			// tick of each other, they are one cadence — the locked one — so
+			// this is the re-anchor it always should have been.
+			name:   "a quantised run at the locked rate corroborates and reanchors",
+			held:   []api.MediaUnit{unit(0), unit(33), unit(67), unit(100)},
+			policy: classifyPolicy,
+			locked: lockedRate{sourceTimescale: 1000, rate: api.Rational{Num: 30000, Den: 1001}},
+		},
+		{
+			// The same feed stepping 20 ms: 50 fps, a member of the broadcast
+			// set, and thirteen milliseconds from the locked rate's own step.
+			// The frame rate belongs to the Configuration (TIME-1), so this
+			// opens one instead of re-anchoring into a grid that no longer
+			// describes the stream.
+			name:   "a quantised run that settled at another broadcast rate re-rates",
+			held:   []api.MediaUnit{unit(0), unit(20), unit(40), unit(60)},
+			policy: classifyPolicy,
+			locked: lockedRate{sourceTimescale: 1000, rate: api.Rational{Num: 30000, Den: 1001}},
+		},
+		{
+			// 90000/2500 is 36 fps, which no broadcast feed carries. A
+			// Configuration carries a rate and a grid derived from it, so a run
+			// whose cadence fits nothing has no Configuration to open: it
+			// re-anchors, which is this table's answer before the fit and the
+			// safe one.
+			name:   "a run at a rate outside the broadcast set reanchors rather than re-rating",
+			held:   []api.MediaUnit{unit(0), unit(2500), unit(5000), unit(7500)},
+			policy: classifyPolicy,
+			locked: lockedRate{sourceTimescale: 90000, rate: api.Rational{Num: 25, Den: 1}},
+		},
+		{
+			// And the tolerance is not slack: a run swinging seventeen
+			// milliseconds is not a constant frame rate at any quantisation,
+			// and it is concealed with a Configuration open exactly as it is
+			// without one.
+			name:   "the fit tolerance does not rescue a run whose steps swing",
+			held:   []api.MediaUnit{unit(0), unit(33), unit(83), unit(116)},
+			policy: classifyPolicy,
+			locked: lockedRate{sourceTimescale: 1000, rate: api.Rational{Num: 30000, Den: 1001}},
+		},
 	}
 
 	var out strings.Builder
 	out.WriteString("# case                                                          verdict\n")
 	for _, tc := range cases {
-		verdict := classify(tc.held, tc.policy)
+		verdict := classify(tc.held, tc.policy, tc.locked)
 		fmt.Fprintf(&out, "%-60s %s\n", tc.name, verdict)
 	}
 	testgolden.Assert(t, "classify-table", []byte(out.String()))
@@ -114,12 +166,12 @@ func TestDebounceExpiryIsWhenTheVerdictCanFirstBeReanchored(t *testing.T) {
 	full := []api.MediaUnit{unit(1000), unit(1600), unit(2200), unit(2800), unit(3400)}
 
 	for length := 0; length < policy.Debounce; length++ {
-		if got := classify(full[:length], policy); got != VerdictUndecided {
+		if got := classify(full[:length], policy, lockedRate{}); got != VerdictUndecided {
 			t.Errorf("classify(%d units, debounce %d) = %s, want undecided",
 				length, policy.Debounce, got)
 		}
 	}
-	if got := classify(full[:policy.Debounce], policy); got != VerdictReanchored {
+	if got := classify(full[:policy.Debounce], policy, lockedRate{}); got != VerdictReanchored {
 		t.Errorf("classify(%d units, debounce %d) = %s, want reanchored at expiry",
 			policy.Debounce, policy.Debounce, got)
 	}
@@ -132,13 +184,13 @@ func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
 	policy := api.ClassificationPolicy{Debounce: 100}
 	held := []api.MediaUnit{unitWithParamSets(1000)}
 
-	if got := classify(held, policy); got != VerdictReconfigured {
+	if got := classify(held, policy, lockedRate{}); got != VerdictReconfigured {
 		t.Errorf("classify with a paramset epoch and unmet debounce = %s, want reconfigure", got)
 	}
 }
 
 func TestAParamsetChangeIsNeverAbsorbedInband(t *testing.T) {
-	if got := classify([]api.MediaUnit{unitWithParamSets(1000)}, classifyPolicy); got != VerdictReconfigured {
+	if got := classify([]api.MediaUnit{unitWithParamSets(1000)}, classifyPolicy, lockedRate{}); got != VerdictReconfigured {
 		t.Errorf("M1 paramset change = %s, want reconfigure", got)
 	}
 }

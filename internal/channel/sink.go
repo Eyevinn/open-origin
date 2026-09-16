@@ -160,6 +160,14 @@ type SinkOptions struct {
 	SegmentDuration time.Duration
 	ChunkDuration   time.Duration
 
+	// SourceTimescale is the timescale inbound timestamps are counted in — the
+	// transport's, not the Configuration's. Zero means timing's own default of
+	// 90 kHz, which is every transport-stream input and so every channel this
+	// build has had; internal/channel/stages.go reads it off the inputs that
+	// will feed the stage, and the loader is what makes a channel's inputs
+	// agree about it (the stage holds one value for the whole channel).
+	SourceTimescale int64
+
 	// Window is the live window the manifests advertise.
 	Window time.Duration
 
@@ -408,10 +416,16 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 	placed, err := timing.Stage(ctx, in, timing.StageOptions{
 		SegmentDuration: s.gridDuration(),
 		Timescale:       timing.VideoTimescale,
-		ChunkDuration:   s.options.ChunkDuration,
-		Tracks:          s.stageTracks(),
-		ReferenceVideo:  referenceVideo,
-		ReferenceAudio:  referenceAudio,
+		SourceTimescale: s.options.SourceTimescale,
+		// TIME-3's "operator config overrides" reaches the stage that locks the
+		// rate, not only the cold-start synthesis that reads it today
+		// (generation.go). The stage takes the declaration and warns once if
+		// the stream's own steps contradict it — see StageOptions.FrameRate.
+		FrameRate:      s.options.FrameRate,
+		ChunkDuration:  s.options.ChunkDuration,
+		Tracks:         s.stageTracks(),
+		ReferenceVideo: referenceVideo,
+		ReferenceAudio: referenceAudio,
 		// ADR-0008's thresholds go to the stage that holds the evidence. They are
 		// the same values published on ConfigurationOpened, which is what makes a
 		// follower replaying the log reach this stage's verdicts rather than
@@ -423,6 +437,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		// not paced.
 		PaceToArrival: s.options.Live,
 		Report:        s.options.Report,
+		Logger:        s.channelLog(),
 		// ING-12 calls giving up "the supervisor's to report"; this is what the
 		// supervisor gets to report it with. Without it the closed output is
 		// indistinguishable from the source having ended, and consume returns
@@ -1107,6 +1122,9 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 			return nil
 		}
 	}
+	if placed.Reconfigures && s.pending == nil && placed.Grid.Config() != s.observed.grid.Config() {
+		s.reconfigureForRate(placed)
+	}
 	if s.pending != nil {
 		return s.holdPending(ctx, placed)
 	}
@@ -1298,6 +1316,42 @@ func (s *Sink) previewTrack() api.TrackID {
 // separately, and only once every track that is going to speak has had the
 // chance to, is *when the Configuration those epochs describe actually opens*
 // — see pendingReconfigure and holdPending.
+// reconfigureForRate starts a Configuration change for a frame rate that
+// settled at a new value: the one Configuration-opening change no unit carries
+// a parameter-set epoch for.
+//
+// It is reconfigureIfChanged's path and not a second one — the same
+// pendingReconfigure, the same commit, the same ladder-wide assembly — with the
+// two differences a rate change actually has.
+//
+// The change is the *grid*, which is where Configuration identity already lives:
+// Sink.matches compares prior.Grid against the observation's first thing, and
+// api.GridConfig carries FrameRate. So the guard at the call site is that the
+// placed unit's grid differs from the open Configuration's, which is also what
+// makes this terminate: commitReconfigure re-pushes the triggering unit, and by
+// then the observation holds the new grid.
+//
+// And there is nothing to assemble. A parameter-set change reaches this sink as
+// N separate units on a pre-encoded ladder and pendingReconfigure exists to
+// coalesce them; a frame rate is one number on one grid, decided by the stage
+// for the whole channel, so every present track's epoch is recorded unchanged
+// at once and `ready` commits on this unit rather than idling out a segment
+// waiting for siblings that have nothing to say.
+//
+// No Interval opens for it: Sink.reanchor returns early when the published
+// anchor already matches the generation's, and the generation this opens was
+// opened with exactly that anchor — so fluxpackr_reanchors_total does not move
+// for a rate change, which is the whole point of distinguishing the two.
+func (s *Sink) reconfigureForRate(placed timing.GridUnit) {
+	s.pending = newPendingReconfigure(placed, s.videoTrackNames(s.presentTracks()))
+	for track, sets := range s.observed.sets {
+		s.pending.record(track, sets)
+	}
+	if s.options.Report != nil {
+		s.options.Report.FormatAdopted(placed.Unit.TrackID, monitor.AdoptionRate)
+	}
+}
+
 func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) bool {
 	track := placed.Unit.TrackID
 	incoming := *placed.Unit.ParamSets

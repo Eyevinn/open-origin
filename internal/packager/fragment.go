@@ -642,6 +642,25 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		}
 	}
 
+	if gu.Pad && f.openSeg == gu.Segment {
+		// One frame of media the track's slow source clock owes this position
+		// (TIME-5). After the held sample above, so the pad continues the
+		// picture the position has actually reached, and only inside the open
+		// position, which is the gate the stage applies from its side too: the
+		// payload a pad continues is one this fragmenter holds only while the
+		// position it belongs to is open.
+		//
+		// That gate is also why a pad never reaches a derived I-frame track: a
+		// sibling is only handed units that *open* a position (see Push), and a
+		// pad is only ever asked for on one that continues it. Stated rather
+		// than relied on, because a derived track's whole segment is its first
+		// sample and a frame appended to it would be a picture no playlist
+		// describes.
+		if err := f.padOne(); err != nil {
+			return err
+		}
+	}
+
 	if f.openSeg != gu.Segment {
 		open := f.openSeg
 		if err := f.closeSegment(); err != nil {

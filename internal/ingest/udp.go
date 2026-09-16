@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"time"
 
 	"golang.org/x/net/ipv4"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // The transports, ING-1 through ING-3: plain UDP and RTP, unicast and multicast.
@@ -47,10 +50,21 @@ const (
 // Address is where an input is read from — structured fields, mirroring
 // internal/config's #Address, because a URL is one opaque leaf nothing can
 // validate.
+//
+// It carries no credential and never will. A #SecretRef in the document is
+// resolved by the composition root and handed to the transport that needs it, so
+// an SRT passphrase and an eRTMP stream key do not exist in this struct at all —
+// which is what makes String() below safe to put in a log line and in
+// api.SourceInfo.Endpoint without a redaction pass somebody has to remember
+// (OPS-5, DRM-8).
 type Address struct {
 	Transport string
-	Host      string
-	Port      int
+
+	// Host and Port are the udp, rtp and SRT-caller fields. A listener-mode SRT
+	// input, an eRTMP publish and a CMAF-Ingest POST have neither: their
+	// listener is node-level and their peer is learnt at connect.
+	Host string
+	Port int
 
 	// Interface is the interface the multicast join happens on (ING-3). On a host
 	// with more than one route the default is usually the wrong one.
@@ -60,10 +74,55 @@ type Address struct {
 	// inject into a group, so a source that can be named should be — and when one
 	// is, the join becomes source-specific and the kernel does the filtering.
 	AllowSources []string
+
+	// Mode is SRT's direction, "listener" or "caller" (ING-4), and StreamID is
+	// the key a listener-mode connection is routed by.
+	Mode     string
+	StreamID string
+
+	// Latency is SRT's TSBPD delay.
+	Latency time.Duration
+
+	// App is Enhanced RTMP's application name (ING-5) — the half of the routing
+	// pair that is not a secret. The other half is a #SecretRef and is not here.
+	App string
+
+	// Republish is what a second publisher on one routing key does: "refuse"
+	// keeps the incumbent, "replace" hands the channel over (MEDIA-2).
+	Republish string
+
+	// Path is the CMAF-Ingest URL path prefix this input receives on (ING-14).
+	Path string
 }
 
-// String renders the address the way a log line and a SourceInfo endpoint want it.
+// String renders the address the way a log line and a SourceInfo endpoint want
+// it, per transport.
+//
+// It renders per transport because a single rendering was already wrong for
+// three of the five. branch's logger is built once, at construction, from this
+// string, and emit's Detail and Describe both read it — so a listener-mode SRT
+// input, an eRTMP app and a CMAF-Ingest path, none of which has a configured
+// host or port, would have spent the life of the channel logging "srt://:0" and
+// serving it on /api/streams as the endpoint. The peer is learnt at connect; what
+// the document declared is the routing key, so the routing key is what this
+// renders.
+//
+// No branch of it can render a credential, because Address does not carry one.
 func (a Address) String() string {
+	switch a.Transport {
+	case "srt":
+		if a.Mode == "listener" {
+			// The streamid is the whole of what routes a connection here, and
+			// it is not a secret: the passphrase is, and it is a #SecretRef the
+			// composition root resolves.
+			return a.Transport + "://" + a.StreamID
+		}
+	case "ertmp":
+		// The app and never the stream key (OPS-5).
+		return a.Transport + "://" + a.App
+	case "cmaf-ingest":
+		return a.Transport + "://" + a.Path
+	}
 	return a.Transport + "://" + net.JoinHostPort(a.Host, strconv.Itoa(a.Port))
 }
 
@@ -172,3 +231,132 @@ func packets(datagram []byte) ([][]byte, error) {
 	}
 	return out, nil
 }
+
+// datagramSocket is the UDP socket every datagram transport in this build reads
+// from, with the arrival meter that belongs to whoever is reading it.
+//
+// It exists so that the socket, the read buffer and the *net.UDPConn live in one
+// place behind the producer seam instead of in branch.read's parameter list. The
+// branch above no longer knows what a UDP connection is, which is the point: the
+// same branch drives an SRT socket and an RTMP publish, and neither has one.
+//
+// The meter is here rather than on the branch for the same reason. It counts
+// what came off the wire — bytes and datagrams as the kernel handed them over,
+// before an RTP header is stripped or a reorder window holds anything back — so
+// it has to be read at the read and nowhere else. An access-unit producer has no
+// datagrams at all and therefore no meter, which is why
+// fluxpackr_ingest_datagrams_per_second is absent rather than zero on such a
+// transport (see Reporter.IngestRate).
+type datagramSocket struct {
+	conn   *net.UDPConn
+	buffer []byte
+
+	clock  timing.Clock
+	report report
+	input  string
+	edge   string
+
+	// release cancels the context.AfterFunc that closes the socket on
+	// cancellation, so a branch that redials does not accumulate one
+	// registration per bind on the pipeline context.
+	release func() bool
+
+	// rate is this input's arrival meter (MON-3). It is accumulated on the read
+	// loop's own goroutine and published once a window, never per datagram, and
+	// it is per session: a redial builds a new socket, and the window that was
+	// half-open when the input went away is not a reading about the new one.
+	rate rateMeter
+}
+
+// dialSocket binds one session's socket and arranges for the context to close
+// it.
+//
+// A UDP read in flight cannot be cancelled, so the context closes the socket and
+// the read fails. This is the whole of the shutdown path: no read deadline to
+// tune, and no polling loop that would make a drain take up to one timeout.
+func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
+	conn, err := listen(ctx, b.input.Address)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	return &datagramSocket{
+		conn:    conn,
+		buffer:  make([]byte, readBufferSize),
+		clock:   b.options.Clock,
+		report:  b.report,
+		input:   b.input.Name,
+		edge:    b.options.Edge,
+		release: stop,
+	}, nil
+}
+
+// read takes one datagram off the wire, meters it, and reports the instant it
+// arrived.
+//
+// The arrival comes off the injected clock, which is the whole of NFR-5 on this
+// path: it becomes api.MediaUnit.ArrivalTS, and a scripted-clock test and a live
+// node have to agree about the same line.
+func (s *datagramSocket) read(ctx context.Context) ([]byte, time.Time, error) {
+	read, _, err := s.conn.ReadFromUDP(s.buffer)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, time.Time{}, nil
+		}
+		return nil, time.Time{}, fmt.Errorf("ingest: reading %s: %w", s.input, err)
+	}
+	arrival := s.clock.Now()
+	if bits, packets, ready := s.rate.observe(read, arrival); ready {
+		s.report.IngestRate(s.input, bits, packets, arrival)
+	}
+	return s.buffer[:read], arrival, nil
+}
+
+func (s *datagramSocket) Close() error {
+	if s.release != nil {
+		s.release()
+		s.release = nil
+	}
+	return s.conn.Close()
+}
+
+// udpReader is ING-1's producer: plain UDP, unicast or multicast, and nothing
+// between the socket and the demuxer.
+//
+// It holds no reorder window, and FR-6 makes that a property rather than an
+// omission: plain UDP carries no sequence number, so there is nothing to reorder
+// by and nothing to count — the demuxer's continuity counters are the only
+// evidence of loss and they are one layer down. A window here would be a
+// map, a clone per datagram and a recovery latency bought for a transport that
+// cannot tell an out-of-order datagram from an in-order one.
+type udpReader struct{ *datagramSocket }
+
+func (r udpReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error) {
+	return r.read(ctx)
+}
+
+// Depth is zero because a UDP reader holds nothing back. See
+// datagramReader.Depth for why the zero is reported rather than left out.
+func (r udpReader) Depth() int { return 0 }
+
+// dialUDP opens one plain-UDP session.
+func dialUDP(ctx context.Context, b *branch) (session, error) {
+	socket, err := dialSocket(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	return b.tsSession(udpReader{socket})
+}
+
+var (
+	_ datagramReader   = udpReader{}
+	_ constructor      = newUDPSource
+	_ api.IngestSource = (*branch)(nil)
+)
+
+// newUDPSource is ING-1's constructor.
+var newUDPSource = branchSource(dialUDP)
+
+// This file is the whole of plain UDP, registration included: nothing shared is
+// edited to add or remove a transport (registry.go).
+func init() { register(TransportUDP, newUDPSource) }

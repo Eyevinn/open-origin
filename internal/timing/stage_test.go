@@ -650,8 +650,10 @@ type recordingReporter struct {
 		track api.TrackID
 		seg   int64
 	}
-	clockSkew map[api.TrackID]time.Duration
-	avDrift   time.Duration
+	clockSkew   map[api.TrackID]time.Duration
+	skewPPM     map[api.TrackID]float64
+	corrections map[api.TrackID]map[DriftDirection]int
+	avDrift     time.Duration
 }
 
 var _ Reporter = (*recordingReporter)(nil)
@@ -668,6 +670,23 @@ func (r *recordingReporter) IngestClockSkew(track api.TrackID, skew time.Duratio
 		r.clockSkew = map[api.TrackID]time.Duration{}
 	}
 	r.clockSkew[track] = skew
+}
+
+func (r *recordingReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
+	if r.skewPPM == nil {
+		r.skewPPM = map[api.TrackID]float64{}
+	}
+	r.skewPPM[track] = ppm
+}
+
+func (r *recordingReporter) DriftCorrected(track api.TrackID, direction DriftDirection) {
+	if r.corrections == nil {
+		r.corrections = map[api.TrackID]map[DriftDirection]int{}
+	}
+	if r.corrections[track] == nil {
+		r.corrections[track] = map[DriftDirection]int{}
+	}
+	r.corrections[track][direction]++
 }
 
 func (r *recordingReporter) AVDrift(drift time.Duration) { r.avDrift = drift }
