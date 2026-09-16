@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -487,5 +488,73 @@ func TestAFragmentDeclaringMoreSamplesThanAFragmentHoldsIsRefused(t *testing.T) 
 	}
 	if len(units) != maxSamplesPerFragment {
 		t.Errorf("got %d units, want %d", len(units), maxSamplesPerFragment)
+	}
+}
+
+// testAACInitWithConfig builds an audio CMAF header carrying an exact
+// AudioSpecificConfig, replacing the one SetAACDescriptor derives.
+//
+// Both the field and the child are swapped: the sample entry keeps its decoder
+// configuration in Esds *and* in Children, and encoding walks the children, so
+// replacing one of the two would write the descriptor this test is trying to
+// avoid.
+func testAACInitWithConfig(t *testing.T, timescale uint32, config []byte) *mp4.InitSegment {
+	t.Helper()
+	init := testAACInit(t, timescale)
+	entry := init.Moov.Trak.Mdia.Minf.Stbl.Stsd.Mp4a
+	replacement := mp4.CreateEsdsBox(config)
+	for i := range entry.Children {
+		if entry.Children[i].Type() == "esds" {
+			entry.Children[i] = replacement
+		}
+	}
+	entry.Esds = replacement
+	return init
+}
+
+// aacConfigWithNoChannelConfiguration is the two-byte AudioSpecificConfig that
+// declares AAC-LC at 48 kHz with **channel_configuration 0**.
+//
+// Zero is legal per ISO/IEC 14496-3 — the layout is then carried in a
+// program_config_element in the payload — and it is the shape internal/paramsets
+// bounds (#177's boundedAACConfig) because this build packages mono and stereo
+// only. The same bytes are FuzzParamSets' `aac-asc-with-no-channel-configuration`
+// seed.
+var aacConfigWithNoChannelConfiguration = []byte{0x11, 0x80}
+
+// An init the packager cannot describe is refused while reading the header,
+// rather than accepted into a channel that then quarantines the track.
+//
+// Before this, readInitSegment never asked internal/paramsets anything: the
+// epoch reached internal/channel, failed in describeTrack → InitSegment →
+// describeAudio, and the sink's answer was s.unpackageable — the track's units
+// dropped **silently**, with no counter and no log at that site. The channel ran
+// without its audio and nothing said why (#178).
+func TestAnInitThePackagerCannotDescribeIsRefusedWhileReadingTheHeader(t *testing.T) {
+	_, _, err := (&cmafTrack{id: "a-main"}).header(
+		testAACInitWithConfig(t, 48000, aacConfigWithNoChannelConfiguration))
+
+	var refused *errIngestRefused
+	if !errors.As(err, &refused) || refused.reason != RefusedInitUnpackageable {
+		t.Fatalf("err = %v, want a %s refusal", err, RefusedInitUnpackageable)
+	}
+	// The refusal names what the packager objected to, so an operator can act
+	// on it rather than being told only that the init was refused.
+	if !strings.Contains(refused.detail, "channel") {
+		t.Errorf("the refusal does not carry the reader's own words: %s", refused.detail)
+	}
+	if status := ingestRefusalStatus(refused.reason); status != 415 {
+		t.Errorf("status = %d, want 415 (§5.3 item 5b, an unsupported media type)", status)
+	}
+
+	// The control: a conforming header of each codec still passes, so the new
+	// gate is a gate and not a wall.
+	for name, init := range map[string]*mp4.InitSegment{
+		"AAC stereo at 48 kHz": testAACInit(t, 48000),
+		"AVC":                  testAVCInit(t, 90000),
+	} {
+		if _, _, err := (&cmafTrack{id: "t"}).header(init); err != nil {
+			t.Errorf("a conforming %s header was refused: %v", name, err)
+		}
 	}
 }

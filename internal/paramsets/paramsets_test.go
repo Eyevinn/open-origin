@@ -827,3 +827,254 @@ func TestAnSEIMessageCannotAskForMoreMemoryThanItsNALUnitHolds(t *testing.T) {
 			runs, len(nalu), grew, float64(grew)/runs, ceiling)
 	}
 }
+
+// TestTheSamplingReaderReadsTheGridAndNotTheProfile is the reader's own test,
+// and it exists because profile_idc only *bounds* the sample grid.
+//
+// High 4:2:2 admits 4:2:0, High 10 admits 8-bit, and every x264 High-profile
+// encode in this tree is 4:2:0 8-bit under a profile that permits neither
+// restriction to be assumed. So a comparison that read the codec string and
+// called it the sample grid would be right about this tree's fixtures and wrong
+// about the bitstream.
+//
+// The three fixtures are one command varied by one flag, from ffmpeg 9.0.1 /
+// libx264:
+//
+//	ffmpeg -y -f lavfi -i "testsrc2=size=320x240:rate=25:duration=0.2" \
+//	  -c:v libx264 -preset ultrafast -pix_fmt {yuv420p,yuv422p,yuv420p10le} \
+//	  -f h264 out.264
+//
+// Measured while producing them, and the reason the pairs in
+// internal/channel/initfields_test.go are not isolated: **x264 will not hold a
+// profile across a pixel format.** `-profile:v high422 -pix_fmt yuv420p`
+// produced profile 0x42, byte-identical to plain 4:2:0 — the profile tracks the
+// grid rather than the request.
+func TestTheSamplingReaderReadsTheGridAndNotTheProfile(t *testing.T) {
+	pps := []byte{0x68, 0xCE, 0x0F, 0xC8}
+	for _, tc := range []struct {
+		name string
+		sps  []byte
+		want Sampling
+	}{
+		{
+			name: "yuv420p",
+			sps: []byte{
+				0x67, 0x42, 0xC0, 0x0D, 0xDA, 0x05, 0x07, 0xEC, 0x04, 0x40, 0x00, 0x00,
+				0x03, 0x00, 0x40, 0x00, 0x00, 0x0C, 0x83, 0xC5, 0x0A, 0xA8,
+			},
+			want: Sampling{Chroma: 1, LumaDepth: 8, ChromaDepth: 8},
+		},
+		{
+			name: "yuv422p",
+			sps: []byte{
+				0x67, 0x7A, 0x00, 0x0D, 0xBC, 0xB4, 0x0A, 0x0F, 0xD8, 0x08, 0x80, 0x00,
+				0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x19, 0x07, 0x8A, 0x15, 0x50,
+			},
+			want: Sampling{Chroma: 2, LumaDepth: 8, ChromaDepth: 8},
+		},
+		{
+			name: "yuv420p10le",
+			sps: []byte{
+				0x67, 0x6E, 0x00, 0x0D, 0xA6, 0xCB, 0x40, 0xA0, 0xFD, 0x80, 0x88, 0x00,
+				0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x01, 0x90, 0x78, 0xA1, 0x55,
+			},
+			want: Sampling{Chroma: 1, LumaDepth: 10, ChromaDepth: 10},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{tc.sps, pps}}
+			got, err := VideoSampling(sets)
+			if err != nil {
+				t.Fatalf("VideoSampling: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("VideoSampling = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTheSamplingReaderAnswersForHEVCToo, on the committed HEVC capture's own
+// parameter sets: 4:2:0 8-bit, which is what x265's defaults produce and what
+// internal/slate's patternRefusal is written against.
+func TestTheSamplingReaderAnswersForHEVCToo(t *testing.T) {
+	got, err := VideoSampling(hevcSets())
+	if err != nil {
+		t.Fatalf("VideoSampling: %v", err)
+	}
+	if want := (Sampling{Chroma: 1, LumaDepth: 8, ChromaDepth: 8}); got != want {
+		t.Errorf("VideoSampling = %+v, want %+v", got, want)
+	}
+}
+
+// TestTheSamplingReaderRefusesACodecItCannotRead: an AV1 track is detected,
+// named and alarmed upstream while staying unpackaged (ADR-0014), and a reader
+// that answered zero for it would let a comparison call two AV1 epochs
+// identical because nothing was read.
+func TestTheSamplingReaderRefusesACodecItCannotRead(t *testing.T) {
+	if _, err := VideoSampling(api.ParamSets{Codec: api.CodecAAC}); err == nil {
+		t.Error("VideoSampling answered for an audio codec")
+	}
+}
+
+// TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen is #171's regression, and
+// it is an allocation bound rather than a wall-clock one: the defect is 274 GB
+// of churn, and a machine fast enough to do that in the test's time budget would
+// pass a wall-clock assertion while still being the denial-of-service this
+// guards against.
+//
+// The input is the seed committed beside this file: a 15-byte AVC SPS whose
+// cpb_cnt_minus1 decodes to 2^24. Through unpatched mp4ff, VideoColour on it
+// allocated ~2 GB (2^28 would be ~274 GB); the wrap now refuses it before mp4ff
+// is asked, so the whole call allocates a few hundred bytes.
+//
+// The number below is generous — a few KB against a floor of a few hundred
+// bytes — because the point is the three-order-of-magnitude gap to two
+// gigabytes, not a tight fit. A regression that removed the bound would allocate
+// millions of times this.
+func TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen(t *testing.T) {
+	// A 15-byte Baseline SPS: valid up to the VUI, nal_hrd_parameters_present,
+	// then cpb_cnt_minus1 = 2^24 as an Exp-Golomb value, then truncated. See
+	// testdata/fuzz/FuzzParamSets/avc-sps-with-an-unbounded-hrd-cpb-count.
+	hostile := []byte{
+		0x67, 0x42, 0xc0, 0x0d, 0xda, 0x05, 0x07, 0xe8,
+		0x20, 0x00, 0x00, 0x10, 0x00, 0x00, 0x10,
+	}
+	sets := api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{hostile, {0x68, 0xCE, 0x0F, 0xC8}}}
+
+	const budget = 1 << 16 // 64 KiB; the refusal costs a few hundred bytes
+	var used uint64
+	allocs := testing.AllocsPerRun(1, func() {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if _, err := VideoColour(sets); err == nil {
+			t.Fatal("VideoColour accepted an SPS with an out-of-spec HRD cpb count")
+		}
+		runtime.ReadMemStats(&after)
+		used = after.TotalAlloc - before.TotalAlloc
+	})
+	_ = allocs
+	if used > budget {
+		t.Errorf("VideoColour allocated %d bytes on the hostile SPS, want under %d; "+
+			"the HRD loop mp4ff leaves open is not bounded (#171)", used, budget)
+	}
+
+	// And the refusal names the field, so an operator reading the log knows why.
+	if _, err := VideoColour(sets); err == nil || !strings.Contains(err.Error(), "cpb_cnt_minus1") {
+		t.Errorf("the refusal is %v, want it to name cpb_cnt_minus1", errString(err))
+	}
+}
+
+// TestTheHRDBoundRefusesNothingAValidStreamCarries is the other half: every
+// real parameter set this package's tests carry, and the isolating fixtures
+// from the field-comparison work, must pass the guard untouched — including the
+// bt709 SPS whose VUI is present and whose colour description the guard walks
+// past to reach the (absent) HRD.
+func TestTheHRDBoundRefusesNothingAValidStreamCarries(t *testing.T) {
+	for name, sps := range map[string][]byte{
+		"720p High":        testSPS,
+		"bt709 full-range": testBT709SPS,
+	} {
+		if err := refuseUnboundedHRD(sps); err != nil {
+			t.Errorf("%s was refused by the HRD bound: %v", name, err)
+		}
+		// And the reader it guards still returns what it always did.
+		if _, err := VideoColour(api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{sps, testPPS}}); err != nil {
+			t.Errorf("VideoColour on %s errored after the guard: %v", name, err)
+		}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return err.Error()
+}
+
+// TestAnAudioSpecificConfigOutsideM1sAudioIsRefusedByName is #177's regression,
+// and it is three rows because the one reader every init path crosses was
+// missing all three of `internal/demux/es`'s validateADTSForM1 bounds — not
+// only the channel count the fuzz target found.
+//
+// The seed is the two-byte record: AAC-LC, 48 kHz, channelConfiguration 0.
+// That value is *legal* per ISO/IEC 14496-3 — the layout rides in a
+// program_config_element in the payload — and mp4ff reports it faithfully, so
+// nothing refused it and internal/packager wrote uint16(0) into the mp4a
+// entry. #148 bounded the same field for ADTS in the demux; every other door
+// builds its epoch without crossing the demux.
+func TestAnAudioSpecificConfigOutsideM1sAudioIsRefusedByName(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		asc      []byte
+		mentions string
+	}{
+		{
+			// The fuzz finding. \x11\x80 is objectType 2, samplingFrequencyIndex
+			// 3 (48 kHz), channelConfiguration 0.
+			name:     "channel_configuration 0, which is legal and unpackageable",
+			asc:      []byte{0x11, 0x80},
+			mentions: "neither mono nor stereo",
+		},
+		{
+			// Same shape with channelConfiguration 6. #148's defect, arriving
+			// by a door that does not cross the demux.
+			name:     "channel_configuration 6, a 5.1 track the slate cannot fill",
+			asc:      []byte{0x11, 0xB0},
+			mentions: "neither mono nor stereo",
+		},
+		{
+			// objectType 5 is HE-AAC. Packaged as AAC-LC it is an init a player
+			// trusts and a decoder rejects.
+			name:     "an object type that is not AAC-LC",
+			asc:      []byte{0x29, 0x97, 0x80, 0x00, 0x00, 0x08, 0x00},
+			mentions: "not AAC-LC",
+		},
+		{
+			// samplingFrequencyIndex 15 is the escape, followed by an explicit
+			// 24-bit frequency: 1 000 000 Hz, and uint16(1000000) is 16 960.
+			name:     "a sampling frequency that does not fit the sample entry",
+			asc:      []byte{0x17, 0x87, 0xA1, 0x20, 0x10},
+			mentions: "does not fit",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{tc.asc}}
+			_, _, _, err := AudioCodecString(sets)
+			if err == nil {
+				t.Fatalf("AudioCodecString accepted %x; it reaches an mp4a sample entry", tc.asc)
+			}
+			if !strings.Contains(err.Error(), tc.mentions) {
+				t.Errorf("the refusal is %q, want it to say %q", err.Error(), tc.mentions)
+			}
+
+			// The init path is refused by consequence and not asserted here:
+			// internal/packager's describeAudio asks this reader for the entry
+			// name and the two numbers *before* it builds the box, so a record
+			// this function refuses never reaches an mp4a. Asserting it from
+			// this package would need it to import internal/packager, which
+			// imports this one.
+		})
+	}
+}
+
+// TestTheAudioBoundRefusesNothingM1CarriesIsTheOtherHalf: mono and stereo
+// AAC-LC at the rates this tree uses stay accepted, so the bound is about the
+// record and not about the reader.
+func TestTheAudioBoundRefusesNothingM1CarriesIsTheOtherHalf(t *testing.T) {
+	for name, asc := range map[string][]byte{
+		"48 kHz stereo":          {0x11, 0x90},
+		"48 kHz mono":            {0x11, 0x88},
+		"the tree's own fixture": testASC,
+	} {
+		sets := api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{asc}}
+		codec, rate, channels, err := AudioCodecString(sets)
+		if err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+			continue
+		}
+		if codec == "" || rate <= 0 || channels < 1 || channels > 2 {
+			t.Errorf("%s read as %q, %d Hz, %d channels", name, codec, rate, channels)
+		}
+	}
+}

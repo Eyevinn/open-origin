@@ -577,3 +577,469 @@ it the run's own generator.
 - **A `-race` flake in `internal/channel` whose message reads like a stall or a half-applied
   document:** the tick barrier. See the cadence convention in section 6; the fix is `SettleTicks`,
   never a longer sleep.
+
+---
+
+## 8. Mechanisms the user guide points at
+
+`docs/user-guide.md` states what an operator configures and what they would see. This section is the
+other half of those answers: why each mechanism has the shape it has, and what the code actually
+writes. The guide links here by number, so the numbering is part of the contract.
+
+### 8.1 Why the I-frame track is derived rather than configured
+
+There is no field for the trick-mode track because there is no decision to make. Its segment at each
+grid position holds that position's first picture — a keyframe, because the segmenter already
+guarantees every segment opens on an IDR — and nothing else. Anything configurable about it would be
+a way to make it disagree with the ladder it is derived from.
+
+**It carries no `AVERAGE-BANDWIDTH`.** That attribute is the *average* segment bit rate rather than
+a ceiling, and a multivariant playlist is read once at startup — so the only figure the origin could
+state is the mean of the first segment or two, kept for the rest of the session. One keyframe per
+position is a noisy enough sample that Apple's validator measured that frozen mean 10.88% out over
+five minutes. `BANDWIDTH` is an upper bound, so it stays honest for the session and is the number a
+player scrubbing needs.
+
+**It raises no freshness series, no filled counter and no state of its own.** A derived track is not
+a track a viewer plays end to end, so a channel's health stays decided by the renditions the operator
+declared. Its playlist renders from the parent's timeline rows, which is why the two documents can
+never disagree about which positions exist.
+
+**There is no DASH trick-mode AdaptationSet.** DASH's signalling for this is a different mechanism,
+and publishing a rung that decodes as one picture every two seconds would be worse than publishing
+nothing.
+
+### 8.2 Why colour is read from the bitstream and never configured
+
+An operator who could type a transfer function into a configuration file could type the wrong one,
+and a player tone mapping against a declaration its own decoder disagrees with is worse off than one
+told nothing. So the CICP triplet, the `colr` box and `VIDEO-RANGE` are integers copied out of the
+encoder's VUI into the two places a player looks for them. Nothing here reads a pixel: this is not
+tone mapping and not a colour conversion.
+
+**The asymmetry between the two manifests is deliberate.** HLS enumerates three ranges and SDR is one
+of them, so a variant can state the SDR case honestly. DASH has no "unspecified" descriptor and no
+SDR default, so a stream that described no colour gets no descriptors at all rather than three saying
+"unknown".
+
+**`VIDEO-RANGE` is written even on an all-SDR ladder**, where the HLS Authoring Specification only
+permits it rather than requiring it, because a variant with no `VIDEO-RANGE` leaves a player
+inferring one.
+
+### 8.3 Why an HDR deployment is two channels
+
+The measurement behind the guide's rule, from one HDR10 channel in one tab dragged between two
+screens under Safari 26.6 on macOS: on the built-in display, where `(dynamic-range: high)` answers
+true, playback reached `readyState` 4 with 614 frames decoded and none dropped; on an external sRGB
+monitor, where the same query answers false, the element stayed at `readyState` 1, decoded nothing,
+and reported `MEDIA_ERR_DECODE`. Both readings came from the same channel in the same session, which
+is what makes the refusal a decision about the display rather than a fault in the stream.
+`docs/internal/m3-codecs-hdr-verification.md` carries the run.
+
+**The capability APIs cannot make this decision, and answer confidently anyway.**
+`MediaCapabilities.decodingInfo` and `canPlayType` describe the decoder, which is display-independent,
+so neither knows what the page is being shown on — which is why `decodingInfo` reported
+`supported: true` on the display that then threw.
+
+**Authoring 9.16 is met unconditionally** — "The VIDEO-RANGE attribute MUST be specified unless all
+variants and renditions are SDR" — because the packager writes the attribute on every video variant
+whatever it is fed. 1.24's "SDR streams MUST be provided" is the half that has to come from an
+encoder. A mixed ladder would be a poor answer to it even if the MPD could express one, since the
+viewers it is for are the ones who should never reach the HDR variant at all.
+
+### 8.4 The fill's two thresholds, the backstop and the seam
+
+**Why a raised `lossTimeout` opens a band of gaps.** The deadline backstop rules a position missing
+once the clock is two positions past it, and the fill will not write below what the backstop has
+already judged. Those two rules meeting at one number is what stops a gap ever being advertised over
+bytes the origin serves — so a timeout longer than the backstop's grace hands the positions in
+between to the backstop before the fill is entitled to them. At the derived default of 2·d the band
+is empty. Issue #25 carries the measurements and the fix that would remove the edge.
+
+A position's mark never changes once it is listed: whichever producer moves above a position nobody
+has ruled on records the missing span before its own first chunk lands, so no playlist can list a
+position whose fate is undecided (#27 — before it, a position whose boundary IDR the cut took was
+listed unmarked for one poll and marked on the next).
+
+**What `hysteresis` is applied to.** It is the minimum spacing between one track's transitions in
+either direction, measured from the last transition rather than from the last packet. A return
+shorter than the window does not end a fill and does not start a second span (#71), and a frame the
+demux held across the cut cannot end one either, because it carries a pre-cut arrival stamp (#72).
+The flap lane toggles the input every 500 ms for 30 s at the 5 s default and observes exactly one
+transition; the 6 s off / 2 s on lane observes one span.
+
+**Where the slate ends and the feed begins.** The tick fills up to the position the clock is in,
+while returning media lands at the position its own timestamps map to — later than the clock by the
+anchor's snap residual, up to one d — so on every recovery the fill has already reached the position
+the feed comes back into. Media for a position the fill wrote is dropped, and the live run begins at
+the first position the fill did not write. From the first returning unit on, the tick stops running
+ahead of the feed: while real media is flowing on a track, the generator writes only the positions
+the feed skips. Before #79 it did not, and every recovery on a healthy feed refused one or two
+positions per track — tripping runbook A7's zero-tolerance ticket with no upstream cause — while
+media returning into a position the fill still held *open* was appended behind the slate, a hundred
+frames in a fifty-frame position, counted by nothing.
+
+Both thresholds are evaluated on the tick the packager already runs twice per segment. There is no
+timer and no separate goroutine, which is why every threshold is exercised against a scripted clock
+rather than by sleeping.
+
+**`SourceLost` is authoritative where a transport can see one.** GEN-7 and MEDIA-2 specify that it
+drives the switchover directly, since a closed socket is a fact rather than an inference, and since
+#14 that path is wired to the running channel: an event-bearing loss opens filler without waiting out
+`lossTimeout` at all. On UDP and RTP it almost never fires — they are connectionless, so a sender
+that goes away produces no read error — which is why the guide tells an operator to expect the full
+timeout. What the wiring buys today is bind failures, read failures and the rebind after each.
+
+### 8.5 Cold start: what "matching" means, and the HEVC measurements
+
+**Matching is byte-identical parameter sets**, which is why adoption without a boundary is reachable
+for audio and not for video. Slate is coded AVC Baseline and x264 defaults to High, so the SPS bytes
+differ and a Configuration is keyed on those bytes; the synthesised sets are this build's own
+encoder's (`internal/channel/generation.go`). A stream with identical records but a different frame
+rate would keep the declared grid — unreachable in practice, and stated rather than enforced.
+
+The HEVC join was measured on a real node with libx265 4.3+1-e9b8812 under ffmpeg 9.0.1, at
+1280x720p25. The synthesised sets are hi265's — a BT.709 VUI, a fixed Level 3.0, a 16-sample coding
+tree block — against x265's own colour description, a level it computes and a 64-sample block. The
+channel opened `configID 1` on the synthesised sets and `configID 2` when the encoder arrived, with
+the multivariant's `CODECS` moving `hvc1.1.2.L90.B0` → `hvc1.1.6.L93.90`:
+
+| | VPS / SPS / PPS |
+|---|---|
+| `configID 1`, synthesised | `40010c01ffff01…5a2c09` / `42010101…5aa00280802d172d6f089a8080808040` / `4401c07180a480` |
+| `configID 2`, x265 | `40010c01ffff01…5d959809` / `42010101…5da00280802d165959a4932bc05a020000030002000003003210` / `4401c172b46240` |
+
+Two Configurations and not #77's three, because the audio half genuinely matched: the example
+declares `channels: 1` against a mono feed, so the AAC record is `EYg=` in both.
+
+**The `weightp=0` condition.** x265 enables weighted prediction from the `veryfast` preset upward, so
+ffmpeg's own default `medium` has it set and only `ultrafast` escapes; a P slice in such a stream owes
+a `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1) that hi265 v0.5.0 does not write, so it can code no
+P-skip and there is no filler run. Measured both ways from the same cold start: with `weightp=0`,
+`FILLER` and no `EXT-X-GAP` before and after the feed stops; without it, `DEGRADED` and every video
+position `EXT-X-GAP` after the feed stops.
+
+**The picture after the join.** hi265's pattern encoder draws one flat colour per 16-sample coding
+tree block, and x265 writes 64-sample blocks at every preset, so the bars and the overlay are
+reachable only against hi265's own synthesised sets. Decoding one filler segment from each
+Configuration of the same channel: 67 distinct luma values before the join, and exactly one — 128,
+flat mid-grey — after it (AD-3).
+
+**The level ceiling is advisory.** hi265 v0.5.0 writes `general_level_idc = 90` — Level 3.0 — at
+every size and every rate, where hi264 computes one. Level 3.0 carries 983,040 luma samples per
+picture and 33,177,600 per second (ISO/IEC 23008-2 A.4.1, Table A.6), so 1280x720p25 fits and
+1920x1080 and 1280x720p50 do not.
+
+On the timing GEN-5 asks for: the HEVC channel opened its Configuration 4.00 s after process start
+and published its first filler segment 5.10 s after it, on the same `filler.lossTimeout` the AVC half
+waits. The AVC cold start reached air within eleven seconds of process start (4.3 s by hand), every
+advertised position answering 200 once #23 had moved the fill's first position to the Configuration's
+handover — a sweep of the start phase across one whole grid position went from 8 of 20 runs failing
+to 0 of 20.
+
+### 8.6 `gopPolicy`: what triggers it, and what each policy codes
+
+**What triggers it.** A missing reference frame, a partial GOP and a PTS gap all reach the packager as
+the same fact: a decode timeline that steps over a frame that never arrived. The test is one whole
+frame — a step at least twice the last measured frame duration, compared against what this track has
+actually been delivering rather than against a nominal rate, so ordinary drift is never mistaken for a
+hole.
+
+**What happens first, whatever the policy.** The media stops where the damage is. Everything the
+ingest still has for that position is dropped, because every frame after the hole references a picture
+the hole removed. That costs the rest of one position and is bounded by it: the next position opens on
+its own first unit, with its own number, through the ordinary path.
+
+**The lost-head rule.** The packager never opens a segment on a non-sync unit. #70 measured what
+happened when it did: eleven undecodable frames published ahead of the slate's IDR, a half-second hole
+at every boundary, both players stalled.
+
+**Why the default covers the position rather than admitting the shortfall.** The grid puts position N
+at `[d·N, d·(N+1))` and the next position's `tfdt` at `d·(N+1)` however little media this one holds,
+so a position covered to a quarter second leaves a hole that neither manifest view can state.
+Advertising the honest quarter second contradicts the timeline the segments are laid on — a player
+that follows `EXTINF` seeks to `.25` and finds media at `2.0` — and advertising the nominal two
+seconds lies about the media instead. Apple's validator names both as MUST failures:
+`Playlist vs segment duration mismatch` for the first and `Framerate change without discontinuity tag
+detected` for the second, because it reads a segment's frame rate as its sample count over its
+`EXTINF`. DASH's `$Number$` template cannot express either. `"short"` remains the right answer where
+an archive must hold only what arrived; it is not conformant on this grid, and choosing it is choosing
+that (#89).
+
+**What `pad` codes.** Not a byte-for-byte repeat of the last frame, which could not work: an AVC frame
+repeated verbatim is a second coded picture carrying the encoder's own frame number, which a decoder
+is entitled to reject. What is coded instead is a run of P_Skip frames continuing the real stream's
+numbering. AAC is simpler — a frame is independently decodable and carries no counter, so the last one
+repeated is honestly "the same sound again". **What `splice` codes:** a run from the same slate
+generator the switchover uses, opening on an IDR rather than resuming at whichever P_Skip happens to
+sit at that offset, so the tail decodes on its own. The overlay clock reads at its start value for
+every splice, because nothing is elapsing.
+
+**The row's semantics.** `shortfall` is how much of the position the real media did not cover — the
+tail it stopped before and the head it opened late on, together; under `pad` and `splice` the tail was
+then covered, and the row still reports what the encoder failed to send rather than what replaced it.
+The row is appended once the archive has accepted the completion, so it never describes bytes the
+origin does not serve. The trailing partial segment at a Configuration boundary is recorded the same
+way: the same choice, made because the numbering ended rather than because a frame was lost. A
+position that received nothing at all is not concealed — there is nothing to continue, and the
+missing-segment backstop records it as it records any other.
+
+### 8.7 Slate scope: why the matching is exact
+
+**A Dolby record has to match in every field** because all of it is stated once in the init that the
+live media and the slate share: a frame at a different `bit_rate_code` is a different number of bytes
+at the same rate, and a frame at a different `acmod` or `lfeon` carries a different set of channels
+than the init describes. Either one is a fragment the player's decoder was not told to expect. AAC is
+different — a silent AAC-LC frame of the right channel count is decodable silence for any AAC-LC
+stream — so the channel count is the whole question there. Adding a Dolby shape is a row in
+`internal/slate/gen_dolby.go` and a committed frame beside it (`make dolby-silence` derives one from
+the local ffmpeg's `ac3` / `eac3` encoders), and no change to the matching.
+
+**Why AVC slate carries no picture-timing SEI.** H.264 puts the clock in `pic_timing`, which a decoder
+may only read when the sequence parameter set's VUI promised it — and the live encoder's sets are the
+ones a filled segment shares (GEN-4), so this packager cannot add the promise. No tagged hi264 release
+builds the message either; `GeneratePicTimingSEI` is on untagged `main` only. HEVC has no such
+prerequisite: every generated picture carries a Time Code SEI (payload type 136, ISO/IEC 23008-2
+D.2.27), the segment's IDR and each of the skipped frames behind it.
+
+### 8.8 The grid is arithmetic, so it comes back identical
+
+`docs/user-guide.md` section 9 states what an operator plans a deploy around; §8.8 to §8.11 are the
+mechanism under it — why the grid needs no storage, what the volume remembers, what the two
+manifests can say about a hole, and which of it changes under HA.
+
+`availabilityStartTime` is not a value the node computes at startup and remembers. It is the Unix
+epoch, which is where the grid counts from (TIME-1), so every manifest this build has ever published
+carries the same attribute, byte for byte:
+
+```xml
+availabilityStartTime="1970-01-01T00:00:00Z"
+```
+
+Segment numbering follows from the same origin: segment `N` covers `[d·N, d·(N+1))` measured from
+that epoch, so the number a restarted node publishes is `floor(now / d)` and nothing else. Restart a
+node under an untouched feed with 2-second segments and the first position it advertises is
+`unix_seconds / 2` for the second it came back in — continuing the sequence the process before it
+was publishing, because both processes were reading the same clock against the same grid rather than
+handing a counter between them.
+
+That is why the interesting assertion is on **bytes and not on values**. Two nodes that agree a
+manifest starts "at the epoch" but render it as `1970-01-01T00:00:00.000Z` and
+`1970-01-01T00:00:00Z` have not agreed on anything a CDN can cache or a byte-identity gate can pass,
+and a test that parses both sides into a `time.Time` before comparing would call that agreement.
+`TestANodeRestartRepublishesTheSameGrid` therefore compares the raw `availabilityStartTime="…"`
+substring lifted out of the two documents.
+
+### 8.9 The DVR window is memory, so it comes back empty
+
+Everything a player can seek back into lives in the node's RAM ring, and a process that exits takes
+it with it. With no `segdir` configured that is the whole story: **after a restart the only depth
+the channel has is the depth it has rebuilt since the restart**, growing at one segment per `d`
+until it reaches the configured `window` again. On a 20-second window and 2-second segments that is
+twenty seconds of a channel whose advertised time-shift depth is visibly short of what the
+configuration asks for.
+
+Configure `node.segdir` and the committed packs are still on the volume when the new process starts.
+It does not scan them into an index — it does not need to. A startup sweep keeps every pack that
+carries a commit footer and belongs to a channel this node still has configured, credits their bytes
+against `segdirQuota`, and lets the ordinary window policy retire them later; it unlinks the
+footer-less remains of a crash mid-partition, and it deletes packs under channels the configuration
+no longer names. `internal/store/reclaim.go` argues that rule at length, and the `.fluxpackr-segdir`
+marker in the directory itself states it for whoever finds the volume without this document.
+
+**A restart that changed nothing carries on in its own namespace, and anything else gets a new
+one.** The log the ConfigID is projected from is in-process (§8.11), so a restarted node reads
+an empty log and cannot tell a channel that has run for a week from one that has never run. Two
+records on the volume answer for it. The directory names under `segdir` say which namespaces this
+channel has already spent, and every ConfigID the sink *mints* is raised above the highest of them.
+Beside those names sits `.configuration`, a hidden file holding the last Configuration the channel
+opened — the grid, the track set and each track's parameter sets — and a restart whose declaration
+still matches it **resumes that namespace** rather than minting at all. An edited `segmentDuration`,
+a changed track set or a changed codec does not match, so it lands on a prefix of its own above the
+volume, and a ConfigID this channel has spent is never spent again — a ladder edited away and edited
+back comes up as 3, not 1. Segment numbers are wall-clock arithmetic either way, so what a
+reconfiguration changes across a restart is the namespace and never the numbering. That directory is
+one node's: point two nodes at the same `segdir` for the same channel and the second now resumes the
+first's live namespace instead of taking one of its own, and writes over packs the first is still
+serving (§8.11).
+
+A restart quick enough to land inside the partition the previous run was writing used to reopen that
+partition's pack and write its own segments into it, losing up to ten seconds of the old run at the
+2 s default. It does not any more: the resumed run writes a second pack beside the kept one
+(`{partition}.1.pack`), the kept pack is left byte for byte as it was committed, and a partition
+still leaves the volume whole — every pack that holds it is unlinked together. Those positions are
+advertised now, which is what makes overwriting them a real loss rather than a bookkeeping one.
+
+What all of that buys is the bytes **and**, on a restart that resumes, the advertised window with
+them. That is §8.10's distinction and the one an operator plans a deploy around.
+
+### 8.10 What a player actually sees
+
+**A restart is four states to a player, not one stall.** Measured by polling the media playlist
+every 100 ms from the instant the node was relaunched, three consecutive runs, on a channel with no
+`segdir`:
+
+| From the relaunch | What a playlist request gets |
+|---|---|
+| before | connection refused — the process is genuinely down, ~0.3–1 s |
+| 0–1 s | `404`, `no configuration is open for this channel at that instant` — the origin is up and answering |
+| 1–3 s | `200`, correct header, `EXT-X-MEDIA-SEQUENCE` at the recomputed live-edge number, **zero segments** |
+| 3 s+ | `200`, one segment, then two, then three — one per segment duration until the window is whole |
+
+The third run shifted every boundary by a second; nothing else varied. **With `segdir` configured
+and a declaration that did not change, the fourth state is different**: the first populated playlist
+is not one segment growing to a window, it is the window the volume already holds — media sequence
+at the oldest committed position, `EXT-X-GAP` over the seconds the restart itself cost, and the new
+positions arriving on the end of it. The first two states are unchanged, because they are about a
+process coming up and not about what it has to say once it has; the third does not occur, because
+the first `200` already carries the inherited window — measured by hand on 2026-09-11, `404` at
++0.3 s and a thirty-position playlist with `EXT-X-GAP` at +1.6 s, never a `200` with no segments —
+so a client has a conformant start position at once. **That second is a `404`, and
+the channel exists.** The read side answers it because no Configuration is in force at the view
+instant yet, which is the same answer a channel nobody ever configured gets — from the read side it
+is the same fact, and a client already playing the channel is the case that answer does not fit. A
+correct `availabilityStartTime` over an empty timeline is not a successful restart either, which is
+why the tests below check that the advertised positions arrive and fetch, not only that the header is
+right. Nor, on a node without `segdir` or across an edited declaration, does the fourth state end
+the wait: a client is told not to start less than three target durations from the end, so against
+`TARGETDURATION:2` the playlist offers no conformant start position until it holds three segments —
+roughly 6 s from the origin's return. A restart that resumes skips that wait with the third state.
+
+**Whether a player rides that out is the player's own policy, and they differ.** Safari's native HLS
+engine keeps asking and resumes on its own within a few seconds, which is the useful control: the
+origin is not publishing anything unplayable. The two JavaScript players at their defaults conclude
+the rendition is gone and stop. hls.js 1.5.20 raises a network error and marks the level dead —
+`levelEmptyError` with `fatal=true`, also seen as `levelLoadError` and `audioTrackLoadError`. dash.js
+4.7.4 reports `error 25` and `error 27`, manifest and segment load failure. Seven reproductions in
+all — by hand in Chrome and in Safari, and under Playwright on both HEVC and AVC, so it is not
+codec-specific — and every one of them agreed: MSE players stall and stay stalled, Safari native
+recovers. So a client sitting at the live edge across a restart sees one of two things, and which one
+is decided entirely by its retry policy: **a stall of roughly the restart plus one segment if it
+keeps asking, or a dead player that needs a page reload if it does not.**
+
+**The retry is the client's obligation, and it is concrete.** A client must treat a `404` or a live
+playlist with no segments, on a channel it was already playing, as transient and reload it: the state
+to code for is "not yet", and it lasts a few seconds. For hls.js that means calling `startLoad()`
+after a fatal network error rather than leaving the instance where the error left it
+(`recoverMediaError()` is the media-side counterpart). `hack/player`'s page does neither, which is
+why a player in that tab never comes back on its own and a hard reload brings it straight back.
+
+**A request into the DVR window is where `segdir` decides the answer.** Without it, a URL a player
+held from before the restart is a `404`: the bytes were in the ring. With it, that same URL serves
+the identical bytes it served before the restart, all the way down — a restart landing inside the
+previous run's last partition writes beside its pack rather than over it (§8.9), and a graceful stop
+seals the partition it was filling, so a rolling deploy loses nothing but the seconds the process was
+down.
+
+**And the manifests say so.** A restart that changed nothing resumes the namespace those packs are
+under (§8.9) and then reads what is in them: every committed pack carries its own index of segment
+numbers, so the run knows the positions rather than a depth. It hands its Configuration's numbering
+over where that media begins, states each track's produced-through at its own highest committed
+position, and records the seconds it was down as a missing span. Both documents render that as one
+window: the media playlist lists from the oldest surviving position with `EXT-X-GAP` over the
+outage, the MPD's `timeShiftBufferDepth` reaches the same distance back and its `SegmentTimeline`
+breaks either side of the same hole. "Full" after a restart therefore means the configured window,
+minus the outage, minus anything the previous run never committed — a gap *behind* the live edge,
+which a player skips, rather than a window growing from zero in front of it.
+
+One document cannot mark the hole, and that is not new. `/dash/manifest.mpd` is the `$Number$`
+template: a client derives every URL from `availabilityStartTime` and `d`, so there is nothing in it
+to hang a gap on, and its depth spans the outage exactly as it spans any in-run outage — a client
+using it gets a `404` at those positions and moves on, which is `$Number$`'s own mechanism for a
+missing segment (ADR-0012). `/dash/timeline.mpd` breaks its `S` run there and the media playlist
+flags it, so a client that wants to be told chooses one of those. The restart changes nothing about
+this: it is the same answer the same three documents give for a track that stalled for ten seconds
+while the node stayed up.
+
+**A restart with an edited declaration is the other case, and there the older reading applies in
+full.** It mints a namespace of its own, inherits nothing, and both manifests begin at the live edge
+and refill at one segment per `d`. The previous Configuration's packs are still on the volume and
+still fetchable by a URL somebody already holds — but the init that describes them went with the old
+namespace, so only a client already holding it can decode them, and no document sends anyone there.
+
+That asymmetry is what #39 found and what #119 answered. DASH hands a client arithmetic — an
+`availabilityStartTime`, a duration and a depth — so a restarted node could keep advertising the
+whole configured depth on the strength of the packs on the volume, while HLS enumerates and its
+media playlist began where the new Interval took its numbering over. One segment set, two documents,
+two different answers to "how far back may I seek". The fix was to clamp the MPD to the timeline
+this Configuration has produced, and it still is: the clamp is read off the log rather than off the
+store, so what changed is what the log says. A resumed Configuration's log says its numbering began
+where the volume's media does and names every hole, which is the sentence `timeShiftBufferDepth`
+could not say on its own — so the clamp follows it down and both documents agree, at the width the
+bytes actually support. A minted one's log says it began at the live edge, and the clamp holds both
+documents there. A node that has *not* restarted is untouched either way: its Configuration was
+opened further back than any window it has been running longer than, so it advertises the depth its
+operator configured.
+
+### 8.11 Which of these are single-node facts
+
+Sections 8.8 to 8.10 describe the **standalone** profile from HA-1: no database, a RAM ring and
+optionally `segdir`. Two of the mechanisms above change under HA-1..8, and they change in opposite
+directions.
+
+**The grid does not change, and that is the point of computing it rather than storing it.** A
+follower does not recompute `availabilityStartTime` and hope to match; it **adopts the leader's
+published Timing lock** (HA-4) — the Configuration, its grid, its track set and its inits, read back
+off the shared log. Recomputing locally and adopting a published lock happen to agree on a grid
+whose origin is the epoch, but they are different contracts: the first is arithmetic each node does
+for itself, the second is a fact one node published and the other is forbidden to have an opinion
+about. Retention is deliberately the other way round — two nodes have two rings and two volumes, so
+each advertises the depth it actually holds and nobody publishes a shared answer.
+
+**The ConfigID does change, because it is projected from the log rather than counted.** The
+projection asks what Configuration the log already holds and compares it against what the stream
+revealed: the same grid, track set and parameter sets is a resumption and reuses the namespace, and
+anything else mints `ConfigID + 1` and a new Interval (ADR-0004). In the standalone profile the log
+is in-process, so a restarted node projects an empty log and has nothing to compare against: the
+projection on its own answers ConfigID 1 every time, whatever the operator edited in between. What
+corrects that is the volume rather than the log, in two parts. Every ConfigID a sink *mints* is
+raised above the highest namespace `segdir` already holds for that channel, so a restart with an
+**edited** `segmentDuration` or track set lands on a prefix of its own instead of writing a second
+format into the first one. And the `.configuration` record beside those namespaces (§8.9) carries
+the Configuration itself, so a restart that changed **nothing** is recognised as the same
+Configuration continuing and resumes its namespace — which is the same answer the projection gives
+in-process, reached without the log. **Do not clear `segdir` to arrange either**: clearing it is
+what removes the high-water mark and puts the collision back, and it removes the record with it, so
+the next restart mints a namespace nothing in the previous window is under. With a database
+configured the log outlives the process, the projection has something to compare against and the
+floor raises nothing, and a changed configuration across a restart lands where a changed
+configuration in flight already lands: a new ConfigID, a new Interval, a new storage namespace.
+`TestARestartWithAnEditedDeclarationMintsANewConfiguration` is that
+negative case, and it is what makes the positive one — a restart that changed nothing reusing the
+namespace — mean anything at all;
+`TestAStandaloneRestartMintsAboveTheNamespacesOnTheVolume`,
+`TestARestartOverASurvivingLogResumesItsConfigIDDespiteTheFloor` and
+`TestAStandaloneRestartResumesItsNamespaceWhenNothingChanged`
+(`internal/channel/spilledfloor_test.go`) are the three legs of the mechanism above it: an edited
+declaration over an empty log mints, an unedited one over a surviving log is never raised, and an
+unedited one over an empty log resumes off the record.
+`TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume` and
+`TestAMintedRestartStillStartsAtTheLiveEdge` in the same file are the two sides of what a resumption
+then *advertises*, and
+`TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack` is the one that keeps a quick
+restart from overwriting the pack it lands in.
+
+**Byte-identity between two nodes is not yet a gate this build could pass**, and the blocker is
+known: issue **#16**, the `mfhd` sequence number, is a running counter per track rather than a
+function of the grid position, so two nodes packaging the same segment write different bytes in that
+one field. It is out of scope for the restart contract — a single node restarting recomputes the
+same counter start the same way — and it is the first thing Milestone HA's two-node byte-identity
+gate will have to fix.
+
+**What a rolling deploy inherits, measured.** Measured on the spill lane: thirty positions of
+advertised window before the stop, thirty after it, and an outage of one position in the ordinary
+case — the old run finishes its position and stops inside the next cell, and the new process locks
+onto the cell after that unless it comes up inside what is left of the first; zero is the best case,
+seen once. A graceful drain seals the partition it was filling, so the previous run's last position
+is committed and nothing behind that one gap is lost.
+
+**Tests.** Live: `TestANodeRestartRepublishesTheSameGrid` (`internal/live/restart_live_test.go`) for
+the byte-identical `availabilityStartTime`, the continued numbering, the internally consistent
+post-restart manifest and the DVR loss without spill; `TestASpilledWindowSurvivesANodeRestart`
+(`internal/live/spill_live_test.go`) for the same restart keeping its bytes *and* its advertised
+window with `segdir` configured — the position it digests is one the ring had already evicted, so a
+playlist that lists it is listing media only the volume can serve. Unit:
+`TestTheDeclaredConfigurationIsTheSameOneAfterARestart` and
+`TestARestartWithAnEditedDeclarationMintsANewConfiguration` (`internal/channel/coldstart_test.go`)
+for the projection either side of the decision; `internal/channel/spilledfloor_test.go` for what a
+resumption advertises and a mint does not (§8.11).

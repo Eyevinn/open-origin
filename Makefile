@@ -47,6 +47,21 @@ LIVE_DRIFT_FEED ?=
 # too short to hold two, so a shortened run says so rather than passing on one
 # outage.
 FILLER_SOAK_SECONDS ?= 7200
+# The two-node CMAF-Ingest byte-identity window (ING-14, HA-4's precursor,
+# PKG-15's gate). Thirty minutes is the criterion's own number, and the lane
+# compares continuously rather than at the end because the scenario's window is
+# twenty seconds: a position not compared while it is listed has rolled out of
+# both nodes' playlists by the time the run finishes.
+CONTRIBUTION_SOAK_SECONDS ?= 1800
+# The hostile-connect lanes (ING-12, m3-contribution AD-9). 10000 connects is
+# AD-9's own number; the window is what makes the RSS half of the criterion a
+# measurement rather than decoration. growthSeries compares a settled quarter's
+# mean RSS against the last quarter's, and the sampler produces one row a
+# second, so a blast that finishes in seconds gates on warm-up against warm-up
+# — the scenario refuses a window too short to hold four quarters by name.
+# Four minutes is the smallest window that gives each quarter sixty rows.
+HOSTILE_CONNECTS ?= 10000
+HOSTILE_WINDOW_SECONDS ?= 240
 # The twenty-channel soak's window (OPS-3, FR-10). 10800 -- three hours -- is a
 # decision the user made on 2026-09-12 and not a reading of the requirement:
 # OPS-3 says "multi-day" and the PRD's FR-10 spells it 72 h, so the default does
@@ -129,7 +144,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak scale-soak scale-load live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak clean
+.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, and the conformance-verdict tests — the one command CI
@@ -404,6 +419,28 @@ filler-soak: build
 		FILLER_SOAK=1 FILLER_SOAK_SECONDS=$(FILLER_SOAK_SECONDS) \
 		go test -tags live -count=1 -v -timeout $$(( $(FILLER_SOAK_SECONDS) + 300 ))s ./internal/live \
 		-run '^TestAFillerChannelSoaksThroughPeriodicLoss$$'
+
+## contribution-soak: two whole nodes behind one CMAF-Ingest encoder for
+## CONTRIBUTION_SOAK_SECONDS (default 1800s -- the criterion's thirty minutes),
+## with every {configID, track, number} both of them list compared by digest as
+## it passes through the window. It is the measurement HA-4's "byte-identical by
+## construction" is owed and the precursor to PKG-15's frozen-time box diff.
+##
+## Needs neither ffmpeg nor Python: the encoder is hack/cmafposter over the
+## committed fixture, which is what makes the two nodes' input the same bytes by
+## construction rather than two captures that agree. Outside `make check` and
+## outside default `make live` for the reason every long lane here is -- the
+## in-suite lane beside it (TestTwoNodesFedByOneEncoderServeByteIdenticalSegments)
+## proves the mechanism in a minute, and this one holds it for half an hour.
+## go test's deadline follows the knob plus ten minutes, which is the two nodes'
+## own startup and teardown with room.
+contribution-soak: build
+	@case "$(CONTRIBUTION_SOAK_SECONDS)" in ''|*[!0-9]*|0) echo "CONTRIBUTION_SOAK_SECONDS must be a positive integer"; exit 2;; esac
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		CONTRIBUTION_SOAK=1 CONTRIBUTION_SOAK_SECONDS=$(CONTRIBUTION_SOAK_SECONDS) \
+		go test -tags live -count=1 -v -parallel 1 \
+		-timeout $$(( $(CONTRIBUTION_SOAK_SECONDS) + 600 ))s ./internal/live \
+		-run '^TestTwoNodesStayByteIdenticalForTheWholeWindow$$'
 
 ## scale-soak: twenty channels from a configuration generated in Go, fed by one
 ## ffmpeg fanned out with hack/tsfeed/legrelay.py, for SCALE_SOAK_SECONDS
@@ -801,6 +838,53 @@ dashif: dashif-image
 dashif-check: dashif-image
 	@command -v python3 >/dev/null || { echo "make dashif-check needs python3"; exit 1; }
 	python3 hack/conformance/dashif.py --image $(DASHIF_IMAGE) --out-dir $(DASHIF_OUT)
+
+## hostile-srt / hostile-rtmp / hostile-cmaf-ingest: one contribution door under
+## HOSTILE_CONNECTS (default 10000) hostile connects paced across
+## HOSTILE_WINDOW_SECONDS (default 240), while the channel is fed legitimately
+## through that same door throughout. Each lane gates, in order, on: zero panics
+## measured from outside the node process, a flat restart counter, zero admitted
+## read off counters rather than log lines, the refusal counter advancing by
+## exactly the connect count under a closed label set, and RSS, goroutines and
+## open file descriptors flat against the three bounds every growth-gating lane
+## here shares.
+##
+## One door at a time, and outside `make check` and outside default `make live`
+## for the reason every long lane here is: four minutes each is a lane nobody
+## runs by accident. NEEDS FFMPEG and Python 3. go test's deadline follows the
+## window plus five minutes, plus a second per twenty connects: the driving is
+## not free — a connect is a handshake — so a lane whose dials cost more than
+## its pacing interval runs longer than its window, and a deadline that counted
+## only the window would kill a run for arriving late rather than for being
+## wrong.
+hostile-srt: build
+	@$(MAKE) --no-print-directory hostile-lane \
+		HOSTILE_LANE_TEST=TestTenThousandMalformedStreamIDsNeverReachTheSRTChannel
+
+hostile-rtmp: build
+	@$(MAKE) --no-print-directory hostile-lane \
+		HOSTILE_LANE_TEST=TestTenThousandWrongKeyPublishesNeverReachTheRTMPChannel
+
+hostile-cmaf-ingest: build
+	@$(MAKE) --no-print-directory hostile-lane \
+		HOSTILE_LANE_TEST=TestTenThousandOversizePostsNeverReachTheCMAFIngestChannel
+
+# hostile-lane is the one recipe the three above share. It is not in .PHONY and
+# is not documented with a `##` line because it is not a target an operator
+# runs: it needs HOSTILE_LANE_TEST set, and the three named lanes are the
+# interface.
+hostile-lane:
+	@command -v ffmpeg >/dev/null || { echo "the hostile lanes need ffmpeg"; exit 1; }
+	@command -v python3 >/dev/null || { echo "the hostile lanes need python3"; exit 1; }
+	@case "$(HOSTILE_CONNECTS)" in ''|*[!0-9]*|0) echo "HOSTILE_CONNECTS must be a positive integer"; exit 2;; esac
+	@case "$(HOSTILE_WINDOW_SECONDS)" in ''|*[!0-9]*|0) echo "HOSTILE_WINDOW_SECONDS must be a positive integer"; exit 2;; esac
+	@test -n "$(HOSTILE_LANE_TEST)" || { echo "run make hostile-srt, hostile-rtmp or hostile-cmaf-ingest"; exit 2; }
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		HOSTILE_LANE=1 HOSTILE_CONNECTS=$(HOSTILE_CONNECTS) \
+		HOSTILE_WINDOW_SECONDS=$(HOSTILE_WINDOW_SECONDS) \
+		go test -tags live -count=1 -v \
+		-timeout $$(( $(HOSTILE_WINDOW_SECONDS) + $(HOSTILE_CONNECTS) / 20 + 300 ))s ./internal/live \
+		-run '^$(HOSTILE_LANE_TEST)$$'
 
 clean:
 	rm -f fluxpackr coverage.out

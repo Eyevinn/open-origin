@@ -30,6 +30,31 @@ const contentType = "application/dash+xml"
 // liveProfile is the DASH-IF live profile every dynamic $Number$ MPD claims.
 const liveProfile = "urn:mpeg:dash:profile:isoff-live:2011"
 
+// announcedUpdateDivisor is what d is shortened to around a Configuration
+// handover: a quarter of it, so a client reloads four times inside the segment
+// the boundary lands in.
+//
+// A quarter and not a half, because the document a client has to have before it
+// can fetch across the boundary is the one that first carries the new Period,
+// and at a half the worst case is still most of a segment late. A quarter and
+// not less because the cadence is also what a CDN's origin sees: every viewer
+// of the channel reloads on it, and the shortening is paid for by every one of
+// them at once.
+const announcedUpdateDivisor = 4
+
+// adoptionRefreshes is how far either side of a takeover the shortened cadence
+// holds, counted in *refreshes* and not in seconds: at the nominal cadence one
+// refresh is one grid position, so the bound scales with d on its own and a
+// channel on a 6 s grid announces over 6 s rather than over a constant somebody
+// chose for a 2 s one.
+//
+// Two either side, which is the two refreshes that can still announce a
+// handover before it lands and the two that carry it afterwards — enough for a
+// client that missed one reload to have had another, and short enough that the
+// shortened cadence is a few refreshes of a channel's life rather than a
+// standing cost (m3-contribution AD-8).
+const adoptionRefreshes = int64(2)
+
 // Registration happens at init because api.RenderManifest is a dispatcher in a
 // package that may not import this one. A build that does not link internal/dash
 // simply does not answer for DASH.
@@ -74,7 +99,7 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 	document.Id = id
 	document.AvailabilityStartTime = mpd.DateTime(instant(in.Grid.AvailabilityStart))
 	document.PublishTime = mpd.DateTime(instant(now))
-	document.MinimumUpdatePeriod = mpd.Ptr(mpd.Duration(segment))
+	document.MinimumUpdatePeriod = mpd.Ptr(mpd.Duration(updatePeriod(spans, now, segment)))
 	document.MinBufferTime = mpd.Ptr(mpd.Duration(segment))
 	document.TimeShiftBufferDepth = mpd.Ptr(mpd.Duration(timeShiftBufferDepth(in, spans, now, segment)))
 	document.SuggestedPresentationDelay = mpd.Ptr(mpd.Duration(2 * segment))
@@ -85,6 +110,38 @@ func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodS
 		mpd.NewDescriptor("urn:mpeg:dash:utc:http-iso:2014", "https://time.akamai.com/?iso", ""),
 	}
 	return document
+}
+
+// updatePeriod is the cadence the document tells a client to re-fetch at: d,
+// shortened around a Configuration handover so a client discovers the Period it
+// is about to have to switch to inside the segment the boundary lands in rather
+// than a segment later.
+//
+// "Around" is a count of refreshes and not a duration (m3-contribution AD-8):
+// the bound is adoptionRefreshes grid positions either side of a takeover, which
+// at the nominal cadence is that many refreshes and needs no second constant to
+// follow d. Both sides are reachable — ADR-0002 snaps an anchor down, so a feed
+// arriving at the wall clock hands over at or below the view position, while a
+// feed running ahead of it hands over above one and the announcement is genuinely
+// in advance.
+//
+// It is a pure function of the projected Periods and the view instant, which is
+// what makes two nodes serving one channel announce one number (HA-4). Only
+// @minimumUpdatePeriod moves: @minBufferTime is a client's buffering target and
+// @suggestedPresentationDelay is where the live edge is, and a shortened cadence
+// with both of those unmoved is what makes the announcement a re-fetch rather
+// than a latency change for every player at once.
+func updatePeriod(spans []periodSpan, now time.Time, segment time.Duration) time.Duration {
+	for _, span := range spans {
+		if !span.takeover {
+			continue
+		}
+		distance := timing.SegmentAt(span.Grid, now) - span.start
+		if distance >= -adoptionRefreshes && distance <= adoptionRefreshes {
+			return segment / announcedUpdateDivisor
+		}
+	}
+	return segment
 }
 
 // renderPeriods renders one Period per Configuration, in the order their

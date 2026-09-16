@@ -38,6 +38,13 @@ type Reporter interface {
 	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
 	IngestJitter(input string, jitter time.Duration)
 
+	// InputActive reports which leg of a redundant group is carrying the
+	// channel: true for the input being forwarded, false for a standby whose
+	// units the arbiter is discarding (ING-13). It is called once per declared
+	// input when the group is built and once per input on a switch, so the
+	// series is bounded by the input count (MON-12).
+	InputActive(input string, active bool)
+
 	// IngestRate reports what is arriving on one input, measured over the
 	// meter's own window: bits per second and datagrams per second, with the
 	// instant the window closed.
@@ -114,6 +121,12 @@ func (r report) Reordered(input string, n int) {
 func (r report) IngestJitter(input string, jitter time.Duration) {
 	if r.to != nil {
 		r.to.IngestJitter(input, jitter)
+	}
+}
+
+func (r report) InputActive(input string, active bool) {
+	if r.to != nil {
+		r.to.InputActive(input, active)
 	}
 }
 

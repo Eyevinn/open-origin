@@ -85,7 +85,7 @@ func TestEveryLiveTemplateRendersToAValidConfiguration(t *testing.T) {
 		t.Fatal("no live templates found")
 	}
 	segdir := t.TempDir()
-	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconv.Quote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0", "SRT_PORT": "15003", "RTMP_PORT": "11935", "CMAF_INGEST_PORT": "18082"}
+	values := map[string]string{"CONTROL_PORT": "18080", "PUBLIC_PORT": "18081", "INPUT_HI_PORT": "15000", "INPUT_MID_PORT": "15001", "INPUT_LO_PORT": "15002", "SEGDIR": strconv.Quote(segdir), "MULTICAST_GROUP": "239.192.0.77", "MULTICAST_INTERFACE": "en0", "SRT_PORT": "15003", "RTMP_PORT": "11935", "CMAF_INGEST_PORT": "18082", "INPUT_STANDBY_PORT": "15004"}
 	for _, name := range templates {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			body, err := os.ReadFile(name)
@@ -185,6 +185,121 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		slices.Sort(tracks)
 		if !slices.Equal(tracks, []string{"a-main", "v1080", "v540", "v720"}) {
 			t.Fatalf("reconfigure tracks = %v, want complete ladder", tracks)
+		}
+	case "adoption.cue.tmpl", "adoption-inband.cue.tmpl":
+		adoption := cfg.Channels["adoption"]
+		// The carriage each of the pair declares, asserted from the *decoded*
+		// document rather than from the template text: what matters about the
+		// out-of-band one is what the loader defaulted the unset field to, and
+		// a control that quietly acquired a policy would be a second reading of
+		// the treatment rather than a control.
+		wantCarriage := config.CarriageOutOfBand
+		if name == "adoption-inband.cue.tmpl" {
+			wantCarriage = config.CarriageInband
+		}
+		if adoption.Carriage != wantCarriage {
+			t.Fatalf("%s carriage = %q, want %q", name, adoption.Carriage, wantCarriage)
+		}
+		// The window has to be longer than the lag between a Configuration being
+		// opened and the instant its Interval anchors at — measured at 28 s on
+		// the lane's own feed. Shorter, and the retired Configuration's handover
+		// has already left `Window.From` by the time its successor's Period
+		// appears: the MPD goes from one Period to one Period and the boundary
+		// the lane exists to read is never in a document. The first 20 s run is
+		// what established that.
+		if adoption.Window.Duration() != time.Minute {
+			t.Fatalf("adoption window = %s, want 60s: shorter than the handover lag and the"+
+				" boundary is never observable in the MPD", adoption.Window)
+		}
+		// The grid is pinned because the lane's MUP reading is counted in grid
+		// positions: the shortened cadence holds for adoptionRefreshes positions
+		// either side of the takeover, so d is what turns "four refreshes" into
+		// a span of seconds the lane can sample against.
+		if adoption.SegmentDuration.Duration() != 2*time.Second {
+			t.Fatalf("adoption segmentDuration = %s, want 2s: the lane reads the announced"+
+				" update cadence as a count of refreshes at this d", adoption.SegmentDuration)
+		}
+		// One input and one video track, because the splice is one transport
+		// stream: a ladder here would be several encoders and several IDR
+		// phases, and the format change the lane injects arrives on one of them.
+		if len(adoption.Inputs) != 1 {
+			t.Fatalf("adoption declares %d inputs, want the one the splice arrives on",
+				len(adoption.Inputs))
+		}
+		video, audio := 0, 0
+		for _, track := range adoption.Inputs["spliced"].Tracks {
+			switch track.Kind {
+			case "video":
+				video++
+			case "audio":
+				audio++
+				if track.Language == "" || track.Language == "und" {
+					t.Fatalf("adoption audio language = %q, want a declared subtag:"+
+						" mediastreamvalidator reads this lane", track.Language)
+				}
+			}
+		}
+		if video != 1 || audio != 1 {
+			t.Fatalf("adoption declares %d video and %d audio tracks, want one each",
+				video, audio)
+		}
+	case "redundancy.cue.tmpl":
+		// Four things this template must keep, and every one of them is
+		// invisible in the rendered file: it would still load, and every other
+		// scenario would still pass, with any of them changed.
+		//
+		// The roles are the first, and they are what builds the arbiter at all:
+		// a channel with no standby constructs none, so a template that drifted
+		// to two actives would be refused at load — two inputs claiming one
+		// track name — and a template that drifted to two standbys would be
+		// refused as standing in for nothing. Either way the lane would fail on
+		// the document rather than on the failover.
+		main, backup := ladder.Inputs["main"], ladder.Inputs["backup"]
+		if main.Role != config.InputActive || backup.Role != config.InputStandby {
+			t.Fatalf("redundancy roles = %q and %q, want %q and %q",
+				main.Role, backup.Role, config.InputActive, config.InputStandby)
+		}
+		// The second is the pairing: the standby declares the *whole* video
+		// track set, which is what lets every video track switch at once and
+		// leaves canBreakAnchor's "another track still agrees" arm with nothing
+		// to refuse. A partial standby is a load-time refusal, and this is the
+		// admitted shape.
+		if fmt.Sprint(main.Tracks) != fmt.Sprint(backup.Tracks) {
+			t.Fatalf("redundancy legs declare different tracks: %#v against %#v",
+				main.Tracks, backup.Tracks)
+		}
+		// The third is switchBack, without which the lane measures twenty
+		// switches and no returns — half its subject — and would sit on the
+		// standby from the first cycle.
+		if ladder.SwitchBack != config.SwitchBackPreferred {
+			t.Fatalf("redundancy switchBack = %q, want %q: the lane counts returns",
+				ladder.SwitchBack, config.SwitchBackPreferred)
+		}
+		// And the fourth is the pair of thresholds, asserted as the relation the
+		// lane's wall clock depends on rather than as literals. Every cycle
+		// costs one lossTimeout to detect the cut and one hysteresis to believe
+		// the return, so twenty of them is twenty times their sum; at the
+		// derived default (two segments) plus the default window that is over
+		// three minutes of lane for a fact that is established in one. Both are
+		// deliberately below their defaults and both must stay above the floor
+		// the guide names — presence reports silence at d minus the poll
+		// interval, so a threshold under that buys nothing.
+		floor := ladder.SegmentDuration.Duration() / 2
+		for _, threshold := range []struct {
+			name  string
+			value time.Duration
+		}{
+			{"lossTimeout", ladder.Filler.LossTimeout.Duration()},
+			{"hysteresis", ladder.Filler.Hysteresis.Duration()},
+		} {
+			if threshold.value <= floor {
+				t.Fatalf("redundancy %s = %s, want more than the %s floor presence reports silence at",
+					threshold.name, threshold.value, floor)
+			}
+			if threshold.value >= 2*ladder.SegmentDuration.Duration() {
+				t.Fatalf("redundancy %s = %s, want below the derived default so twenty cycles fit a lane",
+					threshold.name, threshold.value)
+			}
 		}
 	case "multicast.cue.tmpl":
 		address := ladder.Inputs["multicast"].Address
@@ -347,6 +462,43 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if ladder.Filler.Hysteresis.Duration() != 5*time.Second {
 			t.Fatalf("filler-slow hysteresis = %s, want the default; only lossTimeout may differ from filler.cue.tmpl", ladder.Filler.Hysteresis)
 		}
+	case "cmaf-ingest-anchored.cue.tmpl":
+		// The two-node lane's template, and the three things it must keep are
+		// the three the lane's whole claim rests on — every one of them
+		// invisible in the rendered file, because the document loads and every
+		// other scenario passes with any of them changed.
+		//
+		// The anchor is the first: without it the channel is numbered from an
+		// IDR's arrival, the two nodes can differ by exactly one segment for
+		// the life of the anchor (ADR-0002), and the lane would fail as a byte
+		// difference rather than as the declaration it lost.
+		if ladder.AnchorSource != config.AnchorCMAFIngestTfdt {
+			t.Fatalf("anchored cmaf-ingest anchorSource = %q, want %q",
+				ladder.AnchorSource, config.AnchorCMAFIngestTfdt)
+		}
+
+		// The declared format is the second, and it is what the loader ties to
+		// the first: the grid is built from frameRate before the first fragment
+		// arrives, so a channel on this anchor with a half-declared format is
+		// refused outright. It is asserted through DeclaresFormat rather than
+		// field by field, because the all-or-nothing rule is the loader's.
+		if !ladder.DeclaresFormat() {
+			t.Fatal("anchored cmaf-ingest does not declare its whole media format, which " +
+				"anchorSource cmaf-ingest-tfdt requires")
+		}
+
+		// And the long lossTimeout is the third. A channel that declares its
+		// format opens a Configuration on slate after exactly this long with
+		// nothing arriving (GEN-5), and the default — two segments, four
+		// seconds — is the same order as the gap between the node binding its
+		// door and the poster's first fragment. A cold start inside that race
+		// would have the lane compare two nodes' slate instead of one
+		// encoder's media, intermittently.
+		if got := ladder.Filler.LossTimeout.Duration(); got < 10*time.Second {
+			t.Fatalf("anchored cmaf-ingest lossTimeout = %s, want at least 10s so a cold start "+
+				"cannot win the race against the poster's first fragment", got)
+		}
+		fallthrough
 	case "cmaf-ingest.cue.tmpl":
 		// Three things this template must keep, and all three are invisible in
 		// the rendered file: it would still load, and every other scenario
@@ -444,5 +596,60 @@ func TestMulticastLocalIPResolvesToItsInterfaceName(t *testing.T) {
 		if _, err := resolveInterfaceName(ip, addresses); err == nil {
 			t.Fatalf("resolveInterfaceName(%q) unexpectedly passed", ip)
 		}
+	}
+}
+
+// TestTheTwoAdoptionTemplatesDifferOnlyInTheirCarriage is the assertion that
+// makes the pair of adoption lanes a comparison rather than two measurements.
+//
+// One lane is the control and one is the treatment, and the whole reading — no
+// new Configuration, no new init, no Period, no discontinuity — is the
+// *difference* between them. A second variable would make that difference
+// unattributable, and the way a second variable arrives is a maintainer editing
+// one template and not the other. So the templates are diffed, line for line,
+// and the one permitted difference is named.
+//
+// Line for line and not field by field: a field-by-field comparison of two
+// decoded configurations passes over a field this test does not know to read,
+// and the whole failure mode here is a field somebody added to one of them.
+func TestTheTwoAdoptionTemplatesDifferOnlyInTheirCarriage(t *testing.T) {
+	read := func(name string) []string {
+		body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		for _, line := range strings.Split(string(body), "\n") {
+			// The comments are each template's own argument for itself and are
+			// meant to differ; what has to match is the document.
+			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "//") {
+				kept = append(kept, trimmed)
+			}
+		}
+		return kept
+	}
+
+	base, inband := read("adoption.cue.tmpl"), read("adoption-inband.cue.tmpl")
+	const carriage = `carriage:        "inband"`
+
+	extra := 0
+	for _, line := range inband {
+		if line == carriage {
+			extra++
+		}
+	}
+	if extra != 1 {
+		t.Fatalf("adoption-inband.cue.tmpl declares %d `%s` lines, want exactly one", extra, carriage)
+	}
+
+	withoutCarriage := make([]string, 0, len(inband))
+	for _, line := range inband {
+		if line != carriage {
+			withoutCarriage = append(withoutCarriage, line)
+		}
+	}
+	if !slices.Equal(base, withoutCarriage) {
+		t.Fatalf("the two adoption templates differ in more than the carriage:\n%s\n---\n%s",
+			strings.Join(base, "\n"), strings.Join(withoutCarriage, "\n"))
 	}
 }

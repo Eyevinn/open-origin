@@ -68,11 +68,22 @@ type ChannelConfig struct {
 	// (ADR-0002).
 	AnchorSource string `json:"anchorSource"`
 
+	// Carriage is where this channel's video parameter sets travel: PKG-1's
+	// codec-choice policy, per channel. See CarriageOutOfBand and
+	// CarriageInband.
+	Carriage string `json:"carriage"`
+
 	// Filler is the always-on-channel policy: when slate stands in for a lost
 	// input, what it looks like, and what a broken GOP does (GEN-7, GEN-1,
 	// GEN-8). It is a struct and not a pointer because the block is never
 	// absent — the schema defaults it whole, so every channel has one.
 	Filler Filler `json:"filler"`
+
+	// SwitchBack is what the redundancy arbiter does once a failed active input
+	// is healthy again: SwitchBackManual or SwitchBackPreferred. The window a
+	// preferred return is believed on is Filler.Hysteresis and not a field of
+	// its own (ING-13, m3-contribution AD-5).
+	SwitchBack string `json:"switchBack"`
 }
 
 // Filler is one channel's slate policy, decoded from the schema's #Filler.
@@ -118,8 +129,35 @@ type FillerAppearance struct {
 // Input is one single-program transport stream and the tracks it contributes.
 type Input struct {
 	Address Address `json:"address"`
-	Tracks  []Track `json:"tracks"`
+
+	// Role is "active" or "standby" (ING-13, m3-contribution AD-5). The schema
+	// defaults it to "active", so every input a document said nothing about is
+	// one — which is why a channel that predates redundancy decodes to exactly
+	// what it decoded to before.
+	Role string `json:"role"`
+
+	Tracks []Track `json:"tracks"`
 }
+
+// Standby reports whether this input is the passive half of a hot/standby pair.
+//
+// Stated as a predicate over the string rather than as a bool field, because
+// the schema's vocabulary is open at the CUE layer's own edge: ING-7's hot/hot
+// would be a third value, and a bool would have to be replaced rather than
+// extended.
+func (i Input) Standby() bool { return i.Role == InputStandby }
+
+// The two roles, as the schema spells them.
+const (
+	InputActive  = "active"
+	InputStandby = "standby"
+)
+
+// The two switch-back policies, as the schema spells them.
+const (
+	SwitchBackManual    = "manual"
+	SwitchBackPreferred = "preferred"
+)
 
 // Address is where an input is read from. It is structured fields rather than a
 // URL for the reason the schema states: a URL is one opaque leaf CUE cannot
@@ -338,15 +376,61 @@ func (c ChannelConfig) formatLeaves(prefix string) (stated, missing []string) {
 // differ by exactly one segment for the life of the anchor.
 const AnchorArrivalTime = "arrival-time"
 
-// SupportedAnchorSource is the one anchor source M1 implements. The others are
-// declared, validated, and refused — a channel that asked for TEMI and silently
-// got arrival-time anchoring would be a channel whose determinism claim is false.
+// AnchorCMAFIngestTfdt is ADR-0002's deterministic source, and the one this
+// build implements beside the fallback: the anchor is the fragment's own tfdt
+// divided by the segment duration, exactly (ING-14, m3-contribution AD-6).
 //
-// That the supported one is also the non-deterministic one is the whole reason
-// ADR-0002 asks for a metric flagging it: every M1 channel carries the ±1-segment
-// risk, so the series exists to say which channels stop carrying it as the
-// in-stream sources land.
-const SupportedAnchorSource = AnchorArrivalTime
+// It is reproducible on another node because the position is a division of two
+// integers the encoder chose — its own tfdt, and the segment duration the
+// operator configured it against — so two packagers reading the same
+// contribution feed number the same fragment identically with nothing to
+// synchronise (HA-4). That is what the nondeterminism series reading 0 on such
+// a channel states.
+//
+// It requires a declared media format: the grid is built from frameRate before
+// the first fragment arrives and nothing on this path estimates a rate, so
+// checkChannels refuses a channel that asked for it without one.
+const AnchorCMAFIngestTfdt = "cmaf-ingest-tfdt"
+
+// CarriageOutOfBand is PKG-1's encrypted/FairPlay/Safari path: avc1 and hvc1,
+// with the parameter sets in the avcC and hvcC of the sample entry and never
+// between the access units. It is the default, and it is the carriage every
+// Configuration this project opened before the field existed was built with.
+const CarriageOutOfBand = "out-of-band"
+
+// CarriageInband is PKG-1's resilient-live path: avc3 and hev1, with no
+// parameter sets required in the decoder configuration and the sets riding in
+// every sync sample instead.
+//
+// It is what makes a parameter-set change absorbable. Under out-of-band
+// carriage the sets are in the init, so any change to them is a change to the
+// init and therefore a Configuration (TIME-6); under inband carriage the init
+// does not carry them, so a change that alters no init-defining field alters
+// no byte the player has to re-initialise for (ADR-0004,
+// m3-contribution AD-8).
+//
+// What is *not* enforced here: PKG-1 reserves out-of-band for encrypted
+// content, and this configuration has no content-encryption field to refuse
+// the combination against. The rule is in the schema comment beside the field
+// and the refusal is owed to the DRM epic.
+const CarriageInband = "inband"
+
+// SupportedAnchorSources are the anchor sources this build implements, in the
+// schema's own order. The rest of ADR-0002's hierarchy is declared, validated
+// and refused — a channel that asked for TEMI and silently got arrival-time
+// anchoring would be a channel whose determinism claim is false.
+//
+// It is two now, and the second is the deterministic one: the metric ADR-0002
+// asks for exists to say which channels stop carrying the ±1-segment straddle
+// risk as the in-stream sources land, and cmaf-ingest-tfdt is the first of them
+// to land (ING-14). A channel is offered both by name when it asks for a third,
+// in this order, because it is the order the schema lists them in and an
+// operator reading the message is reading their own document's vocabulary.
+//
+// A slice rather than a constant, and it is deliberately not exported as a
+// membership test: the one caller is checkChannels, and a predicate here would
+// be a second place for "this build implements it" to be decided.
+var SupportedAnchorSources = []string{AnchorArrivalTime, AnchorCMAFIngestTfdt}
 
 // InputNames lists a channel's inputs in a stable order, so a track set, a trace
 // and a log line all agree about which input comes first.
@@ -448,6 +532,7 @@ func (c ChannelConfig) hash(includeLive bool) string {
 	}
 	_, _ = fmt.Fprintf(digest, "startPolicy=%s\n", c.StartPolicy)
 	_, _ = fmt.Fprintf(digest, "anchorSource=%s\n", c.AnchorSource)
+	_, _ = fmt.Fprintf(digest, "carriage=%s\n", c.Carriage)
 	_, _ = fmt.Fprintf(digest, "filler.lossTimeout=%s\n", c.Filler.LossTimeout)
 	_, _ = fmt.Fprintf(digest, "filler.hysteresis=%s\n", c.Filler.Hysteresis)
 	_, _ = fmt.Fprintf(digest, "filler.maxDuration=%s\n", c.Filler.MaxDuration)
@@ -455,14 +540,15 @@ func (c ChannelConfig) hash(includeLive bool) string {
 	_, _ = fmt.Fprintf(digest, "filler.appearance.color=%s\n", c.Filler.Appearance.Color)
 	_, _ = fmt.Fprintf(digest, "filler.appearance.overlay=%t\n", c.Filler.Appearance.Overlay)
 	_, _ = fmt.Fprintf(digest, "filler.gopPolicy=%s\n", c.Filler.GOPPolicy)
+	_, _ = fmt.Fprintf(digest, "switchBack=%s\n", c.SwitchBack)
 
 	// The inputs are folded in name order, and every leaf of every one of them:
 	// an address the hash ignored would be an operator moving a channel to a new
 	// multicast group and watching nothing happen.
 	for _, name := range c.InputNames() {
 		input := c.Inputs[name]
-		_, _ = fmt.Fprintf(digest, "input=%s transport=%s host=%s port=%d interface=%s sources=%v\n",
-			name, input.Address.Transport, input.Address.Host, input.Address.Port,
+		_, _ = fmt.Fprintf(digest, "input=%s role=%s transport=%s host=%s port=%d interface=%s sources=%v\n",
+			name, input.Role, input.Address.Transport, input.Address.Host, input.Address.Port,
 			input.Address.Interface, input.Address.AllowSources)
 		for _, track := range input.Tracks {
 			pid := "any"

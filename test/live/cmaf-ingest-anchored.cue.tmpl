@@ -1,0 +1,56 @@
+// A CMAF-Ingest channel on the deterministic anchor, for the two-node
+// byte-identity lane (ING-14, m3-contribution AD-6, HA-4's precursor).
+//
+// It is cmaf-ingest.cue.tmpl plus the two declarations that change the anchor,
+// and it is a second template rather than a flag on the first because the pair
+// is what the lane compares: the same door and the same feeder, numbered from
+// the encoder's own tfdt here and from an IDR's arrival there.
+//
+// **anchorSource: cmaf-ingest-tfdt requires the whole media format declared.**
+// The grid is built from frameRate before the first fragment arrives and
+// nothing on this path estimates a rate from the stream, so the loader refuses
+// this channel outright without frameRate and every track's resolution or
+// channel count. 1280x720 at 25 fps and stereo 48 kHz are the committed
+// capture's own format (docs/internal/ffmpeg-references.md), which is what
+// hack/cmafposter's fixture is derived from.
+//
+// **filler.lossTimeout is long on purpose, and it is the one number here that
+// is about the harness rather than about the feature.** A channel that declares
+// its format may open a Configuration on slate before any media arrives (GEN-5),
+// and it waits exactly lossTimeout to do it — the default is two segments, four
+// seconds, which is the same order as the gap between the node binding its door
+// and the poster's first fragment. A cold start inside that race would make the
+// lane compare two nodes' slate rather than one encoder's media. Twenty seconds
+// puts the race beyond doubt without touching what the lane measures.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	cmafIngest: {
+		host: "127.0.0.1"
+		port: @CMAF_INGEST_PORT@
+
+		// Zero is no timeout, which is what a long-running chunked POST needs:
+		// the body is read over the length of the stream, so the pair's default
+		// would close a healthy encoder's connection mid-stream.
+		readTimeout: "0s"
+		auth: mode: "none"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	anchorSource: "cmaf-ingest-tfdt"
+	frameRate:    "25"
+	inputs: contribution: {
+		address: {transport: "cmaf-ingest", path: "/live/ladder"}
+		tracks: [
+			{name: "stream0", kind: "video", bandwidth: 3000000, resolution: "1280x720"},
+			{name: "stream1", kind: "audio", bandwidth: 128000, channels: 2},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "20s"
+	startPolicy:     "strict"
+	filler: {lossTimeout: "60s", maxDuration: "0s"}
+}

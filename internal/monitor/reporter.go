@@ -182,12 +182,22 @@ type Reporter interface {
 	// Anchored reports how the channel established its PTS-to-grid map
 	// (ADR-0002). The ADR asks for a metric flagging any channel running on
 	// arrival-time anchoring — the set that cannot participate in
-	// byte-identical or dual-writer scenarios. Every anchor this build accepts
-	// is arrival time, so the nondeterminism series derives from the report
-	// itself; the source label is the caller's vocabulary, handed down like
-	// the edge labels. A deterministic anchor source re-adds the distinction
-	// with its implementation.
-	Anchored(source string)
+	// byte-identical or dual-writer scenarios.
+	//
+	// The source label is the caller's vocabulary, handed down like the edge
+	// labels. deterministic is what the *build* did with it, which is why this
+	// is two arguments and not one: the series' whole value is the difference
+	// between what a channel declared and what it is running on. Reporting only
+	// the word would make the reading derivable from the label, and a gauge that
+	// can be computed from its own labels cannot report a fault.
+	//
+	// So Anchored means "declared, and this build makes it deterministic":
+	// arrival-time reads 1, cmaf-ingest-tfdt — the first in-stream source to
+	// land (ING-14) — reads 0 and is present at 0, and a 1 under
+	// cmaf-ingest-tfdt is a channel that asked for the deterministic anchor and
+	// is not on it, which is the only reading of the series that is a fault
+	// (docs/runbook.md A25).
+	Anchored(source string, deterministic bool)
 
 	// Dropped reports units lost on an edge (ING-11, NFR-3).
 	Dropped(edge Edge, n int)
@@ -235,6 +245,17 @@ type Reporter interface {
 
 	// IngestJitter reports an RTP input's RFC 3550 interarrival estimate.
 	IngestJitter(input string, jitter time.Duration)
+
+	// InputActive reports which leg of a redundant group is carrying the
+	// channel (ING-13, m3-contribution AD-5). It is called once per input when
+	// the arbiter is built and twice per switch, so the series is bounded by
+	// the input count and carries nothing per switch (MON-12).
+	//
+	// Every input of the group and not only the live one, because a gauge that
+	// only existed for the active leg would be a series that appeared and
+	// disappeared under a label — and "which input is live" is a question a
+	// dashboard asks by comparing the group, not by looking for an absence.
+	InputActive(input string, active bool)
 
 	// IngestRate reports what is arriving on one input over the meter's window:
 	// bits per second, datagrams per second, and the instant the window closed
@@ -398,6 +419,11 @@ type channelHealth struct {
 	// has opened, because before then the channel has no anchor to describe.
 	anchor string
 
+	// anchorDeterministic is whether the anchor the channel is actually running
+	// on is reproducible on another node — reported beside the word rather than
+	// derived from it, see Reporter.Anchored.
+	anchorDeterministic bool
+
 	// dropped and depth are the per-edge NFR-3 evidence. Unlike the freshness
 	// map, both carry a zero for every declared edge from the moment a channel
 	// exists: "nothing has been dropped" is the assertion the trunk edge is there
@@ -424,6 +450,7 @@ type channelHealth struct {
 	avDrift          time.Duration
 	hasAVDrift       bool
 	ingestJitter     map[string]time.Duration
+	inputActive      map[string]bool
 	reordered        map[string]int64
 
 	// ingestRate is the last arrival reading per input, with the instant its
@@ -522,6 +549,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 
 			driftCorrections: map[api.TrackID]map[timing.DriftDirection]int64{},
 			ingestJitter:     map[string]time.Duration{},
+			inputActive:      map[string]bool{},
 			ingestRate:       map[string]InputRate{},
 			reordered:        map[string]int64{},
 			formatChanges:    map[api.TrackID]int64{},
@@ -606,8 +634,8 @@ func (r channelReporter) FillerExceeded(exceeded bool) {
 	r.edit(func(c *channelHealth) { c.fillerExceeded = exceeded })
 }
 
-func (r channelReporter) Anchored(source string) {
-	r.edit(func(c *channelHealth) { c.anchor = source })
+func (r channelReporter) Anchored(source string, deterministic bool) {
+	r.edit(func(c *channelHealth) { c.anchor, c.anchorDeterministic = source, deterministic })
 }
 
 func (r channelReporter) Dropped(edge Edge, n int) {
@@ -656,6 +684,10 @@ func (r channelReporter) AVDrift(drift time.Duration) {
 
 func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
 	r.edit(func(c *channelHealth) { c.ingestJitter[input] = jitter })
+}
+
+func (r channelReporter) InputActive(input string, active bool) {
+	r.edit(func(c *channelHealth) { c.inputActive[input] = active })
 }
 
 func (r channelReporter) IngestRate(input string, bits, packets float64, at time.Time) {

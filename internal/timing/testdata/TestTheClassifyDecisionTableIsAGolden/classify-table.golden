@@ -14,4 +14,8 @@ a B-frame run corroborates on decode order, not presentation order re-anchor
 a quantised run at the locked rate corroborates and reanchors re-anchor
 a quantised run that settled at another broadcast rate re-rates re-rate
 a run at a rate outside the broadcast set reanchors rather than re-rating re-anchor
+an inband epoch on a run whose steps disagree is absorbed    absorb
+an inband epoch below debounce is still undecided            undecided
+an inband epoch inside a corroborated shift still reanchors  re-anchor
+an inband run with no epoch is concealed exactly as out-of-band concealed
 the fit tolerance does not rescue a run whose steps swing    concealed

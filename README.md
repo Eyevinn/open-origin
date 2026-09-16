@@ -390,8 +390,8 @@ run it, and the [developer guide](docs/developer-guide.md) to change it — then
 
 | File | What it is |
 |---|---|
-| [`docs/user-guide.md`](docs/user-guide.md) | running and operating the binary: quickstart, configuration, the always-on channel and its runbook, the eight-scenario cookbook, the metrics to alert on, the test lanes |
-| [`docs/developer-guide.md`](docs/developer-guide.md) | contributing: a code-level walk of the pipeline, where the rules come from, the `pkg/api` contract layer, which gate to run when, the pinned tool versions, the test conventions, a debugging playbook |
+| [`docs/user-guide.md`](docs/user-guide.md) | running and operating the binary: quickstart, configuration, the always-on channel, the sixteen-scenario cookbook, the metrics to alert on, what a restart costs a deploy, the test lanes |
+| [`docs/developer-guide.md`](docs/developer-guide.md) | contributing: a code-level walk of the pipeline, where the rules come from, the `pkg/api` contract layer, which gate to run when, the pinned tool versions, the test conventions, a debugging playbook, and the mechanisms the user guide points at |
 | [`docs/runbook.md`](docs/runbook.md) | alerting: every alarmable condition with its expression, its threshold and the argument for that number; the three traps that make a naively written rule silently wrong; the SLOs with their windows and error budgets; and the conditions this milestone cannot yet fire. The rules themselves are [`deploy/alerts.yaml`](deploy/alerts.yaml) |
 
 **Design authority**

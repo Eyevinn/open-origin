@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.spare.tracks: standby input spare declares 1 of the 2 video tracks this channel's active inputs declare between them (v1080, v720), and a standby must declare the whole set: a switch re-anchors every video track at once, and one that moved only some of them would be refused while the rest still agreed with the anchor in force — one rendition producing nothing rather than a failover

@@ -44,6 +44,14 @@ import (
 // them all, which runs the merge, closes the trunk output, and closes the
 // source's event channel once every relay has stopped.
 //
+// A standby input is an ordinary input, so it is +4 and the arithmetic is
+// unchanged (ING-13). That is also the honest answer to what hot/standby costs:
+// one socket, one reorder window, one demux session and one jitter estimator,
+// paid continuously so that a failover is a decision and not a connection
+// setup. The arbiter that decides between the legs adds no goroutine at all —
+// it runs on the forwarders and the relays that are already there, under one
+// mutex (redundancy.go).
+//
 // It was 3N+2 before the branch became an api.IngestSource. The frozen contract
 // says Start closes both of its channels when it stops for any reason, so a
 // branch owns its event channel instead of sharing the source's — which buys a
@@ -67,6 +75,12 @@ type InputSpec struct {
 
 	// Tracks is the declared track set this input carries.
 	Tracks []demux.TrackBinding
+
+	// Standby is whether this input is the passive half of a hot/standby pair
+	// (ING-13, m3-contribution AD-5). A standby is an ordinary branch — bound,
+	// demuxed and metered continuously — and the only thing its role changes is
+	// whether merge forwards what it produces.
+	Standby bool
 
 	// Limits bounds the demuxer's allocations for this input.
 	Limits demux.Limits
@@ -120,8 +134,56 @@ type CompositeOptions struct {
 	// about a branch wants.
 	TrunkEdge string
 
+	// Redundancy is the hot/standby group's policy (ING-13). Its zero value is
+	// no redundancy, and a channel that declared no standby builds no arbiter
+	// whatever this says.
+	Redundancy Redundancy
+
 	// Logger is where a branch's transport events go. Nil discards.
 	Logger *slog.Logger
+
+	// SegmentDuration is the channel's grid d, and it is set only for a channel
+	// whose anchor is the encoder's own timeline (ING-14, m3-contribution AD-6).
+	//
+	// A door that knows d can check that a fragment boundary lands on the grid,
+	// and that is the one thing an inherited timeline needs of its encoder that
+	// nothing downstream can check for it: the position is tfdt / d, so a
+	// boundary between two positions is a fragment no anchor can place, and
+	// re-fragmenting it here would be re-timing (PKG-6). The refusal therefore
+	// belongs where the bytes are — named, counted, the fragment dropped and the
+	// channel still running.
+	//
+	// Zero states no grid, which is every arrival-time channel and every
+	// transport that carries no fragment boundaries at all: nothing is checked,
+	// an off-grid boundary costs such a channel nothing, and its anchor is
+	// snapped from an arrival instant as it always was.
+	SegmentDuration time.Duration
+
+	// Timescale is the Configuration's own timescale, which SegmentDuration is
+	// restated through. d reaches a door in the timescale that door delivers in,
+	// derived from the grid the stage actually builds by the same
+	// timing.TrackSegmentDuration the anchor and PKG-6's check read — so a
+	// boundary a door accepts is one the anchor can place, and not a second
+	// reading of the operator's duration that could disagree with it.
+	//
+	// Zero is the same "no grid stated" a zero SegmentDuration is.
+	Timescale int64
+}
+
+// gridTicks is the channel's d in the timescale an input delivers in, or zero
+// when the channel stated no grid.
+//
+// It errors rather than rounding, for InheritTimeline's reason: a d that is not
+// a whole number of a door's ticks makes tfdt / d a rounded position, and two
+// nodes rounding the same way is not determinism.
+func (o CompositeOptions) gridTicks(timescale int64) (int64, error) {
+	if o.SegmentDuration <= 0 || o.Timescale <= 0 || timescale <= 0 {
+		return 0, nil
+	}
+	return timing.TrackSegmentDuration(api.GridConfig{
+		Timescale:       o.Timescale,
+		SegmentDuration: timing.TicksIn(o.SegmentDuration, o.Timescale),
+	}, timescale)
 }
 
 // eventBuffer is how many transport events the source holds before it starts
@@ -189,6 +251,13 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 			})
 		}
 
+		// The arbiter is built here rather than inside merge because this is
+		// where the declared roles and the source's own event channel both
+		// are, and it is nil for every channel that declared no standby — see
+		// newArbiter. It is driven from the merge's forwarders and the relays
+		// below, which is where a unit and an event arrive.
+		decide := newArbiter(o, events, log)
+
 		// One goroutine owns both of the source's outputs. It runs the merge,
 		// closes the trunk output when the last unit forwarder has stopped,
 		// and closes the event channel when the last relay has — in that
@@ -202,7 +271,7 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 				relaying.Add(1)
 				go func(l leg) {
 					defer relaying.Done()
-					relayEvents(l, events)
+					relayEvents(l, events, decide)
 				}(each)
 			}
 
@@ -215,7 +284,7 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 				// node down with close(units) already deferred — the tidiest
 				// possible crash (guard.go).
 				if err := guarded("the merge for "+string(o.Channel), func() {
-					merge(ctx, legs, units, report{to: o.Report}, o.TrunkEdge)
+					merge(ctx, legs, units, report{to: o.Report}, o.TrunkEdge, decide)
 				}); err != nil {
 					log.Error("the merge stopped", "error", err)
 				}
@@ -250,9 +319,15 @@ type leg struct {
 // one is preferable to stalling the goroutine that would report the recovery.
 // The drop is said once for the reason branch.once exists: a channel being torn
 // down produces this line as fast as the relay can write it.
-func relayEvents(l leg, events chan<- api.SourceEvent) {
+func relayEvents(l leg, events chan<- api.SourceEvent, decide *arbiter) {
 	said := false
 	for event := range l.events {
+		if decide != nil {
+			// Before the forward, so the arbiter's own api.SourceSwitched is
+			// ordered after the SourceLost that caused it on the one channel a
+			// consumer reads both from.
+			decide.observed(l.name, event)
+		}
 		select {
 		case events <- event:
 		default:
@@ -283,6 +358,12 @@ func (o CompositeOptions) validate() error {
 		}
 		if len(input.Tracks) == 0 {
 			return fmt.Errorf("ingest: input %s declares no tracks", input.Name)
+		}
+		// Once, here, rather than per fragment at the door: a channel whose d is
+		// not a whole number of this input's ticks can never check a boundary,
+		// and the operator hears that at the start with both numbers in it.
+		if _, err := o.gridTicks(input.Timescale); err != nil {
+			return fmt.Errorf("ingest: input %s: %w", input.Name, err)
 		}
 	}
 	return nil
@@ -718,21 +799,45 @@ func (b *branch) emit(event api.SourceEvent) {
 	}
 }
 
-// merge forwards every branch's access units onto the source's output.
+// merge forwards every claimed access unit onto the source's output.
 //
 // This is the trunk edge, and NFR-3's two policies meet here: a branch above it
-// may drop with gap accounting, and this may not. So it blocks, and there is no
-// code path in it that could discard a unit — which is what makes
-// dropped_units_total on this edge an assertion rather than a measurement. The
-// series exists and is expected to stay at zero forever; a non-zero reading is a
-// bug in this function and nothing else.
+// may drop with gap accounting, and this may not. So it blocks on the forward,
+// and no unit the channel claimed can be discarded below this point — which is
+// what makes dropped_units_total on this edge an assertion rather than a
+// measurement. The series exists and is expected to stay at zero forever; a
+// non-zero reading is a bug in this function and nothing else.
+//
+// # Claimed, which is the word ING-13 made load-bearing
+//
+// An inactive standby's units are discarded here, and the distinction that
+// keeps the paragraph above true is that they were never claimed. NFR-3's rule
+// is about the channel's own media: a unit the trunk accepted from a leg that
+// is carrying the channel may not then be thrown away, because something
+// downstream is entitled to it and a hole in the timeline is the result. A
+// standby exists precisely so that its media is *not* the channel's while the
+// active leg is healthy — two legs carrying one piece of content, one of them
+// ignored by construction (m3-contribution AD-5) — so declining to forward it
+// is the arbiter working, not the trunk losing anything.
+//
+// The consequence is a rule and not a preference: a discarded standby unit is
+// counted on a series of its own or on none, and **never** on
+// fluxpackr_dropped_units_total{edge="demux-trunk"}. A9
+// (FluxpackrTrunkDroppedUnits) pages on the first increment of that series, so
+// counting a healthy failover there would page an operator for the redundancy
+// working. It is counted on none: the fact worth reporting is which leg is live,
+// and fluxpackr_input_active says that in one series per input with nothing per
+// unit and nothing per switch (MON-12). The trunk's zero is asserted after a
+// switch by TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk.
 //
 // Queue depth is a measurement, and on an unbuffered handoff it is the number of
 // forwarders currently blocked waiting for the sink to take a unit. That is the
 // honest reading of "what is this edge holding": one per branch is the trunk
 // keeping up, and N sustained is the write chain being the bottleneck rather than
 // the network.
-func merge(ctx context.Context, legs []leg, out chan<- api.MediaUnit, to report, edge string) {
+func merge(
+	ctx context.Context, legs []leg, out chan<- api.MediaUnit, to report, edge string, decide *arbiter,
+) {
 	var (
 		forwarding sync.WaitGroup
 		waiting    atomic.Int64
@@ -746,7 +851,7 @@ func merge(ctx context.Context, legs []leg, out chan<- api.MediaUnit, to report,
 			// somebody else's code called on the media path. A monitoring bug
 			// must cost metrics, never the node (guard.go).
 			if err := guarded("the trunk edge for "+l.name, func() {
-				forwardLeg(ctx, l, out, to, edge, &waiting)
+				forwardLeg(ctx, l, out, to, edge, &waiting, decide)
 			}); err != nil {
 				l.log.Error("the trunk edge stopped", "error", err)
 				// The source owns the channel it is still sending into, so the
@@ -776,8 +881,16 @@ func merge(ctx context.Context, legs []leg, out chan<- api.MediaUnit, to report,
 // the whole loop body.
 func forwardLeg(
 	ctx context.Context, l leg, out chan<- api.MediaUnit, to report, edge string, waiting *atomic.Int64,
+	decide *arbiter,
 ) {
 	for unit := range l.units {
+		// The one place a standby's units can be dropped, and the only thing
+		// its role changes: the branch above is bound, demuxed and metered
+		// exactly like the active's, so a switch is a decision and not a
+		// connection setup. Nothing is counted — see merge's doc comment.
+		if decide != nil && !decide.saw(l.name, unit.ArrivalTS) {
+			continue
+		}
 		if edge != "" {
 			to.QueueDepth(edge, int(waiting.Add(1)))
 		}

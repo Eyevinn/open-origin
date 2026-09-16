@@ -165,3 +165,72 @@ kill "$(pgrep -f 'legrelay.py 6019')"             # channel 19, and only channel
 
 `make scale-soak` and `make scale-load` do exactly this from Go (`internal/live/scale_live_test.go`),
 with the ports reserved rather than written down.
+
+## Splicing two encodes at the transport layer
+
+A mid-stream bitrate change cannot be produced by one ffmpeg process. The CLI fixes `-b:v` for the
+encoder's life, no filter or `sendcmd` path reaches an encoder parameter, and there is no libx264
+`reconfig` on the far side of it. Worse, without `-x264-params nal-hrd=cbr` a bitrate change does not
+alter the SPS **at all**: x264 writes `bit_rate_value_minus1` only inside `nal_hrd_parameters`, so an
+encoder re-emitting its parameter sets on a rate adjustment emits the *same bytes* and there is
+nothing for a packager to notice.
+
+So the change is arranged at the transport layer instead. Two encodes of one source, identical in
+size, frame rate, GOP structure, profile and level, differing only in bitrate — and therefore only
+inside the SPS VUI — are spliced into one stream at a PAT boundary:
+
+```bash
+for br in 800 1100; do
+  ffmpeg -hide_banner -loglevel error \
+    -f lavfi -i "testsrc2=size=640x360:rate=25" \
+    -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
+    -t 120 -map 0:v -map 1:a \
+    -c:v libx264 -pix_fmt yuv420p -profile:v high -level 3.1 -preset veryfast \
+    -g 50 -keyint_min 50 -sc_threshold 0 \
+    -x264-params nal-hrd=cbr \
+    -b:v ${br}k -minrate ${br}k -maxrate ${br}k -bufsize $((br*2))k \
+    -c:a aac -b:a 96k \
+    -f mpegts -muxrate 1500000 -y "adoption-${br}.ts"
+done
+
+./hack/tsfeed/tsfeed.py --file adoption-800.ts --splice adoption-1100.ts \
+  --splice-after 30 --plan clean:90 --host 127.0.0.1 --port 5000
+```
+
+Three of those flags are pins rather than taste, and each of them is a way the recipe silently stops
+measuring what it claims to:
+
+- **`-level 3.1`.** x264 picks a level from the resolution *and the bitrate*, and the level is in the
+  codec string, which is init-defining. Unpinned, the two encodes differ in a field that really does
+  open a boundary and the splice measures adoption where it meant to measure absorption.
+- **`-pix_fmt yuv420p`.** x264 will not hold a profile across a pixel format, and the chroma format
+  and bit depths are read and compared (`paramsets.Sampling`). Unpinned, the same trap one field
+  along.
+- **`-minrate`/`-maxrate`/`-bufsize` beside `-x264-params nal-hrd=cbr`.** `nal-hrd=cbr` on its own
+  writes no `nal_hrd_parameters` at all — x264 emits them only when the VBV is configured — so
+  without the three rate flags the two SPSs do not differ in the VUI and the splice changes nothing
+  any comparison could see. This is the flag whose absence looks exactly like a working lane.
+
+What the two encodes actually differ in, measured on the pair above: the SPS is 37 bytes at 800 kb/s
+and 39 at 1100, byte-identical through `6764001facd940a02ff97011` — the same profile_idc 100, the
+same level_idc 31 and the same 640x360 — and divergent from there, inside the VUI's
+`nal_hrd_parameters`. That is a raw-byte comparison seeing a format change and a comparison of
+init-defining fields seeing none.
+
+Nothing is rewritten. Two encodes of one source at the same rate and GOP give frame *k* the same
+timestamps, so the file the bytes come from changes and the timeline does not; the splice point is
+the first PAT at or after the position the first encode had reached, which is where a decoder can be
+handed a complete stream. Measured over the spliced stream: exactly **one** DTS step above one frame
+in the whole file, **+120 ms** at the splice — ffmpeg repeats its PSI every ~99 ms at this mux rate,
+so the forward skip is bounded by the PAT interval. Against a `DriftTolerance` of d/2 that is far
+inside the tolerance, so `anomalous`'s first half never fires and the splice cannot re-anchor.
+
+The continuity counters *do* jump, because each file counted its own — 14 then 8 on the video PID at
+the splice above. That raises `MediaUnit.Discontinuity`, and `internal/timing`'s `anomalous` says
+that flag "on its own must not hold a unit up at all", which is the property the splice relies on.
+
+The bitrates are chosen to fit under the mux rate the feeder paces at: `MUXRATE_BPS` is 1.5 Mbit/s,
+so a file muxed above it would arrive at less than real time and read as a slow source clock rather
+than as a format change. Both encodes are also generated rather than committed — a transport stream
+long enough for the lane is tens of megabytes, and `silence-check`'s own rationale is that "a
+committed asset nothing re-derives is a blob again within a release".

@@ -1,0 +1,5 @@
+go test fuzz v1
+string("aac")
+[]byte("\x11\x80")
+[]byte("")
+[]byte("")

@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -231,6 +233,13 @@ func TestAMissingTrackIsNamedRatherThanImplied(t *testing.T) {
 // and the reason it is a metric rather than a log line: the question it answers is
 // "which of this node's channels can participate in a byte-identical or
 // dual-writer scenario", which is a question about a fleet at a moment.
+//
+// The cmaf-ingest-tfdt reading was 1 here until ING-14 landed, because every
+// anchor this build accepted was arrival time. It is 0 now, and present at 0:
+// that channel's position is the encoder's own tfdt over d, so a 1 on it would
+// be a channel that declared the deterministic anchor and is not running on it —
+// which is the only reading of this series that is a fault
+// (m3-contribution AD-6, docs/runbook.md section 6).
 func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
@@ -246,19 +255,30 @@ func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 		t.Errorf("a channel with no anchor exports an anchor series:\n%s", exported)
 	}
 
-	arrival.Anchored("arrival-time")
-	inband.Anchored("cmaf-ingest-tfdt")
+	arrival.Anchored(config.AnchorArrivalTime, false)
+	inband.Anchored(config.AnchorCMAFIngestTfdt, true)
 
 	exported := scrape(t, health)
-	if !strings.Contains(exported,
-		`fluxpackr_channel_anchor_nondeterministic{channel="ch-arrival",source="arrival-time"} 1`) {
-		t.Errorf("arrival-time anchoring is not flagged:\n%s", exported)
-	}
-	if !strings.Contains(exported,
-		`fluxpackr_channel_anchor_nondeterministic{channel="ch-inband",source="cmaf-ingest-tfdt"} 1`) {
-		// Every anchor this build accepts is arrival time, so every anchored
-		// channel is flagged; the source label says which vocabulary word did it.
-		t.Errorf("an anchored channel has no series:\n%s", exported)
+	for _, row := range []struct {
+		channel string
+		source  string
+		want    string
+	}{
+		{channel: "ch-arrival", source: config.AnchorArrivalTime, want: "1"},
+		{channel: "ch-inband", source: config.AnchorCMAFIngestTfdt, want: "0"},
+	} {
+		// The label says what was declared and the reading says what the build
+		// did with it, which is why a third row is not needed here and a fault
+		// *is* expressible: a channel reporting the deterministic word with
+		// determinism off reads 1 under that label (docs/runbook.md A25).
+		line := fmt.Sprintf(
+			`fluxpackr_channel_anchor_nondeterministic{channel=%q,source=%q} %s`,
+			row.channel, row.source, row.want)
+		if !strings.Contains(exported, line) {
+			t.Errorf("%s is missing; the series must be present for both sources, and %q is the "+
+				"reading that says whether the channel can be byte-identical:\n%s",
+				line, row.want, exported)
+		}
 	}
 }
 

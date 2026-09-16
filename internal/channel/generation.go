@@ -230,7 +230,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// same reason one identity down: a tracker whose silence clock started at the
 	// epoch would never start it at all, because the clock is per track and a
 	// track that produces nothing here has no arrival to start it from.
-	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled, opened)
+	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled(), opened)
 
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,
@@ -296,7 +296,13 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		// start: before the grid is pinned there is no anchor to describe, and a
 		// series claiming a channel's numbering is reproducible before any
 		// numbering has happened would be a claim about nothing.
-		s.options.Report.Anchored(s.options.AnchorSource)
+		// The declared word and what this build is running on, which is the
+		// pair the series exists to compare: InheritedTimeline is the same
+		// boolean the anchoring stage's bypass is switched by, so a channel
+		// that declared the deterministic anchor and did not get it reads 1
+		// under its own vocabulary rather than reading 0 and looking correct
+		// (m3-contribution AD-6, docs/runbook.md A25).
+		s.options.Report.Anchored(s.options.AnchorSource, s.options.InheritedTimeline)
 	}
 
 	// The generation exists, so the tracker may speak. Reporting from its
@@ -1012,6 +1018,15 @@ func priorHandover(events []api.TimelineEvent, prior api.TimingLock) int64 {
 // already holds. A Configuration is its grid, its track set and its inits, so
 // those are what is compared — and nothing else, because a restart that changed
 // nothing must not mint a namespace.
+//
+// "its inits" is the clause this task loosened, and it is the more consequential
+// of describesTheSameInit's two call sites. A restart that re-emitted its
+// parameter sets with one byte different used to mint a namespace and strand the
+// whole window the previous Configuration had spilled; it now resumes, because
+// an init is its fields and not the bytes those fields were read out of. The
+// direction is deliberate — more restarts resume — but it changes which configID
+// a restart lands on, so the resume path (#116, #119) is asserted under both
+// carriages rather than left to follow.
 func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 	if prior.Grid != observed.grid.Config() {
 		return false
@@ -1038,7 +1053,7 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 			track = parent
 		}
 		stated, known := observed.sets[track]
-		if !known || !sameParamSets(ref.ParamSets, stated) {
+		if !known || !describesTheSameInit(ref.ParamSets, stated) {
 			return false
 		}
 	}
@@ -1126,6 +1141,12 @@ func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Gri
 
 	spec := packager.TrackSpec{
 		ID: id, Kind: track.kind, Timescale: track.timescaleOn(grid), ParamSets: sets,
+		// Read off the policy and not off the channel document, and that is the
+		// point rather than a detour: the policy is what this Configuration
+		// published, so the init a follower builds for the same Configuration
+		// is built from the same carriage even if the follower's own document
+		// were edited underneath it (HA-4, PKG-1).
+		InbandParamSets: s.options.Classification.InbandParamSets,
 	}
 	data, err := packager.InitSegment(spec)
 	if err != nil {
@@ -1175,11 +1196,184 @@ const firstInitVersion = 1
 // firstInterval is the Interval a Configuration opens with; 0 means "none open".
 const firstInterval api.IntervalID = 1
 
-// sameParamSets compares two epochs by codec and raw records. It is bytes rather
-// than a derived codec string because the records are what an init was built
-// from, and two inits built from different records are two inits.
+// sameParamSets compares two epochs by codec and raw records.
+//
+// It is what describesTheSameInit fell back to before this task, and it is kept
+// for one caller: the byte comparison is the only one that can be answered for
+// records no reader in this tree can parse, and "unreadable and identical" has
+// to mean the same as "readable and identical" or a Configuration would open
+// for a re-sent SEI blob nobody can describe.
 func sameParamSets(a, b api.ParamSets) bool {
 	return a.Codec == b.Codec && slices.EqualFunc(a.Records, b.Records, bytes.Equal)
+}
+
+// describesTheSameInit is the one comparison both places that decide
+// Configuration identity use, and it compares **init-defining fields** rather
+// than raw bytes (m3-contribution AD-8, TIME-6, ADR-0004).
+//
+// The two callers are reconfigureIfChanged, where an arriving epoch either
+// reconfigures the channel or does not, and Sink.matches, where a restarting
+// channel either resumes its Configuration or mints a namespace. They were two
+// readings of one question and are now one function, because a rule that
+// loosens in one of them and not the other is a restart that lands on a
+// different configID from the one a running channel would have stayed on.
+//
+// Why the bytes were the wrong comparison. Every parameter-set change was a
+// Configuration: `a.Codec == b.Codec && slices.EqualFunc(a.Records, b.Records,
+// bytes.Equal)`, and nothing weaker. An encoder that re-emits SPS/PPS on a
+// bitrate adjustment — which every OBS-class contribution publisher does —
+// therefore cost a configID namespace, an init, a DASH Period, an
+// EXT-X-DISCONTINUITY and a player re-initialisation per adjustment, for a
+// change no decoder would have noticed.
+//
+// Why struct equality and not a field-by-field comparison. initFields is
+// comparable and this function is `==` on it, so a field cannot be present in
+// the struct and absent from the comparison — the whole "someone added a field
+// and forgot to compare it" failure mode is removed by construction rather than
+// guarded by a test. What a test still has to hold is the other half: that each
+// field is *read* off the records at all, which is what a fixture pair per
+// field asserts.
+//
+// What is **not** in the struct, and where it is compared instead:
+//
+//   - The frame rate, which is init-defining and is read from the **grid**
+//     rather than from the SPS. "The frame rate the patch was trying to state
+//     was never read from there" (docs/internal/m3-codecs-hdr-verification.md):
+//     an SPS's num_units_in_tick/time_scale pair is optional, frequently wrong,
+//     and behind a VUI flag nothing in this tree consults. Both callers already
+//     compare the grid ahead of this function — Sink.matches on its first line,
+//     and a rate change reaches reconfigureForRate rather than this path,
+//     guarded on the placed unit's grid differing from the open Configuration's
+//     — and api.GridConfig carries FrameRate, so the comparison exists and is
+//     not here.
+//
+//   - The records themselves. Under inband carriage that is the point: the
+//     samples carry the Configuration's sets and an absorbed change alters no
+//     byte the player reads. Under out-of-band carriage the init holds the
+//     records verbatim, so a change absorbed here leaves the avcC describing
+//     the stream in every field a decoder configures from while holding the
+//     previous encoder's bytes. That is deliberate and it is the direction
+//     TIME-6 asks for, but it is the sharp edge of this change and it is stated
+//     rather than discovered.
+//
+// A read that fails is not an absorption. Records this tree cannot parse fall
+// back to sameParamSets, so "unreadable" means "identical only if byte-equal" —
+// never "identical because nothing could be compared", which is the shape of
+// every defect the m3-codecs-hdr verification found.
+func describesTheSameInit(a, b api.ParamSets) bool {
+	if a.Codec != b.Codec {
+		return false
+	}
+	first, firstErr := initFieldsOf(a)
+	second, secondErr := initFieldsOf(b)
+	if firstErr != nil || secondErr != nil {
+		return sameParamSets(a, b)
+	}
+	return first == second
+}
+
+// initFields is everything about a track's parameter sets that reaches its init
+// segment, in this repository's own types so the struct is comparable.
+//
+// Each field names the box or the box field it decides, because that is the
+// membership rule: a value belongs here when two epochs differing in it produce
+// two different init segments, and nowhere else.
+type initFields struct {
+	// codec and codecString are the sample entry and the RFC 6381 codecs value
+	// — for video the profile, constraint and level bytes an SPS declares, for
+	// audio the object type and its profile. They decide the entry a player
+	// selects a decoder by.
+	codec       api.CodecID
+	codecString string
+
+	// width and height are the visual sample entry's, and the MPD's @width and
+	// @height and the HLS RESOLUTION attribute beside them. Already bounded by
+	// paramsets.boundedDimensions on the way out of that package.
+	width  int
+	height int
+
+	// sampling is chroma_format_idc and the two bit depths, which reach the
+	// decoder configuration record and decide what a decoder allocates for.
+	// Read nowhere in this tree before this task — see paramsets.VideoSampling.
+	sampling paramsets.Sampling
+
+	// samplingRate and channels are the audio sample entry's two numbers, out
+	// of the AudioSpecificConfig or the dac3/dec3 record. Getting the channel
+	// count from the wrong place once silenced a mono channel, which is why
+	// they are read through AudioCodecString rather than assumed.
+	samplingRate int
+	channels     int
+
+	// colour is the colr box: three CICP code points, the sample range, and
+	// whether the bitstream stated any of it. Read through
+	// paramsets.VideoColour, which is the one AVC reader that passes
+	// parseVUIBeyondAspectRatio true — the readers behind codecString and the
+	// dimensions pass false and report every field past the aspect ratio as
+	// absent rather than as an error (#104). A comparison built on those two
+	// alone would call two SPSs with different colour descriptions identical,
+	// and every test in this tree would pass, because no committed capture
+	// except capture-hevc-hdr10.ts describes its colour.
+	colour paramsets.Colour
+
+	// mastering and lightLevel are the mdcv and clli boxes, present only when
+	// the bitstream carried the SEI messages behind them (DEMUX-13, PKG-13).
+	// The presence flags are separate fields because neither box is ever
+	// zero-filled: a mastering display claim of no primaries is not silence,
+	// and a display that trusted it would tone map a picture that needed none.
+	mastering     paramsets.MasteringDisplay
+	hasMastering  bool
+	lightLevel    paramsets.ContentLightLevel
+	hasLightLevel bool
+}
+
+// initFieldsOf reads one epoch's init-defining fields, dispatching on the kind
+// the codec implies exactly as internal/packager's InitSegment does — an audio
+// epoch has no dimensions and a video epoch has no channel count, and asking
+// either reader for the other's fields would be an error rather than a zero.
+func initFieldsOf(sets api.ParamSets) (initFields, error) {
+	fields := initFields{codec: sets.Codec}
+
+	if paramsets.KindOf(sets) == paramsets.KindAudio {
+		codec, rate, channels, err := paramsets.AudioCodecString(sets)
+		if err != nil {
+			return initFields{}, err
+		}
+		fields.codecString, fields.samplingRate, fields.channels = codec, rate, channels
+		return fields, nil
+	}
+
+	codec, err := paramsets.VideoCodecString(sets)
+	if err != nil {
+		return initFields{}, err
+	}
+	width, height, err := paramsets.VideoDimensions(sets)
+	if err != nil {
+		return initFields{}, err
+	}
+	sampling, err := paramsets.VideoSampling(sets)
+	if err != nil {
+		return initFields{}, err
+	}
+	colour, err := paramsets.VideoColour(sets)
+	if err != nil {
+		return initFields{}, err
+	}
+	hdr, err := paramsets.HDRMetadata(sets)
+	if err != nil {
+		return initFields{}, err
+	}
+
+	fields.codecString = codec
+	fields.width, fields.height = width, height
+	fields.sampling = sampling
+	fields.colour = colour
+	if hdr != nil && hdr.Mastering != nil {
+		fields.mastering, fields.hasMastering = *hdr.Mastering, true
+	}
+	if hdr != nil && hdr.LightLevel != nil {
+		fields.lightLevel, fields.hasLightLevel = *hdr.LightLevel, true
+	}
+	return fields, nil
 }
 
 // specNames and trackNames list a track set's names. Two small functions rather

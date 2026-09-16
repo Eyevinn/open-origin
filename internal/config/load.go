@@ -945,11 +945,28 @@ func checkChannels(cfg *Config) error {
 		channel := cfg.Channels[id]
 		prefix := "channels." + string(id) + "."
 
-		if channel.AnchorSource != SupportedAnchorSource {
+		switch {
+		case !slices.Contains(SupportedAnchorSources, channel.AnchorSource):
 			out.Fields = append(out.Fields, FieldError{
 				Path: prefix + "anchorSource",
 				Msg: fmt.Sprintf("%q is a declared anchor source that this build does not implement; "+
-					"use %q", channel.AnchorSource, SupportedAnchorSource),
+					"use one of: %s", channel.AnchorSource, strings.Join(SupportedAnchorSources, ", ")),
+			})
+		case channel.AnchorSource == AnchorCMAFIngestTfdt && !channel.DeclaresFormat():
+			// The grid of a channel on the inherited timeline is built from
+			// frameRate before its first fragment arrives, and nothing on that
+			// path estimates a rate from the stream (ING-14). So the rate has to
+			// come from the document — and because the format declaration is all
+			// or nothing (checkColdStart), asking for the rate asks for the whole
+			// of it. Both ways out are named: declare it, or take the anchor that
+			// needs no declaration.
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "anchorSource",
+				Msg: fmt.Sprintf("%q builds the channel's grid from frameRate before the first "+
+					"fragment arrives and estimates nothing from the stream, so this channel must "+
+					"declare the whole of its media format — frameRate, and every track's "+
+					"resolution or channels, which is all or nothing; declare it, or use %q",
+					channel.AnchorSource, AnchorArrivalTime),
 			})
 		}
 		if channel.ChunkDuration > channel.SegmentDuration {
@@ -1270,33 +1287,61 @@ func article(kind string) string {
 // otherwise looks healthy.
 //
 // PKG-12's I-frame track is the second writer that can arrive on one key, and it
-// arrives without an operator having typed it: the packager writes a sibling of
-// every video track under the parent's name plus iframe.Suffix (AD-3). A declared
-// name ending in that suffix would be that sibling's key, so it is refused here
-// rather than discovered later as the same silent per-segment refusal. It is
-// refused on every track and not only on video ones, because a declaration is
-// judged by the name it claims and not by what the stream turns out to carry.
+// arrives without an operator having typed it (AD-3) — see derivedName.
 //
 // It is checked across the whole channel rather than per input, which is why it is
 // separate from checkTracks: the duplicate is invisible from inside either input.
+//
+// # The one pairing the storage-key argument admits
+//
+// A standby input is the exception, and it is the only one (ING-13,
+// m3-contribution AD-5). Its whole purpose is to carry the same tracks as the
+// active it stands in for, and it is not two writers on one key because only
+// one of the two is ever forwarded: the arbiter inside internal/ingest's merge
+// discards the inactive leg's units, so at every instant exactly one stream of
+// bytes is competing for the key. The pairing is admitted here and nowhere
+// else, because a track name is the only thing that says which active a standby
+// is a standby *for* — there is no pairing field, and a pairing field would be
+// a second spelling of a fact the track set already states.
+//
+// Four pairings are refused by name, and the fourth is the interesting one.
+//
+// A standby that declares only *some* of the video track set the actives
+// declare between them is refused, because a per-leg switch cannot be made. The
+// re-anchor a switch needs goes through internal/timing's canBreakAnchor, which
+// returns false while any *other* video track still agreed with the anchor in
+// force: on a three-rung ladder from three inputs, a standby for one rung would
+// fail over that leg alone, the suspect run would be refused, every unit in it
+// dropped, and fluxpackr_segments_refused_total would climb — one rung producing
+// nothing, the channel DEGRADED, and no Interval opened. So the rule is not "a
+// standby declares the same names as an active": it is "a standby declares the
+// whole video track set the channel's actives declare between them", which
+// switches every video track at once and leaves that arm of canBreakAnchor with
+// nothing to refuse. A document that gets it half right is told so here rather
+// than discovered later as a refusal counter.
 func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
-	declaredOn := map[string]string{}
+
+	// activeOn is which active input declares a name, and video is the video
+	// half of that set — the whole a standby has to declare. Two passes and not
+	// one, because a standby is judged against the actives and input order is
+	// the operator's key order: a standby declared first must not be judged
+	// against an empty set.
+	activeOn := map[string]string{}
+	video := map[string]struct{}{}
+	standbyOn := map[string]string{}
 
 	for _, name := range channel.InputNames() {
-		for i, track := range channel.Inputs[name].Tracks {
-			if iframe.IsDerived(api.TrackID(track.Name)) {
-				out = append(out, FieldError{
-					Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, name, i),
-					Msg: fmt.Sprintf(
-						"%q ends in %q, which names the I-frame track this packager derives from every "+
-							"video rendition (PKG-12): a track name is a storage-key component, so a "+
-							"declared track spelt this way would be two writers on one key",
-						track.Name, iframe.Suffix),
-				})
+		input := channel.Inputs[name]
+		if input.Standby() {
+			continue
+		}
+		for i, track := range input.Tracks {
+			if refusal, bad := derivedName(track, prefix, name, i); bad {
+				out = append(out, refusal)
 				continue
 			}
-			if first, duplicate := declaredOn[track.Name]; duplicate {
+			if first, duplicate := activeOn[track.Name]; duplicate {
 				out = append(out, FieldError{
 					Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, name, i),
 					Msg: fmt.Sprintf(
@@ -1306,10 +1351,106 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 				})
 				continue
 			}
-			declaredOn[track.Name] = name
+			activeOn[track.Name] = name
+			if track.Kind == "video" {
+				video[track.Name] = struct{}{}
+			}
+		}
+	}
+
+	for _, name := range channel.InputNames() {
+		input := channel.Inputs[name]
+		if !input.Standby() {
+			continue
+		}
+		matched, covered := 0, 0
+		for i, track := range input.Tracks {
+			if refusal, bad := derivedName(track, prefix, name, i); bad {
+				out = append(out, refusal)
+				continue
+			}
+			if _, paired := activeOn[track.Name]; paired {
+				matched++
+				if _, isVideo := video[track.Name]; isVideo {
+					covered++
+				}
+				continue
+			}
+			// A name no active declares is an ordinary name, and two standbys
+			// claiming it is the same two-writers problem one level along: a
+			// standby's units reach the store under this key the moment the
+			// arbiter switches to it.
+			if first, duplicate := standbyOn[track.Name]; duplicate {
+				out = append(out, FieldError{
+					Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, name, i),
+					Msg: fmt.Sprintf(
+						"%q is already declared on standby input %s and on no active input: a track "+
+							"name is a storage-key component, and two standbys are two streams of "+
+							"bytes competing for one key the moment either is switched to",
+						track.Name, first),
+				})
+				continue
+			}
+			standbyOn[track.Name] = name
+		}
+		switch {
+		case matched == 0:
+			out = append(out, FieldError{
+				Path: fmt.Sprintf("%sinputs.%s.role", prefix, name),
+				Msg: fmt.Sprintf(
+					"input %s is declared %q but none of its track names is declared on an active "+
+						"input, so there is nothing for it to stand in for: a standby is paired with "+
+						"the active it shares track names with, and there is no other pairing field",
+					name, InputStandby),
+			})
+		case covered < len(video):
+			out = append(out, FieldError{
+				Path: fmt.Sprintf("%sinputs.%s.tracks", prefix, name),
+				Msg: fmt.Sprintf(
+					"standby input %s declares %d of the %d video tracks this channel's active "+
+						"inputs declare between them (%s), and a standby must declare the whole set: "+
+						"a switch re-anchors every video track at once, and one that moved only some "+
+						"of them would be refused while the rest still agreed with the anchor in "+
+						"force — one rendition producing nothing rather than a failover",
+					name, covered, len(video), strings.Join(sortedNames(video), ", ")),
+			})
 		}
 	}
 	return out
+}
+
+// derivedName is the I-frame refusal, lifted out so both passes state it once.
+//
+// PKG-12's I-frame track is the second writer that can arrive on one key, and it
+// arrives without an operator having typed it: the packager writes a sibling of
+// every video track under the parent's name plus iframe.Suffix. A declared name
+// ending in that suffix would be that sibling's key, so it is refused here
+// rather than discovered later as the same silent per-segment refusal. It is
+// refused on every track and not only on video ones, because a declaration is
+// judged by the name it claims and not by what the stream turns out to carry.
+func derivedName(track Track, prefix, input string, i int) (FieldError, bool) {
+	if !iframe.IsDerived(api.TrackID(track.Name)) {
+		return FieldError{}, false
+	}
+	return FieldError{
+		Path: fmt.Sprintf("%sinputs.%s.tracks[%d].name", prefix, input, i),
+		Msg: fmt.Sprintf(
+			"%q ends in %q, which names the I-frame track this packager derives from every "+
+				"video rendition (PKG-12): a track name is a storage-key component, so a "+
+				"declared track spelt this way would be two writers on one key",
+			track.Name, iframe.Suffix),
+	}, true
+}
+
+// sortedNames is a name set in a stable order, so a refusal message reads the
+// same on every run.
+func sortedNames(set map[string]struct{}) []string {
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // checkAddresses refuses a source allowlist on a unicast input.

@@ -82,88 +82,6 @@ A control-plane error rule written as `code=~"5.."` therefore fires on every rol
 rule in [A21](#a21-control-listener-errors) excludes 503 explicitly and says so in its own
 annotation.
 
-### Watching a drain
-
-A drain is three phases inside one `listeners.drainTimeout`, and the order is what makes it
-watchable rather than merely fast:
-
-| Phase | What finishes | Log |
-|---|---|---|
-| 1 delivery | the segment responses already going out | `readiness failing; draining` opens the window |
-| 2 channels | each channel finishes the position it is writing, then stops | `timeline event … interval.closed reason=channel-stopped` |
-| 3 control | the control listener itself | `drained`, or `drain deadline expired` |
-
-**Phase 2 waits, and it is meant to.** A channel is asked to finish the segment it has in flight
-before it is cancelled (NFR-13, #52), so the phase takes **up to one segment duration** — plus
-however far the media is behind the wall clock, which on a live encoder is a fraction of a second —
-rather than the microseconds a cancellation took. The live lane holds the phase between half a
-segment and two segments; measured on the two-second fixture across two encoders: 0.7–2.8 s, the
-spread being where in the position the signal happened to land and how far behind the media was.
-Channels wait in parallel, so a node with fifty of them takes no longer than a node with one.
-
-One row the wait *can* leave behind: if the media was a whole segment or more behind the wall clock
-when the boundary completed, the closing run records one `segments.missing` row per track for the
-grid cell the clock had already moved into — a cell nothing wrote and nothing will. On an encoder
-that keeps up it records none, and that is the ordinary deploy; the restart that resumes marks the
-seconds it was down as a gap of its own either way (user guide §9.3).
-
-**SIGHUP is not SIGTERM here.** Only the node drain waits for a boundary. A config reapply stops the
-channels it removes, and the ones it rebuilds ahead of a start, restart or reject, **at once** — the
-cancellation that was always there, with the in-flight position concluded short. That is deliberate
-and it is the same argument a reconfiguration makes: a rebuild is a new Configuration whose media is
-already arriving, so waiting would delay it by up to a segment on a channel that is staying on air,
-and a removed channel has nobody to finish the position for. It is also what keeps a reapply quick —
-those stops run one after another, inside the same `drainTimeout` the whole node has, so a boundary
-wait would cost a segment duration per edited channel and then spend what was left failing the rest.
-So: a rolling deploy ends its channels on whole segments; an operator edit does not, and neither
-takes longer than it did before.
-
-Phase 2 is only longer than a segment duration when a channel cannot reach a boundary: a track whose
-input has died is concluded by the deadline backstop instead, up to three segment durations after the
-position began, and a channel in that state may still be stopping when `drainTimeout` expires. That
-is the overrun below, with `phase=channels` — and it is bounded, because the deadline still cancels.
-
-**Size `drainTimeout` against that**, not against the old behaviour: a deadline shorter than a
-segment duration simply gets the old one back — the position is cancelled mid-write and concluded
-short — and the node still exits on time. What it does not get back is the seal: a channels phase
-that overruns skips `sealOpenPacks` altogether, so this run's open packs stay footerless, the next
-start's sweep reclaims them, and the last partition's positions come back as gaps inside the window
-the resumed run advertises — `EXT-X-GAP` in HLS, a break in the DASH timeline — still counted in
-the depth, no longer served. A drain too short for phase 2 is closer to a kill than to a drain. The
-schema default is 30 s against segment durations of a few seconds, so the default has room; the live
-fixture runs 6 s against `d = 2 s`.
-
-**The control listener is drained last, and that is a promise you can use.** `/readyz`, `/metrics`
-and `/api/streams` keep answering through phases 1 and 2, so a draining node can be *polled* rather
-than inferred from its disappearance — and phase 2 is now long enough to poll during. Readiness is
-still *advice to a load balancer* rather than something to watch a deploy by.
-
-**When the deadline expires, read the phase.** The overrun is a `WARN`, not a failure — the process
-still exits zero, because a busy shutdown that exited non-zero would look like a crash to every
-supervisor — and it names which of the three spent the deadline:
-
-```text
-level=WARN msg="drain deadline expired" phase=control error="…" deadline=6s elapsed=6.001s
-```
-
-- `phase=delivery` — a client is reading a segment response very slowly, or not at all, and the
-  public listener's `writeTimeout` defaults to `0s` on purpose: LL delivery holds a response open
-  by design, so nothing cuts a stalled reader off before the deadline does. Raising `drainTimeout`
-  buys that reader more time and the deploy less; it is a trade, not a fix.
-- `phase=channels` — a channel did not finish the position it was writing inside the deadline. The
-  usual cause is a track whose input died during the drain, which waits on the deadline backstop
-  rather than on media; check [A13](#a13-restart-storm) and [A14](#a14-channel-given-up) on the node
-  that is going away, and compare `drainTimeout` against the channel's segment duration. Nothing is
-  lost by the overrun itself: the position is concluded short exactly as a cancelled one always was.
-  Expect the log to end mid-teardown, though — the process does not wait for the cancelled channel
-  past the deadline, so fewer `segment.concealed` rows than tracks and no `interval.closed` line for
-  that channel is what a too-short deadline looks like, not a second fault.
-- `phase=control` — an operator's own client is mid-request against the control listener, most
-  often a stalled `POST /api/config`. Harmless, and the shortest thing to fix.
-
-Without the phase the only available reading is "raise `drainTimeout`", and in two of the three
-cases that is the wrong move.
-
 ### What the numbers below assume
 
 Every `for:` duration and every absolute threshold in this document is written against:
@@ -246,6 +164,20 @@ drops the DVR window and buys nothing. If the feed demonstrably came back and th
 the number to look at is `hysteresis` — the fill ends a full window after real media resumes, by
 design, and that is the price of not flapping the audience between two sources at the rate of the
 fault.
+
+**How much of the night was slate.** Every switchover writes `filler.opened` and `filler.closed`
+rows carrying the `configID` and a grid-boundary instant, so that question is answerable from the
+timeline rather than from this gauge's history. With no timeline adapter attached the node's log is
+that record:
+
+```sh
+grep 'msg="timeline event"' node.log | grep -E 'type=(filler\.|segment\.concealed)'
+```
+
+Each line carries `at=`, the grid boundary the row is about, beside the log's own timestamp, which is
+when the channel decided; for a filler span the two are up to a loss timeout apart, because the fill
+backdates the span to where the media stopped. A `segment.concealed` row beside them is a different
+event — one damaged position on a channel whose input was live (`docs/user-guide.md` 6.7).
 
 The detector's own edge is late by up to half a segment: `channel_state` was measured reaching
 FILLER at 4.09, 4.22, 4.24, 4.31 and 5.03 s against a 2·`d` of 4 s, because the deadline check is
@@ -627,7 +559,7 @@ usually a configuration fault — a wrong port, a typo'd multicast group — rat
 Expect the viewer reports to outlast the storm: an MSE player (hls.js, dash.js) that went fatal
 during one of the restarts does not come back on its own, so someone who never reloaded the page is
 still looking at a dead player after the channel is healthy again. A reload brings them back, and
-`docs/user-guide.md` section 9.3 has why.
+`docs/developer-guide.md` §8.10 has why.
 
 **What a storm does to the advertised window.** This is a *channel* restart and not a process one,
 so the node is up throughout and the DVR window it advertises is unaffected — the window rebuilt
@@ -718,6 +650,31 @@ are derived from that one number rather than invented beside it.
 **What to do.** Check NTP on the encoder and on this node, in that order. If the skew is already
 climbing past 30 s, expect [A8](#a8-implausible-timestamps) next, and expect the affected track to
 go missing when it fires.
+
+**What it means on a channel whose anchor is the encoder's own timeline.** Both thresholds above are
+derived from the 60 s plausibility clamp, and that clamp does not apply to a channel running on
+`anchorSource: cmaf-ingest-tfdt` — such a channel's grid position is the fragment's own `tfdt` over
+`d`, so there is no arrival-time claim for a unit to be implausible against (ING-14,
+m3-contribution AD-6). The gauge keeps reporting, because a CMAF-Ingest unit does carry the instant
+its POST was read, but it is then measuring the encoder's **delivery latency** — how far behind the
+grid its bytes are arriving — and not its clock. So on those channels:
+
+- a large, steady reading is a contribution path with a deep buffer, not a clock to fix;
+- it does **not** walk into [A8](#a8-implausible-timestamps): the units are not clamped, and what
+  refuses a corrupt timestamp on this path is the door, as `reason="off-grid"`;
+- the ppm series below is still a clock reading, and is still the one to look at for drift.
+
+To exclude them from this rule, scope it by the anchor series:
+
+```promql
+abs(fluxpackr_ingest_clock_skew_seconds)
+  unless on (channel) fluxpackr_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"} == 0
+```
+
+The shipped rule is deliberately left unscoped: the reading is still worth a ticket on a
+contribution channel — a delivery latency of thirty seconds is a problem of its own — and a rule
+whose expression silently drops channels is worse than one whose page says what it means where.
+[A25](#a25-anchor-not-deterministic) is the rule that reads that series as a condition.
 
 **The rate beside the distance.** `fluxpackr_ingest_clock_skew_seconds` is one reading: how far this
 track's media time currently sits from its arrival time. The rule above argues that "a drifting
@@ -829,6 +786,50 @@ archive.
 
 **What to do.** Pin the encoder's output format. This is nearly always a configuration problem at the
 source rather than a fault.
+
+### A25 anchor not deterministic
+
+```promql
+max_over_time(fluxpackr_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"}[5m]) > 0
+```
+
+No `for:`, **ticket**. (The number is the next free one; the rules are not renumbered, because every
+`runbook_url` in `deploy/alerts.yaml` and every link in this file is an anchor built from it.)
+
+**What a 1 here is.** The label is what the channel *declared* and the value is what this build is
+*running on*, so a 1 under `cmaf-ingest-tfdt` is the one reading of this series that is a fault: a
+channel that asked for the deterministic anchor and did not get it. It is numbering its segments from
+the arrival of an IDR instead of from the encoder's own `tfdt`, which means two nodes serving that
+channel can differ by exactly one segment for the life of the anchor (ADR-0002) — so the channel is
+not byte-identical, and anything built on that being true is quietly wrong: an active/active pair, a
+restart that expects to resume the same numbering, an archive compared across nodes.
+
+**Why this is not the whole series.** `{source="arrival-time"}` is constantly 1 by construction and
+means only "this channel uses the fallback", which is most channels and is not a condition; it is
+[section 7](#7-watched-but-not-alarmed)'s kind of reading with the scoping done in the expression
+instead. The rule therefore matches the deterministic source alone, and grows one matcher per source
+as ADR-0002's hierarchy lands.
+
+**The first thing to check is the encoder's timeline, and it is not what this series says.** On this
+anchor a fragment's grid position *is* its own `tfdt` divided by `d`, against a grid whose origin is
+the Unix epoch — so an encoder must count its decode times from that origin too. One that starts at
+zero puts the channel's live edge in **1970**, and what an operator sees then is not this series at
+all: the channel restarts every few seconds with
+`packager: track …: the deadline backstop did not catch up to … in 100000 checks`, because the
+packager is trying to resolve every overdue position between 1970 and now. Nothing refuses that
+fragment today — it is *on* the grid, so the off-grid refusal does not see it, and the plausibility
+clamp does not apply on this path — so the restart loop is the symptom. Point the encoder at a
+wall-clock-derived timeline, or use `arrival-time`, which is numbered from arrival and does not care
+what era the `tfdt` is in.
+
+**What to do about a 1 on a loaded channel.** Read the channel's document. `anchorSource:
+cmaf-ingest-tfdt` requires the whole media format declared — `frameRate` and every track's `resolution` or `channels` — and the loader
+refuses the channel outright if it is missing, so a *loaded* channel reading 1 is not a
+configuration mistake: it is this build's translation of the declaration failing, which is a defect
+and a ticket. The two door refusals that go with the anchor are the companion evidence —
+`fluxpackr_ingest_refusals_total{transport="cmaf-ingest",reason="off-grid"}` and
+`reason="not-sync-start"` — and an encoder producing either is honouring neither the grid nor
+`startWithSAP`, which is a conversation with whoever runs the encoder.
 
 ### A20 delivery server errors
 
@@ -962,9 +963,9 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_spill_resident_bytes` | A capacity graph. The condition worth alarming on is the refusal, not the level. |
 | `fluxpackr_queue_depth` | Non-zero depth is the buffer doing its job. There is no bound to compare against that is not already expressed as a drop on the same edge. |
 | `fluxpackr_channel_heartbeat_age_seconds` | At M0/M1 the source's heartbeat carries no content signal; freshness (A5) is the liveness question, and this would be a second answer to it. |
-| `fluxpackr_channel_anchor_nondeterministic` | **Constantly 1 on every channel in M2.** Arrival-time is the only anchor source this build implements, so the series is a statement about the milestone rather than about a channel. It becomes alarmable when a deterministic source lands (`cmaf-ingest-tfdt`, M3, ADR-0002). |
 | `fluxpackr_segments_produced_total` | A rate, useful beside `segments_filled_total` for "what share of today was slate". The liveness question it could answer is A5's, expressed better. |
 | `fluxpackr_ingest_jitter_seconds`, `fluxpackr_ingest_reordered_packets_total` | Diagnostics for A10, not conditions. Both are absent for plain UDP. |
+| `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A dashboard fact: a healthy failover is the feature working, so alarming on the switch would page for a success. The condition worth paging on is the loss that caused it, which [A2](#a2-one-rendition-on-filler) and [A5](#a5-a-track-stopped-producing) already carry — and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. |
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition. It is bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer, not whether anything is wrong. Its *absence* of growth is not a fault either: nobody looking at the UI is the normal state. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — counted as `reason="budget"` — and not the distribution beneath it. Useful for choosing `preview.deadline`, which is what it is for. |
 | `fluxpackr_tls_renewal_failures_total` | A diagnostic for [A24](#a24-certificate-close-to-expiry), not a condition. certmagic retries, so one failure is a CA that was busy; a sustained one arrives as a certificate nobody replaced, which A24 already pages on. Alarming on the first increment would page for an outcome that fixes itself twenty minutes later. |
@@ -990,8 +991,8 @@ reading the wrong playlist.
 
 **What to do.** Stand up the companion SDR channel — an SDR encode of the same feed, as its own
 channel — and route between the two client-side on the `(dynamic-range: high)` media query. See
-`docs/user-guide.md`, "HDR for Apple clients", for the measurement and for why an SDR rendition
-inside the HDR channel is not the answer. There is nothing to change on this node: it signalled the
+`docs/user-guide.md`, "HDR for Apple clients", for why an SDR rendition inside the HDR channel is not
+the answer, and `docs/developer-guide.md` §8.3 for the measurement. There is nothing to change on this node: it signalled the
 colour it was fed, and it signalled it correctly.
 
 ---
@@ -1002,9 +1003,8 @@ MON-15 names conditions this build cannot express. They are listed rather than o
 an absent rule and a rule that cannot fire look identical from a dashboard, and the next person to
 read this file needs to know which of the two they are looking at.
 
-The heading said *in M2* until 2026-09-14. It is this build's list, not one milestone's: a row leaves
-the table on the commit that makes it expressible, whichever milestone that commit belongs to, and
-the two rows that have left so far each left for that reason.
+It is this build's list, not one milestone's: a row leaves the table on the commit that makes it
+expressible, whichever milestone that commit belongs to.
 
 | Condition | Status | Lands with |
 |---|---|---|
@@ -1014,19 +1014,14 @@ the two rows that have left so far each left for that reason.
 | **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; the ABR ladder is pre-encoded and packaged, never generated here. TRANS-2 — the ffmpeg subprocess an AV1 channel would have filled from — was deferred past M3 with AV1 slate itself (R-2). | **M9** (TRANS-1/2) |
 | **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes, and M3 did not change that: OPS-2's supervisor existed to run the ffmpeg fallback for AV1 slate, and both were deferred past M3 when `hiav1` was still unpublished on 2026-09-09 (`docs/internal/reuse-risks.md` R-2). | **deferred past M3** (OPS-2) |
 
-**The certificate-renewal row is gone too, and it left the way a row should.** It said "Cannot fire.
-The node terminates no TLS at all" and named **M3** (MON-8). MON-8 landed: the control and delivery
-listeners terminate TLS in three modes, `fluxpackr_tls_certificate_expiry_seconds` and
-`fluxpackr_tls_renewal_failures_total` are exported, and section [10](#10-security-posture) argues the
-threshold. The row was deleted by the commit that made it false rather than edited to point at the
-new rule — a condition that now fires does not belong in the list of conditions that cannot.
-
-**The thumbnail row is gone from this table, and what happened to it is the argument for the table.**
-It sat here saying "not expressible today, lands with #32" for an entire epic *after* #32 shipped the
-counter — because #32 added the series and neither the rule nor this row, and every test over this
-file read only in the direction that could not see it (#67). The condition is now
-[A22](#a22-thumbnail-decoder-panic) for the one reason that describes this build, with the other
-three argued in section [7](#7-watched-but-not-alarmed).
+**Two rows have left, and each was deleted by the commit that made it false** rather than edited to
+point at the new rule: certificate renewal when MON-8 landed TLS on both listeners, now
+section [10](#10-security-posture) and [A24](#a24-certificate-close-to-expiry); and the thumbnail
+decoder, now [A22](#a22-thumbnail-decoder-panic) with its other three reasons in
+section [7](#7-watched-but-not-alarmed). The thumbnail row is the argument for the table: it sat here
+saying "not expressible today" for an entire epic *after* #32 had shipped the counter, because every
+test over this file read only in the direction that could not see it (#67;
+`docs/internal/m2-operability-verification.md` has the round).
 
 The lesson is kept as an assertion rather than as a sentence:
 `TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook` now fails `make check` if a `fluxpackr_*`
@@ -1284,6 +1279,27 @@ limit counts. It is not silent towards the CA — ARI and OCSP stapling are left
 still fetch an OCSP staple and ask for renewal information — but neither of those is rate-limited
 the way issuance is.
 
+**The ACME fields, and the two that are only sometimes needed.** A node that obtains its own
+certificate writes four:
+
+```cue
+listeners: public: {
+    host: "0.0.0.0"
+    port: 443
+    tls: {
+        mode:    "acme"
+        domains: ["origin.example.com"]
+        email:   "ops@example.com"
+        storage: "/var/lib/fluxpackr/acme"
+    }
+}
+```
+
+`domains` must be resolvable to this node and the challenge is HTTP-01 only, so the CA dials port 80;
+if something in front forwards 80 to a port an unprivileged process can take, name that port in
+`challengePort`. `directory` points the node at a different ACME directory — a staging endpoint while
+you work out a rate-limit budget, or a private CA. `storage` must be absolute, for the reason above.
+
 **A control listener with no `tls` block still assumes a trusted management network, or a
 TLS-terminating proxy in front of it.** That is a deployment requirement, not a nice-to-have:
 binding `:8080` to an interface reachable from anywhere untrusted exposes the token and the
@@ -1470,3 +1486,97 @@ scrape_configs:
 
 The `job_name` matters to exactly one rule: [A0](#a0-node-not-scraped) matches `up{job="fluxpackr"}`.
 Change it and change that rule.
+
+
+---
+
+## 13. Draining a node
+
+A drain is what a rolling deploy does instead of a kill, and `docs/user-guide.md` section 9 is the
+deploy decision it belongs to. This section is the phases, what each one waits for, and what an
+overrun costs.
+
+A drain is three phases inside one `listeners.drainTimeout`, and the order is what makes it
+watchable rather than merely fast:
+
+| Phase | What finishes | Log |
+|---|---|---|
+| 1 delivery | the segment responses already going out | `readiness failing; draining` opens the window |
+| 2 channels | each channel finishes the position it is writing, then stops | `timeline event … interval.closed reason=channel-stopped` |
+| 3 control | the control listener itself | `drained`, or `drain deadline expired` |
+
+**Phase 2 waits, and it is meant to.** A channel is asked to finish the segment it has in flight
+before it is cancelled (NFR-13, #52), so the phase takes **up to one segment duration** — plus
+however far the media is behind the wall clock, which on a live encoder is a fraction of a second —
+rather than the microseconds a cancellation took. The live lane holds the phase between half a
+segment and two segments; measured on the two-second fixture across two encoders: 0.7–2.8 s, the
+spread being where in the position the signal happened to land and how far behind the media was.
+Channels wait in parallel, so a node with fifty of them takes no longer than a node with one.
+
+One row the wait *can* leave behind: if the media was a whole segment or more behind the wall clock
+when the boundary completed, the closing run records one `segments.missing` row per track for the
+grid cell the clock had already moved into — a cell nothing wrote and nothing will. On an encoder
+that keeps up it records none, and that is the ordinary deploy; the restart that resumes marks the
+seconds it was down as a gap of its own either way (user guide §9.3).
+
+**SIGHUP is not SIGTERM here.** Only the node drain waits for a boundary. A config reapply stops the
+channels it removes, and the ones it rebuilds ahead of a start, restart or reject, **at once** — the
+cancellation that was always there, with the in-flight position concluded short. That is deliberate
+and it is the same argument a reconfiguration makes: a rebuild is a new Configuration whose media is
+already arriving, so waiting would delay it by up to a segment on a channel that is staying on air,
+and a removed channel has nobody to finish the position for. It is also what keeps a reapply quick —
+those stops run one after another, inside the same `drainTimeout` the whole node has, so a boundary
+wait would cost a segment duration per edited channel and then spend what was left failing the rest.
+So: a rolling deploy ends its channels on whole segments; an operator edit does not, and neither
+takes longer than it did before.
+
+Phase 2 is only longer than a segment duration when a channel cannot reach a boundary: a track whose
+input has died is concluded by the deadline backstop instead, up to three segment durations after the
+position began, and a channel in that state may still be stopping when `drainTimeout` expires. That
+is the overrun below, with `phase=channels` — and it is bounded, because the deadline still cancels.
+
+**Size `drainTimeout` against that**, not against the old behaviour: a deadline shorter than a
+segment duration simply gets the old one back — the position is cancelled mid-write and concluded
+short — and the node still exits on time. What it does not get back is the seal: a channels phase
+that overruns skips `sealOpenPacks` altogether, so this run's open packs stay footerless, the next
+start's sweep reclaims them, and the last partition's positions come back as gaps inside the window
+the resumed run advertises — `EXT-X-GAP` in HLS, a break in the DASH timeline — still counted in
+the depth, no longer served. A drain too short for phase 2 is closer to a kill than to a drain. The
+schema default is 30 s against segment durations of a few seconds, so the default has room; the live
+fixture runs 6 s against `d = 2 s`.
+
+**The control listener is drained last, and that is a promise you can use.** `/readyz`, `/metrics`
+and `/api/streams` keep answering through phases 1 and 2, so a draining node can be *polled* rather
+than inferred from its disappearance — and phase 2 is now long enough to poll during. Readiness is
+still *advice to a load balancer* rather than something to watch a deploy by.
+
+**When the deadline expires, read the phase.** The overrun is a `WARN`, not a failure — the process
+still exits zero, because a busy shutdown that exited non-zero would look like a crash to every
+supervisor — and it names which of the three spent the deadline:
+
+```text
+level=WARN msg="drain deadline expired" phase=control error="…" deadline=6s elapsed=6.001s
+```
+
+- `phase=delivery` — a client is reading a segment response very slowly, or not at all, and the
+  public listener's `writeTimeout` defaults to `0s` on purpose: LL delivery holds a response open
+  by design, so nothing cuts a stalled reader off before the deadline does. Raising `drainTimeout`
+  buys that reader more time and the deploy less; it is a trade, not a fix.
+- `phase=channels` — a channel did not finish the position it was writing inside the deadline. The
+  usual cause is a track whose input died during the drain, which waits on the deadline backstop
+  rather than on media; check [A13](#a13-restart-storm) and [A14](#a14-channel-given-up) on the node
+  that is going away, and compare `drainTimeout` against the channel's segment duration. Nothing is
+  lost by the overrun itself: the position is concluded short exactly as a cancelled one always was.
+  Expect the log to end mid-teardown, though — the process does not wait for the cancelled channel
+  past the deadline, so fewer `segment.concealed` rows than tracks and no `interval.closed` line for
+  that channel is what a too-short deadline looks like, not a second fault.
+- `phase=control` — an operator's own client is mid-request against the control listener, most
+  often a stalled `POST /api/config`. Harmless, and the shortest thing to fix.
+
+Without the phase the only available reading is "raise `drainTimeout`", and in two of the three
+cases that is the wrong move.
+
+**Size `drainTimeout` for the seal, not only for the exit.** A deadline too short for the channels
+phase skips the pack seal, so the run's last partition comes back footerless, the next
+start's sweep reclaims it, and its positions come back as gaps inside the window the resumed node
+advertises — a drain that overruns keeps less than one that finishes.

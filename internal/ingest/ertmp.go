@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"strings"
@@ -101,6 +102,13 @@ const (
 	// Enhanced RTMP refuse the same fact for the same reason, and MON-12 wants
 	// one label for it and not two spellings of one. Whichever transport's file
 	// it sits in, the vocabulary is the package's.
+	//
+	// RefusedUnsupportedCodec is the same arrangement with cmafingest.go: a
+	// sequence header whose *parameters* no reader here can use is the same
+	// fact at both doors, so it has one label. RefusedFourCC below stays a
+	// separate reason because it is a separate fact — that one is a codec this
+	// build cannot carry at all, and this one is a codec it carries whose
+	// parameters it cannot.
 
 	// RefusedTracks is a publisher offering a track set this input cannot bind
 	// — a second video or a second audio stream (see the multitrack note on
@@ -387,6 +395,63 @@ func (p *ertmpPublisher) hangUp() {
 	})
 }
 
+// budget is the connection this publisher is read through: the socket with the
+// door's byte bound counting every byte off it (AD-9, ING-12).
+//
+// **It is a reader and not a check, because the cost this bound protects is the
+// cost of parsing.** A publisher sending faster than its declared bitrate spends
+// this node's CPU inside gortmplib's message reader, so a bound applied after a
+// message was decoded would already have paid what it exists to refuse. This
+// sits between the socket and ServerConn's own reader — the same place srt.go
+// puts it (before the demux and before the meter) and the same place
+// cmafingest.go's budgetReader does.
+//
+// gortmplib never type-asserts ServerConn.RW back to a net.Conn — it wraps it in
+// a byte counter of its own and reads through that (server_conn.go's Initialize)
+// — so handing it a plain io.ReadWriter is safe. Its counter and this one count
+// the same bytes for different purposes: theirs is a cumulative total a caller
+// can read, this one is the per-second budget.
+func (p *ertmpPublisher) budget() io.ReadWriter {
+	return &ertmpBudget{conn: p.conn, admitted: p.admitted}
+}
+
+// ertmpBudget counts what a publisher delivers against its connection's budget.
+type ertmpBudget struct {
+	conn     net.Conn
+	admitted *Connection
+}
+
+// Read takes bytes off the socket and spends them.
+//
+// A refusal returns **no bytes at all** rather than the ones just read, which is
+// deliberate: the connection is over, so there is nothing to resume with, and
+// handing the library a short read plus an error would let a partially decoded
+// message reach a parser the bound has already decided not to pay for. The
+// refusal itself is counted by the limiter under RefusedBytes, so this path
+// reports nothing of its own.
+//
+// Closing the socket is left to the two owners that already do it, because both
+// paths are reached from here and hangUp is idempotent: before the handover
+// ertmpDoor.serve's defer hangs up when the handshake fails, and after it the
+// error travels out through Produce, the branch reports SourceLost, and the
+// session's Close releases the connection and the door slot.
+func (b *ertmpBudget) Read(p []byte) (int, error) {
+	read, err := b.conn.Read(p)
+	if read > 0 && b.admitted != nil {
+		if refusal := b.admitted.Deliver(read); refusal != nil {
+			return 0, refusal
+		}
+	}
+	return read, err
+}
+
+// Write is the socket's, uncounted. The bound is on what the peer delivers
+// (limits.go calls it "bytes per second per connection, before the demux"), and
+// the only thing written here is the door's own half of the handshake and the
+// status messages it answers with — charging a peer for the bytes this node
+// chose to send it would make a rejected publish cost the publisher its budget.
+func (b *ertmpBudget) Write(p []byte) (int, error) { return b.conn.Write(p) }
+
 func (p *ertmpPublisher) refuse(reason string) {
 	if p.refused != nil {
 		p.refused(reason)
@@ -540,7 +605,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 
 	_ = conn.SetDeadline(time.Now().Add(ertmpHandshakeDeadline))
 
-	server := &gortmplib.ServerConn{RW: conn}
+	server := &gortmplib.ServerConn{RW: publisher.budget()}
 	if err := server.Initialize(); err != nil {
 		d.log.Warn("an rtmp handshake did not complete", "peer", peer, "error", err)
 		return
@@ -861,7 +926,7 @@ func (p *ertmpProducer) bind(tracks []*gortmplib.Track) error {
 			p.videoCodec = api.CodecAVC
 			sets, err := ertmpVideoEpoch(api.CodecAVC, [][]byte{codec.SPS, codec.PPS})
 			if err != nil {
-				return fmt.Errorf("ingest: the AVC sequence header on %s: %w", p.branch.input.Name, err)
+				return p.refuseSequenceHeader("avc1", "AVC", true, err)
 			}
 			p.pendingVideo, p.videoEpoch = sets, sets
 		case *codecs.H265:
@@ -871,7 +936,7 @@ func (p *ertmpProducer) bind(tracks []*gortmplib.Track) error {
 			p.videoCodec = api.CodecHEVC
 			sets, err := ertmpVideoEpoch(api.CodecHEVC, [][]byte{codec.VPS, codec.SPS, codec.PPS})
 			if err != nil {
-				return fmt.Errorf("ingest: the HEVC sequence header on %s: %w", p.branch.input.Name, err)
+				return p.refuseSequenceHeader("hvc1", "HEVC", true, err)
 			}
 			p.pendingVideo, p.videoEpoch = sets, sets
 		case *codecs.MPEG4Audio:
@@ -880,7 +945,7 @@ func (p *ertmpProducer) bind(tracks []*gortmplib.Track) error {
 			}
 			sets, err := ertmpAACEpoch(codec)
 			if err != nil {
-				return fmt.Errorf("ingest: the AAC sequence header on %s: %w", p.branch.input.Name, err)
+				return p.refuseSequenceHeader("mp4a", "AAC", false, err)
 			}
 			p.pendingAudio, p.audioEpoch = sets, sets
 		case *codecs.AC3:
@@ -977,6 +1042,35 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 		"kind", kind, "fourCC", name, "peer", p.publisher.peer)
 	return true, fmt.Errorf("ingest: the publish on %s offers a second %s stream (%s)",
 		p.branch.input.Name, kind, name)
+}
+
+// refuseSequenceHeader is the refusal a sequence header internal/paramsets
+// cannot use earns (#178).
+//
+// It is a refusal of the *parameters* and not of the codec, which is why it is
+// counted under a different reason from the FourCC gate's and why its message
+// says so: the codec is one this door admits, so an operator who read
+// "cannot carry avc1" would go looking for the wrong thing. What they need is
+// the reader's own words, so the cause travels into the line unwrapped.
+//
+// Before this existed the three call sites below returned the error and nothing
+// else. The connection was dropped correctly — the error travels bind →
+// newERTMPProducer → awaitERTMPPublisher, which hangs up and releases the route
+// — but publisher.refuse is the only path that moves
+// fluxpackr_ingest_refusals_total, so an operator whose encoder sent an
+// AudioSpecificConfig with no channel configuration saw the publish drop with no
+// counter and no line saying why. #177 made that refusal reachable by teaching
+// internal/paramsets to bound the config; #163's table found the accounting.
+func (p *ertmpProducer) refuseSequenceHeader(fourCC, codec string, video bool, cause error) error {
+	p.publisher.refuse(RefusedUnsupportedCodec)
+	kind := "audio"
+	if video {
+		kind = "video"
+	}
+	p.branch.log.Warn("this publish sends a sequence header this build cannot carry and is refused; "+
+		"the codec itself is one this door admits, so it is the parameters that no reader here can use",
+		"gate", "track", "kind", kind, "fourCC", fourCC, "peer", p.publisher.peer, "reason", cause)
+	return fmt.Errorf("ingest: the %s sequence header on %s: %w", codec, p.branch.input.Name, cause)
 }
 
 // refuseCodec is gate two's refusal: counted, named in the log with the gate

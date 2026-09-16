@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -165,7 +166,7 @@ func (r *lossRun) fillerTransitions() (into, outOf int, lastExit time.Time) {
 // segments, a hysteresis window well past it, and no bound on how long a channel
 // may stay on slate.
 func defaultPolicy() fillerPolicy {
-	return fillerPolicy{LossTimeout: 2 * sinkSegment, Hysteresis: 5 * time.Second}
+	return fillerPolicy{Policy: loss.Policy{LossTimeout: 2 * sinkSegment, Hysteresis: 5 * time.Second}}
 }
 
 // TestAKilledInputIsDeclaredDownWithinOneTickOfTheLossTimeout is the timeout
@@ -490,7 +491,7 @@ func TestAnInputTogglingFasterThanTheWindowTransitionsOnce(t *testing.T) {
 		toggle = 500 * time.Millisecond
 		run30  = 30 * time.Second
 	)
-	run := newLossRun(t, fillerPolicy{LossTimeout: 2 * sinkSegment, Hysteresis: window})
+	run := newLossRun(t, fillerPolicy{Policy: loss.Policy{LossTimeout: 2 * sinkSegment, Hysteresis: window}})
 
 	up := false
 	for elapsed := time.Duration(0); elapsed < run30; elapsed += toggle {
@@ -679,7 +680,7 @@ func TestOnlyAWhollyFilledChannelCanRunOutOfFillerTime(t *testing.T) {
 // stops guessing from silence. The schema rejects the value (#3), so this only
 // documents which way a detector handed one anyway falls.
 func TestANonPositiveLossTimeoutLeavesOnlyTheTransport(t *testing.T) {
-	run := newLossRun(t, fillerPolicy{Hysteresis: 5 * time.Second})
+	run := newLossRun(t, fillerPolicy{Policy: loss.Policy{Hysteresis: 5 * time.Second}})
 
 	if verdict := run.runFor(5 * time.Minute); verdict.State != monitor.ChannelLive {
 		t.Fatalf("state = %q with the timeout switched off, want LIVE", verdict.State)
@@ -707,7 +708,7 @@ func TestTheDetectorNeverFillsATrackPresenceCallsHealthy(t *testing.T) {
 		timeout = 2 * time.Second
 		floor   = 10 * time.Second
 	)
-	run := newLossRun(t, fillerPolicy{LossTimeout: timeout, Hysteresis: time.Second})
+	run := newLossRun(t, fillerPolicy{Policy: loss.Policy{LossTimeout: timeout, Hysteresis: time.Second}})
 	run.silence = floor
 
 	// Nothing arrives ever again. The detector's own timeout expires eight

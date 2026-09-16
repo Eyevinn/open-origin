@@ -93,10 +93,10 @@ func TestAnUnrecognisedEventKindIsInertExceptForTheEdge(t *testing.T) {
 	at := run.clock.Now().Add(time.Second)
 	run.detector.observe(api.SourceEvent{Kind: api.SourceEventKind("from-a-later-milestone"), At: at})
 
-	if run.detector.edge != at {
-		t.Errorf("the detector's edge is %v, want the event's instant %v", run.detector.edge, at)
+	if run.detector.core.Edge() != at {
+		t.Errorf("the detector's edge is %v, want the event's instant %v", run.detector.core.Edge(), at)
 	}
-	if run.detector.lost {
+	if run.detector.core.Lost() {
 		t.Error("an unrecognised event set the transport latch")
 	}
 }

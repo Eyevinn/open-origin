@@ -11,6 +11,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
@@ -183,6 +184,14 @@ func Stages(o Options) hub.Stages {
 		// merge a bounded window may drop with gap accounting, and below it
 		// dropping is forbidden, so the trunk's counter is an assertion that stays
 		// at zero rather than a measurement.
+
+		// The anchor source as a fact rather than as the document's word, for
+		// the two stages that act on it. It is the translation fillerThresholds
+		// is: internal/timing must not import internal/config, and a door must
+		// not either (its limits.go says why), so this is the package that
+		// turns "cmaf-ingest-tfdt" into what each of them does about it.
+		inherited := stage.Config.AnchorSource == config.AnchorCMAFIngestTfdt
+
 		specs := inputs(stage.Config)
 		source := ingest.Composite(ingest.CompositeOptions{
 			Channel:   stage.ID,
@@ -193,39 +202,67 @@ func Stages(o Options) hub.Stages {
 			Edge:      monitor.EdgeIngestDemux,
 			TrunkEdge: monitor.EdgeDemuxTrunk,
 			Logger:    o.Logger,
+			// The grid, for the one check only a door can make: on an inherited
+			// timeline a fragment's position is its own tfdt over d, so a
+			// boundary that is not a multiple of d is a fragment no anchor can
+			// place and it is refused where the bytes are (AD-6). Set only for
+			// such a channel — zero states no grid, and every arrival-time
+			// channel checks nothing.
+			SegmentDuration: segmentDurationFor(inherited, stage.Config),
+			Timescale:       timing.VideoTimescale,
+			Redundancy:      redundancyFor(stage.Config),
 		})
 
-		// The anchor source the channel pins its grid with. Validation refuses
-		// every branch this build does not implement, so what reaches here is
-		// arrival-time — but the metric ADR-0002 asks for reports what the channel
-		// declared rather than what the build supports, so the two stay separate.
+		// The anchor source the channel pins its grid with, as the document's own
+		// word. Validation refuses every branch this build does not implement, so
+		// what reaches here is one of the two it does (config's
+		// SupportedAnchorSources) — and the metric ADR-0002 asks for reports what
+		// the channel *declared* beside what the build is running on, which is why
+		// the word and the translated fact above stay separate. A channel whose
+		// two disagreed would be exactly what that series exists to say.
 		anchorSource := stage.Config.AnchorSource
 
 		sink := NewSink(SinkOptions{
-			Channel:         stage.ID,
-			Store:           o.Store,
-			Timeline:        o.Timeline,
-			Clock:           stage.Clock,
-			Graceful:        stage.Graceful,
-			Tracks:          declaredTracks(stage.Config),
-			SegmentDuration: stage.Config.SegmentDuration.Duration(),
-			ChunkDuration:   stage.Config.ChunkDuration.Duration(),
-			SourceTimescale: sourceTimescale(specs),
-			Window:          stage.Config.Window.Duration(),
-			Classification:  classificationPolicy(stage.Config),
-			StartPolicy:     stage.Config.StartPolicy,
-			StartGrace:      defaultStartGrace(stage.Config.SegmentDuration.Duration()),
-			AnchorSource:    anchorSource,
-			Live:            o.Live,
-			Filler:          fillerThresholds(stage.Config.Filler),
-			FrameRate:       declaredRate(stage.Config),
-			Slate:           slates.For(stage.ID, stage.Config),
-			Preview:         o.Preview.For(stage.ID),
-			Report:          announceRefusals(report, o.Logger, stage.ID, stage.Clock),
-			Logger:          o.Logger,
+			Channel:           stage.ID,
+			Store:             o.Store,
+			Timeline:          o.Timeline,
+			Clock:             stage.Clock,
+			Graceful:          stage.Graceful,
+			Tracks:            declaredTracks(stage.Config),
+			SegmentDuration:   stage.Config.SegmentDuration.Duration(),
+			ChunkDuration:     stage.Config.ChunkDuration.Duration(),
+			SourceTimescale:   sourceTimescale(specs),
+			Window:            stage.Config.Window.Duration(),
+			Classification:    classificationPolicy(stage.Config),
+			StartPolicy:       stage.Config.StartPolicy,
+			StartGrace:        defaultStartGrace(stage.Config.SegmentDuration.Duration()),
+			AnchorSource:      anchorSource,
+			InheritedTimeline: inherited,
+			Live:              o.Live,
+			Filler:            fillerThresholds(stage.Config.Filler),
+			FrameRate:         declaredRate(stage.Config),
+			Slate:             slates.For(stage.ID, stage.Config),
+			Preview:           o.Preview.For(stage.ID),
+			Report:            announceRefusals(report, o.Logger, stage.ID, stage.Clock),
+			Logger:            o.Logger,
 		})
 		return source, sink.Drain
 	}
+}
+
+// segmentDurationFor is the channel's d as a door needs it, and zero for a
+// channel that does not want its fragment boundaries checked.
+//
+// The condition is on the anchor and not on the transport, which is the whole of
+// what makes this safe to add to every door at once: a cmaf-ingest channel
+// anchored on arrival is numbered from arrival instants, so a fragment boundary
+// between two grid positions costs it nothing and refusing one would break a
+// channel that works today.
+func segmentDurationFor(inherited bool, cfg config.ChannelConfig) time.Duration {
+	if !inherited {
+		return 0
+	}
+	return cfg.SegmentDuration.Duration()
 }
 
 // fillerThresholds is GEN-7's three durations as the detector states them.
@@ -237,11 +274,39 @@ func Stages(o Options) hub.Stages {
 // seconds".
 func fillerThresholds(cfg config.Filler) fillerPolicy {
 	return fillerPolicy{
-		LossTimeout: cfg.LossTimeout.Duration(),
-		Hysteresis:  cfg.Hysteresis.Duration(),
+		Policy: loss.Policy{
+			LossTimeout: cfg.LossTimeout.Duration(),
+			Hysteresis:  cfg.Hysteresis.Duration(),
+		},
 		MaxDuration: cfg.MaxDuration.Duration(),
 		GOPPolicy:   cfg.GOPPolicy,
 	}
+}
+
+// redundancyFor is the hot/standby group's policy as internal/ingest states it
+// (ING-13, m3-contribution AD-5).
+//
+// The three thresholds are the channel's filler thresholds and not a second
+// set, which is the whole of m3-contribution AD-3: "has this input stopped
+// producing, and may the channel act on that yet" has one answer per channel,
+// and an arbiter with thresholds of its own would let a channel switch away
+// from an input its own filler still believed in.
+//
+// Silence is derived here the way the sink derives it for the detector, from the
+// same free function, because a caller may not spell it (see fillerPolicy's
+// field and sink.go's starvationThreshold). It matters more here than it looks:
+// it is the arbiter's entry condition — there is no presence tracker below the
+// merge — so a zero would leave the arbiter with only the transport's own
+// SourceLost and no starvation verdict at all, which is a wedged encoder that
+// never fails over.
+func redundancyFor(cfg config.ChannelConfig) ingest.Redundancy {
+	policy := fillerThresholds(cfg.Filler).Policy
+	segment := cfg.SegmentDuration.Duration()
+	if segment <= 0 {
+		segment = 2 * time.Second
+	}
+	policy.Silence = starvationThreshold(segment, segment/2)
+	return ingest.Redundancy{Loss: policy, SwitchBack: cfg.SwitchBack}
 }
 
 // declaredRate is GEN-5's switch: the grid's frame rate for a channel that
@@ -362,6 +427,9 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 			// api.SourceInfo.Endpoint with no redaction pass to remember
 			// (OPS-5).
 			Address: ingestAddress(input.Address),
+			// ING-13's one bit: whether merge forwards what this branch
+			// produces. Everything else about a standby is an ordinary input.
+			Standby: input.Standby(),
 			Tracks:  bindings(input),
 			Limits:  demux.DefaultLimits(),
 			// The transport's timescale, read here because this is the one
@@ -530,6 +598,11 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 		// packet is never a boundary, short enough that a real re-anchor costs
 		// less than a segment.
 		Debounce: 8,
+		// The one field of this policy an operator does state, and the reason
+		// it is on the policy rather than beside it: carriage decides whether a
+		// parameter-set epoch is definitive at all, so it has to reach a
+		// follower with the Configuration (PKG-1, HA-4).
+		InbandParamSets: cfg.Carriage == config.CarriageInband,
 	}
 }
 

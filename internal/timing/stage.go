@@ -202,6 +202,25 @@ type StageOptions struct {
 	// stream would make the manifest disagree with the document (#77's shape).
 	FrameRate api.Rational
 
+	// InheritedTimeline says the channel's anchor is the encoder's own timeline
+	// rather than an arrival instant: the position of a unit is its own
+	// timestamp over d (ING-14, m3-contribution AD-6, InheritTimeline).
+	//
+	// It is a bool and not the configuration's vocabulary word because the
+	// vocabulary is internal/config's and this package must not import it — the
+	// translation is internal/channel's, the way fillerThresholds translates
+	// config.Filler rather than sharing the decoded type.
+	//
+	// What it changes is one thing, and everything else follows from that: the
+	// grid is built in newStage from FrameRate, before the first unit. So the
+	// whole of ADR-0002's estimation — the rate lock, the IDR cadence and,
+	// through observeRate, the arrival snap — lives below a `built` that is
+	// already true and is never reached, which is what ING-14's "no framerate
+	// estimation and no IDR-alignment work" means here. A declared frame rate
+	// is therefore required: NewGrid refuses a zero rate and nothing on this
+	// path estimates one (the loader refuses such a channel by name).
+	InheritedTimeline bool
+
 	// Tracks is the declared track set.
 	Tracks map[api.TrackID]Track
 
@@ -567,12 +586,63 @@ func newStage(o StageOptions) (*stage, error) {
 			"timing: no declared track is video, so no GOP-start IDR can anchor the interval (ADR-0002)")
 	}
 
-	return &stage{
+	built := &stage{
 		options:     o,
 		tracks:      make(map[api.TrackID]TrackGrid, len(o.Tracks)),
 		anchorIndex: -1,
-	}, nil
+	}
+	if !o.InheritedTimeline {
+		return built, nil
+	}
+
+	// An inherited timeline states its grid rather than measuring it, so the
+	// grid exists before the first unit and every estimation below `built` is
+	// unreached (StageOptions.InheritedTimeline). The anchor is the one fact a
+	// declaration cannot carry — where the encoder's timeline sits on the grid —
+	// and the first fragment boundary states it exactly, so the latch below
+	// stays and only its constructor changes.
+	if o.FrameRate.Num <= 0 || o.FrameRate.Den <= 0 {
+		return nil, fmt.Errorf(
+			"timing: an inherited timeline needs a declared frame rate, because the grid is built "+
+				"before the first unit and nothing on that path estimates one; got %d/%d",
+			o.FrameRate.Num, o.FrameRate.Den)
+	}
+	grid, tracks, err := built.regrid(o.FrameRate)
+	if err != nil {
+		return nil, err
+	}
+	built.grid, built.tracks, built.built = grid, tracks, true
+	return built, nil
 }
+
+// estimating reports whether this stage has any of ADR-0002's estimation left
+// to do: a frame rate to lock, an IDR cadence to measure, an arrival to snap.
+//
+// An inherited timeline has none — the grid came from the declaration and the
+// anchor comes from the encoder's own tfdt — and this is the whole of that
+// bypass, read at the two sites the estimators are called from. It is one
+// predicate and not a branch inside each estimator on purpose: m3-contribution
+// AD-6 is "a second anchor, not a special case in the first", so SnapToGrid,
+// observeRate and observeGOP are untouched and simply never called.
+//
+// What it costs is stated where it is paid: with no cadence measured, gopOf
+// answers 0 for every track, so PKG-6's checkGOP and checkSegmentStart return
+// early and neither check runs on such a channel. The door refuses instead — a
+// video fragment whose first sample is not a sync sample earns
+// ingest.RefusedNotSyncStart — which is what makes that acceptable.
+func (s *stage) estimating() bool { return !s.options.InheritedTimeline }
+
+// placing reports whether this stage has both facts a grid position needs: the
+// grid itself (TIME-1) and an anchor on it (ADR-0002).
+//
+// The two arrive in either order, which is why this is a predicate rather than
+// one flag. On the arrival-time path they arrive together, in observeRate: the
+// anchoring IDR is latched first and the grid is built from the steps after it,
+// so `built` implies `anchored` there. On an inherited timeline the grid exists
+// before the first unit and the anchor waits for the first fragment boundary,
+// so `built` is true while `anchored` is still false — and the units in between
+// are held and replayed exactly as they are on the other path.
+func (s *stage) placing() bool { return s.built && s.anchored }
 
 // forward places one unit and sends whatever that made emittable. It reports false
 // when the context ended mid-send, which is the only way it stops early.
@@ -610,8 +680,8 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		return true
 	}
 
-	if s.built {
-		if track.Video {
+	if s.placing() {
+		if track.Video && s.estimating() {
 			s.observeGOP(unit)
 		}
 		return s.send(ctx, unit, out)
@@ -639,11 +709,15 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 			s.anchorIndex, s.anchored = len(s.held)-1, true
 			s.anchorTrack = unit.TrackID
 		}
-		s.observeRate(unit)
-		s.observeGOP(unit)
+		if s.estimating() {
+			s.observeRate(unit)
+			s.observeGOP(unit)
+		} else if s.anchored {
+			s.inherit(unit)
+		}
 	}
 
-	if !s.built {
+	if !s.placing() {
 		return true
 	}
 	return s.replay(ctx, out)
@@ -892,6 +966,26 @@ func (s *stage) regrid(rate api.Rational) (Grid, map[api.TrackID]TrackGrid, erro
 		tracks[id] = trackGrid
 	}
 	return grid, tracks, nil
+}
+
+// inherit establishes the anchor from the encoder's own timeline, on the unit
+// the latch just picked (InheritTimeline).
+//
+// It is observeRate's last three lines and nothing else: the grid and the
+// per-track restatement of it already exist, so the only thing missing is the
+// map from the encoder's timestamps onto them. A unit the constructor refuses
+// un-latches rather than failing the channel — a fragment boundary off the grid
+// is refused at the door (ingest.RefusedOffGrid), so what reaches here is a
+// producer that never went through one, and the honest answer is to keep holding
+// until a unit that *can* anchor arrives. MaxHeld bounds that wait exactly as it
+// bounds the wait for a rate.
+func (s *stage) inherit(unit api.MediaUnit) {
+	anchor, err := InheritTimeline(s.grid, unit, s.options.SourceTimescale)
+	if err != nil {
+		s.anchorIndex, s.anchored = -1, false
+		return
+	}
+	s.anchor = anchor
 }
 
 // maxGOPSteps bounds how long the stage keeps looking for two agreeing IDR
@@ -1167,8 +1261,29 @@ func (s *stage) sourceStep(unit api.MediaUnit) (int64, bool) {
 // the same as a drift of zero: the unit holds no evidence either way, and both
 // callers here answer it by letting the unit through rather than by deciding on
 // a fact this stage does not have.
+//
+// It is false for the same reason on an inherited timeline, and that is a reuse
+// of this answer rather than a widening of it: such a channel's grid position is
+// the encoder's own tfdt over d, so there is no arrival-time claim for a unit to
+// violate. A CMAF-Ingest unit does carry an ArrivalTS — the instant its POST was
+// read — but that instant is the encoder's delivery latency and not a statement
+// about where the unit belongs, and judging one against the other would read a
+// reconnecting encoder that correctly continued its own timeline as a break.
+//
+// Both halves of the trade, because the second is a real loss:
+//
+//   - anomalous returns false at its !judgeable arm, so a returning feed's
+//     12-second tfdt gap opens no Interval and costs no re-anchor — the anchor
+//     never moved, which is what m3-contribution AD-6 promises and what makes
+//     the gap a SegmentsMissing span rather than a boundary.
+//   - place's 60 s plausibility clamp is therefore off on this path. It exists
+//     for a corrupt 33-bit PTS, and on this path a corrupt tfdt lands off the
+//     grid and is refused at the door instead (ingest.RefusedOffGrid) — so what
+//     is lost is the clamp's cover for a corruption that stayed *on* the grid,
+//     which is a whole multiple of d and therefore an encoder that jumped a
+//     round number of segments rather than a bit flip.
 func (s *stage) drift(unit api.MediaUnit, trackGrid TrackGrid) (int64, bool) {
-	if unit.ArrivalTS.IsZero() {
+	if unit.ArrivalTS.IsZero() || s.options.InheritedTimeline {
 		return 0, false
 	}
 
@@ -1711,6 +1826,14 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		// real discontinuity looks like. Released against the anchor in force,
 		// where the plausibility clamp refuses whichever units that anchor cannot
 		// place at all — which is where a bitflipped PTS ends up.
+		return s.release(ctx, s.take(unit.TrackID), noBoundary, out)
+	case VerdictAbsorbed:
+		// The same release, and the same reason as far as this stage is
+		// concerned: the timing says no boundary. What is different is that the
+		// run carries a parameter-set epoch the sink has still to judge, and
+		// releasing is what carries it there — an inband epoch changes the init
+		// or it does not, and this function is not what knows which
+		// (internal/channel's describesTheSameInit).
 		return s.release(ctx, s.take(unit.TrackID), noBoundary, out)
 	case VerdictReanchored, VerdictReconfigured:
 		if !s.canBreakAnchor(unit.TrackID) {

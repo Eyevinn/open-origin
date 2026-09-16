@@ -1,0 +1,335 @@
+package ingest
+
+import (
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/internal/loss"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// The two switch-back policies, as the channel document spells them. The
+// strings are the schema's; this package holds them because it is what acts on
+// them, and internal/config is what validates them (it may not be imported
+// here — see limits.go's header).
+const (
+	SwitchBackManual    = "manual"
+	SwitchBackPreferred = "preferred"
+)
+
+// Redundancy is what a channel's document says about its hot/standby group
+// (ING-13, m3-contribution AD-5), translated for this package the way Limits is.
+//
+// Zero means no redundancy, which is what every channel that declared no
+// standby has: Composite builds no arbiter at all for one, and merge then runs
+// exactly the code it ran before this existed.
+type Redundancy struct {
+	// Loss is the three thresholds the verdict is reached on. They are the
+	// channel's filler thresholds, and deliberately not a second set: the
+	// question "has this input stopped producing, and may the channel act on
+	// that yet" has one answer per channel, and internal/loss is the one place
+	// it is computed (m3-contribution AD-3).
+	Loss loss.Policy
+
+	// SwitchBack is SwitchBackManual or SwitchBackPreferred. Empty is manual,
+	// so a zero Redundancy beside a standby is the conservative policy rather
+	// than an unrecognised one.
+	SwitchBack string
+}
+
+// arbiter is the redundant group: which declared input is carrying the channel,
+// and the verdict that moves it.
+//
+// # One detector per leg, and why that is the group
+//
+// The rule it reaches is internal/loss's and nothing else: SourceLost satisfies
+// the loss timeout outright, starvation satisfies it after LossTimeout, and the
+// hysteresis bounds how often an audience may be moved between two sources.
+// That last sentence was written for a filler transition and applies verbatim
+// to a flapping contribution feed, which is the whole reason the rule moved to
+// a leaf both packages import instead of being written a second time here.
+//
+// It holds one loss.Detector per leg rather than one over the group, and that
+// is a correctness matter rather than a shape preference. The detector's
+// transport latch is *detector-wide* by its own definition — "a source speaks
+// for the contribution feed, not for one of the subjects behind it" — and here
+// the subjects *are* the sources. One detector over both legs would let the
+// standby's socket closing latch the active down, and a real unit on either leg
+// clear the other's loss; a switch away from a healthy active because the spare
+// feed blinked is a switch nobody could account for afterwards. One detector
+// per source restores exactly the scope the machine documents.
+//
+// # The lock, and what it is guarding against
+//
+// internal/loss holds no lock, starts no goroutine and reads no clock, because
+// in internal/channel exactly one goroutine — the sink's consume loop — touches
+// it. The merge has 2N: a unit forwarder and an event relay per leg. So the
+// caller that needs the mutual exclusion takes it, which is the right side of
+// that trade: the machine stays scriptable and this is one mutex on a path that
+// already blocks on a channel send.
+//
+// # The entry condition
+//
+// internal/channel gates every clock-driven verdict on presence's per-track
+// starvation, so the detector never concludes a track is in trouble that
+// something else has not already said so about. There is no presence tracker
+// below the merge, and inventing one would be the second notion of "not
+// producing" that internal/loss's header refuses. So the entry condition here
+// is the detector's own Quiet — the same silence threshold, read off the same
+// input-only clock — which keeps the shape of the rule (a conjunction, not a
+// bare timeout) without a second measurement to disagree with.
+type arbiter struct {
+	mu sync.Mutex
+
+	// legs is one detector per declared input, keyed and subjected by the
+	// input's name.
+	legs map[string]*loss.Detector[string]
+
+	// order is every input in declared order, for the gauge and for the log;
+	// actives and standbys are the two halves of it, each in declared order so
+	// a switch picks the same leg on every node reading the same document.
+	order, actives, standbys []string
+
+	// onStandby is the standby currently carrying the channel, empty while the
+	// actives are. It is the whole of the arbiter's state.
+	onStandby string
+
+	switchBack string
+	clock      timing.Scheduler
+	report     report
+	events     chan<- api.SourceEvent
+	log        *slog.Logger
+}
+
+// newArbiter builds the group, or returns nil for a channel that declared no
+// standby.
+//
+// Nil rather than an arbiter that never switches, so that a single-input
+// channel and a ladder of actives reach merge with no arbiter constructed at
+// all: the forward is then the unconditional forward it has always been, and
+// fluxpackr_input_active is absent rather than pinned at 1.
+func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Logger) *arbiter {
+	var actives, standbys, order []string
+	for _, input := range o.Inputs {
+		order = append(order, input.Name)
+		if input.Standby {
+			standbys = append(standbys, input.Name)
+			continue
+		}
+		actives = append(actives, input.Name)
+	}
+	if len(standbys) == 0 || len(actives) == 0 {
+		return nil
+	}
+
+	opened := o.Clock.Now()
+	legs := make(map[string]*loss.Detector[string], len(order))
+	for _, name := range order {
+		legs[name] = loss.New(o.Redundancy.Loss, []string{name}, opened)
+	}
+	a := &arbiter{
+		legs:       legs,
+		order:      order,
+		actives:    actives,
+		standbys:   standbys,
+		switchBack: o.Redundancy.SwitchBack,
+		clock:      o.Clock,
+		report:     report{to: o.Report},
+		events:     events,
+		log:        log,
+	}
+	// Every leg's gauge before a unit has arrived, so "which input is live" is
+	// answerable from the first scrape rather than from the first switch.
+	for _, name := range order {
+		a.report.InputActive(name, a.claims(name))
+	}
+	return a
+}
+
+// claims reports whether this leg's units are the ones being forwarded.
+func (a *arbiter) claims(name string) bool {
+	if a.onStandby != "" {
+		return name == a.onStandby
+	}
+	for _, active := range a.actives {
+		if active == name {
+			return true
+		}
+	}
+	return false
+}
+
+// saw folds one unit in and reports whether it may be forwarded.
+//
+// The claim is read *after* the verdict, which is the one ordering that makes a
+// switch lossless: the unit that arrives on the standby at the instant the
+// arbiter moves is forwarded rather than discarded, so the trunk sees the two
+// legs' media meet with nothing in between.
+func (a *arbiter) saw(name string, at time.Time) bool {
+	a.mu.Lock()
+	if d := a.legs[name]; d != nil {
+		d.Saw(name, at)
+	}
+	moved := a.reassess()
+	claimed := a.claims(name)
+	a.mu.Unlock()
+
+	a.announce(moved)
+	return claimed
+}
+
+// observed folds one leg's transport event in.
+//
+// It runs on the event relay's goroutine and not the forwarder's, which is what
+// the mutex is for. A branch emits a heartbeat on a ticker whether or not its
+// socket has anything to say (MEDIA-2), so this is also what keeps a wedged
+// encoder's gap measurable: the leg carrying nothing still moves its own edge.
+func (a *arbiter) observed(name string, event api.SourceEvent) {
+	a.mu.Lock()
+	if d := a.legs[name]; d != nil {
+		d.Observe(event)
+	}
+	moved := a.reassess()
+	a.mu.Unlock()
+
+	a.announce(moved)
+}
+
+// switchover is one decision, carried out of the lock so the emit, the gauge and
+// the log happen where nothing is held.
+type switchover struct {
+	from, to string
+	at       time.Time
+	active   map[string]bool
+}
+
+// reassess advances every leg's edge, re-decides every leg, and returns the one
+// switch it concluded, or nil.
+//
+// Every leg's edge and not only the arriving one: where nothing is arriving on
+// a leg there is no neighbour to measure it against, so the injected clock is
+// the only edge left — internal/loss's absolute clause, which is what makes the
+// starvation verdict reachable on a leg that has gone silent without its socket
+// closing.
+func (a *arbiter) reassess() *switchover {
+	now := a.clock.Now()
+	for name, d := range a.legs {
+		d.Advance(now)
+		d.Decide(name, d.Down(name, d.Quiet(name)))
+	}
+
+	if a.onStandby == "" {
+		// A group is one piece of content and a standby declares the whole of
+		// it (checkTrackNames), so one active leg losing its input is the group
+		// losing the content — there is no partial failover to make.
+		if failed := a.firstDown(a.actives); failed != "" {
+			if spare := a.firstHealthy(a.standbys); spare != "" {
+				return a.moveTo(failed, spare, now)
+			}
+		}
+		return nil
+	}
+
+	if a.down(a.onStandby) {
+		// The standby itself has gone. Returning to a healthy active is a
+		// failover and not a switch-back, so the policy does not gate it: the
+		// choice is between a leg that is producing and one that is not.
+		if a.firstDown(a.actives) == "" {
+			return a.moveTo(a.onStandby, a.actives[0], now)
+		}
+		if spare := a.firstHealthy(a.standbys); spare != "" && spare != a.onStandby {
+			return a.moveTo(a.onStandby, spare, now)
+		}
+		return nil
+	}
+
+	if a.switchBack == SwitchBackPreferred && a.firstDown(a.actives) == "" {
+		// The active is believed back, which is the detector's verdict and not
+		// a second threshold: coming back needs a run of real media sustained
+		// for the hysteresis window *and* the window's spacing from the last
+		// transition, so an outside observer times the return at max(the run,
+		// the spacing) exactly as a fill's recovery is timed.
+		return a.moveTo(a.onStandby, a.actives[0], now)
+	}
+	return nil
+}
+
+func (a *arbiter) down(name string) bool {
+	d := a.legs[name]
+	return d != nil && d.Verdict(name)
+}
+
+func (a *arbiter) firstDown(names []string) string {
+	for _, name := range names {
+		if a.down(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+func (a *arbiter) firstHealthy(names []string) string {
+	for _, name := range names {
+		if !a.down(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+// moveTo records the switch and snapshots what every leg's gauge now reads.
+func (a *arbiter) moveTo(from, to string, at time.Time) *switchover {
+	a.onStandby = ""
+	for _, standby := range a.standbys {
+		if standby == to {
+			a.onStandby = to
+		}
+	}
+	active := make(map[string]bool, len(a.order))
+	for _, name := range a.order {
+		active[name] = a.claims(name)
+	}
+	return &switchover{from: from, to: to, at: at, active: active}
+}
+
+// announce publishes one switch: the gauge, one api.SourceSwitched naming both
+// inputs, and one log line.
+//
+// Exactly one event per switch, because a switch is a state change and this is
+// the only place that changes it — there is no per-unit condition here for
+// branch.once to collapse, and the log line is once for the same reason. The
+// offer is non-blocking for emit's reason: a transport event is a signal, and
+// dropping one is preferable to stalling the goroutine that would report the
+// recovery.
+//
+// The event goes straight onto the composite's channel and never back through a
+// leg's relay, so there is nothing here for the arbiter to read as input: no
+// branch ever produces an api.SourceSwitched, and observed is only ever handed
+// what a branch emitted.
+func (a *arbiter) announce(moved *switchover) {
+	if moved == nil {
+		return
+	}
+	for name, live := range moved.active {
+		a.report.InputActive(name, live)
+	}
+
+	detail := "from=" + moved.from + " to=" + moved.to
+	select {
+	case a.events <- api.SourceEvent{Kind: api.SourceSwitched, At: moved.at, Detail: detail}:
+	default:
+		a.log.Warn("the source's event channel is full; dropping the switch event",
+			"from", moved.from, "to", moved.to)
+	}
+	a.log.Warn("the channel switched input", "from", moved.from, "to", moved.to,
+		"switchBack", a.policy())
+}
+
+func (a *arbiter) policy() string {
+	if a.switchBack == SwitchBackPreferred {
+		return SwitchBackPreferred
+	}
+	return SwitchBackManual
+}

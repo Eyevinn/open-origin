@@ -1,0 +1,13 @@
+Found 1 stream(s).
+Stream [0] type: Video
+ codec_string: avc1.640015
+ time_scale: 240000
+ duration: 0 (0.0 seconds)
+ is_encrypted: false
+ codec: H264
+ width: 480
+ height: 270
+ pixel_aspect_ratio: 1:1
+ trick_play_factor: 0
+ nalu_length_size: 4
+Packaging completed successfully.

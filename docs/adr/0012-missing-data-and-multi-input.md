@@ -8,7 +8,13 @@ per-rendition-loss "alias" idea floated during grilling
 A **ChannelConfig binds a set of inputs**, each mapped to one or more renditions/tracks. A channel's
 ABR ladder may arrive as **N separate TS streams, one per video bitrate** (as well as audio/subtitle
 on their own streams) — distinct from one MPTS carrying everything and from *redundant* feeds for the
-same content (ING-13). Because fluxpackr **does not transcode or re-time**, the separate inputs must be
+same content, which `m3-contribution` implemented as hot/standby input redundancy: `#Input.role`,
+one arbiter per redundant group inside `internal/ingest`'s merge that discards the inactive leg's
+units, `SourceSwitched` as a re-anchor, `fluxpackr_input_active`, and `switchBack` (ING-13, and
+`m3-contribution` AD-5 for the shape). A redundant pair is still not a ladder and the distinction
+this paragraph draws is unchanged: the legs of a ladder are all live at once and must be aligned to
+each other, and the legs of a redundant pair are never both live, which is why one of them may
+carry a different clock at all. Because fluxpackr **does not transcode or re-time**, the separate inputs must be
 **GOP/IDR/timestamp-aligned** to form one coherent ladder on the **one per-channel grid** (PKG-6);
 each input has its own jitter/reorder buffer (ING-6); misalignment is **alarmed/rejected**, not
 resampled.

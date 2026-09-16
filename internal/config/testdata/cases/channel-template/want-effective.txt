@@ -53,6 +53,7 @@ templates: fast: {
 	window:          "60s"
 	startPolicy:     "strict"
 	anchorSource:    "arrival-time"
+	carriage:        "out-of-band"
 	filler: {
 		lossTimeout: "4s"
 		hysteresis:  "5s"
@@ -64,6 +65,7 @@ templates: fast: {
 		}
 		gopPolicy: "pad"
 	}
+	switchBack: "manual"
 }
 channels: {
 	news: {
@@ -75,6 +77,7 @@ channels: {
 		window:          "60s"
 		startPolicy:     "strict"
 		anchorSource:    "arrival-time"
+		carriage:        "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"
@@ -86,6 +89,7 @@ channels: {
 			}
 			gopPolicy: "pad"
 		}
+		switchBack: "manual"
 	}
 	sports: {
 		heartbeatInterval: "500ms"
@@ -96,6 +100,7 @@ channels: {
 		window:          "60s"
 		startPolicy:     "strict"
 		anchorSource:    "arrival-time"
+		carriage:        "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"
@@ -107,6 +112,7 @@ channels: {
 			}
 			gopPolicy: "pad"
 		}
+		switchBack: "manual"
 	}
 	weather: {
 		heartbeatInterval: "5s"
@@ -116,6 +122,7 @@ channels: {
 		window:          "60s"
 		startPolicy:     "strict"
 		anchorSource:    "arrival-time"
+		carriage:        "out-of-band"
 		filler: {
 			lossTimeout: "4s"
 			hysteresis:  "5s"
@@ -127,5 +134,6 @@ channels: {
 			}
 			gopPolicy: "pad"
 		}
+		switchBack: "manual"
 	}
 }

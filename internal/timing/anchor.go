@@ -15,8 +15,17 @@ import (
 // — evaluated on the wall-clock arrival of a GOP-start IDR, and the whole of the
 // decision is what is *not* here. The anchor is never derived by counting IDRs:
 // counting is fragile to stray and extra IDRs, and a stray mid-segment IDR must
-// never move an anchor that is already established. So this file has no counter,
-// no state, and no second entry point.
+// never move an anchor that is already established. So this file has no counter
+// and no state.
+//
+// It has a second entry point, and that is ING-14's subject. A contribution
+// encoder that owns its own timeline states where its fragments sit: the tfdt of
+// a CMAF-Ingest fragment is a decode time the encoder counted against the
+// segment duration the operator configured, so on such a channel the position is
+// tfdt / d and no arrival is read anywhere in the derivation (InheritTimeline,
+// m3-contribution AD-6). The two constructors are two anchors rather than one
+// with a flag: they derive the same Anchor from different facts, each refuses
+// what it cannot derive, and neither knows the other exists.
 //
 // It also does not decide *when* to re-anchor. That is ADR-0008's classification,
 // which arrives with the evidence buffer in Phase 4; this file answers only "given
@@ -27,6 +36,17 @@ import (
 // categorical: keep holding units until an IDR arrives, rather than anchor on
 // something that is not one.
 var ErrNotGOPStart = errors.New("timing: only a random-access unit can anchor an interval")
+
+// ErrOffGrid reports that a fragment's own decode time does not land on the
+// channel's grid: tfdt is not a whole multiple of d.
+//
+// It is a sentinel because the caller's response is categorical and is not the
+// stage's. On an inherited timeline the encoder owns the numbering (ING-14), so
+// a boundary it put between two grid positions is a fragment this packager
+// cannot place — re-fragmenting it would be re-timing, which PKG-6 forbids — and
+// the door refuses it by name and drops it while the channel keeps running
+// (m3-contribution AD-6, internal/ingest's cmaf-ingest branch).
+var ErrOffGrid = errors.New("timing: a fragment boundary is not on the channel's grid")
 
 // Anchor is the map from an Interval's inbound media timestamps onto the grid,
 // in the form the arithmetic uses: the source's own timestamp at the anchored
@@ -40,7 +60,12 @@ var ErrNotGOPStart = errors.New("timing: only a random-access unit can anchor an
 // preserves the A/V offset the encoder produced. Converting first would need one
 // anchor per timescale, and two anchors are two things that can disagree.
 type Anchor struct {
-	// PTS is the anchored unit's own presentation timestamp, untouched (TIME-8).
+	// PTS is the timestamp the anchored unit stated, untouched (TIME-8): the
+	// unit's own presentation timestamp under SnapToGrid, and the fragment's
+	// tfdt — a decode time — under InheritTimeline. Which of the two it is
+	// follows from the fact the anchor was derived from, and the arithmetic
+	// below reads it the same way either way: it is the origin the offsets are
+	// measured from.
 	PTS int64
 
 	// Timescale is the timescale PTS is counted in — 90000 for MPEG-2 TS.
@@ -81,6 +106,93 @@ func SnapToGrid(g Grid, u api.MediaUnit, sourceTimescale int64) (Anchor, error) 
 		Timescale: sourceTimescale,
 		At:        g.InstantOf(boundary, g.cfg.Timescale),
 	}, nil
+}
+
+// InheritTimeline establishes an Interval's anchor from the encoder's own
+// timeline: the position is the fragment's tfdt divided by d, exactly (ING-14,
+// m3-contribution AD-6).
+//
+// It reads no arrival stamp, and that is the whole of what it buys. Two nodes
+// running this anchor agree because the position is a division of two integers
+// the encoder chose — its own tfdt, and the segment duration the operator
+// configured it against — neither of which either node measured. The ±1-segment
+// straddle risk ADR-0002 accepts for arrival-time anchoring does not exist here,
+// which is what makes a CMAF-Ingest channel able to participate in
+// byte-identical scenarios (HA-4) and why the nondeterminism series reads 0 on
+// it rather than being absent.
+//
+// It pins the fragment's **decode** time and not its first sample's
+// presentation time, and the difference matters for one reason: an encoder that
+// reorders pictures gives its fragments a composition offset that can differ
+// between fragments, so pinning a presentation time would make the map depend on
+// which fragment a node happened to anchor on — and two nodes that joined at
+// different instants would then place the same sample differently. The tfdt is
+// the value every node reads identically whatever fragment it started from, and
+// it is also the value TIME-3 has the packager write out as d·N.
+//
+// It refuses rather than rounds, twice over. d has to be a whole number of the
+// source's ticks — TrackSegmentDuration's refusal, with both numbers in the
+// message, because a rounded d makes tfdt / d a rounded position and two nodes
+// rounding identically is not determinism — and the tfdt has to be a multiple of
+// it (ErrOffGrid).
+//
+// sourceTimescale is the timescale the unit's timestamps are counted in, which
+// for the CMAF-Ingest receiver is the 90 kHz it converts every track into: the
+// tracks of one encoder do not agree on a timescale (ffmpeg's dash muxer
+// declares 90000 video and 48000 audio), so the door delivers one clock and the
+// video tfdt reaches here verbatim. See internal/ingest's cmafingest.go.
+func InheritTimeline(g Grid, u api.MediaUnit, sourceTimescale int64) (Anchor, error) {
+	if !u.RandomAccess {
+		// A segment can only start on a random-access point, whichever fact the
+		// anchor was derived from.
+		return Anchor{}, fmt.Errorf("timing: unit on track %s at dts %d: %w",
+			u.TrackID, u.DTS, ErrNotGOPStart)
+	}
+	if sourceTimescale <= 0 {
+		return Anchor{}, fmt.Errorf("timing: a source timescale must be positive, got %d", sourceTimescale)
+	}
+
+	d, err := TrackSegmentDuration(g.cfg, sourceTimescale)
+	if err != nil {
+		return Anchor{}, err
+	}
+	segment, err := InheritedSegment(u.DTS, d)
+	if err != nil {
+		return Anchor{}, fmt.Errorf("timing: unit on track %s: %w", u.TrackID, err)
+	}
+
+	return Anchor{
+		PTS:       u.DTS,
+		Timescale: sourceTimescale,
+		At:        InstantOfSegment(g.cfg, segment),
+	}, nil
+}
+
+// InheritedSegment is the grid position a fragment's own decode time names:
+// tfdt / d, exactly, or ErrOffGrid.
+//
+// It is package-level and takes two tick counts because two callers need the
+// same answer and must not each write the division. The anchor above is one;
+// the other is the CMAF-Ingest door, which checks every fragment as it arrives
+// and has no Grid to hand — a door knows the channel's d and the timescale it
+// delivers in, and nothing about the frame rate a Grid needs (grid.go:72-75).
+// Two divisions would be two chances for a fragment the door accepted to be one
+// the anchor cannot place.
+func InheritedSegment(tfdt, d int64) (int64, error) {
+	if d <= 0 {
+		return 0, fmt.Errorf("timing: a grid needs a positive segment duration, got %d", d)
+	}
+	if tfdt < 0 {
+		// Before the grid's origin, which for an inherited timeline is the
+		// Unix epoch: a negative decode time names no position on it, and
+		// flooring towards negative infinity here would invent one.
+		return 0, fmt.Errorf("timing: a decode time of %d is before the grid's origin", tfdt)
+	}
+	if tfdt%d != 0 {
+		return 0, fmt.Errorf("timing: a fragment at tfdt %d is %d ticks past position %d of a "+
+			"%d-tick grid: %w", tfdt, tfdt%d, tfdt/d, d, ErrOffGrid)
+	}
+	return tfdt / d, nil
 }
 
 // GridTime maps a media timestamp onto the grid, in one track's timescale.

@@ -40,6 +40,57 @@ def parse_plan(plan, duration=None):
     return phases
 
 
+# The PID and the flag a PAT packet is recognised by. A PAT is PID 0 with the
+# payload-unit-start indicator set: PID 0 alone is not enough, because a PAT
+# longer than one packet continues on PID 0 with the flag clear and a section
+# continuation is not a place a decoder can be handed a stream.
+PAT_PID = 0
+PUSI = 0x40
+
+
+def pat_offsets(data):
+    """Byte offsets of every packet that opens a PAT, in order.
+
+    188-aligned by construction rather than by assumption: the walk steps a
+    packet at a time from the first sync byte, so an offset it returns is a
+    packet boundary and a feeder may start sending from it without splitting
+    one.
+    """
+    offsets = []
+    for off in range(0, len(data) - PKT + 1, PKT):
+        if data[off] != 0x47:
+            continue
+        pid = ((data[off + 1] & 0x1F) << 8) | data[off + 2]
+        if pid == PAT_PID and data[off + 1] & PUSI:
+            offsets.append(off)
+    return offsets
+
+
+def splice_offset(data, at_least):
+    """Where a splice into `data` may begin: the first PAT at or after at_least.
+
+    A PAT boundary and not an arbitrary byte, because that is what makes the
+    switch a thing a decoder can follow. Everything the receiver needs to parse
+    what comes next -- the program map, and through it the elementary stream
+    PIDs -- is restated at every PAT, so a stream handed to it starting there is
+    a complete stream from its first packet rather than a run of payload for a
+    program it has not been told about.
+
+    At or *after*, so the timeline only ever steps forward. ffmpeg's mpegts
+    muxer repeats the PSI every 100 ms, which at this mux rate is a few
+    datagrams -- so the step is a small fraction of a segment and far inside any
+    drift tolerance, while a backward step would be a re-anchor.
+
+    Returns None when the second file has no PAT that far in, which is a splice
+    that cannot be made rather than one made somewhere else: wrapping to the
+    file's first PAT would step the timeline back to the start of the media.
+    """
+    for off in pat_offsets(data):
+        if off >= at_least:
+            return off
+    return None
+
+
 def rtp_packet(payload, sequence, timestamp, ssrc):
     return struct.pack("!BBHII", 2 << 6, RTP_PAYLOAD_TYPE_MP2T, sequence & 0xFFFF,
                        timestamp & 0xFFFFFFFF, ssrc & 0xFFFFFFFF) + payload
@@ -153,6 +204,12 @@ def main():
                     help="source-clock skew in parts per million; positive is a fast "
                          "source clock, so datagrams leave sooner than the file's own "
                          "mux rate (default 0)")
+    ap.add_argument("--splice", metavar="FILE",
+                    help="after --splice-after seconds, switch to this transport stream "
+                         "at its next PAT boundary, with no PTS rewriting: the continuity "
+                         "counters jump and the timeline does not")
+    ap.add_argument("--splice-after", type=float, default=30.0,
+                    help="when to switch to --splice, in seconds (default 30)")
     ap.add_argument("--rtp-loss-every", type=int, default=0,
                     help="in RTP mode, omit every Nth packet")
     ap.add_argument("--rtp-reorder-every", type=int, default=0,
@@ -163,6 +220,8 @@ def main():
         ap.error("RTP impairment intervals cannot be negative")
     if args.transport != "rtp" and (args.rtp_loss_every or args.rtp_reorder_every):
         ap.error("RTP impairment intervals require --transport rtp")
+    if args.splice and args.splice_after <= 0:
+        ap.error("--splice-after must be positive")
 
     try:
         phases = parse_plan(args.plan, args.duration)
@@ -171,6 +230,9 @@ def main():
     total = sum(d for _, d in phases)
 
     data = open(args.file, "rb").read()
+    # The second encode, read up front so the switch itself costs no I/O: a
+    # splice that stalled the pacing loop would look like a feed that stopped.
+    spliced_data = open(args.splice, "rb").read() if args.splice else None
     rng = random.Random(args.seed)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
@@ -183,6 +245,7 @@ def main():
     i = 0
     current = None
     rtp = RTPImpairment(args.rtp_loss_every, args.rtp_reorder_every)
+    spliced = False
     reported_reorder = False
     reported_loss = False
     ssrc = rng.randrange(1 << 32)
@@ -204,6 +267,27 @@ def main():
         if mode != current:
             print(f"[{elapsed:6.1f}s] -> {mode} (prob={CORRUPTION_PROB})", file=sys.stderr, flush=True)
             current = mode
+
+        # The splice: the second encode takes over mid-stream, at a PAT
+        # boundary, with nothing rewritten. No PTS rewriting, because there is
+        # nothing to rewrite -- two encodes of one source at the same size, rate
+        # and GOP structure give frame k the same timestamps, so the file the
+        # bytes come from changes and the timeline does not. The continuity
+        # counters *do* jump, because each file counted its own: that raises
+        # MediaUnit.Discontinuity, and internal/timing's `anomalous` says that
+        # flag "on its own must not hold a unit up at all", so the splice does
+        # not re-anchor.
+        if spliced_data is not None and not spliced and elapsed >= args.splice_after:
+            offset = splice_offset(spliced_data, pos)
+            if offset is None:
+                print(f"[{elapsed:6.1f}s] no PAT at or after byte {pos} in {args.splice}:"
+                      f" not splicing", file=sys.stderr, flush=True)
+                spliced = True
+            else:
+                print(f"[{elapsed:6.1f}s] splicing to {args.splice} at byte {offset}"
+                      f" (a PAT boundary; byte {pos} of the first encode)",
+                      file=sys.stderr, flush=True)
+                data, pos, spliced = spliced_data, offset, True
 
         if pos + DGRAM > len(data):
             if not args.loop:

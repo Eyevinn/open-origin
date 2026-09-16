@@ -41,6 +41,46 @@ class TSFeedTest(unittest.TestCase):
             realised = (nominal / tsfeed.send_period(ppm) - 1) * 1e6
             self.assertAlmostEqual(ppm, realised, places=6)
 
+    def test_a_splice_starts_at_the_first_pat_at_or_after_the_position(self):
+        # The transport-layer splice's whole correctness is where it starts. A
+        # decoder handed a stream from an arbitrary byte has payload for a
+        # program it was never told about; handed one from a PAT it has a
+        # complete stream from the first packet. And "at or after" is the half
+        # that keeps the timeline monotonic: a splice that wrapped back to the
+        # file's first PAT would step the media clock to the start of the media,
+        # which is a re-anchor and not an absorbed format change.
+        stream = ts_stream(["pat", "video", "video", "pat", "video", "pat"])
+
+        self.assertEqual([0, 3 * 188, 5 * 188], tsfeed.pat_offsets(stream))
+        # From the very start, and from one byte into the first PAT's packet:
+        # the second is the case a feeder actually asks, because its position is
+        # wherever the first encode had got to.
+        self.assertEqual(0, tsfeed.splice_offset(stream, 0))
+        self.assertEqual(3 * 188, tsfeed.splice_offset(stream, 1))
+        self.assertEqual(3 * 188, tsfeed.splice_offset(stream, 3 * 188))
+        self.assertEqual(5 * 188, tsfeed.splice_offset(stream, 3 * 188 + 1))
+        # Past the last PAT there is no splice to make, which is not the same
+        # answer as "splice at the beginning".
+        self.assertIsNone(tsfeed.splice_offset(stream, 5 * 188 + 1))
+
+        # Every offset is a packet boundary, so a feeder starting there never
+        # splits a packet across the switch.
+        for offset in tsfeed.pat_offsets(stream):
+            self.assertEqual(0, offset % 188)
+
+    def test_only_a_pat_that_opens_a_section_is_a_splice_point(self):
+        # PID 0 with the payload-unit-start indicator clear is the continuation
+        # of a PAT too long for one packet, and a continuation is not a place a
+        # decoder can be handed a stream. The PMT is PID 0x1000 here, which is
+        # ffmpeg's default: a splice into it would hand the decoder a program
+        # map with no program association above it.
+        self.assertEqual([], tsfeed.pat_offsets(
+            ts_stream(["pat-continuation", "pmt", "video", "audio"])))
+        # And a packet whose sync byte is gone is not a packet at all, whatever
+        # its PID bits happen to say -- which is the corruption modes' doing and
+        # must not become a splice point.
+        self.assertEqual([188], tsfeed.pat_offsets(ts_stream(["desynced-pat", "pat"])))
+
     def test_rtp_packet_uses_mp2t_header_and_sequence(self):
         packet = tsfeed.rtp_packet(b"transport", 0x1234, 0x89ABCDEF, 0x01020304)
         self.assertEqual((2, 33, 0x1234, 0x89ABCDEF, 0x01020304),
@@ -80,6 +120,33 @@ class TSFeedTest(unittest.TestCase):
         pending.push(1, b"one")
         self.assertEqual([b"one"], pending.flush())
         self.assertEqual([], pending.flush())
+
+
+# ts_stream builds a transport stream out of named 188-byte packets, so a test
+# about where a splice may begin is written against packets rather than against
+# a committed capture. The header is the four real bytes -- sync, PID and flags,
+# and a continuity counter -- and the payload is filler: nothing here reads past
+# the header, and a fixture that carried a real payload would suggest something
+# does.
+def ts_stream(kinds):
+    shapes = {
+        "pat": (0x0000, tsfeed.PUSI),
+        "pat-continuation": (0x0000, 0x00),
+        "pmt": (0x1000, tsfeed.PUSI),
+        "video": (0x0100, tsfeed.PUSI),
+        "audio": (0x0101, tsfeed.PUSI),
+    }
+    out = bytearray()
+    for kind in kinds:
+        sync = 0x47
+        if kind == "desynced-pat":
+            # A PAT whose sync byte was overwritten, which is what
+            # tsfeed's own `syncloss` mode produces.
+            kind, sync = "pat", 0x00
+        pid, flags = shapes[kind]
+        out += bytes([sync, flags | (pid >> 8), pid & 0xFF, 0x10])
+        out += b"\xff" * (188 - 4)
+    return bytes(out)
 
 
 # sample.py is the other half of what `make tsfeed-check` covers, and the fd

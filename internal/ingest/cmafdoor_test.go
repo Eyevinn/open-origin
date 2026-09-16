@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/mp4ff/mp4"
+
 	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -1004,5 +1006,59 @@ func TestTheAuthenticationSchemeIsComparedCaseInsensitively(t *testing.T) {
 	})
 	if response.StatusCode != 401 {
 		t.Errorf("an upper-cased credential was answered %d, want 401", response.StatusCode)
+	}
+}
+
+// The same refusal at the door: counted, answered, and no unit reaches the
+// branch (#178).
+//
+// The counter and the silence are the two halves that matter. Before this, such
+// an init was accepted here and the track's units were quarantined two packages
+// later by the sink's s.unpackageable — no counter anywhere, no log at that
+// site, and a channel running without its audio for a reason nothing stated. A
+// refusal at the door is the same outcome for the media and the opposite one for
+// the operator.
+func TestAnInitThePackagerCannotDescribeIsCountedAndDeliversNothing(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "a-main")
+
+	header := encodeInit(t, testAACInitWithConfig(t, 48000, aacConfigWithNoChannelConfiguration))
+	response := post(t, door, "/live/ch1/a-main", header, nil)
+	if response.StatusCode != 415 {
+		t.Errorf("status = %d, want 415 (§5.3 item 5b)", response.StatusCode)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedInitUnpackageable); got != 1 {
+		t.Errorf("%s = %d, want exactly 1", RefusedInitUnpackageable, got)
+	}
+	if got := response.Header.Get("Connection"); got != "close" {
+		t.Errorf("Connection = %q, want close", got)
+	}
+
+	// Nothing reached the branch: not a unit, and not an epoch on a unit. A
+	// fragment posted after the refused header is refused in its turn, because
+	// the track has no header — which is the existing no-init rule doing its
+	// job rather than a second thing to assert.
+	fragment := testFragment(t, 1, 0, []mp4.Sample{{Flags: syncSample, Dur: 1024}}, 200)
+	if got := post(t, door, "/live/ch1/a-main", fragment, nil).StatusCode; got != 412 {
+		t.Errorf("a fragment after the refused header was answered %d, want 412", got)
+	}
+	select {
+	case unit := <-session.units:
+		t.Fatalf("a unit reached the branch on track %s from an init the packager cannot describe",
+			unit.TrackID)
+	default:
+	}
+
+	// And Produce hands the branch nothing rather than an error: a refused
+	// header is the peer's problem and not a lost transport, so the branch must
+	// not report a SourceLost and redial over it.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var units []api.MediaUnit
+	if err := session.Produce(ctx, &units); err != nil {
+		t.Errorf("Produce returned %v, so the branch would report a loss over a refused header", err)
+	}
+	if len(units) != 0 {
+		t.Errorf("Produce handed over %d units", len(units))
 	}
 }

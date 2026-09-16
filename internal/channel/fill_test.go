@@ -10,6 +10,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
@@ -42,7 +43,7 @@ const (
 // filled is the sink declaration these tests run under: GEN-7's thresholds and
 // the in-process generator behind them.
 func filled(o *SinkOptions) {
-	o.Filler = fillerPolicy{LossTimeout: fillTimeout, Hysteresis: fillHysteresis}
+	o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: fillTimeout, Hysteresis: fillHysteresis}}
 	o.Slate = slate.New(slate.Options{})
 }
 

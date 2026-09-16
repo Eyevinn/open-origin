@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.spare.role: input spare is declared "standby" but none of its track names is declared on an active input, so there is nothing for it to stand in for: a standby is paired with the active it shares track names with, and there is no other pairing field

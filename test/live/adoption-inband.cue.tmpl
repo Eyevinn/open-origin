@@ -1,0 +1,50 @@
+// One paced UDP input fed a transport-layer splice of two libx264 encodes, for
+// the format-adoption lanes. The feed is hack/tsfeed/tsfeed.py --splice: two
+// encodes of one source identical in size, rate, GOP structure, profile and
+// level, differing only in bitrate and therefore only inside the SPS VUI, with
+// the second taking over mid-stream at a PAT boundary and nothing rewritten.
+//
+// A mid-stream bitrate change cannot be produced by one ffmpeg process, so this
+// is not a convenience — it is the only way the lane's subject exists at all.
+// See hack/tsfeed/README.md for the recorded encode commands and for what the
+// two parameter sets measurably differ in.
+//
+// `carriage: "inband"` is the one line that differs from adoption.cue.tmpl, and
+// it has to be the only one: the out-of-band template is this lane's control, so
+// anything else that differed between the two would be a second variable in a
+// comparison whose whole point is that there is one. config_test.go holds the
+// pair to that — every field but the carriage is asserted equal across them.
+//
+// Under this policy the init names avc3/hev1 and requires no parameter sets in
+// the decoder configuration; the sets ride in every sync sample instead. So an
+// encoder re-emitting SPS/PPS on a bitrate adjustment — which is exactly what
+// this lane's spliced feed is — costs no new Configuration when nothing
+// init-defining changed (m3-contribution AD-8, ADR-0004).
+//
+// The window is 60 s, which is every other ladder template's, and it was 20 s
+// until the first out-of-band run said why it cannot be. A reconfiguration's
+// Interval anchors well behind the instant the Configuration is opened — measured
+// at 28 s on this feed — so at a 20 s window the retired Configuration's handover
+// had already left `Window.From` by the time its successor's Period appeared, and
+// the MPD went from one Period straight to one Period without ever carrying two.
+// A window longer than that lag is what makes the boundary observable at all.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: adoption: {
+	inputs: spliced: {
+		address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+		tracks: [
+			{name: "v1080", kind: "video", bandwidth: 1200000},
+			{name: "a-main", kind: "audio", bandwidth: 128000, language: "en"},
+		]
+	}
+	carriage:        "inband"
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "60s"
+	startPolicy:     "strict"
+}

@@ -1,0 +1,61 @@
+// Runtime media scratch: @SEGDIR@
+//
+// Hot/standby input redundancy (ING-13, m3-contribution AD-5). One channel, one
+// piece of content, two feeds: `main` carries it and `backup` is bound,
+// demuxed and metered continuously with its units discarded, so a failover is a
+// decision and not a connection setup.
+//
+// The two legs declare the **same track names**, which is the one pairing the
+// storage-key rule admits and is also how they are paired — a standby stands in
+// for the active it shares a track set with, and there is no pairing field. It
+// is the *whole* video track set and not a subset: a standby for one rung of a
+// ladder is refused at load, because a switch that moved one video track while
+// the others still agreed with the anchor in force is refused by the re-anchor
+// rule, and the rung would produce nothing instead of failing over.
+//
+// The lane behind this template feeds the two legs from **two independent
+// encoders**, which is not an implementation detail of the lane but the
+// property the scenario exists to measure: one feed relayed to two ports
+// returns the same PTS on both, so a switch would continue the anchor already
+// in force and open no Interval at all.
+//
+// Both filler thresholds are deliberately below their derived defaults, and the
+// reason is wall clock rather than behaviour: every cycle of the lane costs one
+// lossTimeout to detect the cut and one hysteresis to believe the return, so
+// twenty cycles is twenty times their sum. At the defaults — two segments and
+// five seconds — that is over three minutes of lane for a fact established in
+// one. Both stay above the floor the guide names: presence reports silence at d
+// minus the poll interval, so a threshold under that buys nothing at all.
+// config_test.go asserts both relations rather than the numbers.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: {
+		main: {
+			role:    "active"
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [
+				{name: "v720", kind: "video", bandwidth: 1800000},
+				{name: "a-main", kind: "audio", bandwidth: 128000, language: "en"},
+			]
+		}
+		backup: {
+			role:    "standby"
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_STANDBY_PORT@}
+			tracks: [
+				{name: "v720", kind: "video", bandwidth: 1800000},
+				{name: "a-main", kind: "audio", bandwidth: 128000, language: "en"},
+			]
+		}
+	}
+	switchBack:      "preferred"
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "60s"
+	startPolicy:     "strict"
+	filler: {lossTimeout: "2s", hysteresis: "3s"}
+}

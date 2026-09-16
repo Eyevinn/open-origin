@@ -169,6 +169,7 @@ type healthCollector struct {
 	driftFixed    *prometheus.Desc
 	avDrift       *prometheus.Desc
 	ingestJitter  *prometheus.Desc
+	inputActive   *prometheus.Desc
 	ingestBitrate *prometheus.Desc
 	ingestPackets *prometheus.Desc
 	ingestRateAge *prometheus.Desc
@@ -229,7 +230,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		anchor: prometheus.NewDesc(
 			"fluxpackr_channel_anchor_nondeterministic",
-			"1 while the channel's grid is pinned by an anchor source that is not reproducible on another node, 0 otherwise (ADR-0002). Arrival-time anchoring is the non-deterministic one: two NTP-synced nodes agree unless their arrival of the same IDR straddles a grid boundary, and then they differ by exactly one segment for the life of the anchor. This is therefore the set of channels that cannot participate in byte-identical or dual-writer scenarios.",
+			"1 while the channel's grid is pinned by an anchor source that is not reproducible on another node, 0 otherwise (ADR-0002). Arrival-time anchoring is the non-deterministic one: two NTP-synced nodes agree unless their arrival of the same IDR straddles a grid boundary, and then they differ by exactly one segment for the life of the anchor. Every other source in the hierarchy is in the stream and reads 0 — cmaf-ingest-tfdt numbers a fragment by its own tfdt over the segment duration (ING-14), which is a division of two integers the encoder chose. So a 1 is the set of channels that cannot participate in byte-identical or dual-writer scenarios, and a 0 on a source that claims determinism is present rather than absent so that an alarm can compare it.",
 			[]string{"channel", "source"}, nil,
 		),
 		dropped: prometheus.NewDesc(
@@ -286,6 +287,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_av_drift_seconds",
 			"Absolute difference between the latest signed PTS-grid-minus-arrival skew of the reference audio and video tracks.",
 			[]string{"channel"}, nil,
+		),
+		inputActive: prometheus.NewDesc(
+			"fluxpackr_input_active",
+			"Which of a redundant group's inputs is currently carrying the channel: 1 for the leg being forwarded, 0 for a standby whose units the arbiter is discarding (ING-13). One series per declared input, so it is bounded by the input count and nothing about it is per switch (MON-12). Present only for a channel that declared a standby; a single-input channel and a ladder of actives construct no arbiter and export none of this. A switch moves two series at one scrape and is also a fluxpackr_reanchors_total increment and one interval.opened row, so this is which leg is live and not how often the channel moved — the loss that caused a switch is what A2 and A5 already page on.",
+			[]string{"channel", "input"}, nil,
 		),
 		ingestJitter: prometheus.NewDesc(
 			"fluxpackr_ingest_jitter_seconds",
@@ -427,12 +433,26 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 
 		// Only once a generation has opened: before that the channel has no
 		// anchor, and a series describing one would be a claim about arithmetic
-		// that has not happened yet. Every anchor this build accepts is arrival
-		// time, so the value is constantly 1; a deterministic anchor source
-		// (ADR-0002) re-adds the 0 branch with its implementation.
+		// that has not happened yet.
+		//
+		// The label is what the channel declared and the value is what the build
+		// is doing about it, which is the whole point of the pair: arrival-time
+		// is the one source in ADR-0002's hierarchy that is not reproducible on
+		// another node (config.AnchorArrivalTime says why), and cmaf-ingest-tfdt
+		// numbers a fragment by its own tfdt over d (ING-14,
+		// m3-contribution AD-6) and reads 0.
+		//
+		// Present at 0 rather than absent, so an alarm can compare it — and a 1
+		// under a source that claims determinism is then the reading that is a
+		// fault: a channel that asked for the deterministic anchor and is not
+		// running on it (docs/runbook.md A25).
 		if channel.anchor != "" {
+			nondeterministic := 1.0
+			if channel.anchorDeterministic {
+				nondeterministic = 0.0
+			}
 			out <- prometheus.MustNewConstMetric(
-				c.anchor, prometheus.GaugeValue, 1.0, name, channel.anchor)
+				c.anchor, prometheus.GaugeValue, nondeterministic, name, channel.anchor)
 		}
 
 		// Every declared edge, always. "Nothing has been dropped below the merge"
@@ -481,6 +501,13 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 			out <- prometheus.MustNewConstMetric(c.ingestPackets, prometheus.GaugeValue, rate.Packets, name, input)
 			out <- prometheus.MustNewConstMetric(c.ingestRateAge, prometheus.GaugeValue,
 				now.Sub(rate.At).Seconds(), name, input)
+		}
+		for input, active := range channel.inputActive {
+			value := 0.0
+			if active {
+				value = 1
+			}
+			out <- prometheus.MustNewConstMetric(c.inputActive, prometheus.GaugeValue, value, name, input)
 		}
 		for input, jitter := range channel.ingestJitter {
 			out <- prometheus.MustNewConstMetric(c.ingestJitter, prometheus.GaugeValue, jitter.Seconds(), name, input)

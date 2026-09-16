@@ -197,10 +197,14 @@ func New(o Options) (*Packager, error) {
 		if _, duplicate := p.tracks[spec.ID]; duplicate {
 			return nil, fmt.Errorf("packager: track %s is declared twice", spec.ID)
 		}
+		inband, err := inbandParamSetNALs(spec)
+		if err != nil {
+			return nil, err
+		}
 		p.tracks[spec.ID] = &fragmenter{
 			spec: spec, packager: p, openSeg: noSegment, refusedSeg: noSegment,
 			expected: noSegment, missingFrom: noSegment, damagedSeg: noSegment,
-			reorderedSeg: noSegment,
+			reorderedSeg: noSegment, inbandSets: inband,
 		}
 		p.order = append(p.order, spec.ID)
 	}
@@ -378,6 +382,13 @@ const maxDeadlineCatchUp = 100000
 type fragmenter struct {
 	spec     TrackSpec
 	packager *Packager
+
+	// inbandSets is the Configuration's parameter sets, length-prefixed, to be
+	// written in front of every sync sample this track emits. Empty under
+	// out-of-band carriage, which is every track this build had before PKG-1's
+	// choice became a channel's to make. Built once — see
+	// inbandParamSetNALs for why that is the invariant and not a saving.
+	inbandSets []byte
 
 	openSeg int64
 	// refusedSeg is the segment the archive would not take. Units keep arriving
@@ -718,13 +729,27 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		}
 	}
 
+	// Under inband carriage the parameter sets ride in front of every sync
+	// sample's own NAL units, and in front of no other sample: avc3/hev1 say a
+	// decoder can find the sets in the band, and the place it can start from is
+	// an IDR (PKG-1, m3-contribution AD-8). One prepend per IDR rather than one
+	// per frame — a set restated on a non-sync sample would cost the whole GOP's
+	// worth of bytes for a decoder that cannot start there anyway, and
+	// startsWithSAP is the property that makes the sync sample the right one.
+	//
+	// Empty under out-of-band carriage, so this is the one expression the two
+	// carriages share and the clone below is byte-for-byte what it always was.
+	data := gu.Unit.Payload
+	if len(f.inbandSets) > 0 && gu.Unit.RandomAccess {
+		data = slices.Concat(f.inbandSets, gu.Unit.Payload)
+	}
 	sample := mp4.FullSample{
 		Sample: mp4.Sample{
 			Flags:                 sampleFlags(gu.Unit),
-			Size:                  uint32(len(gu.Unit.Payload)),
+			Size:                  uint32(len(data)),
 			CompositionTimeOffset: int32(f.compositionOffset(gu)),
 		},
-		Data: slices.Clone(gu.Unit.Payload),
+		Data: slices.Clone(data),
 	}
 	f.held, f.heldSeg, f.heldDTS, f.holding = &sample, gu.Segment, dts, true
 	return nil

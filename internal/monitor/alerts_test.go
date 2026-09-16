@@ -228,7 +228,7 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	reporter.TrackMissing(track, false)
 	reporter.SegmentFilled(track, 1)
 	reporter.FillerExceeded(false)
-	reporter.Anchored("arrival-time")
+	reporter.Anchored("arrival-time", false)
 	reporter.Dropped(EdgeIngestDemux, 1)
 	reporter.QueueDepth(EdgeIngestDemux, 1)
 	reporter.PTSImplausible(track, 1)
@@ -237,6 +237,7 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	reporter.IngestClockSkew(track, time.Millisecond)
 	reporter.AVDrift(time.Millisecond)
 	reporter.IngestJitter("in-a", time.Millisecond)
+	reporter.InputActive("in-a", true)
 	reporter.Reordered("in-a", 1)
 	reporter.FormatChanged(track, 1)
 

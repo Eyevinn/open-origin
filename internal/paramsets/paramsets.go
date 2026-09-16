@@ -302,6 +302,10 @@ func AudioCodecString(sets api.ParamSets) (codec string, samplingRate, channels 
 		if err != nil {
 			return "", 0, 0, fmt.Errorf("paramsets: decoding the AudioSpecificConfig: %w", err)
 		}
+		if err := boundedAACConfig(int(config.ObjectType), config.SamplingFrequency,
+			int(config.ChannelConfiguration)); err != nil {
+			return "", 0, 0, err
+		}
 		return fmt.Sprintf("mp4a.40.%d", config.ObjectType),
 			config.SamplingFrequency, int(config.ChannelConfiguration), nil
 	default:
@@ -412,6 +416,15 @@ func VideoColour(sets api.ParamSets) (Colour, error) {
 		// aspect ratio unless it is asked for more, and the colour description
 		// is four fields further in (avc/sps.go:298-315 at v0.56.0). Parsed
 		// with false, every stream would read as having described no colour.
+		//
+		// And true is the argument that reaches the HRD parameters, which is an
+		// unbounded loop over an attacker-controlled count in mp4ff v0.56.0
+		// (#171). refuseUnboundedHRD bounds it inside the wrap before mp4ff is
+		// asked, so this reader cannot be the door a malformed SPS costs 274 GB
+		// through — see its own comment.
+		if err := refuseUnboundedHRD(sps[0]); err != nil {
+			return Colour{}, err
+		}
 		parsed, err := avc.ParseSPSNALUnit(sps[0], true)
 		if err != nil {
 			return Colour{}, fmt.Errorf("paramsets: parsing the SPS: %w", err)
@@ -426,6 +439,88 @@ func VideoColour(sets api.ParamSets) (Colour, error) {
 			vui.VideoSignalTypePresentFlag && vui.VideoFullRangeFlag), nil
 	default:
 		return Colour{}, fmt.Errorf("paramsets: codec %q has no colour reader", sets.Codec)
+	}
+}
+
+// Sampling is what a video track's sequence parameter set says about its sample
+// grid: the chroma format and the luma and chroma bit depths.
+//
+// It is init-defining and it was read nowhere. The three fields decide which
+// profile a decoder allocates for and how many bits a sample is, so two SPSs
+// that differ in any of them are two inits — an 8-bit 4:2:0 stream and a 10-bit
+// 4:2:2 one cannot share a decoder configuration whatever their profile string
+// says. Before this reader existed they were read only inside internal/slate,
+// as refusals (slate/avc.go's refusal list, slate/hevc.go's patternRefusal),
+// and internal/demux/es walked past them unkept (es/sps.go). So a field
+// comparison built on VideoCodecString and VideoDimensions alone would have
+// declared two such streams identical.
+//
+// Why the profile string is not enough: chroma_format_idc and the bit depths
+// are SPS fields, and profile_idc merely bounds what they may be. High 4:2:2
+// admits 4:2:0, High 10 admits 8-bit, and every x264 High-profile encode in
+// this tree is 4:2:0 8-bit under a profile that permits neither restriction to
+// be assumed. Reading the fields is the only way to know.
+//
+// Chroma is chroma_format_idc as the standard numbers it — 0 monochrome, 1
+// 4:2:0, 2 4:2:2, 3 4:4:4 (ISO/IEC 14496-10 Table 6-1, ISO/IEC 23008-2
+// Table 6-1) — rather than a string, because nothing here renders it and a
+// comparison is all it is for.
+type Sampling struct {
+	// Chroma is chroma_format_idc.
+	Chroma uint8
+
+	// LumaDepth and ChromaDepth are the bit depths themselves, 8 for a
+	// bit_depth_minus8 of 0. The two are separate fields in both codecs and an
+	// encoder may state them differently, so they are compared separately.
+	LumaDepth   uint8
+	ChromaDepth uint8
+}
+
+// VideoSampling reads the sample grid out of a video track's parameter sets.
+//
+// The AVC arm passes parseVUIBeyondAspectRatio **true**, and that is not
+// cosmetic even though every field it returns sits before the VUI. It is the
+// trap m3-codecs-hdr paid for: avc.ParseSPSNALUnit with false stops reading the
+// VUI after the aspect ratio and reports every field it never read as absent
+// rather than as an error (#104, docs/internal/m3-codecs-hdr-verification.md).
+// A reader in this file that passes false is a reader whose next field will be
+// silently wrong, and there is no signal when it happens — so the two readers
+// that still pass false are the two that predate the finding, and nothing new
+// joins them.
+func VideoSampling(sets api.ParamSets) (Sampling, error) {
+	switch sets.Codec {
+	case api.CodecHEVC:
+		parsed, err := parsedHEVCSPS(sets)
+		if err != nil {
+			return Sampling{}, err
+		}
+		return Sampling{
+			Chroma:      uint8(parsed.ChromaFormatIDC),
+			LumaDepth:   8 + uint8(parsed.BitDepthLumaMinus8),
+			ChromaDepth: 8 + uint8(parsed.BitDepthChromaMinus8),
+		}, nil
+	case api.CodecAVC:
+		sps, _, err := SplitAVC(sets.Records)
+		if err != nil {
+			return Sampling{}, err
+		}
+		// false, not true, and it is a correctness point rather than a saving:
+		// chroma_format_idc and the two bit depths are read before the VUI, so
+		// asking for the VUI would read nothing this function returns — and it
+		// is what reaches mp4ff's unbounded HRD loop (#171). VideoColour needs
+		// the VUI for the colour description and carries the bound; this reader
+		// needs none of it.
+		parsed, err := avc.ParseSPSNALUnit(sps[0], false)
+		if err != nil {
+			return Sampling{}, fmt.Errorf("paramsets: parsing the SPS: %w", err)
+		}
+		return Sampling{
+			Chroma:      uint8(parsed.ChromaFormatIDC),
+			LumaDepth:   8 + uint8(parsed.BitDepthLumaMinus8),
+			ChromaDepth: 8 + uint8(parsed.BitDepthChromaMinus8),
+		}, nil
+	default:
+		return Sampling{}, fmt.Errorf("paramsets: codec %q has no sampling reader", sets.Codec)
 	}
 }
 
@@ -864,4 +959,271 @@ func DolbyOf(sets api.ParamSets) (DolbyRecord, error) {
 		return DolbyRecord{}, fmt.Errorf("a %s track's record decodes as %q, want dac3 or dec3",
 			sets.Codec, decoded.Type())
 	}
+}
+
+// maxHRDCpbCount is cpb_cnt_minus1's ceiling: ISO/IEC 14496-10 E.2.2 bounds
+// cpb_cnt_minus1 to the range [0, 31]. A conforming SPS never declares more,
+// and a decoder never needs to read more than 32 CPB entries.
+const maxHRDCpbCount = 31
+
+// refuseUnboundedHRD is the wrap's bound on the one unbounded loop mp4ff
+// v0.56.0 still has on this package's read path (#171, m3-contribution AD-9).
+//
+// The defect: avc.parseHrdParameters loops `for schedSelIdx <= CpbCountMinus1`,
+// appending a struct each turn, and CpbCountMinus1 is an Exp-Golomb value read
+// straight off the bitstream — so an eight-byte field can declare 2^28 entries.
+// Worse, the loop does not check the reader's error, so it keeps spinning after
+// the record's bits are exhausted: a 15-byte SPS declaring cpb_cnt_minus1 = 2^24
+// costs 2 GB and 2^28 costs 274 GB, and the parse then returns a non-nil SPS
+// with err = EOF, so the caller sees an ordinary refusal after the cost is paid.
+// It is reached only with parseVUIBeyondAspectRatio = true, which in this tree
+// is VideoColour alone — a malformed SPS from any door (SRT, eRTMP,
+// CMAF-Ingest, UDP, RTP) reaches it through internal/packager, internal/dash,
+// internal/hls, internal/channel, internal/slate and internal/preview.
+//
+// The bound is the shape eachSEIMessage already uses for the one other place
+// this file reads a bitstream mp4ff would read unboundedly: walk the bits here,
+// in the wrap, and refuse by name before mp4ff is asked. This function reads the
+// exact fields avc.ParseSPSNALUnit reads, in the same order, on mp4ff's own
+// bits.EBSPReader — so it reaches cpb_cnt_minus1 at the same bit offset mp4ff
+// would, or it does not reach it at all. Two consequences make it safe:
+//
+//   - It never refuses a record mp4ff would have parsed. If the walk hits a
+//     read error before the HRD count, so does mp4ff, at the same offset, and
+//     the ordinary EOF refusal stands — cheaply, because mp4ff's cheap fields
+//     are the ones before the HRD loop. It returns nil (proceed) on every path
+//     that does not positively read an out-of-spec count.
+//
+//   - Its own loops are bounded. The scaling lists are 8 or 12 fixed-size
+//     lists; the poc-cycle count mp4ff itself bounds at 255 (and returns an
+//     error past it, before the VUI), so a record with a larger one errors in
+//     the real parse before the HRD is reached and this walk need not out-guard
+//     it. The only Exp-Golomb value this function reads into a loop bound is
+//     cpb_cnt_minus1, and that is exactly the one it refuses.
+func refuseUnboundedHRD(sps []byte) error {
+	r := bits.NewEBSPReader(bytes.NewReader(sps))
+
+	if r.Read(8); avc.GetNaluType(byte(sps[0])) != avc.NALU_SPS {
+		return nil // not an SPS; the real parser owns the refusal
+	}
+	profile := r.Read(8)
+	r.Read(8) // constraint flags + reserved
+	r.Read(8) // level_idc
+	r.ReadExpGolomb()
+
+	switch profile {
+	case 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135:
+		chromaFormatIDC := r.ReadExpGolomb()
+		if chromaFormatIDC == 3 {
+			r.ReadFlag() // separate_colour_plane_flag
+		}
+		r.ReadExpGolomb() // bit_depth_luma_minus8
+		r.ReadExpGolomb() // bit_depth_chroma_minus8
+		r.ReadFlag()      // qpprime_y_zero_transform_bypass_flag
+		if r.ReadFlag() { // seq_scaling_matrix_present_flag
+			lists := 8
+			if chromaFormatIDC == 3 {
+				lists = 12
+			}
+			for i := 0; i < lists; i++ {
+				if !r.ReadFlag() {
+					continue
+				}
+				size := 16
+				if i >= 6 {
+					size = 64
+				}
+				skipScalingList(r, size)
+			}
+		}
+	}
+
+	r.ReadExpGolomb()          // log2_max_frame_num_minus4
+	switch r.ReadExpGolomb() { // pic_order_cnt_type
+	case 0:
+		r.ReadExpGolomb() // log2_max_pic_order_cnt_lsb_minus4
+	case 1:
+		r.ReadFlag()      // delta_pic_order_always_zero_flag
+		r.ReadExpGolomb() // offset_for_non_ref_pic
+		r.ReadExpGolomb() // offset_for_top_to_bottom_field
+		cycle := r.ReadExpGolomb()
+		if cycle > 255 {
+			// Out of spec, and mp4ff refuses it before the VUI — so the real
+			// parse errors before the HRD loop and nothing is unbounded. Defer.
+			return nil
+		}
+		for i := uint(0); i < cycle; i++ {
+			r.ReadExpGolomb()
+		}
+	}
+
+	r.ReadExpGolomb()  // max_num_ref_frames
+	r.ReadFlag()       // gaps_in_frame_num_value_allowed_flag
+	r.ReadExpGolomb()  // pic_width_in_mbs_minus1
+	r.ReadExpGolomb()  // pic_height_in_map_units_minus1
+	if !r.ReadFlag() { // frame_mbs_only_flag
+		r.ReadFlag() // mb_adaptive_frame_field_flag
+	}
+	r.ReadFlag()      // direct_8x8_inference_flag
+	if r.ReadFlag() { // frame_cropping_flag
+		r.ReadExpGolomb()
+		r.ReadExpGolomb()
+		r.ReadExpGolomb()
+		r.ReadExpGolomb()
+	}
+
+	if !r.ReadFlag() { // vui_parameters_present_flag
+		return nil // no VUI, no HRD
+	}
+	if r.ReadFlag() { // aspect_ratio_info_present_flag
+		if r.Read(8) == 255 { // Extended_SAR
+			r.Read(16)
+			r.Read(16)
+		}
+	}
+	if r.ReadFlag() { // overscan_info_present_flag
+		r.ReadFlag()
+	}
+	if r.ReadFlag() { // video_signal_type_present_flag
+		r.Read(3)
+		r.ReadFlag()
+		if r.ReadFlag() { // colour_description_present_flag
+			r.Read(24)
+		}
+	}
+	if r.ReadFlag() { // chroma_loc_info_present_flag
+		r.ReadExpGolomb()
+		r.ReadExpGolomb()
+	}
+	if r.ReadFlag() { // timing_info_present_flag
+		r.Read(32)
+		r.Read(32)
+		r.ReadFlag()
+	}
+
+	// nal_hrd_parameters_present_flag, then vcl_hrd — either carries the loop.
+	if r.ReadFlag() {
+		if err := refuseHRDCount(r); err != nil {
+			return err
+		}
+	}
+	if r.ReadFlag() {
+		if err := refuseHRDCount(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseHRDCount reads cpb_cnt_minus1 — the field the loop is sized by — and
+// refuses when it is out of spec. A read that errored before reaching it leaves
+// AccError set and cpb_cnt_minus1 zero, which is the "defer to the real parse"
+// path: mp4ff hits the same EOF at the same offset and never enters the loop.
+func refuseHRDCount(r *bits.EBSPReader) error {
+	count := r.ReadExpGolomb()
+	if r.AccError() != nil {
+		return nil
+	}
+	if count > maxHRDCpbCount {
+		return fmt.Errorf(
+			"paramsets: the SPS declares cpb_cnt_minus1 = %d, above the %d that ISO/IEC 14496-10 "+
+				"E.2.2 permits; refusing before the HRD parse it would make unbounded", count, maxHRDCpbCount)
+	}
+	return nil
+}
+
+// skipScalingList consumes one scaling list's delta_scale values, mirroring
+// avc.readScalingList's bit consumption without keeping the list. It is bounded
+// by size (16 or 64), never by a bitstream value.
+func skipScalingList(r *bits.EBSPReader, size int) {
+	lastScale, nextScale := 8, 8
+	for j := 0; j < size; j++ {
+		if nextScale != 0 {
+			delta := r.ReadSignedGolomb()
+			nextScale = (lastScale + delta + 256) % 256
+		}
+		if nextScale != 0 {
+			lastScale = nextScale
+		}
+	}
+}
+
+// The three bounds an AudioSpecificConfig has to pass to become an mp4a sample
+// entry. They are `internal/demux/es`'s validateADTSForM1 bounds, by value and
+// by reason, and the duplication is deliberate rather than a missing import:
+// this package must not import the demux (a parse-half wrap importing a stage
+// would invert the dependency), and the two rules are cited at each other so a
+// change to one is visibly a change to both.
+//
+// Why they are needed twice: validateADTSForM1 guards the *transport-stream*
+// path, where an ADTS header becomes an epoch. Every other door builds the
+// epoch without ever crossing the demux — an eRTMP sequence header is a parsed
+// AudioSpecificConfig gortmplib hands over (internal/ingest's ertmpAACEpoch),
+// and a CMAF-Ingest init carries the record inside an esds mp4ff already
+// decoded (readInitSegment) — so the demux's bound is not on their path at all.
+// This reader is, because it is the one every init crosses:
+// internal/packager's describeAudio asks it for the entry name and the two
+// numbers before it builds the box (#177, ING-12).
+const (
+	// aacLCObjectType is AAC-LC, the only AAC object type M1 packages. mp4ff's
+	// aac.AAClc, spelt as this package's own integer for NFR-10's reason: an
+	// mp4ff type never leaves here, and a constant is not worth an exception.
+	aacLCObjectType = 2
+
+	// maxAACSampleEntryRate is the largest sample rate M1's mp4a sample entry
+	// can state, because internal/packager writes it as a uint16.
+	maxAACSampleEntryRate = 1<<16 - 1
+
+	// minAACChannelConfiguration and maxAACChannelConfiguration are mono and
+	// stereo, the only two M1 packages and the only two internal/slate can fill.
+	minAACChannelConfiguration = 1
+	maxAACChannelConfiguration = 2
+)
+
+// boundedAACConfig is the check mp4ff's AudioSpecificConfig decoder does not
+// have, applied once on the way out of this package — boundedDimensions'
+// counterpart for the audio half, and it was missing.
+//
+// All three values reach an mp4a sample entry as fixed-width fields
+// (internal/packager's describeAudio) and an HLS CHANNELS attribute and a DASH
+// AudioChannelConfiguration beside it, so all three are attacker-influenced
+// numbers a player reads. What each one does unbounded, measured on this
+// package before the bound existed:
+//
+//   - channel_configuration 0 is **legal** per ISO/IEC 14496-3 — it means the
+//     layout is carried in a program_config_element in the payload — and mp4ff
+//     reports it faithfully. The two-byte record "\x11\x80" therefore produced
+//     an mp4a entry declaring **zero channels**, which is not a sample entry a
+//     player can start a decoder from. 6 and 14 passed too: a Configuration for
+//     a 5.1 track nobody fed and the slate cannot fill, which is #148's defect
+//     arriving by a door that does not cross the demux.
+//
+//   - an object type of 5 (HE-AAC) passed as "mp4a.40.5". Packaging one as if
+//     it were AAC-LC produces an init a player trusts and a decoder rejects,
+//     which is the sentence validateADTSForM1 already says about it.
+//
+//   - a sampling frequency stated through the escape index — samplingFrequency-
+//     Index 15 plus an explicit 24-bit value — reached 1 000 000 Hz, and
+//     uint16(1000000) is **16 960**. An entry that says 17 kHz over a decoder
+//     configuration that says 1 MHz.
+//
+// Refused by name rather than clamped, for boundedDimensions' reason: a clamp
+// invents a fact about the bitstream, and an operator handed a sentence about
+// the record can do something about it.
+func boundedAACConfig(objectType, samplingFrequency, channels int) error {
+	switch {
+	case objectType != aacLCObjectType:
+		return fmt.Errorf(
+			"paramsets: AAC object type %d is not AAC-LC, which is the only one M1 packages",
+			objectType)
+	case samplingFrequency <= 0 || samplingFrequency > maxAACSampleEntryRate:
+		return fmt.Errorf(
+			"paramsets: an AAC sampling frequency of %d Hz does not fit M1's mp4a sample entry",
+			samplingFrequency)
+	case channels < minAACChannelConfiguration || channels > maxAACChannelConfiguration:
+		return fmt.Errorf(
+			"paramsets: an AAC channel_configuration of %d is neither mono nor stereo, which are "+
+				"the only two M1 packages and the only two its slate can fill", channels)
+	}
+	return nil
 }

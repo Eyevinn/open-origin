@@ -18,12 +18,18 @@ import "github.com/Eyevinn/fluxpackr/pkg/api"
 // or does it not. That is decidable from the held units and policy.Debounce
 // alone, which is why the signature carries nothing else.
 //
-// Verdict is Reconfigured the moment any held unit carries a paramset epoch —
-// M1 never absorbs an inband change, so that check runs before debounce even
-// applies. Otherwise the run needs policy.Debounce units before it is judged
-// at all: fewer than that and a lone anomaly cannot yet be told apart from the
-// start of a real shift, and the honest answer is Undecided rather than a
-// guess acted on early.
+// Verdict is Reconfigured the moment any held unit carries a paramset epoch,
+// under out-of-band carriage: the sets are in the init, so any change to them
+// is a change to the init, and that check runs before debounce even applies.
+// Under inband carriage it does not, and the shortcut is gated on
+// policy.InbandParamSets rather than removed — the sets are not in the init
+// there, so an epoch is no longer definitive on its own and the run is judged
+// on its timing like any other (PKG-1, ADR-0004, m3-contribution AD-8).
+//
+// Otherwise the run needs policy.Debounce units before it is judged at all:
+// fewer than that and a lone anomaly cannot yet be told apart from the start
+// of a real shift, and the honest answer is Undecided rather than a guess
+// acted on early.
 //
 // Once there is enough evidence, the question is whether the held units'
 // steps corroborate each other: a stream that genuinely kept going from a new
@@ -32,11 +38,21 @@ import "github.com/Eyevinn/fluxpackr/pkg/api"
 // a bitflip does not know what value to repeat. A run whose steps do not agree
 // this way is Concealed: nothing about it is trusted, and — critically — it is
 // not what a real discontinuity looks like, so no boundary is opened for it.
+//
+// Absorbed is that last answer with one thing added, and it is ADR-0008's
+// fourth response. An inband run that carries an epoch and does not corroborate
+// is not a distrusted run: its timing says no boundary, and the epoch it
+// carries is a real fact the sink has still to act on by comparing
+// init-defining fields. Concealed and Absorbed release identically — against
+// the anchor in force, no boundary — and the difference is what is counted and
+// what the log says, which is the difference between "nothing about this run is
+// trusted" and "the stream restated its parameter sets and kept going".
 func classify(held []api.MediaUnit, policy api.ClassificationPolicy, locked lockedRate) Verdict {
 	if len(held) == 0 {
 		return VerdictUndecided
 	}
-	if carriesParamSets(held) {
+	epoch := carriesParamSets(held)
+	if epoch && !policy.InbandParamSets {
 		return VerdictReconfigured
 	}
 
@@ -49,6 +65,9 @@ func classify(held []api.MediaUnit, policy api.ClassificationPolicy, locked lock
 	}
 
 	if !corroborated(held, locked.tolerance()) {
+		if epoch {
+			return VerdictAbsorbed
+		}
 		return VerdictConcealed
 	}
 	if _, settled := settledRate(held, locked); settled {
@@ -149,8 +168,9 @@ func settledRate(held []api.MediaUnit, locked lockedRate) (api.Rational, bool) {
 }
 
 // Verdict is classify's decision for one held run. ADR-0008's inband-absorbed
-// response joins the vocabulary with the avc3/hev1 carriage that can produce
-// it; M1's sample entries carry parameter sets out of band.
+// response has joined the vocabulary with the avc3/hev1 carriage that produces
+// it (VerdictAbsorbed); an out-of-band channel, which is the default, still
+// cannot reach it.
 type Verdict int
 
 const (
@@ -179,6 +199,21 @@ const (
 	// change carries no epoch, which is why GridUnit needed a discriminator of
 	// its own (see stage.go's Reconfigures).
 	VerdictRerated
+
+	// VerdictAbsorbed says the run carries a paramset epoch that is not by
+	// itself a boundary: the channel's carriage is inband, so the sets are not
+	// in the init and the run's own timing did not corroborate a shift. No
+	// boundary opens and the run is released against the anchor in force,
+	// exactly as Concealed is — what the epoch costs is then the sink's to
+	// decide by comparing init-defining fields (ADR-0008's fourth response,
+	// PKG-1, m3-contribution AD-8).
+	//
+	// It is deliberately *not* what an inband epoch inside a corroborated shift
+	// produces. Such a run reaches Reanchored or Rerated on its timing, and the
+	// sink still sees the epoch: absorbing a genuine timeline break because the
+	// unit that carried it happened to restate a parameter set would be the one
+	// way this response could lose a real discontinuity.
+	VerdictAbsorbed
 )
 
 // String renders the verdict the way a golden fixture reads it.
@@ -194,15 +229,23 @@ func (v Verdict) String() string {
 		return "reconfigure"
 	case VerdictRerated:
 		return "re-rate"
+	case VerdictAbsorbed:
+		return "absorb"
 	default:
 		return "unknown"
 	}
 }
 
 // carriesParamSets reports whether any held unit opens a new parameter-set
-// epoch. It is checked before debounce for the same reason a paramset change
-// is never absorbed inband in M1: the epoch is definitive the instant it is
-// seen, not after N frames agree about it.
+// epoch.
+//
+// Under out-of-band carriage its answer is checked before debounce, because
+// there the epoch is definitive the instant it is seen rather than after N
+// frames agree about it: the sets are in the init and a change to them is a
+// change to the init. Under inband carriage the same answer is read later and
+// means less — it separates Absorbed from Concealed rather than deciding a
+// boundary — which is why the gate is at the call site and this function still
+// answers one question.
 func carriesParamSets(held []api.MediaUnit) bool {
 	for _, unit := range held {
 		if unit.ParamSets != nil {

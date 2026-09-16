@@ -23,7 +23,7 @@ import (
 // received. So this scenario verifies the product path (group address plus
 // interface in the input block, the IGMP join, demux, and cross-track playlist
 // consistency with complete availability) and does not verify delivery to a
-// receiver on another host, which is the half of docs/user-guide.md 6.8's
+// receiver on another host, which is the half of docs/user-guide.md's multicast
 // scenario that reads "many receivers on the network". That is a property of a
 // single-host lane on any machine, not of the machine this last ran on, and it
 // is why a green run here does not close the network question. It also means a

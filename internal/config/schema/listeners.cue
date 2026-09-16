@@ -1,8 +1,13 @@
-// SEC-1 expressed as a type: a fluxpackr node has a public delivery listener and
-// a control listener, and there is no way to write a configuration that gives
-// them one port. /metrics and /api/* are mounted on control and only on control;
-// the split is enforced in internal/output by handing each server its own
-// handler, and asserted by a negative test.
+// SEC-1 expressed as a type: a fluxpackr node has five listeners — a public
+// delivery listener, a control listener, and the three optional contribution
+// doors — and there is no way to write a configuration that gives any two of
+// them one port. /metrics and /api/* are mounted on control and only on
+// control; the split is enforced in internal/output by binding a socket and an
+// engine per listener and sharing no router between any two, and asserted from
+// both sides: the two route-tree walks over the pair, the five pairwise-distinct
+// addresses over a document that declares all five, and the negatives in each
+// direction — no control or delivery route answerable on an ingest listener, and
+// no ingest route answerable on the pair.
 package schema
 
 #Listeners: {

@@ -297,7 +297,7 @@ func TestTheDeclaredConfigurationIsTheSameOneAfterARestart(t *testing.T) {
 // log and answers ConfigID 1 whatever the operator edited — the shared events
 // here are the durable log HA-1's cluster profile configures, and the contract
 // this states is the one that holds the moment there is a database behind it.
-// Section 9.4 of docs/user-guide.md states both halves for an operator.
+// Section 8.11 of docs/developer-guide.md states both halves.
 func TestARestartWithAnEditedDeclarationMintsANewConfiguration(t *testing.T) {
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 

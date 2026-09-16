@@ -518,7 +518,7 @@ func naluSample(byteStream []byte) []byte {
 // anything else, and a real x265 encoder differs from these bytes in its VUI,
 // its tier and level and its coding-tool flags whatever it is configured with —
 // so the join is a Configuration boundary and not an adoption. See
-// docs/user-guide.md section 6.5, which measured one.
+// docs/developer-guide.md section 8.5, which has the sets either side of one.
 func SynthesiseHEVC(width, height int, rate api.Rational) (api.ParamSets, error) {
 	if rate.Num <= 0 || rate.Den <= 0 {
 		return api.ParamSets{}, fmt.Errorf("slate: %d/%d is not a frame rate: %w",

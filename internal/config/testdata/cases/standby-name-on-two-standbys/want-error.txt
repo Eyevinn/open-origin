@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.spareB.tracks[1].name: "aud" is already declared on standby input spareA and on no active input: a track name is a storage-key component, and two standbys are two streams of bytes competing for one key the moment either is switched to

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -57,7 +58,7 @@ func TestNoGapIsAdvertisedOverAPositionTheOriginServes(t *testing.T) {
 			units := ladderFixture(readFixture(t))
 			run := startLadderWith(t, func(o *SinkOptions) {
 				filled(o)
-				o.Filler = fillerPolicy{LossTimeout: timeout, Hysteresis: fillHysteresis}
+				o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: timeout, Hysteresis: fillHysteresis}}
 			})
 			origin := originOver(t, run)
 			modes := newGapModes()
@@ -209,7 +210,7 @@ func TestAPositionIsRuledBeforeAnythingIsPublishedAboveIt(t *testing.T) {
 	units := lostHeadLadder(t, 4*time.Second)
 	run := startLadderWith(t, func(o *SinkOptions) {
 		filled(o)
-		o.Filler = fillerPolicy{LossTimeout: sinkSegment + sinkSegment/4, Hysteresis: fillHysteresis}
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: sinkSegment + sinkSegment/4, Hysteresis: fillHysteresis}}
 	})
 	origin := originOver(t, run)
 	modes := newGapModes()

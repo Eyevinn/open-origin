@@ -455,7 +455,22 @@ func Rescale(ticks, from, to int64) int64 {
 	if from == to {
 		return ticks
 	}
-	return floorDiv(ticks*to, from)
+	// The whole quotient is scaled separately from the remainder, which is the
+	// same split nanosToTicks and ticksToNanos below make and for the same
+	// reason — the obvious one-line form, ticks·to/from, overflows an int64 on
+	// an *absolute* timestamp rather than a difference. It was the one-line form
+	// until ING-14, because every timestamp that reached it was a 33-bit
+	// transport-stream value or a difference between two of them. An inherited
+	// timeline carries the encoder's own absolute decode time
+	// (m3-contribution AD-6), and a
+	// wall-clock-derived tfdt is ~1.6e14 ticks at 90 kHz: times 240000 that is
+	// 3.9e19, which an int64 does not hold. Splitting keeps every intermediate
+	// far inside it and changes no result the one-line form computed correctly —
+	// the remainder is below `from` by construction, so the two halves are
+	// exact.
+	quotient := floorDiv(ticks, from)
+	remainder := ticks - quotient*from
+	return quotient*to + floorDiv(remainder*to, from)
 }
 
 // floorDiv is integer division that rounds towards negative infinity. Go's /

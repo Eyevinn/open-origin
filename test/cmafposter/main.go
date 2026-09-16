@@ -3,6 +3,7 @@
 //	cmafposter -url http://127.0.0.1:18082/live/ch1
 //	cmafposter -url ... -shape per-fragment -auth "Bearer token"
 //	cmafposter -url ... -oversize 3
+//	cmafposter -url http://127.0.0.1:18082/live/ch1 -url http://127.0.0.1:18092/live/ch1
 //
 // It reads the committed fixture gen.go derives from
 // internal/channel/testdata/capture.ts, posts each track's CMAF header and then
@@ -19,6 +20,18 @@
 // inside one test binary and cannot be that. It is also what lets the lane run
 // the same encoder a person can run by hand against a node they started
 // themselves, which is the difference between a lane and a closed loop.
+//
+// # How it feeds two nodes
+//
+// -url is repeatable, and each destination gets its own connection per track
+// (§6.2 item 8's SHOULD) fed from the same fixture by the same loop counter, so
+// the object bytes the two nodes receive are byte-identical by construction: the
+// only thing derived per destination is the URL. They are deliberately *not*
+// coupled beyond that — a receiver that refuses a fragment closes its own
+// connection and that destination reconnects and carries on, while the other
+// keeps streaming, which is what an encoder with two outputs does. If the two
+// ever do diverge, that is a fact the lane's per-key digest comparison reports
+// rather than one this poster hides.
 //
 // # What it does and does not implement
 //
@@ -51,8 +64,22 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
+// destinations is a repeatable -url: one publishing point per node.
+type destinations []string
+
+func (d *destinations) String() string { return strings.Join(*d, ",") }
+
+func (d *destinations) Set(value string) error {
+	if value == "" {
+		return errors.New("a publishing point cannot be empty")
+	}
+	*d = append(*d, value)
+	return nil
+}
+
 func main() {
-	url := flag.String("url", "", "the publishing point to post to, without a track path")
+	var urls destinations
+	flag.Var(&urls, "url", "a publishing point to post to, without a track path; repeatable")
 	fixture := flag.String("fixture", "testdata", "the directory holding one subdirectory per track")
 	shape := flag.String("shape", "chunked", "chunked (one long-running POST per track) or per-fragment")
 	auth := flag.String("auth", "", "an Authorization header value")
@@ -60,9 +87,11 @@ func main() {
 	oversize := flag.Int("oversize", 0, "post an oversize fragment as the Nth fragment of the first track; 0 is none")
 	oversizeBytes := flag.Int("oversize-bytes", 32<<20, "how large the oversize fragment's mdat is")
 	pace := flag.Bool("pace", true, "post each fragment at the rate its own decode times imply")
+	wallclock := flag.Bool("wallclock", false,
+		"count decode times from the Unix epoch, the way an encoder for the inherited anchor must")
 	flag.Parse()
 
-	if *url == "" {
+	if len(urls) == 0 {
 		log.Fatal("cmafposter: -url is required")
 	}
 	if *shape != "chunked" && *shape != "per-fragment" {
@@ -73,33 +102,45 @@ func main() {
 	if err != nil {
 		log.Fatalf("cmafposter: %v", err)
 	}
+	// One base instant for every track and every destination, so the tracks stay
+	// in sync with each other and the two nodes receive the same bytes.
+	base := int64(0)
+	if *wallclock {
+		base = wallclockBase()
+		log.Printf("cmafposter: counting decode times from %d seconds since the epoch", base)
+	}
+
 	log.Printf("cmafposter: %d tracks from %s, posting %s to %s",
-		len(tracks), *fixture, *shape, *url)
+		len(tracks), *fixture, *shape, strings.Join(urls, " and "))
 
 	var posting sync.WaitGroup
-	for i := range tracks {
-		posting.Add(1)
-		go func(track fixtureTrack, first bool) {
-			defer posting.Done()
-			// One connection per track, which is §6.2 item 8's SHOULD, and
-			// what makes a track's own failure its own.
-			feed := feeder{
-				base:          strings.TrimSuffix(*url, "/") + "/" + track.Name,
-				track:         track,
-				shape:         *shape,
-				auth:          *auth,
-				loops:         *loops,
-				pace:          *pace,
-				oversizeAt:    0,
-				oversizeBytes: *oversizeBytes,
-			}
-			if first {
-				feed.oversizeAt = *oversize
-			}
-			if err := feed.run(); err != nil {
-				log.Printf("cmafposter: track %s: %v", track.Name, err)
-			}
-		}(tracks[i], i == 0)
+	for _, url := range urls {
+		for i := range tracks {
+			posting.Add(1)
+			go func(url string, track fixtureTrack, first bool) {
+				defer posting.Done()
+				// One connection per track per destination, which is §6.2
+				// item 8's SHOULD, and what makes a track's own failure its
+				// own.
+				feed := feeder{
+					base:          strings.TrimSuffix(url, "/") + "/" + track.Name,
+					track:         track,
+					shape:         *shape,
+					auth:          *auth,
+					loops:         *loops,
+					pace:          *pace,
+					from:          uint64(base) * uint64(track.Timescale),
+					oversizeAt:    0,
+					oversizeBytes: *oversizeBytes,
+				}
+				if first {
+					feed.oversizeAt = *oversize
+				}
+				if err := feed.run(); err != nil {
+					log.Printf("cmafposter: %s track %s: %v", url, track.Name, err)
+				}
+			}(url, tracks[i], i == 0)
+		}
 	}
 	posting.Wait()
 }
@@ -322,6 +363,25 @@ func oversizeFragment(body []byte, size int) ([]byte, error) {
 }
 
 // feeder posts one track.
+// wallclockBase is the instant the wall-clock mode counts from: now, floored to
+// a multiple of wallclockAlign seconds.
+//
+// **Why it has to be aligned at all.** On the inherited anchor a fragment's grid
+// position is its own tfdt over d, and the door refuses a *video* boundary that
+// is not a whole multiple of d (ingest.RefusedOffGrid) — rightly, since no
+// anchor can place one. An unaligned base would shift every boundary off the
+// grid by the same residue and the video track would be refused fragment by
+// fragment.
+//
+// Eight seconds, which is a multiple of the fixture's own four-second loop and
+// of any 1, 2, 4 or 8 second grid. A channel with a six-second grid would need a
+// different alignment; this is a lane feeder and not an encoder, and the
+// scenarios it feeds are all on 2 s.
+func wallclockBase() int64 {
+	const wallclockAlign = 8
+	return time.Now().Unix() / wallclockAlign * wallclockAlign
+}
+
 type feeder struct {
 	base          string
 	track         fixtureTrack
@@ -331,6 +391,11 @@ type feeder struct {
 	pace          bool
 	oversizeAt    int
 	oversizeBytes int
+
+	// from is added to every decode time this track posts, in the track's own
+	// timescale: zero for the fixture's own timeline, and the wall clock for an
+	// encoder feeding the inherited anchor (see wallclockBase).
+	from uint64
 }
 
 // maxFeederAttempts bounds the reconnects one track will make.
@@ -473,7 +538,7 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 	count := len(f.track.Fragments)
 	for index := from; f.loops == 0 || index < f.loops*count; index++ {
 		original := f.track.Fragments[index%count]
-		body, err := shiftDecodeTime(original, uint64(index/count)*f.track.Duration)
+		body, err := shiftDecodeTime(original, f.from+uint64(index/count)*f.track.Duration)
 		if err != nil {
 			return index, err
 		}

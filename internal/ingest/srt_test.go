@@ -81,6 +81,17 @@ func TestParseStreamIDNamesOneChannelAndOneInput(t *testing.T) {
 		"a wrapper with no resource pair": {
 			in: "#!::m=publish", refused: errStreamIDShape,
 		},
+		// The twelve bytes FuzzParseStreamID found: the resource resolves to
+		// the access-control marker itself, so the route's own rendering would
+		// re-parse as a wrapper rather than as this route. Asserted by name
+		// here as well as by its committed seed, because a seed says "this
+		// input is handled" and this says which rule handles it.
+		"an id whose resource is itself the syntax marker": {
+			in: "#!::r=#!::/0", refused: errStreamIDAmbiguous,
+		},
+		"a bare id that begins with the syntax marker": {
+			in: "#!::/0", refused: errStreamIDShape,
+		},
 		"an id with an empty channel": {in: "/hi", refused: errStreamIDShape},
 		"an id with an empty input":   {in: "ladder/", refused: errStreamIDShape},
 		"an id naming three things":   {in: "ladder/hi/extra", refused: errStreamIDShape},
@@ -269,6 +280,7 @@ func (r *countingReport) Dropped(edge string, n int) {
 func (r *countingReport) QueueDepth(string, int)                                              {}
 func (r *countingReport) Reordered(string, int)                                               {}
 func (r *countingReport) IngestJitter(string, time.Duration)                                  {}
+func (r *countingReport) InputActive(string, bool)                                            {}
 func (r *countingReport) IngestRate(string, float64, float64, time.Time)                      { r.rates++ }
 func (r *countingReport) FormatChanged(api.TrackID, int)                                      {}
 func (r *countingReport) ServiceObserved(uint16, string, string, time.Time)                   {}
@@ -1088,6 +1100,36 @@ func awaitEvent(t *testing.T, events <-chan api.SourceEvent, want api.SourceEven
 			}
 		case <-deadline:
 			t.Fatalf("no %s arrived", want)
+		}
+	}
+}
+
+// TestEveryRouteThisParserAcceptsItsRendererCanReproduce is FuzzParseStreamID's
+// round-trip property as a plain test, over the shapes that reach it.
+//
+// The fuzz target owns the general case; this owns the regression. The property
+// is the one that makes the routing key trustworthy: SRTRoute.String() keys the
+// door's route table and is what a log line, a SourceEvent.Detail and
+// api.SourceInfo.Endpoint render, so a route whose rendering this parser
+// resolves differently would be a route the door and the operator disagree
+// about.
+func TestEveryRouteThisParserAcceptsItsRendererCanReproduce(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{
+		"ladder/hi", "#!::r=ladder/hi", "#!::m=publish,r=ladder/hi,u=camera",
+		"news/mid", "#x/y", "a,r=b/c", "ladder/hi-2", "#!::r=a/b",
+		// The twelve bytes the fuzzer found, and its neighbours: each is either
+		// refused or round-trips, and never accepted-and-unrenderable.
+		"#!::r=#!::/0", "#!::/0", "#!::r=#!::x/0", "#!::r=/0",
+	} {
+		route, err := parseStreamID(raw)
+		if err != nil {
+			continue
+		}
+		again, reErr := parseStreamID(route.String())
+		if reErr != nil || again != route {
+			t.Errorf("parseStreamID(%q) = %s, which re-parses to %s, %v", raw, route, again, reErr)
 		}
 	}
 }

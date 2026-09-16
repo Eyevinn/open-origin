@@ -177,6 +177,12 @@ var (
 	errStreamIDTooLong = errors.New("ingest: the streamid is longer than the protocol permits")
 	errStreamIDControl = errors.New("ingest: the streamid carries a control character")
 	errStreamIDShape   = errors.New("ingest: the streamid does not name one channel and one input")
+
+	// errStreamIDAmbiguous is a route this parser would accept and its own
+	// renderer could not reproduce. FuzzParseStreamID found it in twelve
+	// bytes — see parseStreamID's round-trip paragraph.
+	errStreamIDAmbiguous = errors.New(
+		"ingest: the streamid names a route whose own rendering is the access-control syntax")
 )
 
 // The refusals the route lookup and the admission checks produce.
@@ -250,6 +256,31 @@ func parseStreamID(raw string) (SRTRoute, error) {
 				break
 			}
 		}
+	}
+
+	// A route this parser accepts has to be one its own renderer can reproduce,
+	// and that is not a tidiness rule: SRTRoute.String() is what keys the
+	// door's route table, what goes into a log line and into a
+	// SourceEvent.Detail, and what api.SourceInfo.Endpoint renders. If a route
+	// read off the wire renders to a string this parser resolves differently,
+	// the routing key and the rendered key stop being the same string — which
+	// is exactly the property the control-character rule above exists to keep.
+	//
+	// One shape breaks it, and FuzzParseStreamID found it in twelve bytes:
+	// "#!::r=#!::/0" resolves its resource to "#!::/0", whose channel is the
+	// access-control marker itself — and "#!::/0" re-parsed is read as a
+	// wrapper with no r= pair, so it is refused. Refusing it here is refusing
+	// the parser's side, which is the right side: the streamid is a wire string
+	// the *encoder* types, so this function's acceptance set is the contract,
+	// and a renderer that escaped instead would be inventing an encoding no
+	// encoder knows how to type.
+	//
+	// The check is on the resource rather than on the rendering, so it costs
+	// one prefix comparison rather than a second parse, and it is equivalent:
+	// a resource begins with the marker exactly when the channel half does,
+	// because the marker carries no separator.
+	if strings.HasPrefix(resource, srtStreamIDPrefix) {
+		return SRTRoute{}, fmt.Errorf("%w: %q", errStreamIDAmbiguous, resource)
 	}
 
 	channel, input, split := strings.Cut(resource, "/")

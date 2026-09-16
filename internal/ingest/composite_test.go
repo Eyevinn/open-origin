@@ -447,6 +447,7 @@ type recordingReporter struct {
 	drops    map[string]int
 	depths   map[string]int
 	jitter   map[string]time.Duration
+	active   map[string]bool
 	rates    map[string]rateReading
 	formats  map[api.TrackID]int
 	reorders map[string]int
@@ -503,6 +504,17 @@ func (r *recordingReporter) QueueDepth(edge string, depth int) {
 	if depth > r.depths[edge] {
 		r.depths[edge] = depth
 	}
+}
+
+// active is the last fluxpackr_input_active reading per input, which is how the
+// redundancy tests read the gauge without a registry.
+func (r *recordingReporter) InputActive(input string, active bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active == nil {
+		r.active = map[string]bool{}
+	}
+	r.active[input] = active
 }
 
 func (r *recordingReporter) IngestJitter(input string, jitter time.Duration) {

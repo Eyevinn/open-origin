@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortmplib/pkg/codecs"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
@@ -169,6 +171,10 @@ type ertmpRigOptions struct {
 	capture       *ertmpLogCapture
 	tls           bool
 	packageRoutes bool
+
+	// limits are the door's bounds. The zero value is no limit, which is what
+	// every test that is not about a bound wants.
+	limits Limits
 }
 
 func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
@@ -198,6 +204,7 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 		Keys: func() []ERTMPKey {
 			return []ERTMPKey{{Channel: channel, Input: "main", App: o.app, Key: []byte(o.key)}}
 		},
+		Limits: o.limits,
 		Clock:  clock,
 		Report: refusals,
 		Logger: logger,
@@ -1161,4 +1168,223 @@ func TestTheDoorsConnectionBoundRefusesAndIsCountedByTheLimiter(t *testing.T) {
 	}
 	t.Fatalf("the door counted %v, want a %s refusal past its bound of one",
 		refusals.counted(), RefusedConnections)
+}
+
+// The door's byte bound is the parser bound of AD-9, and it is wired to the
+// bytes this transport actually reads (#163's limit-case table found it wired to
+// nothing).
+//
+// **The refusal has to happen before the parse, which is why it is a reader and
+// not a check.** The cost this bound protects is the cost of parsing — a
+// publisher sending faster than its declared bitrate spends this node's CPU in
+// gortmplib's message reader, not on the wire — so a bound applied after a
+// message was decoded would be a bound that pays the cost it exists to refuse.
+// It sits between the socket and ServerConn's own reader, which is the same
+// place srt.go puts it (before the demux and before the meter) and the same
+// place cmafingest.go's budgetReader does.
+//
+// The clock is scripted and never advances, so the token bucket never refills:
+// exactly BytesPerSecond bytes pass and the next read is refused. That makes
+// these two tests arithmetic rather than timing, which is the only way a rate
+// bound is worth asserting in a unit test at all.
+
+// TestAPublisherOverTheDoorsByteBoundIsCutOffBeforeItIsParsed is the over case.
+//
+// A kilobyte does not cover the RTMP handshake, so the refusal lands during it
+// and no publisher is ever routed — which is the strongest form of "the bytes
+// never reached the producer": there was no producer, so no callback could have
+// fired.
+func TestAPublisherOverTheDoorsByteBoundIsCutOffBeforeItIsParsed(t *testing.T) {
+	rig := newERTMPRigWith(t, ertmpRigOptions{
+		app: "live", key: "the-key", republish: "refuse",
+		tracks: []demux.TrackBinding{{ID: videoTrack, Kind: demux.KindVideo}},
+		limits: Limits{BytesPerSecond: 1024},
+	})
+
+	if err := publishERTMP(t, rig.listener.Addr(), "live", "the-key",
+		ertmpFeed{frames: 100, stepMS: 40}); err == nil {
+		t.Error("a publisher over the door's byte bound completed its publish")
+	}
+
+	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedBytes)
+
+	// No publisher reached the branch, so nothing could have been mapped into a
+	// MediaUnit: the refusal is upstream of OnDataH26x by construction and not
+	// by a check somebody has to remember.
+	select {
+	case routed := <-rig.route.arrivals:
+		routed.hangUp()
+		t.Fatal("a publisher over the byte bound was routed to an input; the bound is upstream of " +
+			"the parse and a publish that got this far had already been parsed")
+	default:
+	}
+}
+
+// TestAPublisherInsideTheDoorsByteBoundIsAdmitted is the inside case, and it is
+// the half that would catch a bound wired the wrong way round: a reader that
+// refused legitimate traffic, or one that counted the door's own handshake
+// writes against the peer's budget, fails here rather than in production.
+func TestAPublisherInsideTheDoorsByteBoundIsAdmitted(t *testing.T) {
+	rig := newERTMPRigWith(t, ertmpRigOptions{
+		app: "live", key: "the-key", republish: "refuse",
+		tracks: []demux.TrackBinding{
+			{ID: videoTrack, Kind: demux.KindVideo},
+			{ID: audioTrack, Kind: demux.KindAudio},
+		},
+		limits: Limits{BytesPerSecond: 1 << 20},
+	})
+
+	go func() {
+		_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key",
+			ertmpFeed{frames: 100, stepMS: 40, audio: true})
+	}()
+
+	open, err := rig.open(t.Context())
+	if err != nil {
+		t.Fatalf("a publish inside the door's byte bound was not admitted: %v", err)
+	}
+	defer func() { _ = open.close() }()
+
+	units := drainERTMP(t, open, 20)
+	if len(units) < 20 {
+		t.Fatalf("a publish inside the bound produced %d units", len(units))
+	}
+	for _, counted := range rig.refusals.counted() {
+		if counted == "ertmp/"+RefusedBytes {
+			t.Errorf("a publish inside the door's byte bound was refused: %v", rig.refusals.counted())
+		}
+	}
+}
+
+// ertmpUncarriableASC is the AudioSpecificConfig #177 taught internal/paramsets
+// to refuse: two bytes, object type 2 (AAC-LC) at 48 kHz with **channel
+// configuration 0**, which says "the channel layout is in the bitstream" and is
+// therefore a layout this build's audio cannot describe.
+//
+// The same two bytes are #177's own committed fuzz seed
+// (internal/paramsets/testdata/fuzz/FuzzParamSets/aac-asc-with-no-channel-configuration),
+// and mediacommon round-trips them exactly — Unmarshal gives ChannelCount 0 and
+// Marshal gives the two bytes back — so this is what an encoder sending it puts
+// on the wire and not an approximation of it.
+func ertmpUncarriableASC() *mpeg4audio.AudioSpecificConfig {
+	return &mpeg4audio.AudioSpecificConfig{
+		Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 48000, ChannelCount: 0,
+	}
+}
+
+// A sequence header internal/paramsets refuses is counted, not merely dropped
+// (#178).
+//
+// The connection was always closed correctly: the error travelled bind →
+// newERTMPProducer → awaitERTMPPublisher, which hangs up and releases the route.
+// What was missing is the accounting — publisher.refuse is the only path that
+// moves fluxpackr_ingest_refusals_total, and none of these three returns called
+// it. An operator whose encoder sent HE-AAC saw the publish drop with no counter
+// and no line saying why, which is the failure mode a door refusing by name
+// exists to prevent.
+//
+// All three are asserted and not only the audio one #177 created, because the
+// shape is the same in all three and a fix that counted one of them would leave
+// the other two exactly as quiet.
+func TestASequenceHeaderTheReaderRefusesIsCountedAtTheTrackGate(t *testing.T) {
+	for _, no := range []struct {
+		what  string
+		codec codecs.Codec
+		names string
+	}{
+		{
+			what:  "an AAC config with no channel configuration",
+			codec: &codecs.MPEG4Audio{Config: ertmpUncarriableASC()},
+			names: "mp4a",
+		},
+		{
+			what:  "an SPS no reader can size a picture from",
+			codec: &codecs.H264{SPS: []byte{0x67, 0x00, 0x00}, PPS: ertmpTestPPS},
+			names: "avc1",
+		},
+		{
+			what:  "an HEVC sequence header with no VPS",
+			codec: &codecs.H265{SPS: []byte{0x42, 0x01}, PPS: []byte{0x44, 0x01}},
+			names: "hvc1",
+		},
+	} {
+		t.Run(no.what, func(t *testing.T) {
+			producer, counted := ertmpTrackGate(t)
+			err := producer.bind([]*gortmplib.Track{{Codec: no.codec}})
+			if err == nil {
+				t.Fatalf("%s was admitted", no.what)
+			}
+			// The reader's own words reach the caller: an operator reading this
+			// has to be able to act on it, and "the sequence header is bad" is
+			// not something anyone can act on.
+			if !strings.Contains(err.Error(), "sequence header") {
+				t.Errorf("the refusal is %q and does not say it is about the sequence header", err)
+			}
+			if got := counted(); len(got) != 1 || got[0] != "ertmp/"+RefusedUnsupportedCodec {
+				t.Errorf("%s counted %v, want one %s — the connection was always dropped; the "+
+					"counter is what was missing (#178)", no.what, got, RefusedUnsupportedCodec)
+			}
+		})
+	}
+}
+
+// And at the door, end to end: the publish is refused, counted, and no producer
+// is ever built — so nothing downstream of the gate saw the track.
+//
+// **The publisher is routed, and it has to be.** The track gate is behind the
+// handshake and runs on the *branch's* goroutine, inside newERTMPProducer, so
+// the door's job is to hand the connection over and the refusal happens after
+// it. What must never exist is a producer: the dial returns an error, so there
+// is no session, no callback is ever wired, and no MediaUnit can be mapped.
+// That is the assertion below, and it is the honest one for this gate — a test
+// that demanded the publisher never reach the branch would be asserting that
+// gate two is gate one.
+//
+// Audio only, because the audio config is the subject and a video track would
+// only add a second thing that could refuse first.
+func TestAPublisherWhoseAudioConfigTheReaderRefusesIsCountedAndNeverRouted(t *testing.T) {
+	rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
+		{ID: audioTrack, Kind: demux.KindAudio},
+	})
+
+	go func() {
+		target, err := url.Parse("rtmp://" + rig.listener.Addr().String() + "/live#the-key")
+		if err != nil {
+			return
+		}
+		client := &gortmplib.Client{URL: target, Publish: true}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := client.Initialize(ctx); err != nil {
+			return
+		}
+		defer client.Close()
+
+		audio := &gortmplib.Track{Codec: &codecs.MPEG4Audio{Config: ertmpUncarriableASC()}}
+		writer := &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{audio}}
+		if err := writer.Initialize(); err != nil {
+			return
+		}
+		// Four seconds of frames, which is twice gortmplib's analyze period, so
+		// the reader reaches its tracks and the gate runs at all.
+		for frame := 0; frame < 200; frame++ {
+			at := time.Duration(frame) * 20 * time.Millisecond
+			if err := writer.WriteMPEG4Audio(audio, at, bytes.Repeat([]byte{0x21}, 16)); err != nil {
+				return
+			}
+		}
+	}()
+
+	// The dial is what runs the gate, and it fails: no session, so no producer
+	// and no callback.
+	open, err := rig.open(t.Context())
+	if err == nil {
+		_ = open.close()
+		t.Fatal("a publish whose AudioSpecificConfig no reader here can use produced a session")
+	}
+	if !strings.Contains(err.Error(), "sequence header") {
+		t.Errorf("the dial failed with %q, want the sequence header named", err)
+	}
+
+	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedUnsupportedCodec)
 }

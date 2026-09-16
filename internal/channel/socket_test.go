@@ -164,7 +164,7 @@ func socketConfig(port int) config.ChannelConfig {
 		ChunkDuration:     config.Duration(500 * time.Millisecond),
 		Window:            config.Duration(60 * time.Second),
 		StartPolicy:       "strict",
-		AnchorSource:      config.SupportedAnchorSource,
+		AnchorSource:      config.AnchorArrivalTime,
 		Inputs: map[string]config.Input{
 			"main": {
 				Address: config.Address{Transport: "udp", Host: "127.0.0.1", Port: port},

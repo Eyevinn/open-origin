@@ -12,6 +12,26 @@ package schema
 #Input: {
 	address: #Address
 
+	// role is which half of a hot/standby pair this input is (ING-13,
+	// m3-contribution AD-5). An "active" input carries the channel; a "standby"
+	// is connected, demuxed and metered continuously and its units are
+	// discarded until the arbiter switches to it, so a failover is a decision
+	// and not a connection setup.
+	//
+	// Hot/standby only. Two actives carrying one piece of content is hot/hot —
+	// a per-unit arbitration between two live feeds, with the sequence-number
+	// and timestamp reconciliation that implies — and that is ING-7, not this.
+	// The pairing itself is not stateable here: "a standby's track names must
+	// match exactly one active input's, and the whole video track set" is a
+	// relation between two inputs, which CUE cannot compare at all, so the
+	// loader refuses every other pairing in the operator's words
+	// (checkTrackNames).
+	//
+	// The default is "active", which is what makes this field invisible to
+	// every document that does not use it: a channel with no role anywhere is
+	// N actives, which is the pre-existing meaning of N inputs.
+	role: *"active" | "standby"
+
 	// tracks are the elementary streams this input contributes to the channel's
 	// one track set. Demuxed PIDs are matched to them by kind; an input carrying
 	// two streams of one kind needs the pid selector to disambiguate.

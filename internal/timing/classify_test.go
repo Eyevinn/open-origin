@@ -15,6 +15,12 @@ import (
 
 var classifyPolicy = api.ClassificationPolicy{DriftTolerance: 0, Debounce: 3}
 
+// inbandPolicy is classifyPolicy with PKG-1's other carriage, and it is the
+// only difference between the rows it appears in and the rows above them: the
+// parameter sets are not in the init, so an epoch stops being definitive on its
+// own (m3-contribution AD-8).
+var inbandPolicy = api.ClassificationPolicy{DriftTolerance: 0, Debounce: 3, InbandParamSets: true}
+
 func TestTheClassifyDecisionTableIsAGolden(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -137,6 +143,47 @@ func TestTheClassifyDecisionTableIsAGolden(t *testing.T) {
 			locked: lockedRate{sourceTimescale: 90000, rate: api.Rational{Num: 25, Den: 1}},
 		},
 		{
+			// The rows the carriage adds, all four with policy.InbandParamSets
+			// set, so every row above stays exactly what it was — every channel
+			// that says nothing about carriage is out-of-band and reaches none of
+			// these four.
+			//
+			// The first pair is the whole change. Out-of-band, a held run carrying
+			// an epoch is reconfigure the instant it is seen, whatever its timing
+			// says and before debounce applies — that is the row three above.
+			// Inband, the sets are not in the init, so the epoch decides nothing
+			// here: this run's steps disagree, so its timing says no boundary, and
+			// the epoch it carries makes that Absorbed rather than Concealed.
+			name:   "an inband epoch on a run whose steps disagree is absorbed",
+			held:   []api.MediaUnit{unit(1000), unitWithParamSets(1600), unit(1900)},
+			policy: inbandPolicy,
+		},
+		{
+			// Still undecided below debounce, which is the half that makes the
+			// gate a gate rather than a second shortcut: an inband epoch does not
+			// short-circuit to anything, so a run too short to judge is judged
+			// later rather than absorbed early.
+			name:   "an inband epoch below debounce is still undecided",
+			held:   []api.MediaUnit{unitWithParamSets(1000)},
+			policy: inbandPolicy,
+		},
+		{
+			// And an inband epoch inside a run that *does* corroborate a shift is
+			// the shift, not an absorption. Absorbing this would lose a real
+			// discontinuity because the unit that carried it happened to restate a
+			// parameter set — the one way the fourth response could do harm.
+			name:   "an inband epoch inside a corroborated shift still reanchors",
+			held:   []api.MediaUnit{unit(1000), unitWithParamSets(1600), unit(2200)},
+			policy: inbandPolicy,
+		},
+		{
+			// An inband run carrying no epoch is untouched by the carriage: the
+			// gate reads the epoch and the carriage together or neither.
+			name:   "an inband run with no epoch is concealed exactly as out-of-band",
+			held:   []api.MediaUnit{unit(1000), unit(1600), unit(1900)},
+			policy: inbandPolicy,
+		},
+		{
 			// And the tolerance is not slack: a run swinging seventeen
 			// milliseconds is not a constant frame rate at any quantisation,
 			// and it is concealed with a Configuration open exactly as it is
@@ -177,9 +224,10 @@ func TestDebounceExpiryIsWhenTheVerdictCanFirstBeReanchored(t *testing.T) {
 	}
 }
 
-// TestAParamsetEpochShortCircuitsDebounce: M1 never absorbs an inband change,
-// so it is decided the moment it is seen — even a debounce that would never
-// otherwise expire (Debounce larger than the run) must not hold it back.
+// TestAParamsetEpochShortCircuitsDebounce: under out-of-band carriage the sets
+// are in the init, so a change to them is decided the moment it is seen — even
+// a debounce that would never otherwise expire (Debounce larger than the run)
+// must not hold it back.
 func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
 	policy := api.ClassificationPolicy{Debounce: 100}
 	held := []api.MediaUnit{unitWithParamSets(1000)}
@@ -189,9 +237,61 @@ func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
 	}
 }
 
-func TestAParamsetChangeIsNeverAbsorbedInband(t *testing.T) {
-	if got := classify([]api.MediaUnit{unitWithParamSets(1000)}, classifyPolicy, lockedRate{}); got != VerdictReconfigured {
-		t.Errorf("M1 paramset change = %s, want reconfigure", got)
+// TestTheCarriageDecidesWhetherAnEpochIsDefinitive is the gate, both ways, on
+// one held run. It is the whole of what this task changed in classify: the same
+// units and the same evidence reach two different verdicts because of one bool
+// the Configuration published (PKG-1, m3-contribution AD-8).
+//
+// Out-of-band is asserted first and it is the default: the sets are in the
+// init, so the epoch is the boundary and nothing about the run's timing can
+// change that.
+func TestTheCarriageDecidesWhetherAnEpochIsDefinitive(t *testing.T) {
+	// Steps that disagree, so the timing on its own says no boundary. The only
+	// difference between the two calls is the carriage.
+	held := []api.MediaUnit{unit(1000), unitWithParamSets(1600), unit(1900)}
+
+	if got := classify(held, classifyPolicy, lockedRate{}); got != VerdictReconfigured {
+		t.Errorf("an out-of-band epoch = %s, want reconfigure; the sets are in the init, "+
+			"so a change to them is a change to the init", got)
+	}
+	if got := classify(held, inbandPolicy, lockedRate{}); got != VerdictAbsorbed {
+		t.Errorf("an inband epoch on an uncorroborated run = %s, want absorb; the sets are not "+
+			"in the init, so what the epoch costs is the sink's to decide", got)
+	}
+
+	// The clause that keeps the fourth response from losing a discontinuity: an
+	// inband epoch inside a run that does corroborate a shift is the shift.
+	shifting := []api.MediaUnit{unit(1000), unitWithParamSets(1600), unit(2200)}
+	if got := classify(shifting, inbandPolicy, lockedRate{}); got != VerdictReanchored {
+		t.Errorf("an inband epoch inside a corroborated shift = %s, want re-anchor; absorbing it "+
+			"would lose a real break because the unit carrying it restated a parameter set", got)
+	}
+
+	// And the gate reads the epoch and the carriage together: an inband run
+	// with no epoch is what it always was.
+	plain := []api.MediaUnit{unit(1000), unit(1600), unit(1900)}
+	if got := classify(plain, inbandPolicy, lockedRate{}); got != VerdictConcealed {
+		t.Errorf("an inband run with no epoch = %s, want concealed", got)
+	}
+}
+
+// TestEveryVerdictRendersItsOwnWord is the vocabulary MON-12 asks for, as a
+// closed set: a verdict added without a String arm renders as "unknown" and
+// reaches a golden as one, which is the shape of a silent label.
+func TestEveryVerdictRendersItsOwnWord(t *testing.T) {
+	seen := map[string]Verdict{}
+	for _, verdict := range []Verdict{
+		VerdictUndecided, VerdictConcealed, VerdictReanchored,
+		VerdictReconfigured, VerdictRerated, VerdictAbsorbed,
+	} {
+		word := verdict.String()
+		if word == "unknown" {
+			t.Errorf("verdict %d renders as %q; add its arm to String", verdict, word)
+		}
+		if other, taken := seen[word]; taken {
+			t.Errorf("verdicts %d and %d both render as %q", other, verdict, word)
+		}
+		seen[word] = verdict
 	}
 }
 

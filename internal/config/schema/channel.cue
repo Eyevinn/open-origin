@@ -105,6 +105,32 @@ import "time"
 	// validation error rather than a silent fallback.
 	anchorSource: *"arrival-time" | "cmaf-ingest-tfdt" | "temi" | "smpte-timecode" | "coordinated-external"
 
+	// carriage is where the channel's video parameter sets travel, and it is
+	// PKG-1's codec-choice policy as one word per channel rather than as a
+	// build-wide preference.
+	//
+	// "out-of-band" writes avc1 and hvc1: the sets live in the avcC and hvcC of
+	// the sample entry, out of the sample band, and never between the access
+	// units. It is the default because it is the encrypted/FairPlay/Safari path
+	// PKG-1 requires — those players read the decoder configuration and some of
+	// them read nothing else.
+	//
+	// "inband" writes avc3 and hev1 with no parameter sets required in the
+	// decoder configuration: the sets ride in every sync sample instead, so an
+	// encoder that re-emits SPS/PPS on a bitrate adjustment costs no new
+	// Configuration when nothing init-defining changed (TIME-6,
+	// m3-contribution AD-8). It is the resilient-live path, for contribution
+	// feeds from publishers that restate their parameter sets.
+	//
+	// The rule this schema cannot yet enforce: "inband" must be refused for a
+	// channel that encrypts its content, because that is exactly the path
+	// PKG-1 reserves avc1/hvc1 for. There is no encryption field in this
+	// configuration to key the refusal on — SRT's passphrase is a door's
+	// encryption and not the content's — so the rule is stated here and the
+	// loader refusal is owed to the DRM epic, which is the milestone that
+	// introduces the field it has to read.
+	carriage: *"out-of-band" | "inband"
+
 	// filler is the always-on-channel policy (GEN-7, GEN-1, GEN-8): how long a
 	// track may be silent before slate stands in for it, what that slate looks
 	// like, and what the packager does with a GOP that arrived broken.
@@ -124,6 +150,27 @@ import "time"
 		// default is a multiple of it — see #Filler._grid.
 		_grid: segmentDuration
 	}
+
+	// switchBack is what the redundancy arbiter does once a failed active input
+	// is healthy again (ING-13, m3-contribution AD-5). "manual" stays on the
+	// standby until an operator says otherwise, which is what an operator who
+	// wants to look at the failed leg before trusting it again wants.
+	// "preferred" returns to the active as soon as it has been healthy for the
+	// filler hysteresis window.
+	//
+	// The window is filler.hysteresis and not a knob of its own. It is already
+	// "how long real media must be sustained before a recovery is believed" and
+	// "the minimum spacing between one subject's transitions", in both
+	// directions, and a switch-back is exactly that question asked about an
+	// input instead of a track — so a second threshold would be a second
+	// answer, and an operator would have to know which of them held a given
+	// return (internal/loss, Settled).
+	//
+	// The default is "manual" for the reason republish's is "refuse": a
+	// failover has already moved an audience once, and moving it back
+	// unattended on the strength of a threshold is the flapping the hysteresis
+	// exists to prevent, one level up.
+	switchBack: *"manual" | "preferred"
 
 	// Positivity of the durations above, and the relation between chunkDuration
 	// and segmentDuration — a chunk target longer than a segment can never be

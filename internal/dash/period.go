@@ -46,6 +46,16 @@ type periodSpan struct {
 	// two into one field is what a first attempt did here, and it moved every
 	// listed run back to the epoch.
 	start int64
+
+	// takeover reports whether this Period's start is a handover *from* an
+	// earlier Configuration rather than the grid origin. It is the one fact
+	// only the whole chain can state and the document cannot: the Periods kept
+	// are a suffix of the chain, so once the oldest has left the window the
+	// document's own first Period looks exactly like a channel's first one.
+	// @minimumUpdatePeriod is shortened around a takeover, so reading it off
+	// the document would stop shortening for the Configuration whose handover
+	// it was the moment its predecessor was dropped.
+	takeover bool
 }
 
 // periods projects the document's Periods from the events, oldest first, ending
@@ -65,8 +75,10 @@ type periodSpan struct {
 func periods(in api.ManifestInput, lock api.TimingLock, now time.Time) []periodSpan {
 	chain := timing.ConfigChain(in, lock, now)
 	spans := make([]periodSpan, 0, len(chain))
-	for _, span := range chain {
-		spans = append(spans, periodSpan{ConfigSpan: span, start: span.Handover})
+	for i, span := range chain {
+		spans = append(spans, periodSpan{
+			ConfigSpan: span, start: span.Handover, takeover: i > 0,
+		})
 	}
 	if len(spans) > 0 {
 		spans[0].start = 0

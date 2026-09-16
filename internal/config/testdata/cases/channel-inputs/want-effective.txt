@@ -60,6 +60,7 @@ channels: news: {
 				kind:      "video"
 				bandwidth: 5000000
 			}]
+			role: "active"
 		}
 		lo: {
 			address: {
@@ -74,6 +75,7 @@ channels: news: {
 				bandwidth: 1200000
 				codec:     "avc"
 			}]
+			role: "active"
 		}
 		aud: {
 			address: {
@@ -88,6 +90,7 @@ channels: news: {
 				language:  "sv"
 				pid:       257
 			}]
+			role: "active"
 		}
 	}
 	segmentDuration:   "4s"
@@ -96,6 +99,7 @@ channels: news: {
 	heartbeatInterval: "5s"
 	startPolicy:       "strict"
 	anchorSource:      "arrival-time"
+	carriage:          "out-of-band"
 	filler: {
 		lossTimeout: "8s"
 		hysteresis:  "5s"
@@ -107,4 +111,5 @@ channels: news: {
 		}
 		gopPolicy: "pad"
 	}
+	switchBack: "manual"
 }

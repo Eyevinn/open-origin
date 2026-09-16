@@ -272,7 +272,8 @@ type InitRef struct {
 //
 // Designed against: DEMUX-10 (the detection this parameterizes), TIME-8
 // (re-anchor threshold), HA-4 (the policy is adopted, not locally configured),
-// MEDIA-4 (a reconfigure decision is a Configuration boundary).
+// MEDIA-4 (a reconfigure decision is a Configuration boundary), PKG-1 (the
+// carriage that decides whether an epoch is definitive at all).
 type ClassificationPolicy struct {
 	// DriftTolerance is how far inbound timing may drift from the grid before
 	// the break stops being concealable.
@@ -282,6 +283,32 @@ type ClassificationPolicy struct {
 	// required before the break is acted on, so one late packet does not end an
 	// Interval.
 	Debounce int `json:"debounce"`
+
+	// InbandParamSets is the channel's parameter-set carriage, and it belongs
+	// in this struct rather than beside it because it changes a classification.
+	//
+	// Under out-of-band carriage — false, the zero value, and every
+	// Configuration opened before this field existed — the parameter sets are
+	// in the init, so any change to them is a change to the init and therefore
+	// a new Configuration, decided the instant an epoch is seen and never
+	// debounced. Under inband carriage the init does not carry them, so an
+	// epoch is no longer definitive on its own: what decides is whether it
+	// altered an init-defining field, and a change that altered none is
+	// absorbed (PKG-1's codec-choice policy, TIME-6, ADR-0004).
+	//
+	// It rides here for the reason the two thresholds do. A verdict has to be
+	// the same on every node, and a follower replaying the log has this
+	// Configuration's policy and nothing of the leader's local configuration
+	// (HA-4) — so a carriage read from each node's own document is precisely
+	// the thing that would let two correctly configured nodes disagree about
+	// whether a Configuration ended.
+	// omitempty, and not for brevity: a false value is the carriage every
+	// event this project has ever appended was opened with, so omitting it
+	// keeps the serialised bytes of an out-of-band ConfigurationOpened exactly
+	// what they were — the timeline is the durable record two nodes compare
+	// (HA-4, ARC-3), and a field that appeared in every historical event's JSON
+	// would be a change to bytes already on disk.
+	InbandParamSets bool `json:"inbandParamSets,omitempty"`
 }
 
 // TimingAnchor is the map from an Interval's inbound media PTS onto the

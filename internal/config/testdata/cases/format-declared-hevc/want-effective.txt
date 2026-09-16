@@ -68,12 +68,14 @@ channels: news: {
 			bandwidth: 128000
 			channels:  2
 		}]
+		role: "active"
 	}
 	heartbeatInterval: "5s"
 	chunkDuration:     "500ms"
 	window:            "60s"
 	startPolicy:       "strict"
 	anchorSource:      "arrival-time"
+	carriage:          "out-of-band"
 	filler: {
 		lossTimeout: "4s"
 		hysteresis:  "5s"
@@ -85,4 +87,5 @@ channels: news: {
 		}
 		gopPolicy: "pad"
 	}
+	switchBack: "manual"
 }

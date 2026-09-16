@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.anchorSource: "cmaf-ingest-tfdt" builds the channel's grid from frameRate before the first fragment arrives and estimates nothing from the stream, so this channel must declare the whole of its media format — frameRate, and every track's resolution or channels, which is all or nothing; declare it, or use "arrival-time"

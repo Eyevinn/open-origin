@@ -22,6 +22,7 @@ import (
 	"github.com/Eyevinn/mp4ff/hevc"
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -112,8 +113,10 @@ import (
 //	412 Precondition Fail  a fragment before the track's CMAF header
 //	                       (§5.3 item 5c, "missing or incorrect initialization
 //	                       fragment").
-//	415 Unsupported Media  a codec this build does not package
-//	                       (§5.3 item 5b).
+//	415 Unsupported Media  a codec this build does not package, or one it
+//	                       packages carrying values it cannot describe — an
+//	                       audio layout outside mono and stereo, a coded size
+//	                       that does not fit its fields (§5.3 item 5b).
 //	429 Too Many Requests  a door limit (AD-9's limiter). Not a condition the
 //	                       document has a code for, so RFC 6585 §4's is used:
 //	                       400 would send a conforming source into §5.3 item 2's
@@ -191,14 +194,33 @@ import (
 // this file's rescaleTicks and the stage's one-value-per-channel constraint, in
 // that order, and it is a change in internal/timing.
 //
-// # What this task is not
+// # The grid, and the two refusals a channel on an inherited timeline needs
 //
-// The anchor half is #159's and none of it is here. An off-grid fragment
-// boundary is **accepted** by this receiver and anchored by arrival time like
-// every other input on this node, because CompositeOptions carries no segment
-// duration and this branch therefore cannot know the channel's grid (AD-6, and
-// the epic's own correction to it). #159 deletes this paragraph along with the
-// comment at acceptOffGrid.
+// A channel whose anchorSource is cmaf-ingest-tfdt takes its grid position from
+// the fragment's own tfdt — the position is tfdt / d exactly, in the delivered
+// timescale — and the encoder therefore owns the numbering (ING-14,
+// m3-contribution AD-6). That buys two obligations on this door, both of them
+// checks nothing downstream can make:
+//
+//  1. **A video fragment whose boundary is not a multiple of d is refused**
+//     (RefusedOffGrid). No anchor can place it: timing.InheritedSegment is the
+//     one division both this door and the anchor read, so a boundary this door
+//     takes is one the anchor can place. Re-fragmenting it to fit would be
+//     re-timing (PKG-6), so the fragment is dropped whole and the channel keeps
+//     running. Audio is exempt by arithmetic and not by choice — an AAC frame
+//     at 48 kHz never lands on a 2 s boundary (93.75 frames in), which is the
+//     same fact TIME-4 states from the packaging side.
+//  2. **A fragment whose first sample is not a sync sample is refused on a
+//     video track** (RefusedNotSyncStart). On an inherited timeline the stage
+//     estimates nothing, so it locks no IDR cadence — and PKG-6's checkGOP and
+//     checkSegmentStart both return early on a zero cadence, which silently
+//     disables the two checks that would otherwise catch a segment starting on
+//     a non-random-access sample. This door is where that is checked instead.
+//
+// d arrives on CompositeOptions.SegmentDuration, set by internal/channel only
+// for a channel that declared the inherited anchor. Zero states no grid, which
+// is every arrival-time channel: neither check runs, an off-grid boundary costs
+// nothing, and the anchor is snapped from an arrival instant as before.
 
 // TransportCMAFIngest is the transport name, as the schema spells it
 // (input.cue's #Address disjunction).
@@ -282,6 +304,20 @@ const (
 	// RefusedNoInit is a fragment for a track whose CMAF header has not arrived.
 	RefusedNoInit = "no-init"
 
+	// RefusedInitUnpackageable is a CMAF header whose decoder configuration
+	// this build cannot describe: an AudioSpecificConfig outside the audio M1
+	// packages (channel_configuration 0 or above stereo, HE-AAC, a sampling
+	// frequency that does not fit an mp4a sample entry), or a parameter set
+	// whose codec string or coded size internal/paramsets refuses.
+	//
+	// It is a separate reason from RefusedUnsupportedCodec because it is a
+	// different fact about the peer and a different fix: that one is a codec
+	// this build has no packager for at all, and this one is a codec it
+	// packages carrying values it cannot put in a manifest. An operator who
+	// sees this one changes their encoder's audio layout or resolution; an
+	// operator who sees the other one changes codec.
+	RefusedInitUnpackageable = "init-unpackageable"
+
 	// RefusedUnsupportedCodec is an init segment for a codec this build does not
 	// package.
 	RefusedUnsupportedCodec = "unsupported-codec"
@@ -311,6 +347,32 @@ const (
 	// of resident memory and one was killed, with the engine reporting stalls
 	// of several seconds per input on a single worker too.
 	RefusedTooManySamples = "too-many-samples"
+
+	// RefusedOffGrid is a *video* fragment whose boundary is not a multiple of
+	// the channel's segment duration, on a channel that declared the inherited
+	// anchor and therefore told this door what d is.
+	//
+	// It is the encoder's own numbering that is refused and not its media: the
+	// position of a fragment on such a channel is tfdt / d (ING-14), so a
+	// boundary between two positions is a fragment no anchor can place, and
+	// re-fragmenting it is re-timing this packager does not do (PKG-6). The
+	// fragment is dropped whole and the channel keeps running.
+	//
+	// Audio is not held to it, because it arithmetically cannot be: 2 s is
+	// 96000 ticks of 48 kHz and an AAC frame is 1024 samples, so a boundary
+	// falls 93.75 frames in and every audio fragment sits between two
+	// positions (see cmafTrack.units).
+	RefusedOffGrid = "off-grid"
+
+	// RefusedNotSyncStart is a video fragment whose first sample is not a sync
+	// sample, on a channel that declared the inherited anchor.
+	//
+	// A segment can only start on a random-access point. On this path nothing
+	// downstream checks that any more — the stage locks no IDR cadence, so
+	// PKG-6's checkGOP and checkSegmentStart both return early on a zero
+	// cadence — so it is checked here, where the fragment can still be refused
+	// rather than packaged.
+	RefusedNotSyncStart = "not-sync-start"
 )
 
 // maxIngestPath bounds a request path before anything walks it.
@@ -519,7 +581,7 @@ func ingestRefusalStatus(reason string) int {
 		return 405
 	case RefusedNoInit:
 		return 412
-	case RefusedUnsupportedCodec:
+	case RefusedUnsupportedCodec, RefusedInitUnpackageable:
 		return 415
 	case RefusedConnections, RefusedAttempts, RefusedBytes:
 		return 429
@@ -1058,26 +1120,42 @@ const deliveredTimescale = timing.MPEG2TSTimescale
 // whether it was exact.
 //
 // The exactness is returned rather than logged here because the caller knows
-// which track and can say it once (cmafTrack.rescale). It is computed in
-// big.Int-free integer arithmetic on int64: a tfdt is at most 2^64 in the box
-// and this receiver refuses one that does not fit an int64 before it gets here,
-// and value × 90000 for a value inside 2^44 — 194 days at 90 kHz — cannot
-// overflow.
+// which track and can say it once (cmafTrack.rescale).
+//
+// The whole quotient is scaled separately from the remainder rather than
+// multiplying first, and that is not a micro-optimisation: a **wall-clock-based
+// tfdt** is what a conforming contribution encoder for the inherited anchor
+// produces (the position there is tfdt / d, so only a tfdt counted from the
+// grid's own origin puts a channel at the live edge), and that is ~1.6e14 ticks
+// at 90 kHz today. The one-line value × to form overflows an int64 at 48 kHz
+// audio inside the next decade and at 240000 immediately. Splitting keeps every
+// intermediate far inside an int64 and is exactly as exact: the remainder is
+// below `from` by construction, so the residue test is the same test.
 func rescaleTicks(value, from, to int64) (int64, bool) {
 	if from == to {
 		return value, true
 	}
-	product := value * to
-	return product / from, product%from == 0
+	quotient, remainder := value/from, value%from
+	scaled := remainder * to
+	return quotient*to + scaled/from, scaled%from == 0
 }
 
 // maxIngestTicks is the largest decode time this receiver accepts.
 //
-// 2^44 ticks is 194 days at 90 kHz, which is longer than any live channel runs
-// and short enough that value × 90000 stays inside an int64 with eleven bits to
-// spare. A tfdt beyond it is refused rather than wrapped: api.MediaUnit.DTS is
-// an int64 and a wrapped decode time would place a fragment before the epoch.
-const maxIngestTicks = int64(1) << 44
+// 2^52 ticks, which is 1585 years at 90 kHz. A tfdt beyond it is refused rather
+// than wrapped: api.MediaUnit.DTS is an int64, and a wrapped decode time would
+// place a fragment before the epoch.
+//
+// It was 2^44 — 194 days at 90 kHz — on the argument that no live channel runs
+// longer and that value × 90000 then stays inside an int64. The first half was
+// true of a timeline that starts at zero and false of the one ING-14 needs: the
+// inherited anchor numbers a fragment by tfdt / d against a grid whose origin is
+// the Unix epoch, so an encoder that puts a channel at the live edge counts from
+// that origin too and is at 2^47 ticks today — refused outright by the old
+// bound. The second half is now rescaleTicks' own business, which divides before
+// it multiplies, so this bound is about what a decode time can *mean* rather
+// than about what an intermediate product can hold.
+const maxIngestTicks = int64(1) << 52
 
 // cmafTrack is one track's state across the POSTs that carry it: what its CMAF
 // header said, and what the last fragment left behind.
@@ -1112,6 +1190,18 @@ type cmafTrack struct {
 	// inexact records that a conversion into the delivered timescale left a
 	// residue, so the warning is said once per track rather than per sample.
 	inexact bool
+
+	// grid is the channel's segment duration in the delivered timescale, or
+	// zero when the channel stated none. Non-zero is a channel on the inherited
+	// anchor, and it is what the two checks above are made against — see this
+	// file's header and CompositeOptions.SegmentDuration.
+	grid int64
+
+	// video says this track's header declared a video codec, from
+	// paramsets.KindOf rather than from a second reading of the codec list. The
+	// sync-start rule is a video rule: an audio track opens no segment and has
+	// no random-access points to lose.
+	video bool
 }
 
 // readInitSegment is what a CMAF header tells this receiver about a track.
@@ -1172,7 +1262,54 @@ func readInitSegment(init *mp4.InitSegment) (timescale int64, trex *mp4.TrexBox,
 	if err != nil {
 		return 0, nil, nil, "", err
 	}
+	if err := describable(*sets); err != nil {
+		return 0, nil, nil, "", err
+	}
 	return timescale, trex, sets, groupLabel(trak), nil
+}
+
+// describable asks the packager's own reader whether it can describe this epoch,
+// and refuses the header at the door if it cannot (#178).
+//
+// **Why the door and not two packages later.** internal/paramsets is what turns
+// an epoch into the things a manifest and an init segment need — a codec
+// string, a coded size, a channel count — and it bounds what it will answer
+// for: an AudioSpecificConfig outside the audio M1 packages is refused by name
+// (boundedAACConfig), as is a coded size that does not fit its fields
+// (boundedDimensions). Until this call existed, this receiver never asked. Such
+// an epoch was accepted here, reached internal/channel, failed in
+// describeTrack → InitSegment → describeAudio, and the sink's answer was
+// s.unpackageable: **that track's units were dropped silently**, with no
+// counter and no log at that site. The channel ran without its audio and
+// nothing said why.
+//
+// Asking here changes nothing about the media — those units were never going to
+// be packaged — and everything about the operator: one counter under a closed
+// reason, one log line naming the reader's own objection, one 415, and the
+// channel carrying on with its other tracks.
+//
+// It asks exactly what the packager asks and nothing more. The video half is
+// the codec string and the dimensions; the audio half is the codec string,
+// which is where the channel count and the sampling frequency are bounded. A
+// check of this package's own invention would be a second opinion to keep equal
+// with the first, which is the failure this call exists to remove.
+func describable(sets api.ParamSets) error {
+	if paramsets.KindOf(sets) == paramsets.KindAudio {
+		if _, _, _, err := paramsets.AudioCodecString(sets); err != nil {
+			return refuse(RefusedInitUnpackageable,
+				"this packager cannot describe the CMAF header's audio: %v", err)
+		}
+		return nil
+	}
+	if _, err := paramsets.VideoCodecString(sets); err != nil {
+		return refuse(RefusedInitUnpackageable,
+			"this packager cannot describe the CMAF header's video: %v", err)
+	}
+	if _, _, err := paramsets.VideoDimensions(sets); err != nil {
+		return refuse(RefusedInitUnpackageable,
+			"this packager cannot describe the CMAF header's coded size: %v", err)
+	}
+	return nil
 }
 
 // paramSetsFromStsd builds the parameter-set epoch from a CMAF header's decoder
@@ -1317,6 +1454,10 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 			timescale, t.timescale)
 	}
 	t.timescale, t.trex, t.label = timescale, trex, labl
+	// The kind, from the codec identity the header declared, because the
+	// sync-start rule below is a video rule (paramsets.KindOf is the one place
+	// "AAC is audio" lives).
+	t.video = sets != nil && paramsets.KindOf(*sets) == paramsets.KindVideo
 	if t.sets != nil && sameParamSets(t.sets, sets) {
 		return false, labl, nil
 	}
@@ -1397,10 +1538,34 @@ func (t *cmafTrack) units(
 		// a nil dereference one call down.
 		return 0, refuse(RefusedFragmentMalformed, "a fragment carries no tfdt or no tfhd")
 	}
-	if base := fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime(); base > uint64(maxIngestTicks) {
+	base := int64(fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime())
+	if base > maxIngestTicks || base < 0 {
 		return 0, refuse(RefusedFragmentMalformed,
 			"a fragment declares a baseMediaDecodeTime of %d, past the %d this receiver counts to",
-			base, maxIngestTicks)
+			fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime(), maxIngestTicks)
+	}
+
+	// The boundary, on a video track of a channel that told this door its grid:
+	// the position is tfdt / d and timing.InheritedSegment is the division the
+	// anchor makes, so what is accepted here is exactly what the anchor can
+	// place. Before GetFullSamples, because a fragment that cannot be placed is
+	// not a fragment to allocate samples for.
+	//
+	// **Video only, and that is arithmetic rather than a policy choice.** An
+	// audio fragment boundary cannot be a multiple of d at all: a 2 s segment
+	// is 96000 ticks of 48 kHz and an AAC frame is 1024 samples, so a boundary
+	// falls 93.75 frames in and every audio fragment an encoder produces sits
+	// between two positions. TIME-4 is the same fact from the other side — an
+	// audio segment starts at the first frame at or past the boundary, not on
+	// it. The anchor is taken from a video track (ADR-0002), so video is where
+	// the grid can be honoured and where refusing costs the channel nothing it
+	// should have had.
+	if t.grid > 0 && t.video {
+		boundary, _ := t.rescale(base)
+		if _, err := timing.InheritedSegment(boundary, t.grid); err != nil {
+			return 0, refuse(RefusedOffGrid,
+				"a video fragment boundary is not on the channel's grid: %v", err)
+		}
 	}
 
 	// Before GetFullSamples, which allocates a FullSample per declared sample
@@ -1421,6 +1586,16 @@ func (t *cmafTrack) units(
 	}
 	if len(samples) == 0 {
 		return 0, refuse(RefusedFragmentMalformed, "a fragment carries no samples")
+	}
+	// A segment can only start on a random-access point, and on a channel whose
+	// grid this door knows nothing downstream is left to say so: the stage
+	// estimates no IDR cadence on an inherited timeline, so PKG-6's two checks
+	// see a zero cadence and return early. See this file's header.
+	if t.grid > 0 && t.video &&
+		mp4.DecodeSampleFlags(samples[0].Flags).SampleIsNonSync {
+		return 0, refuse(RefusedNotSyncStart,
+			"a video fragment at tfdt %d opens on a sample marked non-sync, so no segment can "+
+				"start on it", base)
 	}
 
 	inexact := 0

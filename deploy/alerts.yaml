@@ -330,6 +330,20 @@ groups:
             contribution path that is restarting.
           runbook_url: "docs/runbook.md#a18-re-anchor-churn"
 
+      - alert: FluxpackrAnchorNotDeterministic
+        expr: max_over_time(fluxpackr_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt"}[5m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }} declared the deterministic anchor and is not running on it"
+          description: >-
+            The label is what the channel declared and the value is what this
+            build is doing: a 1 here means the channel is numbering segments
+            from an IDR's arrival instead of from the encoder's own tfdt, so two
+            nodes serving it can differ by one segment for the life of the
+            anchor and nothing built on byte-identity holds.
+          runbook_url: "docs/runbook.md#a25-anchor-not-deterministic"
+
       - alert: FluxpackrFormatChurn
         expr: increase(fluxpackr_format_changes_total[1h]) > 3
         labels:

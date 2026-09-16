@@ -44,7 +44,7 @@ import (
 
 // upFor is the fixture the whole file turns on: a channel whose log begins `age`
 // before the view instant. A restart is exactly that and nothing more — the
-// standalone profile keeps the log in process (docs/user-guide.md §9.4), so the
+// standalone profile keeps the log in process (docs/developer-guide.md §8.11), so the
 // new process opens a Configuration and an Interval at the instant it came back,
 // and a node six seconds past a restart is indistinguishable from a channel six
 // seconds old. The window still asks for a minute either way.

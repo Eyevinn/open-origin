@@ -196,6 +196,17 @@ type SinkOptions struct {
 	// for. Empty reports nothing.
 	AnchorSource string
 
+	// InheritedTimeline says AnchorSource is the encoder's own timeline, so the
+	// anchoring stage takes each fragment's position from its own tfdt over d
+	// and estimates nothing (ING-14, m3-contribution AD-6).
+	//
+	// It is the translated form of the same declaration AnchorSource carries as
+	// a word, translated in stages.go the way fillerThresholds translates
+	// config.Filler: this package's stages take facts and not the
+	// configuration's vocabulary, and internal/timing must not import
+	// internal/config at all.
+	InheritedTimeline bool
+
 	// Live says this channel's media comes off a live source rather than out of a
 	// replay. It is stated by whatever built the ingest — see channel.Options —
 	// and it is what turns on the anchoring stage's pacing.
@@ -421,11 +432,15 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		// rate, not only the cold-start synthesis that reads it today
 		// (generation.go). The stage takes the declaration and warns once if
 		// the stream's own steps contradict it — see StageOptions.FrameRate.
-		FrameRate:      s.options.FrameRate,
-		ChunkDuration:  s.options.ChunkDuration,
-		Tracks:         s.stageTracks(),
-		ReferenceVideo: referenceVideo,
-		ReferenceAudio: referenceAudio,
+		FrameRate: s.options.FrameRate,
+		// ING-14's channel builds its grid from that declaration before the
+		// first unit and estimates nothing after it — see
+		// timing.StageOptions.InheritedTimeline.
+		InheritedTimeline: s.options.InheritedTimeline,
+		ChunkDuration:     s.options.ChunkDuration,
+		Tracks:            s.stageTracks(),
+		ReferenceVideo:    referenceVideo,
+		ReferenceAudio:    referenceAudio,
 		// ADR-0008's thresholds go to the stage that holds the evidence. They are
 		// the same values published on ConfigurationOpened, which is what makes a
 		// follower replaying the log reach this stage's verdicts rather than
@@ -679,11 +694,19 @@ func (s *Sink) segmentDuration() time.Duration {
 // the next poll is guaranteed to publish silence no later than d after the last
 // accepted unit. Segment publication keeps its independent, longer deadline.
 func (s *Sink) starvationThreshold() time.Duration {
-	threshold := s.segmentDuration() - s.deadlineCheckInterval()
-	if threshold > 0 {
+	return starvationThreshold(s.segmentDuration(), s.deadlineCheckInterval())
+}
+
+// starvationThreshold is the same arithmetic as a free function, because a
+// second consumer of it exists and is not a Sink: the redundancy arbiter reaches
+// the loss verdict per input and needs the same silence threshold per channel
+// (ING-13, stages.go's redundancyFor). Two spellings of it would be the two
+// thresholds an operator reading a switch beside a fill could not reconcile.
+func starvationThreshold(segment, poll time.Duration) time.Duration {
+	if threshold := segment - poll; threshold > 0 {
 		return threshold
 	}
-	return s.segmentDuration()
+	return segment
 }
 
 // place either holds a unit against the observation or pushes it into the open
@@ -712,6 +735,16 @@ func (s *Sink) place(ctx context.Context, placed timing.GridUnit) error {
 // IDR intervals agree on that track, so zero means that encoder's cadence was
 // never established and there is nothing to divide d by. Failing a channel on
 // that would be failing it on a number nobody measured.
+//
+// On a channel whose anchor is its encoder's own timeline the cadence is *always*
+// zero, and that is not an oversight: the stage measures no cadence there because
+// it estimates nothing (ING-14, timing.StageOptions.InheritedTimeline), so this
+// check and checkSegmentStart below both return early for every unit of such a
+// channel. Neither PKG-6 check runs on it. What pays for that is the door: a
+// cmaf-ingest fragment whose boundary is off the grid or whose first sample is
+// not a sync sample is refused there by name, before any of it is packaged
+// (ingest.RefusedOffGrid, ingest.RefusedNotSyncStart), which is the same two
+// facts these two checks would otherwise be looking for.
 //
 // Every video track is judged, not just the first to lock one. A ladder is N
 // encodes and one leg's -g can be wrong by itself, which is a channel that cannot
@@ -1310,12 +1343,30 @@ func (s *Sink) previewTrack() api.TrackID {
 // adjustment to this one, exactly as declaredTracks' stageTracks comment
 // already promises.
 //
-// It never runs the classifier: M1 never absorbs an inband paramset change,
-// so ADR-0008 decides that this unit's track is reconfiguring the moment it is
-// seen, rather than after policy.Debounce agrees about it. What is decided
-// separately, and only once every track that is going to speak has had the
-// chance to, is *when the Configuration those epochs describe actually opens*
-// — see pendingReconfigure and holdPending.
+// It never runs the classifier, and it does not need to: what decides is
+// whether the epoch describes a different init, which is a comparison of this
+// unit's records against the ones in force and not a judgement about a run of
+// units (describesTheSameInit). An epoch that alters an init-defining field is
+// definitive the instant it is seen, under either carriage; one that alters
+// none is absorbed, under either carriage. What is decided separately, and only
+// once every track that is going to speak has had the chance to, is *when the
+// Configuration those epochs describe actually opens* — see pendingReconfigure
+// and holdPending.
+//
+// The absorbed case returns early here, before s.observed.sets is touched, and
+// that is the invariant rather than a shortcut: the Configuration's records are
+// what its inits were built from and what an inband track's samples carry, so
+// an absorbed epoch must reach neither. Updating them would leave Sink.matches
+// comparing a restart against records no init was ever built from, and would
+// leave an inband channel prepending sets its own init does not describe. Under
+// inband carriage the Configuration's records are frozen for its life: an
+// absorbed epoch is counted and changes no byte.
+//
+// It is still an epoch everywhere else. timing's carry/drop pair moves a
+// dropped unit's sets onto that track's next emitted unit because "dropping the
+// one frame carrying the audio ASC once silenced both tracks of a healthy
+// channel for a whole run" (stage.go), and nothing here changes that — only the
+// sink's verdict about what the epoch costs.
 // reconfigureForRate starts a Configuration change for a frame rate that
 // settled at a new value: the one Configuration-opening change no unit carries
 // a parameter-set epoch for.
@@ -1356,8 +1407,17 @@ func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) bool {
 	track := placed.Unit.TrackID
 	incoming := *placed.Unit.ParamSets
 
-	if current, described := s.observed.sets[track]; described && sameParamSets(current, incoming) {
+	if current, described := s.observed.sets[track]; described && describesTheSameInit(current, incoming) {
 		delete(s.unpackageable, track)
+		// Counted only when the records actually moved. Every sync sample of an
+		// avc3 feed restates its parameter sets and most encoders restate them on
+		// every IDR out-of-band too, so counting this branch wholesale would
+		// report one absorption per GOP forever and say nothing about anything.
+		// An absorption is a change the channel did not have to pay for, which
+		// means there has to have been a change: different bytes, same init.
+		if s.options.Report != nil && !sameParamSets(current, incoming) {
+			s.options.Report.FormatAdopted(track, monitor.AdoptionAbsorbed)
+		}
 		return true
 	}
 	if s.pending != nil && s.pending.states(track, incoming) {
@@ -1375,6 +1435,17 @@ func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) bool {
 	}
 	s.pending.record(track, incoming)
 	delete(s.absent, track)
+	// The epoch altered an init-defining field, so this track is adopting a
+	// new init and the Configuration this pending reconfiguration will commit
+	// is announced. Counted here, per track, where the verdict is reached —
+	// not at the commit, which is one event for a whole ladder and could not
+	// say which leg changed. The two earlier returns are why one epoch is
+	// counted once: a re-sent epoch already in the pending reconfiguration
+	// leaves through states(), and one that changed no field leaves through
+	// the absorbed branch.
+	if s.options.Report != nil {
+		s.options.Report.FormatAdopted(track, monitor.AdoptionAdopted)
+	}
 	return true
 }
 
