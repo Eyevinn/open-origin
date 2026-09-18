@@ -35,6 +35,20 @@ type Options struct {
 	// serves no media at all.
 	Stages Stages
 
+	// Describe is what a channel's declared inputs say about themselves, asked
+	// of the sources the same package builds the stages from. It is optional —
+	// a hub without one publishes states with no input descriptions, which is
+	// what every test double that wires only Stages gets — because a missing
+	// description is a rendering that says less, while a missing topology is a
+	// node that looks alive and serves nothing.
+	//
+	// It is a second function beside Stages rather than a third return from it
+	// because the two answer questions at different times: Stages is called
+	// every time the chain is built, and this is called once, before the first
+	// one, so a channel that never started and a channel that failed both still
+	// say which routing key they are on.
+	Describe func(config.ChannelConfig) []InputDescription
+
 	// Trace receives every lifecycle transition, source event, and reconcile
 	// decision. It is how the null-pipeline trace reaches both a log line and a
 	// golden fixture without two mechanisms that can disagree.
@@ -43,10 +57,11 @@ type Options struct {
 
 // Hub owns the running channel set.
 type Hub struct {
-	clk    timing.Scheduler
-	logger *slog.Logger
-	stages Stages
-	trace  func(TraceEvent)
+	clk      timing.Scheduler
+	logger   *slog.Logger
+	stages   Stages
+	describe func(config.ChannelConfig) []InputDescription
+	trace    func(TraceEvent)
 
 	mu       sync.RWMutex
 	cfg      *config.Config
@@ -79,6 +94,7 @@ func New(o Options) *Hub {
 		clk:      o.Clock,
 		logger:   o.Logger,
 		stages:   o.Stages,
+		describe: o.Describe,
 		trace:    o.Trace,
 		cfg:      o.Config,
 		channels: make(map[api.ChannelID]*Channel),
@@ -152,6 +168,7 @@ func (h *Hub) installChannel(
 		Config:  chCfg,
 		Clock:   h.clk,
 		Stages:  h.stages,
+		Inputs:  h.describeInputs(chCfg),
 		Restart: policy,
 		Trace:   h.trace,
 	}
@@ -168,6 +185,16 @@ func (h *Hub) installChannel(
 	channel.Start(ctx)
 	h.logger.Info("channel started",
 		"channel", id, "config_hash", channel.State().ConfigHash)
+}
+
+// describeInputs asks the node's describer what one channel's inputs are, and
+// answers nil for a hub wired without one rather than failing: a description is
+// a rendering, and a node whose composition root left it out still supervises.
+func (h *Hub) describeInputs(chCfg config.ChannelConfig) []InputDescription {
+	if h.describe == nil {
+		return nil
+	}
+	return h.describe(chCfg)
 }
 
 // put installs a channel. The order is kept sorted by id rather than by arrival,

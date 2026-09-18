@@ -200,16 +200,18 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if adoption.Carriage != wantCarriage {
 			t.Fatalf("%s carriage = %q, want %q", name, adoption.Carriage, wantCarriage)
 		}
-		// The window has to be longer than the lag between a Configuration being
-		// opened and the instant its Interval anchors at — measured at 28 s on
-		// the lane's own feed. Shorter, and the retired Configuration's handover
-		// has already left `Window.From` by the time its successor's Period
-		// appears: the MPD goes from one Period to one Period and the boundary
-		// the lane exists to read is never in a document. The first 20 s run is
-		// what established that.
-		if adoption.Window.Duration() != time.Minute {
-			t.Fatalf("adoption window = %s, want 60s: shorter than the handover lag and the"+
-				" boundary is never observable in the MPD", adoption.Window)
+		// The window is what the retirement reading is a count of, and it is
+		// pinned short on purpose. It was 60 s between the first out-of-band run
+		// and #172, because a Configuration that inherited its anchor handed over
+		// one position after the *channel* started and the retired one had left
+		// `Window.From` before its successor's Period appeared — the MPD went
+		// from one Period to one Period and the boundary the lane exists to read
+		// was never in a document. With the handover where the change is, the
+		// short window is the stronger reading: two Periods co-resident for one
+		// window and no longer.
+		if adoption.Window.Duration() != 20*time.Second {
+			t.Fatalf("adoption window = %s, want 20s: the lane reads the retirement as a"+
+				" count of this window", adoption.Window)
 		}
 		// The grid is pinned because the lane's MUP reading is counted in grid
 		// positions: the shortened cadence holds for adoptionRefreshes positions
@@ -242,6 +244,53 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if video != 1 || audio != 1 {
 			t.Fatalf("adoption declares %d video and %d audio tracks, want one each",
 				video, audio)
+		}
+	case "rtmp-adoption.cue.tmpl":
+		// The eRTMP adoption lane, held to the *same* shape as the spliced pair
+		// above, because the comparison between the doors is only a comparison
+		// if the grid and the window the readings are counted in are the same.
+		adoption := cfg.Channels["adoption"]
+		if adoption.Carriage != config.CarriageOutOfBand {
+			t.Fatalf("rtmp-adoption carriage = %q, want %q — the lane's whole subject is the"+
+				" out-of-band announcement", adoption.Carriage, config.CarriageOutOfBand)
+		}
+		if adoption.Window.Duration() != 20*time.Second {
+			t.Fatalf("rtmp-adoption window = %s, want the spliced lanes' 20s", adoption.Window)
+		}
+		if adoption.SegmentDuration.Duration() != 2*time.Second {
+			t.Fatalf("rtmp-adoption segmentDuration = %s, want the spliced lanes' 2s",
+				adoption.SegmentDuration)
+		}
+		// One input carrying video alone. The publisher announces out of band
+		// and puts no parameter set in any access unit, and an audio track here
+		// would be a second invented elementary stream in a lane whose subject
+		// is the video parameter-set door.
+		if len(adoption.Inputs) != 1 {
+			t.Fatalf("rtmp-adoption declares %d inputs, want the one the publish arrives on",
+				len(adoption.Inputs))
+		}
+		video, audio := 0, 0
+		for _, track := range adoption.Inputs["hi"].Tracks {
+			switch track.Kind {
+			case "video":
+				video++
+			case "audio":
+				audio++
+			}
+		}
+		if video != 1 || audio != 0 {
+			t.Fatalf("rtmp-adoption declares %d video and %d audio tracks, want video alone",
+				video, audio)
+		}
+		// The door, and the credential as a reference rather than a literal
+		// (OPS-5): the harness writes the value where this points before the
+		// node starts.
+		if cfg.Listeners.RTMP == nil {
+			t.Fatal("rtmp-adoption declares no listeners.rtmp door; a publisher has nowhere to dial")
+		}
+		if ref := adoption.Inputs["hi"].Address.StreamKeyRef; ref == nil || ref.File == "" {
+			t.Fatalf("rtmp-adoption streamKeyRef = %#v, want a file reference: a committed"+
+				" document must not carry a credential (OPS-5)", ref)
 		}
 	case "redundancy.cue.tmpl":
 		// Four things this template must keep, and every one of them is

@@ -1,10 +1,12 @@
 package timing
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/testgolden"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -257,5 +259,113 @@ func TestAnIDRIntervalTornByALossIsNotACadence(t *testing.T) {
 	if got, want := placed[len(placed)-1].GOP, 2*VideoTimescale; got != want {
 		t.Errorf("the measured cadence is %d ticks, want %d — the encoder's 2 s, not the outage's 4 s",
 			got, want)
+	}
+}
+
+// segmentDurationTable is the set of segment durations the whole-frames golden
+// below judges every broadcast rate against: the whole seconds an operator
+// actually types, their 1.001 counterparts, and the two half-second values that
+// show the fault is not only a 1001 one.
+var segmentDurationTable = []time.Duration{
+	time.Second, 1001 * time.Millisecond,
+	2 * time.Second, 2002 * time.Millisecond,
+	2500 * time.Millisecond,
+	4 * time.Second, 4004 * time.Millisecond,
+	6 * time.Second, 6006 * time.Millisecond,
+	10 * time.Second,
+}
+
+// TestWhichRateAndSegmentDurationPairsHoldWholeFrames is #179's family, as a
+// table rather than as the one case that found it.
+//
+// The one case was 29.97 fps against 2 s, which is the default combination of the
+// rate most of North American broadcast runs at and the segmentDuration every
+// example in this repository uses. The table says what that case is an instance
+// of, and the shape it draws is the reason the diagnostic names numbers rather
+// than rates: every 1001-rate fails against every whole-second d, every whole
+// rate fails against every 1.001-second d, and 25 fps fails against 2.5 s while
+// every other rate there passes.
+//
+// Golden, because the claim is the whole shape and not any one row — a rule that
+// stopped firing for one rate would still pass an assertion written about the
+// rate that found it.
+func TestWhichRateAndSegmentDurationPairsHoldWholeFrames(t *testing.T) {
+	var out strings.Builder
+	out.WriteString("# Which (frameRate, segmentDuration) pairs hold a whole number of frames, and\n")
+	out.WriteString("# therefore which channels can be filled at all (GEN-7) and can have an IDR\n")
+	out.WriteString("# cadence that divides d (PKG-6). \"ok\" is whole; a number is the ticks left\n")
+	out.WriteString("# over, followed by the segmentDuration the reason offers instead.\n")
+
+	for _, rate := range broadcastRates {
+		fmt.Fprintf(&out, "\n# %s fps\n", renderRate(rate))
+		for _, d := range segmentDurationTable {
+			grid := api.GridConfig{
+				SegmentDuration:   TicksIn(d, VideoTimescale),
+				Timescale:         VideoTimescale,
+				FrameRate:         rate,
+				AvailabilityStart: Epoch(),
+			}
+			err := SegmentHoldsWholeFrames(grid)
+			if err == nil {
+				fmt.Fprintf(&out, "%10s  ok\n", d)
+				continue
+			}
+
+			// The advice is read back out of the sentence rather than recomputed,
+			// because a golden that recomputed it would agree with the code by
+			// construction and prove nothing about what the operator is told.
+			_, advice, cut := strings.Cut(err.Error(), "use ")
+			if !cut {
+				t.Fatalf("%s fps at %s: the reason offers no segmentDuration: %v", renderRate(rate), d, err)
+			}
+			frame, frameErr := (Grid{cfg: grid}).frameDuration()
+			if frameErr != nil {
+				t.Fatalf("%s fps: %v", renderRate(rate), frameErr)
+			}
+			fmt.Fprintf(&out, "%10s  %6d ticks over, use %s\n", d, grid.SegmentDuration%frame, advice)
+
+			// And the advice has to be true, which the table alone cannot say.
+			offered, parseErr := time.ParseDuration(strings.Split(advice, ",")[0])
+			if parseErr != nil {
+				t.Fatalf("%s fps at %s: the reason offers %q, which is not a duration", renderRate(rate), d, advice)
+			}
+			grid.SegmentDuration = TicksIn(offered, VideoTimescale)
+			if again := SegmentHoldsWholeFrames(grid); again != nil {
+				t.Errorf("%s fps: the reason offers %s, which is not whole either: %v",
+					renderRate(rate), offered, again)
+			}
+		}
+	}
+
+	testgolden.Assert(t, "whole-frame-grids", []byte(out.String()))
+}
+
+// TestAGridThatHoldsNoWholeFrameCanHoldNoGOPCadenceEither is the implication that
+// puts this check in this file rather than inside the slate generator that first
+// refused such a grid.
+//
+// An IDR is a frame, so an encoder's cadence is a whole number of frame durations;
+// GOPDividesSegment accepts a cadence only when d is a whole number of *it*. So a
+// d that is not a whole number of frames is one no cadence can divide, for any
+// encoder, at any GOP length — which is why #179's symptom was a missing filler
+// and its cause is a grid the live media could not have been packaged on either.
+func TestAGridThatHoldsNoWholeFrameCanHoldNoGOPCadenceEither(t *testing.T) {
+	rate := api.Rational{Num: 30000, Den: 1001}
+	grid := mustGridWith(t, 2*VideoTimescale, rate)
+	if err := SegmentHoldsWholeFrames(grid.Config()); err == nil {
+		t.Fatal("29.97 fps against a 2 s segment reports whole frames; 59.94 is not 60")
+	}
+
+	frame, err := grid.frameDuration()
+	if err != nil {
+		t.Fatalf("29.97 fps has no integer frame duration: %v", err)
+	}
+	// Every cadence an encoder could hold, up to a GOP a minute long. None of
+	// them divides d, and that is not a property of the range: 8008 does not
+	// divide 480000, so no multiple of 8008 can.
+	for frames := int64(1); frames <= 1800; frames++ {
+		if err := GOPDividesSegment(grid, frames*frame); err == nil {
+			t.Fatalf("a %d-frame GOP was accepted against a grid that holds no whole frame", frames)
+		}
 	}
 }

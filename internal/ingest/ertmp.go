@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,9 +81,6 @@ const ERTMPTimescale int64 = 1000
 // on fluxpackr_ingest_refusals_total is a closed set the code declares and the
 // wire cannot widen (MON-12).
 const (
-	// RefusedFourCC is a codec this packager cannot carry, at either gate.
-	RefusedFourCC = "fourcc"
-
 	// RefusedStreamKey is a publish whose stream key matches no declared
 	// input on the app it named.
 	RefusedStreamKey = "stream-key"
@@ -103,12 +101,15 @@ const (
 	// one label for it and not two spellings of one. Whichever transport's file
 	// it sits in, the vocabulary is the package's.
 	//
-	// RefusedUnsupportedCodec is the same arrangement with cmafingest.go: a
-	// sequence header whose *parameters* no reader here can use is the same
-	// fact at both doors, so it has one label. RefusedFourCC below stays a
-	// separate reason because it is a separate fact — that one is a codec this
-	// build cannot carry at all, and this one is a codec it carries whose
-	// parameters it cannot.
+	// The two codec reasons are the same arrangement with cmafingest.go, and
+	// this door used to break it (#180). A codec this build does not package is
+	// RefusedUnsupportedCodec at every door — this one spelled it "fourcc",
+	// after the field it happens to read it off, which is a transport's word
+	// for one fact and not the fact. A sequence header this build cannot turn
+	// into an init segment is RefusedInitUnpackageable at every door — this one
+	// spelled it RefusedUnsupportedCodec, which is the *other* fact's label. An
+	// operator counting either across doors was adding two different failures
+	// together; both are declared in cmafingest.go and used from here.
 
 	// RefusedTracks is a publisher offering a track set this input cannot bind
 	// — a second video or a second audio stream (see the multitrack note on
@@ -616,7 +617,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	// would send. It is the only refusal that reaches a publisher before it is
 	// on air.
 	if name := refusedInDeclaredList(server.FourCcList); name != "" {
-		d.refuse(RefusedFourCC)
+		d.refuse(RefusedUnsupportedCodec)
 		d.log.Warn("the rtmp door refused a publisher that declared a codec this build cannot carry",
 			"peer", peer, "gate", "connect", "fourCC", name, "flashVer", server.FlashVer,
 			"carried", "avc1, hvc1, mp4a, ac-3")
@@ -883,7 +884,59 @@ func newERTMPProducer(
 	if err := producer.bind(producer.reader.Tracks()); err != nil {
 		return nil, err
 	}
+	// The extended sequence header the library's reader drops (#167), read off
+	// the connection the reader reads through. It is installed after
+	// Initialize because that is the call that replaces Conn with the
+	// rewindable one, and after bind because the tap compares what it reads
+	// against the epoch bind has just minted.
+	producer.reader.Conn = &ertmpSequenceTap{Conn: producer.reader.Conn, on: producer.onSequenceStart}
 	return producer, nil
+}
+
+// ertmpSequenceTap is the local reader over the Enhanced RTMP extended video
+// tag, and it exists because gortmplib v1.0.2 does not dispatch one (#167).
+//
+// Reader.Read's switch names *message.Video, VideoExCodedFrames and
+// VideoExFramesX and nothing else, so a VideoExSequenceStart falls off the end
+// of it and Read returns nil — and OnDataH264/OnDataH265 carry no case for one
+// either. The FourCC path's sequence header is therefore invisible: every HEVC
+// publisher's, and every AVC publisher's that declared a FourCC. An OBS-class
+// encoder that changes its parameter sets mid-stream would go on air under the
+// old init until the next publish, which is exactly the half of MEDIA-2 the
+// legacy in-band header already has.
+//
+// It is a tap on the reader's own connection rather than a second reader
+// because a message is delivered exactly once. gortmplib.Conn is an exported
+// interface and Reader.Conn an exported field, so the message is read here,
+// observed, and handed on unchanged: the reader still drops it, the epoch opens
+// through the same internal/paramsets path the in-band header uses, and nothing
+// in the dependency is vendored or patched.
+//
+// Wrapping the rewindable connection replays the *opening* sequence start
+// through this tap too, which is why the comparison against the epoch in force
+// is not an optimisation here: bind has already minted that epoch off the
+// track, and without the comparison one announcement would open two.
+type ertmpSequenceTap struct {
+	gortmplib.Conn
+	on func(*message.VideoExSequenceStart)
+}
+
+func (t *ertmpSequenceTap) Read() (message.Message, error) {
+	msg, err := t.Conn.Read()
+	if err != nil {
+		return nil, err
+	}
+	switch tag := msg.(type) {
+	case *message.VideoExSequenceStart:
+		t.on(tag)
+	case *message.VideoExMultitrack:
+		// One video track is all this door binds (claim), so track zero is the
+		// only one an epoch here can belong to.
+		if wrapped, ok := tag.Wrapped.(*message.VideoExSequenceStart); ok && tag.TrackID == 0 {
+			t.on(wrapped)
+		}
+	}
+	return msg, nil
 }
 
 // bind is gate two and the track binding in one pass, because they are one
@@ -1048,10 +1101,15 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 // cannot use earns (#178).
 //
 // It is a refusal of the *parameters* and not of the codec, which is why it is
-// counted under a different reason from the FourCC gate's and why its message
-// says so: the codec is one this door admits, so an operator who read
+// counted under a different reason from the unpackaged-codec gate's and why its
+// message says so: the codec is one this door admits, so an operator who read
 // "cannot carry avc1" would go looking for the wrong thing. What they need is
 // the reader's own words, so the cause travels into the line unwrapped.
+//
+// The reason is RefusedInitUnpackageable, which is the CMAF-Ingest door's label
+// for this same fact, and it was RefusedUnsupportedCodec until #180 — a label
+// that door spends on a codec it has no packager for at all. One fact, one
+// label, whichever door met it (MON-12).
 //
 // Before this existed the three call sites below returned the error and nothing
 // else. The connection was dropped correctly — the error travels bind →
@@ -1062,7 +1120,7 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 // counter and no line saying why. #177 made that refusal reachable by teaching
 // internal/paramsets to bound the config; #163's table found the accounting.
 func (p *ertmpProducer) refuseSequenceHeader(fourCC, codec string, video bool, cause error) error {
-	p.publisher.refuse(RefusedUnsupportedCodec)
+	p.publisher.refuse(RefusedInitUnpackageable)
 	kind := "audio"
 	if video {
 		kind = "video"
@@ -1076,7 +1134,7 @@ func (p *ertmpProducer) refuseSequenceHeader(fourCC, codec string, video bool, c
 // refuseCodec is gate two's refusal: counted, named in the log with the gate
 // that caught it, and returned so the branch drops the publish.
 func (p *ertmpProducer) refuseCodec(name string, video bool) error {
-	p.publisher.refuse(RefusedFourCC)
+	p.publisher.refuse(RefusedUnsupportedCodec)
 	kind := "audio"
 	if video {
 		kind = "video"
@@ -1135,11 +1193,9 @@ func (p *ertmpProducer) Close() error {
 // mid-stream sequence-header change opens a Configuration: the sets differ, the
 // epoch becomes pending, and the next real picture carries it (ADR-0004).
 //
-// The Enhanced RTMP path has no equivalent. gortmplib's Reader.Read does not
-// dispatch a VideoExSequenceStart at all, so an HEVC or Enhanced-RTMP AVC
-// publisher that changes its parameter sets mid-stream is not observed here —
-// stated rather than discovered, and a follow-up rather than something this
-// task can fix inside the library's reader.
+// The Enhanced RTMP path announces the same change in a message of its own,
+// which gortmplib's Reader.Read drops; onSequenceStart below is where that one
+// arrives, and it opens the epoch on the same terms.
 func (p *ertmpProducer) onVideo(pts, dts time.Duration, au [][]byte) {
 	unit, coded := ertmpVideoUnit(p.videoCodec, p.video, pts, dts, au)
 	if sets, err := ertmpSequenceHeader(p.videoCodec, au); err == nil && sets != nil {
@@ -1161,6 +1217,27 @@ func (p *ertmpProducer) onVideo(pts, dts time.Duration, au [][]byte) {
 		p.pendingVideo = nil
 	}
 	p.queue = append(p.queue, unit)
+}
+
+// onSequenceStart reads one extended sequence header and opens the epoch it
+// announces, on exactly the terms the in-band one gets: a repeat of the sets in
+// force opens nothing, a change becomes pending, and the next coded picture
+// carries it (ADR-0004). A header no reader can use is dropped and said once,
+// the same answer onVideo gives — this is mid-publish, where the door's refusal
+// is no longer available and dropping the announcement is what keeps the
+// channel on air under the init it already has.
+func (p *ertmpProducer) onSequenceStart(tag *message.VideoExSequenceStart) {
+	sets, err := ertmpExtendedSequenceHeader(p.videoCodec, tag)
+	if err != nil {
+		p.branch.report.Dropped(p.branch.options.Edge, 1)
+		p.branch.once("ertmp-paramsets",
+			"a sequence header on this publish could not be read and the epoch it would have opened is ignored",
+			"error", err)
+		return
+	}
+	if !sameERTMPSets(sets, p.videoEpoch) {
+		p.pendingVideo, p.videoEpoch = sets, sets
+	}
 }
 
 // onAAC maps one AAC access unit. The payload is the raw access unit with no
@@ -1293,11 +1370,16 @@ const (
 
 	// The IRAP range, BLA_W_LP (16) through RSV_IRAP_VCL23 (23), and the VCL
 	// range below it: an HEVC VCL unit is type 0..31.
-	hevcNALVCLLast    = 31
-	hevcNALIRAPBegin  = 16
-	hevcNALIRAPEnd    = 23
-	hevcNALParamFirst = 32
-	hevcNALParamLast  = 34
+	hevcNALVCLLast   = 31
+	hevcNALIRAPBegin = 16
+	hevcNALIRAPEnd   = 23
+
+	// The parameter sets, named individually because the extended sequence
+	// header keeps one array per type and the records' order is part of the
+	// epoch's value.
+	hevcNALVPS = 32
+	hevcNALSPS = 33
+	hevcNALPPS = 34
 )
 
 // ertmpNALKind classifies one NAL unit: whether it codes a picture, and
@@ -1329,7 +1411,7 @@ func ertmpSequenceHeader(codec api.CodecID, au [][]byte) (*api.ParamSets, error)
 		}
 		switch codec {
 		case api.CodecHEVC:
-			if kind := nalu[0] >> 1 & 0x3F; kind >= hevcNALParamFirst && kind <= hevcNALParamLast {
+			if kind := nalu[0] >> 1 & 0x3F; kind >= hevcNALVPS && kind <= hevcNALPPS {
 				records = append(records, nalu)
 			}
 		default:
@@ -1342,6 +1424,69 @@ func ertmpSequenceHeader(codec api.CodecID, au [][]byte) (*api.ParamSets, error)
 		return nil, nil
 	}
 	return ertmpVideoEpoch(codec, records)
+}
+
+// ertmpExtendedSequenceHeader is the same reading over the shape the legacy
+// path does not have: the extended sequence start, whose parameter sets arrive
+// as a decoder configuration out of band rather than as NAL units in an access
+// unit. The epoch it returns goes through ertmpVideoEpoch, so a header this
+// packager cannot use is refused here on the same terms.
+//
+// **The records are gathered by type and emitted in the bitstream's order.**
+// A decoder configuration keeps one array per NAL type and says nothing about
+// the order of the arrays, while two epochs are the same epoch only when their
+// records are equal as an ordered sequence — so an announcement that listed its
+// arrays the other way round would otherwise mint a Configuration on a stream
+// that had not changed. VPS, SPS, PPS is the order bind minted the opening
+// epoch in, and it is the order every comparison is against.
+//
+// **The FourCC is checked against the codec the track bound**, because the
+// callbacks, the NAL reading and the epoch's records were all chosen when the
+// track was bound: a publisher that changed codec mid-publish is a
+// Configuration this door cannot mint, and saying so beats building an hvcC out
+// of AVC parameter sets. AV1 and VP9 reach here only on a publish the FourCC
+// gate already refused, and they are refused again rather than passed through.
+func ertmpExtendedSequenceHeader(
+	codec api.CodecID, tag *message.VideoExSequenceStart,
+) (*api.ParamSets, error) {
+	switch tag.FourCC {
+	case message.FourCCHEVC:
+		if codec != api.CodecHEVC || tag.HEVCConfig == nil {
+			return nil, fmt.Errorf("an hvc1 sequence header arrived on a %q track", codec)
+		}
+		var vps, sps, pps [][]byte
+		for _, array := range tag.HEVCConfig.NaluArrays {
+			for _, nalu := range array.Nalus {
+				switch array.NaluType {
+				case hevcNALVPS:
+					vps = append(vps, nalu.NALUnit)
+				case hevcNALSPS:
+					sps = append(sps, nalu.NALUnit)
+				case hevcNALPPS:
+					pps = append(pps, nalu.NALUnit)
+				}
+			}
+		}
+		return ertmpVideoEpoch(api.CodecHEVC, slices.Concat(vps, sps, pps))
+
+	case message.FourCCAVC:
+		if codec != api.CodecAVC || tag.AVCConfig == nil {
+			return nil, fmt.Errorf("an avc1 sequence header arrived on a %q track", codec)
+		}
+		records := make([][]byte, 0,
+			len(tag.AVCConfig.SequenceParameterSets)+len(tag.AVCConfig.PictureParameterSets))
+		for _, set := range tag.AVCConfig.SequenceParameterSets {
+			records = append(records, set.NALUnit)
+		}
+		for _, set := range tag.AVCConfig.PictureParameterSets {
+			records = append(records, set.NALUnit)
+		}
+		return ertmpVideoEpoch(api.CodecAVC, records)
+
+	default:
+		return nil, fmt.Errorf("a sequence header arrived with fourCC %q, which this build cannot carry",
+			[]byte{byte(tag.FourCC >> 24), byte(tag.FourCC >> 16), byte(tag.FourCC >> 8), byte(tag.FourCC)})
+	}
 }
 
 // ertmpVideoEpoch validates a video epoch's records and packs them.

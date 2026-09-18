@@ -173,7 +173,7 @@ func TestTenThousandWrongKeyPublishesNeverReachTheRTMPChannel(t *testing.T) {
 		tracks:   []string{"v1080", "a-main"},
 		feed:     func(h *Harness) time.Time { return h.startRTMPFeed() },
 		connect:  dialWrongStreamKey,
-		reasons:  []string{"stream-key", "route", "tracks", "play", "fourcc"},
+		reasons:  []string{"stream-key", "route", "tracks", "play", "unsupported-codec"},
 		warnings: []string{
 			"the rtmp door refused a publish whose stream key matches no input on this app",
 			"the rtmp door refused a publish whose path is not an app and a stream key",
@@ -374,6 +374,7 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 		"refusalsBefore": refusalsBefore, "refusalsAfter": refusalTotal(after),
 		"admissionBefore": admissionBefore, "admissionMidway": admissionMidway,
 		"admissionAfter": admissionEvidenceOf(after, "ladder"),
+		"stateChanges":   strings.Count(processText(h.node), "type=state.change"),
 		"growth":         growth, "samples": len(rows),
 		"baselineMetrics": string(baselineBody), "metrics": string(afterBody),
 	}
@@ -383,9 +384,9 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 		refused.Load(), unreached.Load(), admitted.Load(), growth, dir)
 	if len(admissionBefore.Inputs) == 0 {
 		t.Logf("the %s door publishes no arrival-rate reading, so the input-label half of the "+
-			"zero-admitted assertion is vacuous here; it rests on the channel never reaching "+
-			"FILLER or STOPPED, production continuing, and format changes and adoptions flat, "+
-			"all read at three instants", lane.template)
+			"zero-admitted assertion is vacuous here; it rests on the channel reading LIVE and "+
+			"never FILLER or STOPPED, production continuing, and format changes and adoptions "+
+			"flat, all read at three instants", lane.template)
 	}
 
 	// One: zero panics, measured from outside — the process is alive and its
@@ -425,11 +426,11 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 			"them was admitted; evidence in %s",
 			admissionBefore.Inputs, admissionAfter.Inputs, connects, dir)
 	}
-	// Never displaced: the channel never reached FILLER and never STOPPED, at
-	// any of the three instants this lane reads. Both of those mean the
+	// Never displaced: the channel read LIVE, and never FILLER or STOPPED, at
+	// every one of the three instants this lane reads. The latter two mean the
 	// legitimate feed stopped arriving, which is what an admitted source
-	// displacing it would look like. LIVE-versus-DEGRADED is recorded and not
-	// asserted — see admissionEvidence.
+	// displacing it would look like; LIVE is the assertion #175 gave back — see
+	// admissionEvidence for what it was weakened to and why.
 	instants := []struct {
 		when  string
 		state admissionEvidence
@@ -452,11 +453,29 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 				"legitimate feed stopped reaching it, which is what a displaced publisher "+
 				"looks like; evidence in %s", each.when, each.state.Filler, each.state.Stopped, dir)
 		}
-		if each.state.Live == 0 && each.state.Degraded == 0 {
-			t.Errorf("at %s the channel was neither LIVE nor DEGRADED (live=%.0f degraded=%.0f "+
+		if each.state.Live == 0 {
+			t.Errorf("at %s the channel did not read LIVE (live=%.0f degraded=%.0f "+
 				"filler=%.0f stopped=%.0f); evidence in %s", each.when, each.state.Live,
 				each.state.Degraded, each.state.Filler, each.state.Stopped, dir)
 		}
+	}
+	// And the state the three instants sampled has to be the only state the
+	// channel ever published, which is the reading those three cannot take.
+	//
+	// A channel that oscillates LIVE ↔ DEGRADED at the poll cadence reads LIVE
+	// at almost every instant anybody samples — #185 measured the eRTMP door
+	// spending 974 ms of every second in LIVE while writing two timeline rows a
+	// second — so the assertion above passes on a door whose steady state is a
+	// flap, twice over in #163 and once more here. The timeline is where a flap
+	// cannot hide: one `state.change` is the channel going LIVE and every row
+	// after it is a change nothing in this lane asked for. Both defects this
+	// lane's own history turned up were this shape (#175 on the CMAF-Ingest
+	// door, #185 on the eRTMP one), and neither was caught by a sampled state.
+	if rows := strings.Count(processText(h.node), "type=state.change"); rows != 1 {
+		t.Errorf("the channel published %d state.change rows over %s, want 1 — the one that "+
+			"opened it LIVE. A door whose state changes while it is fed legitimately "+
+			"throughout is flapping, whatever the sampled reading says; evidence in %s",
+			rows, window, dir)
 	}
 	if admissionAfter.FormatChanges != admissionBefore.FormatChanges ||
 		admissionAfter.FormatAdoptions != admissionBefore.FormatAdoptions {
@@ -713,27 +732,43 @@ func refusalTotal(values map[string]float64) float64 {
 // the intruder sent would register as a format change or an adoption at the
 // ingest edge.
 type admissionEvidence struct {
-	// Live is the channel's LIVE indicator, and it is recorded rather than
-	// asserted on — see Filler and Stopped for why.
+	// Live is the channel's LIVE indicator, and the lane asserts on it at every
+	// instant it reads.
+	//
+	// **It was weakened to FILLER-or-STOPPED for one task and is back**, and
+	// both halves of that are a measurement rather than a preference. The
+	// CMAF-Ingest lane's channel oscillated LIVE ↔ DEGRADED about once a second
+	// with `track_missing` toggling, while its input stayed connected, both
+	// tracks stayed fresh and production continued — 322 state changes over a
+	// four-minute run at 10 000 hostile connects, and 263 over the same window
+	// at 20, against 1 apiece on the SRT and RTMP lanes. That made the flapping
+	// this door's steady state rather than the hostile load's doing, so the
+	// assertion stood down to what could still be read: the legitimate publisher
+	// was never *displaced*.
+	//
+	// #175 is what it was. A CMAF-Ingest track arrives a whole segment at a
+	// time, and neither of presence.go's two clauses had ever been shown that
+	// delivery shape — the silence threshold sits below d by construction and
+	// missingLag is two, which is exactly what one delivery in flight ahead of a
+	// track reaches. Both are sized for it now, this lane reads 1 state change
+	// over a flat window on all three doors, and the assertion is a reading of
+	// LIVE again.
+	//
+	// **It is no longer the lane's only reading of the channel's state, and
+	// #185 is why.** A sampled LIVE cannot see a flap: the eRTMP door spent
+	// 974 ms of every second LIVE while changing state twice a second, so this
+	// field read 1 on a channel nobody should have called healthy. The lane now
+	// also counts the `state.change` rows the channel wrote, which is the
+	// reading both of this lane's defects were found by hand with.
 	Live float64 `json:"live"`
 
 	// Degraded, Filler and Stopped are the other three content states.
 	//
-	// **The assertion is on Filler and Stopped and not on Live**, and the
-	// reason is a measurement rather than a preference. The CMAF-Ingest lane's
-	// channel oscillates LIVE ↔ DEGRADED about once a second with
-	// `track_missing` on one track toggling, while its input stays connected,
-	// both tracks stay fresh and production continues — 322 state changes over
-	// a four-minute run at 10 000 hostile connects, and **263 over the same
-	// window at 20**, against 1 apiece on the SRT and RTMP lanes. So the
-	// flapping is this door's steady state and not the hostile load's doing,
-	// and an assertion that the channel reads LIVE at one instant is a coin
-	// flip rather than a reading of admission.
-	//
-	// What "no hostile source was admitted" actually needs is that the
-	// legitimate publisher was never *displaced*, and DEGRADED with a fresh
-	// feed is not that. FILLER and STOPPED are: both mean the real feed stopped
-	// reaching the channel, which is what displacing it would look like.
+	// FILLER and STOPPED stay asserted beside LIVE rather than being folded into
+	// it, because they say something LIVE's absence does not: both mean the real
+	// feed stopped reaching the channel, which is what a displaced publisher
+	// looks like, and naming them is what tells a reader of a failure which of
+	// the two happened.
 	Degraded float64 `json:"degraded"`
 	Filler   float64 `json:"filler"`
 	Stopped  float64 `json:"stopped"`
@@ -745,11 +780,16 @@ type admissionEvidence struct {
 	// **It is empty on two of the three doors, and that is a fact about the
 	// meter rather than about this lane.** The ingest families are the arrival
 	// meter's, and an access-unit producer has no datagrams to count — so an
-	// eRTMP publish and a CMAF-Ingest POST publish no rate reading at all, and
-	// `/api/streams`' own inputs block is absent with it for the same reason
-	// (#158 recorded this). On those two doors this reading is vacuous and the
-	// three below are what carry the claim; the lane logs which was which so a
-	// reader is not left assuming all four spoke.
+	// eRTMP publish and a CMAF-Ingest POST publish no rate reading at all (#158
+	// recorded this). On those two doors this reading is vacuous and the three
+	// below are what carry the claim; the lane logs which was which so a reader
+	// is not left assuming all four spoke.
+	//
+	// `/api/streams`' own inputs block used to be absent with it and no longer
+	// is: #166 built that block from the channel's *declared* inputs rather
+	// than from the readings, so an input with no meter is listed with its
+	// transport and routing key and simply carries no rate. This series is
+	// still the meter's, which is why the sentence above still holds here.
 	Inputs []string `json:"inputs"`
 
 	// FormatChanges and FormatAdoptions are what anything the intruder managed

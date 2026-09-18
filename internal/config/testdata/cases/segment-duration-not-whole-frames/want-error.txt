@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.segmentDuration: a 2s segment at 30000/1001 fps is not a whole number of frames — at 8008 ticks to a frame it holds 59 and leaves 7528 over — so no encoder's IDR cadence can divide it (PKG-6) and the slate generator has no frame positions to fill, which is a channel with no filler at all (GEN-7); use 2.002s, which is 60 whole frames

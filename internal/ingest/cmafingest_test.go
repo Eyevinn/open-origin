@@ -195,7 +195,7 @@ func TestEveryRefusalReasonEarnsAStatusAndNoneIsASuccess(t *testing.T) {
 		RefusedFragmentTooLarge, RefusedBoxTooLarge, RefusedFragmentMalformed,
 		RefusedNoInit, RefusedUnsupportedCodec, RefusedTimescaleChanged,
 		RefusedTimescaleUnusable, RefusedTooManySamples, RefusedBoxNotAllowed,
-		RefusedInitUnpackageable,
+		RefusedInitUnpackageable, RefusedTfdtNotWallclock,
 		RefusedConnections, RefusedAttempts, RefusedBytes,
 	}
 	seen := map[string]bool{}

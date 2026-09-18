@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -633,6 +635,69 @@ func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 			sink.adoptFills()
 			if got := sink.slate.fillable[track]; got != expected.fillable {
 				t.Errorf("adoptFills marked the HEVC video track fillable=%v, want %v", got, expected.fillable)
+			}
+		})
+	}
+}
+
+// TestAGridThatHoldsNoWholeFrameSaysSoWhenTheConfigurationOpens is #179's
+// diagnostic at the moment it matters.
+//
+// A 29.97 fps channel on a two-second grid has no filler at all — 480000 ticks is
+// 59.94 frames of 8008 — and until this line existed the only signal was one WARN
+// per track saying "no filler for this track" beside the field codec=avc, which
+// is a correct codec being blamed for a segmentDuration. The line is asked of the
+// grid rather than of a track, so it is said once for the Configuration and says
+// what to type instead.
+//
+// adoptFills is the moment: it runs when a Configuration opens, before that
+// Configuration has carried a segment, so the channel says it cannot keep the
+// always-on guarantee before it is on air under it.
+func TestAGridThatHoldsNoWholeFrameSaysSoWhenTheConfigurationOpens(t *testing.T) {
+	const track api.TrackID = "v-main"
+	sets := api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS}}
+
+	for name, expected := range map[string]struct {
+		rate   api.Rational
+		warned bool
+	}{
+		"25 fps holds 50 whole frames":  {rate: api.Rational{Num: 25, Den: 1}, warned: false},
+		"29.97 fps holds 59.94 of them": {rate: api.Rational{Num: 30000, Den: 1001}, warned: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := ladderGrid()
+			cfg.FrameRate = expected.rate
+			grid, err := timing.NewGrid(cfg, 500*time.Millisecond)
+			if err != nil {
+				t.Fatalf("building the grid: %v", err)
+			}
+
+			var lines bytes.Buffer
+			sink := NewSink(SinkOptions{
+				Tracks: []trackSpec{{id: track, kind: paramsets.KindVideo}},
+				Slate:  slate.New(slate.Options{}),
+				Logger: slog.New(slog.NewTextHandler(&lines, nil)),
+			})
+			sink.current = &generation{grid: grid}
+			sink.observed.sets[track] = sets
+
+			sink.adoptFills()
+
+			if got := sink.slate.fillable[track]; got == expected.warned {
+				t.Errorf("adoptFills marked the track fillable=%v at %d/%d fps",
+					got, expected.rate.Num, expected.rate.Den)
+			}
+			said := strings.Count(lines.String(), "this channel's grid can hold no filler")
+			if want := 0; !expected.warned && said != want {
+				t.Errorf("said the grid holds no filler %d times at a rate that fits, want %d", said, want)
+			}
+			if want := 1; expected.warned && said != want {
+				t.Errorf("said the grid holds no filler %d times, want %d: %s", said, want, lines.String())
+			}
+			// The line is worth having only if it carries the number to type, and
+			// the operator reads it off this line and nowhere else.
+			if expected.warned && !strings.Contains(lines.String(), "use 2.002s") {
+				t.Errorf("the line offers no workable segmentDuration: %s", lines.String())
 			}
 		})
 	}
@@ -1529,4 +1594,78 @@ func slateSamples(t *testing.T, units []fixtureUnit, track api.TrackID, seg int6
 		t.Fatalf("generating the reference slate for %s position %d: %v", track, seg, err)
 	}
 	return len(generated)
+}
+
+// TestAChannelThatFailsOverFasterThanTheDefaultStillFillsWhatItIsBehindBy is
+// #176's half of GEN-7: how far back a fill reaches is the backstop's frontier
+// and not the loss timeout, so a channel configured to decide faster than the
+// schema's derived default does not pay for it with a hole.
+//
+// The shape is a second outage rather than a first, because the first one never
+// reaches the bound: a track that stops while nothing else has happened is one
+// position behind the live edge when its fill opens, and every timeout covers
+// one. It takes a track that stopped *just after it was believed back* — the
+// hysteresis holds the next verdict off for its own window — to be three
+// positions behind when the fill opens, and that is the failover shape: a leg
+// returns, the channel re-anchors on it, and it goes away again.
+//
+// Measured on the twenty-cycle failover lane (`hack/live/redundancy.cue.tmpl`,
+// a one-segment loss timeout on a two-second grid): on every one of the twenty
+// switch-backs `a-main` was three positions behind the live edge, the timeout
+// let the fill reach one, and the position between became an `EXT-X-GAP` an
+// operator saw once per failover. Audio rather than video because the anchor is
+// pinned to the first video IDR after the break (ADR-0002) and audio needs no
+// random-access point to resume, so the audio that arrives while the anchor is
+// waiting maps below it and is dropped — see fillBacklog. Nothing here
+// reproduces that asymmetry, and nothing needs to: the hole was the bound's,
+// and the bound is one number for every track.
+func TestAChannelThatFailsOverFasterThanTheDefaultStillFillsWhatItIsBehindBy(t *testing.T) {
+	units := ladderFixture(readFixture(t))
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		// Half the schema's derived default, which is what a channel that wants
+		// to fail over inside one segment configures.
+		o.Filler = fillerPolicy{Policy: loss.Policy{LossTimeout: sinkSegment, Hysteresis: fillHysteresis}}
+	})
+
+	run.feed(units)
+	run.starve(12 * time.Second)
+	// Back for longer than the hysteresis, so every track's fill closes, and
+	// then gone again — the leg that returned and was cut.
+	run.feed(afterOutage(units, 18*time.Second))
+	run.starve(20 * time.Second)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	for _, span := range missingSpansOf(t, run) {
+		t.Errorf("the log records %s missing over [%d, %d); the media for those positions never "+
+			"existed and nothing but the fill was ever going to write them",
+			span.Track, span.From, span.To)
+	}
+	for _, track := range ladderTrackIDs() {
+		published := storedSegments(t, run.segments, track)
+		if len(published) == 0 {
+			t.Fatalf("%s published nothing at all, so this measures nothing", track)
+		}
+		for i := 1; i < len(published); i++ {
+			if published[i] != published[i-1]+1 {
+				t.Errorf("%s published position %d and then %d, leaving %d unwritten by either "+
+					"producer", track, published[i-1], published[i], published[i-1]+1)
+			}
+		}
+	}
+}
+
+// missingSpansOf is every api.SegmentsMissing row the run recorded.
+func missingSpansOf(t *testing.T, run *starvedRun) []api.SegmentsMissing {
+	t.Helper()
+
+	var spans []api.SegmentsMissing
+	for _, event := range channelEvents(t, run.events) {
+		if missing, ok := event.(api.SegmentsMissing); ok {
+			spans = append(spans, missing)
+		}
+	}
+	return spans
 }

@@ -159,27 +159,28 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 			"a number is refused per segment for the life of the channel:\n%s", refused, 2*cycles, body)
 	}
 
-	// **Every EXT-X-GAP is a position the timeline declared missing**, and on
-	// video there are none at all. The first run of this lane asserted a flat
-	// zero on both tracks, and the measurement is worth stating as it came out:
-	// across forty re-anchors the video track lost no position, and the
-	// multiplexed audio track lost five — each one position wide, each carrying
-	// a segments.missing row, of which two were still inside the live window at
-	// the end.
+	// **No position is lost on either track, and any that were would be
+	// declared.** The bound was one lost audio position per re-anchor until
+	// #176, and both halves of that — the one and the audio — are worth keeping
+	// written down, because the mechanism was not what it looked like.
 	//
-	// That is ADR-0012's posture working rather than a hole: a missing segment
-	// is not served, it is *signalled*, and a channel that advertised those
-	// positions without the tag would be telling a player to fetch something
-	// that is not there. The likely mechanism is the audio track's own arrival
-	// shape — a multiplexed audio track arrives in bursts of several frames,
-	// which is why its clock-skew window reads the mux's interleaving rather
-	// than a clock (see the fluxpackr_ingest_clock_skew_ppm help text) — so at a
-	// re-anchor its first burst can straddle the new anchor's first position and
-	// that position is never completed. The residual is in the record.
+	// It was never the mux's interleaving. Instrumented over this lane: what a
+	// re-anchor drops is every audio unit that arrived between the break and the
+	// anchoring video IDR, all of it entirely below the new anchor's PTS and
+	// none of it straddling — audio needs no random-access point to resume and
+	// the anchor waits up to a GOP for one (ADR-0002), so audio arrives for the
+	// whole of that wait and video's first position always holds the IDR itself.
+	// That left a-main three positions behind the live edge when its fill
+	// opened, and this scenario's one-segment lossTimeout let the fill reach
+	// only one, so the position in between was written by nobody and recorded
+	// missing. internal/channel's fillBacklog now reaches the backstop's
+	// frontier whatever the timeout, and the same twenty cycles record zero
+	// segments.missing rows where they recorded twenty.
 	//
-	// So the assertion is the honesty property plus a bound, which is stronger
-	// than a zero that has to be relaxed: no gap on video, every gap on audio
-	// declared, and at most one position lost per re-anchor.
+	// The declaration check stays under the zero rather than being replaced by
+	// it: if a position is ever lost again it is ADR-0012's posture that has to
+	// hold — a missing segment is signalled, not served — and a lane that
+	// asserted only the count would let a silent hole through.
 	declared := damagedPositions(timelineRecords(t, h))
 	gaps := 0
 	for _, track := range []string{"v720", "a-main"} {
@@ -208,8 +209,9 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 		}
 		assertNoRepeatedPosition(t, h, track)
 	}
-	if gaps > 2*cycles {
-		t.Errorf("%d gapped positions across %d re-anchors, want at most one per re-anchor",
+	if gaps != 0 {
+		t.Errorf("%d gapped positions across %d re-anchors, want none: a re-anchor leaves a track "+
+			"behind the live edge and the fill reaches back to the backstop's frontier for it (#176)",
 			gaps, 2*cycles)
 	}
 

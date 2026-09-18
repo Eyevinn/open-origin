@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -976,6 +978,7 @@ func checkChannels(cfg *Config) error {
 					channel.ChunkDuration, channel.SegmentDuration),
 			})
 		}
+		out.Fields = append(out.Fields, checkGrid(channel, prefix)...)
 		out.Fields = append(out.Fields, checkFiller(channel.Filler, prefix)...)
 		out.Fields = append(out.Fields, checkColdStart(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
@@ -989,6 +992,46 @@ func checkChannels(cfg *Config) error {
 		return nil
 	}
 	return out
+}
+
+// checkGrid refuses a segmentDuration that is not a whole number of frames of the
+// rate the document declares.
+//
+// It is here and not in CUE for checkChannels' second reason: the rule relates two
+// fields, and it relates them through arithmetic — a frame duration in the grid's
+// timescale — that a hidden assertion would report as a failed unification between
+// two tick counts the operator never wrote.
+//
+// It is a refusal rather than a warning because of what such a channel does at
+// start. A channel that declares its frame rate is a channel that may open a
+// Configuration before its first ingest and be on air on slate (GEN-5), and a grid
+// whose segment is not a whole number of frames is one internal/slate can fill with
+// nothing at all — so this document describes a channel that would go on air in
+// order to serve an empty ladder. Nor is the filler the only casualty: the same
+// arithmetic means no encoder cadence can ever land on every segment boundary, so
+// the live media this channel is waiting for cannot be packaged on this grid
+// either (PKG-6). The reason internal/timing returns says both, and names the
+// segmentDuration to type instead.
+//
+// A channel that declares no rate reaches none of this: its Configuration is what
+// the stream said it was, there is nothing to judge until the rate is locked, and
+// internal/channel says it then.
+func checkGrid(channel ChannelConfig, prefix string) []FieldError {
+	rate, declared := channel.Rate()
+	if !declared || channel.SegmentDuration <= 0 {
+		// Either nothing to judge, or checkDurations has already said the one
+		// thing worth saying about this field.
+		return nil
+	}
+	err := timing.SegmentHoldsWholeFrames(api.GridConfig{
+		SegmentDuration: timing.TicksIn(time.Duration(channel.SegmentDuration), timing.VideoTimescale),
+		Timescale:       timing.VideoTimescale,
+		FrameRate:       rate,
+	})
+	if err == nil {
+		return nil
+	}
+	return []FieldError{{Path: prefix + "segmentDuration", Msg: err.Error()}}
 }
 
 // hexColour is a six-digit RGB triple, the one form the appearance block accepts.

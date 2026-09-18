@@ -844,3 +844,200 @@ func describe(units []GridUnit) []string {
 	}
 	return out
 }
+
+// TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked is the hole
+// `anomalous`'s two-half rule had at the one instant a track has no first half
+// (#184), and the fixture is the state #176's instruments found the live lane in
+// rather than a state invented for it.
+//
+// A re-anchor pins the new anchor to the first video IDR after the break
+// (ADR-0002). Audio needs no random-access point and resumes at once, so every
+// audio frame between the break and that IDR maps below the new anchor and is
+// dropped by place's Interval guard — 12 to 56 AAC frames, measured. breakAnchor
+// has cleared lastPlaced besides, so when the whole burst goes that way the track
+// is left with no step to measure anything against, and `anomalous` used to read
+// that absence as a step inside tolerance.
+//
+// What it costs is not the one unit it looks like. The unit that goes out
+// unchecked *becomes* lastPlaced, so every unit after it has a small step against
+// a position nothing ever judged, and the whole track follows it. And the cost is
+// not the track's either: s.paced is one queue for the stage, so a unit sitting
+// on a position the clock has not reached holds every other track's output behind
+// it. Measured here before the fix — one re-anchor, a paced stage, and a later
+// audio-only break — 619 audio units placed 8.4 s above where their own arrival
+// put them, all three video legs delivering 491 of 700 units and staying 8.39 s
+// behind the feed for the rest of it, and nothing counted.
+//
+// The second break is audio-only on purpose, and it is what makes this a product
+// defect rather than a lane's. An audio track may not break the anchor itself
+// (ADR-0012), so nothing re-anchors a second time, and it is the second re-anchor
+// — its discardPaced — that hides this in the failover lane. A channel that
+// re-anchors once and then runs is where it shows.
+//
+// TestATrackThatWasNotYetHoldingRecoversWithTheReanchor is the opposite error and
+// the reason the answer here is the anchor rather than a retained lastPlaced:
+// a stale step strands a track that was placing correctly all along.
+func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
+	const (
+		restartAt = 100
+		frames    = 700
+		// A second of audio leads the anchoring IDR, inside the 0.26 s to 1.19 s
+		// #176 measured, so the whole burst maps below the new anchor.
+		lead = 90000
+		// The returning audio is on another source's clock, ten seconds out. It is
+		// what the failover lane switches between.
+		skew = 900000
+	)
+	// The audio track stops just after the re-anchor's verdict and returns two
+	// seconds later, so it never climbs past the new anchor in between and the
+	// window stays open for the break to land in.
+	cutAfter, cutFor := 400*time.Millisecond, 2*time.Second
+
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+	// What a live channel runs (cmd/fluxpackr sets Live), and the pacer is where
+	// the cost of a unit placed above the live edge is actually paid.
+	options.PaceToArrival = true
+
+	restart := stageEpoch.Add(time.Duration(int64(restartAt)*videoStep) * time.Second /
+		time.Duration(MPEG2TSTimescale))
+	cutFrom := restart.Add(cutAfter)
+	cutTo := cutFrom.Add(cutFor)
+
+	var units []api.MediaUnit
+	for _, unit := range restartLadderLeadingAudio(restartAt, frames, lead,
+		legLo, legMid, legHi, legAud) {
+		if unit.TrackID == legAud {
+			if !unit.ArrivalTS.Before(cutFrom) && unit.ArrivalTS.Before(cutTo) {
+				continue
+			}
+			if !unit.ArrivalTS.Before(cutTo) {
+				unit.PTS, unit.DTS = unit.PTS+skew, unit.DTS+skew
+			}
+		}
+		units = append(units, unit)
+	}
+	sortByArrival(units)
+
+	placed := runStage(t, units, options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 1 {
+		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v",
+			len(boundaries), describe(boundaries))
+	}
+
+	// Nothing is placed further above its own arrival than anomalous's own margin
+	// — one segment for ADR-0002's snap, plus the tolerance. That is the check the
+	// missing step skipped, stated on the result rather than on the branch.
+	trackGrid, err := placed[0].Grid.Track(AudioTimescale)
+	if err != nil {
+		t.Fatalf("Track(%d): %v", AudioTimescale, err)
+	}
+	margin := trackGrid.SegmentDuration +
+		TicksIn(options.Classification.DriftTolerance, trackGrid.Timescale)
+	unchecked, worst := 0, int64(0)
+	for _, unit := range placed {
+		if unit.Unit.TrackID != legAud {
+			continue
+		}
+		above := unit.Anchor.GridTime(unit.Grid, unit.Unit.PTS, trackGrid.Timescale) -
+			unit.Grid.TicksSince(unit.Unit.ArrivalTS, trackGrid.Timescale)
+		if above > margin {
+			unchecked++
+			worst = max(worst, above)
+		}
+	}
+	if unchecked != 0 {
+		t.Errorf("a-main placed %d units above where their arrival puts them, the worst by %v, "+
+			"want none past the %v margin — a track with no step is judged on the anchor",
+			unchecked, ticksDuration(worst, trackGrid.Timescale),
+			ticksDuration(margin, trackGrid.Timescale))
+	}
+
+	// And the video legs, which did nothing wrong, are not held behind them. One
+	// queue for the stage means one unit above the live edge stalls the channel.
+	for _, track := range []api.TrackID{legLo, legMid, legHi} {
+		if got := placedOn(placed, track); got != frames {
+			t.Errorf("%s delivered %d of %d units; a unit the pacer cannot release holds "+
+				"every other track's output behind it", track, got, frames)
+		}
+	}
+
+	// The audio the new anchor cannot place is refused and counted, rather than
+	// placed into the future silently — the degradation ADR-0012 asks for.
+	if len(report.implausible) == 0 {
+		t.Error("the stage refused no audio unit, so a track it cannot place is invisible")
+	}
+}
+
+// TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass is the same hole
+// (#184) reached without a second break at all, and it is the answer to whether
+// the defect needs the failover lane's conditions to bite. It does not: one
+// encoder restart is enough.
+//
+// The three video legs restart behind a shared mux and the audio passthrough does
+// not. The video re-anchors, which is right — and breakAnchor clears lastPlaced on
+// every track, which is also right (a stale step strands a track that was placing
+// correctly, which is what
+// TestATrackThatWasNotYetHoldingRecoversWithTheReanchor closed). The audio track's
+// own timeline never broke, so it has no held run to be released against the new
+// anchor and nothing at all to measure its next unit against. That unit is four
+// seconds of restarted video above where its own arrival puts it, and it used to
+// go out as though it were in tolerance and *become* the baseline the rest of the
+// track was measured against.
+//
+// Measured here before the fix, paced as a live channel is: 952 audio units placed
+// 3.4 s above their own arrival, none counted, and all three video legs delivering
+// 615 of 700 units and running a permanent 3.41 s behind the feed, because one
+// queue serves the whole stage and its head was a position the clock had not
+// reached. After it: the audio is refused and counted — ADR-0012's degraded track,
+// which the filler covers — and the video legs deliver in full.
+func TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass(t *testing.T) {
+	const (
+		restartAt = 100
+		frames    = 700
+	)
+
+	report := &recordingReporter{}
+	options := ladderTracks()
+	options.Report = report
+	options.PaceToArrival = true
+
+	placed := runStage(t, restartLadder(restartAt, frames, legLo, legMid, legHi), options)
+
+	if boundaries := boundaryUnits(placed); len(boundaries) != 1 {
+		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v",
+			len(boundaries), describe(boundaries))
+	}
+	for _, track := range []api.TrackID{legLo, legMid, legHi} {
+		if got := placedOn(placed, track); got != frames {
+			t.Errorf("%s delivered %d of %d units; the pacer is one queue, so a unit "+
+				"placed above the live edge holds every track's output behind it",
+				track, got, frames)
+		}
+	}
+
+	trackGrid, err := placed[0].Grid.Track(AudioTimescale)
+	if err != nil {
+		t.Fatalf("Track(%d): %v", AudioTimescale, err)
+	}
+	margin := trackGrid.SegmentDuration +
+		TicksIn(options.Classification.DriftTolerance, trackGrid.Timescale)
+	for _, unit := range placed {
+		if unit.Unit.TrackID != legAud {
+			continue
+		}
+		above := unit.Anchor.GridTime(unit.Grid, unit.Unit.PTS, trackGrid.Timescale) -
+			unit.Grid.TicksSince(unit.Unit.ArrivalTS, trackGrid.Timescale)
+		if above > margin {
+			t.Fatalf("a-main placed a unit %v above where its arrival puts it, past the %v "+
+				"margin — the anchor that moved is not this track's to be placed by",
+				ticksDuration(above, trackGrid.Timescale),
+				ticksDuration(margin, trackGrid.Timescale))
+		}
+	}
+	if len(report.implausible) == 0 {
+		t.Error("the stage refused no audio unit, so a track it cannot place is invisible")
+	}
+}

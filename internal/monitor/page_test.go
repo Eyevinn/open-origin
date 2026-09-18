@@ -187,6 +187,20 @@ func TestTheDetailPageRendersEverythingAChannelPublishes(t *testing.T) {
 		ID: "ch-a", Lifecycle: hub.LifecycleRunning, Restarts: 2, ConfigHash: "a12f9c04",
 		Since:         pageEpoch,
 		LastHeartbeat: pageEpoch.Add(time.Hour), HeartbeatAge: 412 * time.Millisecond,
+		// Three declared inputs to two different ends: what each one is, which
+		// is answered for all three, and what is arriving on it, which only the
+		// two datagram transports below meter. The CMAF-Ingest row is the one
+		// the table has to render without a rate — it counts access units, not
+		// packets — and the one that carries its own timeline (#166, ING-14).
+		Inputs: []hub.InputDescription{
+			{Name: "primary", SourceInfo: api.SourceInfo{
+				Transport: "srt", Endpoint: "srt://ch-a/primary"}},
+			{Name: "backup", SourceInfo: api.SourceInfo{
+				Transport: "udp", Endpoint: "udp://239.0.0.7:5000"}},
+			{Name: "contribution", SourceInfo: api.SourceInfo{
+				Transport: "cmaf-ingest", Endpoint: "cmaf-ingest:///live/ch-a",
+				TimelineInherited: true}},
+		},
 	}}, func(o *Options) { o.Events = events })
 
 	// The channel entered DEGRADED ninety-five seconds before the snapshot, so
@@ -356,13 +370,23 @@ func TestTheDetailOfARefusedChannelCarriesItsReason(t *testing.T) {
 		ID: "ch-z", Lifecycle: hub.LifecycleRejected, ConfigHash: "d3391f70",
 		Reason: "not_my_shard: channel ch-z hashes to shard 3 and this node owns 0-1",
 		Since:  pageEpoch,
+		// A refused channel still says what it is declared on. That is the one
+		// section here that is not an empty state, and deliberately: "which
+		// streamid was that channel on" is asked most often about the channel
+		// that is not running, and the answer does not depend on a pipeline
+		// ever having existed (#166).
+		Inputs: []hub.InputDescription{
+			{Name: "main", SourceInfo: api.SourceInfo{
+				Transport: "srt", Endpoint: "srt://ch-z/main"}},
+		},
 	}}, func(o *Options) { o.Events = timeline.New() })
 
 	body := do(t, handler, http.MethodGet, "/?channel=ch-z", nil).Body.String()
 	for _, want := range []string{
 		"not_my_shard: channel ch-z hashes to shard 3 and this node owns 0-1",
 		"no stage has reported on this channel",
-		"No input has delivered a full measurement window yet",
+		"srt://ch-z/main",
+		"not metered",
 		"No Configuration has opened on this channel",
 		"No SDT has been read",
 		"No EIT has been read",

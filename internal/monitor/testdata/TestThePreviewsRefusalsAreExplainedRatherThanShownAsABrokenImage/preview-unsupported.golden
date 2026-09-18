@@ -42,7 +42,7 @@
 
 <section class="inputs">
   <h2>input</h2>
-  <p class="empty">No input has delivered a full measurement window yet.</p>
+  <p class="empty">This channel declares no input.</p>
 </section>
 
 <section class="tracks">

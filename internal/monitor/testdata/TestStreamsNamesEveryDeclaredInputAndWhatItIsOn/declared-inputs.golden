@@ -1,0 +1,66 @@
+{
+  "node": {
+    "role": "all-in-one",
+    "ha_profile": "standalone",
+    "generation": 1,
+    "at": "2026-08-14T11:00:00Z"
+  },
+  "channels": [
+    {
+      "id": "ch-a",
+      "lifecycle": "running",
+      "state": "LIVE",
+      "healthy": true,
+      "restarts": 0,
+      "freshness_seconds": {
+        "v1080": 1
+      },
+      "heartbeat_age_ms": 200,
+      "inputs": [
+        {
+          "name": "contribution",
+          "transport": "cmaf-ingest",
+          "endpoint": "cmaf-ingest:///live/ch-a",
+          "timeline_inherited": true
+        },
+        {
+          "name": "main",
+          "transport": "srt",
+          "endpoint": "srt://ch-a/main",
+          "timeline_inherited": false,
+          "bits_per_second": 4812400,
+          "datagrams_per_second": 1478,
+          "observed_at": "2026-08-14T11:00:00Z",
+          "stale": false
+        },
+        {
+          "name": "publish",
+          "transport": "ertmp",
+          "endpoint": "ertmp://live",
+          "timeline_inherited": false
+        }
+      ],
+      "config_hash": "a12f9c04",
+      "since": "2026-08-14T11:02:03Z",
+      "state_since": "2026-08-14T11:00:00Z"
+    },
+    {
+      "id": "ch-z",
+      "lifecycle": "rejected",
+      "state": "STOPPED",
+      "healthy": false,
+      "reason": "at_capacity",
+      "restarts": 0,
+      "inputs": [
+        {
+          "name": "main",
+          "transport": "udp",
+          "endpoint": "udp://239.0.0.7:5000",
+          "timeline_inherited": false
+        }
+      ],
+      "config_hash": "d3391f70",
+      "since": "2026-08-14T11:02:03Z"
+    }
+  ]
+}

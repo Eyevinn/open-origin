@@ -1,0 +1,480 @@
+//go:build live
+
+package live
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The calibration lane (OPS-1, FR-12): one transport at one channel count,
+// measured from outside the node, so that internal/hub/cost.go's per-input
+// terms are numbers with a run behind them rather than numbers priced ahead of
+// a transport's arrival.
+//
+// **Why this is a lane of its own and not an arm of `make scale-load`.** The
+// scale lanes measure a node: fifty channels, one encoder, a fan-out relay, and
+// a report whose subject is growth. This measures a *difference*: the same
+// reference channel over four transports, one arm at a time, on one machine in
+// one sitting. The two have almost nothing in common but the two functions that
+// take the reading — waitForSettledRSS and measurePerChannelCost — and this
+// lane reuses those rather than copying them, because a second copy of a
+// settle decision is a second thing to keep honest (#150's whole history).
+//
+// **Why one arm per process.** Four transports at two channel counts is eight
+// arms, and two arms in one process would share an RSS. The transport is named
+// by the environment and the recipe runs the eight in sequence, which is also
+// what makes the sitting auditable: eight report directories under
+// LIVE_REPORT_DIR, each with its own node.log, feed.log and report.json.
+//
+// **Why one feeder process for the fan-out arms.** Twenty ffmpegs measure
+// twenty encoders — the scale lane's own words. So the three transport-stream
+// arms are fed by one ffmpeg replaying the committed capture with `-c copy` to
+// twenty outputs: one read, one pace, twenty muxers, no encode. Every channel
+// then receives the same bytes at the same instant, which is startSRTIdentityFeed's
+// design and for the same reason — the measurement must be of the transport and
+// not of an encoder.
+
+const (
+	// calibrationSettleCap and calibrationCostWindow are the scale lanes' own,
+	// named here so that a reader of this file does not have to hold that
+	// they are: the settle decision and the window a per-channel figure is a
+	// difference over are properties of the *measurement*, not of the lane,
+	// and taking them at two different lengths in two lanes would make the
+	// twenty-channel UDP arm here incomparable with `make scale-soak`'s.
+	calibrationSettleCap   = scaleSettleCap
+	calibrationCostWindow  = scaleCostWindow
+	calibrationStartupWait = 3 * time.Minute
+)
+
+// calibrationRun is one arm: the node, the one feeder chain behind it, and the
+// channel count the reading is divided by.
+type calibrationRun struct {
+	*Harness
+	spec  calibrationNode
+	posts []*Process
+}
+
+// meter is how this lane borrows the scale lane's two measurement functions
+// without borrowing its feed chain.
+//
+// A scaleRun whose only populated fields are the ones those two functions read:
+// the Harness they take t and the node's pid from, and a spec whose channel
+// count is what a per-channel figure is divided by. It is a view and not a
+// second run — nothing here starts a relay, and nothing there is called.
+func (r *calibrationRun) meter() *scaleRun {
+	return &scaleRun{Harness: r.Harness, spec: scaleNode{Inputs: make([]int, r.spec.Channels)}}
+}
+
+// reserveCalibrationReservation reserves the ports one arm needs, into the same
+// portReservation every other lane uses: control and public always, the one
+// door this transport binds, and — for the udp arm alone — one input port per
+// channel.
+//
+// Per transport rather than always-all, because a reserved port is a number
+// held out of the kernel's pool for the length of a fourteen-minute arm, and
+// twenty-one of them held by an arm that binds one door would be twenty free
+// numbers no other harness could have.
+func reserveCalibrationReservation(t *testing.T, transport string, channels int) (*portReservation, int, []int) {
+	t.Helper()
+	portHandover.Lock()
+	defer portHandover.Unlock()
+	r := &portReservation{tcp: map[int]net.Listener{}, udp: map[int]*net.UDPConn{}, sinks: map[int]chan struct{}{}}
+	streams := 2
+	if transport == "ertmp" || transport == "cmaf-ingest" {
+		streams = 3
+	}
+	stream := make([]int, 0, streams)
+	for range streams {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := listener.Addr().(*net.TCPAddr).Port
+		r.tcp[port] = listener
+		stream = append(stream, port)
+	}
+	datagrams := 0
+	switch transport {
+	case "udp":
+		datagrams = channels
+	case "srt":
+		datagrams = 1
+	}
+	datagram := make([]int, 0, datagrams)
+	for range datagrams {
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := socket.LocalAddr().(*net.UDPAddr).Port
+		r.udp[port] = socket
+		datagram = append(datagram, port)
+	}
+	r.ports = Ports{Control: stream[0], Public: stream[1]}
+	switch transport {
+	case "udp":
+		return r, 0, datagram
+	case "srt":
+		r.ports.SRT = datagram[0]
+		return r, datagram[0], nil
+	case "ertmp":
+		r.ports.RTMP = stream[2]
+		return r, stream[2], nil
+	default:
+		r.ports.CMAFIngest = stream[2]
+		return r, stream[2], nil
+	}
+}
+
+// startCalibrationRun brings up one arm and returns once the node is serving.
+// Every channel reaching LIVE is the caller's assertion, not this function's.
+func startCalibrationRun(t *testing.T, transport string, channels int) *calibrationRun {
+	t.Helper()
+	h := &Harness{t: t, tmp: t.TempDir(),
+		control: &http.Client{Timeout: 10 * time.Second},
+		public:  &http.Client{Timeout: 10 * time.Second}}
+	// The one line every node this harness starts logs on the way up. The spill
+	// warning the template-driven harness declares does not apply: this
+	// document sets no segDir.
+	h.expectsWarning("the control plane is unauthenticated",
+		"the generated calibration document binds the control plane to loopback with no token, which MON-10 allows there")
+	run := &calibrationRun{Harness: h}
+	// Registered before Close and therefore run after it, because cleanups are
+	// LIFO: the teardown sweep scrapes /metrics with the node still up and the
+	// feed still arriving, and a feeder stopped first would hand it a node that
+	// had just lost every input.
+	t.Cleanup(run.stopFeeders)
+	t.Cleanup(h.Close)
+	h.configPath = filepath.Join(h.tmp, "scenario.cue")
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		run.stopFeeders()
+		h.reservation.release()
+		reservation, door, inputs := reserveCalibrationReservation(t, transport, channels)
+		h.reservation, h.ports = reservation, reservation.ports
+		run.spec = calibrationNode{Transport: transport,
+			Control: h.ports.Control, Public: h.ports.Public, Door: door,
+			SegDir: h.tmp, UDPPorts: inputs, Channels: channels}
+		h.nodePorts = append([]int{h.ports.Control, h.ports.Public}, inputs...)
+		if door != 0 {
+			h.nodePorts = append(h.nodePorts, door)
+		}
+		h.controlBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Control)
+		h.publicBase = fmt.Sprintf("http://127.0.0.1:%d", h.ports.Public)
+		run.writeCredentials()
+		if err := os.WriteFile(h.configPath, calibrationDocument(run.spec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// The enforced order, with the exception the three contribution
+		// transports all make: on udp the feed is producing before the origin
+		// starts, and on a connection-oriented door the node is the side that
+		// binds, so there is nothing to dial until it is up (startSRTFeed).
+		if transport == "udp" {
+			run.startFeeders()
+		}
+		if h.startNode(30 * time.Second) {
+			if transport != "udp" {
+				run.startFeeders()
+			}
+			return run
+		}
+		log := processText(h.node)
+		if !strings.Contains(log, "address already in use") || attempt == 3 {
+			t.Fatalf("fluxpackr did not start on attempt %d\n%s", attempt, h.diagnostics("startup", nil))
+		}
+		stopProcess(h.node)
+		h.node = nil
+	}
+	t.Fatal("unreachable")
+	return nil
+}
+
+// writeCredentials writes the secrets the rendered document points at, before
+// the node starts.
+//
+// Before, and not lazily, on the rule every contribution template here already
+// keeps: a #SecretRef is resolved once, at bind, so a file that arrived later
+// would be a startup failure rather than a late success. With a trailing
+// newline on purpose — that is what a secret mount writes, and
+// config.ResolveSecret trims it for a file reference precisely so a credential
+// off by a "\n" cannot fail in the least diagnosable way there is.
+func (r *calibrationRun) writeCredentials() {
+	r.t.Helper()
+	switch r.spec.Transport {
+	case "srt":
+		if err := os.WriteFile(filepath.Join(r.tmp, "srt-passphrase"),
+			[]byte(srtLanePassphrase+"\n"), 0o600); err != nil {
+			r.t.Fatal(err)
+		}
+	case "ertmp":
+		for index := range r.spec.Channels {
+			if err := os.WriteFile(filepath.Join(r.tmp, calibrationStreamKeyFile(index)),
+				[]byte(calibrationStreamKey(index)+"\n"), 0o600); err != nil {
+				r.t.Fatal(err)
+			}
+		}
+	}
+}
+
+// calibrationStreamKey is channel index's eRTMP stream key. A literal in the
+// test and a file reference in the document, for rtmpLaneStreamKey's reason: a
+// committed document must not carry a credential (OPS-5), so the harness writes
+// it where the document points.
+func calibrationStreamKey(index int) string {
+	return fmt.Sprintf("fluxpackr-calibration-key-%02d", index)
+}
+
+// calibrationOutputs is the transport half of the one feeder's command line:
+// one `-f <container> <url>` per channel, all fed from the same decoded-nothing
+// input.
+func (r *calibrationRun) calibrationOutputs() []string {
+	var args []string
+	for index := range r.spec.Channels {
+		args = append(args, "-map", "0", "-c", "copy")
+		switch r.spec.Transport {
+		case "udp":
+			args = append(args, "-f", "mpegts",
+				fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", r.spec.UDPPorts[index]))
+		case "srt":
+			// latency and passphrase as the door declares them, and the
+			// streamid the channel's input matches exactly: a near miss reaches
+			// no input at all, which on a twenty-channel arm would read as a
+			// cheap transport rather than as a routing mistake.
+			args = append(args, "-f", "mpegts",
+				fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&latency=120000&streamid=%s&passphrase=%s&pkt_size=1316",
+					r.spec.Door, calibrationStreamID(index), srtLanePassphrase))
+		case "ertmp":
+			// -f flv before the URL, because rtmp:// is the one container
+			// ffmpeg will not infer from a scheme.
+			args = append(args, "-f", "flv",
+				fmt.Sprintf("rtmp://127.0.0.1:%d/ladder/%s", r.spec.Door, calibrationStreamKey(index)))
+		}
+	}
+	return args
+}
+
+// startFeeders starts the arm's feed: one ffmpeg for the three
+// transport-stream arms, and one hack/cmafposter per channel for the
+// CMAF-Ingest arm.
+//
+// **`-c copy` from the committed capture and not an encode.** An encoding
+// feeder would put an encoder's cost on the machine beside the node being
+// measured, and at twenty channels it would put twenty of them there. The
+// capture is 720p25 H.264 with AAC — the reference channel's own shape — and
+// `-stream_loop -1` replays it for as long as the arm runs.
+//
+// **The CMAF-Ingest arm cannot share that feeder, and the record has to say
+// so.** Interface 1 carries CMAF fragments over chunked POSTs, not a transport
+// stream, so its feeder is this repository's own poster reading its own
+// fixture: a different feed shape, which is why the CMAF-Ingest weight is a
+// ratio taken against the same UDP control rather than against the other two
+// contribution arms directly. `-wallclock` because a poster replaying a fixture
+// at its own pace would deliver a measurement's worth of media in seconds.
+func (r *calibrationRun) startFeeders() {
+	r.t.Helper()
+	if r.spec.Transport == "cmaf-ingest" {
+		r.WaitFor(20*time.Second, "the node's cmafIngest door to name the address it bound",
+			func() (bool, string, error) {
+				log := processText(r.node)
+				return strings.Contains(log, fmt.Sprintf("cmafIngest=127.0.0.1:%d", r.spec.Door)), log, nil
+			})
+		for index := range r.spec.Channels {
+			poster := startProcess(r.t, fmt.Sprintf("cmafposter %02d", index), "go",
+				"run", filepath.Join("..", "..", "hack", "cmafposter"),
+				"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.spec.Door, calibrationIngestPath(index)),
+				"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
+				"-wallclock")
+			r.posts = append(r.posts, poster)
+			// The first poster is the one whose readiness is waited on: they
+			// are the same program reading the same fixture, so a second one
+			// that could not read it would fail the channel's own wait below
+			// rather than hide.
+			if index == 0 {
+				r.feed = poster
+				r.WaitFor(60*time.Second, "the first poster to read its fixture and start posting",
+					func() (bool, string, error) {
+						log := processText(poster)
+						return strings.Contains(log, "tracks from"), log, nil
+					})
+			}
+		}
+		return
+	}
+
+	if door := r.spec.Door; door != 0 {
+		name := "srt"
+		if r.spec.Transport == "ertmp" {
+			name = "rtmp"
+		}
+		r.WaitFor(20*time.Second, fmt.Sprintf("the node's %s door to name the address it bound", name),
+			func() (bool, string, error) {
+				log := processText(r.node)
+				return strings.Contains(log, fmt.Sprintf("%s=127.0.0.1:%d", name, door)), log, nil
+			})
+	}
+	args := append([]string{"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
+		"-i", filepath.Join("..", "channel", "testdata", "capture.ts")}, r.calibrationOutputs()...)
+	args = append(args, "-progress", "pipe:1", "-nostats")
+	r.feed = startProcess(r.t, "ffmpeg calibration fan-out", "ffmpeg", args...)
+	r.WaitFor(60*time.Second, "the feeder's progress", func() (bool, string, error) {
+		log := processText(r.feed)
+		return strings.Contains(log, "frame="), log, nil
+	})
+}
+
+func (r *calibrationRun) stopFeeders() {
+	for _, poster := range r.posts {
+		stopProcess(poster)
+		r.retired = append(r.retired, poster)
+	}
+	r.posts = nil
+	if r.spec.Transport != "cmaf-ingest" {
+		stopProcess(r.feed)
+	}
+	r.feed = nil
+}
+
+// waitForEveryCalibrationChannel waits until every generated channel is LIVE,
+// and names the ones that are not.
+func (r *calibrationRun) waitForEveryCalibrationChannel(timeout time.Duration) {
+	r.t.Helper()
+	meter := r.meter()
+	r.WaitFor(timeout, fmt.Sprintf("all %d channels LIVE", r.spec.Channels),
+		func() (bool, string, error) {
+			states, err := meter.channelStates()
+			if err != nil {
+				return false, "", err
+			}
+			var wrong []string
+			for index := range r.spec.Channels {
+				name := string(scaleChannelName(index))
+				if states[name] != "LIVE" {
+					wrong = append(wrong, fmt.Sprintf("%s=%s", name, orDash(states[name])))
+				}
+			}
+			return len(wrong) == 0, fmt.Sprintf("%d not there: %s", len(wrong), strings.Join(wrong, " ")), nil
+		})
+}
+
+// TestThePerChannelCostOfOneTransport is one arm of the calibration sitting.
+//
+// It asserts nothing about the numbers. That is the point, and it is #147's
+// own: a lane that failed when SRT cost more than a named figure would be a
+// lane asserting the constant it exists to produce. What it does assert is that
+// the arm is a *measurement* — every channel LIVE, the RSS settled rather than
+// still climbing, and the reading taken as a difference over a stated window
+// from outside the process — because a reading taken during a fill is a number
+// that means nothing and the first version of the scale lane took one (#150).
+func TestThePerChannelCostOfOneTransport(t *testing.T) {
+	if os.Getenv("CALIBRATE") == "" {
+		t.Skip("set CALIBRATE=1 to run the calibration arm (make calibrate-weights)")
+	}
+	transport := os.Getenv("CALIBRATE_TRANSPORT")
+	if transport == "" {
+		t.Fatal("CALIBRATE_TRANSPORT must name one of udp, srt, ertmp, cmaf-ingest")
+	}
+	channels, err := strconv.Atoi(os.Getenv("CALIBRATE_CHANNELS"))
+	if err != nil || channels < 1 {
+		t.Fatalf("CALIBRATE_CHANNELS must be a positive integer, got %q", os.Getenv("CALIBRATE_CHANNELS"))
+	}
+
+	run := startCalibrationRun(t, transport, channels)
+	offered := time.Now()
+	run.declareTheJoinSpread()
+	run.waitForEveryCalibrationChannel(calibrationStartupWait)
+	t.Logf("%d %s channels reached LIVE in %s", channels, transport, time.Since(offered).Round(time.Second))
+
+	meter := run.meter()
+	settled := meter.waitForSettledRSS(calibrationSettleCap)
+	cost := meter.measurePerChannelCost(calibrationCostWindow)
+	cost["transport"] = transport
+	cost["rssSettle"] = settled
+	cost["context"] = run.calibrationContext()
+	t.Logf("CALIBRATION %s at %d channels: %v", transport, channels, cost)
+	run.reportDroppedUnits()
+	t.Logf("the arm's evidence is under %s", run.persistReport("calibration", cost))
+}
+
+// declareTheJoinSpread declares the one zero-tolerance counter this rig moves,
+// with the mechanism rather than with a shrug — measured on the twenty-channel
+// SRT arm of 2026-09-16, which is where it first appeared.
+//
+// **One feeder, twenty connections, and they cannot join at the same instant.**
+// The three contribution transports each complete a handshake before a byte of
+// payload moves, and an encrypted SRT handshake is the slowest of them: the
+// twenty connections of that arm were routed over a **26 ms spread**
+// (19:01:19.163 to .189, every one `encrypted=true`). The feeder's twenty
+// outputs all started with the process, so a channel whose handshake finished
+// 19 ms late joins an already-running transport stream **mid-PES** — about
+// 3.5 KB in at 1.5 Mbit/s — and the demux drops that one partial packet and says
+// so. One channel of twenty did, for 17 units; the other nineteen were clean,
+// and the twenty-channel *UDP* arm was clean throughout, because there is no
+// handshake to finish late.
+//
+// It is declared rather than tolerated silently, and the value is read back into
+// the arm's own log below, so a run where this became a *large* number would be
+// visible as the number rather than as a passing teardown. What it must not do
+// is fail the arm: the reading this lane exists to take is complete before the
+// sweep runs, and a cost measurement thrown away over a join artefact is a
+// quarter of an hour of machine time thrown away with it.
+func (r *calibrationRun) declareTheJoinSpread() {
+	r.t.Helper()
+	if r.spec.Transport == "udp" || r.spec.Channels == 1 {
+		// Nothing to declare: one channel joins alone, and a UDP channel
+		// receives from the instant the feeder starts.
+		return
+	}
+	r.expectsCounterToMove("fluxpackr_dropped_units_total",
+		"one feeder and N connections that cannot complete their handshakes at the same instant: "+
+			"a channel that joins the already-running feed mid-PES drops that one partial packet")
+}
+
+// reportDroppedUnits reads the declared counter back, so that the arm's log
+// carries the number rather than only the permission.
+func (r *calibrationRun) reportDroppedUnits() {
+	r.t.Helper()
+	body, err := r.metrics()
+	if err != nil {
+		r.t.Logf("could not read the dropped-units counter at the end of the arm: %v", err)
+		return
+	}
+	total, channels := 0.0, 0
+	for name, value := range ParseMetrics(body) {
+		if strings.HasPrefix(name, "fluxpackr_dropped_units_total{") && value > 0 {
+			total += value
+			channels++
+		}
+	}
+	r.t.Logf("units dropped at the ingest edge over the whole arm: %.0f, on %d of %d channels "+
+		"(the join spread; see declareTheJoinSpread)", total, channels, r.spec.Channels)
+}
+
+// calibrationContext is what a calibration number means nothing without: a
+// per-channel cost is a fact about a machine, a feed and a channel shape rather
+// than about fluxpackr, so the three travel with the numbers in the same
+// report. It is measurementContext's counterpart for a lane whose feed is not
+// an encoder.
+func (r *calibrationRun) calibrationContext() map[string]any {
+	host, _ := os.Hostname()
+	feed := "one ffmpeg replaying internal/channel/testdata/capture.ts with -c copy to one output per channel"
+	if r.spec.Transport == "cmaf-ingest" {
+		feed = "one hack/cmafposter -wallclock per channel over hack/cmafposter/testdata"
+	}
+	return map[string]any{
+		"host": host, "transport": r.spec.Transport, "channels": r.spec.Channels,
+		"ladder": fmt.Sprintf("the reference channel: one %s input, one video track declared at %d bit/s and one audio track at %d bit/s, %s segments on a %s window",
+			r.spec.Transport, scaleVideoBandwidth, scaleAudioBandwidth, scaleSegmentDuration, scaleWindow),
+		"feed":     feed,
+		"encoder":  "none — the feed is a stream copy of a committed 720p25 H.264/AAC capture",
+		"settleAt": calibrationSettleCap.String(), "window": calibrationCostWindow.String(),
+	}
+}

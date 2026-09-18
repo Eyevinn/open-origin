@@ -198,6 +198,29 @@ const eventBuffer = 64
 // process; this is not one.
 const redialDelay = time.Second
 
+// Describe is what one declared input says about itself: the transport it is on,
+// the routing key or address it reads from, the tracks it expects, and whether
+// it carries its own timeline (ING-14).
+//
+// It builds that input's source and asks it, rather than re-deriving the answer
+// from the InputSpec. The derivation is the same three lines either way today,
+// and that is exactly why the asking matters: api.IngestSource.Describe is the
+// interface's own answer to "what are you", a transport that learns to answer it
+// differently answers it once, and a surface that read the spec instead would be
+// a second opinion nothing keeps in step. Nothing is started — Describe is valid
+// before Start by contract, and the source built here is dropped.
+//
+// The error is the registry's: a transport this build has no reader for. A
+// document that declared one is refused at load ("declared, not built"), so a
+// caller that has a ChannelConfig in hand cannot reach it.
+func Describe(o CompositeOptions, input InputSpec) (api.SourceInfo, error) {
+	source, err := newSource(o, input, nil)
+	if err != nil {
+		return api.SourceInfo{}, err
+	}
+	return source.Describe(), nil
+}
+
 // Composite returns the channel's source: the merge of one api.IngestSource per
 // declared input.
 //

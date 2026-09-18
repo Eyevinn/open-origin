@@ -1,5 +1,6 @@
 """Fail-closed tests for the containerized DASH-IF verdict wrapper."""
 
+import hashlib
 import json
 import pathlib
 import tempfile
@@ -28,6 +29,25 @@ def report(verdict="PASS", nested="PASS"):
         },
         "Stats": {"LastWritten": "changes every run"},
     })
+
+
+# validate_manifest reads the document it names -- its digest is part of the
+# evidence -- so a stubbed runner still needs a real manifest under it.
+A_COMMITTED_MANIFEST = dashif.manifests()[0]
+
+
+def mpd(update_period):
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"'
+        f' minimumUpdatePeriod="{update_period}"></MPD>'
+    ).encode("utf-8")
+
+
+def report_without_live():
+    document = json.loads(report())
+    del document["MPEG-DASH Common"]["LiveMPD"]
+    return json.dumps(document)
 
 
 class _Completed:
@@ -102,14 +122,70 @@ class DockerBoundaryTest(unittest.TestCase):
     def test_a_nonzero_validator_process_is_not_parsed_as_a_result(self):
         runner = lambda *args, **kwargs: _Completed(125, stderr="image missing")
         with self.assertRaisesRegex(dashif.ValidationError, "image missing"):
-            dashif.validate_manifest("/tmp/manifest.mpd.golden", runner=runner)
+            dashif.validate_manifest(A_COMMITTED_MANIFEST, runner=runner)
 
     def test_the_nondeterministic_stats_timestamp_is_not_archived(self):
         runner = lambda *args, **kwargs: _Completed(stdout=report())
-        manifest = dashif.ROOT / "internal" / "dash" / "testdata" / "synthetic.mpd.golden"
-        result, normalized = dashif.validate_manifest(manifest, runner=runner)
+        result, normalized = dashif.validate_manifest(A_COMMITTED_MANIFEST, runner=runner)
         self.assertEqual("PASS", result["verdict"])
         self.assertNotIn("Stats", normalized)
+
+class UnreachableOutcomeTest(unittest.TestCase):
+    """DASH-IF v2.4.1 renders no LiveMPD verdict for a sub-second update period.
+
+    Its xs:duration reader sums intval() per field, so PT0.5S is zero seconds and
+    getEarliestUpdate() reports no live manifest at all. The wrapper drops that one
+    outcome for exactly those documents and records why, which is what keeps the
+    cadence golden from being a red lane or a silence (#181).
+    """
+
+    def test_the_validators_duration_reader_truncates_to_whole_seconds(self):
+        for duration, want in (
+            ("PT0.5S", 0), ("PT0.999S", 0), ("PT0H0M0.5S", 0), ("PT0S", 0), ("", 0),
+            ("PT1S", 1), ("PT1.5S", 1), ("PT2S", 2), ("PT1M30S", 90), ("P1DT2H", 93600),
+        ):
+            self.assertEqual(want, dashif.dashif_seconds(duration), duration)
+
+    def test_a_sub_second_update_period_exempts_the_live_verdict_by_name(self):
+        unreachable = dashif.unreachable_outcomes(mpd("PT0.5S")) or {}
+        self.assertEqual(["$.MPEG-DASH Common.LiveMPD verdict"], unreachable.get("outcomes"))
+        self.assertIn("PT0.5S", unreachable.get("reason", ""))
+
+    def test_a_whole_second_update_period_exempts_nothing(self):
+        self.assertIsNone(dashif.unreachable_outcomes(mpd("PT1S")))
+
+    def test_a_missing_live_verdict_still_fails_when_the_period_is_a_whole_second(self):
+        with self.assertRaisesRegex(dashif.ValidationError, "LiveMPD"):
+            dashif.evaluate_output(report_without_live())
+
+    def test_the_exempted_document_passes_on_seven_outcomes(self):
+        required = dashif.REQUIRED_OUTCOMES - {dashif.LIVE_OUTCOME}
+        self.assertEqual(7, len(dashif.evaluate_output(report_without_live(), required)))
+
+
+class CommittedGoldenCoverageTest(unittest.TestCase):
+    """Every committed MPD golden has a recorded verdict for the bytes it holds now.
+
+    `make dashif-check` needs Docker and is deliberately outside `make check`, so
+    nothing stopped #161 committing four DASH goldens that never crossed the
+    validator. This is the cheap half of that gate and it does run in `make check`:
+    `make dashif` refuses to write the evidence unless every manifest passed, so
+    "the evidence describes exactly the goldens in the tree, by digest" is the same
+    statement as "every golden in the tree crossed the validator as it stands now".
+    """
+
+    def test_every_committed_golden_has_a_recorded_verdict_for_its_current_bytes(self):
+        committed = json.loads(dashif.DEFAULT_EXPECTED.read_text(encoding="utf-8"))
+        recorded = {result["document"]: result["sha256"] for result in committed["results"]}
+        present = {
+            path.relative_to(dashif.ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in dashif.manifests()
+        }
+        self.assertEqual(
+            present, recorded,
+            "a committed MPD golden has no current validator verdict; run `make dashif`",
+        )
+
 
 class EvidenceDriftTest(unittest.TestCase):
     def test_committed_evidence_drift_fails(self):

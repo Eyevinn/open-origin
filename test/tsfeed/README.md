@@ -217,6 +217,14 @@ same level_idc 31 and the same 640x360 — and divergent from there, inside the 
 `nal_hrd_parameters`. That is a raw-byte comparison seeing a format change and a comparison of
 init-defining fields seeing none.
 
+The **init-defining** half of the lane is the same recipe with the variables swapped: both encodes at
+`800k`, the second at `size=480x270`. One field of the SPS differs — the frame size — and it is one no
+comparison may absorb, so the splice opens exactly one Configuration. A restarted encoder is the easy
+way to produce that change and is what `adoption_live_test.go` did until #172: a restart also restarts
+its timestamps, which breaks the anchor, and a Configuration opened on a *fresh* anchor is the one
+shape that never carried #172's defect. The splice is the reading because it is the path an operator
+changing resolution on a running encoder is actually on.
+
 Nothing is rewritten. Two encodes of one source at the same rate and GOP give frame *k* the same
 timestamps, so the file the bytes come from changes and the timeline does not; the splice point is
 the first PAT at or after the position the first encode had reached, which is where a decoder can be
@@ -228,6 +236,17 @@ inside the tolerance, so `anomalous`'s first half never fires and the splice can
 The continuity counters *do* jump, because each file counted its own — 14 then 8 on the video PID at
 the splice above. That raises `MediaUnit.Discontinuity`, and `internal/timing`'s `anomalous` says
 that flag "on its own must not hold a unit up at all", which is the property the splice relies on.
+
+**The splice does not survive an RTMP relay, and it fails in the shape that passes.** Relaying this
+stream with `ffmpeg -c copy -f flv` to a `gortmplib` publish point was measured while closing #167:
+148 frames crossed the splice and the sequence header was written exactly **once** on both paths (one
+`VideoExSequenceStart` for HEVC, one legacy `VideoTypeConfig` for AVC), because ffmpeg's RTMP output
+announces at connect and never mid-stream. So there is no out-of-band announcement for a receiver to
+observe — and yet **3 of those 148 frames carried parameter sets inside the access unit**, under two
+distinct SPS hashes, because x265 repeats its headers at each IDR and the FLV muxer keeps them. A
+lane relaying this file would therefore open its Configuration, pass every assertion, and have
+measured the *in-band* carriage while naming the other one (#187). The out-of-band door has a lane of
+its own and a publisher of its own: `internal/live/ertmpadoption_live_test.go`.
 
 The bitrates are chosen to fit under the mux rate the feeder paces at: `MUXRATE_BPS` is 1.5 Mbit/s,
 so a file muxed above it would arrive at less than real time and read as a slow source clock rather

@@ -43,7 +43,55 @@
           "result": "PASS"
         }
       ],
+      "document": "internal/channel/testdata/TestTheTrunkProducesPlayableBytes/manifest.mpd.golden",
+      "sha256": "65a48f130aa7704cbc3294c873ef444863f394c3c2e6c2ef5acc2fcdba6905d8",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
       "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/manifest.mpd.golden",
+      "sha256": "643d31cb0e7a34ca7cf7c932f181a295e5e57732de8097e405b135ac3383c514",
       "verdict": "PASS"
     },
     {
@@ -90,6 +138,196 @@
         }
       ],
       "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/timeline.mpd.golden",
+      "sha256": "35e42b8f8aee8283562760d920c12668bd92e401e4d096672b59477efe38f24b",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestARetiredPeriodIsServedForExactlyOneWindow/boundary/manifest.mpd.golden",
+      "sha256": "ad1e1807f556c39d758ac76f3129e37ea85372b66c43aa4cb7a8a317eb2762b6",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestARetiredPeriodIsServedForExactlyOneWindow/inside/manifest.mpd.golden",
+      "sha256": "447f0b68ef540c4b789686b41bde8a9985da0837afc30e4b67bd2f25a247bb6e",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestARetiredPeriodIsServedForExactlyOneWindow/one-segment-past/manifest.mpd.golden",
+      "sha256": "4a512b28ec1137b38248a788daea60200c512f4b0e9d088f63d2bf11469bdb84",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestTheAnnouncedCadenceIsAGolden/manifest.mpd.golden",
+      "sha256": "7098d0ede6c1cd9165258b412e8e403203ae799b2c0d525065524f437c2c715d",
+      "unreachable": {
+        "outcomes": [
+          "$.MPEG-DASH Common.LiveMPD verdict"
+        ],
+        "reason": "@minimumUpdatePeriod PT0.5S is below DASH-IF v2.4.1's one-second duration resolution, so its getEarliestUpdate() reports no live manifest and no LiveMPD hook runs"
+      },
       "verdict": "PASS"
     },
     {
@@ -136,6 +374,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestTheHDRLadderIsAGolden/manifest.mpd.golden",
+      "sha256": "5fed03f12e09069836b3ebed7342316edc9e6c1bc89952795fc8b4526a152759",
       "verdict": "PASS"
     },
     {
@@ -182,6 +421,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestTheLadderIsAGoldenAtAFrozenViewInstant/manifest.mpd.golden",
+      "sha256": "b1805ca94168cab92c176eaafa3b19d14f07b907d1be9b6a7872c64d487dd6ad",
       "verdict": "PASS"
     }
   ],

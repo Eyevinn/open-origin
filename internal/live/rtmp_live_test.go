@@ -23,12 +23,15 @@ import (
 //
 // **All three run at 25 fps, and that is the transport's arithmetic rather than
 // a preference.** At 1000 ticks a second a 25 fps publisher steps exactly 40
-// ticks a frame and 1000/40 locks 25/1. A 30000/1001 publisher's steps
-// alternate 33 and 34 ms and no two consecutive ones are ever equal, so
-// observeRate's rule is structurally unsatisfiable at this timescale; the
-// tolerant fit that reaches such a feed is #160's and the 29.97 fps assertion
-// over this door is #164's. A lane that published 29.97 here would not measure a
-// broadcast rate, it would measure the gap.
+// ticks a frame and 1000/40 locks 25/1 on the exact path. A 30000/1001
+// publisher's steps alternate 33 and 34 ms, and this comment said the wrong
+// thing about them until #164 measured it: two consecutive steps *do* agree —
+// the real quantised sequence `round(k·1001/30)` steps 33, 34, 33, 33, 34 — so
+// the old rule was not unsatisfiable, it was satisfied by the wrong rate and
+// locked 1000/33 ≈ 30.303 fps at the second step. The fit that reaches the right
+// one is #160's, and the assertion over this door is
+// ratelock_live_test.go's. A lane that published 29.97 here would be measuring
+// the fit rather than the door, which is why the assertion is its own lane.
 
 // TestAnEnhancedRTMPPublishServesAChannelOnBothDeclaredTracks is the AVC+AAC
 // publish, end to end.
@@ -162,7 +165,7 @@ func TestAPublishOfACodecThisBuildCannotCarryIsRefusedByName(t *testing.T) {
 	// harness's own choice must not get in the way of it. -an, because one
 	// refused track is the whole assertion and an audio track would only add a
 	// second thing that could go wrong.
-	before, _, _, _ := h.metric(`fluxpackr_ingest_refusals_total{reason="fourcc",transport="ertmp"}`)
+	before, _, _, _ := h.metric(`fluxpackr_ingest_refusals_total{reason="unsupported-codec",transport="ertmp"}`)
 	h.feed = startProcess(h.t, "ffmpeg rtmp-publish-av1", "ffmpeg",
 		append([]string{"-hide_banner", "-loglevel", "error", "-re",
 			"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
@@ -184,7 +187,7 @@ func TestAPublishOfACodecThisBuildCannotCarryIsRefusedByName(t *testing.T) {
 	h.WaitFor(20*time.Second, "the refusal counter to advance by one", func() (bool, string, error) {
 		body, err := h.metrics()
 		values := ParseMetrics(body)
-		got := values[`fluxpackr_ingest_refusals_total{reason="fourcc",transport="ertmp"}`]
+		got := values[`fluxpackr_ingest_refusals_total{reason="unsupported-codec",transport="ertmp"}`]
 		return got >= before+1, fmt.Sprintf("refusals=%.0f->%.0f\n%s", before, got, body), err
 	})
 

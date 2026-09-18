@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -564,7 +566,12 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	// Enhanced RTMP has one shape and not two: a publisher always dials, so
 	// the node is always the side that binds and the feed always starts after
 	// it — the same order as SRT listener mode and for the same reason.
-	h.rtmpPublish = template == "rtmp"
+	//
+	// Every scenario over this door and not only the first, on
+	// h.cmafIngestPost's rule: rtmp-adoption.cue.tmpl declares the same door and
+	// the same #SecretRef, and a prefix is what keeps the stream-key file
+	// written and the feeder unstarted for it too.
+	h.rtmpPublish = strings.HasPrefix(template, "rtmp")
 	// Every cmaf-ingest scenario, not only the first: the door is the side that
 	// binds, so the feed cannot be started before the node whatever the
 	// scenario adds on top (the anchored one adds the deterministic anchor and
@@ -745,6 +752,24 @@ func (h *Harness) waitForNodeStartup(timeout time.Duration) bool {
 	return false
 }
 
+// Every child gets a process group of its own, and stopProcess signals the
+// group rather than the process. The two halves are one decision and neither
+// works without the other.
+//
+// A child is not always the process this suite is trying to stop. `go run`
+// compiles and then *execs the program as its own child*, so signalling the
+// `go run` parent leaves the program running — and holding the write end of the
+// stdout pipe it inherited, which is what os/exec's copying goroutine waits on,
+// so `cmd.Wait()` never returns either. Measured on the CMAF-Ingest pair lane
+// before it worked around this by building its poster: fourteen minutes blocked
+// on `<-p.done`, and the poster still posting. Reproduced here at will: the
+// child killed after the three-second grace, the grandchild alive and writing,
+// stopProcess never returning (#183).
+//
+// What this costs, and it is not nothing: a child in the test binary's own
+// process group is reached by a Ctrl-C at the terminal, because a terminal
+// signals the whole foreground group. A child in a group of its own is not.
+// interruptSweep below is what puts that back.
 func startProcess(t *testing.T, name, command string, args ...string) *Process {
 	t.Helper()
 	if command == "" {
@@ -753,9 +778,11 @@ func startProcess(t *testing.T, name, command string, args ...string) *Process {
 	p := &Process{name: name, done: make(chan struct{})}
 	p.cmd = exec.Command(command, args...)
 	p.cmd.Stdout, p.cmd.Stderr = lockedWriter{p}, lockedWriter{p}
+	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("starting %s: %v", name, err)
 	}
+	trackProcess(p)
 	go func() {
 		err := p.cmd.Wait()
 		p.mu.Lock()
@@ -764,6 +791,74 @@ func startProcess(t *testing.T, name, command string, args ...string) *Process {
 		close(p.done)
 	}()
 	return p
+}
+
+// startedProcesses is every process this suite has started and not yet stopped,
+// and it exists for the one case a t.Cleanup cannot cover: the run ended by
+// hand.
+var startedProcesses struct {
+	sync.Mutex
+	open map[*Process]struct{}
+	once sync.Once
+}
+
+func trackProcess(p *Process) {
+	startedProcesses.Lock()
+	defer startedProcesses.Unlock()
+	if startedProcesses.open == nil {
+		startedProcesses.open = map[*Process]struct{}{}
+	}
+	startedProcesses.open[p] = struct{}{}
+	startedProcesses.once.Do(interruptSweep)
+}
+
+// interruptSweep restores what Setpgid took away: an interrupted run leaves
+// nothing behind.
+//
+// Before the groups above, a Ctrl-C reached every ffmpeg, tsfeed, legrelay and
+// poster the scenarios had started, because they shared the test binary's
+// process group and a terminal signals the group. They no longer do, so the
+// signal is caught here and passed on to each group this suite still owns,
+// before dying the way an unhandled one would have. It is the same sweep the
+// Makefile's LIVE_TIMEOUT_SECONDS comment asks for after a run that overran:
+// orphaned feeders are the next run's contended encoder.
+func interruptSweep() {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		received := <-signals
+		startedProcesses.Lock()
+		open := make([]*Process, 0, len(startedProcesses.open))
+		for p := range startedProcesses.open {
+			open = append(open, p)
+		}
+		startedProcesses.Unlock()
+		// The signal first and the kill after it, which is what the terminal
+		// used to do: a node reached by SIGINT drains and seals its packs, and
+		// an ffmpeg reached by it closes its output. The grace is short because
+		// the run is over either way, and nothing here waits on the answer —
+		// what this owes the next run is an empty machine.
+		for _, p := range open {
+			signalGroup(p, syscall.SIGINT)
+		}
+		time.Sleep(2 * time.Second)
+		for _, p := range open {
+			signalGroup(p, syscall.SIGKILL)
+		}
+		fmt.Fprintf(os.Stderr, "live: %s — stopped %d process group(s) this suite had started\n",
+			received, len(open))
+		os.Exit(1)
+	}()
+}
+
+// signalGroup sends one signal to a process's whole group, which is the process
+// and everything it started. A group with nothing left in it is not an error:
+// the leader may already have gone.
+func signalGroup(p *Process, sig syscall.Signal) {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return
+	}
+	_ = syscall.Kill(-p.cmd.Process.Pid, sig)
 }
 
 func (p *Process) exitStatus() error {
@@ -1070,6 +1165,16 @@ const rtmpLaneApp = "ladder"
 // to until it is up, and its own line is a stronger readiness signal than the
 // two seconds an operator at a terminal would give it.
 func (h *Harness) startRTMPFeed() time.Time {
+	return h.startRTMPFeedAt(rtmpLaneRate)
+}
+
+// startRTMPFeedAt is startRTMPFeed with the publisher's frame rate named, as
+// ffmpeg spells one — "25" or "30000/1001".
+//
+// It exists for one lane: the 29.97 fps rate lock (ratelock_live_test.go), whose
+// whole subject is what a millisecond timescale does to a rate that does not
+// divide it. Every other lane over this door publishes rtmpLaneRate.
+func (h *Harness) startRTMPFeedAt(rate string) time.Time {
 	h.t.Helper()
 
 	h.WaitFor(15*time.Second, "the node's rtmp door to name the address it bound", func() (bool, string, error) {
@@ -1078,7 +1183,7 @@ func (h *Harness) startRTMPFeed() time.Time {
 	})
 
 	h.feed = startProcess(h.t, "ffmpeg rtmp-publish", "ffmpeg",
-		h.rtmpFeedArgs(h.videoEncoder(), h.rtmpURL())...)
+		h.rtmpFeedArgs(h.videoEncoder(), h.rtmpURL(), rate)...)
 	h.WaitFor(30*time.Second, "rtmp feed progress", func() (bool, string, error) {
 		log := processText(h.feed)
 		return strings.Contains(log, "frame="), log, nil
@@ -1171,27 +1276,39 @@ func (h *Harness) rtmpURL() string {
 	return fmt.Sprintf("rtmp://127.0.0.1:%d/%s/%s", h.ports.RTMP, rtmpLaneApp, rtmpLaneStreamKey)
 }
 
+// rtmpLaneRate is the frame rate every lane over this door publishes but one,
+// as ffmpeg spells one.
+//
+// **25 and not 29.97, and that is the transport's arithmetic rather than a
+// preference.** Enhanced RTMP counts in milliseconds, so a 25 fps publisher
+// steps exactly 40 ms a frame and 1000/40 locks 25/1 on the exact path. A
+// 30000/1001 publisher's steps alternate 33 and 34 ms, and — this is the part
+// that was stated the wrong way round here until #164 measured it — *two of them
+// do agree*: the real quantised sequence `round(k·1001/30)` steps 33, 34, 33,
+// 33, 34, so the second step of the run is preceded by an equal one. Under the
+// old rule, which locked on two agreeing steps whatever rate they named, that
+// put the channel on 1000/33 ≈ 30.303 fps immediately and silently. The rate is
+// reachable now, by the fit rather than by the exact path (#160), and
+// ratelock_live_test.go is where it is asserted. A lane that published 29.97
+// *here* would be measuring the fit rather than the door.
+const rtmpLaneRate = "25"
+
 // rtmpFeedArgs is one ffmpeg publish over plain rtmp.
 //
-// **25 fps and not 29.97, and that is the transport's arithmetic rather than a
-// preference.** Enhanced RTMP counts in milliseconds, so a 25 fps publisher
-// steps exactly 40 ms a frame and 1000/40 locks 25/1. A 30000/1001 publisher's
-// steps alternate 33 and 34 ms and no two consecutive ones are ever equal, so
-// the rate lock every other lane relies on is structurally unreachable at this
-// timescale — the tolerant fit that reaches it is #160's and the 29.97 fps
-// assertion over this door is #164's.
-//
 // The encoder is a parameter rather than h.videoEncoder(), so the refusal lane
-// can pass libsvtav1 without the harness's own choice getting in the way.
-func (h *Harness) rtmpFeedArgs(encoder []string, url string) []string {
+// can pass libsvtav1 without the harness's own choice getting in the way; the
+// rate is a parameter for the lane rtmpLaneRate names.
+func (h *Harness) rtmpFeedArgs(encoder []string, url, rate string) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-re",
-		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=" + rate,
 		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
 		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
 	args = append(args, encoder...)
 	// -g 50 is two seconds at 25 fps, so a key frame lands on every segment
-	// boundary the template declares. -f flv before the output URL, because
-	// rtmp:// is the one container ffmpeg will not infer from a scheme.
+	// boundary the template declares; at 30000/1001 it is a shade under two, so
+	// a key frame still lands at least once per boundary. -f flv before the
+	// output URL, because rtmp:// is the one container ffmpeg will not infer
+	// from a scheme.
 	return append(args, "-g", "50", "-c:a", "aac", "-b:a", "96k", "-f", "flv",
 		url, "-progress", "pipe:1", "-nostats")
 }
@@ -1645,11 +1762,16 @@ func stopProcess(p *Process) {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
-	_ = p.cmd.Process.Signal(os.Interrupt)
+	defer func() {
+		startedProcesses.Lock()
+		delete(startedProcesses.open, p)
+		startedProcesses.Unlock()
+	}()
+	signalGroup(p, syscall.SIGINT)
 	select {
 	case <-p.done:
 	case <-time.After(3 * time.Second):
-		_ = p.cmd.Process.Kill()
+		signalGroup(p, syscall.SIGKILL)
 		<-p.done
 	}
 }

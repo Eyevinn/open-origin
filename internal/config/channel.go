@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"cuelang.org/go/cue/ast"
 	"cuelang.org/go/cue/literal"
@@ -308,6 +310,34 @@ func ColdStartCodecs() map[string][]string {
 		"video": {"avc", "hevc"},
 		"audio": {"aac"},
 	}
+}
+
+// Rate is the frame rate this channel declared, as the exact ratio it wrote, and
+// false for a channel that declared none.
+//
+// It parses rather than validates: the schema's pattern has already refused
+// anything but "25" or "30000/1001", so a value that does not parse here came
+// from a document that did not pass through Load — which is exactly the case the
+// second return is for, and is why no FieldError is produced.
+//
+// It is a method on the document because two packages need the same number out of
+// the same string — the loader, to judge the grid the rate and segmentDuration
+// imply, and internal/channel, to build that grid at a cold start — and a rate
+// parsed twice is two answers to what one field says.
+func (c ChannelConfig) Rate() (api.Rational, bool) {
+	if c.FrameRate == "" {
+		return api.Rational{}, false
+	}
+	num, den, ratio := strings.Cut(c.FrameRate, "/")
+	if !ratio {
+		den = "1"
+	}
+	numerator, numErr := strconv.ParseInt(num, 10, 64)
+	denominator, denErr := strconv.ParseInt(den, 10, 64)
+	if numErr != nil || denErr != nil || numerator <= 0 || denominator <= 0 {
+		return api.Rational{}, false
+	}
+	return api.Rational{Num: numerator, Den: denominator}, true
 }
 
 // DeclaresFormat reports whether this channel declared the whole of its media

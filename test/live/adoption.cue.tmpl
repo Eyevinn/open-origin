@@ -1,11 +1,16 @@
 // One paced UDP input fed a transport-layer splice of two libx264 encodes, for
 // the format-adoption lanes. The feed is hack/tsfeed/tsfeed.py --splice: two
-// encodes of one source identical in size, rate, GOP structure, profile and
-// level, differing only in bitrate and therefore only inside the SPS VUI, with
-// the second taking over mid-stream at a PAT boundary and nothing rewritten.
+// encodes of one source identical in rate, GOP structure, profile and level,
+// with the second taking over mid-stream at a PAT boundary and nothing
+// rewritten. One field differs per pair — the bitrate, which reaches only the
+// SPS VUI and is absorbed, or the frame size, which is init-defining and is not.
 //
-// A mid-stream bitrate change cannot be produced by one ffmpeg process, so this
+// A mid-stream format change cannot be produced by one ffmpeg process, so this
 // is not a convenience — it is the only way the lane's subject exists at all.
+// A restarted encoder would be the easy way to produce the init-defining half
+// and is what that lane did until #172: a restart breaks the anchor, and a
+// Configuration opened on a fresh anchor is the one shape that never carried
+// the defect.
 // See hack/tsfeed/README.md for the recorded encode commands and for what the
 // two parameter sets measurably differ in.
 //
@@ -15,13 +20,16 @@
 // one DASH Period, one EXT-X-DISCONTINUITY. adoption-inband.cue.tmpl is the
 // same channel with the policy set, and the two lanes read the same document.
 //
-// The window is 60 s, which is every other ladder template's, and it was 20 s
-// until the first out-of-band run said why it cannot be. A reconfiguration's
-// Interval anchors well behind the instant the Configuration is opened — measured
-// at 28 s on this feed — so at a 20 s window the retired Configuration's handover
-// had already left `Window.From` by the time its successor's Period appeared, and
-// the MPD went from one Period straight to one Period without ever carrying two.
-// A window longer than that lag is what makes the boundary observable at all.
+// The window is 20 s, and it was 60 s between the first out-of-band run and
+// #172. A Configuration that inherits its anchor — which is every one a splice
+// into a continuous feed mints — used to hand over one position after the
+// *channel* started rather than where its own content begins, so at 20 s the
+// retired Configuration's handover had already left `Window.From` by the time
+// its successor's Period appeared and the MPD went from one Period straight to
+// one Period without ever carrying two. The 60 s window was a way of seeing
+// past that, not a property of the lane; with the handover where the change is,
+// 20 s is every other short-window template's again and the boundary, the
+// announcement and the retirement are all inside it.
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
@@ -38,6 +46,6 @@ channels: adoption: {
 	}
 	segmentDuration: "2s"
 	chunkDuration:   "500ms"
-	window:          "60s"
+	window:          "20s"
 	startPolicy:     "strict"
 }

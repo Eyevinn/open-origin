@@ -134,11 +134,21 @@ func FuzzERTMPVideoTag(f *testing.F) {
 	})
 }
 
-// FuzzERTMPSequenceHeader fuzzes sequence-header parameter-set extraction.
+// FuzzERTMPSequenceHeader fuzzes sequence-header parameter-set extraction, on
+// both doors onto it.
 //
 // The property is that an epoch is returned only when it is usable: the whole
 // point of validating here is that a refusal at the door names the sequence
 // header, where a refusal three stages later names an init segment.
+//
+// Both doors over the same bytes, because #167 added the second one and it is
+// the wider of the two. The in-band reading keeps only the NAL units whose own
+// first byte says parameter set, so ertmpVideoEpoch sees a filtered list. An
+// *extended* sequence start carries its parameter sets in a decoder
+// configuration that has already claimed what each record is, and the tap hands
+// those over as they came — so a record whose type byte disagrees with the
+// array it was listed in reaches the validator, and only the validator stands
+// between it and an init segment.
 func FuzzERTMPSequenceHeader(f *testing.F) {
 	for _, seed := range ertmpFuzzSeeds() {
 		f.Add(true, seed)
@@ -155,41 +165,49 @@ func FuzzERTMPSequenceHeader(f *testing.F) {
 			return
 		}
 
-		sets, err := ertmpSequenceHeader(codec, au)
-		if err != nil {
-			if sets != nil {
-				t.Fatalf("a refused sequence header also returned %v", sets.Records)
+		usable := func(door string, sets *api.ParamSets, err error) {
+			if err != nil {
+				if sets != nil {
+					t.Fatalf("%s refused and also returned %v", door, sets.Records)
+				}
+				return
 			}
-			return
-		}
-		if sets == nil {
-			// No parameter set in the access unit at all, which is every
-			// ordinary picture.
-			return
+			if sets == nil {
+				// No parameter set in the access unit at all, which is every
+				// ordinary picture. Only the in-band reading answers this way;
+				// the extended one refuses an empty record list by name.
+				return
+			}
+
+			if sets.Codec != codec {
+				t.Fatalf("%s opened an epoch on codec %q, want %q", door, sets.Codec, codec)
+			}
+			if len(sets.Records) == 0 {
+				t.Fatalf("%s accepted an epoch with no records", door)
+			}
+			for i, record := range sets.Records {
+				if len(record) == 0 {
+					t.Fatalf("%s accepted an epoch whose record %d is empty", door, i)
+				}
+				if len(record) > maxERTMPParamSet {
+					t.Fatalf("%s accepted an epoch whose record %d is %d bytes, past the %d-byte bound",
+						door, i, len(record), maxERTMPParamSet)
+				}
+			}
+			// Accepted means usable, by the two readers that decide whether a
+			// manifest can be written at all.
+			if _, _, err := paramsets.VideoDimensions(*sets); err != nil {
+				t.Fatalf("%s accepted an epoch that cannot be sized: %v", door, err)
+			}
+			if _, err := paramsets.VideoCodecString(*sets); err != nil {
+				t.Fatalf("%s accepted an epoch that cannot be described: %v", door, err)
+			}
 		}
 
-		if sets.Codec != codec {
-			t.Fatalf("the epoch's codec is %q, want %q", sets.Codec, codec)
-		}
-		if len(sets.Records) == 0 {
-			t.Fatal("an accepted epoch carries no records")
-		}
-		for i, record := range sets.Records {
-			if len(record) == 0 {
-				t.Fatalf("the epoch's record %d is empty", i)
-			}
-			if len(record) > maxERTMPParamSet {
-				t.Fatalf("the epoch's record %d is %d bytes, past the %d-byte bound",
-					i, len(record), maxERTMPParamSet)
-			}
-		}
-		// Accepted means usable, by the two readers that decide whether a
-		// manifest can be written at all.
-		if _, _, err := paramsets.VideoDimensions(*sets); err != nil {
-			t.Fatalf("an accepted epoch cannot be sized: %v", err)
-		}
-		if _, err := paramsets.VideoCodecString(*sets); err != nil {
-			t.Fatalf("an accepted epoch cannot be described: %v", err)
-		}
+		inBand, err := ertmpSequenceHeader(codec, au)
+		usable("the in-band sequence header", inBand, err)
+
+		extended, err := ertmpVideoEpoch(codec, au)
+		usable("the extended sequence header", extended, err)
 	})
 }

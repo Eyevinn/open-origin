@@ -107,3 +107,87 @@ func SegmentInstantsAgree(g Grid, timescales map[api.TrackID]int64) error {
 func renderTicks(ticks, timescale int64) time.Duration {
 	return time.Duration(ticksToNanos(ticks, timescale))
 }
+
+// SegmentHoldsWholeFrames reports whether a grid's d is a whole number of video
+// frames, and names the segment duration that is when it is not.
+//
+// It is the third fact in this file's family and the only one that needs no
+// measurement: a grid alone decides it, so it can be answered before a channel
+// has a stream, before it has a Configuration, and at the moment an operator's
+// document is loaded.
+//
+// The consequence is two requirements at once, which is why it is here rather
+// than inside the generator that first noticed it. A segment boundary can only
+// fall on a random access point, an IDR is a frame, and a whole number of frames
+// is what an IDR cadence is a whole number of — so a d that is not a whole number
+// of frames is a d that GOPDividesSegment above can never accept either, for any
+// encoder (PKG-6). And the slate generator lays its frames on the same lattice,
+// so the same d leaves it no frame positions to fill and the channel has no
+// filler at all (GEN-7). One arithmetic fact, two guarantees that quietly stop
+// applying, and the operator was told about neither.
+//
+// The family is wider than the case that found it. It is every 1001-rate against
+// every integer-second d — at 30000/1001 the frame is 8008 ticks and no segment
+// duration in whole seconds under 1001 of them is a multiple of it — and its
+// mirror image, every integer rate against a 1.001-family d, and ordinary misfits
+// such as 25 fps against 1.5 s. So the message names the numbers rather than the
+// case, and offers the next d that works instead of a rate-specific rule.
+//
+// It takes an api.GridConfig rather than a Grid because its earliest caller holds
+// a configuration document and no chunk duration to build a Grid with, which is
+// SegmentAt's reason in grid.go.
+func SegmentHoldsWholeFrames(grid api.GridConfig) error {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		return nil
+	}
+	frame, err := (Grid{cfg: grid}).frameDuration()
+	if err != nil {
+		return err
+	}
+	frames, remainder := grid.SegmentDuration/frame, grid.SegmentDuration%frame
+	if remainder == 0 {
+		return nil
+	}
+
+	// The duration offered has to be one the operator can type back in, and a
+	// whole number of frames is not enough for that on its own: a tick is
+	// 1/240000 s, which is not a whole number of nanoseconds, so a tick count is
+	// a writable duration only when it is also a whole number of them. 361
+	// frames at 60 fps is 1444000 ticks and 6.01666…s, which is not — and
+	// offering it would be advice that fails this very check when typed. step is
+	// the smallest increment that is both at once, and the offer is the first
+	// multiple of it past d.
+	tick := grid.Timescale / gcd(grid.Timescale, int64(time.Second))
+	step := frame / gcd(frame, tick) * tick
+	whole := (grid.SegmentDuration/step + 1) * step
+
+	return fmt.Errorf(
+		"a %s segment at %s fps is not a whole number of frames — at %d ticks to a frame it holds "+
+			"%d and leaves %d over — so no encoder's IDR cadence can divide it (PKG-6) and the "+
+			"slate generator has no frame positions to fill, which is a channel with no filler at "+
+			"all (GEN-7); use %s, which is %d whole %s",
+		renderTicks(grid.SegmentDuration, grid.Timescale), renderRate(grid.FrameRate),
+		frame, frames, remainder,
+		renderTicks(whole, grid.Timescale), whole/frame, frameWord(whole/frame))
+}
+
+// frameWord is the plural the message above needs. A grid shorter than one frame
+// reaches it — NewGrid refuses that, but this check runs at load time, before any
+// grid is built — and "1 frames" would be the loader misspelling its own advice.
+func frameWord(frames int64) string {
+	if frames == 1 {
+		return "frame"
+	}
+	return "frames"
+}
+
+// renderRate spells a frame rate the way an operator wrote it in the document —
+// "25" when the denominator is one, "30000/1001" otherwise — because the message
+// above offers a segmentDuration to type and has to name the field it belongs
+// with in the same spelling the schema accepts.
+func renderRate(rate api.Rational) string {
+	if rate.Den <= 1 {
+		return fmt.Sprintf("%d", rate.Num)
+	}
+	return fmt.Sprintf("%d/%d", rate.Num, rate.Den)
+}

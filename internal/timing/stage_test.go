@@ -654,6 +654,18 @@ type recordingReporter struct {
 	skewPPM     map[api.TrackID]float64
 	corrections map[api.TrackID]map[DriftDirection]int
 	avDrift     time.Duration
+
+	// skewSeries is every value the seconds gauge took, in order, where
+	// clockSkew holds only the last. A scrape reads the last, which is what
+	// makes the series the thing to assert against: what #182 turned on is how
+	// far two scrapes of it can differ on a feed whose clock is not moving.
+	skewSeries []time.Duration
+
+	// skewPPMSeries is every slope published, in order, where skewPPM holds
+	// only the last. The first one a window closes is not like the ones after
+	// it — see TestTwoSamplesOfTheSecondsGaugeAreNotASlope — so a test that
+	// reads only the last cannot say so.
+	skewPPMSeries []float64
 }
 
 var _ Reporter = (*recordingReporter)(nil)
@@ -670,6 +682,7 @@ func (r *recordingReporter) IngestClockSkew(track api.TrackID, skew time.Duratio
 		r.clockSkew = map[api.TrackID]time.Duration{}
 	}
 	r.clockSkew[track] = skew
+	r.skewSeries = append(r.skewSeries, skew)
 }
 
 func (r *recordingReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
@@ -677,6 +690,7 @@ func (r *recordingReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
 		r.skewPPM = map[api.TrackID]float64{}
 	}
 	r.skewPPM[track] = ppm
+	r.skewPPMSeries = append(r.skewPPMSeries, ppm)
 }
 
 func (r *recordingReporter) DriftCorrected(track api.TrackID, direction DriftDirection) {

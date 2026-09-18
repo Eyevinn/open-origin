@@ -103,19 +103,23 @@ func driftLaneSeconds(t *testing.T) int {
 }
 
 // driftPercentLaneSeconds is how long the +1 % lane runs, from
-// LIVE_DRIFT_PERCENT_SECONDS, default 180.
+// LIVE_DRIFT_PERCENT_SECONDS, default 1500.
 //
-// It is a knob because the thing being measured is a *duration*: `anomalous`
-// has a second half, on accumulated drift against d + DriftTolerance, and
-// whether a one-per-cent clock ever reaches it is a question about how long the
-// lane runs and what the channel's tolerance is. Three minutes was the first
-// answer; a reader who wants another sets this.
+// It is a knob because the thing being measured is a *duration*, and the default
+// is twenty-five minutes because that is the shortest window in which the thing
+// now being measured happens twice. The escalation for a clock past the
+// correctable band is a re-anchor per estimator window (#169), and a window is
+// DriftCorrectionWarmUp units of placed media — 696 s at this feed's 25 fps — so
+// a lane of three minutes, which is what this was while the lane asserted the
+// refutation, reaches no window at all and asserts only that nothing has
+// happened yet. Two windows is what distinguishes "it re-anchored once" from "it
+// re-anchors at the cadence the estimator sets".
 func driftPercentLaneSeconds(t *testing.T) int {
 	t.Helper()
 
 	seconds := os.Getenv("LIVE_DRIFT_PERCENT_SECONDS")
 	if seconds == "" {
-		return 180
+		return 1500
 	}
 	value, err := strconv.Atoi(seconds)
 	if err != nil || value <= 0 {
@@ -154,12 +158,52 @@ func driftLane(t *testing.T, ppm float64) {
 		t.Fatalf("reading the opening clock skew: %v\n%s", openErr, exported)
 	}
 
+	// Both of this machine's clocks, read at the same instant. Go's time.Time
+	// carries a monotonic reading and Round(0) strips it, so `openedWall` and
+	// `opened` are the same instant on the two clocks and differencing each
+	// against its own later reading gives two elapsed times — the wall clock's
+	// and the monotonic clock's. How far they diverge across the run is the
+	// clock-domain term this lane argued for a milestone and never measured
+	// (#182); each sample below carries it, and it is fitted like the skew.
+	opened := time.Now()
+	openedWall := opened.Round(0)
+
+	// The node's reading, sampled across the run rather than scraped twice
+	// (#182). fluxpackr_ingest_clock_skew_seconds is an instantaneous distance
+	// off whichever unit was placed last, so a scrape of it carries the arrival
+	// stamp of one variable-size access unit — measured on this lane's own feed
+	// as a 58 ms excursion, peak to peak, with the mux CBR at tsfeed's
+	// 1.5 Mbit/s. Two scrapes differenced therefore read that whole excursion as
+	// a rate: 16 ppm over an hour and 39 ppm over a 1500 s lane, against a
+	// signal this lane runs at 50. A fit over the run averages it away instead.
+	var sampled []driftSkewSample
+	sample := func() {
+		value, measured, _, err := h.metric(
+			`fluxpackr_ingest_clock_skew_seconds{channel="drift",track="v1080"}`)
+		if err != nil || !measured {
+			return
+		}
+		monotonic := time.Since(opened).Seconds()
+		sampled = append(sampled, driftSkewSample{
+			at:   monotonic,
+			skew: value,
+			wall: time.Now().Round(0).Sub(openedWall).Seconds() - monotonic,
+		})
+	}
+	sample()
+	due := time.Now().Add(driftSkewSamplePeriod)
+
 	// Let the feeder's plan elapse. Its own last line is the measurement: how
 	// many datagrams it sent and how long that took.
 	h.WaitFor(time.Duration(seconds+driftSettleSeconds)*time.Second,
 		"the drift feeder's plan to elapse", func() (bool, string, error) {
+			if time.Now().After(due) {
+				sample()
+				due = time.Now().Add(driftSkewSamplePeriod)
+			}
 			return strings.Contains(processText(h.feed), "done:"), processText(h.feed), nil
 		})
+	sample()
 
 	sent, elapsed := driftFeederTotals(t, processText(h.feed))
 	// The source time those datagrams carried, against the wall time they took.
@@ -186,46 +230,61 @@ func driftLane(t *testing.T, ppm float64) {
 	// and the node's own gauge read +26.7, so an expectation taken from the
 	// feeder asked for 3 corrections where the stage could see 1.
 	//
-	// Neither reading is wrong. They are measured against different clocks:
-	// tsfeed paces and reports on `time.monotonic`, and the node stamps
-	// ArrivalTS from `time.Now()` — a wall clock NTP slews. Twenty-odd ppm of
-	// slew across an hour is ordinary, and at the tens of ppm this lane runs at
-	// that is the same order as the signal. The grid is wall-clock time
-	// (TIME-1), so the clock the correction is *defined* on is the node's, and
-	// that is the one the count has to be computed from.
+	// Neither reading is wrong, and #182 is where why stopped being an argument
+	// and became a measurement. They are on different clocks: tsfeed paces and
+	// reports on `time.monotonic`, which on macOS is `mach_absolute_time` and is
+	// never slewed, while the node stamps ArrivalTS from `time.Now()` and
+	// `timing.Grid.TicksSince` differences it against an `AvailabilityStart`
+	// carrying no monotonic reading — so Go falls back to wall-clock arithmetic
+	// and the node's whole reading is on the clock NTP disciplines. `slew` above
+	// is that difference, measured on this run rather than assumed: on the
+	// machine #182 was settled on it ran a background of +9 to +22 ppm — the
+	// whole-run figure came to +24.43, +19.28, −21.45 and +27.35 across four
+	// 1500 s lanes — with steps from `timed` reading +155, +185 and −621 ppm
+	// across a hundred seconds, against a signal this lane runs at 50. The grid is wall-clock time (TIME-1), so
+	// the clock the correction is *defined* on is the node's, and that is the
+	// one the count has to be computed from.
 	//
-	// The feeder's number is not discarded: it is reported beside this one and
-	// the two are required to agree in sign, which is the check that would
-	// catch a genuine drift-measurement defect rather than a clock-domain
-	// difference. Their ratio is logged for the record.
+	// The feeder's number is not discarded: it is reported beside this one, and
+	// the three are required to *decompose* — the gap between them has to be the
+	// slew, within driftReadingEnvelope. That is the check that catches a
+	// genuine drift-measurement defect, where the sign check it replaces caught
+	// nothing: with the slew larger than the skew, as it is on any lane run near
+	// 20 ppm, the two readings disagree in sign with nothing wrong at all.
 	//
 	// Over the *correctable* span and not the whole run: the correction cannot
 	// act until the stage's filter and slope window are in, which is
 	// timing.DriftCorrectionWarmUp units — 696 s at this feed's 25 fps — and
-	// the drift before that is deliberately never paid for. The skew gauge is
-	// therefore sampled at the start of that span rather than at the run's.
+	// the drift before that is deliberately never paid for.
 	skew := values[`fluxpackr_ingest_clock_skew_seconds{channel="drift",track="v1080"}`]
-	observed := skew - opening
+	observed, fitted := driftFitPPM(sampled, func(s driftSkewSample) float64 { return s.skew })
+	slew, _ := driftFitPPM(sampled, func(s driftSkewSample) float64 { return s.wall })
 	warmUp := float64(timing.DriftCorrectionWarmUp) / driftFrameRate
 	correctable := max(elapsed-warmUp, 0)
-	owed := int(math.Abs(observed) / elapsed * correctable * driftFrameRate)
-	t.Logf("drift observed by the node: %+.4f s over %.0fs (%+.2f ppm); "+
-		"delivered by the feeder: %+.4f s (%+.2f ppm); ratio %.2f",
-		observed, elapsed, observed/elapsed*1e6, media-elapsed, realised, observed/(media-elapsed))
+	owed := int(math.Abs(observed) / 1e6 * correctable * driftFrameRate)
+	t.Logf("drift observed by the node: %+.2f ppm over %d samples (residual %.4f s);"+
+		" delivered by the feeder: %+.2f ppm; wall clock against monotonic: %+.2f ppm;"+
+		" feeder − node = %+.2f ppm, want the slew",
+		observed, len(sampled), fitted, realised, slew, realised-observed)
+	t.Logf("the same node reading taken as two scrapes, which is what #182 was:"+
+		" %+.4f s over %.0fs = %+.2f ppm, ratio %.2f against the feeder",
+		skew-opening, elapsed, (skew-opening)/elapsed*1e6, (skew-opening)/(media-elapsed))
 	t.Logf("correctable span: %.0fs of %.0fs (the first %.0fs is the stage's warm-up), owed %d",
 		correctable, elapsed, warmUp, owed)
 
-	if (observed > 0) != (media-elapsed > 0) {
-		t.Errorf("the node observed %+.4f s of drift where the feeder delivered %+.4f s;"+
-			" the two disagree in *sign*, which no clock-domain difference explains",
-			observed, media-elapsed)
+	if gap := realised - observed; math.Abs(gap-slew) > driftReadingEnvelope {
+		t.Errorf("the feeder delivered %+.2f ppm and the node read %+.2f ppm, a gap of %+.2f,"+
+			" where this machine's wall clock ran %+.2f ppm against the monotonic clock the"+
+			" feeder paces on; the two readings are on those two clocks and nothing else,"+
+			" so the gap must be the slew within %.0f ppm (#182)",
+			realised, observed, gap, slew, driftReadingEnvelope)
 	}
 
 	corrections := int(values[fmt.Sprintf(
 		`fluxpackr_drift_corrections_total{channel="drift",direction=%q,track="v1080"}`, direction)])
 	if corrections < owed-1 || corrections > owed+1 {
 		t.Errorf("the video track took %d %s corrections, want %d ± 1 from the %+.2f ppm the node observed",
-			corrections, direction, owed, observed/elapsed*1e6)
+			corrections, direction, owed, observed)
 	}
 	other := "pad"
 	if direction == "pad" {
@@ -278,6 +337,103 @@ func driftLane(t *testing.T, ppm float64) {
 		t.Logf("audio corrections (%s): %v", direction, values[fmt.Sprintf(
 			`fluxpackr_drift_corrections_total{channel="drift",direction=%q,track="a-main"}`, direction)])
 	}
+}
+
+// driftSkewSample is one scrape of the node's seconds gauge, taken against both
+// of this machine's clocks: `at` is seconds since the lane opened on the
+// monotonic clock and `wall` is how far the wall clock has run ahead of it by
+// then.
+//
+// Monotonic for `at` deliberately, because what the fit is compared against is
+// the feeder's realised ppm and the feeder paces on monotonic too. A slope of
+// media-minus-wall against monotonic is therefore exactly the feeder's rate
+// minus the wall clock's slew, which is the decomposition this lane asserts.
+//
+// And `wall` is carried per sample rather than read once at each end, so the
+// slew is fitted through the same least squares as the skew. That matters
+// whenever the slew is not uniform, and it is not: a mid-run step of S seconds
+// moves a least-squares slope by 1.5·S/T and an endpoint difference by S/T, so
+// a lane that fitted one and differenced the other would disagree with itself
+// by half of every correction the time daemon made. One 1500 s lane measured a
+// −621 ppm hundred-second slice inside an otherwise +9 ppm run, which is 62 ms
+// of step and 21 ppm of exactly that disagreement.
+type driftSkewSample struct {
+	at   float64
+	skew float64
+	wall float64
+}
+
+// driftSkewSamplePeriod is how often the seconds gauge is scraped across a lane.
+//
+// Five seconds, which over the shortest lane this file runs is 300 samples: the
+// fit's precision is the per-sample excursion divided by the square root of the
+// count and by the span, and 58 ms over 300 samples across 1500 s is under
+// 3 ppm. It is not shorter because the gauge only moves when a unit is placed
+// and a scrape costs a /metrics render of the whole node.
+const driftSkewSamplePeriod = 5 * time.Second
+
+// driftReadingEnvelope is how far the feeder's reading, the node's and the
+// measured slew are allowed to fail to add up (#182).
+//
+// Every term in it is measured. The feeder's own reading is quantised by one
+// datagram of media and by the resolution its closing line prints elapsed at —
+// together under 5 ppm on a 1500 s lane and under 2 on an hour. The node's fit
+// carries the feed's arrival excursion divided by the root of the sample count,
+// under 3 ppm at driftSkewSamplePeriod. The slew is fitted through the same
+// least squares over the same samples, so its shape cancels however abruptly
+// `timed` corrects — which is the one term that would otherwise dominate, at
+// 21 ppm for the −621 ppm step one lane measured.
+//
+// What is left is that the *feeder's* number is an endpoint average where the
+// node's is a fit, so a delivery rate that is not uniform weighs differently in
+// the two by the same factor of 1.5. Twenty-five ppm covers that with room, and
+// it is far inside what this lane exists to catch: the disagreement #182 was
+// filed on is a factor of two or three, which at ±50 ppm is fifty to a hundred.
+const driftReadingEnvelope = 25.0
+
+// driftFitPPM is a rate over the run: the least-squares slope of `of` against
+// monotonic time, in ppm, and the root-mean-square residual of that fit in
+// seconds. It is used for both series a sample carries — the node's skew and
+// this machine's wall-against-monotonic slew — so that the two are weighted
+// identically and their difference means something.
+//
+// A fit and not a difference of two scrapes, which is #182's whole finding. The
+// gauge is an instantaneous distance off whichever unit was placed last, so one
+// scrape of it carries that unit's arrival stamp — 58 ms of excursion on this
+// lane's own feed, measured — and two scrapes differenced carry it whole. Over
+// a 1500 s lane that is 39 ppm read as a rate, against a signal of 50.
+//
+// The residual is returned rather than discarded because it is how the lane
+// says what its own precision was: it is the excursion the fit averaged over,
+// so a run whose residual grew is a run whose feed was doing something else.
+func driftFitPPM(samples []driftSkewSample, of func(driftSkewSample) float64) (ppm, residual float64) {
+	if len(samples) < 2 {
+		return 0, 0
+	}
+	var meanAt, meanSkew float64
+	for _, s := range samples {
+		meanAt, meanSkew = meanAt+s.at, meanSkew+of(s)
+	}
+	meanAt /= float64(len(samples))
+	meanSkew /= float64(len(samples))
+
+	var covariance, variance float64
+	for _, s := range samples {
+		covariance += (s.at - meanAt) * (of(s) - meanSkew)
+		variance += (s.at - meanAt) * (s.at - meanAt)
+	}
+	if variance == 0 {
+		return 0, 0
+	}
+	slope := covariance / variance
+	intercept := meanSkew - slope*meanAt
+
+	var squares float64
+	for _, s := range samples {
+		e := of(s) - (intercept + slope*s.at)
+		squares += e * e
+	}
+	return slope * 1e6, math.Sqrt(squares / float64(len(samples)))
 }
 
 // driftFeederDone lifts tsfeed's own closing line: "done: N datagrams sent, D
@@ -355,28 +511,34 @@ func chosenDriftEncoder(t *testing.T) string {
 	return chosen
 }
 
-// TestAOnePercentSourceClockIsNotAStepBreakAndIsNotCorrected is the third lane
-// the task names, and it measures something other than what the task expected.
-// The expectation was "+1 % re-anchors within Debounce units of crossing the
-// tolerance". It does not, it cannot, and the reason is the criterion beside it.
+// TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow is the third lane,
+// and it has measured two different answers on two milestones.
 //
-// `anomalous` (internal/timing/stage.go) holds a unit as evidence only when
-// *both* halves of its rule fire: the track's own timeline moved — a DTS step
-// from the last placed unit beyond DriftTolerance — *and* the anchor in force
-// can no longer place the unit where its arrival says it belongs. A steady
-// clock skew of any magnitude never satisfies the first: the steps stay exactly
-// one frame duration, because what is skewed is when the datagrams arrive and
-// not what the timestamps say. So no clock skew, at any ppm, ever enters the
-// evidence buffer or reaches classify — and TIME-8 is the criterion that
-// forbids changing `anomalous` to make it, which this task honours.
+// The first was a refutation. `anomalous` (internal/timing/stage.go) held a unit
+// as evidence only when *both* halves of its rule fired: the track's own
+// timeline moved — a DTS step past DriftTolerance — *and* the anchor in force
+// could no longer place the unit. A steady clock skew never satisfies the first
+// at any magnitude, because what is skewed is when the datagrams arrive and not
+// what the timestamps say, so nothing at +1 % ever reached `classify`. This lane
+// measured that and asserted it: over eight minutes, +10 000.76 ppm realised,
+// 4.765 s of skew, and zero of everything else (#160).
 //
-// What escalates instead is the 60-second plausibility clamp in `place`, which
-// is exactly what runbook A16 already describes: at +1 % the skew reaches 5 s
-// after 500 s and the clamp after 6000 s, and only then does anything get
-// refused. This lane measures the part of that inside five minutes: the skew
-// grows at the rate it should, nothing is corrected (the clock is an order of
-// magnitude outside maxCorrectablePPM), and nothing else moves at all.
-func TestAOnePercentSourceClockIsNotAStepBreakAndIsNotCorrected(t *testing.T) {
+// What that left is what #169 closed. A clock past `maxCorrectablePPM` is
+// corrected by nothing — one correction buys one frame and the drift outruns the
+// frames available — so with no re-anchor either, the drift had no bound at all:
+// it grows until `place`'s 60 s plausibility clamp starts refusing units, ninety
+// minutes in at this rate, and the channel never recovers on its own. So past
+// the correctable band the measured *slope* now stands in for the step and the
+// accumulated-drift half of the rule decides alone: the run is held, `classify`
+// corroborates it — the steps are a perfect cadence — and one Interval opens.
+//
+// The cadence is the estimator's, which is what this lane now measures. A slope
+// is published only when a window closes, and a re-anchor drops the estimator
+// with the anchor it was measured under, so a re-anchor can happen once per
+// `timing.DriftCorrectionWarmUp` units of placed media and no sooner: 696 s at
+// this feed's 25 fps, by which point the drift is ~6.9 s — an eighth of the
+// clamp the old behaviour walked into, and bounded instead of growing.
+func TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow(t *testing.T) {
 	const ppm = 10000 // +1 %
 
 	// Its own span, not the ±ppm lanes' hour, and its own knob: what this lane
@@ -427,20 +589,49 @@ func TestAOnePercentSourceClockIsNotAStepBreakAndIsNotCorrected(t *testing.T) {
 	}
 	values := ParseMetrics(body)
 
-	// The skew grew by what the feeder delivered ahead of wall time, which is
-	// the positive claim: at one per cent the media *is* running ahead, by
-	// seconds, and the gauge says so. Half the expected amount is the floor
-	// rather than the target — the gauge is the last placed unit's reading and
-	// carries that unit's own arrival jitter, which is tens of milliseconds.
-	skew := values[`fluxpackr_ingest_clock_skew_seconds{channel="drift",track="v1080"}`]
-	grew, expected := skew-opening, media-elapsed
-	if grew < expected/2 {
-		t.Errorf("clock skew grew by %.3fs (%.3f to %.3f) against %.3fs of media delivered"+
-			" ahead of wall time", grew, opening, skew, expected)
+	// How many estimator windows this run held, which is how many re-anchors it
+	// can have taken: the first slope is published DriftCorrectionWarmUp units
+	// of *placed media* in, and a re-anchor drops the estimator with the anchor
+	// it was measured under, so every one after it costs another whole window.
+	window := float64(timing.DriftCorrectionWarmUp) / driftFrameRate
+	windows := int(media / window)
+	reanchors := int(values[`fluxpackr_reanchors_total{channel="drift"}`])
+	t.Logf("estimator windows in %.0fs of media: %d of %.0fs each; re-anchors: %d",
+		media, windows, window, reanchors)
+
+	// Within one, and the slack is the hold rather than tolerance for a wrong
+	// answer: the run is held until Debounce units corroborate and the new
+	// anchor has to snap to a random-access point, so a window that closes near
+	// the end of the feed can have its re-anchor fall outside it.
+	if reanchors < windows-1 || reanchors > windows {
+		t.Errorf("a +1 %% clock opened %d Intervals over %d estimator windows, want %d or %d:"+
+			" past maxCorrectablePPM the slope stands in for the step and the drift half"+
+			" decides alone (#169)", reanchors, windows, windows-1, windows)
 	}
-	t.Logf("clock skew: %.3f s, grew %.3f s from %.3f s, %v ppm (expected %.3f s of drift)",
-		skew, grew, opening, values[`fluxpackr_ingest_clock_skew_ppm{channel="drift",track="v1080"}`],
-		expected)
+
+	// The skew gauge, which is the point of the whole change: it is *bounded*
+	// now, and the bound is one window's worth of drift rather than the run's.
+	// A run too short for a window is the old measurement and still asserted as
+	// one — the media does run ahead, by seconds, and the gauge says so.
+	skew := values[`fluxpackr_ingest_clock_skew_seconds{channel="drift",track="v1080"}`]
+	grew, ahead := skew-opening, media-elapsed
+	t.Logf("clock skew: %.3f s, grew %.3f s from %.3f s, %v ppm (the feeder delivered %.3f s"+
+		" of media ahead of wall time)", skew, grew, opening,
+		values[`fluxpackr_ingest_clock_skew_ppm{channel="drift",track="v1080"}`], ahead)
+	// One window's drift plus a second: the gauge is read wherever the run
+	// happened to end inside the window after the last re-anchor, and the second
+	// covers the hold, the snap offset the new anchor carries and the gauge's
+	// own arrival jitter. Against it, the old behaviour's reading is the whole
+	// run — 15 s over a twenty-five-minute lane — so this discriminates.
+	switch bound := window*ppm/1e6 + 1; {
+	case reanchors > 0 && grew > bound:
+		t.Errorf("clock skew grew %.3fs after %d re-anchors, want no more than %.3fs:"+
+			" a re-anchor resets the drift, so at most one window of it can stand",
+			grew, reanchors, bound)
+	case reanchors == 0 && grew < ahead/2:
+		t.Errorf("clock skew grew by %.3fs (%.3f to %.3f) against %.3fs of media delivered"+
+			" ahead of wall time", grew, opening, skew, ahead)
+	}
 
 	// Nothing is corrected: one correction pays for one frame, and an order of
 	// magnitude past maxCorrectablePPM the drift outruns the frames available
@@ -454,13 +645,11 @@ func TestAOnePercentSourceClockIsNotAStepBreakAndIsNotCorrected(t *testing.T) {
 		}
 	}
 
-	// And nothing else moves either — which is the refutation, stated as an
-	// assertion so that a later change making +1 % re-anchor fails here and has
-	// to argue with TIME-8 rather than quietly satisfying a task file.
-	if got := values[`fluxpackr_reanchors_total{channel="drift"}`]; got != 0 {
-		t.Errorf("a +1 %% clock opened %v Intervals; a steady skew is not a step break"+
-			" and `anomalous` needs both halves of its rule (TIME-8)", got)
+	// And nothing is refused, which is the other half of the claim: the
+	// escalation for a broken clock is a discontinuity the runbook describes
+	// (A16), not the plausibility clamp refusing this channel's content.
+	if got := values[`fluxpackr_pts_implausible_total{channel="drift",track="v1080"}`]; got != 0 {
+		t.Errorf("the 60 s clamp refused %v units at %+.0f ppm; the re-anchor is what keeps"+
+			" the drift away from it", got, realised)
 	}
-	t.Logf("pts implausible: %v (the 60 s clamp is ~6000 s away at this rate)",
-		values[`fluxpackr_pts_implausible_total{channel="drift",track="v1080"}`])
 }

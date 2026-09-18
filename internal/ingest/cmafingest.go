@@ -122,6 +122,12 @@ import (
 //	                       400 would send a conforming source into §5.3 item 2's
 //	                       "resend the object" loop, which is the opposite of
 //	                       what a rate refusal is asking for.
+//	                       A fragment that cannot be placed on the channel's
+//	                       grid — off it, opening on a non-sync sample, or on a
+//	                       timeline that is not wall-clock at all — is a 400 by
+//	                       the same clause: the document has no code for "your
+//	                       timeline is wrong", and 400 is what §5.3 item 5e
+//	                       requires of everything it does not name.
 //	400 Bad Request        everything else (§5.3 item 5e, a MUST): a malformed
 //	                       path, a fragment over the budget or over the sample
 //	                       bound, a metadata box over its bound, an undecodable
@@ -304,22 +310,40 @@ const (
 	// RefusedNoInit is a fragment for a track whose CMAF header has not arrived.
 	RefusedNoInit = "no-init"
 
-	// RefusedInitUnpackageable is a CMAF header whose decoder configuration
-	// this build cannot describe: an AudioSpecificConfig outside the audio M1
-	// packages (channel_configuration 0 or above stereo, HE-AAC, a sampling
-	// frequency that does not fit an mp4a sample entry), or a parameter set
-	// whose codec string or coded size internal/paramsets refuses.
+	// RefusedInitUnpackageable is a codec this build packages, arriving with a
+	// decoder configuration this build cannot turn into an init segment: one
+	// carrying no parameter set at all, or one whose values internal/paramsets
+	// refuses — an AudioSpecificConfig outside the audio M1 packages
+	// (channel_configuration 0 or above stereo, HE-AAC, a sampling frequency
+	// that does not fit an mp4a sample entry), or a codec string or coded size
+	// it will not answer for.
 	//
 	// It is a separate reason from RefusedUnsupportedCodec because it is a
 	// different fact about the peer and a different fix: that one is a codec
 	// this build has no packager for at all, and this one is a codec it
-	// packages carrying values it cannot put in a manifest. An operator who
-	// sees this one changes their encoder's audio layout or resolution; an
+	// packages whose parameters it cannot put in a manifest. An operator who
+	// sees this one looks at what their encoder puts in the sequence header; an
 	// operator who sees the other one changes codec.
+	//
+	// **Both reasons are the whole package's and not this door's** (#180). An
+	// eRTMP sequence header internal/paramsets refuses is this reason too, and
+	// was RefusedUnsupportedCodec until #180 — so an operator counting either
+	// label across doors was adding two different failures together. Which door
+	// met the fact is on the `transport` label; the reason is the fact. The
+	// absent-parameter-set shapes below are this reason rather than the other
+	// one for the same rule: a codec this build packages, carrying nothing it
+	// can describe, is not a codec it cannot package.
+	//
+	// Nothing here separates "no parameter set" from "a parameter set out of
+	// bounds", because the label is the class of refusal and the log line is
+	// where the detail goes — the reader's own words travel into it unwrapped.
 	RefusedInitUnpackageable = "init-unpackageable"
 
-	// RefusedUnsupportedCodec is an init segment for a codec this build does not
-	// package.
+	// RefusedUnsupportedCodec is a codec this build does not package, at any
+	// door: a CMAF header whose sample entry names one, or an Enhanced RTMP
+	// publisher that declares or sends one. The eRTMP door spelled it "fourcc"
+	// until #180, after the field it reads it off — a transport's word for the
+	// fact rather than the fact.
 	RefusedUnsupportedCodec = "unsupported-codec"
 
 	// RefusedTimescaleChanged is a second CMAF header for a track that declares
@@ -363,6 +387,19 @@ const (
 	// falls 93.75 frames in and every audio fragment sits between two
 	// positions (see cmafTrack.units).
 	RefusedOffGrid = "off-grid"
+
+	// RefusedTfdtNotWallclock is the *first* fragment of a session on an
+	// inherited-timeline channel whose tfdt is nowhere near this door's own
+	// clock.
+	//
+	// On that anchor the segment number is tfdt / d against a grid whose origin
+	// is the Unix epoch, so an encoder that counts its timeline from **zero**
+	// is exactly on the grid and refused by nothing else: the off-grid rule
+	// does not fire, and place's 60 s plausibility clamp is deliberately off on
+	// this path. The channel's live edge then lands in 1970, the packager's
+	// deadline backstop fails the stage, and the only symptom an operator gets
+	// is a restart every few seconds (runbook A25).
+	RefusedTfdtNotWallclock = "tfdt-not-wallclock"
 
 	// RefusedNotSyncStart is a video fragment whose first sample is not a sync
 	// sample, on a channel that declared the inherited anchor.
@@ -1140,6 +1177,63 @@ func rescaleTicks(value, from, to int64) (int64, bool) {
 	return quotient*to + scaled/from, scaled%from == 0
 }
 
+// maxWallclockPositions is how far from this door's own clock the first
+// fragment of an inherited timeline may sit, counted in grid positions.
+//
+// **The derivation, because a number like this is worthless without one.** The
+// failure it catches is not a drifting clock but a timeline that was never
+// wall-clock: an encoder counting from zero is ~1.79e9 seconds away today,
+// which at any grid this packager runs is hundreds of millions of positions —
+// nine orders of magnitude past this bound, so the shape that motivated the
+// bound is caught with no margin to tune.
+//
+// The bound therefore only has to be *small enough to fire before the restart
+// loop* and *large enough that nothing legitimate trips it*:
+//
+//   - Small enough: the packager's deadline backstop gives up after 100 000
+//     checks, and the channel then restarts every few seconds with the restart
+//     loop as its only symptom (runbook A25). 10 000 positions is an order of
+//     magnitude inside that, so this refusal — named, counted, one line — is
+//     what an operator meets instead.
+//   - Large enough: 10 000 positions is 5.6 hours on the 2 s grid these
+//     channels run, and over 13 hours on a 5 s one. An encoder whose clock is
+//     wrong by hours still publishes; one whose clock is wrong by half a day
+//     has a problem this door is right to name. A resumed encoder that was
+//     paused is checked against the *door's* clock and not against its own
+//     last fragment, so a pause of any length is not what this measures.
+//
+// It is a count of positions rather than a duration for the reason d reaches
+// this door at all: the thing that breaks is `tfdt / d`, so the bound belongs
+// in the units of that division and scales with the grid the operator chose.
+const maxWallclockPositions = 10000
+
+// wallclock refuses a first fragment whose timeline is not this door's.
+//
+// The comparison is against the instant the POST arrived, which came off
+// CompositeOptions.Clock (NFR-5) — the same clock the anchor would snap an
+// arrival-time channel to, so a test scripts this refusal rather than waiting
+// for a real one.
+func (t *cmafTrack) wallclock(base int64, arrival time.Time) error {
+	expected := arrival.Unix()*deliveredTimescale +
+		int64(arrival.Nanosecond())*deliveredTimescale/int64(time.Second)
+	delivered, _ := t.rescale(base)
+
+	away := delivered - expected
+	if away < 0 {
+		away = -away
+	}
+	if bound := maxWallclockPositions * t.grid; away > bound {
+		return refuse(RefusedTfdtNotWallclock,
+			"this channel numbers its segments tfdt/d against a grid that starts at the Unix "+
+				"epoch, and the first fragment's tfdt is %d positions from this node's clock "+
+				"(bound %d): the encoder's timeline is not wall-clock, so the channel's live "+
+				"edge would be at %s",
+			away/t.grid, maxWallclockPositions,
+			time.Unix(delivered/deliveredTimescale, 0).UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
 // maxIngestTicks is the largest decode time this receiver accepts.
 //
 // 2^52 ticks, which is 1585 years at 90 kHz. A tfdt beyond it is refused rather
@@ -1196,6 +1290,14 @@ type cmafTrack struct {
 	// anchor, and it is what the two checks above are made against — see this
 	// file's header and CompositeOptions.SegmentDuration.
 	grid int64
+
+	// placed records that a fragment of this session has already been accepted,
+	// so the wall-clock bound is checked on the first one and on the first
+	// after a resume — a session is one bind, so the first fragment of a
+	// session is both. Checking every fragment would refuse a stream whose
+	// encoder drifts hours over a long run, which is not what the bound is
+	// about.
+	placed bool
 
 	// video says this track's header declared a video codec, from
 	// paramsets.KindOf rather than from a second reading of the codec list. The
@@ -1325,7 +1427,10 @@ func describable(sets api.ParamSets) error {
 // sets in the CMAF header)".
 //
 // A codec this build does not package is refused by name with 415, which is
-// §5.3 item 5b's own code for it.
+// §5.3 item 5b's own code for it. A codec it *does* package whose decoder
+// configuration carries no parameter set earns RefusedInitUnpackageable and the
+// same 415: the four shapes below are a sequence header this build cannot turn
+// into an init segment, which is that reason's fact and not this one's (#180).
 func paramSetsFromStsd(stsd *mp4.StsdBox) (*api.ParamSets, error) {
 	switch {
 	case stsd.AvcX != nil && stsd.AvcX.AvcC != nil:
@@ -1335,7 +1440,7 @@ func paramSetsFromStsd(stsd *mp4.StsdBox) (*api.ParamSets, error) {
 			// internal/paramsets.SplitAVC refuses the same shape one stage
 			// later, and refusing it here names the CMAF header rather than
 			// the packager.
-			return nil, refuse(RefusedUnsupportedCodec,
+			return nil, refuse(RefusedInitUnpackageable,
 				"an avcC carries %d SPS and %d PPS records, and an avc track needs at least one of each",
 				len(stsd.AvcX.AvcC.SPSnalus), len(stsd.AvcX.AvcC.PPSnalus))
 		}
@@ -1347,19 +1452,19 @@ func paramSetsFromStsd(stsd *mp4.StsdBox) (*api.ParamSets, error) {
 			records = append(records, stsd.HvcX.HvcC.GetNalusForType(kind)...)
 		}
 		if len(records) == 0 {
-			return nil, refuse(RefusedUnsupportedCodec, "an hvcC carries no parameter sets")
+			return nil, refuse(RefusedInitUnpackageable, "an hvcC carries no parameter sets")
 		}
 		return &api.ParamSets{Codec: api.CodecHEVC, Records: records}, nil
 
 	case stsd.Mp4a != nil:
 		if stsd.Mp4a.Esds == nil || stsd.Mp4a.Esds.DecConfigDescriptor == nil ||
 			stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo == nil {
-			return nil, refuse(RefusedUnsupportedCodec,
+			return nil, refuse(RefusedInitUnpackageable,
 				"an mp4a sample entry carries no AudioSpecificConfig")
 		}
 		config := stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo.DecConfig
 		if len(config) == 0 {
-			return nil, refuse(RefusedUnsupportedCodec,
+			return nil, refuse(RefusedInitUnpackageable,
 				"an mp4a sample entry carries an empty AudioSpecificConfig")
 		}
 		return &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{bytes.Clone(config)}}, nil
@@ -1545,6 +1650,35 @@ func (t *cmafTrack) units(
 			fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime(), maxIngestTicks)
 	}
 
+	// **The first fragment of a session, on a channel that inherits its
+	// timeline: is this timeline wall-clock at all?**
+	//
+	// This is the one thing about an inherited timeline that nothing else in
+	// the pipeline can refuse. tfdt / d is a position on a grid whose origin is
+	// the Unix epoch, so an encoder counting from zero is *on* the grid — the
+	// off-grid rule below is satisfied — and place's 60 s plausibility clamp is
+	// deliberately off on this path, because on this anchor the encoder's
+	// number is the answer rather than a claim to sanity-check. The channel's
+	// live edge then sits in 1970 and the only symptom is the packager's
+	// deadline backstop failing the stage and the channel restarting every few
+	// seconds, over and over, with nothing naming the cause.
+	//
+	// Every track, not only video: on this anchor every track's tfdt *is* the
+	// timeline. The off-grid rule below is video-only for an arithmetic reason
+	// that does not apply here (an audio boundary can never be a multiple of
+	// d), and nothing about wall-clock proximity is codec-specific.
+	//
+	// First fragment only. A bound applied to every fragment would refuse a
+	// stream whose encoder clock has drifted hours over a long run, which is
+	// drift and is #160's business; what this catches is a timeline that was
+	// never wall-clock to begin with, and that is decided by the first fragment
+	// the session sees.
+	if t.grid > 0 && !t.placed {
+		if err := t.wallclock(base, arrival); err != nil {
+			return 0, err
+		}
+	}
+
 	// The boundary, on a video track of a channel that told this door its grid:
 	// the position is tfdt / d and timing.InheritedSegment is the division the
 	// anchor makes, so what is accepted here is exactly what the anchor can
@@ -1567,6 +1701,8 @@ func (t *cmafTrack) units(
 				"a video fragment boundary is not on the channel's grid: %v", err)
 		}
 	}
+
+	t.placed = true
 
 	// Before GetFullSamples, which allocates a FullSample per declared sample
 	// and whose result this turns into one api.MediaUnit each.
@@ -2007,10 +2143,29 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 		if err != nil {
 			return err
 		}
+		// **The channel's grid reaches the track here, and until #173 nothing
+		// took it off CompositeOptions at all** — so every inherited-timeline
+		// rule in this file read a zero and did nothing in production, while
+		// their unit tests set the field by hand and passed. d depends on the
+		// track's own delivered timescale, so this is the first moment it can
+		// be computed: the header is where the timescale is learnt.
+		//
+		// gridTicks errors rather than rounding, and CompositeOptions.validate
+		// has already refused such a channel at construction, so the error is
+		// unreachable from a started channel — refused by name rather than
+		// ignored, because an unreachable branch that silently accepted would
+		// be a door enforcing a rounded grid.
+		grid, err := s.branch.options.gridTicks(state.timescale)
+		if err != nil {
+			return refuse(RefusedFragmentMalformed,
+				"this channel's segment duration is not a whole number of the %d ticks this "+
+					"track delivers in: %v", state.timescale, err)
+		}
+		state.grid = grid
 		if opened {
 			s.branch.log.Info("a cmaf-ingest track declared its format",
 				"track", string(track), "timescale", state.timescale,
-				"codec", string(state.sets.Codec))
+				"codec", string(state.sets.Codec), "grid", grid)
 		}
 		s.labelled(track, label)
 		return nil

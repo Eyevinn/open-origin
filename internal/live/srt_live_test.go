@@ -90,26 +90,53 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 		t.Fatalf("the node's log carries the configured SRT passphrase (OPS-5):\n%s", log)
 	}
 
-	// The endpoint rendering, asserted where it is actually observable.
+	// The endpoint rendering, on both surfaces that carry it.
 	//
 	// Address.String() is what branch's logger is built from, so every node log
 	// line about this input carries it — which is the same string
-	// api.SourceInfo.Endpoint would carry, and the trap #155 left behind is
-	// that a listener-mode SRT input has no host and no port and a single
-	// rendering would have logged "srt://:0" for the life of the channel.
+	// api.SourceInfo.Endpoint carries, and the trap #155 left behind is that a
+	// listener-mode SRT input has no host and no port and a single rendering
+	// would have logged "srt://:0" for the life of the channel.
 	//
-	// It is **not** read off /api/streams, and that is a finding rather than a
-	// choice: nothing in non-test code calls api.IngestSource.Describe() at
-	// all, so no SourceInfo reaches internal/monitor and the inputs block that
-	// response carries is the arrival-rate reading and nothing else. Recorded
-	// for the coordinator; plumbing it would be a new edge through
-	// internal/hub and internal/channel, which this task may not touch.
+	// It used to be read off the log **only**, because for two milestones
+	// nothing in non-test code called api.IngestSource.Describe() and no
+	// SourceInfo reached internal/monitor at all. #166 plumbed it, and the
+	// /api/streams half below is the assertion that reaches the composition
+	// root: it is the one place in the tree where the node's own describer
+	// wiring (cmd/fluxpackr) is exercised end to end.
 	log := processText(h.node)
 	if !strings.Contains(log, "address=srt://"+srtLaneStreamID) {
 		t.Fatalf("no node log line renders this input by its routing key %q:\n%s", srtLaneStreamID, log)
 	}
 	if strings.Contains(log, "srt://:0") {
 		t.Fatalf("the node renders a listener-mode SRT input as srt://:0:\n%s", log)
+	}
+
+	readout, body, err := streamsChannel(h, "ladder")
+	if err != nil {
+		t.Fatalf("reading /api/streams: %v\n%s", err, body)
+	}
+	if len(readout.Inputs) != 1 {
+		t.Fatalf("/api/streams renders %d inputs for the ladder channel, want the one it declares:\n%s",
+			len(readout.Inputs), body)
+	}
+	input := readout.Inputs[0]
+	if input.Transport != "srt" || input.Endpoint != "srt://"+srtLaneStreamID {
+		t.Errorf("/api/streams renders the input as %s on %q, want srt on %q",
+			input.Transport, input.Endpoint, "srt://"+srtLaneStreamID)
+	}
+	if input.TimelineInherited {
+		t.Error("/api/streams says an SRT input carries its own timeline; only CMAF-Ingest does")
+	}
+	// A datagram transport meters arrival, so this one has a rate beside its
+	// description — the pairing the block exists to show.
+	if input.BitsPerSecond == nil || *input.BitsPerSecond <= 0 {
+		t.Errorf("/api/streams renders no arrival rate for a live SRT input:\n%s", body)
+	}
+	// And OPS-5 on the control body, not only on the log: the door was
+	// configured with a pre-shared key and the feeder presented it.
+	if strings.Contains(body, srtLanePassphrase) {
+		t.Fatalf("/api/streams carries the configured SRT passphrase (OPS-5):\n%s", body)
 	}
 
 	// The measurement. The margin is between two paths to the same state:
@@ -276,8 +303,10 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 
 	// A caller's endpoint *is* a host and a port, unlike a listener's, so the
 	// same rendering that must not say "srt://:0" for one must say exactly this
-	// for the other. Read off the node's log for the reason the listener lane
-	// states: Describe() has no consumer, so SourceInfo reaches no surface.
+	// for the other. Read off the node's log rather than off /api/streams
+	// because the log line is written at bind and this lane's channel may still
+	// be coming up; the listener lane above asserts the same rendering on the
+	// control body, which is where #166 put it.
 	want := fmt.Sprintf("address=srt://127.0.0.1:%d", h.ports.SRT)
 	if log := processText(h.node); !strings.Contains(log, want) {
 		t.Fatalf("no node log line renders the caller's peer as %q:\n%s", want, log)

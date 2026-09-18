@@ -47,6 +47,17 @@ import "time"
 	// 48@24, 50@25 and 60@30 all land exactly — and gives reasonable live latency
 	// without low-latency delivery.
 	//
+	// It has to be a **whole number of video frames**, and at the 1001-denominator
+	// rates that is not the same as a whole number of seconds. A 30000/1001 frame
+	// is 8008 of the grid's 240000 units and a two-second segment is 480000, which
+	// is 59.94 frames — so 29.97, 59.94, 23.976 and 47.952 fps want 2.002s (or
+	// 4.004s, or 6.006s) and not 2s. A segment that is not a whole number of frames
+	// has no boundary an encoder's IDR cadence can land on (PKG-6) and no frame
+	// positions for the slate generator to fill, which is a channel with no filler
+	// at all (GEN-7). A channel that declares frameRate is refused at load with the
+	// duration to use instead; one that discovers its rate says so when its
+	// Configuration opens, because until then there is no rate to judge.
+	//
 	// Editing it is a new Configuration: a new grid, a new storage namespace, and a
 	// restart through the existing reconcile path.
 	segmentDuration: *"2s" | #Duration

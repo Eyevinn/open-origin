@@ -127,6 +127,33 @@ type State struct {
 	// travel together so a reader never has to combine a timestamp from here
 	// with a clock of its own.
 	HeartbeatAge time.Duration
+
+	// Inputs is what each of the channel's declared inputs says about itself, in
+	// declared order, and nil for a channel whose node was wired without a
+	// describer (Options.Describe).
+	//
+	// It rides on the supervision axis rather than on the content one because it
+	// is a fact about what the channel *is* rather than about what is arriving:
+	// it is known before the first byte, it does not move while the channel
+	// runs, and it is as true for a channel that never started as for a live
+	// one — which is the case that earns it, because "which routing key was that
+	// channel on" is asked most often about the channel that is not running.
+	Inputs []InputDescription
+}
+
+// InputDescription is one declared input as its own source describes it: the
+// operator's name for the input, beside what api.IngestSource.Describe answers
+// about it.
+//
+// The name is a field of its own and the rest is embedded because the two are
+// answered by different things. The name is the operator's key — the same string
+// the arrival-rate reading carries, which is what lets a renderer join one to
+// the other — while api.SourceInfo is the source's own answer, asked of a source
+// this package cannot name rather than re-derived from the document, so what
+// /api/streams says a channel ingests cannot drift from what the channel built.
+type InputDescription struct {
+	Name string
+	api.SourceInfo
 }
 
 // Beating reports whether the channel has ever reported a heartbeat, which is

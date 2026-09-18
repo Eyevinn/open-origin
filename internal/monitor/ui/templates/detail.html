@@ -67,23 +67,40 @@ not exist is a 404 an operator has to read to learn nothing.
   <h2>input</h2>
   {{- if .Channel.Inputs}}
   <table>
-    <thead><tr><th>input</th><th>bitrate</th><th>datagrams</th><th>measured</th></tr></thead>
+    <thead><tr><th>input</th><th>transport</th><th>endpoint</th><th>bitrate</th><th>datagrams</th><th>measured</th></tr></thead>
     <tbody>
     {{- range .Channel.Inputs}}
-      <tr{{if .Stale}} class="stale"{{end}}>
+      <tr{{if .Metered}}{{if .Stale}} class="stale"{{end}}{{end}}>
         <td>{{.Name}}</td>
+        <td>{{.Transport}}{{if .TimelineInherited}} <span class="never">own timeline</span>{{end}}</td>
+        <td><code>{{.Endpoint}}</code></td>
+        {{- if .Metered}}
         <td class="n">{{bitrate .BitsPerSecond}}</td>
         <td class="n">{{perSecond .DatagramsPerSecond}}</td>
         <td>{{ago .ObservedAt $.Snapshot.Node.At}}{{if .Stale}} <span class="warn">stale</span>{{end}}</td>
+        {{- else}}
+        <td class="n">—</td>
+        <td class="n">—</td>
+        <td>not metered</td>
+        {{- end}}
       </tr>
     {{- end}}
     </tbody>
   </table>
   <p class="note">
-    This is what arrives on the socket — transport-stream bytes including null
-    packets and the datagram's own payload — and not the elementary streams'
-    own bitrate, which is why it reads above what the encoder was configured
-    for. It is the number that answers "is anything arriving".
+    The endpoint is where this input is read from: the routing key a connection
+    is matched by on SRT, Enhanced RTMP and CMAF-Ingest, whose listeners are the
+    node's, and the socket address on UDP and RTP. It never carries a
+    credential.
+  </p>
+  <p class="note">
+    A bitrate is what arrives on the socket — transport-stream bytes including
+    null packets and the datagram's own payload — and not the elementary
+    streams' own bitrate, which is why it reads above what the encoder was
+    configured for. It is the number that answers "is anything arriving", and
+    only the datagram transports have it: an input marked not metered counts
+    access units rather than packets, and its liveness is the track freshness
+    below.
   </p>
   {{- if .Channel.AnyStaleInput}}
   <p class="note">
@@ -93,7 +110,7 @@ not exist is a 404 an operator has to read to learn nothing.
   </p>
   {{- end}}
   {{- else}}
-  <p class="empty">No input has delivered a full measurement window yet.</p>
+  <p class="empty">This channel declares no input.</p>
   {{- end}}
 </section>
 

@@ -7,6 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Eyevinn/mp4ff/mp4"
+	"github.com/bluenviron/gortmplib"
+	"github.com/bluenviron/gortmplib/pkg/codecs"
+
 	"github.com/Eyevinn/fluxpackr/internal/testroutes"
 )
 
@@ -191,11 +195,17 @@ func TestTheIngestDoorRoutesOnlyBeneathADeclaredPublishingPoint(t *testing.T) {
 // TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants is MON-12
 // over the whole vocabulary rather than over the limiter's three.
 //
-// Thirty-four Refused* constants are declared across limits.go, srt.go,
+// Thirty-seven Refused* constants are declared across limits.go, srt.go,
 // ertmp.go and cmafingest.go and all of them report through one series. The
 // closed-ness that matters is that no reason is ever built from something the
 // peer sent: a reason interpolated from a rejected streamid, path or stream key
 // would be one series per hostile string.
+//
+// The list said "every constant" and was four short until #180 —
+// init-unpackageable, off-grid, tfdt-not-wallclock and not-sync-start were all
+// declared, all counted and none of them here, so the checks below ran over
+// thirty-four of the thirty-eight reasons a door could emit. The count is
+// asserted so that the next omission is a red gate rather than a quiet one.
 func TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants(t *testing.T) {
 	t.Parallel()
 
@@ -205,17 +215,18 @@ func TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants(t *test
 	// series itself to.
 	vocabulary := []string{
 		RefusedAttempts, RefusedBoxNotAllowed, RefusedBoxTooLarge, RefusedBytes,
-		RefusedChannel, RefusedConnections, RefusedEncryption, RefusedFourCC,
+		RefusedChannel, RefusedConnections, RefusedEncryption,
 		RefusedFragmentMalformed, RefusedFragmentTooLarge, RefusedInput, RefusedMethod,
 		RefusedNoInit, RefusedNotBound, RefusedPathEmpty, RefusedPathTooLong,
 		RefusedPathTransport, RefusedPathTraversal, RefusedPathUnknownChannel,
 		RefusedPathUnknownTrack, RefusedPeer, RefusedPlay, RefusedRepublish, RefusedRoute,
 		RefusedStopped, RefusedStreamID, RefusedStreamKey, RefusedTimescaleChanged,
 		RefusedTimescaleUnusable, RefusedTooManySamples, RefusedTracks, RefusedTransport,
-		RefusedUnauthorized, RefusedUnsupportedCodec,
+		RefusedUnauthorized, RefusedUnsupportedCodec, RefusedInitUnpackageable,
+		RefusedOffGrid, RefusedTfdtNotWallclock, RefusedNotSyncStart,
 	}
-	if len(vocabulary) != 34 {
-		t.Fatalf("this list holds %d reasons and the package declares 34; a reason added here "+
+	if len(vocabulary) != 37 {
+		t.Fatalf("this list holds %d reasons and the package declares 37; a reason added here "+
 			"needs a rule or a runbook entry in the same commit", len(vocabulary))
 	}
 
@@ -248,5 +259,93 @@ func TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants(t *test
 	// another answer.
 	if !errors.Is(ErrDoorLimit, ErrDoorLimit) {
 		t.Fatal("ErrDoorLimit does not match itself")
+	}
+}
+
+// TestOneCodecFactEarnsOneReasonAtEveryDoor is MON-12's other half, and it is
+// the check the vocabulary test above structurally cannot make.
+//
+// That one asserts no two *constants* share a string. #180 was the mirror
+// defect: one fact with two spellings. A codec this build does not package was
+// `fourcc` at the eRTMP door and `unsupported-codec` at the CMAF-Ingest door; a
+// sequence header internal/paramsets refuses was `unsupported-codec` at eRTMP
+// and `init-unpackageable` at CMAF-Ingest. Both lists passed — the strings were
+// all distinct — and an operator counting either label across doors was adding
+// two different failures together, which is the thing MON-12's closed set
+// exists to make possible.
+//
+// So the assertion is the one a closed label set is *for*: drive the same class
+// of bad input at both doors and require the same reason out of both. The
+// transport label says which door met it; the reason says what it met.
+//
+// The two doors reach these refusals by different routes and that is the point
+// — the eRTMP track gate reads a gortmplib codec, the CMAF-Ingest header reader
+// reads an stsd — so a fix applied to one of them and not the other is what
+// this fails on.
+func TestOneCodecFactEarnsOneReasonAtEveryDoor(t *testing.T) {
+	for _, fact := range []struct {
+		what   string
+		reason string
+		ertmp  func() codecs.Codec
+		cmaf   func(t *testing.T) *mp4.InitSegment
+	}{
+		{
+			what:   "a codec this build does not package",
+			reason: RefusedUnsupportedCodec,
+			ertmp:  func() codecs.Codec { return &codecs.AV1{} },
+			cmaf: func(t *testing.T) *mp4.InitSegment {
+				t.Helper()
+				// A track with no sample-entry descriptor at all, which is the
+				// stsd shape every unpackaged codec reaches this reader as.
+				init := mp4.CreateEmptyInit()
+				init.AddEmptyTrack(90000, "video", "und")
+				return init
+			},
+		},
+		{
+			what:   "a codec it packages whose sequence header carries no parameter set",
+			reason: RefusedInitUnpackageable,
+			ertmp:  func() codecs.Codec { return &codecs.H264{} },
+			cmaf: func(t *testing.T) *mp4.InitSegment {
+				t.Helper()
+				init := testAVCInit(t, 90000)
+				avcC := init.Moov.Trak.Mdia.Minf.Stbl.Stsd.AvcX.AvcC
+				avcC.SPSnalus, avcC.PPSnalus = nil, nil
+				return init
+			},
+		},
+		{
+			what:   "a codec it packages whose parameters internal/paramsets refuses",
+			reason: RefusedInitUnpackageable,
+			ertmp: func() codecs.Codec {
+				return &codecs.MPEG4Audio{Config: ertmpUncarriableASC()}
+			},
+			cmaf: func(t *testing.T) *mp4.InitSegment {
+				t.Helper()
+				return testAACInitWithConfig(t, 48000, aacConfigWithNoChannelConfiguration)
+			},
+		},
+	} {
+		t.Run(fact.what, func(t *testing.T) {
+			producer, counted := ertmpTrackGate(t)
+			if err := producer.bind([]*gortmplib.Track{{Codec: fact.ertmp()}}); err == nil {
+				t.Fatalf("the eRTMP track gate admitted %s", fact.what)
+			}
+			if got := counted(); len(got) != 1 || got[0] != TransportERTMP+"/"+fact.reason {
+				t.Errorf("the eRTMP door counted %v for %s, want one %s",
+					got, fact.what, fact.reason)
+			}
+
+			_, _, err := (&cmafTrack{id: "t"}).header(fact.cmaf(t))
+			var refused *errIngestRefused
+			if !errors.As(err, &refused) {
+				t.Fatalf("the CMAF-Ingest header reader answered %v for %s, want a refusal",
+					err, fact.what)
+			}
+			if refused.reason != fact.reason {
+				t.Errorf("the CMAF-Ingest door refused %s as %s and the eRTMP door as %s; "+
+					"one fact, one label (#180)", fact.what, refused.reason, fact.reason)
+			}
+		})
 	}
 }

@@ -101,6 +101,12 @@ type ChannelOptions struct {
 	// Stages builds the pipeline. A rejected channel has none.
 	Stages Stages
 
+	// Inputs is what the channel's declared inputs say about themselves, from
+	// the same package that builds the stages. A rejected channel has them: a
+	// refusal is exactly when an operator wants to know which routing key the
+	// channel would have been on.
+	Inputs []InputDescription
+
 	// Restart is the supervision policy for this channel.
 	Restart RestartPolicy
 
@@ -115,6 +121,12 @@ type Channel struct {
 	stages   Stages
 	trace    func(TraceEvent)
 	restarts *restarts
+
+	// inputs is outside the mutex because it never changes: an edit to a
+	// channel's inputs is restart-affecting (config.LiveFields is window
+	// alone), so it arrives as a channel rebuilt through installChannel and
+	// never through Update.
+	inputs []InputDescription
 
 	mu sync.Mutex
 	// cfg is under the mutex because Update replaces it while State reads it.
@@ -199,6 +211,7 @@ func newChannel(o ChannelOptions) *Channel {
 		cfg:      o.Config,
 		clk:      o.Clock,
 		stages:   o.Stages,
+		inputs:   o.Inputs,
 		trace:    o.Trace,
 		restarts: newRestarts(o.Restart, o.Clock),
 	}
@@ -342,6 +355,7 @@ func (c *Channel) State() State {
 		Budget:        c.budget,
 		Since:         c.since,
 		LastHeartbeat: c.lastHeartbeat,
+		Inputs:        c.inputs,
 	}
 	if !c.lastHeartbeat.IsZero() {
 		state.HeartbeatAge = c.clk.Since(c.lastHeartbeat)

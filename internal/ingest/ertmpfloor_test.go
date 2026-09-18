@@ -393,6 +393,113 @@ func ertmpTestASC() *mpeg4audio.AudioSpecificConfig {
 func ertmpIDRNAL(fill byte) []byte   { return append([]byte{0x65}, bytes.Repeat([]byte{fill}, 24)...) }
 func ertmpSliceNAL(fill byte) []byte { return append([]byte{0x41}, bytes.Repeat([]byte{fill}, 24)...) }
 
+// The HEVC parameter sets the extended-path tests publish, and the reason the
+// extended path can be driven at all: gortmplib's own Writer announces an AVC
+// track at track zero as a legacy FLV sequence header, and an HEVC one as a
+// VideoExSequenceStart. So an hvc1 publish is the fixture door onto the FourCC
+// path (#167).
+//
+// Both triples are real captures rather than plausible sets, for the reason
+// ertmpTestSPS gives: internal/demux/testdata's capture-hevc.ts (Main) and
+// capture-hevc-hdr10.ts (Main 10), both 640x360, so a change between them is a
+// **profile** change and not a resolution one — the shape #167 names that a
+// picture-size assertion could not tell from a stuck epoch.
+var (
+	ertmpTestHEVCVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x94, 0x09,
+	}
+	ertmpTestHEVCSPS = []byte{
+		0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x16,
+		0x59, 0x59, 0x64, 0x93, 0x2B, 0xC0, 0x5A, 0x02, 0x00, 0x00, 0x03, 0x00,
+		0x02, 0x00, 0x00, 0x03, 0x00, 0x32, 0x10,
+	}
+	ertmpTestHEVCPPS = []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
+
+	ertmpTestHEVC10VPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+	}
+	ertmpTestHEVC10SPS = []byte{
+		0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+		0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+		0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+	}
+	ertmpTestHEVC10PPS = []byte{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40}
+)
+
+// ertmpHEVCIDRNAL and ertmpHEVCTrailNAL are one coded picture each, the HEVC
+// spelling of the two above: IDR_W_RADL (19) is 0x26 and TRAIL_R (1) is 0x02.
+func ertmpHEVCIDRNAL(fill byte) []byte {
+	return append([]byte{0x26, 0x01}, bytes.Repeat([]byte{fill}, 24)...)
+}
+
+func ertmpHEVCTrailNAL(fill byte) []byte {
+	return append([]byte{0x02, 0x01}, bytes.Repeat([]byte{fill}, 24)...)
+}
+
+// ertmpHEVCFeed is an hvc1 publish: a run of frames, and optionally a second
+// announcement mid-stream.
+type ertmpHEVCFeed struct {
+	frames int
+	stepMS int
+
+	// announce is a further announcement per entry, sent at the frame its key
+	// names. gortmplib's Writer has no "re-announce" call, so an announcement
+	// is a second Writer over the same connection — which is precisely what an
+	// encoder that reconfigures sends: one more VideoExSequenceStart on a
+	// publish already in flight.
+	announce map[int]*codecs.H265
+}
+
+// publishERTMPHEVC publishes an hvc1 feed, so every video message on the wire
+// is an extended one.
+func publishERTMPHEVC(t *testing.T, addr net.Addr, app, key string, feed ertmpHEVCFeed) error {
+	t.Helper()
+
+	target, err := url.Parse("rtmp://" + addr.String() + "/" + app + "#" + key)
+	if err != nil {
+		return err
+	}
+	client := &gortmplib.Client{URL: target, Publish: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := client.Initialize(ctx); err != nil {
+		return err
+	}
+	defer client.Close()
+
+	track := &gortmplib.Track{Codec: &codecs.H265{
+		VPS: ertmpTestHEVCVPS, SPS: ertmpTestHEVCSPS, PPS: ertmpTestHEVCPPS,
+	}}
+	writer := &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{track}}
+	if err := writer.Initialize(); err != nil {
+		return err
+	}
+
+	step := time.Duration(feed.stepMS) * time.Millisecond
+	for frame := 0; frame < feed.frames; frame++ {
+		at := time.Duration(frame) * step
+		if sets := feed.announce[frame]; sets != nil {
+			track = &gortmplib.Track{Codec: sets}
+			writer = &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{track}}
+			if err := writer.Initialize(); err != nil {
+				return err
+			}
+		}
+		au := [][]byte{ertmpHEVCTrailNAL(byte(frame))}
+		if frame%25 == 0 {
+			au = [][]byte{ertmpHEVCIDRNAL(byte(frame))}
+		}
+		if err := writer.WriteH265(track, at, at, au); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ertmpFeed is what a test publishes: a run of video and audio at a fixed
 // cadence.
 type ertmpFeed struct {
@@ -497,4 +604,51 @@ func publishERTMPTLS(
 		}
 	}
 	return nil
+}
+
+// ertmpOneMessageConn is a gortmplib.Conn that reads one message, forever. It
+// is what the floor test below needs and nothing more: the library's dispatch
+// decides on the message's Go type alone.
+type ertmpOneMessageConn struct{ msg message.Message }
+
+func (c *ertmpOneMessageConn) BytesReceived() uint64          { return 0 }
+func (c *ertmpOneMessageConn) BytesSent() uint64              { return 0 }
+func (c *ertmpOneMessageConn) Read() (message.Message, error) { return c.msg, nil }
+func (c *ertmpOneMessageConn) Write(_ message.Message) error  { return nil }
+
+var _ gortmplib.Conn = (*ertmpOneMessageConn)(nil)
+
+// TestTheReadersDispatchDropsAnExtendedSequenceStart is the fifth library fact,
+// and the one ertmpSequenceTap exists for (#167).
+//
+// Reader.Read's switch names *message.Video, VideoExCodedFrames and
+// VideoExFramesX, so those three reach a track's callback — and on a reader
+// with no tracks set up they say so, by name. A VideoExSequenceStart falls off
+// the end of the same switch and Read returns nil: not refused, not counted,
+// not dispatched. That asymmetry is the measurement. A publisher on the FourCC
+// path announces every parameter-set change in exactly that message, so without
+// a reading of our own an OBS-class HEVC encoder's reconfiguration is not
+// observable here at all.
+//
+// When a gortmplib bump starts dispatching it, this test fails — and that is
+// the signal that the tap can go.
+func TestTheReadersDispatchDropsAnExtendedSequenceStart(t *testing.T) {
+	dispatched := func(msg message.Message) bool {
+		reader := &gortmplib.Reader{Conn: &ertmpOneMessageConn{msg: msg}}
+		// No Initialize, so no track is set up: a message the switch dispatches
+		// reports that, and one it does not returns nil.
+		return reader.Read() != nil
+	}
+
+	if dispatched(&message.VideoExSequenceStart{FourCC: message.FourCCHEVC}) {
+		t.Error("gortmplib now dispatches a VideoExSequenceStart; ertmpSequenceTap can be removed (#167)")
+	}
+	// The control: the two extended messages that *are* dispatched, so the
+	// assertion above is about this message and not about the fixture.
+	if !dispatched(&message.VideoExFramesX{FourCC: message.FourCCHEVC}) {
+		t.Error("a VideoExFramesX was not dispatched either; the fixture proves nothing")
+	}
+	if !dispatched(&message.VideoExCodedFrames{FourCC: message.FourCCHEVC}) {
+		t.Error("a VideoExCodedFrames was not dispatched either; the fixture proves nothing")
+	}
 }

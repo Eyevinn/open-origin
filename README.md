@@ -3,9 +3,10 @@
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 
-> **Status: Milestone 2 — the channel stays on air, and the node tells the truth about itself.**
-> M1's pipe underneath: a UDP/RTP MPEG-TS feed goes in and standards-clean DASH and HLS come out of
-> one shared segment set — pre-encoded ABR ladders with no transcode, encoder restarts and resolution
+> **Status: Milestone 3 — more ways in, and the node carries many channels.**
+> M1's pipe underneath: an MPEG-TS feed goes in — over UDP unicast, UDP multicast or RTP in M1, and
+> over SRT, Enhanced RTMP v2 or DASH-IF CMAF-Ingest since M3 — and standards-clean DASH and HLS come
+> out of one shared segment set — pre-encoded ABR ladders with no transcode, encoder restarts and resolution
 > changes survived mid-stream by real players, a DVR window that spills to disk and survives
 > `SIGKILL`, fuzzed hostile-input demux, and packager-level SLIs — validated against GPAC, Apple's
 > `mediastreamvalidator`, hls.js, dash.js and Safari, and a two-hour soak.
@@ -20,6 +21,21 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > without a token, an operator page with a hardened preview decoder, service and programme
 > information from SDT/EIT, a tested alert-rules file with the runbook that argues every threshold, a
 > restart that reproduces the grid, and a graceful drain.
+>
+> **M3 adds the ways in.** SRT in both directions (listener and caller, routed by `streamid`, its
+> passphrase the admission rule the protocol actually has), Enhanced RTMP v2 (routed by app and
+> stream key, with a republish policy that defaults to keeping the incumbent), and DASH-IF
+> CMAF-Ingest Interface 1 — the one transport that carries its own timeline, so `cmaf-ingest-tfdt`
+> is an anchor a second node fed the same bytes reproduces exactly. All three are node-level
+> **doors** rather than per-channel ports, and all three are behind one shared limiter with three
+> bounds an operator sets. The two that carry a declared codec refuse one they cannot package at the
+> door rather than mid-channel: AV1 and VP9 by name over Enhanced RTMP, an init segment with no
+> packageable track over CMAF-Ingest. SRT carries a transport stream, so its codecs are the demux's
+> business and not the door's.
+> Beside them: hot/standby input redundancy on any transport, a frame rate fitted over a window
+> rather than read off two steps (which is what a 29.97 fps millisecond-timestamped publisher needs),
+> a clock-skew correction with a drift alarm argued from its own slope, HDR signalling, and
+> cost-priced admission for a node carrying many channels.
 >
 > Verified twice over. The two epic records —
 > [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and
@@ -38,7 +54,8 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > on manifests) were owed from M2 and landed in M3, as #87 and #88. What M2 leaves open is on the M3
 > milestone.
 > Not yet built: AV1 slate (deferred past M3 — `hiav1` is still unpublished, re-verified 2026-09-09),
-> SRT/eRTMP/CMAF-Ingest (M3), DRM (M4), ads, subtitles, low latency, FAST, multi-node HA, MoQ. **HEVC slate arrived in M3, and every generated HEVC picture carries a
+> AV1 and VP9 *ingest* (refused by name at the eRTMP door, for the same reason), SMPTE 2022-1/-7 FEC
+> and hot/hot hitless merge (ING-7), DRM (M4), ads, subtitles, low latency, FAST, multi-node HA, MoQ. **HEVC slate arrived in M3, and every generated HEVC picture carries a
 > Time Code SEI** stating its grid position, so a monitoring probe reads a frame-accurate timecode
 > off a filled position rather than off the burnt-in clock (GEN-6). **AVC slate carries no
 > picture-timing SEI**: H.264 keeps the clock in `pic_timing` behind a VUI flag the live encoder
@@ -113,6 +130,8 @@ of them are loaded by the test suite so a schema change that breaks one breaks t
 | [`single-track.cue`](examples/single-track.cue) | one channel, one input, video + audio — the quickstart above |
 | [`abr-ladder.cue`](examples/abr-ladder.cue) | three pre-encoded inputs packaged into one ABR ladder |
 | [`multicast.cue`](examples/multicast.cue) | the same channel contributed over UDP multicast (group address + `interface`) |
+| [`contribution-doors.cue`](examples/contribution-doors.cue) | the three contribution transports side by side — SRT, Enhanced RTMP v2 and CMAF-Ingest, each on its own door with its own routing key and the shared limiter's bounds |
+| [`redundant-inputs.cue`](examples/redundant-inputs.cue) | hot/standby input redundancy: two feeds, one channel, a failover that is a decision rather than a connection setup |
 | [`dvr-spill.cue`](examples/dvr-spill.cue) | a ten-minute DVR window with the disk spill tier |
 | [`filler.cue`](examples/filler.cue) | the always-on channel: loss timeout, hysteresis, max-filler, slate appearance, GOP policy |
 | [`cold-start.cue`](examples/cold-start.cue) | a channel that declares its format and goes on air on slate before its first ingest — run it with no feed |
@@ -225,9 +244,15 @@ The capability set the architecture is designed around, across all milestones �
 [roadmap below](#where-its-going) says when the rest lands.
 
 **Ingest, assumed hostile.** MPEG-2 TS over UDP/multicast and RTP, SRT, Enhanced RTMP v2,
-DASH-IF CMAF-Ingest; MoQT later. Every length field bounds-checked, per-source rate limits,
-continuous fuzzing of the depacketizers in CI, a `recover()` boundary per channel. A malformed
-packet must not panic the process and must not amplify memory.
+DASH-IF CMAF-Ingest; MoQT later. Every length field bounds-checked, a fuzz target per parser —
+**discovered** by `make fuzz-targets` rather than listed, so a new one joins the matrix by existing —
+and a `recover()` boundary per channel. A malformed packet must not panic the
+process and must not amplify memory. The three **connection-oriented** doors are additionally behind
+one shared limiter with three bounds an operator sets — connections per door, connection attempts per
+source per minute, and bytes per second per connection before the demux — each refusal counted under
+a named reason, and each bound off until it is set, because declaring a door must not be a way to
+break it. The connectionless transports have no such door to bound: on UDP and RTP there is no
+handshake to refuse and no connection to hold.
 
 **ABR without transcoding.** N pre-encoded renditions of one piece of content — optionally arriving as
 *separate* input streams — are packaged into one coherent ladder. Cross-rendition GOP/IDR/timestamp
@@ -370,7 +395,7 @@ and a single supervised multi-channel operational shell.
 | ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
 | ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) |
 | ✅ | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, partial-GOP policy, hardened thumbnails, read-only UI behind auth, readiness, alerting and runbook, graceful drain — validated per [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md); Clear Key (DRM-5) and OUT-10/OUT-11 carried forward |
-| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md), the node-at-scale epic (cost-priced admission, config editing over a transaction, TLS on the control listener) per [`docs/internal/m3-node-at-scale-verification.md`](docs/internal/m3-node-at-scale-verification.md) |
+| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md), the node-at-scale epic (cost-priced admission, config editing over a transaction, TLS on the control listener) per [`docs/internal/m3-node-at-scale-verification.md`](docs/internal/m3-node-at-scale-verification.md), and the contribution epic (the three doors, hot/standby redundancy, the fitted frame rate, the clock-skew correction) per [`docs/internal/m3-contribution-verification.md`](docs/internal/m3-contribution-verification.md) |
 | | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
 | | **HA** — Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
 | | **M5–M7** — Ads, subtitles, LL, FAST | SGAI for DASH+HLS, teletext/DVB-sub/CTA-608, LL-DASH/LL-HLS, FAST virtual channels |

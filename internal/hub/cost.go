@@ -146,20 +146,93 @@ const (
 	// framing: plain UDP is the cheapest thing this node can be fed, RTP adds
 	// the reorder window and the jitter estimate above it.
 	//
-	// Unmeasured ratio. Every channel the load lane runs is fed over UDP, so the
-	// RTP term has never been priced against it on this node.
+	// Unmeasured ratio, and since m3-contribution's close-out it is the **only**
+	// guess left among the input terms. Every channel the scale lanes run is fed
+	// over UDP, so the RTP term has never been priced against it on any node;
+	// `make calibrate-weights` would settle it in two arms, and nothing has
+	// needed it enough to spend the machine time.
 	weightInputUDP = 1
 	weightInputRTP = 2
 
-	// The three contribution transports, priced ahead of their arrival. None is
-	// reachable from a validated document today — #Address permits udp and rtp —
-	// and each one is owed a measurement by the epic that lands it: SRT and
-	// eRTMP and DASH-IF CMAF-Ingest are all m3-contribution's (ING-4, ING-5,
-	// ING-6). They are named here rather than left out so that landing a
-	// transport is a line in a table an operator can read, not a term somebody
-	// has to remember to invent.
-	weightInputSRT        = 3
-	weightInputRTMP       = 3
+	// The three contribution transports, **measured** by m3-contribution's
+	// close-out, which is the epic that landed them (ING-4, ING-5, ING-14). They
+	// were priced ahead of their arrival at 3, 3 and 2 with a comment saying so;
+	// these are the numbers a sitting produced, and all three moved.
+	//
+	// **The sitting.** 2026-09-16, on one machine in one sitting, nothing else
+	// running: a Mac15,6 (Apple silicon, 11 cores, 36 GiB), macOS 26.6.1 /
+	// Darwin 25.6.0 arm64, Go 1.26.7, ffmpeg 9.0.1. Eight arms — each of udp,
+	// srt, ertmp and cmaf-ingest at **one channel and at twenty** — run one at a
+	// time from a pristine `git archive` copy by `make calibrate-weights`, each
+	// after `waitForSettledRSS` and over `scaleCostWindow`, taken from outside
+	// the process. Two points per arm and not one, because
+	// `measurePerChannelCost` divides the whole process by its channel count and
+	// so carries the node's own fixed cost; the weight is the *slope*.
+	//
+	// **The ladder is the reference channel** — one video track declared at
+	// 3 Mbit/s, one audio track at 128 kbit/s, 2 s segments on a 20 s window —
+	// so the only thing that differs between two arms is the transport. **The
+	// encoder is none:** the three transport-stream arms are fed by one ffmpeg
+	// replaying `internal/channel/testdata/capture.ts` (720p25 H.264 + AAC) with
+	// `-c copy` to one output per channel, because twenty ffmpegs would measure
+	// twenty encoders. The CMAF-Ingest arm cannot share that feeder — Interface 1
+	// carries fragments, not a transport stream — so it is one
+	// `hack/cmafposter -wallclock` per channel over the committed fixture, which
+	// is why its weight is a ratio against the same udp control rather than
+	// against the other two arms directly.
+	//
+	// **The numbers**, as marginal cost per channel over the nineteen channels
+	// between the two points, and as ratios against udp's:
+	//
+	//	arm           RSS/channel   ÷udp    cores/channel   ÷udp
+	//	udp             5.026 MB    1.00      0.006390      1.00
+	//	srt             5.512 MB    1.10      0.014092      2.21
+	//	ertmp           5.890 MB    1.17      0.007868      1.23
+	//	cmaf-ingest    12.013 MB    2.39      0.002009      0.31
+	//
+	// The two-point model checks itself: each arm's implied intercept — the
+	// node's own cost, which is what a per-channel figure has subtracted out —
+	// comes to 33.86, 35.30, 33.64 and 34.61 MB. Four arms agreeing on the fixed
+	// cost within 1.7 MB is what says these slopes are slopes.
+	//
+	// **The rule for turning two ratios into one integer**, because the two
+	// disagree and one of them disagrees by a factor of seven. A weight prices
+	// admission, a node runs out of memory *or* of CPU, and the budget has to
+	// bind on whichever it exhausts first — so the weight is the **larger of the
+	// two ratios, rounded to nearest, with a floor of one**. #147's sanity rule
+	// ("a transport that measured twice another's per-channel RSS weighs about
+	// twice") is the RSS half of that, and where a weight does not follow RSS the
+	// reason is below.
+	//
+	// **SRT costs 2.2 times udp's CPU and 1.1 times its memory**, so its weight
+	// follows the CPU. That is the protocol rather than this build: an SRT
+	// connection is AES with a pre-shared key, an ARQ loop and a TSBPD queue, and
+	// all three are arithmetic on every packet. It holds almost no more memory
+	// than a UDP socket does.
+	//
+	// **CMAF-Ingest is the mirror image: 2.4 times the memory and under a third
+	// of the CPU** — the cheapest arm in the sitting on processor time, and by
+	// some distance. Both halves are the transport's shape. There is no
+	// transport-stream demux on this path at all: the fragments arrive already
+	// packaged, so the PSI parsing, PES reassembly and PCR tracking every other
+	// arm pays for simply do not happen. What it pays instead is a long-running
+	// chunked POST **per track** with its own read buffers, plus the fragment
+	// assembly and the 90 kHz conversion state.
+	//
+	// **eRTMP measures 1.23 and rounds to 1**, which makes it nominally as cheap
+	// as udp, and that is worth stating as a limit of the unit rather than as a
+	// finding. Rounding down under-prices an eRTMP input by 23 % of one input
+	// term — and an input term is a fourteenth of ReferenceChannelUnits, so about
+	// 1.6 % of a channel. Rounding up to 2 would over-price it by 62 % of the
+	// term. Nearest is the smaller error, and the honest sentence is that this
+	// scale cannot express a fifth of an input.
+	//
+	// Re-measure with `make calibrate-weights` if a door's buffering changes, and
+	// re-measure at the channel count you intend to operate at: per-channel RSS
+	// is not linear in the count (docs/runbook.md's capacity section), so a
+	// number from twenty channels is a number about twenty channels.
+	weightInputSRT        = 2
+	weightInputRTMP       = 1
 	weightInputCMAFIngest = 2
 )
 
@@ -283,9 +356,9 @@ func WeightTable() string {
 		{"Track of any other kind", "weightTrackOther", weightTrackOther},
 		{"Input over UDP", "weightInputUDP", weightInputUDP},
 		{"Input over RTP", "weightInputRTP", weightInputRTP},
-		{"Input over SRT — owed by `m3-contribution`", "weightInputSRT", weightInputSRT},
-		{"Input over eRTMP — owed by `m3-contribution`", "weightInputRTMP", weightInputRTMP},
-		{"Input over CMAF-Ingest — owed by `m3-contribution`", "weightInputCMAFIngest", weightInputCMAFIngest},
+		{"Input over SRT — measured 2026-09-16 (`make calibrate-weights`)", "weightInputSRT", weightInputSRT},
+		{"Input over eRTMP — measured 2026-09-16 (`make calibrate-weights`)", "weightInputRTMP", weightInputRTMP},
+		{"Input over CMAF-Ingest — measured 2026-09-16 (`make calibrate-weights`)", "weightInputCMAFIngest", weightInputCMAFIngest},
 		{"**The reference channel**: HD video, one audio track, one UDP input",
 			"ReferenceChannelUnits", ReferenceChannelUnits},
 	}

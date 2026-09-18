@@ -155,6 +155,97 @@ func TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal(t *testing.T) {
 	}
 }
 
+// TestStreamsNamesEveryDeclaredInputAndWhatItIsOn is #166's gap: for two
+// milestones the inputs block was built from the arrival readings, so it listed
+// the datagram transports and nothing else — an eRTMP or CMAF-Ingest input, live
+// and producing, appeared nowhere on this body at all, and no input on any
+// transport said which door or routing key it was on.
+//
+// The three rows below are the three cases that fixes: a metered input, an
+// unmetered one, and one that carries its own timeline (ING-14). The refused
+// channel is the fourth: a rejection is exactly when an operator asks which
+// routing key a channel would have been on, and the answer survives the refusal
+// because the description is a fact about the declaration and not about a
+// running pipeline.
+func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
+	handler, deps := control(t, config.Load, scripted{
+		{
+			ID: "ch-a", Lifecycle: hub.LifecycleRunning, ConfigHash: "a12f9c04", Since: stateEpoch,
+			LastHeartbeat: stateEpoch.Add(time.Minute), HeartbeatAge: 200 * time.Millisecond,
+			Inputs: []hub.InputDescription{
+				{Name: "main", SourceInfo: api.SourceInfo{
+					Transport: "srt", Endpoint: "srt://ch-a/main"}},
+				{Name: "publish", SourceInfo: api.SourceInfo{
+					Transport: "ertmp", Endpoint: "ertmp://live"}},
+				{Name: "contribution", SourceInfo: api.SourceInfo{
+					Transport: "cmaf-ingest", Endpoint: "cmaf-ingest:///live/ch-a",
+					TimelineInherited: true}},
+			},
+		},
+		{
+			ID: "ch-z", Lifecycle: hub.LifecycleRejected, Reason: hub.ReasonAtCapacity,
+			ConfigHash: "d3391f70", Since: stateEpoch,
+			Inputs: []hub.InputDescription{
+				{Name: "main", SourceInfo: api.SourceInfo{
+					Transport: "udp", Endpoint: "udp://239.0.0.7:5000"}},
+			},
+		},
+	})
+
+	producing(deps, "ch-a", ChannelLive, map[api.TrackID]time.Duration{"v1080": time.Second})
+	// One reading, on the one input that has a meter. The other two count
+	// access units rather than packets, and a rate rendered for them would be a
+	// live channel reporting that nothing arrives.
+	deps.Health.Channel("ch-a").IngestRate("main", 4_812_400, 1478, deps.Clock.Now())
+
+	response := do(t, handler, http.MethodGet, "/api/streams", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("/api/streams = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	testgolden.Assert(t, "declared-inputs", response.Body.Bytes())
+
+	// The golden pins the whole body; these two say why it is worth pinning, so
+	// a future edit that drops a field fails with the reason rather than with a
+	// diff. An unmetered input must carry no rate at all — a zero would read as
+	// "nothing is arriving" — and every input must carry its transport.
+	var body struct {
+		Channels []struct {
+			ID     string `json:"id"`
+			Inputs []struct {
+				Name          string   `json:"name"`
+				Transport     string   `json:"transport"`
+				Endpoint      string   `json:"endpoint"`
+				Inherited     bool     `json:"timeline_inherited"`
+				BitsPerSecond *float64 `json:"bits_per_second"`
+			} `json:"inputs"`
+		} `json:"channels"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decoding /api/streams: %v\n%s", err, response.Body)
+	}
+	for _, channel := range body.Channels {
+		if len(channel.Inputs) == 0 {
+			t.Errorf("%s renders no input, and it declares one", channel.ID)
+		}
+		for _, input := range channel.Inputs {
+			if input.Transport == "" || input.Endpoint == "" {
+				t.Errorf("%s input %s renders transport %q endpoint %q; both are declared",
+					channel.ID, input.Name, input.Transport, input.Endpoint)
+			}
+			if input.Name != "main" || channel.ID != "ch-a" {
+				if input.BitsPerSecond != nil {
+					t.Errorf("%s input %s carries a rate of %v, and nothing metered it",
+						channel.ID, input.Name, *input.BitsPerSecond)
+				}
+			}
+			if (input.Transport == "cmaf-ingest") != input.Inherited {
+				t.Errorf("%s input %s is on %s and reports timeline_inherited=%t",
+					channel.ID, input.Name, input.Transport, input.Inherited)
+			}
+		}
+	}
+}
+
 // TestStreamsCarriesTheNodeFacts is where the accepted-but-inert HA profile
 // becomes visible to monitoring: a node fact, so an alert can fire on it without
 // walking the channel list.

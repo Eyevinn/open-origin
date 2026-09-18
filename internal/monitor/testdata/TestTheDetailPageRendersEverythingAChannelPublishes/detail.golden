@@ -43,16 +43,28 @@
 <section class="inputs">
   <h2>input</h2>
   <table>
-    <thead><tr><th>input</th><th>bitrate</th><th>datagrams</th><th>measured</th></tr></thead>
+    <thead><tr><th>input</th><th>transport</th><th>endpoint</th><th>bitrate</th><th>datagrams</th><th>measured</th></tr></thead>
     <tbody>
       <tr class="stale">
         <td>backup</td>
+        <td>udp</td>
+        <td><code>udp://239.0.0.7:5000</code></td>
         <td class="n">0 bit/s</td>
         <td class="n">0/s</td>
         <td>38.0s ago <span class="warn">stale</span></td>
       </tr>
       <tr>
+        <td>contribution</td>
+        <td>cmaf-ingest <span class="never">own timeline</span></td>
+        <td><code>cmaf-ingest:///live/ch-a</code></td>
+        <td class="n">—</td>
+        <td class="n">—</td>
+        <td>not metered</td>
+      </tr>
+      <tr>
         <td>primary</td>
+        <td>srt</td>
+        <td><code>srt://ch-a/primary</code></td>
         <td class="n">4.81 Mbit/s</td>
         <td class="n">1478/s</td>
         <td>1.0s ago</td>
@@ -60,10 +72,19 @@
     </tbody>
   </table>
   <p class="note">
-    This is what arrives on the socket — transport-stream bytes including null
-    packets and the datagram's own payload — and not the elementary streams'
-    own bitrate, which is why it reads above what the encoder was configured
-    for. It is the number that answers "is anything arriving".
+    The endpoint is where this input is read from: the routing key a connection
+    is matched by on SRT, Enhanced RTMP and CMAF-Ingest, whose listeners are the
+    node's, and the socket address on UDP and RTP. It never carries a
+    credential.
+  </p>
+  <p class="note">
+    A bitrate is what arrives on the socket — transport-stream bytes including
+    null packets and the datagram's own payload — and not the elementary
+    streams' own bitrate, which is why it reads above what the encoder was
+    configured for. It is the number that answers "is anything arriving", and
+    only the datagram transports have it: an input marked not metered counts
+    access units rather than packets, and its liveness is the track freshness
+    below.
   </p>
   <p class="note">
     A stale reading is an input that has stopped delivering, not an input

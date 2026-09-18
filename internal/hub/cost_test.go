@@ -50,20 +50,22 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 			want: weightChannelBase + weightInputRTP,
 		},
 		{
-			// Not reachable from a validated document — #Address permits udp and
-			// rtp — and priced anyway, so that m3-contribution lands a transport
-			// rather than inventing a term.
-			name: "SRT is priced before it exists",
+			// All three are reachable from a validated document since M3's
+			// contribution epic, and all three terms are measurements since its
+			// close-out — the sitting is named in cost.go's comment. These cases
+			// read the constants rather than literals, so a recalibration moves
+			// the weight and not the test.
+			name: "SRT",
 			cfg:  channelOf(input("srt")),
 			want: weightChannelBase + weightInputSRT,
 		},
 		{
-			name: "eRTMP is priced before it exists",
+			name: "eRTMP",
 			cfg:  channelOf(input("rtmp")),
 			want: weightChannelBase + weightInputRTMP,
 		},
 		{
-			name: "CMAF-Ingest is priced before it exists",
+			name: "CMAF-Ingest",
 			cfg:  channelOf(input("cmaf-ingest")),
 			want: weightChannelBase + weightInputCMAFIngest,
 		},

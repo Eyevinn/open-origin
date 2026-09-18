@@ -440,15 +440,14 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 // has a gap to advertise.
 //
 // Bounded below by the deadline backstop's own grace, which is the only span a
-// fill is ever responsible for. The channel spent it deciding, so it is the
-// channel's to repair; a position older than that has already been judged by the
-// backstop and recorded as a missing span (PKG-5), and writing into it would put
-// bytes behind an EXT-X-GAP a client was told to skip and make the renderers take
-// the mark back when the span closes (#21). At the schema's default loss timeout
-// — two segments, the same number — the bound is where it always was and the
-// default configuration still leaves no hole at all; a longer timeout leaves the
-// positions the backstop reached first as the hole they were recorded to be,
-// rather than filling them behind their own marker.
+// fill is ever responsible for: a position older than that has already been
+// judged by the backstop and recorded as a missing span (PKG-5), and writing
+// into it would put bytes behind an EXT-X-GAP a client was told to skip and make
+// the renderers take the mark back when the span closes (#21). An outage longer
+// than the grace therefore leaves the positions the backstop reached first as
+// the hole they were recorded to be, rather than filling them behind their own
+// marker — and every position above it is filled, whatever the loss timeout,
+// which is fillBacklog's subject.
 //
 // Except at a handover the ingest never reached, which is the one place the
 // argument above inverts. A Configuration that has produced nothing has had
@@ -473,16 +472,42 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 	return from
 }
 
-// fillBacklog is how far back a fill reaches, in whole grid positions: the loss
-// timeout, and never further than the backstop's grace, which is where the
-// positions it has already ruled on begin. Never negative: a channel with no
-// clock-driven timeout fills from the position it is in.
+// fillBacklog is how far back a fill reaches, in whole grid positions: the
+// backstop's grace, which is where the positions it has already ruled on begin.
+// Never negative: a channel with no clock-driven timeout fills from the position
+// it is in.
+//
+// The loss timeout bounded it as well, on the reading that the span a fill
+// repairs is the span the channel spent deciding. It is not. A track can be
+// further behind the live edge than the timeout when the fill opens, and what
+// puts it there is the re-anchor rather than the outage: the anchor is pinned to
+// the first video IDR after the break (ADR-0002), so every audio unit that
+// arrived between the break and that IDR maps below the new anchor and is
+// dropped by internal/timing's Interval guard — audio needs no random-access
+// point and resumes at once, while the anchor waits up to a GOP for one. Video's
+// first position always holds the anchoring IDR; audio's holds whatever arrived
+// after it, which on a leg that goes away again is nothing.
+//
+// Measured on the twenty-cycle failover lane at a one-segment loss timeout: on
+// every one of the twenty switch-backs a-main was three positions behind the
+// live edge when the fill opened and the timeout let it reach only one, so the
+// fill began one position above the track's own watermark. The audio fragmenter
+// then opened a position above its cursor and recorded the position it jumped as
+// a SegmentsMissing span (internal/packager's push), which is the EXT-X-GAP an
+// operator saw once per failover (#176). Nothing else was ever going to write
+// that position — the media for it does not exist — so the hole belonged to the
+// shorter bound and not to the outage.
+//
+// The remaining bound is the backstop's frontier, which is where fillFrom's own
+// argument already put it: at or under it the backstop has ruled, above it
+// nothing has. A channel on the schema's default timeout — two segments, the
+// same number — is unchanged; only one configured to fail over faster than the
+// default stops losing a position it could have filled.
 func (s *Sink) fillBacklog() int64 {
-	segment := s.segmentDuration()
-	if s.options.Filler.LossTimeout <= 0 || segment <= 0 {
+	if s.options.Filler.LossTimeout <= 0 || s.segmentDuration() <= 0 {
 		return 0
 	}
-	return min(int64(s.options.Filler.LossTimeout/segment), timing.DeadlineGraceSegments)
+	return timing.DeadlineGraceSegments
 }
 
 // elapsed is what the overlay clock reads at a position: the wall-clock span
@@ -522,6 +547,19 @@ func (s *Sink) adoptFills() {
 	clear(s.slate.fillable)
 	if s.options.Slate == nil {
 		return
+	}
+
+	// Before any track is asked, because this answer does not depend on one. A
+	// grid whose segment is not a whole number of frames refuses every video
+	// track the generator has, whatever their codec — so asking track by track
+	// produces N lines that each name a codec that is not the problem, which is
+	// how #179 spent a milestone looking like an unsupported-codec warning. The
+	// grid is a Configuration's, so this is one line per Configuration, said at
+	// the moment the Configuration opens and before it has carried a segment.
+	if err := timing.SegmentHoldsWholeFrames(s.current.grid.Config()); err != nil {
+		if log := s.channelLog(); log != nil {
+			log.Warn("this channel's grid can hold no filler", "error", err)
+		}
 	}
 	for _, track := range s.presentTracks() {
 		sets, stated := s.observed.sets[track.id]

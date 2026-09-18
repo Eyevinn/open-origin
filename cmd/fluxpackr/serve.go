@@ -203,6 +203,10 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			// when a feed arrives faster than it plays (ADR-0002, TIME-8).
 			Live: true,
 		}),
+		// Beside the stages and from the same package, so what /api/streams
+		// says a channel is ingesting is what that channel's own sources say
+		// they are (#166).
+		Describe: channel.DescribeInputs,
 		Trace: func(event hub.TraceEvent) {
 			logger.Info("channel trace",
 				"at", event.At.UTC().Format(time.RFC3339),

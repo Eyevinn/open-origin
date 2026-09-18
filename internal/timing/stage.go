@@ -469,6 +469,14 @@ type stage struct {
 	// merely early or late — see anomalous.
 	lastPlaced map[api.TrackID]int64
 
+	// abandoned is lastPlaced as it stood when the most recent break replaced the
+	// anchor: per track, the last source timestamp the *closed* Interval placed.
+	// abandonedAnchor is the anchor that placed it. Together they are what tells
+	// media of that Interval, still arriving, apart from the resuming feed's own
+	// — see stranded.
+	abandoned       map[api.TrackID]int64
+	abandonedAnchor Anchor
+
 	// lastAgreed is, per video track, the arrival stamp of the most recent unit
 	// that still placed cleanly on the anchor in force.
 	//
@@ -1179,13 +1187,37 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 // transport fact — a signalled PCR discontinuity or a continuity-counter break —
 // and ordinary datagram loss raises it on a feed whose timestamps never moved, so
 // on its own it must not hold a unit up at all.
+//
+// A measured slope past the correctable band substitutes for the step as well,
+// and that is the one case where the drift half stands alone (#169). A steady
+// clock skew never moves the step at any magnitude — what is skewed is when the
+// datagrams arrive and not what the timestamps say — so past the band where the
+// drop/pad correction works, the two halves together can never both fire and the
+// drift merely grows: measured on a +1 % lane as 4.76 s of skew in eight
+// minutes with nothing corrected, nothing re-anchored and nothing refused, on
+// its way to place's 60 s plausibility clamp an hour and a half out. What
+// substitutes is deliberately the *slope* and not the drift itself, because the
+// estimator is the only thing that tells a clock which is measurably broken from
+// a capture replayed at socket speed, whose drift grows the same way and means
+// nothing at all (clockPastCorrection).
+//
+// And a track with *nothing placed* has no step to read, which is the third case
+// where the anchor half stands alone (#184). The absence of a step is not
+// evidence of a small one: such a track is un-anchored, not trivially in
+// tolerance. It is the state a re-anchor leaves behind on every track whose held
+// run mapped entirely below the new anchor — audio needs no random-access point
+// and resumes at once, so the frames between a break and the IDR ADR-0002 pins
+// the anchor to are all below it and all dropped (0.26 s to 1.19 s of them,
+// measured under #176) — and breakAnchor clears lastPlaced besides. Read as a
+// small step, the first unit to arrive on such a track went out unchecked and
+// *became the baseline*, so every unit after it had a small step against a
+// position nothing had ever judged. Measured on a paced stage with one
+// re-anchor and one later audio-only timeline break: 619 audio units placed
+// 8.4 s above where their own arrival put them, none of them counted, and —
+// because the pacer is one queue for the whole stage — every video track's
+// output behind them, permanently 8.39 s late.
 func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	step, comparable := s.sourceStep(unit)
-	if !comparable {
-		// Nothing has been placed on this track yet, so there is no timeline for
-		// this unit to have broken.
-		return false
-	}
 	if step < 0 {
 		step = -step
 	}
@@ -1195,7 +1227,13 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// absorbed inside the segment it lands in, which is what conceal means, and
 	// the magnitude is what is compared rather than the signed step because PTS is
 	// presentation order — a small backwards step is B-frame reordering.
-	if !unit.Discontinuity && step <= TicksIn(tolerance, s.options.SourceTimescale) {
+	//
+	// A track with nothing placed has no step at all, and the absence of a step is
+	// not evidence of a small one (#184). Such a track is un-anchored rather than
+	// trivially-in-tolerance, so it skips this arm and is judged on the anchor
+	// alone below — which is the only evidence about it that exists.
+	if comparable && !unit.Discontinuity && step <= TicksIn(tolerance, s.options.SourceTimescale) &&
+		!s.clockPastCorrection() {
 		return false
 	}
 
@@ -1594,16 +1632,73 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 // and an order of magnitude past that the drift outruns the frames available to
 // pay with.
 //
-// What happens past this bound is *not* a re-anchor, and that is worth stating
-// because it is what the task planning this assumed. anomalous needs both
-// halves of its rule — a step past DriftTolerance and an anchor that can no
-// longer place the unit — and a steady clock skew never satisfies the first at
-// any magnitude: the steps stay exactly one frame duration, because what is
-// skewed is when the datagrams arrive and not what the timestamps say. So a
-// clock past this bound walks steadily into place's 60 s plausibility clamp
-// instead, which is the escalation runbook A16 already describes. Measured on a
-// +1 % lane; TIME-8 is why anomalous was not changed to make it.
+// What happens past this bound is a re-anchor, and it is anomalous that takes
+// it: past here the slope stands in for the step, and the accumulated-drift half
+// of that rule decides on its own (see anomalous and clockPastCorrection).
+//
+// This comment argued the opposite for a milestone, and the reasoning it gave
+// was true as far as it went: anomalous needs both halves of its rule, and a
+// steady clock skew never satisfies the step half at any magnitude — the steps
+// stay exactly one frame duration, because what is skewed is when the datagrams
+// arrive and not what the timestamps say. What it left out is what that costs. A
+// feed past this bound is corrected by nothing, held by nothing and refused by
+// nothing while its drift grows without any bound at all, so the escalation is
+// place's 60 s plausibility clamp — an hour and a half away at +1 %, and the
+// first thing the channel does about a clock that was measurably broken inside
+// the first ten minutes is start refusing its segments. Measured: an eight-minute
+// +1 % lane realised +10 000.76 ppm and reached 4.760 s of skew with 0
+// re-anchors, 0 corrections and 0 refusals (#169).
+//
+// TIME-8 is not what forbade the change, and reading it as if it did is where
+// the earlier argument went wrong. TIME-8 forbids *rewriting timestamps*; a
+// re-anchor rewrites none — it re-establishes the map from the encoder's
+// timeline onto the grid and says so with a discontinuity, which is exactly the
+// response ADR-0008 gives a run whose timeline no longer fits the anchor in
+// force. What the step half protects is ordinary feeds, and it still holds them:
+// nothing changes for a clock inside this band, which is every feed the drop/pad
+// correction can pay for.
 const maxCorrectablePPM = 1000
+
+// clockPastCorrection reports whether the estimator says this input's clock is
+// further out than the drop/pad correction can pay for.
+//
+// It is the one reading that lets anomalous judge accumulated drift with no step
+// to go with it, so what it must not do is answer yes for a feed whose drift has
+// an innocent explanation. Three things keep it from doing that, and each is a
+// false positive this package has already paid for once.
+//
+// It is the *slope* and never the drift. A capture replayed at socket speed runs
+// ahead of its own arrival exactly the way a fast clock does
+// (TestABurstDeliveredFeedIsNotADiscontinuity), and the slope is the only thing
+// that separates them — which is this bound's original job, applied here to the
+// second consumer rather than duplicated for it.
+//
+// It is the *anchoring* track's slope, for observeDrift's reason: a source clock
+// is one clock per input, and a multiplexed audio track's arrival stamps are the
+// mux's interleaving rather than a reading of that clock at all (see
+// observeSkew, which measured 11 000 to 38 000 ppm on audio whose clock was
+// 50 ppm out).
+//
+// And it is measured only on a stage that paces to arrival, which is the same
+// gate observeDrift opens with: drift is measured against arrival, so on an
+// unpaced stage — a replay, every golden in this tree — the slope is the
+// delivery's speed and not a clock at all.
+//
+// What it costs is how late the first verdict is. A slope is published only when
+// a window closes (maxSkewSteps), and breakAnchor drops the estimator with the
+// anchor it was measured under, so the first re-anchor cannot come before
+// DriftCorrectionWarmUp units — 696 s at 25 fps — and neither can each one after
+// it. That is the cadence, not a delay to be tuned away: at +1 % it bounds the
+// drift at ~7 s and a hold of a few frames every eleven minutes, against a clamp
+// at 60 s and a channel that never recovers on its own.
+func (s *stage) clockPastCorrection() bool {
+	if !s.options.PaceToArrival {
+		return false
+	}
+	slope, measured := s.skews[s.anchorTrack]
+	return measured && slope.havePPM &&
+		(slope.ppm > maxCorrectablePPM || slope.ppm < -maxCorrectablePPM)
+}
 
 // DriftCorrectionWarmUp is how many of a track's units pass before a drift
 // correction can be taken at all: the low-pass filter the residual is read
@@ -1701,7 +1796,7 @@ func (s *stage) observeDrift(unit api.MediaUnit, segment int64, boundary bool) D
 	// multiplexed audio track's arrival stamps are the mux's interleaving (see
 	// observeSkew).
 	slope, measured := s.skews[s.anchorTrack]
-	if !measured || !slope.havePPM || slope.ppm > maxCorrectablePPM || slope.ppm < -maxCorrectablePPM {
+	if !measured || !slope.havePPM || s.clockPastCorrection() {
 		// Not a drifting clock: no slope measured yet, or one whose magnitude
 		// says this feed is being replayed or catching up rather than running
 		// fast. The baseline is left alone so that a feed which settles is
@@ -2043,6 +2138,7 @@ func (s *stage) breakAnchor(
 	if err != nil {
 		return false
 	}
+	replaced := s.anchor
 	s.grid, s.tracks, s.anchor = grid, tracks, anchor
 
 	// The old timeline is gone, so every track's memory of it goes with it.
@@ -2052,6 +2148,12 @@ func (s *stage) breakAnchor(
 	// which stranded a live audio track for 512 placeable units. lastAgreed goes
 	// too: an agreement is about the anchor it was measured against, and a stale
 	// one would veto the next legitimate re-anchor.
+	//
+	// It is set aside rather than forgotten, because "which timeline was this
+	// unit numbered on" is a different question from "what is this track's step",
+	// and the tail of the closed Interval is still on the wire when the new
+	// anchor is established — see stranded.
+	s.abandoned, s.abandonedAnchor = s.lastPlaced, replaced
 	s.lastPlaced, s.lastAgreed = nil, nil
 
 	// And every track's clock-skew estimate, for the same reason: a window and a
@@ -2157,6 +2259,11 @@ func (s *stage) place(
 		return false, true
 	}
 
+	if s.stranded(unit, trackGrid) {
+		s.drop(unit)
+		return false, true
+	}
+
 	gridTime := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
 	segment := trackGrid.Segment(gridTime)
 
@@ -2220,6 +2327,80 @@ func (s *stage) place(
 	}
 	s.placedOn(unit)
 	return true, true
+}
+
+// stranded reports whether a unit is the tail of the Interval the last break
+// closed: media numbered on the timeline this stage abandoned, still arriving
+// after the anchor that placed it was replaced.
+//
+// It is the rule place already applies below the anchor's boundary, stated from
+// the side the arithmetic does not reach. A unit of the closed Interval whose
+// timestamp happens to map *below* the new anchor is dropped there, because no
+// Interval is open for it; one whose timestamp happens to map *above* it is not,
+// and there is nothing about the position itself to say so — an encoder's
+// timestamps are its own, and where two encoders' land relative to each other is
+// an accident of when each of them started.
+//
+// Measured, that accident costs a whole position of audio. At a resolution
+// change the new encoder's video breaks the anchor while the retired encoder's
+// trailing audio is still on the wire; the audio arrives a few frames later,
+// is mapped through the new anchor, and lands 2.56 s ahead of its own arrival —
+// inside the plausibility margin, so it is placed, and it opens a position the
+// clock has not reached. The resuming feed's real audio for the position
+// *before* it then arrives, maps where it belongs, and is refused by the
+// packager as a unit for a position already settled (#186, measured as a 3-in-20
+// failure of TestAResolutionChangeKeepsBothProtocolsContinuous). What is lost is
+// real media, and what is published in its place is the retired encoder's.
+//
+// Two bounds, and between them they are why this cannot strand a track the way
+// keeping lastPlaced across a break did (#176):
+//
+//   - It applies only until the track places something. The first unit the new
+//     timeline brings is not a continuation of the old one, so it is placed, and
+//     from then on this answers false for the rest of the Interval.
+//   - The unit has to continue the abandoned timeline *and* be explained better
+//     by the abandoned anchor than by the one in force. Neither half decides it
+//     alone, and the second is not decoration: a break opened on accumulated
+//     drift alone (#169) replaces the anchor under a timeline that never
+//     stepped, so every unit after it continues the abandoned one — and the
+//     first half on its own would drop the whole feed forever, which is #176's
+//     stranded track by another route. The new anchor is what the re-anchor was
+//     for, so it explains those units and this answers false.
+//   - And the window reaches forward only. A tail is media *after* where the
+//     closed Interval stopped; a timeline that resumed below it is reached by
+//     place's own drop below the anchor's boundary, which is the same rule from
+//     the side the arithmetic does get to.
+func (s *stage) stranded(unit api.MediaUnit, trackGrid TrackGrid) bool {
+	last, closed := s.abandoned[unit.TrackID]
+	if !closed || unit.ArrivalTS.IsZero() || s.options.InheritedTimeline {
+		return false
+	}
+	if _, placed := s.lastPlaced[unit.TrackID]; placed {
+		return false
+	}
+	window, err := TrackSegmentDuration(s.grid.Config(), s.options.SourceTimescale)
+	if err != nil {
+		return false
+	}
+	if step := unit.DTS - last; step < 0 || step > window {
+		return false
+	}
+
+	// Both readings on the track's own clock, and both are durations rather than
+	// grid positions: a position only means something against the grid that
+	// defines it, and these two anchors need not share one.
+	arrival := s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale)
+	inForce := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) - arrival
+	abandoned := s.abandonedAnchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) - arrival
+	return magnitude(abandoned) < magnitude(inForce)
+}
+
+// magnitude is |ticks|.
+func magnitude(ticks int64) int64 {
+	if ticks < 0 {
+		return -ticks
+	}
+	return ticks
 }
 
 func ticksDuration(ticks, timescale int64) time.Duration {

@@ -28,7 +28,11 @@ import (
 // producing. It needs no clock, which is why it works under a ScriptedClock that
 // never advances, and it is what carries every mid-stream rendition loss.
 //
-// The absolute clause: no accepted unit has arrived by the silence threshold.
+// The absolute clause: nothing has been accepted for this track since the
+// previous poll, and the last unit that was accepted arrived longer ago than the
+// silence threshold. Both halves, because the second reads an arrival stamp and
+// the first reads the packager, and a paced stage puts a lead between them (see
+// delivered).
 //
 // It is here because the relative clause is blind in exactly the case the
 // milestone's success criterion #4 describes — kill a live channel's input and
@@ -135,7 +139,27 @@ import (
 // of a segment apart every time. Two means a whole segment was produced by someone
 // else while this track produced nothing, which is not something interleaving can
 // explain.
-const missingLag = 2
+//
+// "A fraction of a segment" is the sentence a segment-granular input falsifies,
+// and granularLag is what it costs. A CMAF-Ingest track arrives a whole segment
+// at a time (ingest.SegmentGranular), so the interleaving that puts audio a
+// fraction of a segment ahead of video puts it a *whole* delivery ahead instead:
+// the batch carrying audio's position N+1 is pushed entire before the batch
+// carrying video's N+1 is pushed at all, and for the milliseconds between them
+// the leading edge is two segments past the video track. #175 measured that
+// flicker once per fragment for as long as the channel ran — a TrackMissing
+// report and a DEGRADED row in the timeline every two seconds, on a channel that
+// never dropped a fragment and never disconnected.
+//
+// One, and not the delivery's whole span: the budget is counted in segments and
+// a delivery is one segment, because a CMAF-Ingest object is a CMAF segment. So
+// three means a whole segment was produced by someone else while this track
+// produced nothing *and* it was more than a delivery behind — which is the
+// sentence missingLag already makes, with the one term this transport adds.
+const (
+	missingLag  = 2
+	granularLag = 1
+)
 
 // presence is which declared tracks are producing, and the channel state that
 // follows from it.
@@ -144,6 +168,13 @@ const missingLag = 2
 // which is the same ownership rule every stage edge in the pipeline has.
 type presence struct {
 	report monitor.Reporter
+
+	// lag is how far behind the leading edge a track has to fall before the
+	// relative clause reports it missing: missingLag, plus granularLag on a
+	// channel whose input delivers a whole segment at a time. It is a field
+	// rather than the constant read directly because that budget is a statement
+	// about the input's delivery shape, and the input is the sink's to know.
+	lag int64
 
 	// at is the highest segment each declared track has reached. A track with no
 	// entry has produced nothing yet and is not compared against the leading
@@ -181,6 +212,41 @@ type presence struct {
 	// last produced. Recovery clears it on the next accepted unit.
 	stalled map[api.TrackID]bool
 
+	// delivered is which tracks the packager has accepted a unit for since the
+	// previous poll, cleared by each poll. It is what stops the absolute clause
+	// from raising a verdict the very next unit is about to withdraw.
+	//
+	// The two halves of that clause used to disagree about what they were
+	// measuring. The verdict compares the poll's clock against lastSeen, which
+	// is an *arrival* stamp; the recovery is "a unit was accepted", with no
+	// clock in it at all. Those are the same question only when arrival and
+	// acceptance are the same instant, and on a live channel they are not: the
+	// anchoring stage is a delay line there (timing.StageOptions.PaceToArrival),
+	// holding each unit until the wall clock reaches the grid position it landed
+	// on, so a feed that opens with a burst — which that option's own comment
+	// names as legitimate, and budgets thirty seconds of lead for — leaves every
+	// arrival stamp a fixed lead behind the instant the packager sees it.
+	//
+	// Past a lead of one threshold the two halves ping-pong: the poll reads an
+	// arrival stamp older than the bound and stalls the track, and the paced
+	// unit already on its way clears it again. #185 measured that on the eRTMP
+	// lane — a channel that never dropped a frame and never disconnected
+	// reporting DEGRADED at every poll and LIVE about 26 ms later, twice a
+	// second for the life of the run, with whether it happened at all drawn once
+	// from the lead its feed's opening burst established. No threshold can
+	// absorb a lead the pacer bounds at thirty seconds, so what settles it is
+	// that a track the packager is still accepting units for is producing,
+	// whatever those units' stamps say — which is what the other two clauses
+	// have always meant by producing.
+	//
+	// It costs the silence verdict nothing: a track whose input really stopped
+	// has no unit to deliver between two polls, so the arrival comparison
+	// decides it exactly as before. It costs one poll in a case nobody can
+	// construct outside a fixture — a track delivered between polls whose stamps
+	// were already past the bound — and starvationThreshold's promise survives
+	// that, because the poll after it sees a whole d and fires.
+	delivered map[api.TrackID]bool
+
 	// filled is which tracks the generator is standing in for (GEN-7/GEN-4) —
 	// the decision loss.go took *and* fill.go carried out, never the decision
 	// alone. It is set from outside rather than derived here, because neither
@@ -208,16 +274,23 @@ type presence struct {
 // condition, and a writer or a packager that then failed to build would have left a
 // metric claiming a channel is live that never was. announce is the second half.
 func newPresence(report monitor.Reporter, tracks []trackSpec,
-	absent, filled map[api.TrackID]bool, opened time.Time) *presence {
+	absent, filled map[api.TrackID]bool, opened time.Time, granular bool) *presence {
+
+	lag := int64(missingLag)
+	if granular {
+		lag += granularLag
+	}
 
 	p := &presence{
-		report:   report,
-		at:       map[api.TrackID]int64{},
-		lastSeen: map[api.TrackID]time.Time{},
-		missing:  map[api.TrackID]bool{},
-		stalled:  map[api.TrackID]bool{},
-		filled:   map[api.TrackID]bool{},
-		missed:   map[api.TrackID]bool{},
+		report:    report,
+		lag:       lag,
+		at:        map[api.TrackID]int64{},
+		lastSeen:  map[api.TrackID]time.Time{},
+		missing:   map[api.TrackID]bool{},
+		stalled:   map[api.TrackID]bool{},
+		delivered: map[api.TrackID]bool{},
+		filled:    map[api.TrackID]bool{},
+		missed:    map[api.TrackID]bool{},
 	}
 
 	// Both conditions are computed here rather than through reassess, which
@@ -284,6 +357,7 @@ func (p *presence) saw(track api.TrackID, seg int64, at time.Time) {
 	// Whatever the backstop concluded about this track, a unit arriving has
 	// outlived it. This is the whole of the absolute clause's recovery, and it
 	// is deliberately the same event that drives the relative one.
+	p.delivered[track] = true
 	delete(p.stalled, track)
 	delete(p.missed, track)
 	p.publish(p.reassess())
@@ -297,10 +371,18 @@ func (p *presence) checkStarvation(now time.Time, silenceAfter time.Duration) {
 		return
 	}
 	for track, last := range p.lastSeen {
+		// A track the packager accepted a unit for since the previous poll is
+		// producing, and the arrival stamp that unit carried is not evidence
+		// about the input's liveness on a channel whose stage paces its output.
+		// See delivered.
+		if p.delivered[track] {
+			continue
+		}
 		if !now.Before(last.Add(silenceAfter)) {
 			p.stalled[track] = true
 		}
 	}
+	clear(p.delivered)
 	p.publish(p.reassess())
 }
 
@@ -378,7 +460,7 @@ func (p *presence) reassess() api.ChannelState {
 		// degraded for its first two segments.
 		missing := p.missing[track]
 		if produced && haveLeading {
-			missing = leading-at >= missingLag
+			missing = leading-at >= p.lag
 		}
 		// The absolute clauses are ors rather than branches: a track can be both
 		// behind its neighbours and silent or past its media deadline, and any one

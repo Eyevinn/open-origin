@@ -22,6 +22,7 @@ import (
 
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortmplib/pkg/codecs"
+	"github.com/bluenviron/gortmplib/pkg/message"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
@@ -598,6 +599,144 @@ func TestAnInBandSequenceHeaderOpensAnEpochOnlyWhenItChanges(t *testing.T) {
 	}
 }
 
+// An extended sequence header this door cannot use is refused by name, and the
+// refusal is mid-publish rather than at the gate: the channel stays on air
+// under the init it already has.
+//
+// The codec check is the one worth stating. A publish binds its callbacks, its
+// NAL reading and its epoch's record order when the track is bound, so an
+// announcement that changes codec mid-publish is a Configuration this door
+// cannot mint — and the alternative to refusing it is an hvcC assembled out of
+// AVC parameter sets.
+func TestAnExtendedSequenceHeaderTheDoorCannotUseIsRefusedByName(t *testing.T) {
+	for _, no := range []struct {
+		what  string
+		codec api.CodecID
+		tag   *message.VideoExSequenceStart
+	}{
+		{"an hvc1 header on an AVC track", api.CodecAVC,
+			&message.VideoExSequenceStart{FourCC: message.FourCCHEVC}},
+		{"an avc1 header on an HEVC track", api.CodecHEVC,
+			&message.VideoExSequenceStart{FourCC: message.FourCCAVC}},
+		{"an hvc1 header carrying no configuration", api.CodecHEVC,
+			&message.VideoExSequenceStart{FourCC: message.FourCCHEVC}},
+		{"an avc1 header carrying no configuration", api.CodecAVC,
+			&message.VideoExSequenceStart{FourCC: message.FourCCAVC}},
+		{"an av01 header, which the FourCC gate already refused", api.CodecHEVC,
+			&message.VideoExSequenceStart{FourCC: message.FourCCAV1}},
+		{"a vp09 header, likewise", api.CodecHEVC,
+			&message.VideoExSequenceStart{FourCC: message.FourCCVP9}},
+	} {
+		t.Run(no.what, func(t *testing.T) {
+			sets, err := ertmpExtendedSequenceHeader(no.codec, no.tag)
+			if err == nil {
+				t.Fatalf("%s was accepted as %v", no.what, sets.Records)
+			}
+			if sets != nil {
+				t.Errorf("%s was refused and also returned %v", no.what, sets.Records)
+			}
+		})
+	}
+}
+
+// The same rule over the *extended* path, which is the one the library's reader
+// cannot see (#167).
+//
+// The test above drives legacy FLV video messages end to end — gortmplib's
+// Writer announces an AVC track at track zero as a legacy sequence header and
+// writes its access units as message.Video — so it says nothing at all about a
+// FourCC publisher. Reader.Read's switch has no VideoExSequenceStart case, so
+// on the extended path the announcement is read off the socket, matched against
+// nothing, and discarded: an OBS-class HEVC encoder that reconfigures goes on
+// air under the old init until the next publish, which is MEDIA-2.
+//
+// So this publishes hvc1, where every video message is extended, and asserts
+// the epoch the tap opens. It is a profile change, Main to Main 10, and the
+// assertion is on the codec string rather than the picture size because the two
+// captures are both 640x360: a size assertion would pass on a producer that had
+// simply kept the opening epoch.
+func TestAnExtendedSequenceHeaderOpensAnEpochOnlyWhenItChanges(t *testing.T) {
+	rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
+		{ID: videoTrack, Kind: demux.KindVideo},
+	})
+
+	go func() {
+		_ = publishERTMPHEVC(t, rig.listener.Addr(), "live", "the-key", ertmpHEVCFeed{
+			frames: 200, stepMS: 40,
+			announce: map[int]*codecs.H265{
+				// The sets in force again at frame 60, then a real change at
+				// 120 — both halves, because an encoder re-announces on a
+				// reconnect or a bitrate step and a producer that opened a
+				// Configuration for each one would cost a player a
+				// discontinuity it did not need.
+				60:  {VPS: ertmpTestHEVCVPS, SPS: ertmpTestHEVCSPS, PPS: ertmpTestHEVCPPS},
+				120: {VPS: ertmpTestHEVC10VPS, SPS: ertmpTestHEVC10SPS, PPS: ertmpTestHEVC10PPS},
+			},
+		})
+	}()
+
+	open, err := rig.open(t.Context())
+	if err != nil {
+		t.Fatalf("awaiting the publish: %v", err)
+	}
+	defer func() { _ = open.close() }()
+
+	units := drainERTMP(t, open, 150)
+	var epochs []api.MediaUnit
+	for _, unit := range units {
+		if unit.ParamSets != nil {
+			epochs = append(epochs, unit)
+		}
+	}
+	if len(epochs) != 2 {
+		var at []int64
+		for _, unit := range epochs {
+			at = append(at, unit.DTS)
+		}
+		t.Fatalf("the publish opened %d epochs at %v ms, want two: the opening announcement and "+
+			"the Main → Main 10 change at %d ms. One epoch means the extended sequence header "+
+			"was never observed at all (#167); three means an announcement that changed nothing "+
+			"opened one — the repeat at %d ms, or the opening one the rewindable connection "+
+			"replays", len(epochs), at, 120*40, 60*40)
+	}
+	if epochs[0].DTS != 0 {
+		t.Errorf("the first epoch opens at %d ms, want 0", epochs[0].DTS)
+	}
+	if epochs[1].DTS < 120*40 {
+		t.Errorf("the second epoch opens at %d ms, want the change at %d ms or just after",
+			epochs[1].DTS, 120*40)
+	}
+
+	// And it is a real reconfiguration, by the reader that decides whether a
+	// manifest can name the codec at all.
+	first, err := paramsets.VideoCodecString(*epochs[0].ParamSets)
+	if err != nil {
+		t.Fatalf("describing the opening epoch: %v", err)
+	}
+	second, err := paramsets.VideoCodecString(*epochs[1].ParamSets)
+	if err != nil {
+		t.Fatalf("describing the changed epoch: %v", err)
+	}
+	if !strings.HasPrefix(first, "hvc1.1.") {
+		t.Errorf("the opening epoch is %q, want a Main (hvc1.1.) one", first)
+	}
+	if !strings.HasPrefix(second, "hvc1.2.") {
+		t.Errorf("the changed epoch is %q, want a Main 10 (hvc1.2.) one", second)
+	}
+
+	// The records are the announcement's own bytes, in the order every epoch
+	// comparison is against: VPS, SPS, PPS.
+	want := [][]byte{ertmpTestHEVC10VPS, ertmpTestHEVC10SPS, ertmpTestHEVC10PPS}
+	if len(epochs[1].ParamSets.Records) != 3 {
+		t.Fatalf("the changed epoch carries %d records, want three", len(epochs[1].ParamSets.Records))
+	}
+	for i, record := range epochs[1].ParamSets.Records {
+		if !bytes.Equal(record, want[i]) {
+			t.Errorf("the changed epoch's record %d is %x, want %x", i, record, want[i])
+		}
+	}
+}
+
 // Gate one: a publisher that declares a codec this build cannot carry is
 // refused before the connection is accepted, by name, and counted.
 //
@@ -620,7 +759,7 @@ func TestAConnectDeclaringARefusedCodecIsRefusedBeforeItIsAccepted(t *testing.T)
 		t.Fatal("a connect declaring av01 was accepted")
 	}
 
-	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedFourCC)
+	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedUnsupportedCodec)
 	// And never as a play: the connect gate is before the action, so the
 	// refusal names the codec and not the direction.
 	for _, counted := range rig.refusals.counted() {
@@ -661,8 +800,8 @@ func TestATrackCodecThisBuildCannotCarryIsRefusedAtTheTrack(t *testing.T) {
 				t.Errorf("the refusal is %q and does not name %s; the operator's next question "+
 					"is which codec their encoder sent", err, no.name)
 			}
-			if got := counted(); len(got) != 1 || got[0] != "ertmp/"+RefusedFourCC {
-				t.Errorf("the track gate counted %v, want one %s refusal", got, RefusedFourCC)
+			if got := counted(); len(got) != 1 || got[0] != "ertmp/"+RefusedUnsupportedCodec {
+				t.Errorf("the track gate counted %v, want one %s refusal", got, RefusedUnsupportedCodec)
 			}
 		})
 	}
@@ -787,7 +926,7 @@ func TestAPlayOnTheContributionDoorIsRefused(t *testing.T) {
 	// gortmplib's player always declares the nine, so the connect gate is the
 	// one that fires for it. What this asserts is that one of the two did.
 	counted := waitForAnyERTMPRefusal(t, rig)
-	if counted != "ertmp/"+RefusedFourCC && counted != "ertmp/"+RefusedPlay {
+	if counted != "ertmp/"+RefusedUnsupportedCodec && counted != "ertmp/"+RefusedPlay {
 		t.Errorf("a play was counted as %q, want a codec or a play refusal", counted)
 	}
 }
@@ -883,18 +1022,37 @@ func TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors(t *testing.T) {
 		}
 	}()
 
-	go func() {
-		_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key", ertmpFeed{frames: 400, stepMS: 40})
-	}()
+	// **The incumbent publishes until this test releases it, and that is the
+	// whole of #174.** It used to publish a fixed 400 frames — sixteen seconds
+	// of media, written as fast as the socket accepts it, so typically well
+	// under a second — and when it drained before the replacement connected
+	// there was no incumbent to replace: the door admitted the second publisher
+	// as a *fresh* publish, `republished` was false, and the branch reported a
+	// plain SourceReconnected. Measured at 5 failures in 50 under -race, every
+	// one of them `[connected lost reconnected]`. The fixture was racing the
+	// precondition it asserts about, which is why the assertion below is
+	// unchanged: nothing was ever observed out of order.
+	incumbent := make(chan struct{})
+	go publishERTMPUntil(t, rig.listener.Addr(), "live", "the-key", incumbent)
 	kinds := collectERTMPEvents(t, rig.branch, api.SourceConnected)
 
+	// The replacement arrives while the incumbent is still publishing, which is
+	// the only state under which "replace" means anything.
 	go func() {
 		_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key", ertmpFeed{frames: 400, stepMS: 40})
 	}()
 	kinds = append(kinds, collectERTMPEvents(t, rig.branch, api.SourceReconnected)...)
+	close(incumbent)
 
 	// The incumbent went away first, the replacement was announced as a
 	// republish, and the branch then reported the reconnect.
+	//
+	// The order is asserted exactly, and it is deterministic rather than
+	// fortunate: all four events are emitted by this one branch's own run
+	// goroutine, in program order — session emits Connected, run emits Lost
+	// after produce fails, awaitERTMPPublisher emits Republished, and session
+	// emits Reconnected. There is no second branch and no composite relay in
+	// this test, so there is nothing for the two middle events to race.
 	wantOrder := []api.SourceEventKind{
 		api.SourceConnected, api.SourceLost, api.SourceRepublished, api.SourceReconnected,
 	}
@@ -905,13 +1063,18 @@ func TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors(t *testing.T) {
 		}
 		seen = append(seen, event.Kind)
 	}
-	if len(seen) != len(wantOrder) {
-		t.Fatalf("the replace produced %v, want %v", seen, wantOrder)
-	}
-	for i := range wantOrder {
-		if seen[i] != wantOrder[i] {
-			t.Fatalf("the replace produced %v, want %v", seen, wantOrder)
+	if len(seen) != len(wantOrder) || !slices.Equal(seen, wantOrder) {
+		hint := ""
+		if !slices.Contains(seen, api.SourceRepublished) {
+			// The shape #174 was: not a reordering but a missing event, and it
+			// means the incumbent was already gone when the replacement
+			// arrived — so the door admitted a fresh publish, correctly, and
+			// this test measured nothing.
+			hint = " — no republished at all, so the incumbent had already left and the second " +
+				"publisher was admitted as a fresh publish; that is the door behaving correctly " +
+				"and the fixture failing to hold an incumbent open (#174)"
 		}
+		t.Fatalf("the replace produced %v, want %v%s", seen, wantOrder, hint)
 	}
 	// OPS-5: the republish names the app and the input and never the key.
 	for _, event := range kinds {
@@ -1320,9 +1483,12 @@ func TestASequenceHeaderTheReaderRefusesIsCountedAtTheTrackGate(t *testing.T) {
 			if !strings.Contains(err.Error(), "sequence header") {
 				t.Errorf("the refusal is %q and does not say it is about the sequence header", err)
 			}
-			if got := counted(); len(got) != 1 || got[0] != "ertmp/"+RefusedUnsupportedCodec {
+			// The reason is the CMAF-Ingest door's for this same fact, and it
+			// was RefusedUnsupportedCodec until #180 — which is the label the
+			// *other* door spends on a codec it has no packager for.
+			if got := counted(); len(got) != 1 || got[0] != "ertmp/"+RefusedInitUnpackageable {
 				t.Errorf("%s counted %v, want one %s — the connection was always dropped; the "+
-					"counter is what was missing (#178)", no.what, got, RefusedUnsupportedCodec)
+					"counter is what was missing (#178)", no.what, got, RefusedInitUnpackageable)
 			}
 		})
 	}
@@ -1386,5 +1552,52 @@ func TestAPublisherWhoseAudioConfigTheReaderRefusesIsCountedAndNeverRouted(t *te
 		t.Errorf("the dial failed with %q, want the sequence header named", err)
 	}
 
-	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedUnsupportedCodec)
+	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedInitUnpackageable)
+}
+
+// publishERTMPUntil publishes video frames to the door until done closes or a
+// write fails, which is what a test needs when the *incumbent* is the fixture:
+// a publisher that runs out of frames stops being an incumbent, and a door that
+// then admits the next publisher as a fresh publish is a door behaving
+// correctly while the test measures nothing (#174).
+//
+// A write failure is the ordinary end and is not reported: once a replacement
+// has taken the route, this publisher's connection has been hung up and its
+// next write is supposed to fail.
+func publishERTMPUntil(t *testing.T, addr net.Addr, app, key string, done <-chan struct{}) {
+	t.Helper()
+
+	target, err := url.Parse("rtmp://" + addr.String() + "/" + app + "#" + key)
+	if err != nil {
+		return
+	}
+	client := &gortmplib.Client{URL: target, Publish: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := client.Initialize(ctx); err != nil {
+		return
+	}
+	defer client.Close()
+
+	video := &gortmplib.Track{Codec: &codecs.H264{SPS: ertmpTestSPS, PPS: ertmpTestPPS}}
+	writer := &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{video}}
+	if err := writer.Initialize(); err != nil {
+		return
+	}
+
+	for frame := 0; ; frame++ {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		at := time.Duration(frame) * 40 * time.Millisecond
+		au := [][]byte{ertmpSliceNAL(byte(frame))}
+		if frame%25 == 0 {
+			au = [][]byte{ertmpIDRNAL(byte(frame))}
+		}
+		if err := writer.WriteH264(video, at, at, au); err != nil {
+			return
+		}
+	}
 }

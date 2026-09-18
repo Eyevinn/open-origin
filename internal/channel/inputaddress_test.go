@@ -87,3 +87,80 @@ func TestTheStartDeadlineDefectNamesAnAddressTheDocumentContains(t *testing.T) {
 		})
 	}
 }
+
+// TestEveryDeclaredInputDescribesItselfAndNamesNoCredential is what /api/streams
+// renders an input from (#166).
+//
+// The positive is that every declared input answers, on every transport,
+// including the two that meter no arrival rate and were therefore absent from
+// that body entirely — the description comes from the declaration and not from a
+// reading, so it is there before the first byte and after the last one.
+//
+// The negative is OPS-5, and it is asserted against the *values* rather than
+// against the refs: the document below declares an SRT passphrase and an eRTMP
+// stream key, and neither the reference nor anything resolved from it may appear
+// in a rendering that reaches a log line and a control-plane body.
+func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
+	const passphrase, streamKey = "a-passphrase-of-at-least-ten-characters", "a-stream-key"
+
+	cfg := config.ChannelConfig{Inputs: map[string]config.Input{
+		"a-multicast": {Address: config.Address{Transport: "udp", Host: "239.1.2.3", Port: 5000}},
+		"b-srt": {Address: config.Address{
+			Transport: "srt", Mode: "listener", StreamID: "ladder/hi",
+			PassphraseRef: &config.SecretRef{File: "/run/secrets/" + passphrase},
+		}},
+		"c-rtmp": {Address: config.Address{
+			Transport: "ertmp", App: "live",
+			StreamKeyRef: &config.SecretRef{Env: "RTMP_" + streamKey},
+		}},
+		"d-cmaf": {Address: config.Address{Transport: "cmaf-ingest", Path: "/live/ch-a"}},
+	}}
+
+	described := DescribeInputs(cfg)
+	if len(described) != 4 {
+		t.Fatalf("four declared inputs described %d of themselves: %+v", len(described), described)
+	}
+
+	want := map[string]struct {
+		transport, endpoint string
+		inherited           bool
+	}{
+		"a-multicast": {"udp", "udp://239.1.2.3:5000", false},
+		"b-srt":       {"srt", "srt://ladder/hi", false},
+		"c-rtmp":      {"ertmp", "ertmp://live", false},
+		// The one transport that carries its own timeline, answered from the
+		// declaration rather than from a fragment nobody has posted yet
+		// (ING-14).
+		"d-cmaf": {"cmaf-ingest", "cmaf-ingest:///live/ch-a", true},
+	}
+	for _, input := range described {
+		expected, declared := want[input.Name]
+		if !declared {
+			t.Errorf("an input called %q was described and never declared", input.Name)
+			continue
+		}
+		if input.Transport != expected.transport || input.Endpoint != expected.endpoint {
+			t.Errorf("%s describes itself as %s on %q, want %s on %q",
+				input.Name, input.Transport, input.Endpoint, expected.transport, expected.endpoint)
+		}
+		if input.TimelineInherited != expected.inherited {
+			t.Errorf("%s reports timelineInherited=%t on %s, want %t",
+				input.Name, input.TimelineInherited, input.Transport, expected.inherited)
+		}
+		for _, secret := range []string{passphrase, streamKey} {
+			if strings.Contains(input.Endpoint, secret) {
+				t.Errorf("%s renders %q, which carries a credential (OPS-5)", input.Name, input.Endpoint)
+			}
+		}
+	}
+
+	// In the order the document's names sort in, which is the order the body
+	// lists them in: a reader comparing two nodes' answers compares two lists,
+	// not two sets.
+	for i := 1; i < len(described); i++ {
+		if described[i-1].Name >= described[i].Name {
+			t.Errorf("the descriptions are out of order: %q before %q",
+				described[i-1].Name, described[i].Name)
+		}
+	}
+}

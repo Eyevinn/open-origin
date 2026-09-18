@@ -1,0 +1,83 @@
+// A hot/standby pair on the *inherited* anchor: two CMAF-Ingest inputs on one
+// door, on one channel, whose fragments carry the same `tfdt` (ING-13, ING-14,
+// m3-contribution AD-5 and AD-6).
+//
+// It is the epic's second cross-task assertion and the one neither task could
+// make. #162's redundancy lane is deliberately the opposite scenario — two
+// *independent encoders* on arrival-time, two clocks, so a switch is a genuine
+// re-anchor and opens an Interval, which is what that lane counts. This one is
+// the case that produces no Interval at all, and it needs #159's inherited
+// anchor to be true.
+//
+// **What makes it produce none.** On `cmaf-ingest-tfdt` a fragment's grid
+// position is its own `tfdt` over `d` against a grid whose origin is the epoch —
+// there is no arrival-time claim in it at all. Two publishers counting decode
+// times from the same instant therefore hand the same fragment to the same grid
+// position, so the standby's first fragment after a switch lands exactly where
+// the anchor already maps it. The anchor does not move, so nothing breaks it,
+// so no Interval opens and `fluxpackr_reanchors_total` does not increase. On
+// arrival-time the same switch is a new clock and must open one.
+//
+// **`switchBack: "manual"`** and not "preferred", because the assertion is
+// about one switch. A pair that returned to the active would make the count of
+// Intervals a count of two events and the zero harder to read, and the point
+// here is a bare zero.
+//
+// **The format is declared in full because the anchor requires it**: the grid
+// is built from `frameRate` before the first fragment arrives and nothing is
+// estimated from the stream, so a channel that declared less is refused at load
+// rather than discovered at three in the morning. The values are
+// hack/cmafposter/testdata's own — `stream0` and `stream1` are the fixture's
+// track names, and Interface 1 routes on the track in the path, so a name that
+// did not match would receive nothing.
+//
+// The two paths are the same width on purpose. Two CMAF-Ingest inputs whose
+// paths are prefixes of one another is a load-time refusal, and "/live/a"
+// against "/live/active" is exactly that mistake.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	cmafIngest: {
+		host: "127.0.0.1"
+		port: @CMAF_INGEST_PORT@
+
+		// A chunked POST per track runs for as long as the publisher does, so
+		// an idle-read deadline is the wrong tool on this door.
+		readTimeout: "0s"
+		auth: mode: "none"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	anchorSource: "cmaf-ingest-tfdt"
+	frameRate:    "25"
+	inputs: {
+		main: {
+			role:    "active"
+			address: {transport: "cmaf-ingest", path: "/live/lead"}
+			tracks: [
+				{name: "stream0", kind: "video", bandwidth: 3000000, resolution: "1280x720"},
+				{name: "stream1", kind: "audio", bandwidth: 128000, channels: 2},
+			]
+		}
+		backup: {
+			role:    "standby"
+			address: {transport: "cmaf-ingest", path: "/live/spare"}
+			tracks: [
+				{name: "stream0", kind: "video", bandwidth: 3000000, resolution: "1280x720"},
+				{name: "stream1", kind: "audio", bandwidth: 128000, channels: 2},
+			]
+		}
+	}
+	switchBack:      "manual"
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "60s"
+	startPolicy:     "strict"
+	// Short, because the switch is what is being timed rather than the wait for
+	// it: the active's publisher is killed, and on a connection-oriented door
+	// the closed connection is reported rather than inferred, so the arbiter
+	// decides inside a tick. The timeout is the backstop it does not need.
+	filler: {lossTimeout: "2s", hysteresis: "3s"}
+}

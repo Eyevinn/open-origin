@@ -132,7 +132,7 @@ type eventEntry struct {
 // could carry them disagreeing.
 func (c channelState) AnyStaleInput() bool {
 	for _, input := range c.Inputs {
-		if input.Stale {
+		if input.Metered() && input.Stale {
 			return true
 		}
 	}

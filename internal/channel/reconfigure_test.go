@@ -1,6 +1,8 @@
 package channel
 
 import (
+	"fmt"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -8,6 +10,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -60,6 +63,13 @@ var (
 // four seconds in) restates the AVC parameter sets under a different
 // resolution; nothing about the audio track changes.
 func reconfigureUnits(base time.Time) []api.MediaUnit {
+	return reconfigureUnitsChangingAt(base, 2*reconfGOP)
+}
+
+// reconfigureUnitsChangingAt is reconfigureUnits with the GOP the change rides
+// on chosen by the caller, so a test can ask what moves when the change is
+// further into a run — the whole of #172's question.
+func reconfigureUnitsChangingAt(base time.Time, changeAt int) []api.MediaUnit {
 	var units []api.MediaUnit
 
 	for frame := 0; frame < 200; frame++ {
@@ -75,7 +85,7 @@ func reconfigureUnits(base time.Time) []api.MediaUnit {
 		switch frame {
 		case 0:
 			unit.ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf720SPS, reconfPPS}}
-		case 2 * reconfGOP:
+		case changeAt:
 			unit.ParamSets = &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS}}
 		}
 		units = append(units, unit)
@@ -106,6 +116,12 @@ func reconfigureUnits(base time.Time) []api.MediaUnit {
 func runReconfigure(t *testing.T) trunkRun {
 	t.Helper()
 
+	return runReconfigureChangingAt(t, 2*reconfGOP)
+}
+
+func runReconfigureChangingAt(t *testing.T, changeAt int) trunkRun {
+	t.Helper()
+
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -115,7 +131,7 @@ func runReconfigure(t *testing.T) trunkRun {
 	in := make(chan api.MediaUnit)
 	go func() {
 		defer close(in)
-		for _, unit := range reconfigureUnits(sinkEpoch) {
+		for _, unit := range reconfigureUnitsChangingAt(sinkEpoch, changeAt) {
 			in <- unit
 		}
 	}()
@@ -173,6 +189,72 @@ func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 		if ref.Track == "a-main" && (len(ref.ParamSets.Records) == 0 || string(ref.ParamSets.Records[0]) != string(reconfASC)) {
 			t.Errorf("the second Configuration's a-main init does not carry the unchanged ASC")
 		}
+	}
+}
+
+// TestAReconfigurationHandsOverWhereItsOwnContentBegins is #172, at the layer
+// the defect lives on.
+//
+// A paramset change spliced into a continuous feed breaks no anchor, so the
+// Configuration it mints inherits the one in force — whose At is where the
+// *channel* started, not where the change is. Sink.open derives the handover
+// from exactly that instant, and timing.PushPast only cleared the predecessor's
+// own handover, so every such Configuration used to open one position after the
+// channel began, however long ago that was: measured on #161's adoption lane as
+// a Configuration opened at 12:15:56 announcing a takeover at 12:15:28.
+//
+// What that costs is not latency, and reading it as latency is what made it
+// look like a cost to state rather than a defect to bound. Both renderers floor
+// a Configuration's run at the position its earliest Interval anchored to
+// (timing.AnchoredAt, which is what this test reads), so the announced takeover
+// is a *claim of ownership*: a Period owning a run of positions its own
+// namespace holds nothing in, and a predecessor truncated out of content it
+// really produced. Hence the two assertions, one per side of the boundary.
+//
+// The change rides on two different GOPs because the defect's shape is that the
+// handover does not move when the change does: under the old floor both runs
+// hand over at the same position, one past the channel's own start.
+func TestAReconfigurationHandsOverWhereItsOwnContentBegins(t *testing.T) {
+	for _, changeAt := range []int{2 * reconfGOP, 3 * reconfGOP} {
+		t.Run(fmt.Sprintf("frame-%d", changeAt), func(t *testing.T) {
+			run := runReconfigureChangingAt(t, changeAt)
+			grid := run.grid(t).Config()
+
+			handover, found := timing.AnchoredAt(run.timelineEvents(t), 2, grid)
+			if !found {
+				t.Fatal("the reconfigured Configuration opened no Interval to hand over at")
+			}
+
+			for _, track := range []api.TrackID{"v720", "a-main"} {
+				before := storedSegmentsUnderConfig(t, run.segments, 1, track)
+				after := storedSegmentsUnderConfig(t, run.segments, 2, track)
+				if len(before) == 0 || len(after) == 0 {
+					t.Fatalf("%s produced %d positions before the change and %d after; the"+
+						" boundary has to have content on both sides of it to be about",
+						track, len(before), len(after))
+				}
+				// Its own first segment, and not a position earlier: a Period
+				// that takes over above content it holds is a run of numbers
+				// every client resolves to a 404 under the new namespace.
+				if first := slices.Min(after); handover != first {
+					t.Errorf("Configuration 2 hands over at %d but its first %s segment is %d"+
+						" — %d positions it owns and has nothing in",
+						handover, track, first, first-handover)
+				}
+				// And the predecessor's content runs right up to it. Its Period
+				// is bounded by this handover, so a handover below its last
+				// segment retires content that exists into a namespace that
+				// does not hold it, and one above it leaves a run of positions
+				// no Configuration claims — the same defect signed the other
+				// way. A paramset epoch rides on an IDR and every position
+				// opens on one (PKG-6), so the two sides meet exactly.
+				if last := slices.Max(before); last+1 != handover {
+					t.Errorf("Configuration 1's last %s segment is %d and Configuration 2"+
+						" hands over at %d; the boundary is %d positions wide, want 0",
+						track, last, handover, handover-last-1)
+				}
+			}
+		})
 	}
 }
 

@@ -46,3 +46,37 @@ DRM-9 imply and the Vision non-goal note asserts.
   ±1" here is now the **standalone** and **degraded/during-coordination-outage** behaviour, not the
   target. The anchoring analysis above (snap-to-grid, content fingerprint) is unchanged and
   underpins ADR-0003.
+
+## What has been realised (2026-09-16, M3's contribution epic)
+
+Both of the first two Consequences above are now code rather than intent, and one of them is
+deliberately half-done.
+
+**`AnchorSource` exists and the metric is a rule.** The vocabulary ships whole —
+`arrival-time | cmaf-ingest-tfdt | temi | smpte-timecode | coordinated-external`, declared per
+channel — and declaring one this build does not implement is a validation error rather than a silent
+fallback. `cmaf-ingest-tfdt` is implemented: a fragment's grid position is its own `tfdt` over `d`
+against a grid whose origin is the epoch, so the encoder owns the timeline and the ±1 this ADR is
+about does not arise. The flagging metric is `fluxpackr_channel_anchor_nondeterministic{channel,
+source}`, where the label is what the channel *declared* and the value is what the build is running
+on — so a 1 under `cmaf-ingest-tfdt` is a channel that asked for determinism and did not get it.
+That reading is alarmed as **A25** in `docs/runbook.md`, with a rule in `deploy/alerts.yaml`; the
+`arrival-time` series is constantly 1 by construction and is scoped out of the rule's expression
+rather than watched.
+
+**The byte-identity property has been measured, and it holds under the condition this ADR names.**
+Two whole nodes fed one CMAF-Ingest poster, sharing nothing but the machine, over a thirty-minute
+`make contribution-soak` window: 1800 keys compared and **every one byte-identical by SHA-256**, the
+same `configID` on both nodes projected independently, and the same position range on both —
+`894782328..894783228`, which is where a 2 s grid counted from the epoch is today and is exactly
+what a wall-clock `tfdt` buys (ING-14, PKG-15). What it compares is what both nodes *list*, the
+delivery origin's own view; nothing there diffs the two stores directly, and PKG-15's frozen-time
+box diff is the gate that closes that gap. And it is the *precursor* Milestone HA consumes rather
+than HA itself: nothing here elects a leader, holds a lease, or aligns a follower, and ADR-0003's
+gate is unchanged.
+
+**The restatement in `REQUIREMENTS.md` has not been made, and that is a decision.** The byte-identity
+claims at the Vision non-goal note, TIME-1, TIME-8, OUT-8 and DRM-9 still read unconditionally.
+`REQUIREMENTS.md` is the specification and is not edited by an implementation epic; the condition is
+stated here, in `docs/runbook.md` A25, and in the guide instead. A reader of those requirement lines
+should take this ADR as the qualifier they are missing.

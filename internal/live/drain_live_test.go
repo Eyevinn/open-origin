@@ -97,6 +97,19 @@ const heldQuiet = 200 * time.Millisecond
 // response. Two hundred times the margin, rather than a race to win.
 const heldStillDraining = time.Second
 
+// drainStoppedAtOnce is the floor TestADrainCompletesTheSegmentItWasWriting
+// holds its channels phase above, and it is a floor against *nothing having
+// been waited for* rather than against a short wait.
+//
+// It was half a segment duration until #183, on the reading that a signal sent
+// just after the live edge turns leaves the channel nearly a whole position to
+// finish. The landing is right and the inference was not — see the assertion —
+// and the lane failed four runs in ten measuring a drain that completed the
+// position every time. A hundred milliseconds is twenty times the 5.2 ms a
+// drain with nothing in flight takes, and a fifth of the shortest completed
+// position this lane has recorded waiting for (523 ms).
+const drainStoppedAtOnce = 100 * time.Millisecond
+
 // TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment is NFR-13's
 // happy path, asserted in the order the requirement states it.
 func TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment(t *testing.T) {
@@ -358,13 +371,15 @@ func (h *heldControlRequest) Close() { _ = h.conn.Close() }
 //
 // The second assertion is the wait itself, and it is what says the channel
 // actually finished the position rather than merely suppressing the row. The
-// signal is sent *just after the live edge turns over*, so the position the
-// channel is writing when it arrives is one it has barely started: the drain
-// then has a whole segment duration to wait, and the measured phase says whether
-// it waited. An instant stop — a cancellation, a boundary that was already
-// reached, a sink that returned without finishing anything — cannot produce a
-// phase of one segment duration, and a channel that could not reach a boundary
-// at all would produce one of six seconds.
+// signal is sent just after the live edge turns over, which lands it inside a
+// position the channel is still writing — but not, as this file claimed until
+// #183, at the *top* of one: the edge is read off the playlist, and the
+// playlist lists a position some way into it. What is left to wait for is
+// therefore a fraction of a segment rather than all of one, and the fraction
+// varies; the numbers are at the assertion. So what the phase excludes is an
+// instant stop — a cancellation, a sink that returned on the request — and not
+// a short one. A channel that could not reach a boundary at all would produce a
+// phase of six seconds, which is the ceiling's to catch.
 //
 // The position number itself is deliberately not asserted, because nothing the
 // lane can read after the process exits carries it: the public listener is
@@ -423,18 +438,36 @@ func TestADrainCompletesTheSegmentItWasWriting(t *testing.T) {
 	}
 
 	// The channels are phase two of three, and they now wait for the position in
-	// flight. The signal landed just after a position opened, so a drain that
-	// finished it waited most of a segment duration for the next one to arrive —
-	// bounded below by half of one, which no instant stop can reach, and above by
-	// two, which is one position plus however far the encoder and the pipeline
-	// are behind the grid.
+	// flight — for what is left of it, which is the correction #183 made here.
+	//
+	// The landing is not the loose end: `signalled` lands 2.5–118 ms after the
+	// grid turns over, over ten runs at eec96a2. The grid is not what the
+	// channel is waiting for. A packager opens a position when that position's
+	// first unit arrives, which on this fixture trails the wall clock by
+	// 242–880 ms, and the playlist lists it a further 0.12–1.23 s after that —
+	// so a signal sent off the *playlist* edge lands anywhere in the first three
+	// quarters of the position, and the remainder is anywhere between half a
+	// second and a whole one. Sixteen runs: 0.52, 0.52, 0.54, 0.57, 0.61, 0.77,
+	// 0.83, 1.24, 1.25, 1.26, 1.53, 1.58, 1.87, 1.87, 1.88, 1.92 s. A floor of
+	// one segment duration's half failed four of the first ten.
+	//
+	// Each of those is a position the channel *completed*: instrumented at
+	// eec96a2, every one of the four tracks had the boundary position open when
+	// the request arrived and every one of them crossed it — the next position's
+	// first unit, which is the instant a packager closes one
+	// (internal/channel/stop.go). The concealment assertion above is what says
+	// nothing was concluded short. This one is the anti-vacuity check under it,
+	// and what it has to exclude is a stop that finished *nothing*: a
+	// cancellation, or a sink that returned on the request. That is 5.2 ms on
+	// this repository — heldStillDraining's own measurement — and the floor is
+	// twenty times it.
 	stoppedAfter := logInstant(t, log, channelStoppedEvent).Sub(logInstant(t, log, drainBegunLine))
-	if floor := ladderSegmentDuration / 2; stoppedAfter < floor {
-		t.Errorf("the channels stopped %s into the drain, inside the %s floor. The signal was sent just "+
-			"after position %d opened, so a channel that finished it waited nearly a whole %s — this one "+
-			"stopped without finishing anything, and suppressing the concealment row is not the same as "+
-			"completing the segment (NFR-13)\n%s",
-			stoppedAfter, floor, edge, ladderSegmentDuration, log)
+	if stoppedAfter < drainStoppedAtOnce {
+		t.Errorf("the channels stopped %s into the drain, inside the %s floor. The signal was sent inside "+
+			"position %d, which the channel was still writing, so a channel that finished it waited for "+
+			"what was left of a %s — this one stopped at once, and suppressing the concealment row is not "+
+			"the same as completing the segment (NFR-13)\n%s",
+			stoppedAfter, drainStoppedAtOnce, edge, ladderSegmentDuration, log)
 	}
 	if ceiling := 2 * ladderSegmentDuration; stoppedAfter > ceiling {
 		t.Errorf("the channels took %s to stop, past the %s ceiling: a graceful stop waits for the "+

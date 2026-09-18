@@ -104,7 +104,20 @@ func TestServiceAndProgrammeReachTheStreamsAPI(t *testing.T) {
 // --- the response, as much of it as this file reads -----------------------
 
 type channelReadout struct {
-	ID      string `json:"id"`
+	ID string `json:"id"`
+
+	// Inputs is what the channel is ingesting, which this file does not read
+	// and the contribution lanes do (#166). The rate fields are pointers
+	// because only the datagram transports meter one, and a zero there would be
+	// indistinguishable from a live input delivering nothing.
+	Inputs []struct {
+		Name              string   `json:"name"`
+		Transport         string   `json:"transport"`
+		Endpoint          string   `json:"endpoint"`
+		TimelineInherited bool     `json:"timeline_inherited"`
+		BitsPerSecond     *float64 `json:"bits_per_second"`
+	} `json:"inputs"`
+
 	Service *struct {
 		ServiceID int    `json:"service_id"`
 		Name      string `json:"name"`

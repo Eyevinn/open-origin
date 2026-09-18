@@ -509,11 +509,20 @@ func (r *scaleRun) waitForSettledRSS(limit time.Duration) settledRSS {
 			return settled
 		}
 	}
+	// "did not settle" and not "was still climbing", and the movement is stated
+	// rather than asserted (#183). The line used to say a process was climbing
+	// on the strength of the wait having ended, and print the current reading
+	// against the peak -- which are the same number both for a process that has
+	// stopped at its high-water mark and for one creeping steadily upward. A
+	// reader of a one-channel arm took the equality for flatness and the verdict
+	// for a false negative; the process had grown 6 MB over the wait.
 	record := tracker.record(false, current, time.Since(started))
-	r.t.Logf("the node's RSS was still climbing after %s (%.1f MB against a %.1f MB peak, %d consecutive flat %s steps); "+
+	r.t.Logf("the node's RSS did not settle inside %s: %.1f MB against a %.1f MB peak, %+.1f MB on the %.1f MB "+
+		"this wait started from, over %d move(s) of the tolerance anchor and %d consecutive flat %s steps; "+
 		"the wait ends on %d flat steps *and* a reading under %.1f MB, or on %d flat steps at any reading at all, and this run reached neither; "+
 		"the per-channel figures below are a floor, not a steady state",
-		limit, current, record.PeakMB, record.FlatSteps, scaleSettleStep,
+		limit, current, record.PeakMB, current-record.FirstMB, record.FirstMB, record.AnchorMoves,
+		record.FlatSteps, scaleSettleStep,
 		scaleSettleFlatSteps, record.PeakMB*(1-scaleSettleTolerance), scaleSettlePlateauSteps)
 	return record
 }

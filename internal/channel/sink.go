@@ -160,6 +160,21 @@ type SinkOptions struct {
 	SegmentDuration time.Duration
 	ChunkDuration   time.Duration
 
+	// SegmentGranular says this channel's media arrives a whole segment at a
+	// time rather than an access unit at a time, so a healthy track is
+	// legitimately silent between deliveries. It is the translated form of the
+	// input's transport, the way InheritedTimeline is of its anchor source:
+	// internal/ingest owns the property (ingest.SegmentGranular) and stages.go
+	// reads it off the inputs that will feed the stage.
+	//
+	// It reaches exactly one number — the starvation threshold — and through
+	// that number both of its consumers, presence's absolute clause and the loss
+	// detector's Silence. That is why it is one bit on the sink rather than a
+	// second threshold anywhere: #175 was a CMAF-Ingest channel reported
+	// DEGRADED half the time with nothing wrong with it, and two thresholds
+	// would have been two answers to how long its encoder may be quiet.
+	SegmentGranular bool
+
 	// SourceTimescale is the timescale inbound timestamps are counted in — the
 	// transport's, not the Configuration's. Zero means timing's own default of
 	// 90 kHz, which is every transport-stream input and so every channel this
@@ -344,13 +359,20 @@ type Sink struct {
 	sapChecked    map[api.TrackID]bool
 	sapMissed     map[api.TrackID]int
 
-	// occupied is the handover of the newest Configuration this sink has written
-	// a unit under, and unoccupied before it has written any. It outlives the
-	// generation for the same reason configID does — the question it answers is
-	// asked while the next generation is being opened, which is after the one
-	// that answered it has been closed — and it is the floor the next
-	// Configuration's handover is pushed past. See handoverFloor for why it moves
-	// on the first unit written rather than on the Configuration opening.
+	// occupied is the floor the next Configuration's handover is pushed past, and
+	// unoccupied before this sink has written anything. Two facts raise it, and it
+	// is the higher of them because both are positions the next Configuration must
+	// not take its numbering over at or below: the handover of the newest
+	// Configuration this sink has written a unit under (see handoverFloor for why
+	// that moves on the first unit written rather than on the Configuration
+	// opening), and — at a reconfiguration — the position below the one the change
+	// was first seen at, which is what keeps an inherited anchor from opening a
+	// Configuration tens of seconds behind its own first segment (#172, see
+	// commitReconfigure).
+	//
+	// It outlives the generation for the same reason configID does: the question it
+	// answers is asked while the next generation is being opened, which is after
+	// the one that answered it has been closed.
 	occupied int64
 
 	// configID is the Configuration the sink last wrote under. It outlives the
@@ -694,7 +716,8 @@ func (s *Sink) segmentDuration() time.Duration {
 // the next poll is guaranteed to publish silence no later than d after the last
 // accepted unit. Segment publication keeps its independent, longer deadline.
 func (s *Sink) starvationThreshold() time.Duration {
-	return starvationThreshold(s.segmentDuration(), s.deadlineCheckInterval())
+	return starvationThreshold(s.segmentDuration(), s.deadlineCheckInterval(),
+		s.options.SegmentGranular)
 }
 
 // starvationThreshold is the same arithmetic as a free function, because a
@@ -702,11 +725,38 @@ func (s *Sink) starvationThreshold() time.Duration {
 // the loss verdict per input and needs the same silence threshold per channel
 // (ING-13, stages.go's redundancyFor). Two spellings of it would be the two
 // thresholds an operator reading a switch beside a fill could not reconcile.
-func starvationThreshold(segment, poll time.Duration) time.Duration {
-	if threshold := segment - poll; threshold > 0 {
-		return threshold
+//
+// # What a segment-granular input costs it
+//
+// Everything above is written about a producer that delivers many times a
+// second, which is every transport this build read before CMAF-Ingest
+// (ingest.SegmentGranular is where that property is stated, and why). A producer
+// that delivers a whole segment at a time is silent between deliveries by
+// construction, so a threshold below d cannot be met by a healthy track at all:
+// #175 measured a CMAF-Ingest channel that never missed a fragment, never
+// disconnected and produced every position, reporting DEGRADED for about half of
+// every fragment interval for as long as it ran.
+//
+// It is widened by missingLag deliveries, and that constant is here for the
+// reason its own comment gives rather than by analogy. One delivery behind is
+// where a track spends most of the interval between two of them, and it is also
+// where the pipeline holds a track whose neighbour is the one the grid is
+// anchored on — #175's lane measured its audio track a whole fragment behind its
+// video for exactly that reason (TIME-4), with nothing wrong with either. Two
+// means a whole delivery was skipped.
+//
+// The poll compensation stays on top of that rather than inside it, because it
+// is the same statement it always was: the verdict is guaranteed at the next
+// poll and not the one after.
+func starvationThreshold(segment, poll time.Duration, granular bool) time.Duration {
+	threshold := segment - poll
+	if threshold <= 0 {
+		threshold = segment
 	}
-	return segment
+	if granular {
+		threshold += missingLag * segment
+	}
+	return threshold
 }
 
 // place either holds a unit against the observation or pushes it into the open
@@ -1501,6 +1551,34 @@ func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) er
 	pending := s.pending
 	s.pending = nil
 	next, held := pending.next(s.observed)
+
+	// Where the new Configuration's numbering has to take over, stated before it
+	// opens because Sink.open cannot work it out from the anchor alone.
+	//
+	// The anchor a reconfiguration inherits is the *channel's*, not the change's:
+	// a paramset epoch spliced into a continuous feed breaks no anchor, so
+	// observed.anchor still pins the map where the first Interval pinned it and
+	// timing.PushPast clears only s.occupied — the predecessor's own handover. A
+	// Configuration that changed format twenty-eight seconds into a run therefore
+	// opened one position after the channel started, twenty-eight seconds behind
+	// its own first segment (#172, measured on #161's adoption lane: cfg-2 opened
+	// at 12:15:56 announcing a takeover at 12:15:28). What that costs is not
+	// latency — it is a Period claiming a run of positions its own namespace holds
+	// nothing in, and the predecessor's Period truncated to the same run of its
+	// own real content, which is what left a 20 s window with one Period where it
+	// should have carried two.
+	//
+	// pendingReconfigure.opened is the answer and is already held: the position
+	// the first evidence of the change arrived at, which is where every replayed
+	// unit is at or above and so where this Configuration's content begins —
+	// ADR-0008's "the boundary belongs where the change was first seen", one
+	// identity up from the grid and anchor pendingReconfigure already takes from
+	// the triggering unit. Raised rather than assigned, so the collision rule the
+	// floor already enforced — a Configuration minted inside the cell its
+	// predecessor handed over in is still pushed past it — keeps its answer.
+	if floor := pending.opened - 1; s.occupied == unoccupied || floor > s.occupied {
+		s.occupied = floor
+	}
 
 	if err := s.closeForReconfigure(); err != nil {
 		return err

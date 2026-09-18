@@ -11,6 +11,7 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -214,9 +215,15 @@ func cadence(target api.SlateTarget) (frames, frameDuration, stride int64, err e
 	}
 	stride = grid.SegmentDuration * target.Timescale / grid.Timescale
 
-	if stride%frameDuration != 0 {
-		return 0, 0, 0, fmt.Errorf("slate: a segment of %d units does not hold whole %d-unit frames: %w",
-			stride, frameDuration, api.ErrUnsupportedCodec)
+	// Asked of internal/timing rather than restated here, and asked in the
+	// grid's own units rather than the track's, because the fact is the grid's:
+	// the same d that leaves this generator no frame positions leaves PKG-6's
+	// encoder contract nothing either, and one sentence has to name both. The
+	// two readings cannot disagree — stride and frameDuration are d and the
+	// frame duration scaled by the same target.Timescale/grid.Timescale, and
+	// scaling both by one factor leaves the remainder zero exactly when it was.
+	if err := timing.SegmentHoldsWholeFrames(grid); err != nil {
+		return 0, 0, 0, fmt.Errorf("slate: %w: %w", err, api.ErrUnsupportedCodec)
 	}
 	return stride / frameDuration, frameDuration, stride, nil
 }

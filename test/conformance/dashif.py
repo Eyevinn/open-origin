@@ -9,23 +9,31 @@ conformance evidence. Missing, unknown, or malformed verdicts fail closed.
 """
 
 import argparse
+import hashlib
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ElementTree
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_IMAGE = "fluxpackr-dashif:v2.4.1-4f818a06"
 DEFAULT_EXPECTED = pathlib.Path(__file__).with_name("testdata") / "dashif-offline.json.golden"
 DEFAULT_OUT_DIR = pathlib.Path("/tmp/fluxpackr-dashif")
-MANIFEST_ROOT = ROOT / "internal" / "dash" / "testdata"
+# Every committed MPD golden in the tree, not one package's. internal/dash owns
+# most of them, but internal/channel's trunk golden is an MPD too and was never
+# reachable from the narrower root -- which is the same hole #181 closed at the
+# other end, one directory wide instead of one file.
+MANIFEST_ROOT = ROOT / "internal"
 DASHIF_VERSION = "v2.4.1"
 DASHIF_REVISION = "4f818a06ea10861e33e2f42ec24ce4026e4d938f"
 BASE_IMAGE = "eclipse-temurin:8-jre-jammy@sha256:d53aa7811eba390450721b1037978605992f5d9467c4af629384f23a49f78436"
 UBUNTU_SNAPSHOT = "20260829T000000Z"
 RUN_TIMEOUT_SECONDS = 180
+LIVE_OUTCOME = ("$.MPEG-DASH Common.LiveMPD", "verdict")
 REQUIRED_OUTCOMES = {
     ("$", "verdict"),
     ("$.MPEG-DASH Common", "verdict"),
@@ -36,6 +44,52 @@ REQUIRED_OUTCOMES = {
     ("$.Schematron.MPD", "verdict"),
     ("$.Schematron.MPD.test[0]", "state"),
 }
+
+# DASH-IF v2.4.1 reads an xs:duration by summing intval() of each field
+# (Utils/impl/MPDUtility/timeParsing.php), so its resolution is one second and
+# nothing finer: "PT0.5S" truncates to 0. getEarliestUpdate.php then reads a
+# zero interval as "no live manifest" and returns null, and processMPD.php's
+# handleLiveMpdChecks() returns before calling any module's LiveMPD hook. An MPD
+# whose @minimumUpdatePeriod is under a second therefore gets no LiveMPD verdict
+# at all, however valid it is -- the document below still passes the XSD and the
+# Schematron in the same run.
+#
+# fluxpackr announces segment/announcedUpdateDivisor around a Configuration
+# handover (internal/dash/number.go), which on the 2 s grid the goldens use is
+# PT0.5S, so this is a fact about the validator and not about the document. The
+# outcome is dropped from what the manifest must carry and the reason is
+# recorded against it in the evidence, rather than the lane going red or the
+# silence passing unremarked (#181).
+_DURATION_FIELD = re.compile(r"(\d+(?:\.\d+)?)([YMWDHS])")
+_DATE_UNITS = {"Y": 365 * 86400, "M": 30 * 86400, "W": 7 * 86400, "D": 86400}
+_TIME_UNITS = {"H": 3600, "M": 60, "S": 1}
+
+
+def dashif_seconds(duration):
+    """The validator's own reading of an xs:duration: whole seconds, field by field."""
+    body = duration.strip().lstrip("-+")
+    body = body[1:] if body[:1] == "P" else body
+    date_part, _, time_part = body.partition("T")
+    total = 0
+    for part, units in ((date_part, _DATE_UNITS), (time_part, _TIME_UNITS)):
+        for value, unit in _DURATION_FIELD.findall(part):
+            total += int(value.split(".")[0]) * units.get(unit, 0)
+    return total
+
+
+def unreachable_outcomes(manifest_bytes):
+    """What this validator cannot render for this document, and why -- or None."""
+    period = ElementTree.fromstring(manifest_bytes).get("minimumUpdatePeriod", "")
+    if dashif_seconds(period) > 0:
+        return None
+    return {
+        "outcomes": [f"{LIVE_OUTCOME[0]} {LIVE_OUTCOME[1]}"],
+        "reason": (
+            f"@minimumUpdatePeriod {period or '(absent)'} is below DASH-IF "
+            f"{DASHIF_VERSION}'s one-second duration resolution, so its "
+            "getEarliestUpdate() reports no live manifest and no LiveMPD hook runs"
+        ),
+    }
 
 
 class ValidationError(RuntimeError):
@@ -86,7 +140,7 @@ def _outcomes(value, path="$", found=None):
     return found
 
 
-def evaluate_output(stdout):
+def evaluate_output(stdout, required=REQUIRED_OUTCOMES):
     try:
         report = json.loads(stdout)
     except json.JSONDecodeError as exc:
@@ -97,7 +151,7 @@ def evaluate_output(stdout):
     if not outcomes:
         raise ValidationError("validator JSON contains no verdicts")
     observed = {(item["path"], item["kind"]) for item in outcomes}
-    missing = sorted(REQUIRED_OUTCOMES - observed)
+    missing = sorted(required - observed)
     if missing:
         detail = ", ".join(f"{path} {kind}" for path, kind in missing)
         raise ValidationError(f"validator JSON omits required outcomes: {detail}")
@@ -109,6 +163,9 @@ def evaluate_output(stdout):
 
 
 def validate_manifest(manifest, image=DEFAULT_IMAGE, runner=subprocess.run):
+    raw = pathlib.Path(manifest).read_bytes()
+    unreachable = unreachable_outcomes(raw)
+    required = REQUIRED_OUTCOMES - {LIVE_OUTCOME} if unreachable else REQUIRED_OUTCOMES
     completed = runner(
         docker_command(manifest, image), capture_output=True, text=True, timeout=RUN_TIMEOUT_SECONDS
     )
@@ -116,7 +173,7 @@ def validate_manifest(manifest, image=DEFAULT_IMAGE, runner=subprocess.run):
         detail = completed.stderr.strip() or completed.stdout.strip() or f"exit {completed.returncode}"
         raise ValidationError(f"validator process failed for {manifest}: {detail}")
     try:
-        checks = evaluate_output(completed.stdout)
+        checks = evaluate_output(completed.stdout, required)
         report = json.loads(completed.stdout)
     except ValidationError as exc:
         stderr = completed.stderr.strip()
@@ -125,9 +182,14 @@ def validate_manifest(manifest, image=DEFAULT_IMAGE, runner=subprocess.run):
     report.pop("Stats", None)
     result = {
         "document": pathlib.Path(manifest).resolve().relative_to(ROOT).as_posix(),
+        # The bytes that were validated. A golden edited in place keeps its name,
+        # so without this the coverage gate would read a stale verdict as current.
+        "sha256": hashlib.sha256(raw).hexdigest(),
         "verdict": "PASS",
         "checks": checks,
     }
+    if unreachable:
+        result["unreachable"] = unreachable
     return result, report
 
 
@@ -139,7 +201,13 @@ def build_summary(paths, image=DEFAULT_IMAGE, out_dir=DEFAULT_OUT_DIR, runner=su
         result, report = validate_manifest(path, image=image, runner=runner)
         evidence = out / (result["document"].replace("/", "-") + ".dashif.json")
         evidence.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"dashif-check: {result['document']}: PASS ({len(result['checks'])} explicit outcomes)")
+        note = ""
+        if "unreachable" in result:
+            note = f"; unreachable here: {result['unreachable']['reason']}"
+        print(
+            f"dashif-check: {result['document']}: PASS "
+            f"({len(result['checks'])} explicit outcomes){note}"
+        )
         results.append(result)
     summary = {
         "schema": 1,

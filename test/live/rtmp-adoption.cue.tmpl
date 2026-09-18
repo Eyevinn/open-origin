@@ -1,0 +1,53 @@
+// One Enhanced RTMP input on the node's own RTMP door, published to by a
+// publisher of this repository's own that announces its parameter sets **out of
+// band and nowhere else** — the format-adoption lane for the extended video
+// path (#187, #167, m3-contribution AD-8).
+//
+// It is a template of its own rather than a line changed in rtmp.cue.tmpl for
+// two reasons, and both are the lane's subject.
+//
+// **The channel is called `adoption`,** which is what lets every assertion in
+// adoption_live_test.go read this lane as it reads the transport-stream ones —
+// the same monitor, the same Configuration/Period/discontinuity/retirement
+// readings, the same counters. The comparison between the doors is only a
+// comparison if the readings are literally the same code.
+//
+// **The channel declares video alone.** Enhanced RTMP carries one audio track
+// beside the video one and the publisher could send it, but a synthesised AAC
+// elementary stream would be a second invented fixture in a lane whose whole
+// subject is the video parameter-set door, and the control it would give —
+// "the audio epoch never changed, so it was counted for nothing" — is already
+// taken on the spliced lanes. What replaces it here is the stronger control
+// this door makes possible: the publisher puts **no parameter set in any access
+// unit at all**, so the only carriage on the wire is the out-of-band one.
+//
+// The window is 20 s and `d` is 2 s, which is adoption.cue.tmpl's own shape and
+// is restated in adoption_live_test.go's constants; config_test.go holds both
+// templates to them.
+//
+// `carriage` is deliberately absent, so this is the default, out-of-band
+// channel — the one whose init holds the announced records verbatim, which is
+// what makes the sample-entry reading below the announcement's own bytes.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	rtmp: {host: "127.0.0.1", port: @RTMP_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: adoption: {
+	inputs: hi: {
+		address: {
+			transport:    "ertmp"
+			app:          "ladder"
+			streamKeyRef: file: @SEGDIR@ + "/rtmp-stream-key"
+		}
+		tracks: [
+			{name: "v1080", kind: "video", bandwidth: 1200000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}

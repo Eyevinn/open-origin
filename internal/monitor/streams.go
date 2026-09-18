@@ -122,9 +122,9 @@ type channelState struct {
 	// channel has no declared tracks to list.
 	Tracks []trackState `json:"tracks,omitempty"`
 
-	// Inputs is what is arriving on each of the channel's inputs, ordered by
-	// input name (MON-3). Empty until an input has delivered a full meter
-	// window.
+	// Inputs is each of the channel's declared inputs — what it is, and what is
+	// arriving on it — ordered by input name (MON-3, ING-8). Empty for a channel
+	// that declares none.
 	Inputs []inputState `json:"inputs,omitempty"`
 
 	// Service is what the multiplex publishes about the service this channel's
@@ -181,16 +181,60 @@ type trackState struct {
 	Filled int64 `json:"filled,omitempty"`
 }
 
-// inputState is one input's last arrival reading (MON-3).
+// inputState is one of a channel's declared inputs: what it is, and what last
+// arrived on it (MON-3, ING-8).
+//
+// Both halves are here because neither answers the other's question. The
+// description says which door a feed is expected at — an operator who has to
+// know which streamid to point an encoder at, or which of two redundant legs a
+// channel is declared on, is asking this and not a bitrate — and it is answered
+// for every input from the moment the channel is installed. The arrival reading
+// says whether anything is coming, and only the datagram transports have one.
+type inputState struct {
+	Name string `json:"name"`
+
+	// Transport is the transport's own name — "udp", "rtp", "srt", "ertmp",
+	// "cmaf-ingest" — as api.SourceInfo states it.
+	Transport string `json:"transport,omitempty"`
+
+	// Endpoint is where this input is read from: the routing key on the three
+	// transports whose listener is node-level (an SRT streamid, an eRTMP app, a
+	// CMAF-Ingest path), and the address on the two that bind a socket of their
+	// own. It never carries a credential — an SRT passphrase and an eRTMP stream
+	// key are #SecretRefs that never reach the Address this renders (OPS-5).
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// TimelineInherited says the input carries its own timeline rather than one
+	// this node estimates from arrival (ING-14). It is always stated rather than
+	// omitted when false, because false is the answer for four of the five
+	// transports and an absent field would read as "not known".
+	TimelineInherited bool `json:"timeline_inherited"`
+
+	// The arrival reading, absent for an input that has no meter or has not yet
+	// closed a window.
+	//
+	// It is an embedded pointer so that the four fields stay where they have
+	// always been in this body rather than moving into an object, while an input
+	// that was never metered carries none of them: a CMAF-Ingest input rendered
+	// with "bits_per_second": 0 would be a healthy channel reporting that
+	// nothing is arriving, which is the one reading this block exists to make.
+	*arrivalReading
+}
+
+// Metered reports whether this input has an arrival reading. It is a method
+// because the page template cannot name an unexported embedded field, and
+// reading one of the promoted fields without asking first is a nil dereference
+// rather than a zero.
+func (i inputState) Metered() bool { return i.arrivalReading != nil }
+
+// arrivalReading is what last arrived on an input (MON-3).
 //
 // The two rates travel with the instant they were measured at and with the
 // staleness verdict drawn from it, for the reason serviceBlock's do: an input
 // that goes silent publishes no further reading, so a rate served without its
 // age would leave a dead multicast group's last healthy number standing on a
 // screen as current.
-type inputState struct {
-	Name string `json:"name"`
-
+type arrivalReading struct {
 	BitsPerSecond      float64 `json:"bits_per_second"`
 	DatagramsPerSecond float64 `json:"datagrams_per_second"`
 
@@ -351,7 +395,7 @@ func renderChannel(state hub.State, content ContentHealth, policy config.Readine
 		rendered.HeartbeatAgeMS = &age
 	}
 	rendered.Tracks = renderTracks(content)
-	rendered.Inputs = renderInputs(content)
+	rendered.Inputs = renderInputs(state, content)
 	rendered.Service = renderService(content)
 	rendered.Programme = renderProgramme(content)
 	return rendered
@@ -391,24 +435,66 @@ func renderTracks(content ContentHealth) []trackState {
 	return tracks
 }
 
-// renderInputs is the arrival readings, judged stale against the snapshot's own
-// instant and never against a clock read while the response is being written —
-// the rule goneStale states for the service block, and for the same reason.
-func renderInputs(content ContentHealth) []inputState {
-	if len(content.Inputs) == 0 {
+// renderInputs is the channel's declared inputs, each carrying its arrival
+// reading where there is one.
+//
+// The list is the *declared* inputs and not the metered ones, which is the whole
+// of what makes it an answer on every transport. Only the datagram readers meter
+// arrival — an access-unit producer counts no packets — so a list built from the
+// readings showed a UDP, RTP or SRT input and nothing at all for an eRTMP or
+// CMAF-Ingest one, however live it was.
+//
+// A metered input with no description is still listed. That is a node wired
+// without a describer rather than a real channel (hub.Options.Describe), and
+// dropping its reading would make this rendering worse than the one it replaces.
+//
+// Both halves come from one snapshot: the descriptions off the hub state, the
+// readings off the same content reading every other block here is rendered from,
+// judged stale against the snapshot's own instant and never against a clock read
+// while the response is being written — the rule goneStale states for the
+// service block, and for the same reason.
+func renderInputs(state hub.State, content ContentHealth) []inputState {
+	if len(state.Inputs) == 0 && len(content.Inputs) == 0 {
 		return nil
 	}
-	inputs := make([]inputState, 0, len(content.Inputs))
+
+	readings := make(map[string]InputRate, len(content.Inputs))
 	for _, rate := range content.Inputs {
-		inputs = append(inputs, inputState{
-			Name:               rate.Name,
-			BitsPerSecond:      rate.Bits,
-			DatagramsPerSecond: rate.Packets,
-			ObservedAt:         rate.At.UTC().Format(time.RFC3339),
-			Stale:              content.At.Sub(rate.At) > rateStaleAfter,
-		})
+		readings[rate.Name] = rate
 	}
+
+	inputs := make([]inputState, 0, max(len(state.Inputs), len(content.Inputs)))
+	for _, described := range state.Inputs {
+		rendered := inputState{
+			Name:              described.Name,
+			Transport:         described.Transport,
+			Endpoint:          described.Endpoint,
+			TimelineInherited: described.TimelineInherited,
+		}
+		if rate, metered := readings[described.Name]; metered {
+			rendered.arrivalReading = arrival(rate, content.At)
+			delete(readings, described.Name)
+		}
+		inputs = append(inputs, rendered)
+	}
+	for _, rate := range content.Inputs {
+		if _, undescribed := readings[rate.Name]; undescribed {
+			inputs = append(inputs, inputState{Name: rate.Name, arrivalReading: arrival(rate, content.At)})
+		}
+	}
+	slices.SortFunc(inputs, func(a, b inputState) int { return strings.Compare(a.Name, b.Name) })
 	return inputs
+}
+
+// arrival is one reading on the wire, judged stale against the instant the
+// snapshot was taken.
+func arrival(rate InputRate, at time.Time) *arrivalReading {
+	return &arrivalReading{
+		BitsPerSecond:      rate.Bits,
+		DatagramsPerSecond: rate.Packets,
+		ObservedAt:         rate.At.UTC().Format(time.RFC3339),
+		Stale:              at.Sub(rate.At) > rateStaleAfter,
+	}
 }
 
 // renderService is the SDT readout, or nil for a stream that has never carried

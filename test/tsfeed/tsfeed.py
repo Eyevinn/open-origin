@@ -148,10 +148,22 @@ def send_period(ppm=0.0):
     clock is the same file delivered sooner and never a rewritten PTS, which
     TIME-8 forbids anyway.
 
-    It bounds the lane's precision from below rather than above: time.sleep at
-    this ~7 ms period accumulates its own error, so a lane asserting a
-    correction count computes the ppm it *realised* from its own datagram count
-    and elapsed time rather than from the number it asked for.
+    The loop sleeps to an *absolute* target -- t0 + i*period -- so the error
+    does not accumulate the way a chain of relative sleeps would; what it can do
+    is fall behind and never catch up, because a late iteration is not paid back.
+    So a lane asserting a correction count computes the ppm it *realised* from
+    its own datagram count and elapsed time rather than from the number it asked
+    for. Measured: a 1500 s lane asked for 0 ppm realised +0.91, and one asked
+    for 500 realised +501.58.
+
+    The clock both of those are on is `time.monotonic`, which on macOS is
+    `mach_absolute_time` and is never slewed. The node's reading is not: it
+    stamps arrivals from the wall clock, which NTP disciplines, and the two
+    differ by tens of ppm as a matter of course -- measured at a steady +21 ppm
+    with excursions to +120 on the machine that settled #182. A lane comparing
+    this feeder's realised ppm against the node's must account for that
+    difference rather than read it as an instrument error, which is what #182
+    was.
     """
     return DGRAM / (MUXRATE_BPS / 8.0) / (1.0 + ppm / 1_000_000.0)
 
@@ -335,7 +347,7 @@ def main():
         sock.sendto(packet, dst)
         sent += 1
     print(f"done: {sent} datagrams sent, {dropped} dropped, {rtp.lost} RTP sequence holes, "
-          f"{rtp.reordered} RTP packet pairs reordered, {time.monotonic()-t0:.1f}s",
+          f"{rtp.reordered} RTP packet pairs reordered, {time.monotonic()-t0:.3f}s",
           file=sys.stderr, flush=True)
 
 

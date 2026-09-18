@@ -32,15 +32,58 @@ LIVE_REPEAT ?= 12
 LIVE_REPORT_DIR ?= /tmp/fluxpackr-live
 LIVE_DIAG_DURATION ?= 5m
 LIVE_CORRUPTION_SECONDS ?= 48
+# `make live`'s own Go deadline, and the reason it is here at all is that the
+# suite outgrew the one it had by default.
+#
+# go test's default -timeout is ten minutes. Every long lane in this file
+# already names its own because it is obviously longer than that
+# (live-corruption-soak, drift-soak, the scale lanes); `make live` did not,
+# because for two milestones it was not. It is now: m3-contribution added the
+# three contribution doors' scenarios, the redundancy pair, the two anchors and
+# the adoption carriages, and the suite crosses ten minutes on this machine at
+# LIVE_PARALLEL=4.
+#
+# What makes that worth a knob rather than a shrug is *how* go test ends a run
+# at its deadline: it panics the test binary, and a panicked binary runs no
+# t.Cleanup — so every ffmpeg, tsfeed, legrelay and cmafposter the scenarios
+# started is orphaned onto the machine, and the next run's ports and encoder are
+# contended by the last run's feeders. The deadline is therefore not a
+# convenience; a `make live` that hits it loses the evidence *and* leaves the
+# machine dirty.
+#
+# Derived the way live-corruption-soak derives its own: one knob the recipe hands
+# `go test`, validated as a positive integer, plus a margin over what the suite
+# measures. **The measurement, 2026-09-16 at LIVE_PARALLEL=4 on an 11-core
+# machine: 762 s** — a quarter past the default deadline, which is the whole
+# reason this knob exists. 2700 is three and a half times that, which is the
+# margin a slower box and a longer suite both need: the suite has grown by four
+# scenarios twice in one milestone, and the cost of a number that is too large
+# is nothing at all while the cost of one that is too small is the evidence.
+# Raise it rather than lowering LIVE_PARALLEL if a slow box overruns.
+# docs/developer-guide.md section 4 is the gate table and says what a run that
+# hits this deadline leaves behind.
+LIVE_TIMEOUT_SECONDS ?= 2700
+# One calibration arm's deadline (make calibrate-weights): the settle cap
+# (scaleSettleCap, 720s) plus the cost window (scaleCostWindow, 120s) plus the
+# arm's own start-up bound (calibrationStartupWait, 180s), plus a margin for the
+# node's boot, twenty connections dialling in and the report. An arm that
+# settles early exits early; this is the cap, and a run that hits it orphans its
+# feeders for the reason LIVE_TIMEOUT_SECONDS gives above.
+CALIBRATE_TIMEOUT_SECONDS ?= 1500
 # The dedicated malformed-stream soak scales the committed phase proportions to
 # this full window. Keep ordinary `make live` short; the soak target derives
 # both the scenario duration and go test's deadline from this one knob.
 LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
 
 # drift-soak's knobs: an hour each way at the criterion's 50 ppm, and no feed
-# unless one is named (each lane then generates its own).
+# unless one is named (each lane then generates its own). The +1 % lane runs its
+# own window rather than the hour, because what it measures is a cadence the
+# estimator sets — a re-anchor per DriftCorrectionWarmUp of placed media, 696 s
+# at 25 fps (#169) — and twenty-five minutes is the shortest run that holds two
+# of them. The lane's own default is the same number.
 LIVE_DRIFT_SECONDS ?= 3600
 LIVE_DRIFT_PPM ?= 50
+LIVE_DRIFT_PERCENT_SECONDS ?= 1500
 LIVE_DRIFT_FEED ?=
 # The always-on channel's own soak window (GEN-7). 7200 is the milestone's own
 # criterion; the scenario derives its cycle count from it and refuses a window
@@ -144,7 +187,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, and the conformance-verdict tests — the one command CI
@@ -322,7 +365,10 @@ conventions:
 		echo "$$authguard: Auth.Verify does not call subtle.ConstantTimeCompare (#65)"; fail=1; }; \
 	exit $$fail
 
-## conformance-verdict-check: the fail-closed Apple report parser's stdlib tests.
+## conformance-verdict-check: the fail-closed Apple and DASH-IF report parsers'
+## stdlib tests, plus the gate that every committed MPD golden has a recorded
+## DASH-IF verdict for its current bytes (#181; `make dashif-check` itself needs
+## Docker and stays out of `check`).
 conformance-verdict-check:
 	python3 -m unittest discover -s hack/conformance -p 'test_*.py'
 
@@ -343,9 +389,10 @@ handover-facts: check oracle-check
 live: build
 	@command -v ffmpeg >/dev/null || { echo "make live needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make live needs python3"; exit 1; }
+	@case "$(LIVE_TIMEOUT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_TIMEOUT_SECONDS must be a positive integer"; exit 2;; esac
 	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPEAT=$(LIVE_REPEAT) \
 		LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SECONDS) \
-		go test -tags live -count=1 -v -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN)
+		go test -tags live -count=1 -v -timeout $(LIVE_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN)
 
 ## tls-acme-live: MON-8 (c) end to end — a node with `mode: "acme"` obtains a
 ## certificate from a letsencrypt/pebble instance this lane starts, serves the
@@ -379,10 +426,10 @@ live-corruption-soak: build
 
 ## drift-soak: TIME-5's clock-skew lanes. A source clock LIVE_DRIFT_PPM out
 ## (default 50, the criterion's number, taken as a magnitude) for
-## LIVE_DRIFT_SECONDS each way (default 3600), then the +1 % lane, one at a
-## time. The Go deadline follows the same knob plus ten minutes, so the three
-## lanes and the feed generation between them are not killed by go test's
-## 10-minute default.
+## LIVE_DRIFT_SECONDS each way (default 3600), then the +1 % lane for
+## LIVE_DRIFT_PERCENT_SECONDS (default 1500), one at a time. The Go deadline
+## follows both knobs plus ten minutes, so the three lanes and the feed
+## generation between them are not killed by go test's 10-minute default.
 ##
 ## It is its own target and not part of `make live` because an hour is what
 ## these lanes need: the correction's filter and slope window take
@@ -398,7 +445,8 @@ drift-soak: build
 	@command -v ffmpeg >/dev/null || { echo "make drift-soak needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make drift-soak needs python3"; exit 1; }
 	@case "$(LIVE_DRIFT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_DRIFT_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) 		LIVE_DRIFT_SECONDS=$(LIVE_DRIFT_SECONDS) LIVE_DRIFT_PPM=$(LIVE_DRIFT_PPM) 		LIVE_DRIFT_FEED=$(LIVE_DRIFT_FEED) 		go test -tags live -count=1 -v -parallel 1 		-timeout $$(( 2 * $(LIVE_DRIFT_SECONDS) + 600 ))s ./internal/live 		-run '^TestA(Fast|Slow)SourceClockIsAbsorbedInContentAndNeverMovesTheGrid|TestAOnePercentSourceClockIsNotAStepBreakAndIsNotCorrected$$'
+	@case "$(LIVE_DRIFT_PERCENT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_DRIFT_PERCENT_SECONDS must be a positive integer"; exit 2;; esac
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) 		LIVE_DRIFT_SECONDS=$(LIVE_DRIFT_SECONDS) LIVE_DRIFT_PPM=$(LIVE_DRIFT_PPM) 		LIVE_DRIFT_PERCENT_SECONDS=$(LIVE_DRIFT_PERCENT_SECONDS) LIVE_DRIFT_FEED=$(LIVE_DRIFT_FEED) 		go test -tags live -count=1 -v -parallel 1 		-timeout $$(( 2 * $(LIVE_DRIFT_SECONDS) + 2 * $(LIVE_DRIFT_PERCENT_SECONDS) + 600 ))s ./internal/live 		-run '^TestA(Fast|Slow)SourceClockIsAbsorbedInContentAndNeverMovesTheGrid|TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow$$'
 
 ## filler-soak: the always-on channel under periodic input loss for
 ## FILLER_SOAK_SECONDS (default 7200s, the milestone's own criterion), with RSS
@@ -483,6 +531,28 @@ scale-load: build
 		SCALE_LOAD=1 \
 		go test -tags live -count=1 -v -timeout $(SCALE_LOAD_TIMEOUT_SECONDS)s ./internal/live \
 		-run '^TestFiftyChannelsAreAdmittedAndTheFiftyFirstIsRefusedOverBudget$$'
+
+## calibrate-weights: one arm of the per-input calibration sitting (OPS-1,
+## FR-12) — CALIBRATE_TRANSPORT (udp, srt, ertmp, cmaf-ingest) at
+## CALIBRATE_CHANNELS channels, settled and then measured over a window from
+## outside the node. Per-channel CPU and RSS land in LIVE_REPORT_DIR beside
+## node.log and feed.log; internal/hub/cost.go's per-input terms are the slopes
+## between an arm's two channel counts, as ratios against the udp arm's.
+##
+## One arm per invocation on purpose: two arms in one process would share an
+## RSS, and the eight arms of a sitting have to be comparable. Run them one at a
+## time on the machine whose numbers you mean to keep, and run nothing else on
+## it while they run.
+##
+## NEEDS FFMPEG. Outside `make check` and outside `make live`.
+calibrate-weights: build
+	@command -v ffmpeg >/dev/null || { echo "make calibrate-weights needs ffmpeg"; exit 1; }
+	@case "$(CALIBRATE_CHANNELS)" in ''|*[!0-9]*|0) echo "CALIBRATE_CHANNELS must be a positive integer"; exit 2;; esac
+	@case "$(CALIBRATE_TRANSPORT)" in udp|srt|ertmp|cmaf-ingest) ;; *) echo "CALIBRATE_TRANSPORT must be one of udp srt ertmp cmaf-ingest"; exit 2;; esac
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		CALIBRATE=1 CALIBRATE_TRANSPORT=$(CALIBRATE_TRANSPORT) CALIBRATE_CHANNELS=$(CALIBRATE_CHANNELS) \
+		go test -tags live -count=1 -v -timeout $(CALIBRATE_TIMEOUT_SECONDS)s ./internal/live \
+		-run '^TestThePerChannelCostOfOneTransport$$'
 
 ## live-diagnose: cut the `hi` leg of a `ladder` channel for twelve seconds and
 ## check every position the channel could not fill was advertised EXT-X-GAP —
@@ -830,11 +900,17 @@ dashif: dashif-image
 	python3 hack/conformance/dashif.py --image $(DASHIF_IMAGE) \
 		--out-dir $(DASHIF_OUT) --write
 
-## dashif-check: validate every committed $Number$ and $Time$ MPD golden with
+## dashif-check: validate every committed MPD golden under internal/ with
 ## DASH-IF v2.4.1, entirely offline. NEEDS DOCKER and Python 3, deliberately
 ## outside `make check`. The repository is mounted read-only and the validator
 ## container gets --network=none. DASH-IF exits zero for Schematron failures,
 ## so dashif.py parses every explicit JSON verdict/state and fails closed.
+##
+## Because this lane is outside `make check`, a DASH golden could be committed
+## having never crossed it -- four were, by #161. What closes that is in `check`:
+## CommittedGoldenCoverageTest (conformance-verdict-check) fails when a golden in
+## the tree has no verdict in the committed evidence for the bytes it holds now,
+## and `make dashif` will not write that evidence unless this lane passed (#181).
 dashif-check: dashif-image
 	@command -v python3 >/dev/null || { echo "make dashif-check needs python3"; exit 1; }
 	python3 hack/conformance/dashif.py --image $(DASHIF_IMAGE) --out-dir $(DASHIF_OUT)

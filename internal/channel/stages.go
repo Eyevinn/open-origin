@@ -210,7 +210,7 @@ func Stages(o Options) hub.Stages {
 			// channel checks nothing.
 			SegmentDuration: segmentDurationFor(inherited, stage.Config),
 			Timescale:       timing.VideoTimescale,
-			Redundancy:      redundancyFor(stage.Config),
+			Redundancy:      redundancyFor(stage.Config, specs),
 		})
 
 		// The anchor source the channel pins its grid with, as the document's own
@@ -231,6 +231,7 @@ func Stages(o Options) hub.Stages {
 			Tracks:            declaredTracks(stage.Config),
 			SegmentDuration:   stage.Config.SegmentDuration.Duration(),
 			ChunkDuration:     stage.Config.ChunkDuration.Duration(),
+			SegmentGranular:   segmentGranular(specs),
 			SourceTimescale:   sourceTimescale(specs),
 			Window:            stage.Config.Window.Duration(),
 			Classification:    classificationPolicy(stage.Config),
@@ -248,6 +249,42 @@ func Stages(o Options) hub.Stages {
 		})
 		return source, sink.Drain
 	}
+}
+
+// DescribeInputs is what a channel's declared inputs say about themselves, in
+// declared order — the hub's Options.Describe, beside the Stages above.
+//
+// It is here because this is the one package that turns a ChannelConfig into
+// InputSpecs (inputs, above), and asking the same specs the stages are built
+// from is what makes the description and the running source the same fact. The
+// hub calls it once per installed channel, before anything starts: a source's
+// description is valid before Start by contract, and it does not move while the
+// source runs, so a channel that never came up still says which routing key it
+// was declared on.
+//
+// An input whose transport this build has no reader for is left out rather than
+// rendered half-answered. The loader refuses such a document before a channel is
+// installed, so this is the unreachable branch stated rather than assumed.
+//
+// Nothing here can carry a credential. The description's Endpoint is
+// ingest.Address.String(), and ingestAddress copies no #SecretRef into that
+// struct — an SRT passphrase and an eRTMP stream key are resolved by the
+// composition root for the door that needs one and never reach an Address at
+// all (OPS-5).
+func DescribeInputs(cfg config.ChannelConfig) []hub.InputDescription {
+	specs := inputs(cfg)
+	if len(specs) == 0 {
+		return nil
+	}
+	described := make([]hub.InputDescription, 0, len(specs))
+	for _, spec := range specs {
+		info, err := ingest.Describe(ingest.CompositeOptions{}, spec)
+		if err != nil {
+			continue
+		}
+		described = append(described, hub.InputDescription{Name: spec.Name, SourceInfo: info})
+	}
+	return described
 }
 
 // segmentDurationFor is the channel's d as a door needs it, and zero for a
@@ -299,13 +336,17 @@ func fillerThresholds(cfg config.Filler) fillerPolicy {
 // merge — so a zero would leave the arbiter with only the transport's own
 // SourceLost and no starvation verdict at all, which is a wedged encoder that
 // never fails over.
-func redundancyFor(cfg config.ChannelConfig) ingest.Redundancy {
+// The specs are here for the same reason: the threshold a segment-granular input
+// needs is the sink's threshold, so the arbiter has to be told the same thing
+// about the same inputs or it would reach a loss verdict on a healthy encoder
+// that the channel's own filler did not believe (#175).
+func redundancyFor(cfg config.ChannelConfig, specs []ingest.InputSpec) ingest.Redundancy {
 	policy := fillerThresholds(cfg.Filler).Policy
 	segment := cfg.SegmentDuration.Duration()
 	if segment <= 0 {
 		segment = 2 * time.Second
 	}
-	policy.Silence = starvationThreshold(segment, segment/2)
+	policy.Silence = starvationThreshold(segment, segment/2, segmentGranular(specs))
 	return ingest.Redundancy{Loss: policy, SwitchBack: cfg.SwitchBack}
 }
 
@@ -319,25 +360,18 @@ func redundancyFor(cfg config.ChannelConfig) ingest.Redundancy {
 // of the same fact in this package would be a second answer to "may this channel
 // go on air before its first ingest".
 //
-// The syntax is the schema's "25" or "30000/1001", already validated, so a value
-// that does not parse here is a document that did not come through the loader.
-// It answers zero, which is the same answer as "declared nothing": the channel
+// The parse is the loader's too, for the same reason: the schema's "25" or
+// "30000/1001" is one string with one meaning, and ChannelConfig.Rate is where it
+// is read. A value that does not parse is a document that did not come through
+// Load, and answers zero — the same answer as "declared nothing", so the channel
 // keeps the start deadline's failure by name, which is the safe half of the two.
 func declaredRate(cfg config.ChannelConfig) api.Rational {
 	if !cfg.DeclaresFormat() {
 		return api.Rational{}
 	}
 
-	num, den, ratio := strings.Cut(cfg.FrameRate, "/")
-	if !ratio {
-		den = "1"
-	}
-	numerator, numErr := strconv.ParseInt(num, 10, 64)
-	denominator, denErr := strconv.ParseInt(den, 10, 64)
-	if numErr != nil || denErr != nil || numerator <= 0 || denominator <= 0 {
-		return api.Rational{}
-	}
-	return api.Rational{Num: numerator, Den: denominator}
+	rate, _ := cfg.Rate()
+	return rate
 }
 
 // declaredSize is a video track's declared coded size, as the schema's
@@ -464,6 +498,26 @@ func sourceTimescale(specs []ingest.InputSpec) int64 {
 		}
 	}
 	return timing.MPEG2TSTimescale
+}
+
+// segmentGranular is whether this channel's media arrives a whole segment at a
+// time, which is ingest.SegmentGranular asked of the inputs that will feed the
+// stage — the same translation sourceTimescale above is, and for the same reason
+// (internal/channel is the package that can see both vocabularies).
+//
+// Any input, not every one. A redundant pair may mix transports, and the
+// threshold is per channel: a group whose hot input is CMAF-Ingest and whose
+// standby is SRT has to tolerate the coarser of the two, because the coarser one
+// is what a healthy channel looks like whenever the arbiter is on it. Sizing it
+// to the finer input would put the channel back where #175 found it for half of
+// its operating life.
+func segmentGranular(specs []ingest.InputSpec) bool {
+	for _, spec := range specs {
+		if ingest.SegmentGranular(spec.Address.Transport) {
+			return true
+		}
+	}
+	return false
 }
 
 // bindings is one input's declared tracks as the demux matches them: by kind, with

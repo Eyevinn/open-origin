@@ -230,7 +230,8 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	// same reason one identity down: a tracker whose silence clock started at the
 	// epoch would never start it at all, because the clock is per track and a
 	// track that produces nothing here has no arrival to start it from.
-	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled(), opened)
+	presence := newPresence(s.options.Report, s.options.Tracks, s.absent, s.detector.filled(),
+		opened, s.options.SegmentGranular)
 
 	writer, err := output.NewWriter(ctx, output.WriterOptions{
 		Channel:        s.options.Channel,

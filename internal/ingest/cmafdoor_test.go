@@ -1062,3 +1062,167 @@ func TestAnInitThePackagerCannotDescribeIsCountedAndDeliversNothing(t *testing.T
 		t.Errorf("Produce handed over %d units", len(units))
 	}
 }
+
+// testInheritedBranch is testBranch for a channel on the inherited anchor: the
+// grid reaches the door on CompositeOptions, which is the only thing that tells
+// this door its anchor source (see cmafingest.go's header).
+func testInheritedBranch(t *testing.T, door *CMAFIngestDoor, clock timing.Scheduler, path string,
+	tracks ...api.TrackID) (*branch, *cmafSession) {
+
+	t.Helper()
+	bindings := make([]demux.TrackBinding, 0, len(tracks))
+	for _, id := range tracks {
+		bindings = append(bindings, demux.TrackBinding{ID: id, Kind: demux.KindVideo})
+	}
+	b := newBranch(
+		CompositeOptions{
+			Channel: "ch1", Clock: clock, Heartbeat: time.Hour,
+			SegmentDuration: 2 * time.Second,
+			Timescale:       timing.VideoTimescale,
+		},
+		InputSpec{
+			Name:    "encoder-a",
+			Address: Address{Transport: TransportCMAFIngest, Path: path},
+			Tracks:  bindings,
+		}, slog.New(slog.DiscardHandler), dialCMAFIngest)
+
+	session, err := door.attach(b, normaliseIngestPath(path))
+	if err != nil {
+		t.Fatalf("attaching a branch: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return b, session
+}
+
+// wallclockTfdt is the decode time an encoder that puts a channel at the live
+// edge sends at that instant: ticks since the Unix epoch in the timescale this
+// door delivers in, snapped down to a grid boundary so the off-grid rule is not
+// what a test about wall-clock proximity trips over.
+func wallclockTfdt(at time.Time, grid int64) uint64 {
+	ticks := at.Unix()*deliveredTimescale +
+		int64(at.Nanosecond())*deliveredTimescale/int64(time.Second)
+	return uint64(ticks - ticks%grid)
+}
+
+// **The grid reaches the track, which is what makes every inherited-timeline
+// rule in this file live at all.**
+//
+// It is asserted before the rule that needs it because it was missing: the two
+// checks #159 wrote — the off-grid boundary and the non-sync start — read
+// `cmafTrack.grid`, and nothing outside their own unit tests ever set it.
+// CompositeOptions carried d to the door and the door never took it off, so
+// both refusals were inert in production and the lane that covers them asserts
+// an *absence* of refusals, which passes either way (#173).
+func TestTheChannelsGridReachesTheTrackThatEnforcesIt(t *testing.T) {
+	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, inherited := testInheritedBranch(t, door, clock, "/live/ch1", "v1080")
+	_, arrival := testBranch(t, door, clock, "/live/ch2", "v1080")
+
+	post(t, door, "/live/ch1/v1080", encodeInit(t, testAVCInit(t, 90000)), nil)
+	post(t, door, "/live/ch2/v1080", encodeInit(t, testAVCInit(t, 90000)), nil)
+
+	if got := inherited.tracks["v1080"].grid; got != testGridTicks {
+		t.Errorf("an inherited-timeline track's grid is %d, want the channel's %d — so every rule "+
+			"that reads it is inert", got, testGridTicks)
+	}
+	if got := arrival.tracks["v1080"].grid; got != 0 {
+		t.Errorf("an arrival-time track's grid is %d, want 0: that channel states no grid", got)
+	}
+}
+
+// A zero-based tfdt on an inherited-timeline channel is refused at the door
+// (#173).
+//
+// On `anchorSource: cmaf-ingest-tfdt` the segment number is tfdt / d against a
+// grid whose origin is the Unix epoch, so an encoder counting from zero is
+// perfectly **on** the grid and refused by nothing: #159's off-grid rule does
+// not fire and `place`'s 60 s plausibility clamp is deliberately off on this
+// path. The channel's live edge lands in 1970, the packager's deadline backstop
+// fails the stage, and the only symptom is a restart every ~8 s. #159 measured
+// exactly that before its poster gained -wallclock; runbook A25 documents it as
+// the first thing to check.
+func TestAZeroBasedTfdtOnAnInheritedTimelineIsRefusedAndCounted(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testInheritedBranch(t, door, clock, "/live/ch1", "v1080")
+
+	if got := post(t, door, "/live/ch1/v1080",
+		encodeInit(t, testAVCInit(t, 90000)), nil).StatusCode; got != 200 {
+		t.Fatalf("the CMAF header was answered %d", got)
+	}
+
+	// tfdt 0, on the grid, and 1970.
+	zeroBased := testFragment(t, 1, 0, testVideoSamples(2, 3600), 64)
+	response := post(t, door, "/live/ch1/v1080", zeroBased, nil)
+	if response.StatusCode != 400 {
+		t.Errorf("status = %d, want 400 (§5.3 item 5e, as the off-grid refusal beside it)",
+			response.StatusCode)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedTfdtNotWallclock); got != 1 {
+		t.Errorf("%s = %d, want exactly 1", RefusedTfdtNotWallclock, got)
+	}
+	if got := response.Header.Get("Connection"); got != "close" {
+		t.Errorf("Connection = %q, want close", got)
+	}
+
+	select {
+	case unit := <-session.units:
+		t.Fatalf("a unit at DTS %d reached the branch from a 1970 timeline", unit.DTS)
+	default:
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var units []api.MediaUnit
+	if err := session.Produce(ctx, &units); err != nil {
+		t.Errorf("Produce returned %v, so the branch would report a loss over a refused fragment", err)
+	}
+	if len(units) != 0 {
+		t.Errorf("Produce handed over %d units", len(units))
+	}
+}
+
+// The two controls, because a bound that refused either of these would be worse
+// than no bound: a conforming encoder on the inherited anchor, and a zero-based
+// encoder on a channel where the tfdt is not the timeline.
+func TestAWallclockTfdtPassesAndAZeroBasedOneIsFineOnArrivalTime(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, inherited := testInheritedBranch(t, door, clock, "/live/ch1", "v1080")
+	_, byArrival := testBranch(t, door, clock, "/live/ch2", "v1080")
+
+	header := encodeInit(t, testAVCInit(t, 90000))
+	post(t, door, "/live/ch1/v1080", header, nil)
+	post(t, door, "/live/ch2/v1080", header, nil)
+
+	// A wall-clock tfdt on the inherited channel: accepted, and its units carry
+	// the encoder's own number.
+	at := clock.Now()
+	live := wallclockTfdt(at, testGridTicks)
+	if got := post(t, door, "/live/ch1/v1080",
+		testFragment(t, 1, live, testVideoSamples(2, 3600), 64), nil).StatusCode; got != 200 {
+		t.Errorf("a wall-clock tfdt was answered %d, want 200", got)
+	}
+	select {
+	case unit := <-inherited.units:
+		if unit.DTS != int64(live) {
+			t.Errorf("the unit's DTS is %d, want the encoder's own %d", unit.DTS, live)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a wall-clock fragment produced no unit")
+	}
+
+	// And a zero-based tfdt where the tfdt is not the timeline: accepted, since
+	// that channel's anchor is snapped from arrival and 1970 means nothing to
+	// it.
+	if got := post(t, door, "/live/ch2/v1080",
+		testFragment(t, 1, 0, testVideoSamples(2, 3600), 64), nil).StatusCode; got != 200 {
+		t.Errorf("a zero-based tfdt on an arrival-time channel was answered %d, want 200", got)
+	}
+	select {
+	case <-byArrival.units:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a zero-based fragment on an arrival-time channel produced no unit")
+	}
+
+	if len(refusals.byWho) != 0 {
+		t.Errorf("the controls were refused: %v", refusals.byWho)
+	}
+}

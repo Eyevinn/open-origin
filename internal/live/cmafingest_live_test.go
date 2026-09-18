@@ -131,17 +131,42 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 			position.Number, report.Positions[0].Status, report)
 	}
 
-	// **SourceInfo.TimelineInherited is not asserted here, and the absence is a
-	// finding rather than an omission.** /api/streams' inputs block renders the
-	// arrival *rate* readings (renderInputs, internal/monitor/streams.go) and
-	// not SourceInfo, and an access-unit producer reports no arrival rate at
-	// all — it has no datagrams to count — so the field ING-14 says Describe
-	// exists for reaches no operator surface in this build. The branch's own
-	// answer is asserted in internal/ingest
-	// (TestACMAFIngestInputReportsThatItCarriesItsOwnTimeline); carrying it to
-	// /api/streams is a change in internal/monitor, which
-	// phase2-coordination.md assigns to #156 — and its note that the block
-	// "renders SourceInfo already" is the thing that turned out not to be true.
+	// **SourceInfo.TimelineInherited, on the operator's surface.** For two
+	// milestones this was a recorded absence rather than an assertion: the
+	// inputs block was built from the arrival *rate* readings, and an
+	// access-unit producer reports no rate at all — it has no datagrams to
+	// count — so a live CMAF-Ingest input appeared nowhere on that body. #166
+	// made the block the *declared* inputs, which is what put this transport on
+	// it, and the field ING-14 says Describe exists for with it.
+	//
+	// The branch's own answer is asserted in internal/ingest
+	// (TestACMAFIngestInputReportsThatItCarriesItsOwnTimeline); this is the
+	// same answer having travelled through internal/hub, internal/monitor and
+	// the node's own wiring.
+	readout, body, err := streamsChannel(h, "ladder")
+	if err != nil {
+		t.Fatalf("reading /api/streams: %v\n%s", err, body)
+	}
+	if len(readout.Inputs) != 1 {
+		t.Fatalf("/api/streams renders %d inputs for the ladder channel, want the one it declares:\n%s",
+			len(readout.Inputs), body)
+	}
+	input := readout.Inputs[0]
+	if input.Transport != "cmaf-ingest" || !input.TimelineInherited {
+		t.Errorf("/api/streams renders the input as %s with timeline_inherited=%t, "+
+			"want cmaf-ingest carrying its own timeline (ING-14)",
+			input.Transport, input.TimelineInherited)
+	}
+	if input.Endpoint == "" {
+		t.Errorf("/api/streams renders no endpoint for a live CMAF-Ingest input:\n%s", body)
+	}
+	// An access-unit producer counts no packets, so this input has a
+	// description and no rate — and a zero rendered here would read as a live
+	// channel receiving nothing, which is why the field is absent instead.
+	if input.BitsPerSecond != nil {
+		t.Errorf("/api/streams renders an arrival rate of %v for a transport that meters none",
+			*input.BitsPerSecond)
+	}
 }
 
 // TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing is AD-9's bound,

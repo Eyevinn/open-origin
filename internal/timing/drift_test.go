@@ -320,6 +320,70 @@ func TestAStepPastTheDriftToleranceStillReanchors(t *testing.T) {
 	}
 }
 
+// TestAClockPastTheCorrectableBandReanchorsOnAccumulatedDriftAlone is #169: a
+// source clock too far out to correct for is not left to drift forever.
+//
+// Past maxCorrectablePPM nothing pays for the drift — one correction buys one
+// frame and the drift outruns the frames available — and the step half of
+// `anomalous` cannot fire either, because a steady skew keeps every step at
+// exactly one frame duration whatever its magnitude. Measured on an eight-minute
+// +1 % lane, that was 4.76 s of skew with nothing corrected, nothing held and
+// nothing refused, growing until place's 60 s clamp started refusing segments
+// roughly ninety minutes in. So past the band the *slope* stands in for the
+// step and the accumulated-drift half decides alone: one re-anchor, a
+// discontinuity the runbook already describes (A16), and a channel still on air.
+//
+// Two cases, and the second is the guard rather than an afterthought. A capture
+// replayed at socket speed runs ahead of its own arrival exactly as a fast clock
+// does (TestABurstDeliveredFeedIsNotADiscontinuity), and the only thing that
+// separates them is that a replay is *not* paced — which is the same gate
+// observeDrift opens with, and why an unpaced stage fed the identical units must
+// open nothing at all.
+//
+// The fixture is DriftCorrectionWarmUp long for the reason every fixture in this
+// file is: a slope is published when a window closes and never partway through,
+// so before that the stage has no reading to judge this on and must not act.
+func TestAClockPastTheCorrectableBandReanchorsOnAccumulatedDriftAlone(t *testing.T) {
+	// Ten times the band — the +1 % lane's own clock — and long enough for the
+	// first window to close: 696 s of media at 25 fps, by which point the feed
+	// is 6.9 s ahead of its arrival, past the segment-plus-tolerance margin the
+	// drift half is measured against. The tail is a GOP and a pacing queue's
+	// worth, so the boundary is emitted rather than left in the delay line the
+	// end of a stream discards.
+	units := skewedVideoUnits(driftWarmUp+400, 10*maxCorrectablePPM)
+
+	for _, paced := range []bool{true, false} {
+		report := &recordingReporter{}
+		options := videoOnly()
+		options.PaceToArrival = paced
+		options.Report = report
+		// The policy internal/channel derives for a two-second segment:
+		// DriftTolerance is half a segment, so the drift half's margin is 3 s.
+		options.Classification = api.ClassificationPolicy{
+			DriftTolerance: time.Second, Debounce: 8,
+		}
+
+		boundaries := boundaryUnits(runStage(t, units, options))
+
+		want := 0
+		if paced {
+			want = 1
+		}
+		if len(boundaries) != want {
+			t.Errorf("a +1 %% clock on a paced=%t stage opened %d Intervals, want %d: %v",
+				paced, len(boundaries), want, describe(boundaries))
+		}
+		if got := len(report.corrections); got != 0 {
+			t.Errorf("a clock ten times past maxCorrectablePPM took corrections on %d tracks;"+
+				" past the band the drift outruns the frames available to pay with", got)
+		}
+		if got := len(report.implausible); got != 0 {
+			t.Errorf("the stage refused %d units of a drifting feed; the re-anchor is what"+
+				" keeps the drift away from the 60 s clamp", got)
+		}
+	}
+}
+
 // TestAReorderedFeedWithNoSkewIsNotCorrected is the DTS-not-PTS invariant on
 // the correction, and it is the third time this file's own history has had to
 // close it (45a6efd, 84c04b0, ae361c9, and observeRate's scope).
@@ -384,6 +448,128 @@ func TestAnArrivalSpikeIsNotAFrameOfDrift(t *testing.T) {
 	if got := report.corrections["v720"]; len(got) != 0 {
 		t.Errorf("a feed with no skew and a two-frame arrival spike on every IDR was corrected %v;"+
 			" the residual is read through driftSmoothing for exactly this", got)
+	}
+}
+
+// idrArrivalExcess is how much later than its nominal instant an IDR's arrival
+// is stamped on the ±ppm lanes' own feed, and it is measured rather than
+// assumed (#182).
+//
+// `ffprobe -show_entries packet=pos,size,dts_time` over the lane's generated
+// transport stream gives the byte offset each access unit starts at, and the
+// mux is CBR at hack/tsfeed's own 1.5 Mbit/s — verified to 2 ppm on the same
+// file, where size×8/1.5e6 came to 1620.0246 s against a container duration of
+// 1620.0213 s. So the instant a unit's last datagram clears the mux is its
+// starting offset divided by 187 500 B/s, and against a flat mux the deviation
+// is the run of access-unit sizes. Measured over three separate two-minute
+// windows of the file: a mean access unit of **7 500 bytes** against a mean IDR
+// of **14 654**, and an excursion of **58 to 61 ms peak to peak** with a
+// standard deviation of **11.4 ms** in every one of them.
+//
+// The 7 154-byte excess an IDR carries is what this constant states, in time:
+// 38 ms, the structured, per-GOP part of that excursion rather than the random
+// remainder.
+const idrArrivalExcess = 38 * time.Millisecond
+
+// TestTwoSamplesOfTheSecondsGaugeAreNotASlope is #182, pinned where the lanes
+// could not see it.
+//
+// `fluxpackr_ingest_clock_skew_seconds` is an instantaneous *distance*: one
+// unit's PTS-derived grid time against the instant that unit arrived,
+// unsmoothed, off whichever unit was placed last (see place). A scrape reads
+// the last value, so two scrapes differ by the feed's own arrival excursion
+// even when its clock has not moved at all — idrArrivalExcess, and on the
+// lane's real feed 58 to 61 ms peak to peak.
+//
+// That difference divided by the run's elapsed time is what the ±ppm lanes
+// reported as "drift observed by the node" for three milestones, and it is a
+// rate the feed does not have: 38 ms over an hour is 11 ppm and over the 1500 s
+// lanes 25 ppm, against a signal the lanes run at 50 — which is how one ratio
+// against the feeder's reading could be 0.32 on one run and 1.85 on another
+// without anything about the clock changing.
+//
+// The slope beside it is the reading that is a rate, and the same fixture is
+// what shows the difference: it differences the *smoothed* drift across a
+// window of maxSkewSteps, which is what takes the excursion out, and by its
+// second window it reads zero.
+//
+// By its *second*, and that is the third thing this pins rather than a caveat
+// on the second. The filter is seeded from one raw reading and the window opens
+// one time constant later, where e⁻¹ of that seed's own excursion is still in
+// it — so the window's opening endpoint carries a third of one arrival stamp
+// that its closing endpoint does not, and the first slope published after any
+// timeline break is biased by it. Measured on this fixture: **+20.87 ppm on a
+// feed with no skew at all**, against +0.03 for the window after it. That is
+// 2.1 % of `maxCorrectablePPM`, which is what it costs where it is acted on
+// (`clockPastCorrection`, #169) — and it is worth a number rather than a fix,
+// because closing it means opening the window three time constants in and
+// leaving the correction dormant for two more minutes of feed, against a bias
+// that takes thirty-seven minutes to accumulate the one frame a correction is
+// worth.
+func TestTwoSamplesOfTheSecondsGaugeAreNotASlope(t *testing.T) {
+	const gop = 50
+
+	// Two windows' worth, and with no clock skew whatever: every reading below
+	// is the feed's arrival excursion and nothing else.
+	units := skewedVideoUnits(driftSmoothing+2*maxSkewSteps+2, 0)
+	for i := range units {
+		if units[i].RandomAccess {
+			units[i].ArrivalTS = units[i].ArrivalTS.Add(idrArrivalExcess)
+		}
+	}
+
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Report = report
+
+	runStage(t, units, options)
+
+	// Two scrapes, the way a lane takes them: one at the end, one early —
+	// swept across a GOP, because which unit a scrape catches is which phase of
+	// the excursion it reads and nothing an operator or a lane controls.
+	series := report.skewSeries
+	if len(series) < 2*gop {
+		t.Fatalf("the gauge took %d values, too few to scrape twice", len(series))
+	}
+	last := series[len(series)-1]
+	low, high := time.Duration(math.MaxInt64), time.Duration(math.MinInt64)
+	for _, opening := range series[gop : 2*gop] {
+		low, high = min(low, last-opening), max(high, last-opening)
+	}
+	spread := high - low
+	if spread < idrArrivalExcess/2 {
+		t.Errorf("two scrapes of the seconds gauge span %v across one GOP, want at least %v:"+
+			" the gauge is an instantaneous distance carrying the feed's own arrival"+
+			" excursion, and a lane differencing two of them reads that as a rate",
+			spread, idrArrivalExcess/2)
+	}
+
+	// And the slope, on the same feed, says what is true: nothing is drifting.
+	published := report.skewPPMSeries
+	if len(published) != 2 {
+		t.Fatalf("%d slopes were published over %d units, want one per %d steps past"+
+			" the filter's %d", len(published), len(units), maxSkewSteps, driftSmoothing)
+	}
+	if math.Abs(published[1]) > 2 {
+		t.Errorf("the second window read %+.2f ppm on a feed with no skew, want 0 within 2:"+
+			" the excursion the gauge carries is what driftSmoothing takes out", published[1])
+	}
+
+	// The first window is the one that is not like the others, and the bound is
+	// what the seed's own excursion can be worth: e⁻¹ of one arrival stamp
+	// across one window, which for idrArrivalExcess at 25 fps is 21 ppm.
+	window := float64(maxSkewSteps) * float64(videoStep) / float64(MPEG2TSTimescale)
+	transient := idrArrivalExcess.Seconds() / math.E / window * 1e6
+	switch {
+	case math.Abs(published[0]) <= math.Abs(published[1]):
+		t.Errorf("the first window read %+.2f ppm and the second %+.2f: the first carries"+
+			" the filter's seeding transient and must be the larger of the two, or this"+
+			" test is measuring something else", published[0], published[1])
+	case math.Abs(published[0]) > transient:
+		t.Errorf("the first window read %+.2f ppm on a feed with no skew, want no more"+
+			" than %+.2f: the window opens one time constant after the filter is seeded,"+
+			" so e⁻¹ of one arrival stamp's excursion is still in its opening endpoint",
+			published[0], transient)
 	}
 }
 

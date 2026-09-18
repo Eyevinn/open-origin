@@ -55,6 +55,14 @@ const (
 	adoptionFirstBitrate  = 800
 	adoptionSecondBitrate = 1100
 
+	// adoptionFirstSize and adoptionSecondSize are the two frame sizes. The
+	// absorbed lanes splice one size to itself and change only the bitrate; the
+	// init-defining lane splices one size to the other and changes only the
+	// size, so in each pair exactly one field of the SPS differs and the
+	// boundary is attributable to it.
+	adoptionFirstSize  = "640x360"
+	adoptionSecondSize = "480x270"
+
 	// adoptionSpliceAfter is how far into the run the second encode takes over.
 	// It is more than one window past the channel going live, so the retired
 	// Configuration has a full window of content behind it when it is retired —
@@ -64,8 +72,8 @@ const (
 
 	// adoptionWindow is hack/live/adoption.cue.tmpl's window, restated so the
 	// retirement arithmetic reads against one name. config_test.go's own case
-	// holds the template to it, and its own comment says why it is 60 s.
-	adoptionWindow = time.Minute
+	// holds the template to it, and its own comment says why it is 20 s.
+	adoptionWindow = 20 * time.Second
 
 	// adoptionSegment is the template's d, for the same reason.
 	adoptionSegment = 2 * time.Second
@@ -93,9 +101,8 @@ func adoptionFor() time.Duration {
 
 // adoptionSettle is how long the lane samples past the splice. One whole window
 // plus a segment's margin, because the retirement instant is one window after
-// the *handover* and the handover may be anywhere from the splice instant to a
-// good half-minute behind it — see handoverLag. Waiting a window past the splice
-// therefore covers the retirement whatever the lag turns out to be.
+// the *handover* and the handover is within a refresh of the splice — see
+// reportHandoverLag, which asserts that rather than only reporting it.
 func adoptionSettle() time.Duration {
 	return adoptionWindow + 5*adoptionSegment
 }
@@ -127,7 +134,8 @@ var (
 // init holds the previous encoder's records verbatim while describing the stream
 // correctly in every field a decoder configures from.
 func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderTheDefaultCarriage(t *testing.T) {
-	adoptionLane(t, "adoption", adoptionExpectation{sampleEntry: "avc1", absorbedAdoptions: 1})
+	adoptionLane(t, "adoption", adoptionExpectation{
+		sampleEntry: "avc1", absorbedAdoptions: 1, unchangedTracks: []string{"a-main"}})
 }
 
 // TestABitrateOnlyParameterSetChangeIsAbsorbedUnderInbandCarriage is the same
@@ -141,7 +149,8 @@ func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderTheDefaultCarriage(t *test
 // honest rather than merely cheap: the decoder takes its sets from the samples,
 // so a Configuration whose records are frozen still describes the stream.
 func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderInbandCarriage(t *testing.T) {
-	adoptionLane(t, "adoption-inband", adoptionExpectation{sampleEntry: "avc3", absorbedAdoptions: 1})
+	adoptionLane(t, "adoption-inband", adoptionExpectation{
+		sampleEntry: "avc3", absorbedAdoptions: 1, unchangedTracks: []string{"a-main"}})
 }
 
 // TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater is the
@@ -154,21 +163,23 @@ func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderInbandCarriage(t *testing.
 // Configuration exactly as today", and it is what recovers the four out-of-band
 // readings the absorbed splice can no longer give.
 //
-// The feed is stopped and restarted at another frame size, which is how
-// reconfiguration_live_test.go produces the same event — so the re-anchor that
-// comes with an encoder restart is expected here and the flat-counter assertions
-// the absorbed lanes make do not apply.
+// The change arrives through the same splice on the same continuous feed as the
+// absorbed pair — the second encode is the same source at 480×270 — so every
+// zero-tolerance counter the absorbed lanes assert is asserted here too,
+// `fluxpackr_reanchors_total` included. That is the whole difference from the
+// encoder restart this lane used to perform: a restart re-anchors, and a
+// Configuration opened on a *fresh* anchor never had #172's defect to show.
 func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *testing.T) {
 	adoptionLane(t, "adoption", adoptionExpectation{
-		newConfigurations:          1,
-		newDiscontinuity:           true,
-		newPeriod:                  true,
-		shortenedCadence:           true,
-		retirement:                 true,
-		absorbedAdoptions:          1,
-		adoptedAdoptions:           1,
-		sampleEntry:                "avc1",
-		restartAtAnotherResolution: true,
+		newConfigurations:         1,
+		newDiscontinuity:          true,
+		newPeriod:                 true,
+		shortenedCadence:          true,
+		retirement:                true,
+		adoptedAdoptions:          1,
+		sampleEntry:               "avc1",
+		unchangedTracks:           []string{"a-main"},
+		spliceToAnotherResolution: true,
 	})
 }
 
@@ -214,14 +225,33 @@ type adoptionExpectation struct {
 	// it evidence rather than a tally of access units.
 	absorbedAdoptions, adoptedAdoptions int
 
-	// restartAtAnotherResolution turns the lane into the init-defining half: the
-	// feed is stopped after the splice and restarted at a different frame size,
-	// which is a change no comparison may absorb.
-	restartAtAnotherResolution bool
+	// unchangedTracks are the tracks whose parameter sets never change over the
+	// run and which must therefore be counted for nothing — "a-main" on the
+	// spliced lanes, whose audio re-sends one unchanged AudioSpecificConfig
+	// across the splice. A counter that moved per access unit rather than per
+	// changed epoch fails here and nowhere else.
+	//
+	// The eRTMP lane names none: it publishes video alone, and the control it
+	// puts in this one's place is stronger — a publisher that provably carries
+	// no parameter set in any access unit at all (ertmpadoption_live_test.go).
+	unchangedTracks []string
+
+	// spliceToAnotherResolution turns the lane into the init-defining half: the
+	// second encode is the same source at a different frame size, which is a
+	// change no comparison may absorb, and it arrives through the same splice on
+	// the same continuous feed.
+	//
+	// A *restarted* encoder would be the easier way to produce it and is what
+	// this lane did until #172 was measured — but a restart breaks the anchor,
+	// and the whole of #172 was a Configuration that inherits one. Read over a
+	// restart the handover was 953 ms and nothing was wrong; read over the
+	// splice it was 28 s. So the splice is the reading, and it is the path an
+	// operator changing resolution on a running encoder is actually on.
+	spliceToAnotherResolution bool
 }
 
 func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
-	first, second := adoptionEncodes(t)
+	first, second := adoptionEncodes(t, want)
 
 	h := newHarnessWith(t, template, feedChoice{
 		spliceFrom:  first,
@@ -248,18 +278,6 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 		})
 	splicedAt := time.Now()
 	t.Logf("the feeder spliced at %s", strings.TrimSpace(adoptionSplicedLine.FindString(processText(h.feed))))
-
-	if want.restartAtAnotherResolution {
-		// A few segments of the absorbed splice first, so the run has a
-		// Configuration with real content behind it for the retirement to be
-		// about, and then the change no comparison may absorb.
-		h.WaitFor(4*adoptionSegment+10*time.Second, "a few segments past the splice",
-			func() (bool, string, error) {
-				return time.Since(splicedAt) >= 4*adoptionSegment,
-					fmt.Sprintf("%s", time.Since(splicedAt)), nil
-			})
-		splicedAt = restartAtAnotherResolution(t, h)
-	}
 
 	// Past the splice by one window and a margin, which covers the retirement
 	// instant whatever the handover lag turns out to be. Sampling continues
@@ -342,6 +360,45 @@ func assertAdoptionReading(
 			template, gainedPeriods, opening.Periods, boolCount(want.newPeriod))
 	}
 
+	// 3b. And the span over which the MPD carried both of them, which is the
+	//     criterion's "gone from both manifests exactly one window later" read
+	//     as a duration rather than as two instants. It is the reading #172
+	//     made unobservable: with the new Configuration handing over one
+	//     position after the channel began, its predecessor's Period had left
+	//     the window before its successor's appeared and the document went from
+	//     one Period to one Period without ever carrying two.
+	if want.retirement {
+		var first, last time.Time
+		for _, sample := range evidence.Samples {
+			if sample.Periods < 2 {
+				continue
+			}
+			if first.IsZero() {
+				first = sample.At
+			}
+			last = sample.At
+		}
+		if first.IsZero() {
+			t.Errorf("%s: no sample carried two Periods, so the retirement was never"+
+				" observed as a transition", template)
+		} else {
+			both := last.Sub(first)
+			t.Logf("%s: both Periods were in the MPD for %s (%.1f refreshes at d = %s),"+
+				" from %s to %s", template, both.Round(time.Millisecond),
+				float64(both)/float64(adoptionSegment), adoptionSegment,
+				first.Format(time.RFC3339), last.Format(time.RFC3339))
+			// One window, plus at most a segment for the retirement to be
+			// noticed and the sampling interval on each edge. Shorter is the
+			// retired Configuration leaving early — content a client is still
+			// inside; longer is a Period kept past the window it describes.
+			if low, high := adoptionWindow-2*adoptionSegment, adoptionWindow+2*adoptionSegment; both < low || both > high {
+				t.Errorf("%s: the MPD carried both Periods for %s, want between %s and %s —"+
+					" the retired Configuration is served exactly one window",
+					template, both.Round(time.Millisecond), low, high)
+			}
+		}
+	}
+
 	// 4. The handover lag, which is the measurement that explains the rest of
 	//    this lane and is read from the documents alone.
 	lag := reportHandoverLag(t, template, evidence)
@@ -390,21 +447,19 @@ func assertAdoptionReading(
 			template, observed(opening.Configurations))
 	}
 
-	// The two zero-tolerance counters this lane's whole claim rests on: the
-	// splice is absorbed in content and never moves the grid.
+	// The zero-tolerance counter all three lanes rest on, the init-defining one
+	// included: the splice never moves the grid. A reconfiguration is not a
+	// re-anchor — the Configuration changes and the map from the encoder's
+	// timeline onto the grid does not — so a new Interval here would mean the
+	// feed, and not the format, was what the node reacted to.
 	body, err := h.metrics()
 	if err != nil {
 		t.Fatalf("scraping /metrics: %v", err)
 	}
 	values := ParseMetrics(body)
-	if got := values[`fluxpackr_reanchors_total{channel="adoption"}`]; got != 0 && !want.restartAtAnotherResolution {
+	if got := values[`fluxpackr_reanchors_total{channel="adoption"}`]; got != 0 {
 		t.Errorf("%s: the splice opened %v Intervals; its only timeline step is +120 ms and"+
 			" `anomalous` needs both halves of its rule", template, got)
-	} else if want.restartAtAnotherResolution {
-		// Expected here: an encoder restart restarts its timestamps, which is a
-		// broken anchor and is what reconfiguration_live_test.go's own lane
-		// produces too. Read rather than asserted flat.
-		t.Logf("%s: re-anchors after the feed restart: %v", template, got)
 	}
 	for _, name := range []string{
 		`fluxpackr_segments_refused_total{channel="adoption",track="v1080"}`,
@@ -431,15 +486,20 @@ func assertAdoptionReading(
 			t.Errorf("%s: %s = %v, want %d", template, series, got, outcome.want)
 		}
 	}
-	// The audio track's parameter sets are identical across the splice — one
-	// AudioSpecificConfig, unchanged — so it re-sent nothing and must be
-	// counted for nothing. A counter that moved per access unit rather than per
-	// changed epoch would fail here and nowhere else.
-	for _, outcome := range []string{"absorbed", "adopted", "rate"} {
-		series := fmt.Sprintf(
-			`fluxpackr_format_adoptions_total{channel="adoption",outcome=%q,track="a-main"}`, outcome)
-		if got := values[series]; got != 0 {
-			t.Errorf("%s: %s = %v, want 0 — the audio epoch never changed", template, series, got)
+	// The tracks whose parameter sets are identical across the run — on the
+	// spliced lanes the audio one, which re-sends a single unchanged
+	// AudioSpecificConfig — re-sent nothing and must be counted for nothing. A
+	// counter that moved per access unit rather than per changed epoch would
+	// fail here and nowhere else.
+	for _, track := range want.unchangedTracks {
+		for _, outcome := range []string{"absorbed", "adopted", "rate"} {
+			series := fmt.Sprintf(
+				`fluxpackr_format_adoptions_total{channel="adoption",outcome=%q,track=%q}`,
+				outcome, track)
+			if got := values[series]; got != 0 {
+				t.Errorf("%s: %s = %v, want 0 — %s's epoch never changed",
+					template, series, got, track)
+			}
 		}
 	}
 	t.Logf("%s: format changes seen at the ingest edge: %v", template,
@@ -456,18 +516,19 @@ func assertAdoptionReading(
 // document *first carried* that Period is when the lane sampled it. The
 // difference is the lag.
 //
-// Measured on the out-of-band feed it is tens of seconds, and two of this task's
-// criteria depend on it being small. The retired Period is only in a document
-// beside its successor while the window is longer than the lag, and
-// @minimumUpdatePeriod is only ever observed shortened while the view instant is
-// within adoptionRefreshes positions of the takeover — which it cannot be if the
-// takeover is already fourteen refreshes behind when the Period appears.
+// Both of this lane's remaining criteria depend on it being small. The retired
+// Period is only in a document beside its successor while the window is longer
+// than the lag, and @minimumUpdatePeriod is only ever observed shortened while
+// the view instant is within adoptionRefreshes positions of the takeover.
 //
-// Asserted only in the direction that is a defect in *any* build: a takeover in
-// the future would be a document promising a Period whose first segment cannot
-// exist yet. The magnitude is reported, because it belongs to the anchoring path
-// (internal/channel's commitReconfigure and internal/timing's anchor) and not to
-// this task's half.
+// It was **28 s** on the first out-of-band run and both bounds were out of
+// reach: a Configuration that inherits its anchor used to hand over one position
+// after the *channel* started, so the lag was not a delay but the age of the run
+// (#172). The template's window was 60 s for exactly that reason and is 20 s
+// again now. So the magnitude is asserted rather than only reported, in both
+// directions: a takeover in the future is a document promising a Period whose
+// first segment cannot exist yet, and a takeover further behind than the
+// announcement window is #172 returning.
 func reportHandoverLag(t *testing.T, template string, evidence adoptionEvidence) time.Duration {
 	t.Helper()
 
@@ -484,6 +545,16 @@ func reportHandoverLag(t *testing.T, template string, evidence adoptionEvidence)
 		if lag < 0 {
 			t.Errorf("%s: a Period appeared naming a takeover %s in the *future*; its first"+
 				" segment cannot exist yet", template, (-lag).Round(time.Millisecond))
+		}
+		// The announcement window either side of the takeover is what a sampler
+		// can reach at all, so it is also the honest bound on the lag: a Period
+		// that appears later than that was never in a document while its own
+		// boundary was being announced. The real cost is the boundary segment
+		// completing plus one manifest refresh, well inside it.
+		if bound := time.Duration(adoptionRefreshesEitherSide) * adoptionSegment; lag > bound {
+			t.Errorf("%s: the new Period first appeared %s past its own takeover, beyond the"+
+				" %s announcement window — a Configuration is handing over behind its own"+
+				" first segment again (#172)", template, lag.Round(time.Millisecond), bound)
 		}
 		return lag
 	}
@@ -539,24 +610,12 @@ func assertAnnouncedCadence(
 	}
 
 	if len(runs) == 0 {
-		// Never shortened is a defect only if the announcement was observable.
-		// The shortened cadence holds for adoptionRefreshes positions either
-		// side of the takeover, so a Period that first appears more than that
-		// many refreshes past its own takeover was never in a document during
-		// its announcement window — and no sampler, at any interval, could have
-		// seen it. That is the handover lag's doing and it is reported rather
-		// than failed here; the mechanism's own count is pinned exactly by
-		// internal/dash's unit tests, where both sides of the bound are
-		// constructible.
-		if window := time.Duration(adoptionRefreshesEitherSide) * adoptionSegment; lag > window {
-			t.Logf("%s: the cadence was never observed shortened, and could not have been:"+
-				" the new Period first appeared %s past its own takeover, which is beyond"+
-				" the %s announcement window either side of it. The mechanism is asserted"+
-				" exactly in internal/dash (TestTheUpdateCadenceShortensAroundAHandoverAndComesBack)"+
-				" — what this lane records is that the announcement is unreachable live while"+
-				" the handover lag is this large", template, lag.Round(time.Millisecond), window)
-			return
-		}
+		// Unconditional since #172. The announcement is reachable exactly while
+		// the Period appears inside the adoptionRefreshes positions either side
+		// of its own takeover, and reportHandoverLag now asserts that rather
+		// than reporting it — so a cadence that never shortened is the
+		// announcement not happening, and the lag is printed beside it because
+		// it is the first thing to look at if it ever does fail here.
 		t.Errorf("%s: the cadence was never observed shortened across %d samples with a"+
 			" handover lag of only %s; the announcement never happened",
 			template, len(evidence.Samples), lag.Round(time.Millisecond))
@@ -605,8 +664,18 @@ func assertAnnouncedCadence(
 // facts waitForLive actually holds.
 func waitForAdoptionLive(t *testing.T, h *Harness) {
 	t.Helper()
+	waitForAdoptionLiveOn(t, h, "v1080", "a-main")
+}
 
-	h.WaitFor(45*time.Second, "the adoption channel LIVE with both declared tracks producing",
+// waitForAdoptionLiveOn is waitForAdoptionLive with the declared tracks named,
+// for the eRTMP lane: that channel publishes video alone, and a wait naming an
+// audio track it never declared would poll its whole deadline against a channel
+// that has been LIVE throughout — which is the very predicate defect the
+// comment above records.
+func waitForAdoptionLiveOn(t *testing.T, h *Harness, tracks ...string) {
+	t.Helper()
+
+	h.WaitFor(45*time.Second, "the adoption channel LIVE with every declared track producing",
 		func() (bool, string, error) {
 			body, err := h.metrics()
 			text := string(body)
@@ -616,7 +685,7 @@ func waitForAdoptionLive(t *testing.T, h *Harness) {
 			if !strings.Contains(text, `fluxpackr_channel_state{channel="adoption",state="LIVE"} 1`) {
 				return false, text, nil
 			}
-			for _, track := range []string{"v1080", "a-main"} {
+			for _, track := range tracks {
 				if !strings.Contains(text,
 					fmt.Sprintf(`fluxpackr_track_missing{channel="adoption",track=%q} 0`, track)) {
 					return false, text, nil
@@ -809,9 +878,17 @@ func assertSampleEntry(t *testing.T, h *Harness, template string, want adoptionE
 		t.Fatalf("%s: fetching %s: status=%d err=%v", template, uri, status, err)
 	}
 
-	other := "avc3"
-	if want.sampleEntry == "avc3" {
-		other = "avc1"
+	// The entry the *other* carriage would have written, per codec: avc1/avc3
+	// for AVC and hvc1/hev1 for HEVC. It is a lookup rather than an if, because
+	// what makes this assertion exclusive is that the pair is named — an entry
+	// with no counterpart here would be asserted as a presence and pass on an
+	// init carrying both.
+	other, paired := map[string]string{
+		"avc1": "avc3", "avc3": "avc1", "hvc1": "hev1", "hev1": "hvc1",
+	}[want.sampleEntry]
+	if !paired {
+		t.Fatalf("%s: %q names no carriage pair; the sample entry is one choice of two",
+			template, want.sampleEntry)
 	}
 	if !bytes.Contains(body, []byte(want.sampleEntry)) {
 		t.Errorf("%s: the video init does not carry the %s sample entry", template, want.sampleEntry)
@@ -821,43 +898,6 @@ func assertSampleEntry(t *testing.T, h *Harness, template string, want adoptionE
 			template, other, want.sampleEntry)
 	}
 	t.Logf("%s: the video init's sample entry is %s (%d bytes)", template, want.sampleEntry, len(body))
-}
-
-// restartAtAnotherResolution stops the feeder and starts an ffmpeg at a
-// different frame size on the same port, which is how
-// reconfiguration_live_test.go produces an init-defining change. It returns the
-// instant the new encoder was running, which is what the retirement is timed
-// from.
-//
-// One leg and libx264 by name, matching the spliced encodes in everything but
-// the size: a second variable here would make the boundary unattributable to the
-// resolution.
-func restartAtAnotherResolution(t *testing.T, h *Harness) time.Time {
-	t.Helper()
-
-	h.stopFeed()
-	h.feed = startProcess(t, "ffmpeg 480x270", "ffmpeg",
-		"-hide_banner", "-loglevel", "error", "-re",
-		"-f", "lavfi", "-i", "testsrc2=size=480x270:rate=25",
-		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
-		"-map", "0:v", "-map", "1:a",
-		"-c:v", "libx264", "-pix_fmt", "yuv420p",
-		"-profile:v", "high", "-level", "3.1", "-preset", "veryfast",
-		"-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
-		"-b:v", "800k", "-c:a", "aac", "-b:a", "96k",
-		"-f", "mpegts", fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.Hi),
-		// -progress and -nostats are how every ffmpeg feed in this harness
-		// emits the `frame=` line the wait below reads: at -loglevel error the
-		// ordinary stats line is suppressed, so without these the restart
-		// spends its whole deadline and reports a timeout against an encoder
-		// that is working. startFeedWithSizes passes the same pair.
-		"-progress", "pipe:1", "-nostats")
-	h.WaitFor(20*time.Second, "the re-encoded feed making frames", func() (bool, string, error) {
-		log := processText(h.feed)
-		return strings.Contains(log, "frame="), log, nil
-	})
-	t.Log("the feed was restarted at 480x270, which is init-defining under any carriage")
-	return time.Now()
 }
 
 // --- reading a Period's own arithmetic ------------------------------------
@@ -938,10 +978,14 @@ func parseXSDuration(value string) (time.Duration, bool) {
 // -profile:v high -level 3.1 are pinned rather than left to x264, which picks a
 // level from the resolution *and* the bitrate: unpinned, the two encodes could
 // differ in a field that really is init-defining and the lane would measure the
-// wrong thing. Measured on this pair: the two SPSs are byte-identical through
-// the profile, the level and the resolution and divergent only inside the VUI's
-// nal_hrd_parameters.
-func adoptionEncodes(t *testing.T) (first, second string) {
+// wrong thing. Measured on the absorbed pair: the two SPSs are byte-identical
+// through the profile, the level and the resolution and divergent only inside
+// the VUI's nal_hrd_parameters.
+//
+// The init-defining lane moves the other variable and holds the bitrate: the
+// same source at 480×270 at the same rate, so its SPS differs in the frame size
+// and in nothing else the comparison reads. One pair, one field each.
+func adoptionEncodes(t *testing.T, want adoptionExpectation) (first, second string) {
 	t.Helper()
 
 	if pair := os.Getenv("LIVE_ADOPTION_FEEDS"); pair != "" {
@@ -963,12 +1007,26 @@ func adoptionEncodes(t *testing.T) (first, second string) {
 	// stopped rather than a lane that finished.
 	seconds := int(adoptionFor().Seconds()) + 60
 	dir := t.TempDir()
+	encodes := []struct {
+		size    string
+		bitrate int
+	}{
+		{adoptionFirstSize, adoptionFirstBitrate},
+		{adoptionFirstSize, adoptionSecondBitrate},
+	}
+	if want.spliceToAnotherResolution {
+		encodes[1] = struct {
+			size    string
+			bitrate int
+		}{adoptionSecondSize, adoptionFirstBitrate}
+	}
 	paths := make([]string, 2)
-	for i, bitrate := range []int{adoptionFirstBitrate, adoptionSecondBitrate} {
-		paths[i] = filepath.Join(dir, fmt.Sprintf("adoption-%d.ts", bitrate))
+	for i, encode := range encodes {
+		bitrate := encode.bitrate
+		paths[i] = filepath.Join(dir, fmt.Sprintf("adoption-%s-%d.ts", encode.size, bitrate))
 		rate := strconv.Itoa(bitrate) + "k"
 		args := []string{"-hide_banner", "-loglevel", "error",
-			"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
+			"-f", "lavfi", "-i", "testsrc2=size=" + encode.size + ":rate=25",
 			"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
 			"-t", strconv.Itoa(seconds), "-map", "0:v", "-map", "1:a",
 			// libx264 by name and not through videoEncoderArgs: the whole
@@ -992,9 +1050,9 @@ func adoptionEncodes(t *testing.T) (first, second string) {
 			"-c:a", "aac", "-b:a", "96k",
 			"-f", "mpegts", "-muxrate", "1500000", "-y", paths[i]}
 
-		t.Logf("generating a %ds adoption encode at %s", seconds, rate)
+		t.Logf("generating a %ds adoption encode at %s %s", seconds, encode.size, rate)
 		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-			t.Fatalf("generating the %s adoption encode: %v\n%s", rate, err, out)
+			t.Fatalf("generating the %s %s adoption encode: %v\n%s", encode.size, rate, err, out)
 		}
 	}
 	return paths[0], paths[1]

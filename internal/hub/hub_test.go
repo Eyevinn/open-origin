@@ -60,3 +60,83 @@ func TestAHubWithNoTopologyRefusesToBeBuilt(t *testing.T) {
 		Logger: discardLogger(),
 	})
 }
+
+// TestEveryInstalledChannelPublishesItsInputDescriptions is the plumbing #166
+// needed: a description of each declared input, from the package that builds the
+// stages, onto the state /api/streams renders.
+//
+// The rejected channel is the half that would be easy to lose. It is described
+// on the way in and keeps the description after the gate refuses it, because
+// "which routing key was that channel declared on" is asked most often about a
+// channel that never started — and because the description is a fact about the
+// document rather than about a pipeline.
+func TestEveryInstalledChannelPublishesItsInputDescriptions(t *testing.T) {
+	description := InputDescription{Name: "main", SourceInfo: api.SourceInfo{
+		Transport: "cmaf-ingest", Endpoint: "cmaf-ingest:///live", TimelineInherited: true}}
+
+	var asked int
+	channels := New(Options{
+		Stages: NullStages,
+		Config: mustLoad(t, `
+node: maxChannels: 2
+channels: {"ch-a": {}, "ch-b": {}, "ch-c": {}}
+`),
+		// The hub cannot name a transport, so the describer is handed in beside
+		// the stages exactly as the composition root hands internal/channel's.
+		Describe: func(config.ChannelConfig) []InputDescription {
+			asked++
+			return []InputDescription{description}
+		},
+		Clock:  scriptedClock(),
+		Logger: discardLogger(),
+	})
+	startAndStop(t, channels)
+
+	states := channels.Snapshot()
+	if len(states) != 3 {
+		t.Fatalf("the snapshot has %d channels, want 3", len(states))
+	}
+	// Once per installed channel, admitted or not — and never per state read,
+	// which would build a source per scrape of /api/streams.
+	if asked != 3 {
+		t.Errorf("the describer was asked %d times for 3 installed channels", asked)
+	}
+
+	refused := false
+	for _, state := range states {
+		if len(state.Inputs) != 1 {
+			t.Errorf("%s (%s) publishes %d input descriptions, want 1",
+				state.ID, state.Lifecycle, len(state.Inputs))
+			continue
+		}
+		input := state.Inputs[0]
+		if input.Name != description.Name || input.Transport != description.Transport ||
+			input.Endpoint != description.Endpoint ||
+			input.TimelineInherited != description.TimelineInherited {
+			t.Errorf("%s publishes %+v, want %+v", state.ID, input, description)
+		}
+		refused = refused || state.Lifecycle == LifecycleRejected
+	}
+	// The third channel is over maxChannels, and it is the one that matters
+	// here: without it this test would say nothing a running channel does not.
+	if !refused {
+		t.Fatal("no channel was refused; this test needs the third one over maxChannels")
+	}
+}
+
+// TestAHubWiredWithoutADescriberStillSupervises: the describer is optional, and
+// the failure of a missing one is a body that says less rather than a node that
+// does not run. It is the opposite posture to Stages above, and deliberately:
+// a missing topology is a channel that looks alive and serves nothing, while a
+// missing description is a rendering.
+func TestAHubWiredWithoutADescriberStillSupervises(t *testing.T) {
+	channels, _ := runningHub(t, `channels: "ch-a": {}`)
+
+	states := channels.Snapshot()
+	if len(states) != 1 || states[0].Lifecycle != LifecycleRunning {
+		t.Fatalf("the channel is %+v, want one running channel", states)
+	}
+	if states[0].Inputs != nil {
+		t.Errorf("a hub with no describer published %+v", states[0].Inputs)
+	}
+}

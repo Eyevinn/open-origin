@@ -25,6 +25,20 @@ import (
 const testGridTicks = 2 * deliveredTimescale
 
 // testVideoTrack is one bound video track that knows the channel's grid.
+// arrivalFor is the instant a tfdt denotes on a timeline whose origin is the
+// Unix epoch — which is the instant a conforming encoder delivers that fragment
+// at, and therefore the arrival these tests should hand the door.
+//
+// It exists because of #173: the door now refuses a *first* fragment whose tfdt
+// is nowhere near the arrival it came with, and a test that paired a fixed tfdt
+// with `time.Now()` was asserting a pairing no encoder produces. Using the
+// instant the tfdt itself names keeps each test's own subject — the conversion,
+// the position arithmetic, the sync-start rule — and makes none of them depend
+// on what day it is.
+func arrivalFor(tfdt, timescale int64) time.Time {
+	return time.Unix(tfdt/timescale, (tfdt%timescale)*int64(time.Second)/timescale).UTC()
+}
+
 func testVideoTrack(t *testing.T, grid int64) *cmafTrack {
 	t.Helper()
 	track := &cmafTrack{id: "v1080", grid: grid}
@@ -37,9 +51,15 @@ func testVideoTrack(t *testing.T, grid int64) *cmafTrack {
 func TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives(t *testing.T) {
 	track := testVideoTrack(t, testGridTicks)
 	arrival := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	// Positions counted from this arrival's own place on the grid rather than
+	// from zero, so the fragments are where an encoder feeding at that instant
+	// would put them (#173). The offsets, which are this test's subject, are
+	// untouched.
+	base := int64(wallclockTfdt(arrival, testGridTicks))
 
 	var units []api.MediaUnit
-	fragment := decodeTestFragment(t, testFragment(t, 1, uint64(testGridTicks), testVideoSamples(2, 3600), 48))
+	fragment := decodeTestFragment(t,
+		testFragment(t, 1, uint64(base+testGridTicks), testVideoSamples(2, 3600), 48))
 	if _, err := track.units(fragment, arrival, &units); err != nil {
 		t.Fatalf("an on-grid fragment at position 1: %v", err)
 	}
@@ -47,7 +67,7 @@ func TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives(t *tes
 	// One frame past position 2, which is what an encoder that fragments on its
 	// own GOP rather than on the channel's d produces.
 	offGrid := decodeTestFragment(t,
-		testFragment(t, 2, uint64(2*testGridTicks+3600), testVideoSamples(2, 3600), 48))
+		testFragment(t, 2, uint64(base+2*testGridTicks+3600), testVideoSamples(2, 3600), 48))
 	_, err := track.units(offGrid, arrival, &units)
 
 	var refused *errIngestRefused
@@ -116,22 +136,35 @@ func TestTheDoorAcceptsExactlyTheBoundariesTheAnchorCanPlace(t *testing.T) {
 		t.Fatalf("the channel's grid: %v", err)
 	}
 
-	for _, tfdt := range []int64{0, 3600, testGridTicks, testGridTicks + 1,
+	// **The offsets are measured from a wall-clock base rather than from zero**,
+	// and that is this test's property being kept rather than weakened. Since
+	// #173 the door also refuses a *first* fragment whose timeline is nowhere
+	// near this node's clock — a question `InheritedSegment` cannot answer,
+	// because a zero-based timeline is perfectly on the grid — so a table of
+	// zero-based tfdts would make the door refuse everything and the comparison
+	// below meaningless. The base is a whole number of positions, so every
+	// `tfdt % d` in the table is exactly what it was: the boundaries this test
+	// is about are unchanged, and only the epoch they are counted from is.
+	now := time.Now()
+	base := wallclockTfdt(now, testGridTicks)
+
+	for _, offset := range []int64{0, 3600, testGridTicks, testGridTicks + 1,
 		7 * testGridTicks, 7*testGridTicks - 3600} {
 
+		tfdt := int64(base) + offset
 		track := testVideoTrack(t, testGridTicks)
 		var units []api.MediaUnit
 		fragment := decodeTestFragment(t,
 			testFragment(t, 1, uint64(tfdt), testVideoSamples(1, 3600), 48))
-		_, doorErr := track.units(fragment, time.Now(), &units)
+		_, doorErr := track.units(fragment, now, &units)
 
 		_, anchorErr := timing.InheritTimeline(grid, api.MediaUnit{
 			TrackID: "v1080", DTS: tfdt, RandomAccess: true,
 		}, deliveredTimescale)
 
 		if (doorErr == nil) != (anchorErr == nil) {
-			t.Errorf("tfdt %d: the door says %v and the anchor says %v; the two must agree "+
-				"about which boundaries are placeable", tfdt, doorErr, anchorErr)
+			t.Errorf("tfdt %d (offset %d): the door says %v and the anchor says %v; the two "+
+				"must agree about which boundaries are placeable", tfdt, offset, doorErr, anchorErr)
 		}
 	}
 }
@@ -150,7 +183,8 @@ func TestAFragmentWhoseFirstSampleIsNotASyncSampleIsRefusedOnAVideoTrack(t *test
 
 	var units []api.MediaUnit
 	_, err := track.units(
-		decodeTestFragment(t, testFragment(t, 1, uint64(testGridTicks), samples, 48)), time.Now(), &units)
+		decodeTestFragment(t, testFragment(t, 1, uint64(testGridTicks), samples, 48)),
+		arrivalFor(testGridTicks, deliveredTimescale), &units)
 
 	var refused *errIngestRefused
 	if !errors.As(err, &refused) {
@@ -191,7 +225,7 @@ func TestAnAudioFragmentIsNeverHeldToTheGrid(t *testing.T) {
 	var units []api.MediaUnit
 	if _, err := track.units(
 		decodeTestFragment(t, testFragment(t, 1, frames*1024, testVideoSamples(2, 1024), 48)),
-		time.Now(), &units,
+		arrivalFor(int64(frames*1024), 48000), &units,
 	); err != nil {
 		t.Fatalf("an audio fragment between two grid positions was refused: %v", err)
 	}
@@ -215,7 +249,8 @@ func TestAnAudioFragmentIsNotHeldToTheSyncStartRule(t *testing.T) {
 	var units []api.MediaUnit
 	// 48 kHz: position 2 is 2 × 96000 audio ticks.
 	if _, err := track.units(
-		decodeTestFragment(t, testFragment(t, 1, 2*96000, samples, 48)), time.Now(), &units,
+		decodeTestFragment(t, testFragment(t, 1, 2*96000, samples, 48)),
+		arrivalFor(2*96000, 48000), &units,
 	); err != nil {
 		t.Fatalf("an audio fragment whose first frame is marked non-sync: %v", err)
 	}
@@ -317,7 +352,7 @@ func TestAWallClockDerivedTfdtIsAcceptedAndConvertsExactly(t *testing.T) {
 	var units []api.MediaUnit
 	if _, err := video.units(
 		decodeTestFragment(t, testFragment(t, 1, videoTfdt, testVideoSamples(2, 3600), 48)),
-		time.Now(), &units,
+		arrivalFor(videoTfdt, deliveredTimescale), &units,
 	); err != nil {
 		t.Fatalf("a wall-clock-derived video tfdt was refused: %v", err)
 	}
@@ -334,7 +369,7 @@ func TestAWallClockDerivedTfdtIsAcceptedAndConvertsExactly(t *testing.T) {
 	units = nil
 	if _, err := audio.units(
 		decodeTestFragment(t, testFragment(t, 1, audioTfdt, testVideoSamples(2, 1024), 48)),
-		time.Now(), &units,
+		arrivalFor(audioTfdt, 48000), &units,
 	); err != nil {
 		t.Fatalf("a wall-clock-derived audio tfdt was refused: %v", err)
 	}

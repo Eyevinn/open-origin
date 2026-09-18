@@ -208,8 +208,10 @@ func TestTheShortestAcceptedSoakWindowStillFitsTwoWholeCyclesAndAnAdoption(t *te
 // the tolerance.
 type rssSettleTracker struct {
 	anchor  float64
+	first   float64
 	peak    float64
 	flat    int
+	moves   int
 	started bool
 }
 
@@ -217,11 +219,12 @@ type rssSettleTracker struct {
 func (s *rssSettleTracker) observe(rss float64) bool {
 	s.peak = max(s.peak, rss)
 	if !s.started {
-		s.anchor, s.started = rss, true
+		s.anchor, s.first, s.started = rss, rss, true
 		return false
 	}
 	if rss > s.anchor*(1+scaleSettleTolerance) {
 		s.anchor, s.flat = rss, 0
+		s.moves++
 		return false
 	}
 	s.flat++
@@ -237,7 +240,8 @@ func (s *rssSettleTracker) observe(rss float64) bool {
 
 // record is what the lane writes into its report.
 func (s *rssSettleTracker) record(settled bool, rss float64, waited time.Duration) settledRSS {
-	return settledRSS{Settled: settled, RSSMB: rss, PeakMB: s.peak, FlatSteps: s.flat,
+	return settledRSS{Settled: settled, RSSMB: rss, PeakMB: s.peak, FirstMB: s.first,
+		AnchorMoves: s.moves, FlatSteps: s.flat,
 		FlatStepsRequired: scaleSettleFlatSteps, PlateauStepsRequired: scaleSettlePlateauSteps,
 		StepSeconds: scaleSettleStep.Seconds(), WaitedSeconds: waited.Round(time.Second).Seconds()}
 }
@@ -285,6 +289,67 @@ func TestAFillWithAPlateauInItIsNotASettledProcess(t *testing.T) {
 	got := tracker.record(true, 280, 90*time.Second)
 	if !got.Settled || got.FlatSteps != scaleSettleFlatSteps || got.WaitedSeconds != 90 || got.PeakMB != 294 {
 		t.Errorf("the record reads %+v", got)
+	}
+}
+
+// TestAnUnsettledCreepAndAnUnsettledPlateauAreTheSameRecordUntilTheMovementIsIn
+// is #183, replayed: the two shapes a wait can end on without settling, and the
+// fields that tell them apart.
+//
+// The first is the one-channel CMAF-Ingest arm as measured on 2026-09-17 —
+// 39.0 MB at the first reading, 44.9 four minutes later, the tolerance anchor
+// moving four times on the way — and the second is a process that has stopped
+// and is sitting at its high-water mark. Every field the record carried before
+// #183 reads identically for the two: the same current reading, the same peak,
+// the same count of consecutive flat steps, the same false verdict. That is how
+// an arm's report came to be read as a flat process wrongly refused, when what
+// it described was one that had grown six megabytes while the wait watched.
+//
+// The fixture asserts the ambiguity first and the answer second, because a
+// fixture whose two series happened to differ somewhere else would prove
+// nothing about the fields that were added.
+func TestAnUnsettledCreepAndAnUnsettledPlateauAreTheSameRecordUntilTheMovementIsIn(t *testing.T) {
+	// The measured arm, through the last anchor move, and then flat.
+	creep := []float64{39.031, 39.969, 41.438, 44.000, 44.078, 44.547, 44.594, 44.656, 44.656,
+		44.703, 44.703, 44.703, 44.703, 44.734, 44.812, 44.859, 44.859, 44.906}
+	flats := make([]float64, 21)
+	for i := range flats {
+		flats[i] = 45.1
+	}
+
+	var climbing rssSettleTracker
+	for _, rss := range append(append([]float64{}, creep...), flats...) {
+		if climbing.observe(rss) {
+			t.Fatalf("the creep settled at %.3f MB; it crosses the tolerance too often to reach %d flat steps",
+				rss, scaleSettlePlateauSteps)
+		}
+	}
+	var holding rssSettleTracker
+	for _, rss := range append([]float64{44.9}, flats...) {
+		if holding.observe(rss) {
+			t.Fatalf("the plateau settled at %.3f MB after fewer than %d flat steps", rss, scaleSettlePlateauSteps)
+		}
+	}
+
+	crept := climbing.record(false, 45.1, scaleSettleCap)
+	held := holding.record(false, 45.1, scaleSettleCap)
+
+	if crept.Settled != held.Settled || crept.RSSMB != held.RSSMB || crept.PeakMB != held.PeakMB ||
+		crept.FlatSteps != held.FlatSteps {
+		t.Fatalf("the two series no longer read alike on the fields that used to be all there was "+
+			"(%+v against %+v); the fixture has drifted and proves nothing about what was added", crept, held)
+	}
+	if held.AnchorMoves != 0 {
+		t.Errorf("a process that never left the tolerance moved the anchor %d times", held.AnchorMoves)
+	}
+	if crept.AnchorMoves < 4 {
+		t.Errorf("the measured creep crossed the tolerance four times and the record says %d", crept.AnchorMoves)
+	}
+	if grew := crept.RSSMB - crept.FirstMB; grew < 6 {
+		t.Errorf("the measured creep grew %.1f MB over the wait and the record says %.1f", 45.1-39.031, grew)
+	}
+	if grew := held.RSSMB - held.FirstMB; grew > 0.5 {
+		t.Errorf("a process that had stopped is recorded as having grown %.1f MB over the wait", grew)
 	}
 }
 
@@ -390,6 +455,21 @@ type settledRSS struct {
 	// apart and the equality on its own is not.
 	RSSMB  float64 `json:"rssMB"`
 	PeakMB float64 `json:"peakMB"`
+
+	// FirstMB is the reading this wait started from and AnchorMoves how many
+	// times the tolerance anchor had to move, and they are here because the two
+	// fields above cannot say what an unsettled run did (#183).
+	//
+	// A process that creeps upward reads RSSMB == PeakMB at every step, exactly
+	// as a process sitting still at its high-water mark does, so an unsettled
+	// record showing "45.1 MB against a 45.1 MB peak" was read as a flat
+	// process wrongly reported -- when what it described was one that had
+	// climbed 6 MB since the wait began, crossing the tolerance often enough
+	// that six consecutive minutes inside it never happened. FirstMB says how
+	// far the process moved over the whole wait; AnchorMoves says how many
+	// times that movement was large enough to restart the count.
+	FirstMB     float64 `json:"firstMB"`
+	AnchorMoves int     `json:"anchorMoves"`
 
 	// FlatSteps is how many consecutive steps came in inside the tolerance, and
 	// the two Required fields are the two runs that end the wait: FlatSteps

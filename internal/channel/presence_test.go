@@ -2,6 +2,7 @@ package channel
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -37,7 +38,7 @@ func newFillProbe(t *testing.T) *fillProbe {
 		{id: "v1", kind: kindOf("video"), timescale: timing.VideoTimescale},
 		{id: "a1", kind: kindOf("audio"), timescale: timing.AudioTimescale},
 	}
-	probe := &fillProbe{t: t, clock: clock, report: report, presence: newPresence(report, tracks, nil, nil, clock.Now())}
+	probe := &fillProbe{t: t, clock: clock, report: report, presence: newPresence(report, tracks, nil, nil, clock.Now(), false)}
 	probe.saw("v1", "a1")
 	return probe
 }
@@ -53,9 +54,18 @@ func (p *fillProbe) saw(tracks ...api.TrackID) {
 }
 
 // starve moves the clock past the silence threshold and applies it.
+//
+// On the sink's own cadence and not in one jump, because the absolute clause
+// reads the polls and not only the clock: a track delivered to since the
+// previous poll is producing whatever its arrival stamps say (presence.delivered,
+// #185), so a probe that advanced a whole segment and polled once would be
+// asking the first poll after a delivery for a verdict the sink asks the second
+// one for.
 func (p *fillProbe) starve() {
-	p.clock.Advance(sinkSegment)
-	p.presence.checkStarvation(p.clock.Now(), sinkSegment-pollStep)
+	for elapsed := time.Duration(0); elapsed < sinkSegment; elapsed += pollStep {
+		p.clock.Advance(pollStep)
+		p.presence.checkStarvation(p.clock.Now(), sinkSegment-pollStep)
+	}
 }
 
 func (p *fillProbe) fill(tracks ...api.TrackID) {
