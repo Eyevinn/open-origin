@@ -268,7 +268,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		},
 	})
 
-	origin, err := newOrigin(segments, events, clock, configs, slates, metrics)
+	origin, err := newOrigin(segments, events, clock, configs, slates, metrics, logger)
 	if err != nil {
 		return err
 	}
@@ -1504,7 +1504,8 @@ func announceUnserved(door output.IngestDoor, transport string, logger *slog.Log
 }
 
 func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Clock,
-	configs *config.Store, slates *channel.Slates, metrics *monitor.Metrics) (*output.Origin, error) {
+	configs *config.Store, slates *channel.Slates, metrics *monitor.Metrics,
+	logger *slog.Logger) (*output.Origin, error) {
 
 	return output.NewOrigin(output.OriginOptions{
 		Store:    segments,
@@ -1513,6 +1514,7 @@ func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock t
 		Window:   channelWindow(configs),
 		Slate:    channelSlate(configs, slates),
 		Metrics:  metrics,
+		Logger:   logger,
 	})
 }
 

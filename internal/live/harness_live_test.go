@@ -561,7 +561,15 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	// The two SRT shapes, and they are separate booleans rather than one
 	// because the *direction* decides which side binds and therefore which side
 	// has to start first (see startSRTFeed).
-	h.srtListener = template == "srt"
+	//
+	// The cold-start door scenario is a listener too, and it is named here
+	// rather than given a flag of its own because everything the flag decides
+	// is true of it verbatim: the node binds the socket, so the passphrase file
+	// has to be on disk before the node starts, no PTS tap has a leg to sit on,
+	// and nothing can be dialled until the node is up. What it does *not* share
+	// is the feeder, which is why it is startColdStartSRTFeed that the scenario
+	// calls rather than startSRTFeed.
+	h.srtListener = template == "srt" || template == "cold-start-srt"
 	h.srtCaller = template == "srt-caller"
 	// Enhanced RTMP has one shape and not two: a publisher always dials, so
 	// the node is always the side that binds and the feed always starts after
@@ -1480,15 +1488,60 @@ func (h *Harness) restoreSRTFeed() time.Time {
 // parameter sets is still fillable (#111).
 func (h *Harness) startColdStartFeed(size string, rate int) time.Time {
 	h.t.Helper()
+	h.feed = startProcess(h.t, "ffmpeg cold-start", "ffmpeg",
+		h.coldStartFeedArgs(size, rate,
+			fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayHi))...)
+	return h.waitForColdStartFeed()
+}
+
+// startColdStartSRTFeed is startColdStartFeed through a door: the same encoder,
+// the same size and rate, dialling the node's own SRT listener as a caller with
+// the streamid that routes it to the channel's one input.
+//
+// It is a second starter rather than a URL argument to the first because the
+// door has to be observed before anything is dialled at it — startSRTFeed's own
+// reason, and the same wait: the node logs the address its door actually took,
+// and that line is proof the socket exists where the ~2 s a person would allow
+// is a guess.
+//
+// What it does **not** share with startSRTFeed is the feed itself, and that is
+// the point of it. That feeder is the ladder's 640x360 encode; a cold-start
+// channel's feed has to match a declaration, so the size and the rate are the
+// caller's for startColdStartFeed's stated reason (#77) and the two arms of the
+// cold-start lane then differ by their transport and by nothing else.
+func (h *Harness) startColdStartSRTFeed(size string, rate int) time.Time {
+	h.t.Helper()
+	h.WaitFor(15*time.Second, "the node's srt door to name the address it bound", func() (bool, string, error) {
+		log := processText(h.node)
+		return strings.Contains(log, fmt.Sprintf("srt=127.0.0.1:%d", h.ports.SRT)), log, nil
+	})
+	h.feed = startProcess(h.t, "ffmpeg cold-start srt-caller", "ffmpeg",
+		h.coldStartFeedArgs(size, rate,
+			fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&latency=120000&streamid=%s&passphrase=%s&pkt_size=1316",
+				h.ports.SRT, srtLaneStreamID, srtLanePassphrase))...)
+	return h.waitForColdStartFeed()
+}
+
+// coldStartFeedArgs is the one ffmpeg command both cold-start feeders use,
+// differing only in the URL — srtFeedArgs' arrangement, for srtFeedArgs'
+// reason: what makes the two arms comparable is that the bytes are the same,
+// and two commands maintained side by side would eventually not be.
+//
+// `-f mpegts` before the output URL on both, because the SRT side cannot infer
+// a container for a connection it has not made yet and a set that carried it
+// only there would be a set with a gotcha in it.
+func (h *Harness) coldStartFeedArgs(size string, rate int, url string) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-re",
 		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%s:rate=%d", size, rate),
 		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
 		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
 	args = append(args, h.videoEncoder()...)
-	args = append(args, "-c:a", "aac", "-b:a", "128k", "-ac", "1", "-f", "mpegts",
-		fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayHi),
-		"-progress", "pipe:1", "-nostats")
-	h.feed = startProcess(h.t, "ffmpeg cold-start", "ffmpeg", args...)
+	return append(args, "-c:a", "aac", "-b:a", "128k", "-ac", "1", "-f", "mpegts",
+		url, "-progress", "pipe:1", "-nostats")
+}
+
+func (h *Harness) waitForColdStartFeed() time.Time {
+	h.t.Helper()
 	h.WaitFor(20*time.Second, "cold-start feed progress", func() (bool, string, error) {
 		log := processText(h.feed)
 		return strings.Contains(log, "frame="), log, nil

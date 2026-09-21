@@ -1631,7 +1631,10 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 		// not the clock reading at which the verdict was reached. They differ by
 		// however long the evidence took to corroborate, and the log has to name
 		// where the content actually changed — a follower replaying these rows
-		// derives its own timing lock from them.
+		// derives its own timing lock from them. The writer floors the *stamp*
+		// on the rows at the instant its Configuration opened (a re-anchor in
+		// the first cell snaps to before it, #222); the Anchor carried here is
+		// what says where the content changed, and it is passed through as is.
 		At: anchor.At,
 	})
 	if err != nil {

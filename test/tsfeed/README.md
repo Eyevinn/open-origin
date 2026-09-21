@@ -49,7 +49,7 @@ more here than variety, because whether a burst kills a channel turns out to dep
 times it happens to flip one field.
 
 `--duration` scales every phase proportionally, including the clean recovery periods at both ends.
-The ordinary live check keeps the original 48-second schedule. The dedicated soak defaults to a
+The ordinary live check keeps the committed 52-second schedule. The dedicated soak defaults to a
 real two-hour window and derives the Go test timeout from the same knob:
 
 ```bash
@@ -71,6 +71,7 @@ bounded reorder window; `hack/live/rtp.cue.tmpl` is the committed live topology 
 |---|---|
 | `clean` | nothing — the phase that proves recovery |
 | `bitflip` | payload bits only: valid TS framing, rotten elementary stream |
+| `pts` | one high bit of a PES header's PTS, framing and header intact — the one damage that passes the demuxer, so the timing stage and the packager see a corrupt timestamp rather than a dropped packet |
 | `syncloss` | the 0x47 sync byte |
 | `header` | PID, PUSI, scrambling control, adaptation field control, continuity counter |
 | `truncate` | cuts the datagram short at a random offset |

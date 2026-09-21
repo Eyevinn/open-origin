@@ -79,6 +79,23 @@ Because the switch does not flush, it becomes visible only after the already-buf
 drain. Expect a forced switch to render within the buffer depth — two to three segments at the
 default — rather than within one segment duration.
 
+**Read `decoded`, not `manifest`, for what is on screen.** Each stat line carries two sizes. The
+rung label (`manifest 1080p`) is the ladder as the player read it at load — hls.js never reloads the
+multivariant playlist during live playback and dash.js's representation list is read once — so after
+a reconfiguration it goes on naming a rung that no longer exists. `decoded 1280x720` is
+`videoWidth × videoHeight`, what the decoder is producing now, and the log gets a `decoded size ->`
+line at the instant it changes (#224). The same two fields are on
+`window.fluxpackrHarness.snapshot()` as `decodedWidth`/`decodedHeight`, and `drive.mjs`'s
+reconfiguration verdict reads them for the same reason (below).
+
+**After a packager restart, hard-reload the page before the next scenario.** The origin comes back
+with an empty live playlist for a moment, hls.js and dash.js both treat that as fatal and never
+retry (#115 — reproduced, unchanged by decision; user guide §9.3), so both MSE players on this page
+are dead until reloaded. Safari's native engine on `native.html` recovers on its own.
+
+`serve.py --verbose` prefixes every proxied request with a UTC timestamp to the millisecond, the
+way the node stamps its own log, so a fetch can be placed against the channel's timeline.
+
 ## The precondition all three driven lanes share
 
 `make conformance`, `make player-check`/`make player-diagnose` and `make safari-check` measure an
@@ -304,13 +321,21 @@ retired it), but so the "was this player already stable before the boundary" evi
 attempt is honest rather than caught mid-startup. Either way the precondition is checked and recorded,
 never assumed.
 
+**`reconfiguration` asks for a ladder whose heights are all different from the starting one** —
+`534x300 / 426x240 / 256x144` against the harness's `640x360 / 480x270 / 320x180`. Until 2026-09-21 it
+asked for the starting sizes themselves, so the mutation was an encoder restart at the same format and
+"decoding a rendition from the new ladder" was true of any height. The recovery verdict reads the
+**decoded** height (`renderedHeightOf`), not the manifest's rung label, because the label is stale
+across exactly this boundary: the first attempt of a run records hls.js decoding 300 lines while its
+label still reads 360p (#224). Later attempts load a fresh page and the two agree again.
+
 | Action | Method + path | Request body | Success response | Maps to |
 |---|---|---|---|---|
 | `cut-rendition` | `POST /actions/cut-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "cut-rendition", "rendition": "lo"}` | `h.cutLeg("lo")` |
 | `restore-rendition` | `POST /actions/restore-rendition` | `{"rendition": "lo"}` | `200 {"ok": true, "action": "restore-rendition", "rendition": "lo"}` | `h.restoreLeg("lo")` |
 | `stop-encoder` | `POST /actions/stop-encoder` | `{}` | `200 {"ok": true, "action": "stop-encoder"}` | `h.stopFeed()` |
 | `restart-encoder` | `POST /actions/restart-encoder` | `{}` | `200 {"ok": true, "action": "restart-encoder"}` | `h.restartFeed()` |
-| `reconfigure-encoder` | `POST /actions/reconfigure-encoder` | `{"sizes": {"hi": "640x360", "mid": "480x270", "lo": "320x180"}}` | `200 {"ok": true, "action": "reconfigure-encoder", "sizes": {...}}` | `h.startFeedWithSizes(hi, mid, lo)` |
+| `reconfigure-encoder` | `POST /actions/reconfigure-encoder` | `{"sizes": {"hi": "534x300", "mid": "426x240", "lo": "256x144"}}` | `200 {"ok": true, "action": "reconfigure-encoder", "sizes": {...}}` | `h.startFeedWithSizes(hi, mid, lo)` |
 | `leg-map` | `GET /leg-map` | — | `200 {"hi": 1080, "mid": 720, "lo": 540}` | reports the *encoded height* each leg name actually feeds |
 
 `kill-rendition` always cuts the `lo` leg — the one leg the composed control server implements.

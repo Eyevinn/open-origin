@@ -85,14 +85,16 @@ var deliberatelyZero = map[string]string{
 		"served.",
 	"packager.Options.Logger": "nil discards, and there is nothing here to discard from: the one " +
 		"thing internal/packager logs is a unit arriving for a position at or below the one " +
-		"already open, and this packager is handed one position's units in order. The Origin " +
-		"holds no logger to wire even if there were.",
+		"already open, and this packager is handed one position's units in order. The Origin's " +
+		"own logger names manifests it could not project (#222), which is not this packager's " +
+		"business.",
 
 	// --- Origin (origin.go) --------------------------------------------------
 
 	"Origin.handler": "assigned below the literal, as `origin.handler = router`, because the routes " +
 		"are registered against methods of the struct being built. It is here because the walk " +
 		"sees composite literals only (testsupport.Wiring's header).",
+	"Origin.mu": "a sync.Mutex's zero value is an unlocked mutex.",
 
 	// --- Writer (writer.go): one Configuration's writes ----------------------
 

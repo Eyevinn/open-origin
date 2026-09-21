@@ -71,6 +71,24 @@ function buffered(video) {
   return (b.end(b.length - 1) - video.currentTime).toFixed(1);
 }
 
+// The size the decoder is actually producing. It is the one label on this page
+// that follows a format change: both players read their rung table from the
+// manifest once at load and hls.js never reloads the multivariant playlist
+// during live playback, so after a reconfiguration the rung label goes on
+// saying what the ladder *was* (#224 — a 1080p label through a 1080 -> 720 ->
+// 900 change, while the proxy log showed the new Configuration's segments
+// being fetched). videoWidth/videoHeight are what is on screen, now.
+function decoded(video) {
+  return video.videoWidth ? `${video.videoWidth}x${video.videoHeight}` : '—';
+}
+
+// The video element fires `resize` when the decoded size changes, which is the
+// instant a reconfiguration becomes visible to a viewer; logged so the moment
+// is on the page's own clock next to the switches and the stalls.
+function logDecodedSize(video, log) {
+  video.addEventListener('resize', () => log(`decoded size -> ${decoded(video)}`));
+}
+
 /* ---------- HLS ---------- */
 // window.fluxpackrHarness reads these two refs after the IIFE returns; a
 // player that never loaded (unsupported browser) leaves hlsState.unsupported
@@ -82,6 +100,7 @@ let hlsState = null;
   const log = logger('log-hls');
   const stat = document.getElementById('stat-hls');
   const stalls = instrument(video, log);
+  logDecodedSize(video, log);
   // Counted separately from `stalls.error`: every ERROR is logged, but only a
   // fatal one means the player gave up, which is the fact a scenario asserts.
   const fatal = { count: 0 };
@@ -128,7 +147,7 @@ let hlsState = null;
   setInterval(() => {
     const l = hls.levels && hls.levels[hls.currentLevel];
     stat.textContent = `level ${hls.currentLevel}${hls.autoLevelEnabled ? ' (auto)' : ' (forced)'}`
-      + ` ${l ? l.height + 'p' : '—'}  buffer ${buffered(video)}s`
+      + ` manifest ${l ? l.height + 'p' : '—'}  decoded ${decoded(video)}  buffer ${buffered(video)}s`
       + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`
       + ` fatal ${fatal.count}`;
   }, 1000);
@@ -143,6 +162,7 @@ let dashState = null;
   const log = logger('log-dash');
   const stat = document.getElementById('stat-dash');
   const stalls = instrument(video, log);
+  logDecodedSize(video, log);
   // dash.js's ERROR event carries no fatal flag the way hls.js's does;
   // PLAYBACK_ERROR is the video element actually giving up, so that is what
   // is counted as fatal here.
@@ -195,7 +215,7 @@ let dashState = null;
       const list = player.getBitrateInfoListFor('video') || [];
       h = list[q] ? list[q].height + 'p' : '—';
     } catch (_) { /* before init */ }
-    stat.textContent = `quality ${q} ${h}  buffer ${buffered(video)}s`
+    stat.textContent = `quality ${q} manifest ${h}  decoded ${decoded(video)}  buffer ${buffered(video)}s`
       + `  waiting ${stalls.waiting} stalled ${stalls.stalled} error ${stalls.error}`
       + ` fatal ${fatal.count}`;
   }, 1000);
@@ -224,6 +244,8 @@ function hlsSnapshot() {
     levelHeight: level ? level.height : null,
     levels: (hls.levels || []).map(l => ({ height: l.height, bitrate: l.bitrate })),
     auto: hls.autoLevelEnabled,
+    decodedWidth: video.videoWidth,
+    decodedHeight: video.videoHeight,
     currentTime: video.currentTime,
     playbackRate: video.playbackRate,
     bufferAhead: Number(buffered(video)),
@@ -256,6 +278,8 @@ function dashSnapshot() {
     qualityHeight: height,
     qualities: list,
     auto,
+    decodedWidth: video.videoWidth,
+    decodedHeight: video.videoHeight,
     currentTime: video.currentTime,
     playbackRate: video.playbackRate,
     bufferAhead: Number(buffered(video)),

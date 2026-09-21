@@ -58,7 +58,7 @@ func TestANodeStartedFromAConfigFileServesAPastFillerSpan(t *testing.T) {
 
 	origin, err := newOrigin(store.NewMemory(store.Options{}), events,
 		timing.NewScriptedClock(spanEpoch.Add(30*time.Second)),
-		configs, channel.NewSlates(nil), nil)
+		configs, channel.NewSlates(nil), nil, nil)
 	if err != nil {
 		t.Fatalf("newOrigin: %v", err)
 	}

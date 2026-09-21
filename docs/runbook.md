@@ -396,6 +396,25 @@ came back into — so an always-on channel ticketed here once per outage with no
 nothing to do. A position the fill wrote is now the fill's and the returning media for it is dropped
 (user guide, section 6.1), so a count here means what the paragraph above says.
 
+**What it is not either: damage on the wire.** A datagram that is not a whole number of transport
+packets, a sync byte that is not `0x47`, a PSI section whose CRC does not match, a payload the
+demuxer cannot read — everything the committed corruption plan (`hack/tsfeed/corruption-plan.txt`)
+does to bytes except its `pts` phase — is dropped at the ingest→demux edge before anything
+downstream sees a unit, and counted on `fluxpackr_dropped_units_total{edge="ingest-demux"}`, which
+[A10](#a10-sustained-ingest-loss) reads. Measured on 2026-09-21: the plan's eight wire-shaped phases
+moved that series by 1759 and this one not at all, over UDP and through an SRT relay alike (#223).
+This counter is the **store** refusing a span, and the store is the last line, not the first. A
+timestamp damaged inside a well-formed PES header — the plan's `pts` phase, or an encoder's own
+fault — passes the demuxer, and is then refused by the timing stage's plausibility clamp if it
+stepped far ([A8](#a8-implausible-timestamps)) or by the packager's settled-position guard if it
+stepped back a few seconds: `packager: refusing a unit for a position already settled`, a WARN and
+no counter, because the same guard refuses a retired encoder's trailing audio at a resolution change
+(#186) and a counter there would ticket here on healthy operation. What reaches this counter is a
+unit for the position the packager has *open* whose bytes the store already holds — under the plan,
+only when the deadline backstop's re-arm admits a stepped-back unit — three runs in seven. So during an
+input fault read A10 first and A8 second; a flat A7 while those climb is the layering doing its job,
+not corruption going uncounted.
+
 **Why 15 m.** Long enough that a single burst of corruption produces one alert rather than three.
 
 **What to do.** Look at the source. This and [A8](#a8-implausible-timestamps) are the same reading
@@ -417,6 +436,17 @@ run is what the counter shows: when the timing stage refuses a corroborated run 
 in it, so a real event — one ladder leg whose encoder restarted alone, its units mapping onto grid
 positions this Configuration has already written — is tens of units, not one. Ten in fifteen minutes
 sits above the single-packet noise floor and below anything that could be called a run.
+
+**What it is not: damage on the wire.** As for [A7](#a7-spans-the-archive-refused): a packet the
+demuxer cannot read never reaches the timing stage, so a lost sync byte, a torn datagram or a damaged
+header is a unit on `fluxpackr_dropped_units_total{edge="ingest-demux"}` ([A10](#a10-sustained-ingest-loss))
+and nothing here. This counter is the stage refusing a unit whose framing was intact and whose
+timestamp was not. The committed plan's `pts` phase produces exactly that — 14 units a run, the same
+14 in seven runs on 2026-09-21; its `bitflip` phase, whose flips land where they land, produced one
+such unit on 2026-09-07 and none on 2026-09-21 under the same seed (#223) — which is why the plan
+carries `pts` and this rule is not measured by `bitflip`. A timestamp that steps *back* by a few
+seconds is not here either: it is inside the clamp's tolerance and is refused one layer down by the
+packager's settled-position guard, as a WARN line with no counter (see A7 for why).
 
 **What to do.** Identify the track. A single leg is the common shape, and it means that leg's encoder
 restarted without the others; the leg produces nothing until it re-anchors, which shows as `DEGRADED`
@@ -1173,7 +1203,12 @@ three groups that want three different responses.
 count here is the bound doing its job. Every one of them is off until it is configured, so a
 non-zero count means somebody chose a number: check it is still the right number before blaming the
 source. `attempts` is the one to read first on a door that has just gone quiet, because a source
-reconnecting in a loop refuses itself faster than it can be admitted.
+reconnecting in a loop refuses itself faster than it can be admitted — and that includes your own
+encoder. A door counts every attempt it admits, from whoever, and a legitimate source that flaps is
+refused exactly as a stranger is; the bound is doing what it was set to do, so the fix is the
+encoder's uplink or a larger number, not a suspicion about the door. The window is a rolling minute
+over the attempts that were *admitted*, so a refused source stays refused until the oldest of those
+ages out, however long it goes on trying.
 
 **The codec and format refusals** are a conversation with whoever runs the encoder rather than a
 change here. Two reasons draw one distinction, and **each of them means the same thing at every door

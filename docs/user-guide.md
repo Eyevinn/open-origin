@@ -79,7 +79,13 @@ Inside that scope, the pipeline is real and verified.
     fragment refused.
   All three doors are behind one shared limiter — connections per door, connection attempts per
   source per minute, bytes per second per connection — every bound off until you set it and every
-  refusal counted. `examples/contribution-doors.cue` is the three of them side by side.
+  refusal counted. **A door counts every attempt, your own encoder's included, and refuses a source
+  that reconnects too often**: the handshake is what `attemptsPerMinute` protects and a friendly one
+  costs this node exactly what a hostile one does, so an encoder flapping its connection is refused
+  like anything else — the intended outcome, not a defect. Size the bound above what your own
+  encoders do when they are having a bad day; a source that is being refused stays refused until its
+  oldest admitted attempt is a minute old. `examples/contribution-doors.cue` is the three of them
+  side by side.
   Input parsing is fuzzed and hardened on every path — a corrupted feed logs and degrades, it never
   crashes the process.
 - **Hot/standby input redundancy** on any transport: two inputs on one channel, the standby
@@ -538,6 +544,22 @@ disconnect to the instant `fluxpackr_channel_state{state="FILLER"}` was observed
 51.19, 51.59, 66.08 and 75.54 ms**, against a `lossTimeout` of 10 s on the same channel. The spread
 is the scrape interval rather than a threshold being approached. Plan the `lossTimeout` on these
 transports as the backstop it now is, not as the detector.
+
+**And on SRT that backstop has a ceiling you did not set.** The one outage a closed connection
+cannot report is a caller that holds its connection open and goes silent — but SRT has a patience of
+its own: the listening side drops a peer it has heard nothing at all from for **5 s**, and any
+packet resets that, keepalives included. A *frozen* encoder sends no keepalives either, so it is
+dropped at that timeout and arrives as an ordinary reported disconnect. Measured by freezing an SRT
+caller with SIGSTOP, three runs each: on `lossTimeout: "10s"` the channel filled **5.01, 4.99 and
+5.00 s** after the freeze, each of them within milliseconds of the transport's own report and none
+of them anywhere near the ten seconds the document asked for; on `"3s"` on the same channel it
+filled **3.19, 3.30 and 3.30 s** after the freeze with nothing reported at all. So a `lossTimeout`
+below 5 s governs a silent SRT caller and one above it never does. One subtlety if you are choosing
+a number near that line: a starvation fill is decided on the channel's own tick, which runs twice
+per segment, so it lands anywhere between `lossTimeout` and `lossTimeout` plus half a segment — the
+derived `2·d` on a 2 s grid therefore fills between 4 and 5 s (measured 4.19, 4.30, 4.19, 4.80) and
+which of the two clocks ended the outage is a coin toss. The outage is the same length either way;
+it is only the reason in the log that changes.
 
 **A wedged CMAF-Ingest encoder is the exception, and it is slower than the others on purpose.** A
 CMAF-Ingest publisher holding its POST open and sending nothing is the one case the report above
@@ -1095,7 +1117,7 @@ but a damaged SPS. That is neither a panic nor a restart nor a lost window, so t
 but it is the path by which corrupt input reaches the *manifest* rather than only the counters.
 
 **Tests.** Live: `TestACommittedCorruptionPlanNeverRestartsTheChannel`
-(`internal/live/corruption_live_test.go`). The ordinary lane uses the 48-second committed shape;
+(`internal/live/corruption_live_test.go`). The ordinary lane uses the 52-second committed shape;
 `make live-corruption-soak LIVE_CORRUPTION_SOAK_SECONDS=7200` proportionally stretches that same
 shape, including both clean recovery phases, and gives `go test` the matching deadline. No player
 test — this scenario is about the origin staying up, not about playback.

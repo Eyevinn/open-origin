@@ -1,0 +1,79 @@
+// Runtime media scratch: @SEGDIR@
+//
+// `cold-start-avc.cue.tmpl`'s channel, declaration for declaration, behind an
+// SRT listener-mode door — and the door is the whole reason it is a second
+// template.
+//
+// # The counter-case it exists for
+//
+// A `startPolicy: "strict"` channel whose publisher is not connected within the
+// ten-second start deadline **fails, closes its branch, and withdraws its route
+// from the door**; every later publish on that key is then refused for as long
+// as the node runs, with no restart counter moving and the door still accepting
+// connections (#168, `docs/runbook.md`, "`route` means the connection reached a
+// door with no input waiting for it"). That is the start-policy contract rather
+// than a defect, and it is what
+// `docs/internal/scenario-walkthrough-record.md`'s SRT section warns a person
+// to delete or feed the unfed channels over.
+//
+// Cold start is documented as the answer to it (`docs/user-guide.md` §6.5): a
+// channel that declares its whole format never reaches the start deadline at
+// all, because `decideOnDeadline` asks the cold-start question first and opens
+// the declared Configuration instead. `startPolicy` below is therefore written
+// out as `"strict"` — which is also the default — so that the contrast is in
+// this file and not in a reader's memory: the policy is the strict one, and the
+// declaration three lines below is the only thing keeping the route alive.
+//
+// Take the declaration away and this becomes the failing channel #168 is about,
+// which is exactly the mutation the lane is proved against.
+//
+// # What differs from the UDP template
+//
+// The transport and nothing else. The tracks, the rate, the sizes, the grid and
+// the window are `cold-start-avc.cue.tmpl`'s, because the lane runs both arms
+// through one set of assertions and anything else that differed between them
+// would be a second variable in the same measurement.
+//
+// The door carries a pre-shared key for `srt.cue.tmpl`'s reason: SRT's
+// encryption *is* its admission rule, so an unencrypted lane would leave the
+// only path an operator uses unmeasured, and it gives OPS-5 something to grep
+// for. A file reference and not an environment one because the harness writes
+// it beside the rendered document, and a `t.Setenv` cannot be used by a
+// scenario that calls `t.Parallel`.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	srt: {
+		host: "127.0.0.1", port: @SRT_PORT@
+		passphraseRef: file: @SEGDIR@ + "/srt-passphrase"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	frameRate: "25"
+	inputs: {
+		hi: {
+			address: {
+				// The streamid is the whole of what routes a connection here:
+				// it parses to one channel and one input and is matched
+				// exactly, so "ladder/hi" reaches this input and nothing else
+				// does. It is the key the route is withdrawn from when a strict
+				// channel gives up, so it is also the key the lane's late caller
+				// presents to show that it was not.
+				transport: "srt", mode: "listener", streamid: "ladder/hi"
+				allowSources: ["127.0.0.1"]
+			}
+			tracks: [
+				{name: "v720", kind: "video", codec: "avc", resolution: "1280x720", bandwidth: 4000000},
+				{name: "a-main", kind: "audio", codec: "aac", channels: 1, bandwidth: 128000},
+			]
+		}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+	// Stated rather than left to the schema, because it is the half of the
+	// counter-case the declaration above is being held against. See the header.
+	startPolicy: "strict"
+}

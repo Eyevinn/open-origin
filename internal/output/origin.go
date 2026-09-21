@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -178,6 +179,14 @@ type OriginOptions struct {
 	// Metrics turns delivery requests into MON-2's series. Nil means no request
 	// metrics, which is what an httptest fixture wants.
 	Metrics *monitor.Metrics
+
+	// Logger is where a manifest the origin could not project is named. Nil
+	// discards. The origin otherwise logs nothing — a 404 is an answer and a
+	// player's business — but a 500 on a manifest is the one response that
+	// says the channel is dead to its whole audience, and until #222 it was
+	// written with its reason appearing nowhere: not in the body, not in a
+	// log, only as a code in the delivery counter.
+	Logger *slog.Logger
 }
 
 // Origin is the public listener's handler.
@@ -187,6 +196,13 @@ type Origin struct {
 	clk      timing.Clock
 	window   func(api.ChannelID) time.Duration
 	slate    func(api.ChannelID) SlateSource
+	logger   *slog.Logger
+
+	// complained is when each channel's projection failure was last named, so
+	// a dead channel a player polls every target duration is one line a minute
+	// in the log rather than thirty (see projectionFailed).
+	mu         sync.Mutex
+	complained map[api.ChannelID]time.Time
 
 	handler http.Handler
 }
@@ -225,12 +241,18 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		return nil, errors.New("output: the origin needs a store, a timeline, and a clock")
 	}
 
+	logger := o.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	origin := &Origin{
-		store:    o.Store,
-		timeline: o.Timeline,
-		clk:      o.Clock,
-		window:   o.Window,
-		slate:    o.Slate,
+		store:      o.Store,
+		timeline:   o.Timeline,
+		clk:        o.Clock,
+		window:     o.Window,
+		slate:      o.Slate,
+		logger:     logger,
+		complained: make(map[api.ChannelID]time.Time),
 	}
 
 	router := chi.NewRouter()
@@ -330,6 +352,7 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 				writeText(w, http.StatusNotFound, "no such track in this channel's configuration\n")
 				return
 			}
+			o.projectionFailed(channel, protocol, track, err)
 			writeText(w, http.StatusInternalServerError, "the manifest could not be projected\n")
 			return
 		}
@@ -465,6 +488,33 @@ func gzipped(body []byte) ([]byte, error) {
 // The projection is api.TimingLockAt over the channel's events, which is the same
 // projection a follower runs to adopt a leader's grid. Same events plus same
 // instant give the same lock, so a manifest is reproducible from the log alone.
+// projectionFailed names a manifest this origin could not project: the channel,
+// the document asked for, and the projection's own error.
+//
+// Once a minute per channel, and a minute rather than once: a player polls a
+// dead channel every target duration, so every request is a WARN nobody can
+// read past, while a channel that stays dead across a shift has to be in that
+// shift's log too. The rate is per channel and not per node because the
+// failure is per channel — the sitting that found #222 had one channel
+// answering 500 and another projecting fine on the same node, and a line that
+// named only the first would have been silent about the second.
+//
+// The clock is the origin's, so a test pins it the way it pins view time.
+func (o *Origin) projectionFailed(channel api.ChannelID, protocol api.Protocol, track api.TrackID, err error) {
+	now := o.clk.Now()
+	o.mu.Lock()
+	last, said := o.complained[channel]
+	if said && now.Sub(last) < time.Minute {
+		o.mu.Unlock()
+		return
+	}
+	o.complained[channel] = now
+	o.mu.Unlock()
+	o.logger.Warn("a manifest could not be projected; every request for it answers 500 until the "+
+		"timeline it is projected from changes",
+		"channel", channel, "protocol", protocol, "track", track, "error", err)
+}
+
 func (o *Origin) manifestInput(
 	channel api.ChannelID, protocol api.Protocol, track api.TrackID, nowMS int64,
 ) (api.ManifestInput, error) {

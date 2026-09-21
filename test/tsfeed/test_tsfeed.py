@@ -1,4 +1,5 @@
 import os
+import random
 import struct
 import unittest
 
@@ -6,7 +7,61 @@ import sample
 import tsfeed
 
 
+def encode_pts(pts):
+    """The five PES header bytes of a 33-bit PTS, markers included."""
+    return bytes([0x21 | ((pts >> 29) & 0x0E), (pts >> 22) & 0xFF,
+                  0x01 | ((pts >> 14) & 0xFE), (pts >> 7) & 0xFF,
+                  0x01 | ((pts << 1) & 0xFE)])
+
+
+def decode_pts(b):
+    return (((b[0] >> 1) & 0x7) << 30 | b[1] << 22 | (b[2] >> 1) << 15
+            | b[3] << 7 | (b[4] >> 1))
+
+
+def pes_packet(pts, pusi=True, adaptation=b""):
+    """One transport packet on PID 0x100 opening a PES header that carries `pts`."""
+    afc = 0x30 if adaptation else 0x10
+    header = bytes([0x47, (0x40 if pusi else 0x00) | 0x01, 0x00, afc])
+    if adaptation:
+        header += bytes([len(adaptation)]) + adaptation
+    pes = b"\x00\x00\x01\xe0\x00\x00\x80\x80\x05" + encode_pts(pts)
+    packet = header + pes
+    return packet + b"\xff" * (tsfeed.PKT - len(packet))
+
+
 class TSFeedTest(unittest.TestCase):
+    def test_a_pts_flip_moves_the_timestamp_by_one_high_bit_and_nothing_else(self):
+        pts = 0x1_2345_6789 & ((1 << 33) - 1)
+        for seed in range(40):
+            for adaptation in (b"", b"\x10" + b"\x00" * 6):
+                original = pes_packet(pts, adaptation=adaptation)
+                off = tsfeed.pts_offset(bytearray(original), 0)
+                self.assertIsNotNone(off)
+                damaged = tsfeed.corrupt("pts", original, random.Random(seed), 1.0)
+                self.assertNotEqual(original, damaged, "prob=1.0 and a PES header, yet nothing moved")
+                delta = abs(decode_pts(damaged[off:off + 5]) - pts)
+                self.assertIn(delta, [1 << bit for bit in tsfeed.PTS_BITS],
+                              f"seed {seed}: the PTS moved by {delta}, not by one bit in {tsfeed.PTS_BITS}")
+                self.assertEqual(damaged[off] >> 4, 0x2, "the PTS prefix nibble was damaged")
+                for marker in (0, 2, 4):
+                    self.assertEqual(damaged[off + marker] & 0x1, 1, "a marker bit was cleared")
+                self.assertEqual(original[:off], damaged[:off], "bytes before the PTS changed")
+                self.assertEqual(original[off + 5:], damaged[off + 5:], "bytes after the PTS changed")
+
+    def test_a_pts_flip_leaves_packets_without_a_pes_header_alone(self):
+        pts = 90000 * 3600
+        no_pusi = pes_packet(pts, pusi=False)
+        psi = bytes([0x47, 0x40, 0x00, 0x10, 0x00, 0x00, 0xB0, 0x0D]) + b"\xff" * (tsfeed.PKT - 8)
+        no_pts = bytes([0x47, 0x41, 0x00, 0x10]) + b"\x00\x00\x01\xe0\x00\x00\x80\x00\x00" + b"\xff" * (tsfeed.PKT - 13)
+        for packet in (no_pusi, psi, no_pts):
+            self.assertIsNone(tsfeed.pts_offset(bytearray(packet), 0))
+            self.assertEqual(packet, tsfeed.corrupt("pts", packet, random.Random(1), 1.0))
+
+    def test_pts_is_a_plan_mode(self):
+        self.assertIn("pts", tsfeed.MODES)
+        self.assertEqual([("bitflip", 4), ("pts", 4)], tsfeed.parse_plan("bitflip:4,pts:4"))
+
     def test_duration_scales_the_whole_plan(self):
         phases = tsfeed.parse_plan("clean:8,drop:4,clean:8", 100)
         self.assertEqual([("clean", 40), ("drop", 20), ("clean", 40)], phases)

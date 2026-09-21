@@ -706,18 +706,41 @@ func (w *Writer) StartInterval(boundary api.IntervalBoundary) error {
 		return errors.New("output: the writer is closed")
 	}
 
+	// The boundary's instant is the grid boundary its anchor snapped to, and a
+	// re-anchor inside the first cell after this writer opened snaps to a
+	// boundary *before* the ConfigurationOpened that owns it was stamped — the
+	// Configuration is stamped at the clock reading it was recorded at, which
+	// is somewhere inside that cell, and the snapped instant is the cell's
+	// start. Every projection orders the log by instant (api.TimingLockAt over
+	// eventsBefore, the timeline's QueryChannel), so left as it was that row
+	// sorted ahead of its own Configuration and the projection read an Interval
+	// opening under a Configuration not yet in force: every manifest for the
+	// channel answered 500 for the life of the process while the channel
+	// reported healthy (#222).
+	//
+	// So the stamp is floored at the instant this namespace opened. It is the
+	// *stamp* and nothing else: the Anchor still says where the content changed,
+	// and the Anchor is the field every renderer reads (timing.AnchoredAt,
+	// internal/hls's discontinuities) — the stamp only orders the log. Floored
+	// rows tie with the opening rows, and a tie keeps append order, which is
+	// what the stable sorts at both ends are for.
+	at := boundary.At
+	if at.Before(w.opened) {
+		at = w.opened
+	}
+
 	err := w.record(
 		api.IntervalClosed{
 			ConfigID:   w.configID,
 			IntervalID: w.interval,
 			Reason:     boundary.Reason,
-			Closed:     boundary.At,
+			Closed:     at,
 		},
 		api.IntervalOpened{
 			ConfigID:   w.configID,
 			IntervalID: boundary.IntervalID,
 			Anchor:     boundary.Anchor,
-			Opened:     boundary.At,
+			Opened:     at,
 		},
 	)
 	if err != nil {

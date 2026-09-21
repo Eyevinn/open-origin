@@ -204,3 +204,43 @@ func renderLock(lock TimingLock) string {
 		lock.IntervalID, lock.Anchor.PTS, lock.Anchor.At.UTC().Format(time.RFC3339))
 	return out.String()
 }
+
+// TestABoundaryStampedAtItsConfigurationsInstantIsProjectedInAppendOrder pins
+// the contract the writer's floor relies on (#222): rows that tie on their
+// instant keep the order they were appended in, so a re-anchor whose boundary
+// snapped to before its Configuration opened — and was therefore stamped *at*
+// the Configuration's own instant — is read as the Interval in force, not as an
+// Interval opening under a Configuration that is not.
+//
+// The control is the same four rows with the boundary left where the grid put
+// it, 112 ms before the Configuration: sorted by instant the boundary rows come
+// first, and the projection is right to refuse them. That is the log #222's
+// channel had, and it is what the writer no longer writes.
+func TestABoundaryStampedAtItsConfigurationsInstantIsProjectedInAppendOrder(t *testing.T) {
+	opened := lockEpoch.Add(112 * time.Millisecond)
+	stamped := []TimelineEvent{
+		ConfigurationOpened{ConfigID: 1, Opened: opened},
+		IntervalOpened{ConfigID: 1, IntervalID: 1, Anchor: TimingAnchor{At: lockEpoch.Add(-2 * time.Second)}, Opened: opened},
+		IntervalClosed{ConfigID: 1, IntervalID: 1, Reason: IntervalAnchorBroken, Closed: opened},
+		IntervalOpened{ConfigID: 1, IntervalID: 2, Anchor: TimingAnchor{At: lockEpoch}, Opened: opened},
+	}
+	lock, err := TimingLockAt(stamped, lockEpoch.Add(10*time.Second))
+	if err != nil {
+		t.Fatalf("four rows tied on one instant, appended in order, were refused: %v", err)
+	}
+	if lock.IntervalID != 2 || !lock.Anchor.At.Equal(lockEpoch) {
+		t.Fatalf("interval %d anchored at %s is in force, want interval 2 anchored at %s: a tie did not keep append order",
+			lock.IntervalID, lock.Anchor.At.UTC().Format(time.RFC3339Nano), lockEpoch.Format(time.RFC3339Nano))
+	}
+
+	unfloored := []TimelineEvent{
+		ConfigurationOpened{ConfigID: 1, Opened: opened},
+		IntervalOpened{ConfigID: 1, IntervalID: 1, Anchor: TimingAnchor{At: lockEpoch.Add(-2 * time.Second)}, Opened: opened},
+		IntervalClosed{ConfigID: 1, IntervalID: 1, Reason: IntervalAnchorBroken, Closed: lockEpoch},
+		IntervalOpened{ConfigID: 1, IntervalID: 2, Anchor: TimingAnchor{At: lockEpoch}, Opened: lockEpoch},
+	}
+	if _, err := TimingLockAt(unfloored, lockEpoch.Add(10*time.Second)); err == nil {
+		t.Fatal("a boundary stamped 112 ms before the Configuration that owns it was projected without complaint; " +
+			"the writer's floor exists because this log is unreadable, and the projection must go on saying so")
+	}
+}

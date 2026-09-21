@@ -28,6 +28,7 @@ needs its length-less-body framing handled deliberately.
 Python 3 only — no packages, no virtualenv.
 """
 import argparse
+from datetime import datetime, timezone
 import functools
 import os
 import sys
@@ -119,8 +120,13 @@ class Handler(SimpleHTTPRequestHandler):
                 pass  # the player seeked or switched rendition mid-fetch
 
     def log_message(self, fmt, *args):
+        # UTC to the millisecond, the way the node stamps its own log, so a
+        # request in this log can be placed against the channel's timeline —
+        # "fetches behind the edge *after* the seek" is a question about order,
+        # and a line with no instant cannot answer it (#224).
         if self.server.verbose:
-            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+            at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+            sys.stderr.write("%s %s %s\n" % (at, self.address_string(), fmt % args))
 
 
 def main():

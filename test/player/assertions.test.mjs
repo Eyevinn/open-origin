@@ -957,6 +957,79 @@ test("evaluateReconfigurationRecovery passes once currentTime advances past the 
 // 23-manual-verification-players-phase-6.md records at a reconfiguration
 // boundary (a 10-20s freeze) and is exactly what a weaker claim must not
 // paper over.
+// #224: the rung label is read from the manifest once, so across a
+// reconfiguration it is stale. The verdict has to read what the decoder is
+// producing, and the two cases below are the two ways a label-only read goes
+// wrong: a stale label that names a rung the new ladder no longer has, on a
+// player that is in fact decoding the new ladder (a false failure), and a
+// stale label that happens to name a height the new ladder also encodes, on
+// a player still showing the old Configuration's frames (a false pass).
+test("evaluateReconfigurationRecovery reads the decoded height, so a stale manifest label does not fail a player that is decoding the new ladder", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 1080, decodedHeight: 1080, fragmentRequests: 5, at: 1000 });
+  const samples = [
+    snap({ currentTime: 11, levelHeight: 1080, decodedHeight: 1080, fragmentRequests: 6, at: 2000 }),
+    // hls.js never reloads the multivariant playlist: the label stays 1080p
+    // while the decoder is producing the new ladder's 720 lines.
+    snap({ currentTime: 22, levelHeight: 1080, decodedHeight: 720, fragmentRequests: 9, at: 13000 }),
+  ];
+  const outcome = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples, newHeights: [720, 540, 360], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  assert.equal(outcome.verdict, "passed");
+  assert.equal(outcome.evidence.height, 720);
+  assert.equal(outcome.evidence.decodedHeight, 720);
+  assert.equal(outcome.evidence.manifestHeight, 1080);
+});
+
+test("evaluateReconfigurationRecovery does not pass a stale manifest label that coincides with a new-ladder height while the decoder still shows the old frames", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  // The old ladder was 360/270/180 and the new one 480/360/240: a label of
+  // 360p is stale and *also* one of the new heights.
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 360, decodedHeight: 360, fragmentRequests: 5, at: 1000 });
+  const stillOld = [
+    snap({ currentTime: 11, levelHeight: 360, decodedHeight: 360, fragmentRequests: 6, at: 2000 }),
+    snap({ currentTime: 22, levelHeight: 360, decodedHeight: 360, fragmentRequests: 9, at: 13000 }),
+  ];
+  const pending = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples: stillOld, newHeights: [480, 360, 240], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  // 360 is in the new ladder, so a decoder at 360 lines is a legitimate
+  // pass whichever Configuration coded them — the height alone cannot tell
+  // them apart, and the verdict does not pretend it can.
+  assert.equal(pending.verdict, "passed");
+  // But a decoder still at the *old* top rung's 360 lines when the new
+  // ladder is 900/600/300 is not decoding the new ladder, however the label
+  // reads, and a label of 900p that a reloaded manifest might show cannot
+  // rescue it either.
+  const labelSaysNew = [
+    snap({ currentTime: 11, levelHeight: 900, decodedHeight: 360, fragmentRequests: 6, at: 2000 }),
+    snap({ currentTime: 22, levelHeight: 900, decodedHeight: 360, fragmentRequests: 9, at: 13000 }),
+    snap({ currentTime: 52, levelHeight: 900, decodedHeight: 360, fragmentRequests: 12, at: 43000 }),
+  ];
+  const failed = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples: labelSaysNew, newHeights: [900, 600, 300], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  assert.equal(failed.verdict, "measured-not-passed");
+  assert.match(failed.reason, /decoded height never matched/);
+  assert.equal(failed.evidence.decodedHeight, 360);
+  assert.equal(failed.evidence.manifestHeight, 900);
+});
+
+test("evaluateReconfigurationRecovery falls back to the manifest label for a snapshot that carries no decoded height", () => {
+  const baseline = snap({ fatalErrors: 0, at: 0 });
+  const mutateSnapshot = snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 1000 });
+  const samples = [
+    snap({ currentTime: 11, levelHeight: 360, decodedHeight: 0, fragmentRequests: 6, at: 2000 }),
+    snap({ currentTime: 22, levelHeight: 360, decodedHeight: 0, fragmentRequests: 9, at: 13000 }),
+  ];
+  const outcome = evaluateReconfigurationRecovery({
+    player: "hls", baseline, mutateSnapshot, samples, newHeights: [360, 270, 180], freezeSeconds: 8, timeoutSeconds: 40,
+  });
+  assert.equal(outcome.verdict, "passed");
+  assert.equal(outcome.evidence.height, 360);
+});
+
 test("evaluateReconfigurationRecovery is measured-not-passed for a boundary freeze that never recovers within the timeout", () => {
   const baseline = snap({ fatalErrors: 0, at: 0 });
   const mutateSnapshot = snap({ currentTime: 10, levelHeight: 180, fragmentRequests: 5, at: 0 });

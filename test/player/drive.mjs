@@ -987,7 +987,17 @@ async function runEncoderRestart(page, control, ctx) {
 }
 
 async function runReconfiguration(page, control, ctx) {
-  const sizes = { hi: "640x360", mid: "480x270", lo: "320x180" };
+  // A ladder whose three heights are all *different from the starting
+  // ladder's* (640x360 / 480x270 / 320x180, the harness's default), and all
+  // below the 640x360 test source so no leg upscales. Until 2026-09-21 this
+  // asked for the starting sizes themselves, so the "reconfiguration" was an
+  // encoder restart at the same format: no Configuration boundary a player
+  // could see, and the recovery verdict's "decoding a rendition from the new
+  // ladder" was satisfied by any height at all. Disjoint heights make that
+  // check a real one, and they are what exposes #224 in this lane's own
+  // evidence: after the boundary the manifest's rung label still reads the
+  // old ladder while decodedHeight reads the new one.
+  const sizes = { hi: "534x300", mid: "426x240", lo: "256x144" };
   // The set of heights the *new* ladder actually encodes -- what
   // evaluateReconfigurationRecovery checks the post-boundary rendition
   // against, not a per-player rank prediction (see its doc comment for why

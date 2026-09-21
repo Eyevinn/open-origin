@@ -1,0 +1,51 @@
+// The wedged-caller arm on a loss timeout the transport does *not* pre-empt,
+// and it is the control srt-wedged.cue.tmpl is the treatment for (ING-4,
+// GEN-7).
+//
+// One difference from that template and one only: `lossTimeout`. There it is
+// 10 s, above the SRT library's own patience with a silent peer; here it is
+// 3 s, below it. That is the whole comparison — which of two clocks ends a
+// frozen caller's outage — and the two arms sit on either side of the line.
+//
+// **Three seconds is derived from two constraints and is the middle of what
+// they leave.** It has to be longer than one fill tick plus a healthy feed's
+// jitter, or a loaded box fills a channel that never stopped: the tick runs
+// twice per segment (internal/channel/fill.go), so on this 2 s grid it is a
+// second, and a timeout at one segment would leave no room at all. And it has
+// to be at least one whole tick *below* gosrt's 5 s peer-idle timeout, because
+// a starvation fill is tick-quantised and a reported one is not: the channel
+// decides at `lossTimeout` plus up to a tick, the transport reports at 5 s
+// exactly, and a timeout inside a tick of that is a photo finish rather than a
+// measurement. Those two leave (2 s, 4 s) and this is its midpoint.
+//
+// **Which is why this arm is not on the schema's derived default**, and the
+// reason is worth writing down where the next person configures one: the
+// derived 2·d is 4 s on this grid, the top of that window, so a wedged caller
+// on the *default* configuration is a race. Measured over four runs on
+// 2026-09-21, the derived arm decided FILLER 4.19, 4.30, 4.19 and 4.80 s after
+// the freeze against a transport report at 4.99 s — the same outage length
+// either way, by whichever mechanism got there first.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	srt: {host: "127.0.0.1", port: @SRT_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: hi: {
+		address: {
+			transport: "srt", mode: "listener", streamid: "ladder/hi"
+			allowSources: ["127.0.0.1"]
+		}
+		tracks: [
+			{name: "v1080", kind: "video", bandwidth: 3000000},
+			{name: "a-main", kind: "audio", bandwidth: 128000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+	filler: lossTimeout: "3s"
+}

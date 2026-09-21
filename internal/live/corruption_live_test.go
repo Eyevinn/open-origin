@@ -40,6 +40,16 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 		"the plan's sync-loss phases send bytes that are not transport packets")
 	h.expectsWarning("a transport packet on this input could not be demuxed",
 		"the plan's PSI and PES corruption phases send packets the demux cannot read")
+	// The pts phase is the one whose damage passes the demuxer, and these two
+	// lines are where it lands: a timestamp stepped back a few seconds inside an
+	// intact header is a unit for a position the channel has already closed,
+	// refused by the packager where it arrives and by the store where it would
+	// have rewritten completed bytes (A7). Both are the fault being absorbed
+	// (ING-12), and the lane asserts the counter beside them moved.
+	h.expectsWarning("packager: refusing a unit for a position already settled",
+		"the plan's pts phase steps a PTS back onto a position the packager has already closed")
+	h.expectsWarning("the archive refused this track's segment",
+		"the plan's pts phase steps a PTS back onto a position the store has already completed, and the refusal is segments_refused_total's own log line")
 	waitForLive(t, h, "v1080", "a-main")
 	key := `fluxpackr_channel_restarts_total{channel="ladder"}`
 	before, _, _, _ := h.metric(key)
@@ -137,15 +147,40 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	}
 	after, ok, metrics, err := h.metric(key)
 	values := ParseMetrics([]byte(metrics))
-	changed := false
-	for metric, value := range values {
-		if (strings.HasPrefix(metric, "fluxpackr_pts_implausible_total") || strings.HasPrefix(metric, "fluxpackr_dropped_units_total") || strings.HasPrefix(metric, "fluxpackr_segments_refused_total")) && value > baseline[metric] {
-			changed = true
+	// Each family the plan reaches deterministically, on its own, rather than
+	// "any of the three". Every wire-shaped phase lands on the ingest-demux
+	// edge. The pts phase — a timestamp damaged inside an intact PES header, the
+	// one damage that passes the demuxer — is refused by the timing stage's
+	// plausibility clamp when it steps far (pts_implausible_total, 14 units per
+	// run on 2026-09-21, the same 14 in seven runs) and by the packager's
+	// settled-position guard when it steps back a few seconds. That guard is a
+	// WARN line, declared above, and no counter — by design: the same guard
+	// refuses a retired encoder's trailing audio at a resolution change (#186),
+	// and a counter there would ticket A7 on healthy operation.
+	// segments_refused_total, the *store* refusing a span, is therefore reached
+	// by this plan only when the deadline backstop's re-arm admits a
+	// stepped-back unit for a position the store already completed: three runs
+	// in seven. It stays declared, so the sweep permits it, and it is not required,
+	// so the lane does not flake on a race. Under the eight wire-shaped phases
+	// alone, drops moved by 1759 and neither downstream counter ever appeared,
+	// and this check — then reading "any" — was green (#223).
+	required := []string{"fluxpackr_dropped_units_total", "fluxpackr_pts_implausible_total"}
+	var unmoved []string
+	for _, family := range required {
+		moved := false
+		for metric, value := range values {
+			if strings.HasPrefix(metric, family+"{") && value > baseline[metric] {
+				moved = true
+			}
+		}
+		if !moved {
+			unmoved = append(unmoved, family)
 		}
 	}
+	changed := len(unmoved) == 0
 	if err != nil || !ok || after != before || !changed || h.node.hasExited() || strings.Contains(strings.ToLower(processText(h.node)), "panic") {
-		dir := h.persistReport("corruption-mismatch", map[string]any{"before": before, "after": after, "baselineMetrics": string(baselineBody), "finalCleanPhaseEntry": phaseEntry, "finalCleanRecovery": recovery, "metrics": metrics, "plan": plan, "feedLog": feedLog, "exitError": fmt.Sprint(exitErr)})
-		t.Fatalf("corruption contract: restart %.0f->%.0f present=%t accountingChanged=%t nodeExited=%t err=%v; evidence in %s", before, after, ok, changed, h.node.hasExited(), err, dir)
+		dir := h.persistReport("corruption-mismatch", map[string]any{"before": before, "after": after, "baselineMetrics": string(baselineBody), "finalCleanPhaseEntry": phaseEntry, "finalCleanRecovery": recovery, "metrics": metrics, "plan": plan, "feedLog": feedLog, "exitError": fmt.Sprint(exitErr), "unmoved": unmoved})
+		t.Fatalf("corruption contract: restart %.0f->%.0f present=%t accountingChanged=%t (unmoved: %v) nodeExited=%t err=%v; evidence in %s", before, after, ok, changed, unmoved, h.node.hasExited(), err, dir)
 	}
 	dir := h.persistReport("corruption-success", map[string]any{"before": before, "after": after, "baselineMetrics": string(baselineBody), "finalCleanPhaseEntry": phaseEntry, "finalCleanRecovery": recovery, "metrics": metrics, "plan": plan, "feedLog": feedLog, "exitError": fmt.Sprint(exitErr)})
 	t.Logf("final-clean production advanced %.0f -> %.0f while feeder remained active; evidence in %s", phaseEntry.Produced, recovery.Produced, dir)

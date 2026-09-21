@@ -1,0 +1,68 @@
+// Runtime media scratch: @SEGDIR@
+//
+// A channel that goes on air on slate before its first packet has ever arrived,
+// coded AVC (GEN-5) — the user guide's scenario 14 and `examples/cold-start.cue`
+// reduced to what a lane needs.
+//
+// It is the second cold-start template and not a parameter of the first,
+// because the codec is the subject. `cold-start-hevc.cue.tmpl` is #107's shape;
+// this one is #77's, which is the shape an operator actually copies: AVC is what
+// `examples/cold-start.cue` declares, what the user guide documents, and the
+// only codec internal/slate could code at all until hi265 shipped. It had been
+// verified once, by a person at a terminal (`docs/internal/m2-verification.md`,
+// "Phase 1 — the cold start on a real node"), and by nothing that re-runs —
+// which is the whole reason this file exists.
+//
+// This mirrors the example rather than the HEVC template: the declaration below
+// is `examples/cold-start.cue`'s, field for field, because the example is what
+// an operator copies and a lane that measured some other declaration would be
+// evidence about a channel nobody runs. What is left out of the example is its
+// `filler.appearance` block, for the reason the example itself gives — nothing
+// about the appearance is required for cold start, and a lane's slate is not
+// looked at.
+//
+// The declaration and the feed have to agree, and `internal/live`'s
+// startColdStartFeed takes the size and the rate as arguments precisely so that
+// the two cannot drift apart in one file without drifting apart in the other
+// (#77): a declaration that contradicts its own feed opens a Configuration
+// boundary for the *audio* half as well, and the lane's join assertion would
+// then be measuring two boundaries and reporting one.
+//
+// One input, not three, for `cold-start-hevc.cue.tmpl`'s reason: a cold start is
+// about a channel whose tracks are declared rather than discovered, and a ladder
+// would say the same thing three times more slowly.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	// The grid's rate, declared: a grid whose rate is discovered has nothing to
+	// synthesise slate against before the first packet.
+	frameRate: "25"
+	inputs: {
+		hi: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [
+				// The example's own track, bandwidth included. AVC has no
+				// multiple-of-8 rule on the coded size — that one is HEVC's
+				// minimum coding block — so 1280x720 is here because it is what
+				// the example declares and what Phase 1 measured, not because
+				// anything refuses another size.
+				{name: "v720", kind: "video", codec: "avc", resolution: "1280x720", bandwidth: 4000000},
+				// One channel, matching the mono sine the harness feeds. The
+				// synthesised AudioSpecificConfig for one channel at 48 kHz is
+				// byte-identical to ffmpeg's, so the audio half adopts the real
+				// encoder with no boundary of its own and the discontinuity the
+				// lane observes is the video half's alone — #77's lesson applied
+				// before the fact. The example declares this field for the same
+				// reason and says so at length.
+				{name: "a-main", kind: "audio", codec: "aac", channels: 1, bandwidth: 128000},
+			]
+		}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+}

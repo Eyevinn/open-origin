@@ -450,6 +450,90 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		if ladder.SegmentDuration.Duration() != 2*time.Second {
 			t.Fatalf("srt segmentDuration = %s, want 2s", ladder.SegmentDuration)
 		}
+	case "srt-flap.cue.tmpl":
+		// The attempt bound is this template's whole reason to exist, so it is
+		// asserted as the arithmetic its lane depends on rather than as a
+		// number somebody can change without reading: the flap connects once a
+		// second for sixteen seconds, and a budget the flap cannot cross inside
+		// that window is a lane that measures nothing. Eight is crossed at
+		// about eight seconds, which leaves half the flap on the refusing side.
+		door := cfg.Listeners.SRT
+		if door == nil {
+			t.Fatal("srt-flap declares no listeners.srt door; a listener-mode input has nothing to arrive on")
+		}
+		if door.Limits.AttemptsPerMinute <= 0 || door.Limits.AttemptsPerMinute > 16 {
+			t.Fatalf("srt-flap attemptsPerMinute = %d, want a budget a sixteen-second flap at one "+
+				"connect a second crosses well inside its own window",
+				door.Limits.AttemptsPerMinute)
+		}
+		// And only that bound. A connection or byte bound here would refuse the
+		// flap for a second reason, and "nothing was refused for any other
+		// reason" is one of the lane's assertions.
+		if door.Limits.Connections != 0 || door.Limits.BytesPerSecond != 0 {
+			t.Fatalf("srt-flap declares bounds beside the attempt one: %#v", door.Limits)
+		}
+		if door.PassphraseRef != nil {
+			t.Fatal("srt-flap declares a passphrase; the encrypted path is srt.cue.tmpl's subject " +
+				"and a key would cost every one of this lane's hundreds of dials a handshake")
+		}
+		address := ladder.Inputs["hi"].Address
+		if address.Transport != "srt" || address.Mode != "listener" || address.StreamID != "ladder/hi" {
+			t.Fatalf("srt-flap address = %#v, want a listener-mode SRT input routed by ladder/hi", address)
+		}
+		// lossTimeout is five segments for srt.cue.tmpl's reason and the lane
+		// needs the same relation: the claim is that each cut fills on the
+		// report, so the starvation path has to be far enough away to be
+		// distinguishable from it.
+		if want := 5 * ladder.SegmentDuration.Duration(); ladder.Filler.LossTimeout.Duration() != want {
+			t.Fatalf("srt-flap lossTimeout = %s, want five of the %s grid: the fill-on-the-report "+
+				"claim is measured against it", ladder.Filler.LossTimeout, ladder.SegmentDuration)
+		}
+	case "srt-wedged.cue.tmpl", "srt-wedged-short.cue.tmpl":
+		// The pair is a comparison, and what makes it one is that the two arms
+		// sit on either side of gosrt's 5 s peer-idle timeout: above it the
+		// channel's own timeout is unreachable, below it — by a whole fill tick
+		// — it is reached as written. Both halves are asserted as that relation
+		// and neither as a literal.
+		if cfg.Listeners.SRT == nil {
+			t.Fatalf("%s declares no listeners.srt door; a listener-mode input has nothing to arrive on", name)
+		}
+		address := ladder.Inputs["hi"].Address
+		if address.Transport != "srt" || address.Mode != "listener" || address.StreamID != "ladder/hi" {
+			t.Fatalf("%s address = %#v, want a listener-mode SRT input routed by ladder/hi", name, address)
+		}
+		// The library's own default and the channel's own cadence, written out
+		// here for the reason the lane writes them out: the first is the node's
+		// dependency and not this tree's constant, and the second is what makes
+		// a starvation fill quantised where a reported one is not (the tick
+		// runs twice per segment, internal/channel/fill.go). A move in either
+		// should fail a named comparison rather than quietly re-derive both
+		// arms' expectations.
+		const peerIdleTimeout = 5 * time.Second
+		tick := ladder.SegmentDuration.Duration() / 2
+		timeout := ladder.Filler.LossTimeout.Duration()
+		if name == "srt-wedged.cue.tmpl" {
+			if want := 5 * ladder.SegmentDuration.Duration(); timeout != want {
+				t.Fatalf("srt-wedged lossTimeout = %s, want five of the %s grid",
+					ladder.Filler.LossTimeout, ladder.SegmentDuration)
+			}
+			if timeout <= peerIdleTimeout {
+				t.Fatalf("srt-wedged lossTimeout = %s, which is not past gosrt's %s peer-idle "+
+					"timeout: this arm exists to show a written-down timeout the transport "+
+					"pre-empts", ladder.Filler.LossTimeout, peerIdleTimeout)
+			}
+		}
+		if name == "srt-wedged-short.cue.tmpl" {
+			// Above one segment so a healthy feed's jitter cannot fill the
+			// channel, and a whole tick below the peer-idle timeout so the two
+			// clocks are not in a photo finish. The schema's derived 2·d is the
+			// top of that window, which is why this arm does not use it.
+			if timeout <= ladder.SegmentDuration.Duration() || timeout > peerIdleTimeout-tick {
+				t.Fatalf("srt-wedged-short lossTimeout = %s, want inside (%s, %s]: longer than one "+
+					"segment of this grid and at least one %s fill tick below gosrt's %s peer-idle "+
+					"timeout", ladder.Filler.LossTimeout, ladder.SegmentDuration,
+					peerIdleTimeout-tick, tick, peerIdleTimeout)
+			}
+		}
 	case "rtmp.cue.tmpl":
 		// The template loading at all is the assertion #157 owes, the same way
 		// #156's srt case is: config.Load refused a document naming transport

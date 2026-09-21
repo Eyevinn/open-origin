@@ -31,7 +31,7 @@ DASHIF_OUT   ?= /tmp/fluxpackr-dashif
 LIVE_REPEAT ?= 12
 LIVE_REPORT_DIR ?= /tmp/fluxpackr-live
 LIVE_DIAG_DURATION ?= 5m
-LIVE_CORRUPTION_SECONDS ?= 48
+LIVE_CORRUPTION_SECONDS ?= 52
 # `make live`'s own Go deadline, and the reason it is here at all is that the
 # suite outgrew the one it had by default.
 #

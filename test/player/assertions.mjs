@@ -90,6 +90,21 @@ export function heightOf(snapshot, player) {
   return player === "hls" ? snapshot.levelHeight : snapshot.qualityHeight;
 }
 
+// renderedHeightOf is the height the decoder is producing, when the page
+// reports one, and the manifest's rung label otherwise. The two differ
+// exactly when it matters: both players read their rung table from the
+// manifest once at load and hls.js never reloads the multivariant playlist
+// during live playback, so across a reconfiguration `levelHeight` /
+// `qualityHeight` go on naming the ladder that *was* (#224 — a person read
+// "1080p" through a 1080 -> 720 -> 900 change while the proxy log showed the
+// new Configuration's segments being fetched). `decodedHeight` is
+// videoHeight, what is on screen now. The fallback keeps the verdict
+// readable over a snapshot from a page that predates the field; a decoded
+// height of 0 is "no frame decoded yet" and falls back for the same reason.
+export function renderedHeightOf(snapshot, player) {
+  return snapshot.decodedHeight > 0 ? snapshot.decodedHeight : heightOf(snapshot, player);
+}
+
 export function levelsOf(snapshot, player) {
   return (player === "hls" ? snapshot.levels : snapshot.qualities) || [];
 }
@@ -703,11 +718,15 @@ export function evaluateReconfigurationRecovery({
     player, baseline, mutateSnapshot, samples, freezeSeconds, timeoutSeconds,
     maxOnsetSeconds, minObservationSeconds, stallGraceSeconds,
     validateRecovery: ({ last, elapsedTotal }) => {
-      const currentHeight = heightOf(last, player);
+      // The *decoded* height, not the manifest's rung label: the label is
+      // stale across this very boundary (renderedHeightOf), and a stale label
+      // that happens to name a height the new ladder also encodes would pass
+      // a player still showing the old Configuration's frames.
+      const currentHeight = renderedHeightOf(last, player);
       if (!Array.isArray(newHeights) || !newHeights.includes(currentHeight)) {
         return elapsedTotal < timeoutSeconds
-          ? { verdict: null, status: "pending", reason: "decoder height is not yet one of the newly encoded ladder's heights" }
-          : { verdict: "measured-not-passed", status: "failed", reason: "decoder height never matched any rendition of the newly encoded ladder", evidence: { got: currentHeight, newHeights } };
+          ? { verdict: null, status: "pending", reason: "decoded height is not yet one of the newly encoded ladder's heights" }
+          : { verdict: "measured-not-passed", status: "failed", reason: "decoded height never matched any rendition of the newly encoded ladder", evidence: { got: currentHeight, manifestHeight: heightOf(last, player), decodedHeight: last.decodedHeight, newHeights } };
       }
       if (!(last.fragmentRequests > mutateSnapshot.fragmentRequests)) {
         return elapsedTotal < timeoutSeconds
@@ -717,8 +736,8 @@ export function evaluateReconfigurationRecovery({
       return null;
     },
     describePass: ({ elapsedTotal, advancedTotal, stalled, last }) => ({
-      reason: `observed for ${elapsedTotal.toFixed(1)}s after the reconfiguration boundary, over which currentTime advanced ${advancedTotal.toFixed(1)}s, on a rendition from the new ladder (${heightOf(last, player)}p), with a fragment request after the boundary, no fatal error or freeze, and the playhead moving at the last sample`,
-      evidence: { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: heightOf(last, player), newHeights, fragmentRequestsAtMutation: mutateSnapshot.fragmentRequests, fragmentRequestsNow: last.fragmentRequests },
+      reason: `observed for ${elapsedTotal.toFixed(1)}s after the reconfiguration boundary, over which currentTime advanced ${advancedTotal.toFixed(1)}s, decoding a rendition from the new ladder (${renderedHeightOf(last, player)}p; the manifest's rung label reads ${heightOf(last, player)}p), with a fragment request after the boundary, no fatal error or freeze, and the playhead moving at the last sample`,
+      evidence: { elapsedTotal, advancedTotal, stallSeconds: stalled, currentTime: last.currentTime, height: renderedHeightOf(last, player), manifestHeight: heightOf(last, player), decodedHeight: last.decodedHeight, newHeights, fragmentRequestsAtMutation: mutateSnapshot.fragmentRequests, fragmentRequestsNow: last.fragmentRequests },
     }),
   });
 }

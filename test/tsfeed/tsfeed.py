@@ -13,7 +13,7 @@ import argparse, os, random, socket, struct, sys, time
 PKT = 188
 DGRAM = 7 * PKT
 
-MODES = ("clean", "bitflip", "syncloss", "header", "truncate",
+MODES = ("clean", "bitflip", "pts", "syncloss", "header", "truncate",
          "garbage", "drop", "jumbo", "runt")
 WIRE_MODES = frozenset(("garbage", "drop", "jumbo", "runt"))
 RTP_PAYLOAD_TYPE_MP2T = 33
@@ -168,6 +168,63 @@ def send_period(ppm=0.0):
     return DGRAM / (MUXRATE_BPS / 8.0) / (1.0 + ppm / 1_000_000.0)
 
 
+# The PTS bits a `pts` flip may touch: 2**18 ticks is 2.9 s at 90 kHz and 2**31 is
+# 6.6 h. The floor is past the drift tolerance any channel runs with, so the
+# damaged unit is a corrupt timestamp rather than jitter; the ceiling keeps the
+# top bit alone so the value stays inside 33 bits and the flip is a step and not
+# a wrap. A flip downward by a few seconds lands on a position the store has
+# already completed and is refused there (segments_refused_total); one upward,
+# or downward by more than a minute, is refused by the timing stage's
+# plausibility clamp (pts_implausible_total). Which bit is the rng's, so a phase
+# reaches both counters and no two consecutive flips corroborate each other into
+# a re-anchor (#223).
+PTS_BITS = range(18, 32)
+
+
+def pts_offset(buf, base):
+    """Offset of the PTS field in the PES header the packet at `base` opens, or None.
+
+    Only a packet with payload_unit_start_indicator set opens a PES header, and
+    only a payload that begins with the 00 00 01 start code is one -- a PSI
+    section starts with a pointer field instead. The header's own flags then
+    say whether a PTS is there at all.
+    """
+    if buf[base] != 0x47 or not buf[base + 1] & PUSI:
+        return None
+    afc = (buf[base + 3] >> 4) & 0x3
+    if not afc & 0x1:
+        return None
+    off = base + 4
+    if afc & 0x2:
+        off += 1 + buf[base + 4]
+    if off + 14 > base + PKT:
+        return None
+    if buf[off:off + 3] != b"\x00\x00\x01" or not buf[off + 7] & 0x80:
+        return None
+    return off + 9
+
+
+def flip_pts_bit(buf, off, bit):
+    """XOR one bit of the 33-bit PTS whose five bytes start at `off`.
+
+    The field interleaves marker bits with the value (ISO 13818-1 2.4.3.7), so
+    the bit's byte and position are looked up rather than computed on a flat
+    integer; the markers are never touched, which is what keeps the header a
+    header the demuxer will parse.
+    """
+    if bit >= 30:
+        byte, shift = 0, bit - 30 + 1
+    elif bit >= 22:
+        byte, shift = 1, bit - 22
+    elif bit >= 15:
+        byte, shift = 2, bit - 15 + 1
+    elif bit >= 7:
+        byte, shift = 3, bit - 7
+    else:
+        byte, shift = 4, bit + 1
+    buf[off + byte] ^= 1 << shift
+
+
 def corrupt(mode, data, rng, prob):
     if mode == "clean":
         return data
@@ -190,6 +247,10 @@ def corrupt(mode, data, rng, prob):
             for _ in range(4):
                 off = base + rng.randrange(4, PKT)
                 buf[off] ^= 1 << rng.randrange(8)
+        elif mode == "pts":              # one high PTS bit; framing and header intact
+            off = pts_offset(buf, base)
+            if off is not None:
+                flip_pts_bit(buf, off, rng.choice(PTS_BITS))
         elif mode == "syncloss":         # the 0x47 itself
             buf[base] = rng.randrange(0, 256)
             if buf[base] == 0x47:
