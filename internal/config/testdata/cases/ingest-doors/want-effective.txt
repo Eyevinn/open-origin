@@ -19,6 +19,7 @@ listeners: {
 	srt: {
 		host: ""
 		passphraseRef: env: "SRT_PASSPHRASE"
+		latency:           "120ms"
 		port:              6000
 		readHeaderTimeout: "10s"
 		readTimeout:       "30s"

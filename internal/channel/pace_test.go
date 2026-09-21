@@ -43,8 +43,13 @@ import (
 // every harness that replays a fixture through these same stages says nothing and
 // gets the behaviour it has always had. The trade accepted is that the flag can
 // be wrong — a node configured to read a file-driven feed still calls itself live
-// — and the cost of it being wrong is bounded by MaxLead and is publication
-// latency rather than loss.
+// — and the cost of it being wrong is bounded by MaxLead. Under the bound it is
+// publication latency; past it, since #196, it is loss: a position more than
+// MaxLead ahead of the clock is refused and counted rather than published early
+// (internal/timing's
+// TestAFeedFurtherAheadThanTheBoundIsRefusedRatherThanPublishedEarly). A
+// mislabelled replay therefore loses the tail of a fast burst, which is the
+// price of never publishing into the future on a node that really is live.
 //
 // The two arms run the same burst-then-restart feed through the same stages, so
 // the only difference between them is the flag.

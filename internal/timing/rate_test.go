@@ -218,10 +218,21 @@ func TestADeclaredFrameRateIsTakenAndAContradictionIsWarnedOnce(t *testing.T) {
 			declared: api.Rational{Num: 30000, Den: 1001},
 		},
 		{
-			// 25 fps against 33 ms steps: eight milliseconds out, two orders of
-			// magnitude past the quantisation. Kept, and said once.
+			// 24000/1001 against 33 ms steps: its own step is 41.7 ms, so the
+			// declaration is nearly nine milliseconds out — an order of magnitude
+			// past the quantisation the tolerance is derived from. Kept, and said
+			// once.
+			//
+			// The contradicting rate is a 1001-rate and not the 25 fps this case
+			// used to declare, because the grid is built with the *declaration*
+			// and this stage's d is 2.002 s: since #189 a 25 fps grid at that d
+			// is one NewGrid refuses, so the old case would have tested a stage
+			// that never built a grid rather than one that warned about a rate.
+			// The mirror image of #179's family is exactly that — a whole rate
+			// against a 1.001-family d — and the declaration has to sit on the
+			// side of it that exists.
 			name:     "a declaration the steps contradict",
-			declared: api.Rational{Num: 25, Den: 1},
+			declared: api.Rational{Num: 24000, Den: 1001},
 			warns:    true,
 		},
 	} {
@@ -259,7 +270,7 @@ func TestADeclaredFrameRateIsTakenAndAContradictionIsWarnedOnce(t *testing.T) {
 			if tc.warns {
 				// Both rationals, because an operator reading "29.97 against 30"
 				// cannot tell which of the two 30s it was.
-				for _, rendered := range []string{"declared=25/1", "observed=1000/33"} {
+				for _, rendered := range []string{"declared=24000/1001", "observed=1000/33"} {
 					if !strings.Contains(logged.String(), rendered) {
 						t.Errorf("the warning does not name %s:\n%s", rendered, logged.String())
 					}
@@ -356,6 +367,124 @@ func TestAPeriodicOutageIsNotACadenceChange(t *testing.T) {
 		if unit.GOP == outage {
 			t.Fatalf("a unit carries the outage's own period (%s) as the encoder's cadence (#73)",
 				renderTicks(outage, VideoTimescale))
+		}
+	}
+}
+
+// ntscStep is 29.97 fps on the 90 kHz clock the fixtures in this package use:
+// 90000·1001/30000 = 3003 ticks, exactly. Two agreeing steps of it name
+// 30000/1001, which is in the broadcast set, so the exact-step path locks it —
+// and a 2 s segment at that rate is 59.94 frames, which NewGrid refuses (#189).
+const ntscStep = 3003
+
+// ntscVideoUnits is a video track at 29.97 fps, every unit an IDR so the anchor
+// exists from the first one and every step after it is measured.
+func ntscVideoUnits(frames int) []api.MediaUnit {
+	units := make([]api.MediaUnit, 0, frames)
+	for frame := range frames {
+		dts := int64(frame) * ntscStep
+		units = append(units, api.MediaUnit{
+			TrackID:      "v720",
+			PTS:          dts,
+			DTS:          dts,
+			ArrivalTS:    stageEpoch.Add(time.Duration(dts) * time.Second / time.Duration(MPEG2TSTimescale)),
+			RandomAccess: true,
+		})
+	}
+	return units
+}
+
+// TestARefusedDiscoveredGridIsReportedWithTheDurationToType is #208's first
+// half. #189 made NewGrid refuse a segment that is not a whole number of frames
+// and made the refusal name the duration to type instead; observeRate dropped
+// that error, so the operator of a channel whose stream discovered 29.97 on a
+// 2 s grid was told the stream had stated nothing at all.
+//
+// Two things are asserted, and the second is why the first matters: the refusal
+// reaches the log with "2.002s" in it, and the fault the stage eventually stops
+// with no longer describes a silent stream.
+func TestARefusedDiscoveredGridIsReportedWithTheDurationToType(t *testing.T) {
+	logged := &strings.Builder{}
+	var faults []error
+
+	options := videoOnly() // a 2 s segment, and 29.97 is 59.94 frames of it
+	options.MaxHeld = 8
+	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	options.Fault = func(err error) { faults = append(faults, err) }
+
+	placed := runStage(t, ntscVideoUnits(40), options)
+	if len(placed) != 0 {
+		t.Fatalf("the stage placed %d units on a grid NewGrid refuses to build", len(placed))
+	}
+
+	// The remedy, verbatim from NewGrid: 2.002 s is 60 whole frames at 29.97.
+	for _, wanted := range []string{"2.002s", "60 whole frames", "30000/1001"} {
+		if !strings.Contains(logged.String(), wanted) {
+			t.Errorf("the refusal reaching the operator does not name %q:\n%s", wanted, logged.String())
+		}
+	}
+	// Once. observeRate runs per unit until the grid is built, and here it never
+	// will be, so an unguarded line would print MaxHeld times and bury itself.
+	if got := strings.Count(logged.String(), "the rate is not adopted"); got != 1 {
+		t.Errorf("the refusal was logged %d times, want exactly once:\n%s", got, logged.String())
+	}
+
+	if len(faults) != 1 {
+		t.Fatalf("the stage reported %d faults, want exactly 1: %v", len(faults), faults)
+	}
+	if strings.Contains(faults[0].Error(), "without the stream stating a grid") {
+		t.Errorf("the stage blamed a silent stream for a grid it refused: %v", faults[0])
+	}
+	if !strings.Contains(faults[0].Error(), "2.002s") {
+		t.Errorf("the fault does not carry the duration to type, so the stop says less than "+
+			"the WARN that preceded it: %v", faults[0])
+	}
+}
+
+// TestASettledRateWhoseGridIsRefusedIsReported is #208's second half: rerate
+// dropped the same error, so a source that settled at a rate this channel's
+// segment duration cannot hold produced no Configuration, no error, no log and
+// no counter — the channel went on at the old rate with nothing saying why.
+func TestASettledRateWhoseGridIsRefusedIsReported(t *testing.T) {
+	const (
+		settled = 80
+		resumed = 40
+		jump    = 10 * int64(MPEG2TSTimescale)
+	)
+
+	units := skewedVideoUnits(settled, 0)
+	for frame := range resumed {
+		dts := int64(settled)*videoStep + jump + int64(frame)*ntscStep
+		units = append(units, api.MediaUnit{
+			TrackID: "v720",
+			PTS:     dts,
+			DTS:     dts,
+			ArrivalTS: stageEpoch.Add(time.Duration(int64(settled)*videoStep+int64(frame)*ntscStep) *
+				time.Second / time.Duration(MPEG2TSTimescale)),
+			RandomAccess: frame == 0,
+		})
+	}
+
+	logged := &strings.Builder{}
+	options := videoOnly()
+	options.Classification = api.ClassificationPolicy{DriftTolerance: 2 * time.Second, Debounce: 3}
+	options.Logger = slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	placed := runStage(t, units, options)
+	if len(placed) == 0 {
+		t.Fatal("the stage placed nothing")
+	}
+	for _, unit := range placed {
+		if unit.Reconfigures {
+			t.Fatalf("a Configuration opened on a grid NewGrid refuses to build: %d/%d",
+				unit.Grid.Config().FrameRate.Num, unit.Grid.Config().FrameRate.Den)
+		}
+	}
+
+	for _, wanted := range []string{"2.002s", "60 whole frames", "30000/1001"} {
+		if !strings.Contains(logged.String(), wanted) {
+			t.Errorf("the settled rate change that did not happen does not name %q:\n%s",
+				wanted, logged.String())
 		}
 	}
 }

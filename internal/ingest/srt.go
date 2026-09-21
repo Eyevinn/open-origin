@@ -836,6 +836,15 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 // configured one: port 0 asks the kernel to choose.
 func (d *SRTDoor) Addr() string { return d.listener.Addr().String() }
 
+// Latency is the TSBPD delay this door negotiates every arriving connection
+// with, zero for a door left on the protocol's own default.
+//
+// It exists for the reason Addr does: the composition root builds this from a
+// document and nothing else could say afterwards what it built. #201 was
+// precisely that — a field NewSRTDoor read, that no document could set and no
+// test could see.
+func (d *SRTDoor) Latency() time.Duration { return d.options.Latency }
+
 // Close stops the door. It is what ends Serve.
 func (d *SRTDoor) Close() error {
 	d.listener.Close()

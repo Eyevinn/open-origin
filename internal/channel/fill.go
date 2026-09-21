@@ -549,18 +549,14 @@ func (s *Sink) adoptFills() {
 		return
 	}
 
-	// Before any track is asked, because this answer does not depend on one. A
-	// grid whose segment is not a whole number of frames refuses every video
-	// track the generator has, whatever their codec — so asking track by track
-	// produces N lines that each name a codec that is not the problem, which is
-	// how #179 spent a milestone looking like an unsupported-codec warning. The
-	// grid is a Configuration's, so this is one line per Configuration, said at
-	// the moment the Configuration opens and before it has carried a segment.
-	if err := timing.SegmentHoldsWholeFrames(s.current.grid.Config()); err != nil {
-		if log := s.channelLog(); log != nil {
-			log.Warn("this channel's grid can hold no filler", "error", err)
-		}
-	}
+	// #179's per-Configuration line — "this channel's grid can hold no filler",
+	// said here because a grid that is not a whole number of frames refuses
+	// every video track whatever its codec — is gone, and #189 is why. A
+	// Configuration's grid is a timing.Grid, and since #189 no timing.Grid
+	// exists whose segment is not a whole number of frames: NewGrid refuses to
+	// return one, naming the segmentDuration to type instead. So the line could
+	// only ever have been said about a grid that cannot reach here, and a
+	// warning that cannot fire is one no test can keep honest.
 	for _, track := range s.presentTracks() {
 		sets, stated := s.observed.sets[track.id]
 		if !stated {

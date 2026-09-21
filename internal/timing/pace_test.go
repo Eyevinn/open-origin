@@ -1,6 +1,7 @@
 package timing
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -168,33 +169,279 @@ func TestPacingHoldsNothingBackOnAFeedArrivingAtItsOwnRate(t *testing.T) {
 	}
 }
 
-// TestAFeedFurtherAheadThanTheBoundIsPlacedRatherThanHeld is ING-12 on the one
-// buffer this rule adds.
+// TestAFeedFurtherAheadThanTheBoundIsRefusedRatherThanPublishedEarly is the
+// lead bound, and it replaces an assertion of the opposite behaviour.
 //
-// The queue is media the clock has not reached, so its size is a duration and a
-// hostile sender can name it: a feed blasted at a hundred times real time asks
-// this stage to hold minutes of frames. It does not. Past MaxLead of media the
-// oldest unit is handed downstream early — which is exactly what an unpaced stage
-// does with every unit, so the degradation is back to today's behaviour rather
-// than into a new one, and the buffer stays bounded by a duration times a
-// bitrate.
-func TestAFeedFurtherAheadThanTheBoundIsPlacedRatherThanHeld(t *testing.T) {
+// Until #196 the bound's answer was to hand the oldest unit downstream early, on
+// the reasoning that this is what an unpaced stage does with every unit and the
+// degradation is therefore backwards rather than new. That reasoning was wrong
+// about which of the two costs is the larger. Publishing a position the wall
+// clock has not reached is the mechanism behind #173's live edge in 1970 and the
+// restart loop it caused, and it is the very state PaceToArrival exists to
+// prevent — a restart's anchor is snapped from an arrival (ADR-0002), so it
+// lands behind anything published ahead of the clock and the two Intervals
+// collide. So past the bound the unit is refused and counted instead. That is
+// loss, and it is deliberate: the feed asking for it is one whose media is dated
+// more than MaxLead away from when it arrived.
+//
+// Both halves are asserted here, because the refusal is only worth having if it
+// buys the property it was traded for.
+func TestAFeedFurtherAheadThanTheBoundIsRefusedRatherThanPublishedEarly(t *testing.T) {
 	const frames = 400
 
+	report := &recordingReporter{}
 	options := videoOnly()
 	options.Classification = ladderPolicy()
 	options.PaceToArrival = true
+	options.Report = report
 	// One second of media: forty times smaller than the lead this fixture gains.
 	options.MaxLead = time.Second
 
-	placed := runStage(t, burstFeed(frames, 4), options)
+	units := burstFeed(frames, 4)
+	placed := runStage(t, units, options)
+	clock := units[len(units)-1].ArrivalTS
 
-	// Everything but the bound's own worth, which is still waiting when the feed
-	// stops. Twenty-five frames is one second at 25 fps.
-	if got, want := len(placed), frames-30; got < want {
-		t.Errorf("the stage placed %d of %d units against a one-second bound, want at least %d — "+
-			"a bounded queue degrades by publishing early, not by dropping",
-			got, frames, want)
+	// What the refusal buys. Under the early release this was the fixture's whole
+	// gained lead, eleven seconds of media published into the future.
+	if lead := leadOver(t, placed, clock); lead != 0 {
+		t.Errorf("a bounded queue published media %s past the wall clock; the bound's answer "+
+			"is to refuse the unit, not to hand it out early", lead)
+	}
+
+	// What it costs, counted. A refusal nothing records is what made this cost
+	// two investigations to find (#184, #196).
+	if len(report.implausible) == 0 {
+		t.Error("the stage refused nothing past a one-second bound on a feed four times real time")
+	}
+	if got := len(placed) + len(report.implausible); got > frames {
+		t.Errorf("the stage accounted for %d of %d units; nothing is placed and refused both",
+			got, frames)
+	}
+
+	// And the prefix the clock did reach is still published: refusing everything
+	// would satisfy the lead assertion by producing nothing.
+	if len(placed) == 0 {
+		t.Error("the stage placed no unit at all; a bound is not a mute button")
+	}
+}
+
+// pacedFixture is one unit on a track, stamped so the pacer will look at it.
+// Only the track, the stamp and the identifying PTS matter to the queue.
+func pacedFixture(track api.TrackID, pts int64) GridUnit {
+	return GridUnit{Unit: api.MediaUnit{
+		TrackID:   track,
+		PTS:       pts,
+		DTS:       pts,
+		ArrivalTS: stageEpoch,
+	}}
+}
+
+// drained is the PTS of every unit a queue handed to out, in the order it did.
+func drained(out <-chan GridUnit) []int64 {
+	var pts []int64
+	for {
+		select {
+		case unit := <-out:
+			pts = append(pts, unit.Unit.PTS)
+		default:
+			return pts
+		}
+	}
+}
+
+// pacer is a stage with nothing but its delay line — no grid, no anchor, no
+// estimators. The four tests below drive emit and drainPaced directly because
+// what they are about is the queue's own contract: what it holds, what it
+// releases, what it refuses and in which order. Reaching those states through a
+// fixture would mean constructing a feed that produces them incidentally, and
+// the drain-time backstop cannot be reached that way at all — emit's own check
+// is what stops it happening, which is the point of it.
+func pacer(options StageOptions) *stage {
+	options.PaceToArrival = true
+	built := &stage{options: options, anchorIndex: -1}
+	built.arrived = stageEpoch
+	return built
+}
+
+// TestAUnitWaitingOnOneTrackDoesNotHoldAnother is #199 and #184's cross-track
+// half, stated as the one property per-track queues exist for.
+//
+// Before it, s.paced was one FIFO for the whole stage and drainPaced tested only
+// its head, so a unit on a position the clock had not reached held *every other
+// track's* output behind it — measured at 3.4 s and 8.4 s, permanently, because
+// each new unit of the poisoned track pushed the head out again.
+//
+// Nothing is wrong with the waiting unit here. It is five seconds ahead of the
+// clock and the bound is thirty, so it is exactly what pacing is for: media
+// whose position is correct and early. The defect was never that such a unit
+// exists, it was what one of them cost every other track.
+func TestAUnitWaitingOnOneTrackDoesNotHoldAnother(t *testing.T) {
+	s := pacer(StageOptions{})
+	out := make(chan GridUnit, 4)
+
+	// Video first, so that under one queue it is the head.
+	if _, alive := s.emit(t.Context(), pacedFixture("v720", 1), stageEpoch.Add(5*time.Second), out); !alive {
+		t.Fatal("emit gave up mid-send")
+	}
+	if _, alive := s.emit(t.Context(), pacedFixture("a-main", 2), stageEpoch.Add(-time.Second), out); !alive {
+		t.Fatal("emit gave up mid-send")
+	}
+
+	if got, want := drained(out), []int64{2}; !slices.Equal(got, want) {
+		t.Errorf("the queue released %v, want %v — a unit waiting on one track must hold "+
+			"no other track's output", got, want)
+	}
+	if got := len(s.paced["v720"]); got != 1 {
+		t.Errorf("v720's queue holds %d units, want 1 — the early unit waits, it is not dropped", got)
+	}
+}
+
+// TestTheBoundFiresOnAUnitPastItAtTheHeadOfTheQueue is #196 itself.
+//
+// The bound used to be paced[last].at − paced[0].at, a span between two queued
+// positions. When the head is the unit in the future that span is *negative*, so
+// the single state the bound was written for was the one state it could never
+// fire on — and the queue behind it stalled for as long as the clock took to
+// reach a position it might never reach.
+//
+// The queue is built by hand, which is what this test is for. emit refuses such
+// a unit on the way in, so the only way to be in this state is to have got here
+// some other way — and #184 and #186 each closed one upstream route only for the
+// defect to return through another, so the queue's own guard has to work on a
+// queue it did not vet.
+func TestTheBoundFiresOnAUnitPastItAtTheHeadOfTheQueue(t *testing.T) {
+	report := &recordingReporter{}
+	s := pacer(StageOptions{MaxLead: time.Second, Report: report})
+	out := make(chan GridUnit, 4)
+
+	s.paced = map[api.TrackID][]pacedUnit{"v720": {
+		{unit: pacedFixture("v720", 1), at: stageEpoch.Add(time.Hour)},
+		{unit: pacedFixture("v720", 2), at: stageEpoch.Add(-time.Second)},
+	}}
+	s.pacedOrder = []api.TrackID{"v720"}
+
+	if !s.drainPaced(t.Context(), out) {
+		t.Fatal("drainPaced gave up mid-send")
+	}
+
+	if got, want := drained(out), []int64{2}; !slices.Equal(got, want) {
+		t.Errorf("the queue released %v, want %v — an hour-ahead head is refused and what "+
+			"waits behind it goes out", got, want)
+	}
+	if got := len(report.implausible); got != 1 {
+		t.Errorf("the stage counted %d refusals, want 1 — a bound that fires silently is "+
+			"what cost two investigations", got)
+	}
+	if got := len(s.paced["v720"]); got != 0 {
+		t.Errorf("the queue still holds %d units; nothing in it was due to stay", got)
+	}
+}
+
+// TestAUnitPastTheBoundIsRefusedWhereverItWouldLandInTheQueue is why the bound
+// is tested on the way in and not only at the head.
+//
+// With one queue per track, a wrongly dated unit behind a hundred healthy ones is
+// invisible until they have all drained — so a head-only bound finds it at the
+// moment it starts blocking, which is exactly the moment there is no longer a
+// useful choice about what to do with it. The unit's place in the queue is never
+// the thing that is wrong; its `at` is, and `at` is decided on the way in.
+func TestAUnitPastTheBoundIsRefusedWhereverItWouldLandInTheQueue(t *testing.T) {
+	report := &recordingReporter{}
+	s := pacer(StageOptions{MaxLead: time.Second, Report: report})
+	out := make(chan GridUnit, 4)
+
+	// A healthy unit, still waiting: the one the bad unit would hide behind.
+	if _, alive := s.emit(t.Context(), pacedFixture("v720", 1), stageEpoch.Add(500*time.Millisecond), out); !alive {
+		t.Fatal("emit gave up mid-send")
+	}
+	carried, alive := s.emit(t.Context(), pacedFixture("v720", 2), stageEpoch.Add(time.Hour), out)
+	if !alive {
+		t.Fatal("emit gave up mid-send")
+	}
+
+	if carried {
+		t.Error("the pacer took an hour-ahead unit onto a queue whose head is not due yet")
+	}
+	if got := len(report.implausible); got != 1 {
+		t.Errorf("the stage counted %d refusals, want 1 at the moment the unit arrived", got)
+	}
+	if got, want := len(s.paced["v720"]), 1; got != want {
+		t.Errorf("v720's queue holds %d units, want %d — only the healthy one", got, want)
+	}
+}
+
+// TestOneTracksQueueIsBoundedInUnitsAndNotOnlyInTime is ING-12 on this buffer,
+// and it is a different obligation from the lead bound rather than a second
+// spelling of it.
+//
+// MaxLead is a duration, so what it bounds is how stale the queue's contents may
+// be — not how many of them there are. Every unit here is one second ahead of
+// the clock against a thirty-second bound, so the lead bound admits all of them
+// and would go on admitting them for as long as a sender cared to send: that is
+// ING-12's amplification shape, and a time span does not see it.
+func TestOneTracksQueueIsBoundedInUnitsAndNotOnlyInTime(t *testing.T) {
+	const (
+		bound = 8
+		sent  = 4 * bound
+	)
+
+	report := &recordingReporter{}
+	s := pacer(StageOptions{MaxPaced: bound, Report: report})
+	out := make(chan GridUnit, sent)
+
+	for pts := range sent {
+		if _, alive := s.emit(t.Context(), pacedFixture("v720", int64(pts)), stageEpoch.Add(time.Second), out); !alive {
+			t.Fatal("emit gave up mid-send")
+		}
+	}
+
+	if got := len(s.paced["v720"]); got != bound {
+		t.Errorf("one track's queue holds %d units against a bound of %d; the lead bound "+
+			"admits every one of them, so it is not what bounds this", got, bound)
+	}
+	if got, want := len(report.implausible), sent-bound; got != want {
+		t.Errorf("the stage counted %d refusals, want %d", got, want)
+	}
+	if got := len(drained(out)); got != 0 {
+		t.Errorf("the queue released %d units; none of them is due", got)
+	}
+}
+
+// TestTheQueuesDrainInAStableOrderAcrossTracks is a correctness requirement and
+// not a tidiness one. The queues live in a map, Go randomises map iteration, and
+// the order tracks drain in is the order the packager sees units in — so
+// iterating the map directly would make one run's output differ from the next's,
+// which the goldens and the byte-identity lanes read as a diff.
+func TestTheQueuesDrainInAStableOrderAcrossTracks(t *testing.T) {
+	tracks := []api.TrackID{"v1080", "v720", "v480", "a-main"}
+
+	var first []int64
+	for run := range 20 {
+		s := pacer(StageOptions{})
+		out := make(chan GridUnit, len(tracks))
+		for i, track := range tracks {
+			// Not due yet, so the order is decided by the drain and not by the sends.
+			if _, alive := s.emit(t.Context(), pacedFixture(track, int64(i)), stageEpoch.Add(10*time.Second), out); !alive {
+				t.Fatal("emit gave up mid-send")
+			}
+		}
+		s.arrived = stageEpoch.Add(20 * time.Second)
+		if !s.drainPaced(t.Context(), out) {
+			t.Fatal("drainPaced gave up mid-send")
+		}
+
+		order := drained(out)
+		if run == 0 {
+			first = order
+			continue
+		}
+		if !slices.Equal(order, first) {
+			t.Fatalf("run %d drained %v, run 0 drained %v — cross-track delivery order may not "+
+				"depend on Go's map iteration", run, order, first)
+		}
+	}
+	if len(first) != len(tracks) {
+		t.Errorf("the drain released %d units, want %d", len(first), len(tracks))
 	}
 }
 

@@ -327,6 +327,22 @@ package schema
 	// closed contribution network on its own VLAN wants and what no door
 	// reachable from the internet should have.
 	passphraseRef?: #SecretRef
+
+	// latency is the door's TSBPD delay: how long the receiver holds a packet
+	// waiting for a retransmission before it gives up on it. It is the one
+	// number an SRT deployment is actually tuned by, and it belongs here
+	// because a connection arriving at this door has no #Address of its own to
+	// read one off — the peer is learnt at connect.
+	//
+	// It is the **same field name and the same default** as #Address.latency
+	// one file over, deliberately: the two are the same protocol knob on the
+	// two directions a node can take a connection in, and an operator running
+	// a listener door and a caller input should not have to learn that the
+	// word means two things. Which one applies is which direction the
+	// connection went — a caller-mode input dials with its address's value,
+	// and everything arriving here takes this one. 120 ms is the protocol's
+	// own default.
+	latency: #Duration | *"120ms"
 }
 
 // #RTMPListener is the Enhanced RTMP door (ING-5): a TCP socket this node

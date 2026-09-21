@@ -288,6 +288,19 @@ func TestSilenceBreaksARunBeforeTheTimeoutWould(t *testing.T) {
 		t.Fatal("the return did not start a run")
 	}
 
+	// The caller's own tick, on the unit that just arrived. It is here because
+	// the silence clause now reads delivery as well as stamps (#197, see
+	// Detector.delivered), and delivery expires on a decision: without a tick
+	// between the return and the silence below, this fixture would be asserting
+	// the one case that fix defers by a tick rather than the #71 case it is
+	// about. Every caller polls between the two — internal/channel twice a
+	// segment, the arbiter on every unit — so this is the shape being measured
+	// and not a concession to the machine.
+	d.Decide("main", d.Down("main", true))
+	if !d.Flowing("main") {
+		t.Fatal("a tick on the returning unit discarded its own run")
+	}
+
 	// Silence, which is shorter than the timeout. Nothing else changes.
 	d.Advance(at(start + silence))
 	d.Decide("main", d.Down("main", true))
@@ -463,5 +476,125 @@ func TestASubjectThatJustCameBackDoesNotGoStraightDownAgain(t *testing.T) {
 	d.Decide("main", d.Down("main", true))
 	if !d.Verdict("main") {
 		t.Fatalf("did not go down at %v, a whole %s spacing past coming back", at(back+hysteresis), hysteresis)
+	}
+}
+
+// The three cases below are #197: the silence clause reads an arrival stamp
+// against a clock edge, and a delay line between the two is a lead and not a
+// silence.
+//
+// The fixture is what #185 measured on the eRTMP door and localised inside
+// timing.StageOptions.PaceToArrival: a subject delivered to continuously, whose
+// newest stamp at every decision is a fixed age behind the caller's clock,
+// because the anchoring stage held each unit until the clock reached the grid
+// position it landed on. The age is drawn once per run and constant for the
+// Interval — 0.04 to 1.48 s across the runs #185 took, against a 1 s bound —
+// which is why the defect is a per-run coin flip rather than a constant.
+//
+// They are here and not in internal/channel because this is where the clause
+// is, and because internal/ingest's arbiter reaches it with no presence tracker
+// in front of it at all.
+
+// paced delivers 25 units over the second before now, the newest of them age
+// behind it: one second of a live feed as it reaches a caller through a delay
+// line.
+func paced(d *Detector[string], subject string, now time.Time, age time.Duration) {
+	for k := 24; k >= 0; k-- {
+		d.Saw(subject, now.Add(-age).Add(-time.Duration(k)*40*time.Millisecond))
+	}
+}
+
+// TestASubjectStillBeingDeliveredToIsNotCalledQuiet is the arbiter's shape:
+// Quiet standing alone, with nothing in front of it.
+//
+// internal/ingest passes this predicate straight to Down — it has no presence
+// tracker below the merge and says so — so an age past the loss timeout is a
+// leg declared down while it is handing over twenty-five units a second, and a
+// standby carrying a channel whose active never stopped producing.
+func TestASubjectStillBeingDeliveredToIsNotCalledQuiet(t *testing.T) {
+	d := open(t, policy())
+
+	// Past the silence bound and past the loss timeout, which is the whole
+	// distance: this is what the verdict, and not only the run, turns on.
+	age := timeout + silence/2
+
+	for poll := 1; poll <= 10; poll++ {
+		now := at(time.Duration(poll) * time.Second)
+		paced(d, "main", now, age)
+		d.Advance(now)
+		if d.Quiet("main") {
+			t.Fatalf("poll %d: a subject delivered 25 units in the last second reads quiet, "+
+				"on a stamp age of %s against a bound of %s", poll, age, silence)
+		}
+		d.Decide("main", d.Down("main", d.Quiet("main")))
+	}
+
+	if d.Verdict("main") {
+		t.Fatal("a subject delivered to at every poll for ten seconds is down")
+	}
+	if !d.Flowing("main") {
+		t.Fatal("a subject delivered to at every poll for ten seconds has no run in progress")
+	}
+}
+
+// TestAFillEndsOnAPacedReturn is internal/channel's shape, and it is the
+// consequence the incidental gate did not cover.
+//
+// presence gates Down, so the verdict cannot be reached wrongly there. Decide's
+// run-break arm reads Quiet ungated, so before #197 the returning feed's run was
+// discarded at every tick and the fence moved past every stamp behind the delay
+// line — which means since never starts, the hysteresis window never closes, and
+// the channel stays on filler for as long as the lead stands. A filled track is
+// flagged missing by presence for as long as it is filled, so starved is true
+// throughout: the gate is doing exactly what it is supposed to, and it is no
+// help at all.
+func TestAFillEndsOnAPacedReturn(t *testing.T) {
+	d := open(t, policy())
+	d.Declare("main", true)
+
+	// Inside the loss timeout and past the silence bound, which is where a
+	// recovery lives: a lead this long is a run that has to survive the tick.
+	age := silence + (timeout-silence)/2
+
+	for poll := 1; poll <= 20; poll++ {
+		now := at(time.Duration(poll) * time.Second)
+		paced(d, "main", now, age)
+		d.Advance(now)
+		d.Decide("main", d.Down("main", true))
+	}
+
+	if d.Verdict("main") {
+		t.Fatalf("a filled subject delivered 25 units a second for twenty seconds is still "+
+			"filled, on a stamp age of %s against a bound of %s", age, silence)
+	}
+}
+
+// TestDeliveryStopsCountingAtTheNextDecision is the other direction, and it is
+// the one worth having: the fix is a skip, and a skip that never expires would
+// buy a quiet caller by turning the clause off.
+//
+// One delivery, then nothing. The decision that consumed it is the last one it
+// counts for, so the gap is measured on stamps from there and the verdict lands
+// on the timeout exactly as it did before #197.
+func TestDeliveryStopsCountingAtTheNextDecision(t *testing.T) {
+	d := open(t, policy())
+
+	d.Saw("main", at(time.Second))
+	d.Advance(at(time.Second))
+	d.Decide("main", d.Down("main", d.Quiet("main")))
+
+	// A whole silence bound later, with nothing delivered since.
+	d.Advance(at(time.Second + silence))
+	if !d.Quiet("main") {
+		t.Fatal("a subject silent for the whole bound since its last delivery still reads " +
+			"as being delivered to")
+	}
+
+	// And the verdict still lands on the timeout, unmoved.
+	d.Advance(at(time.Second + timeout))
+	d.Decide("main", d.Down("main", d.Quiet("main")))
+	if !d.Verdict("main") {
+		t.Fatalf("a subject silent since %v is not down at %v, a whole %s timeout later",
+			at(time.Second), at(time.Second+timeout), timeout)
 	}
 }

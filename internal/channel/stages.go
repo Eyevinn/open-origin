@@ -167,8 +167,16 @@ func Stages(o Options) hub.Stages {
 	}
 	return func(stage hub.StageOptions) (hub.Source, hub.Sink) {
 		var report monitor.Reporter
+		var refusals ingest.DoorReporter
 		if o.Health != nil {
 			report = o.Health.Channel(stage.ID)
+			// The node-level half, and it is deliberately not the per-channel
+			// reporter above: a door's refusals are the node's series
+			// (monitor.Health.DoorRefused says why), and a transport-stream
+			// input dropping a codec this build cannot package is the same fact
+			// the other two doors already count (#191). A nil *monitor.Health
+			// would be a non-nil interface, which is what this branch avoids.
+			refusals = o.Health
 		}
 
 		// One ingest-and-demux branch per declared input, merged into the single
@@ -199,6 +207,7 @@ func Stages(o Options) hub.Stages {
 			Clock:     stage.Clock,
 			Heartbeat: stage.Config.HeartbeatInterval.Duration(),
 			Report:    report,
+			Refusals:  refusals,
 			Edge:      monitor.EdgeIngestDemux,
 			TrunkEdge: monitor.EdgeDemuxTrunk,
 			Logger:    o.Logger,

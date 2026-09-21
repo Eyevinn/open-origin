@@ -732,3 +732,196 @@ func TestAnInterleavedTracksCorrectionIsNotOffsetByItsBurst(t *testing.T) {
 		t.Errorf("a burst-interleaved audio track took %d pad corrections on a fast clock", got)
 	}
 }
+
+// TestTheDriftMarginIsOneSidedBecauseItsArgumentIs is #198.
+//
+// `anomalous`'s drift margin was one segment plus DriftTolerance on both sides
+// of the anchor's prediction, and only one of those sides had a reason. The
+// extra segment is ADR-0002's snap — an anchor rounded *down* to the grid
+// boundary containing its unit's arrival — so the offset it hands every unit of
+// the Interval is negative, and it can only ever explain a unit sitting *behind*
+// its own arrival. Nothing in the tree names a mechanism for the other
+// direction, and a probe over the whole live suite measured maximum positive
+// drift **0** against maximum negative **−36.6 s**.
+//
+// What the forward half admitted instead was real loss. At a resolution change
+// the retired encode's audio, mapped through an anchor it was never numbered on,
+// landed 2.558 s ahead of its own arrival — inside the 3.000 s margin — so it
+// was placed and opened a position the wall clock had not reached, and the new
+// encode's own audio for the position below it was refused (#186, measured as a
+// 3-in-20 failure of TestAResolutionChangeKeepsBothProtocolsContinuous).
+//
+// The judgement is taken on a track with nothing placed, which is #186's own
+// shape rather than one invented for it: breakAnchor clears lastPlaced, so the
+// first unit after a re-anchor is judged on the anchor alone (#184) and the
+// margin is the whole of the rule.
+//
+// Both directions are asserted, because this is a narrowing and the cost of
+// overdoing it is already priced: a margin of d/2 behind reads a perfectly
+// healthy Interval as anomalous whenever the snap rounded down by more than half
+// a segment, which is half the time.
+func TestTheDriftMarginIsOneSidedBecauseItsArgumentIs(t *testing.T) {
+	// A 2 s grid and half a segment of tolerance, which is the policy
+	// internal/channel derives: the margin is 1 s ahead and 3 s behind.
+	const (
+		tolerance = time.Second
+		elapsed   = 30 * time.Second
+	)
+
+	for _, c := range []struct {
+		name  string
+		ahead time.Duration
+		want  bool
+	}{
+		{"ahead, inside the tolerance: mux jitter", 500 * time.Millisecond, false},
+		{"ahead, past the tolerance and inside a segment plus it", 1500 * time.Millisecond, true},
+		{"ahead, by what #186 measured", 2558 * time.Millisecond, true},
+		{"behind, inside the segment the snap accounts for", -2500 * time.Millisecond, false},
+		{"behind, past a segment plus the tolerance", -3500 * time.Millisecond, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, trackGrid := unanchoredTrack(t, tolerance)
+			if got := s.anomalous(unitAheadOfArrival(s, c.ahead, elapsed), trackGrid); got != c.want {
+				t.Errorf("a unit %v ahead of its own arrival reads anomalous=%t, want %t"+
+					" (the margin is %v ahead, one segment plus %v behind)",
+					c.ahead, got, c.want, tolerance, tolerance)
+			}
+		})
+	}
+}
+
+// TestTheForwardExcursionTheSlopeHasNamedKeepsTheWholeMargin is the exception
+// the narrowing above deliberately leaves standing, and it is #169's.
+//
+// A clock measurably past maxCorrectablePPM *does* run ahead of its own arrival:
+// nothing pays that drift back, so it accumulates until this rule's drift half
+// re-anchors on it alone. That is the one forward excursion this stage can name,
+// and narrowing the margin under it would not close a hole — it would shorten a
+// cadence #169 chose, from roughly fifty minutes to seventeen at 1001 ppm, for a
+// feed doing nothing worse than what #169 measured it doing.
+//
+// The bound is still a bound: past a segment plus the tolerance the same feed is
+// held, which is the re-anchor #169 is about.
+func TestTheForwardExcursionTheSlopeHasNamedKeepsTheWholeMargin(t *testing.T) {
+	const (
+		tolerance = time.Second
+		elapsed   = 30 * time.Second
+	)
+
+	s, trackGrid := unanchoredTrack(t, tolerance)
+	// Paced, and the anchoring track's own slope ten times past the band: the
+	// two conditions clockPastCorrection reads, set here rather than grown over
+	// the 696 s of feed it takes to publish one.
+	s.options.PaceToArrival = true
+	s.anchorTrack = "v720"
+	s.skews = map[api.TrackID]*skew{"v720": {ppm: 10 * maxCorrectablePPM, havePPM: true}}
+
+	if s.anomalous(unitAheadOfArrival(s, 1500*time.Millisecond, elapsed), trackGrid) {
+		t.Error("a feed the estimator has measured past maxCorrectablePPM was held 1.5 s ahead of" +
+			" its arrival; past the band the drift is the mechanism, not the evidence of a break")
+	}
+	if !s.anomalous(unitAheadOfArrival(s, 3500*time.Millisecond, elapsed), trackGrid) {
+		t.Error("a clock past the band drifted past a segment plus the tolerance and was not held;" +
+			" the re-anchor is what keeps it away from the 60 s clamp (#169)")
+	}
+}
+
+// unanchoredTrack is a stage with a grid, an anchor and nothing placed: the
+// state breakAnchor leaves a non-anchoring track in, where `anomalous` has no
+// step to read and its margin decides alone (#184).
+func unanchoredTrack(t *testing.T, tolerance time.Duration) (*stage, TrackGrid) {
+	t.Helper()
+
+	options := videoOnly()
+	options.Classification = api.ClassificationPolicy{DriftTolerance: tolerance, Debounce: 3}
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatalf("newStage: %v", err)
+	}
+	grid, tracks, err := s.regrid(api.Rational{Num: 25, Den: 1})
+	if err != nil {
+		t.Fatalf("regrid: %v", err)
+	}
+	s.grid, s.tracks = grid, tracks
+	s.anchor = Anchor{PTS: 0, Timescale: s.options.SourceTimescale, At: stageEpoch}
+	return s, tracks["v720"]
+}
+
+// unitAheadOfArrival is one unit whose PTS puts it `ahead` of where its own
+// wall-clock arrival says it belongs — negative for behind. The anchor is PTS 0
+// at stageEpoch, so the offset is the whole of the reading and no run has to be
+// grown to produce it.
+func unitAheadOfArrival(s *stage, ahead, elapsed time.Duration) api.MediaUnit {
+	pts := TicksIn(elapsed+ahead, s.options.SourceTimescale)
+	return api.MediaUnit{
+		TrackID:   "v720",
+		PTS:       pts,
+		DTS:       pts,
+		ArrivalTS: stageEpoch.Add(elapsed),
+	}
+}
+
+// TestASkewWindowRestartThatWasNotAReanchorIsCounted is #194.
+//
+// observeSkew throws its filter and its open window away on any non-comparable
+// decode step, not only on a re-anchor, and the window that follows one is a
+// biased first window: on this package's deterministic, clock-free fixture a
+// zero-skew feed reads **+20.87 ppm** in its first published window, and a feed
+// carrying a realistic 74 ms access-unit sawtooth is biased **+19 ppm** where
+// every window after it is clean to ±0.3 ppm. A feed that trips the restart
+// often enough never leaves that regime, and what the operator is shown then
+// looks exactly like real drift. Nothing counted it, so nobody knew whether any
+// real feed trips it at all — which is the question this series exists to
+// answer, and why the fix here is the counter rather than the estimator.
+//
+// The two halves are one statement. A re-anchor is *not* counted, and that is
+// arithmetic rather than a preference: breakAnchor drops s.skews with the anchor
+// those readings were measured under, so the first unit after one finds no
+// filter state to lose — and fluxpackr_reanchors_total already counts a
+// re-anchor once for the channel. What is left here is exactly the restarts that
+// were something else.
+func TestASkewWindowRestartThatWasNotAReanchorIsCounted(t *testing.T) {
+	report := &recordingReporter{}
+	options := videoOnly()
+	options.Report = report
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatalf("newStage: %v", err)
+	}
+	grid, tracks, err := s.regrid(api.Rational{Num: 25, Den: 1})
+	if err != nil {
+		t.Fatalf("regrid: %v", err)
+	}
+	s.grid, s.tracks = grid, tracks
+	s.anchor = Anchor{PTS: 0, Timescale: s.options.SourceTimescale, At: stageEpoch}
+	trackGrid := tracks["v720"]
+
+	// Half the filter's warm-up, with the placed baseline advanced by hand so
+	// every unit after the first is an ordinary step.
+	s.lastPlaced = map[api.TrackID]int64{}
+	units := skewedVideoUnits(driftSmoothing/2, 0)
+	for _, unit := range units {
+		s.observeSkew(unit, trackGrid)
+		s.lastPlaced[unit.TrackID] = unit.DTS
+	}
+	if got := report.skewRestarts["v720"]; got != 0 {
+		t.Fatalf("seeding a track's estimator counted %d restarts, want none:"+
+			" a track's first unit has nothing to throw away, and neither has the unit after"+
+			" a re-anchor, which drops the estimator whole", got)
+	}
+
+	// A backwards decode timestamp on a track that has an estimate in progress.
+	// The anchor never moved, so nothing else in this process counts it.
+	backwards := units[len(units)-1]
+	backwards.PTS, backwards.DTS = backwards.DTS-videoStep, backwards.DTS-videoStep
+	s.observeSkew(backwards, trackGrid)
+
+	if got := report.skewRestarts["v720"]; got != 1 {
+		t.Errorf("a backwards decode timestamp restarted the estimator and was counted %d times,"+
+			" want 1: the window after it is a biased first window and nothing else says so", got)
+	}
+	if got := s.skews["v720"].filtered; got != 0 {
+		t.Errorf("the filter kept %d of its acquisition across a restart, so the count would be"+
+			" describing something that did not happen", got)
+	}
+}

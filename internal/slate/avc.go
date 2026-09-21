@@ -222,6 +222,15 @@ func cadence(target api.SlateTarget) (frames, frameDuration, stride int64, err e
 	// two readings cannot disagree — stride and frameDuration are d and the
 	// frame duration scaled by the same target.Timescale/grid.Timescale, and
 	// scaling both by one factor leaves the remainder zero exactly when it was.
+	//
+	// Kept after #189 made timing.NewGrid refuse such a grid outright, and kept
+	// deliberately. A generator is handed an api.SlateTarget, which carries an
+	// api.GridConfig — a plain struct anyone can fill in — and not the
+	// timing.Grid that constructor is the only source of, so this is the last
+	// boundary on the path from a grid nobody built to frames laid on it. It
+	// cannot contradict the constructor either: both refusals are this one
+	// function, so the sentence is the same string in both places, and the only
+	// thing #189 changed here is that in-tree callers now meet it earlier.
 	if err := timing.SegmentHoldsWholeFrames(grid); err != nil {
 		return 0, 0, 0, fmt.Errorf("slate: %w: %w", err, api.ErrUnsupportedCodec)
 	}

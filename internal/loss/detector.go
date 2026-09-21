@@ -65,6 +65,44 @@ type Detector[K comparable] struct {
 	// filler arriving through the same path cannot end its own fill.
 	lastReal map[K]time.Time
 
+	// delivered is which subjects a real unit was recorded for since the
+	// previous decision about them, cleared by Decide. It is what keeps the
+	// silence clause from calling a subject quiet that the caller is still
+	// being handed media for.
+	//
+	// The clause's two halves were reading different instruments. Silence
+	// compares the leading edge — in production the caller's own clock — against
+	// lastReal, which is an *arrival* stamp; and the two are the same instant
+	// only where nothing sits between the arrival and the caller. On a live
+	// channel something does: the anchoring stage is a delay line there
+	// (timing.StageOptions.PaceToArrival), holding each unit until the wall
+	// clock reaches the grid position it landed on, so a feed that opens with a
+	// burst leaves every stamp a fixed lead behind the instant the sink sees it.
+	// #185 measured that lead at 0.04 to 1.48 s across runs of one door, drawn
+	// once per run and constant for the Interval, against a bound of 1 s.
+	//
+	// #185 fixed the same construction next door, in internal/channel's presence
+	// tracker, by adding exactly this: a track the packager accepted a unit for
+	// since the previous poll is producing, whatever its stamps say. This clause
+	// was left reading the old way on the strength of a gate that does not hold
+	// — see Quiet — so the two reasoned differently about one question, which is
+	// the disagreement this package exists to make impossible.
+	//
+	// Not a wider threshold: the pacer bounds the lead at MaxLead, thirty
+	// seconds, so no threshold can absorb it. It costs the silence verdict
+	// nothing, because a subject whose input really stopped has no unit to
+	// deliver between two decisions and is decided on the stamps exactly as
+	// before. It costs one decision in a case only a fixture can build — a
+	// subject delivered to between two decisions whose stamps were already past
+	// the bound — and the decision after that one sees the whole gap.
+	//
+	// "Since the previous decision" and not "since the previous tick", because
+	// Decide is the only thing here that both consults the clause and happens
+	// once per caller's tick. A caller that decides more often than it is
+	// delivered to — the arbiter re-decides every leg on every leg's unit —
+	// simply falls back to the stamps, which is where this clause stood before.
+	delivered map[K]bool
+
 	// down is the decision, per subject.
 	down map[K]bool
 
@@ -101,14 +139,15 @@ type Detector[K comparable] struct {
 // start, #9, arrives at the same answer from the other side).
 func New[K comparable](policy Policy, subjects []K, at time.Time) *Detector[K] {
 	d := &Detector[K]{
-		policy:   policy,
-		declared: make(map[K]struct{}, len(subjects)),
-		edge:     at,
-		lastReal: make(map[K]time.Time, len(subjects)),
-		down:     make(map[K]bool, len(subjects)),
-		since:    make(map[K]time.Time, len(subjects)),
-		broken:   make(map[K]time.Time, len(subjects)),
-		changed:  make(map[K]time.Time, len(subjects)),
+		policy:    policy,
+		declared:  make(map[K]struct{}, len(subjects)),
+		edge:      at,
+		lastReal:  make(map[K]time.Time, len(subjects)),
+		delivered: make(map[K]bool, len(subjects)),
+		down:      make(map[K]bool, len(subjects)),
+		since:     make(map[K]time.Time, len(subjects)),
+		broken:    make(map[K]time.Time, len(subjects)),
+		changed:   make(map[K]time.Time, len(subjects)),
 	}
 	for _, subject := range subjects {
 		d.declared[subject] = struct{}{}
@@ -167,6 +206,11 @@ func (d *Detector[K]) Saw(subject K, at time.Time) {
 	if previous := d.lastReal[subject]; at.After(previous) {
 		d.lastReal[subject] = at
 	}
+	// The unit reaching this method is the fact the silence clause reads, beside
+	// the stamp it carries — see delivered. It is recorded whether or not the
+	// stamp moved lastReal: a unit held behind a delay line is still a unit the
+	// caller was handed.
+	d.delivered[subject] = true
 	// A run starts from the first unit stamped after the run last broke, not
 	// from the first unit to arrive (#72, see the package doc).
 	if d.since[subject].IsZero() && at.After(d.broken[subject]) {
@@ -220,8 +264,19 @@ func (d *Detector[K]) Down(subject K, starved bool) bool {
 }
 
 // Decide applies the debounce and moves one subject's verdict.
+//
+// It is also where the silence clause's delivery evidence expires. Decide is
+// the one method here that both consults Quiet and runs once per caller's tick,
+// so "since the previous decision" is the only expiry this package can state
+// without a clock or a tick of its own — see delivered. The read happens first
+// and the clear after it, so a caller that computed Quiet itself for the down
+// argument (internal/ingest's arbiter does) and this method's own read see the
+// same answer.
 func (d *Detector[K]) Decide(subject K, down bool) {
-	if down || d.Quiet(subject) {
+	quiet := d.Quiet(subject)
+	delete(d.delivered, subject)
+
+	if down || quiet {
 		// A gap breaks whatever run of real media was accumulating, whether or
 		// not the subject is already down. A subject still inside its window
 		// when the input dies again starts its next recovery from scratch —
@@ -278,8 +333,34 @@ func (d *Detector[K]) Flowing(subject K) bool {
 // subject, read off this detector's own input-only clock because a filled
 // subject's liveness is fed by whatever is standing in for it (#71, see the
 // package doc).
+//
+// # It stands alone, and it has to
+//
+// This clause was written believing it would only ever be consulted behind a
+// caller's own starvation verdict — internal/channel gates Down on presence's —
+// and #197 was filed on the strength of that gate. It does not hold, in either
+// caller.
+//
+// It does not hold here: Decide reads this predicate ungated, on every
+// evaluation, to break a run of real media (#71). So a subject the caller is
+// still being handed media for was having its run discarded at every tick and
+// its fence moved past every arrival stamp behind the delay line — which stops
+// Flowing from ever being true again (internal/channel's fillTracks defers to
+// it, #79) and stops a fill from ever ending, because the hysteresis window is
+// measured from a run that is restarted before it can close.
+//
+// And it does not hold in internal/ingest, where this predicate *is* the entry
+// condition: the arbiter has no presence tracker below the merge and says so
+// (redundancy.go's header), so it passes Quiet straight to Down. A big enough
+// lead there is a switch away from a leg that is delivering.
+//
+// So the clause is correct standing alone rather than documented as depending on
+// something — delivered is what makes it so, and its comment is the argument.
 func (d *Detector[K]) Quiet(subject K) bool {
 	if d.policy.Silence <= 0 {
+		return false
+	}
+	if d.delivered[subject] {
 		return false
 	}
 	return !d.edge.Before(d.lastReal[subject].Add(d.policy.Silence))

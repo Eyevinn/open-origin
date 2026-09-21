@@ -56,7 +56,12 @@ Inside that scope, the pipeline is real and verified.
     admission rule the protocol actually has — refusing a connection and encrypting it are the same
     act — so a door with none admits unencrypted connections. A disconnect is a *fact* here rather
     than an inference, so an outage opens filler in tens of milliseconds instead of a full
-    `lossTimeout`; section 6.1 has the measurement.
+    `lossTimeout`; section 6.1 has the measurement. Its TSBPD delay — the one number an SRT
+    deployment is actually tuned by — is `latency`, and it is the same word on both directions:
+    `listeners.srt.latency` for everything arriving at the door, and the input's own
+    `address.latency` for a caller dialling out. Both default to the protocol's own `120ms`, about
+    four times a typical contribution RTT; raise it for a long or lossy path and pay that much more
+    latency to air.
   - **Enhanced RTMP v2** routes by (`app`, stream key) and counts in **milliseconds**, which is the
     one thing to know before pointing a 29.97 fps encoder at it: a 30000/1001 source steps 33 and 34
     ms alternately, so the grid rate is fitted over a window rather than read off two steps. AV1 and
@@ -153,15 +158,20 @@ Inside that scope, the pipeline is real and verified.
 
 **Known rough edges you may hit:**
 
-- **A channel whose segment duration is not a whole number of frames cannot be filled, and 29.97 fps
-  on a 2 s grid is exactly that case.** The rule and the arithmetic are in section 5, with the
-  rest of what you edit; what belongs here is that the constraint is real rather than cosmetic and
-  that it is now said out loud. Such a channel has **no filler at all** — it reports `DEGRADED`
-  through an outage and marks every video position `EXT-X-GAP`, the way an AV1 channel does. A
-  document that declares `frameRate` is refused at load; one that discovers its rate logs
-  `this channel's grid can hold no filler` when the Configuration opens, once, with the
-  `segmentDuration` to use instead. This matters most on Enhanced RTMP, where 29.97 fps is the
-  common case. The fix is arithmetic and belongs in the document rather than in the code.
+- **A channel whose segment duration is not a whole number of frames is refused, and 29.97 fps on a
+  2 s grid is exactly that case.** The rule and the arithmetic are in section 5, with the rest of
+  what you edit; what belongs here is that the constraint is real rather than cosmetic and that such
+  a channel now does not run at all. It used to run unfillable — no slate through an outage,
+  `DEGRADED` and `EXT-X-GAP` the way an AV1 channel still does — until it was measured that the same
+  arithmetic leaves the live media nowhere to land either: an IDR is a frame, so no encoder's IDR
+  cadence divides such a segment, and the missing filler was the symptom rather than the fault. A
+  document that declares `frameRate` is refused at load, naming the `segmentDuration` to type
+  instead. One that discovers its rate from the stream builds no grid when the rate locks, so it
+  never opens a Configuration and is stopped instead of going on air — but the reason it prints
+  names the anchor rather than the grid, so on a channel that stops without ever reaching LIVE,
+  check `segmentDuration` against the stream's frame rate first. This matters most on Enhanced RTMP,
+  where 29.97 fps is the common case. The fix is arithmetic and belongs in the document rather than
+  in the code.
 - A player pinned to a rendition whose input died stalls on dash.js and does not recover; the origin
   marks the gap correctly throughout. hls.js cannot be held there — it drops the pin and leaves the
   dead rendition — so what hls.js does when it *cannot* leave is not something this build can
@@ -344,9 +354,10 @@ Four rules worth knowing before they surprise you:
   25 or 30 fps a `"2.002s"` grid is the one that does not fit, and 25 fps does not fit `"1.5s"` or
   `"2.5s"` either. A segment that is not a whole number of frames has no boundary an encoder's IDR
   cadence can ever land on and no frame positions for the slate generator to lay a frame on, so such
-  a channel has **no filler at all**. If you declare `frameRate`, the loader refuses the document and
-  names the duration to use; if you do not, the channel says it when its Configuration opens —
-  `this channel's grid can hold no filler`, with the same arithmetic and the same number to type.
+  a channel could carry neither the programme nor the slate standing in for it — which is why the
+  grid is refused rather than served. If you declare `frameRate`, the loader refuses the document and
+  names the duration to use. If you do not, the rate is locked from the stream and no grid is built
+  at that `segmentDuration`, so the channel opens no Configuration and never goes on air.
 - **Track names are storage keys.** They appear in every segment URL. Two inputs may not declare the
   same track name — that would be two byte streams competing for one key, and the channel refuses it.
   For the same reason a name ending in `-iframe` is refused outright: that is how the node names the
@@ -1121,7 +1132,14 @@ source clock; video tracks only, and absent until a track's first window closes 
 ppm with a climbing seconds gauge is a drifting clock; a large flat seconds gauge with ppm near zero
 is a one-off offset, which is a different thing entirely. Read a reading of a few tens of ppm with
 the node's own clock in mind: the rate is measured against this host's wall clock, which NTP slews
-by that much on its own. The corrections
+by that much on its own — and `fluxpackr_node_clock_slew_ppm` is the series that says how much. It
+is how fast this host's wall clock is running against its own monotonic clock, in ppm, signed
+positive for a wall clock gaining, node-level and unlabelled. **Add it to
+`fluxpackr_ingest_clock_skew_ppm`: if the sum comes out near zero, the encoder's clock is fine and
+it is this node's own `chronyd`/`ntpd` you are watching — fix it here and leave the feed alone; if
+the sum stays at what the skew series reads while the slew sits near zero, the encoder's clock is
+drifting and NTP at the encoder is the fix.** The two are opposite actions, which is why this node
+exports both. The corrections
 themselves are `fluxpackr_drift_corrections_total{track,direction}`, `direction` being `drop` or
 `pad`. Runbook [A16](runbook.md#a16-ingest-clock-skew) holds the alarm rules and the
 arithmetic for reading the three together.

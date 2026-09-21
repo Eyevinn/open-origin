@@ -56,14 +56,39 @@ type Grid struct {
 // number of timescale units is a rate the grid cannot express, and approximating
 // it is what accumulates into a frame of drift every half hour.
 //
-// It does not require that a segment be a whole number of frames, and that is a
-// deliberate line. At 30000/1001 fps a two-second segment is 59.94 frames, so
-// requiring it would make every 1001-rate channel unconfigurable — while the
-// property that actually matters is that the encoder's IDR cadence lands on grid
-// boundaries. That is a fact about the stream rather than about the grid (PKG-6),
-// checked against the observed GOP where the operator can be told which two
-// numbers disagree, and the grid stays what TIME-1 says it is: immutable
-// arithmetic that never bends to the GOP.
+// It requires that a segment be a whole number of frames, and that is a reversal
+// (#189) of the line that stood here until it: "it does not require that a
+// segment be a whole number of frames, and that is a deliberate line". The line
+// is quoted rather than deleted because the premise it was written against is
+// what changed, and a reversal that leaves no trace of itself is re-litigated by
+// the next reader.
+//
+// The old premise. At 30000/1001 fps a two-second segment is 59.94 frames, so
+// refusing it looked like refusing the rate most of North American broadcast
+// runs at — while the property that actually matters, the encoder's IDR cadence
+// landing on grid boundaries, is a fact about the stream and not about the grid
+// (PKG-6). Leave the grid arithmetic alone, check the cadence later, and tell the
+// operator which two numbers disagree when it arrives.
+//
+// What #179 measured. An IDR is a frame, so every encoder cadence is a whole
+// number of frame durations, and d % gop == 0 therefore implies d % frame == 0:
+// a segment that is not a whole number of frames admits no cadence at all, at any
+// GOP length, from any encoder — 1800 of them refused in
+// TestAGridThatHoldsNoWholeFrameCanHoldNoGOPCadenceEither. So the later check can
+// only ever refuse, no stream rescues such a grid, and the filler that had no
+// frame positions to land on (GEN-7) was the visible symptom of a grid the
+// programme itself could not have been packaged on. What the old line kept
+// configurable was therefore not a 1001-rate channel but a channel that could
+// carry nothing: 2.002 s is the d that makes 30000/1001 whole, and the refusal
+// names it rather than leaving the operator to derive it.
+//
+// The grid stays what TIME-1 says it is — immutable arithmetic that never bends
+// to the GOP. It is the arrival of a d no GOP could ever have divided that is
+// refused, before any Configuration is built on it.
+//
+// The refusal is SegmentHoldsWholeFrames and not a second reading of the same
+// remainder, so the sentence an operator meets here, at config load and in the
+// generator is one string from one derivation and the three cannot disagree.
 func NewGrid(cfg api.GridConfig, chunk time.Duration) (Grid, error) {
 	switch {
 	case cfg.Timescale <= 0:
@@ -83,10 +108,18 @@ func NewGrid(cfg api.GridConfig, chunk time.Duration) (Grid, error) {
 	if err != nil {
 		return Grid{}, err
 	}
+	// Shorter than a frame is a strict subset of not-whole — d below frame leaves
+	// d over — so this cannot disagree with the refusal below it; it is kept
+	// ahead of it because "shorter than one frame" is the sharper sentence for a
+	// d that holds no frame at all, where the other would offer a segment
+	// duration as advice for what is really a mistyped one.
 	if cfg.SegmentDuration < frame {
 		return Grid{}, fmt.Errorf(
 			"timing: a segment duration of %d ticks at %d/%d fps is shorter than one frame",
 			cfg.SegmentDuration, cfg.FrameRate.Num, cfg.FrameRate.Den)
+	}
+	if err := SegmentHoldsWholeFrames(cfg); err != nil {
+		return Grid{}, fmt.Errorf("timing: %w", err)
 	}
 	return g, nil
 }
@@ -118,11 +151,11 @@ func (g Grid) frameDuration() (int64, error) {
 // FramesPerSegment is how many whole video frames fit in a segment, and how many
 // timescale ticks are left over.
 //
-// A non-zero remainder is not an error here. It is the number the ladder-alignment
-// check reads: a segment that is not a whole number of frames cannot have an IDR
-// on every boundary, so a stable GOP against such a d will never yield a clean
-// segment — which is an encoder-contract violation reported with both numbers in
-// it, not a grid this package refuses to build (PKG-6, TIME-9).
+// On any grid NewGrid returned, the remainder is zero — that is what it now
+// refuses a d for (#189). The pair is still computed rather than the frame count
+// alone because the remainder is the number the refusal is stated in, and the
+// golden beside it prints both so a reader can check the arithmetic that decides
+// which (rate, d) pairs exist at all (PKG-6, TIME-9).
 //
 // At the rates that matter it is zero: 25 fps against 2 s is exactly 50 frames.
 // At 30000/1001 it is not, and 2.002 s is the segment duration that makes it so.

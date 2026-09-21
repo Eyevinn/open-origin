@@ -1133,3 +1133,39 @@ func TestEveryRouteThisParserAcceptsItsRendererCanReproduce(t *testing.T) {
 		}
 	}
 }
+
+// TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates is #201's half
+// inside this package: SRTDoorOptions.Latency is not merely stored, it is the
+// TSBPD delay the handshake settles on.
+//
+// The assertion is taken off the *peer*, which is what makes it a statement
+// about the wire rather than about the struct. A caller dials with gosrt's own
+// 120 ms and SRT negotiates the larger of the two ends' delays, so a peer that
+// reports the door's number can only have been told it in the handshake.
+func TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates(t *testing.T) {
+	const declared = 900 * time.Millisecond
+
+	rig := newSRTRig(t, func(o *SRTDoorOptions) { o.Latency = declared })
+	arriving := rig.register(t, "ladder/hi")
+
+	conn, err := rig.dial("ladder/hi", "")
+	if err != nil {
+		t.Fatalf("dialling a registered route: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	select {
+	case <-arriving:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection never reached the registered input")
+	}
+
+	var stats srt.Statistics
+	conn.Stats(&stats)
+	if got := time.Duration(stats.Instantaneous.MsRecvTsbPdDelay) * time.Millisecond; got != declared {
+		t.Errorf("the peer negotiated a TSBPD delay of %s, want the door's declared %s "+
+			"(gosrt's own default is 120ms, which is what an unapplied option looks like)", got, declared)
+	}
+	if got := rig.door.Latency(); got != declared {
+		t.Errorf("the door reports a latency of %s, want %s", got, declared)
+	}
+}

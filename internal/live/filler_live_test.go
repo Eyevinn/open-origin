@@ -55,6 +55,7 @@ import (
 type timelineRecord struct {
 	Logged  time.Time
 	At      time.Time
+	Channel string
 	Kind    string
 	Type    string
 	Payload map[string]any
@@ -76,7 +77,7 @@ func timelineRecords(t *testing.T, h *Harness) []timelineRecord {
 		if loggedErr != nil || atErr != nil || unquoteErr != nil {
 			t.Fatalf("a timeline line did not parse (logged=%v at=%v unquote=%v):\n%s", loggedErr, atErr, unquoteErr, line)
 		}
-		record := timelineRecord{Logged: logged, At: at, Kind: fields[4], Type: fields[5]}
+		record := timelineRecord{Logged: logged, At: at, Channel: fields[2], Kind: fields[4], Type: fields[5]}
 		if err := json.Unmarshal([]byte(payload), &record.Payload); err != nil {
 			t.Fatalf("a timeline payload did not parse (%v):\n%s", err, payload)
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -249,5 +250,47 @@ func TestEverySRTInputsPassphraseIsResolvedOnceAtBindAndKeyedByItsRoute(t *testi
 	})
 	if _, err := srtPassphrases(broken); err == nil {
 		t.Fatal("a passphrase reference nothing resolves started the node")
+	}
+}
+
+// TestTheDoorsLatencyIsWhateverTheDocumentSays is #201: the one number an SRT
+// deployment is tuned by was readable by NewSRTDoor and writable by no
+// document, so every listener-mode contribution ran on the library's default.
+//
+// It goes through the real loader rather than a hand-built config.Config,
+// because the defect was split across the schema and the root and a test that
+// started at the Go struct would have seen only half of it. The unset arm is
+// the other half: a document that says nothing gets the protocol's own 120 ms,
+// so declaring the knob changed no running node.
+func TestTheDoorsLatencyIsWhateverTheDocumentSays(t *testing.T) {
+	for name, row := range map[string]struct {
+		document string
+		want     time.Duration
+	}{
+		"declared":   {document: "listeners: srt: {port: %d, latency: \"800ms\"}\n", want: 800 * time.Millisecond},
+		"undeclared": {document: "listeners: srt: port: %d\n", want: 120 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			document := fmt.Sprintf(row.document, freePort(t))
+			cfg, err := config.Load(config.FromBytes("config.cue", []byte(document)))
+			if err != nil {
+				t.Fatalf("loading %q: %v", document, err)
+			}
+			cfg.Listeners.SRT.Host = "127.0.0.1"
+
+			door, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
+				monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("binding the srt door: %v", err)
+			}
+			if door == nil {
+				t.Fatal("a document declaring listeners.srt produced no door")
+			}
+			t.Cleanup(func() { _ = door.Close() })
+
+			if got := door.Latency(); got != row.want {
+				t.Errorf("the door's TSBPD delay is %s, want the document's %s", got, row.want)
+			}
+		})
 	}
 }

@@ -80,6 +80,44 @@ type Redundancy struct {
 // is the detector's own Quiet — the same silence threshold, read off the same
 // input-only clock — which keeps the shape of the rule (a conjunction, not a
 // bare timeout) without a second measurement to disagree with.
+//
+// # What that entry condition can and cannot see, measured (#213)
+//
+// #197 left open the worry that a big enough *lead* here would be a switch away
+// from a leg that is delivering, on the strength of #185's measurement that the
+// anchoring stage's delay line (timing.StageOptions.PaceToArrival) can hold
+// media 0.04–1.48 s behind the instant it was stamped. **It cannot reach this
+// far, and the reason is structural rather than a matter of how large the lead
+// gets.** saw is called from forwardLeg with unit.ArrivalTS *before* the unit is
+// handed downstream, and the delay line is downstream and queues rather than
+// blocks — so the quantity Quiet reads, edge minus lastReal, is bounded by this
+// leg's own inter-unit arrival gap at the merge, whatever the pacer is holding.
+//
+// Measured on the redundancy fixture with the delay line forced to hold five
+// seconds — fifty times the arbiter's own silence threshold on that grid, which
+// is one second — and with #197's delivered skip reverted on top of it: 71
+// samples, `Quiet` false on every one, edge minus lastReal never above 89 ms,
+// and no switch. The same probe left the sink five seconds behind and the channel
+// on filler, which is what says the delay line really was holding.
+//
+// Two things follow, and the second is the one to carry forward.
+//
+// First, no lane can build the composition #213 asked for. There is no
+// arrangement of doors and feeds that puts a PaceToArrival lead in front of this
+// predicate, so a lane that claimed to be testing it would be testing the steady
+// state under a different name.
+//
+// Second, **#197's delivered skip does not protect this caller, and should not
+// be read as if it did.** internal/loss says so from its own side ("a caller
+// that decides more often than it is delivered to … simply falls back to the
+// stamps") and this is the caller it means: reassess re-decides every leg on
+// every leg's unit *and* on every heartbeat, and Decide clears the flag each
+// time, so it survives only the single evaluation that immediately follows this
+// leg's own Saw — in which the stamps already say "not silent" anyway. What is
+// keeping this door shut is therefore the topology above, and nothing else. A
+// lead here would have to come from the merge itself being held up — a consumer
+// slow enough to block `out <- unit` for a silence threshold — and against that
+// the skip is inert for the same reason.
 type arbiter struct {
 	mu sync.Mutex
 

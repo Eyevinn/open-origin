@@ -166,6 +166,7 @@ type healthCollector struct {
 	stateTime     *prometheus.Desc
 	clockSkew     *prometheus.Desc
 	clockSkewPPM  *prometheus.Desc
+	skewRestarts  *prometheus.Desc
 	driftFixed    *prometheus.Desc
 	avDrift       *prometheus.Desc
 	ingestJitter  *prometheus.Desc
@@ -190,7 +191,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		health: health,
 		doorRefusals: prometheus.NewDesc(
 			"fluxpackr_ingest_refusals_total",
-			"Connections a contribution door turned away, by transport and by reason. It is the one refusal counter the contribution doors have, and it is node-level and not per-channel deliberately: a door is bound by the node, its refusals happen before, after and between the channels routed through it, and a connection refused at admission has usually not named a channel at all — a hostile one never will. The transport label is #Address's own vocabulary, so the series and the document use one word for the transport. The reason label is a closed set internal/ingest declares (MON-12); the shared door limiter contributes three of them — connections, when the door already holds as many as it may; attempts, when one source has tried too often inside the last minute; bytes, when one connection is delivering faster than it may before the demux — and each transport declares its own beside them in its own file. Neither label is ever a value the peer supplied: one attacker able to choose a label would be a thousand series. Absent until a door has refused something, so a node that refuses nothing exports nothing here rather than a wall of zeroes across a vocabulary that is mostly about other transports.",
+			"Things a contribution door turned away, by transport and by reason. Ordinarily a connection: the two doors that answer one — ertmp and cmaf-ingest — refuse it outright. On the transport-stream transports (srt, udp, rtp) one reason is milder and says so in the runbook: unsupported-codec there is one elementary stream dropped for a codec this build cannot package, counted once per stream, with the input and its other tracks still on air (#191). It is the one refusal counter the contribution doors have, and it is node-level and not per-channel deliberately: a door is bound by the node, its refusals happen before, after and between the channels routed through it, and a connection refused at admission has usually not named a channel at all — a hostile one never will. The transport label is #Address's own vocabulary, so the series and the document use one word for the transport. The reason label is a closed set internal/ingest declares (MON-12); the shared door limiter contributes three of them — connections, when the door already holds as many as it may; attempts, when one source has tried too often inside the last minute; bytes, when one connection is delivering faster than it may before the demux — and each transport declares its own beside them in its own file. Neither label is ever a value the peer supplied: one attacker able to choose a label would be a thousand series. Absent until a door has refused something, so a node that refuses nothing exports nothing here rather than a wall of zeroes across a vocabulary that is mostly about other transports.",
 			[]string{"transport", "reason"}, nil,
 		),
 		freshness: prometheus.NewDesc(
@@ -277,6 +278,11 @@ func newHealthCollector(health *Health) *healthCollector {
 			"fluxpackr_format_adoptions_total",
 			"What the channel did about each format change, per track and per outcome (ADR-0008's response set). outcome is closed at three values: \"absorbed\" is a parameter-set change carried inband that altered no init-defining field, so the Configuration and its init stand and no boundary opens; \"adopted\" is one that altered an init-defining field, so a Configuration and a new init are announced; \"rate\" is a frame rate that settled at a new value, which opens a Configuration for a change no parameter set carries. Read beside fluxpackr_format_changes_total, which counts the same changes at the ingest edge where the outcome is not yet decided: changes without adoptions are changes the channel is still assembling, and adoptions without changes are the rate, which the demux never sees. Absent until the track's first adoption.",
 			[]string{"channel", "track", "outcome"}, nil,
+		),
+		skewRestarts: prometheus.NewDesc(
+			"fluxpackr_ingest_clock_skew_restarts_total",
+			"Times the track's clock-skew estimator threw away its filter and its open slope window and started again from the current reading, for a reason that was not a re-anchor: a repeated or backwards decode timestamp on a track that already had an estimate in progress. It matters because the window that follows a restart is a biased first window, and the bias is not small \u2014 on a deterministic clock-free fixture a zero-skew feed reads +20.87 ppm in its first published window, and a feed carrying a realistic 74 ms access-unit sawtooth is biased +19 ppm where every later window is clean to \u00b10.3 ppm. A track restarting often enough therefore never leaves that regime, and fluxpackr_ingest_clock_skew_ppm beside it reads a drift that is not there. A re-anchor restarts every track's estimator too and is deliberately not counted here: it drops the estimator with the anchor those readings were measured under, so there is nothing left to throw away, and fluxpackr_reanchors_total already counts it once for the channel. This climbing while that stays flat is the reading to act on \u2014 treat a published ppm within a window of an increment as provisional. What rate a real feed produces is the open question this series exists to answer; no lane in this tree has been measured tripping it. Absent until the track's first restart.",
+			[]string{"channel", "track"}, nil,
 		),
 		driftFixed: prometheus.NewDesc(
 			"fluxpackr_drift_corrections_total",
@@ -480,6 +486,10 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		for track, ppm := range channel.clockSkewPPM {
 			out <- prometheus.MustNewConstMetric(c.clockSkewPPM, prometheus.GaugeValue, ppm, name, string(track))
+		}
+		for track, count := range channel.skewRestarts {
+			out <- prometheus.MustNewConstMetric(
+				c.skewRestarts, prometheus.CounterValue, float64(count), name, string(track))
 		}
 		for track, outcomes := range channel.adoptions {
 			for outcome, count := range outcomes {

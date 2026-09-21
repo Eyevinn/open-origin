@@ -98,17 +98,30 @@ const heldQuiet = 200 * time.Millisecond
 const heldStillDraining = time.Second
 
 // drainStoppedAtOnce is the floor TestADrainCompletesTheSegmentItWasWriting
-// holds its channels phase above, and it is a floor against *nothing having
-// been waited for* rather than against a short wait.
+// holds its channels phase above: a floor against a channel that waited for a
+// boundary it was already standing on, or for nothing at all.
 //
-// It was half a segment duration until #183, on the reading that a signal sent
-// just after the live edge turns leaves the channel nearly a whole position to
-// finish. The landing is right and the inference was not — see the assertion —
+// **It has been half a segment duration, then a tenth of a second, and is half a
+// segment duration again, and the number is a consequence of the instrument the
+// lane lands with rather than an opinion about drains.** It was half a segment
+// until #183, on the reading that a signal sent just after the live edge turns
+// leaves the channel nearly a whole position to finish. The landing was right and
+// the inference was not: the playlist edge is two lags in front of the packager
+// (#192), the signal landed anywhere in the first three quarters of a position,
 // and the lane failed four runs in ten measuring a drain that completed the
-// position every time. A hundred milliseconds is twenty times the 5.2 ms a
-// drain with nothing in flight takes, and a fifth of the shortest completed
-// position this lane has recorded waiting for (523 ms).
-const drainStoppedAtOnce = 100 * time.Millisecond
+// position every time. So #183 dropped it to a hundred milliseconds — twenty
+// times the 5.2 ms a drain with nothing in flight takes — which is all a lane
+// with an uncontrolled landing can honestly claim.
+//
+// #192 gave the lane a controlled landing instead
+// (requireThePackagerJustClosedAPosition), and with it the strong floor is
+// reachable again with room to spare. Ten consecutive runs at this tip measured
+// the channels phase at **2.416–2.436 s** — a spread of 20 ms, against the 464 ms
+// to 1.063 s the same ten-run sweep gave off the playlist edge — so a floor of
+// one second sits 1.4 s below the shortest of them. It is a real assertion now:
+// a drain that skipped the wait, or landed the signal on a boundary it had
+// already crossed, cannot clear it.
+const drainStoppedAtOnce = ladderSegmentDuration / 2
 
 // TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment is NFR-13's
 // happy path, asserted in the order the requirement states it.
@@ -399,7 +412,7 @@ func TestADrainCompletesTheSegmentItWasWriting(t *testing.T) {
 	// below from passing for the wrong reason: a node with nothing in flight
 	// has no in-flight segment to complete.
 	settled := settledSegment(t, h, "v1080")
-	edge := requireTheLiveEdgeJustTurned(t, h, "v1080")
+	edge := requireThePackagerJustClosedAPosition(t, h, "v1080")
 
 	signalled := time.Now()
 	if err := h.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -440,34 +453,35 @@ func TestADrainCompletesTheSegmentItWasWriting(t *testing.T) {
 	// The channels are phase two of three, and they now wait for the position in
 	// flight — for what is left of it, which is the correction #183 made here.
 	//
-	// The landing is not the loose end: `signalled` lands 2.5–118 ms after the
-	// grid turns over, over ten runs at eec96a2. The grid is not what the
-	// channel is waiting for. A packager opens a position when that position's
-	// first unit arrives, which on this fixture trails the wall clock by
-	// 242–880 ms, and the playlist lists it a further 0.12–1.23 s after that —
-	// so a signal sent off the *playlist* edge lands anywhere in the first three
-	// quarters of the position, and the remainder is anywhere between half a
-	// second and a whole one. Sixteen runs: 0.52, 0.52, 0.54, 0.57, 0.61, 0.77,
-	// 0.83, 1.24, 1.25, 1.26, 1.53, 1.58, 1.87, 1.87, 1.88, 1.92 s. A floor of
-	// one segment duration's half failed four of the first ten.
+	// **The landing was the loose end, and #192 is where it stopped being one.**
+	// The grid is not what the channel is waiting for: a packager opens a
+	// position when that position's first unit arrives, which on this fixture
+	// trails the wall clock by 242–880 ms, and the playlist listed it a further
+	// 0.12–1.23 s after that. So a signal sent off the *playlist* edge landed
+	// anywhere in the first three quarters of the position and the remainder was
+	// anywhere between half a second and a whole one — sixteen runs at eec96a2:
+	// 0.52, 0.52, 0.54, 0.57, 0.61, 0.77, 0.83, 1.24, 1.25, 1.26, 1.53, 1.58,
+	// 1.87, 1.87, 1.88, 1.92 s, four of the first ten under a half-segment floor,
+	// every one of them a position the channel completed.
 	//
-	// Each of those is a position the channel *completed*: instrumented at
-	// eec96a2, every one of the four tracks had the boundary position open when
-	// the request arrived and every one of them crossed it — the next position's
-	// first unit, which is the instant a packager closes one
-	// (internal/channel/stop.go). The concealment assertion above is what says
-	// nothing was concluded short. This one is the anti-vacuity check under it,
-	// and what it has to exclude is a stop that finished *nothing*: a
-	// cancellation, or a sink that returned on the request. That is 5.2 ms on
-	// this repository — heldStillDraining's own measurement — and the floor is
-	// twenty times it.
+	// The signal now lands off the packager's own completion counter instead, so
+	// the remainder is a whole position rather than a draw from it. Ten runs at
+	// this tip: 2.416, 2.418, 2.422, 2.422, 2.425, 2.427, 2.427, 2.431, 2.435,
+	// 2.436 s.
+	//
+	// The concealment assertion above is what says nothing was concluded short.
+	// This one is the anti-vacuity check under it, and what it has to exclude is
+	// a stop that finished *nothing* — a cancellation, or a sink that returned on
+	// the request, which is 5.2 ms on this repository — and, now that the landing
+	// is controlled, also a stop that only looked like a wait because the signal
+	// arrived on a boundary the channel had already crossed.
 	stoppedAfter := logInstant(t, log, channelStoppedEvent).Sub(logInstant(t, log, drainBegunLine))
 	if stoppedAfter < drainStoppedAtOnce {
-		t.Errorf("the channels stopped %s into the drain, inside the %s floor. The signal was sent inside "+
-			"position %d, which the channel was still writing, so a channel that finished it waited for "+
-			"what was left of a %s — this one stopped at once, and suppressing the concealment row is not "+
-			"the same as completing the segment (NFR-13)\n%s",
-			stoppedAfter, drainStoppedAtOnce, edge, ladderSegmentDuration, log)
+		t.Errorf("the channels stopped %s into the drain, inside the %s floor. The signal was sent "+
+			"within %s of v1080 completing its %gth position, so the next one was open and barely "+
+			"begun and a channel that finished it waited out most of a %s — this one did not, and "+
+			"suppressing the concealment row is not the same as completing the segment (NFR-13)\n%s",
+			stoppedAfter, drainStoppedAtOnce, landingBound, edge, ladderSegmentDuration, log)
 	}
 	if ceiling := 2 * ladderSegmentDuration; stoppedAfter > ceiling {
 		t.Errorf("the channels took %s to stop, past the %s ceiling: a graceful stop waits for the "+
@@ -483,7 +497,7 @@ func TestADrainCompletesTheSegmentItWasWriting(t *testing.T) {
 	h.persistReport("drain-completes-in-flight-segment", map[string]any{
 		"drainTimeout":        drainDeadline.String(),
 		"settledSegment":      settled,
-		"liveEdgeAtSignal":    edge,
+		"positionsAtSignal":   edge,
 		"segmentDuration":     ladderSegmentDuration.String(),
 		"channelsPhase":       stoppedAfter.String(),
 		"exitedAfter":         elapsed.String(),
@@ -605,16 +619,26 @@ func settledSegment(t *testing.T, h *Harness, track string) string {
 	return chosen
 }
 
-// requireTheLiveEdgeJustTurned waits for the channel to open a new position and
-// returns it, so that what follows lands at a known point on the grid.
+// requireTheLiveEdgeJustTurned waits for the channel to advertise a new position
+// and returns its number.
 //
-// It is what makes the drain's own wait measurable. The signal otherwise arrives
-// at a uniformly random point inside a position, and the channel then has
-// anywhere between nothing and a whole segment duration left to finish — a
-// measurement with no floor, and so no assertion. The live edge advancing *is*
-// the packager closing one position and opening the next, which is the same
-// instant the drain will have to wait for again, so a signal sent here has
-// almost the whole of the next position to wait out.
+// **It names a position. It does not land in one, and a lane that needs the
+// second wants requireThePackagerJustClosedAPosition instead** (#192). The
+// sentence this comment used to carry — "the live edge advancing *is* the
+// packager closing one position and opening the next" — is what was wrong with
+// it. An LL-HLS playlist lists the position that is being *written*, so what
+// advances here is a publisher's advertisement and not a producer's event, and
+// #183 measured the two lags in between: the packager opens a position 242–880 ms
+// behind the wall clock, and the playlist lists it a further 0.12–1.23 s after
+// that. A signal aimed at this edge therefore lands anywhere in roughly the first
+// three quarters of a position — measured as 464 ms to 1.063 s of remainder over
+// ten consecutive drain runs — and any lane asserting on "how far into a position
+// did X happen" off this helper is asserting on an uncontrolled variable.
+//
+// It stays, because naming the position is a real use and the only instrument
+// that carries a grid cell at all: `fluxpackr_segments_produced_total` counts
+// completions and does not number them (MON-12). spill_gap and spill_overrun want
+// the number and not the instant, which is why they still call this.
 func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 {
 	t.Helper()
 
@@ -637,6 +661,93 @@ func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 
 	})
 	return turned
 }
+
+// requireThePackagerJustClosedAPosition waits until the node's own
+// `fluxpackr_segments_produced_total` moves for one track, and returns the count
+// it moved to.
+//
+// **This is the observable requireTheLiveEdgeJustTurned is not** (#192), and the
+// difference is which instrument the instant comes off. The playlist edge is the
+// *publisher's* reading of a position that is still being written, and #183
+// measured two independent lags in front of it: the packager opens a position
+// 242–880 ms behind the wall clock, and the playlist lists it a further
+// 0.12–1.23 s after it opens. Neither is controllable from the playlist, so a
+// signal aimed at the playlist edge lands anywhere in the first three quarters
+// of a position.
+//
+// This counter is the *producer's* own. internal/packager increments it in
+// closeSegment, after the writer's Complete — so it moves at the instant the
+// packager closed the position it was writing and opened the next one, which is
+// the very event a drain then has to wait for again. Nothing is published, listed
+// or rendered in between, so the only lag left in front of it is this loop's own.
+//
+// Which is why the loop is here and not `h.WaitFor`: WaitFor ticks at 100 ms,
+// and the tick *is* the quantity being minimised.
+//
+// **The bound is enforced and not hoped for**, which is the difference between
+// an observable and a helper that looks like one. The lag left in front of the
+// counter is exactly the gap between the scrape that still read the old value
+// and the scrape that read the new one, and on a contended box a scrape is not
+// reliably quick — the harness's own client allows two seconds. So the gap is
+// measured, and a completion this loop only noticed late is *discarded*: it goes
+// back to waiting for the next one. What a caller gets back is therefore a
+// landing inside landingBound or a t.Fatal, never a wide landing reported as a
+// narrow one.
+//
+// What it does not give is the position number — the series carries a channel
+// and a track and not a grid cell, on purpose (MON-12: what becomes a label is
+// internal/monitor's decision). So callers that want to *name* the position still
+// need a playlist, and callers that want to *land in* one want this.
+func requireThePackagerJustClosedAPosition(t *testing.T, h *Harness, track string) float64 {
+	t.Helper()
+
+	key := fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, track)
+	var held float64
+	var seen bool
+	var last string
+	var lastRead time.Time
+	deadline := time.Now().Add(6 * ladderSegmentDuration)
+	for time.Now().Before(deadline) {
+		value, ok, body, err := h.metric(key)
+		read := time.Now()
+		switch {
+		case err != nil:
+			last, seen = fmt.Sprintf("scraping %s: %v", key, err), false
+		case !ok:
+			last, seen = fmt.Sprintf("%s is absent; the track has completed no position yet\n%s", key, body), false
+		case !seen:
+			held, seen, last = value, true, fmt.Sprintf("%s = %v, waiting for the next completion", key, value)
+		case value > held:
+			if gap := read.Sub(lastRead); gap <= landingBound {
+				return value
+			}
+			// Seen late, so the landing this would hand back is not the one
+			// documented. Take the new value as the baseline and wait for the
+			// next completion rather than report a lag nobody asked for.
+			held = value
+			last = fmt.Sprintf("%s reached %v but %s after the previous scrape, past the %s landing bound; "+
+				"waiting for the next completion", key, value, read.Sub(lastRead), landingBound)
+		default:
+			last = fmt.Sprintf("%s = %v", key, value)
+		}
+		lastRead = read
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for the packager to complete a position on %s inside the %s landing "+
+		"bound\n%s\n%s", track, landingBound, last, h.diagnostics(last, nil))
+	return 0
+}
+
+// landingBound is how far into a position requireThePackagerJustClosedAPosition
+// may have got before it noticed the position opened, and so the whole of the
+// uncertainty a caller that signals on its return is signalling with.
+//
+// A twentieth of the fixture's segment duration. It is a bound on this loop's own
+// scrape gap and on nothing else — the two lags #192 is about are in front of the
+// playlist, not in front of this counter — so it is set at what a 10 ms poll
+// against a loopback /metrics comfortably meets while leaving room for a
+// scheduler that is sharing the box with three other harnesses.
+const landingBound = ladderSegmentDuration / 20
 
 // referenceBytes fetches the whole segment the ordinary way, so the held fetch
 // below has something exact to be compared against, and so this file fails by

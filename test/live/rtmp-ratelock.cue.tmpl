@@ -1,0 +1,49 @@
+// One Enhanced RTMP input on the node's own RTMP door, published to by ffmpeg at
+// **30000/1001 fps** (ING-5, TIME-3, FR-2) — the one lane over this door that
+// does not publish 25.
+//
+// **Why this is a second template and not an edit to rtmp.cue.tmpl.** The
+// difference from that document is one field, `segmentDuration`, and it is the
+// field the two rates disagree about. #189 made timing.NewGrid refuse a grid
+// whose segment is not a whole number of frames, because such a d admits no IDR
+// cadence at all and so no stream could ever have been packaged on it. At
+// 240000 units a second a 30000/1001 frame is 8008 units; a 2 s segment is
+// 480000 = 59·8008 + 7528, which is 59.94 frames and refused, and **2.002 s** is
+// 480480 = exactly 60 frames. The mirror holds the other way: 2.002 s at 25 fps
+// is 50.05 frames, equally refused. So the grid that makes this lane's rate
+// whole is the grid that would break every other lane on this door, and the two
+// cannot share one document.
+//
+// Everything else here is rtmp.cue.tmpl's, for rtmp.cue.tmpl's reasons — the
+// routing pair, the #SecretRef stream key written to a file in the harness's own
+// temporary directory rather than an environment variable this suite's four
+// parallel harnesses would share, and the two-track ladder.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	rtmp: {host: "127.0.0.1", port: @RTMP_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: hi: {
+		address: {
+			transport:    "ertmp"
+			app:          "ladder"
+			streamKeyRef: file: @SEGDIR@ + "/rtmp-stream-key"
+		}
+		tracks: [
+			{name: "v1080", kind: "video", bandwidth: 3000000},
+			{name: "a-main", kind: "audio", bandwidth: 128000},
+		]
+	}
+	// 2.002 s is 60 whole frames at 30000/1001, which is the whole reason this
+	// document exists. It is **not** declared alongside a frameRate: the channel
+	// discovers its rate from the stream, so config.Load's own whole-frames check
+	// (checkGrid) has nothing to judge and the refusal this d avoids is
+	// timing.NewGrid's, reached when the rate locks.
+	segmentDuration: "2.002s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}

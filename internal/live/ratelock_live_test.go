@@ -88,38 +88,33 @@ var (
 
 // TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest is the
 // assertion.
+//
+// **The grid this lane runs on is its own, and that is the whole of #207.** #189
+// made timing.NewGrid refuse a grid whose segment is not a whole number of
+// frames, on the argument #179 measured: such a d admits no IDR cadence at all,
+// so the programme could never have been packaged on it either. This lane
+// publishes 30000/1001, and on hack/live/rtmp.cue.tmpl's 2 s grid that is
+// exactly the refused pair — the rate still locked, the regrid that follows it
+// was refused, and the channel opened no Configuration to publish a frameRate
+// from. So the lane moved to hack/live/rtmp-ratelock.cue.tmpl, which is that
+// document with `segmentDuration: "2.002s"`: 480480 ticks, exactly 60 frames at
+// this rate. The shared one could not simply move — every other lane over this
+// door publishes 25 fps, for which 2.002 s is 50.05 frames and the mirror-image
+// misfit. Skipping the lane instead would have hidden a subject that is still
+// live and still correct.
+//
+// **And the grid being whole is why nothing is declared quiet below.** On the
+// 2 s grid this lane declared two WARN lines — #179's per-Configuration "this
+// channel's grid can hold no filler" and the generator's per-track half of it.
+// Both are statements about a grid with no frame positions to fill, so on a grid
+// that has sixty of them neither is said, and the teardown sweep's own
+// zero-declaration audit is what keeps that honest: an allowance that matches
+// nothing is reported, so a reader can see the lines are gone rather than
+// tolerated. This lane therefore declares nothing beyond the two every harness
+// does, and a WARN line here is a finding.
 func TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, "rtmp")
-
-	// **A 29.97 fps channel on a two-second grid cannot be filled, and this lane
-	// is what found it** (#179). Declared with the arithmetic rather than
-	// tolerated, because it is a product finding and not this lane's subject.
-	//
-	// At 240000 units a second and 30000/1001 fps a frame is 240000·1001/30000 =
-	// **8008 units**; a two-second segment is **480000**; and 480000 = 59·8008 +
-	// 7528. Fifty-nine point nine four frames is not a number of frames, so a
-	// segment has no frame position to lay a frame on and the track has no filler
-	// at all — on the rate most of North American broadcast runs at, with the
-	// segment duration every example in this repository uses.
-	//
-	// The way out is arithmetic rather than code: a `segmentDuration` of
-	// **2.002 s** is 480480 units and exactly 60 frames. What #179 changed is not
-	// that — it is that the node now says so. The first line below is the
-	// Configuration's, said once when it opens and before it has carried a
-	// segment, and it carries the duration to type; the second is the generator's
-	// own per-track refusal, which now names the grid rather than reading as an
-	// unsupported codec.
-	//
-	// Nothing about the rate lock depends on either: the channel locks, publishes
-	// and produces. What it costs is the filler this channel would want if its
-	// input went away, which is a different lane's subject and a different fix.
-	h.expectsWarning("this channel's grid can hold no filler",
-		"#179's diagnostic, said once as the Configuration opens: a 2 s segment at 30000/1001 fps "+
-			"is 59.94 frames, and the line names 2.002s as the segmentDuration that is whole")
-	h.expectsWarning("slate: no filler for this track",
-		"the per-track half of the same fact: the generator has no frame positions to fill on "+
-			"this grid, once for the video track this ladder declares")
+	h := newHarness(t, "rtmp-ratelock")
 
 	// The node is the side that binds on this door, so the harness started it
 	// with no feed and this is where the publisher joins — at 30000/1001 rather

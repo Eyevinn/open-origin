@@ -1,14 +1,9 @@
 package main
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
-	"sort"
-	"strings"
 	"testing"
+
+	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 )
 
 // This file is the composition root's guard on itself, and it exists because
@@ -43,10 +38,13 @@ import (
 // cannot require are listed in deliberatelyZero with the reason, so an
 // exception is a sentence a reviewer reads rather than a silence.
 //
-// The list of structs is discovered from the source rather than written down,
-// so a new `something.Options` wired at the root is covered the moment it is
-// wired. mustBeWired below is the guard against that discovery quietly finding
-// nothing.
+// The walk itself is testsupport.Wiring, and it is there rather than here
+// because #205 measured the same class one level below this file's reach: the
+// guard covered cmd/fluxpackr only, and internal/channel assembles the source,
+// the sink, the anchoring stage, the packager and the writer with nothing
+// watching any of it. The lists below are this package's; everything that reads
+// source is shared. testsupport.Wiring's own header is where the machinery's
+// limits are written down.
 
 // fluxpackrModule is the prefix that separates this repository's option structs
 // from the standard library's. slog.HandlerOptions is assembled at the root too
@@ -94,9 +92,6 @@ var mustBeWired = []string{
 // root does set, or that no longer exists, fails this test too, so the list
 // cannot quietly grow stale around a field that came back.
 var deliberatelyZero = map[string]string{
-	"ingest.SRTDoorOptions.Latency": "no document can reach it: #SRTListener declares no latency, " +
-		"so the door runs on gosrt's own 120 ms default. #Address.latency is a different knob — " +
-		"it tunes a caller-mode input's dial, not this listener.",
 	"ingest.ERTMPDoorOptions.Routes": "nil is the node's own rendezvous table, which is what the " +
 		"root wants; only a test supplies one.",
 	"ingest.CMAFIngestOptions.FragmentBudget": "zero is internal/ingest's own defaultFragmentBudget; " +
@@ -112,250 +107,12 @@ var deliberatelyZero = map[string]string{
 // A field the root forgets is a dependency the running node does not get, and
 // until this test there was nothing in `make check` that noticed.
 func TestTheRootWiresEveryFieldOfEveryOptionStructItBuilds(t *testing.T) {
-	literals := optionLiteralsAtTheRoot(t)
-
-	seen := map[string]bool{}
-	claimed := map[string]bool{}
-	for _, literal := range literals {
-		seen[literal.qualified] = true
-		declared := fieldsOf(t, literal)
-
-		for _, field := range declared {
-			key := literal.qualified + "." + field
-			value, set := literal.fields[field]
-			switch {
-			case set && isNilLiteral(value):
-				// A field written as nil is a field dropped with a keystroke
-				// left behind. It reads as wiring and is not, which is worse
-				// than an absence — so it is refused by name here rather than
-				// passing the completeness check it was written to satisfy.
-				t.Errorf("%s: %s is wired to nil, which is the dropped field this test exists "+
-					"to catch wearing the shape of a set one", literal.pos, key)
-			case set && deliberatelyZero[key] != "":
-				t.Errorf("%s: %s is listed in deliberatelyZero and the root sets it; "+
-					"remove the entry, because the reason it names is no longer true", literal.pos, key)
-			case !set && deliberatelyZero[key] == "":
-				t.Errorf("%s: %s builds no %s — the node it starts runs without it, and nothing "+
-					"else in `make check` would notice (#188). Wire it, or list it in "+
-					"deliberatelyZero with the reason", literal.pos, literal.qualified, field)
-			}
-		}
-
-		for _, field := range declared {
-			claimed[literal.qualified+"."+field] = true
-		}
-	}
-
-	for _, want := range mustBeWired {
-		if !seen[want] {
-			t.Errorf("the walk over this package found no %s literal. Either the root stopped "+
-				"building one — in which case fix this list — or discovery broke and this test "+
-				"is now asserting nothing", want)
-		}
-	}
-
-	for key := range deliberatelyZero {
-		if !claimed[key] {
-			t.Errorf("deliberatelyZero names %s, which is not a field of any option struct the "+
-				"root builds. A stale exception is an unguarded field wearing a reason", key)
-		}
-	}
-}
-
-// optionLiteral is one option struct assembled at the composition root.
-type optionLiteral struct {
-	// qualified is how the root spells the type — "hub.Options", or the bare
-	// name for a type of this package.
-	qualified string
-	// dir is where the type is declared, relative to this package.
-	dir string
-	// name is the type's own name, as fieldsOf looks it up.
-	name string
-	// pos is the file:line of the literal, so a failure names the line to edit.
-	pos string
-	// fields are the keys the literal sets, valued by what it sets them to.
-	fields map[string]ast.Expr
-}
-
-// optionLiteralsAtTheRoot walks this package's non-test source and returns every
-// option struct literal in it.
-//
-// Non-test source only, and that is the whole point: a test that built its own
-// hub.Options — which is every test that builds one — would otherwise satisfy
-// this guard on the root's behalf, which is precisely how the gate came to be
-// green over a root nothing exercised.
-func optionLiteralsAtTheRoot(t *testing.T) []optionLiteral {
-	t.Helper()
-
-	fileSet := token.NewFileSet()
-	var literals []optionLiteral
-	for _, file := range parseNonTestFiles(t, fileSet, ".") {
-		imports := importsOf(file)
-		ast.Inspect(file, func(node ast.Node) bool {
-			composite, ok := node.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			qualified, dir, name, ok := wiringType(composite.Type, imports)
-			if !ok {
-				return true
-			}
-			literals = append(literals, optionLiteral{
-				qualified: qualified,
-				dir:       dir,
-				name:      name,
-				pos:       fileSet.Position(composite.Pos()).String(),
-				fields:    keyedFields(composite),
-			})
-			return true
-		})
-	}
-
-	sort.Slice(literals, func(i, j int) bool { return literals[i].pos < literals[j].pos })
-	return literals
-}
-
-// wiringType decides whether a composite literal's type is one of the root's
-// option structs, and says where it is declared.
-func wiringType(expr ast.Expr, imports map[string]string) (qualified, dir, name string, ok bool) {
-	switch typed := expr.(type) {
-	case *ast.SelectorExpr:
-		pkg, isIdent := typed.X.(*ast.Ident)
-		if !isIdent {
-			return "", "", "", false
-		}
-		path, imported := imports[pkg.Name]
-		if !imported || !strings.HasPrefix(path, fluxpackrModule) {
-			return "", "", "", false
-		}
-		qualified = pkg.Name + "." + typed.Sel.Name
-		if !strings.HasSuffix(typed.Sel.Name, "Options") && !alsoWired[qualified] {
-			return "", "", "", false
-		}
-		dir = filepath.Join("..", "..", strings.TrimPrefix(path, fluxpackrModule))
-		return qualified, dir, typed.Sel.Name, true
-
-	case *ast.Ident:
-		if !alsoWired[typed.Name] {
-			return "", "", "", false
-		}
-		return typed.Name, ".", typed.Name, true
-	}
-	return "", "", "", false
-}
-
-// importsOf maps the names a file spells its imports by to their paths, so a
-// selector can be resolved without loading the packages themselves.
-func importsOf(file *ast.File) map[string]string {
-	imports := map[string]string{}
-	for _, spec := range file.Imports {
-		path := strings.Trim(spec.Path.Value, `"`)
-		name := path[strings.LastIndex(path, "/")+1:]
-		if spec.Name != nil {
-			name = spec.Name.Name
-		}
-		imports[name] = path
-	}
-	return imports
-}
-
-// keyedFields returns what the literal sets. Every option literal in this
-// repository is keyed; an unkeyed one would set fields positionally and is
-// refused by the caller's completeness check anyway, having named none.
-func keyedFields(composite *ast.CompositeLit) map[string]ast.Expr {
-	fields := map[string]ast.Expr{}
-	for _, element := range composite.Elts {
-		pair, ok := element.(*ast.KeyValueExpr)
-		if !ok {
-			continue
-		}
-		if key, ok := pair.Key.(*ast.Ident); ok {
-			fields[key.Name] = pair.Value
-		}
-	}
-	return fields
-}
-
-// fieldsOf reads the struct's declared fields out of the package that declares
-// them — the other half of the comparison, and the half that makes this guard
-// notice a field nobody here has heard of yet.
-//
-// A field another package could not set is skipped: an unexported field of an
-// imported struct is that package's own business. A type of this package (the
-// supervision struct) has no such exemption, because every field of it is
-// reachable from here.
-func fieldsOf(t *testing.T, literal optionLiteral) []string {
-	t.Helper()
-
-	local := literal.dir == "."
-	for _, file := range parseNonTestFiles(t, token.NewFileSet(), literal.dir) {
-		structure := structNamed(file, literal.name)
-		if structure == nil {
-			continue
-		}
-		var fields []string
-		for _, field := range structure.Fields.List {
-			for _, name := range field.Names {
-				if !local && !name.IsExported() {
-					continue
-				}
-				fields = append(fields, name.Name)
-			}
-		}
-		return fields
-	}
-
-	t.Fatalf("no declaration of %s under %s", literal.qualified, literal.dir)
-	return nil
-}
-
-// structNamed finds one struct declaration in a file.
-func structNamed(file *ast.File, name string) *ast.StructType {
-	var found *ast.StructType
-	ast.Inspect(file, func(node ast.Node) bool {
-		spec, ok := node.(*ast.TypeSpec)
-		if !ok || spec.Name.Name != name {
-			return true
-		}
-		if structure, ok := spec.Type.(*ast.StructType); ok {
-			found = structure
-		}
-		return false
-	})
-	return found
-}
-
-// isNilLiteral says whether an expression is the bare identifier nil.
-func isNilLiteral(expr ast.Expr) bool {
-	ident, ok := expr.(*ast.Ident)
-	return ok && ident.Name == "nil"
-}
-
-// parseNonTestFiles parses a directory's production source.
-//
-// It is written out rather than reached for because go/parser's own ParseDir is
-// deprecated, and because the filter matters: _test.go is excluded everywhere,
-// including from the root's own walk, so a test that builds its own option
-// struct can never stand in for the root that does not.
-func parseNonTestFiles(t *testing.T, fileSet *token.FileSet, dir string) []*ast.File {
-	t.Helper()
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("reading %s: %v", dir, err)
-	}
-
-	var files []*ast.File
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fileSet, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parsing %s: %v", filepath.Join(dir, name), err)
-		}
-		files = append(files, file)
-	}
-	return files
+	testsupport.Wiring{
+		Dir:              ".",
+		Root:             "../..",
+		Module:           fluxpackrModule,
+		AlsoWired:        alsoWired,
+		MustBeWired:      mustBeWired,
+		DeliberatelyZero: deliberatelyZero,
+	}.Check(t)
 }

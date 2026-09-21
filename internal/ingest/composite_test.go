@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
 	"github.com/Eyevinn/fluxpackr/internal/testsupport"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -992,4 +993,175 @@ func runLadder(
 	mu.Lock()
 	defer mu.Unlock()
 	return append([]api.MediaUnit(nil), collected...), drained
+}
+
+type scriptedUnsupported struct{ dropped int }
+
+func (s *scriptedUnsupported) UnsupportedCodecs() int { return s.dropped }
+
+// TestACodecTheDemuxCannotPackageIsCountedOnItsOwnTransport is #191: the
+// transport-stream doors move fluxpackr_ingest_refusals_total for the fact the
+// eRTMP and CMAF-Ingest doors already counted, under the label #180 settled for
+// it — unsupported-codec is "a codec this build does not package", at every
+// door.
+//
+// Three assertions in one, and the middle one is the one worth having: each
+// dropped stream is counted once however often the session is polled, because
+// the branch polls it after every datagram and a counter that recounted the
+// snapshot would report a rate of datagrams.
+func TestACodecTheDemuxCannotPackageIsCountedOnItsOwnTransport(t *testing.T) {
+	for _, transport := range []string{TransportSRT, TransportUDP, TransportRTP} {
+		t.Run(transport, func(t *testing.T) {
+			refusals := newRecordingDoor()
+			b := &branch{
+				input:   InputSpec{Address: Address{Transport: transport}},
+				options: CompositeOptions{Refusals: refusals},
+			}
+
+			session := &scriptedUnsupported{}
+			b.reportUnsupportedCodecs(session)
+			if got := refusals.count(transport, RefusedUnsupportedCodec); got != 0 {
+				t.Fatalf("a session that dropped nothing counted %d refusals", got)
+			}
+
+			session.dropped = 1
+			b.reportUnsupportedCodecs(session)
+			b.reportUnsupportedCodecs(session)
+			if got := refusals.count(transport, RefusedUnsupportedCodec); got != 1 {
+				t.Errorf("one dropped stream polled twice counted %d, want 1", got)
+			}
+
+			session.dropped = 3
+			b.reportUnsupportedCodecs(session)
+			if got := refusals.count(transport, RefusedUnsupportedCodec); got != 3 {
+				t.Errorf("three dropped streams counted %d, want one each", got)
+			}
+
+			// And nothing was spent on the other door's label, which is what
+			// makes the reason answerable across transports rather than a word
+			// each door uses its own way (#180).
+			if got := refusals.count(transport, RefusedInitUnpackageable); got != 0 {
+				t.Errorf("a dropped codec counted %d init-unpackageable refusals, want 0", got)
+			}
+		})
+	}
+}
+
+// TestABranchWithNoRefusalCounterStillDropsTheTrack is the nil arm: a composite
+// built without the node's Health — every test in this package that only cares
+// about media — must neither panic nor recount the streams it did not report
+// once a counter appears.
+func TestABranchWithNoRefusalCounterStillDropsTheTrack(t *testing.T) {
+	b := &branch{input: InputSpec{Address: Address{Transport: TransportUDP}}}
+	session := &scriptedUnsupported{dropped: 2}
+	b.reportUnsupportedCodecs(session)
+
+	refusals := newRecordingDoor()
+	b.options.Refusals = refusals
+	b.reportUnsupportedCodecs(session)
+	if got := refusals.count(TransportUDP, RefusedUnsupportedCodec); got != 0 {
+		t.Errorf("a counter attached after the drop counted %d, want the backlog left alone", got)
+	}
+}
+
+// The two PSI sections an unpackaged codec needs to exist at all: a PAT naming
+// one program and a PMT announcing one elementary stream this build has no
+// parser for. They are built here rather than committed as a capture, for
+// internal/demux/craft_test.go's reason — a blob nobody can regenerate is the
+// unreproducible fixture — and built here rather than imported from that file
+// because Go test helpers do not cross a package boundary. It is the section
+// checksum that makes this more than two byte slices, and psi.CRC32 is exported
+// so the two builders cannot disagree about it.
+func tsSection(tableID byte, body []byte) []byte {
+	out := append([]byte{tableID, 0xB0 | byte(len(body)>>8), byte(len(body))}, body...)
+	crc := psi.CRC32(out[:len(out)-4])
+	copy(out[len(out)-4:], []byte{byte(crc >> 24), byte(crc >> 16), byte(crc >> 8), byte(crc)})
+	return out
+}
+
+func tsPSIPacket(pid int, section []byte) []byte {
+	pkt := make([]byte, demux.PacketSize)
+	pkt[0] = 0x47
+	pkt[1] = 0x40 | byte(pid>>8) // payload_unit_start_indicator
+	pkt[2] = byte(pid)
+	pkt[3] = 0x10 // payload only, continuity counter 0
+	pkt[4] = 0x00 // the pointer field: this section starts here
+	copy(pkt[5:], section)
+	for i := 5 + len(section); i < demux.PacketSize; i++ {
+		pkt[i] = 0xFF
+	}
+	return pkt
+}
+
+// mpeg2VideoDatagram is one datagram carrying a PAT and a PMT that announces
+// MPEG-2 video — named in the stream-type table, unpackaged for good.
+func mpeg2VideoDatagram() []byte {
+	const pmtPID, videoPID = 0x1000, 0x100
+
+	pmtHi, pmtLo := byte(pmtPID>>8), byte(pmtPID&0xFF)
+	vidHi, vidLo := byte(videoPID>>8), byte(videoPID&0xFF)
+
+	pat := tsSection(0x00, []byte{
+		0x00, 0x01, // transport_stream_id
+		0xC1, 0x00, 0x00, // version 0, current, section 0 of 0
+		0x00, 0x01, // program_number 1
+		0xE0 | pmtHi, pmtLo,
+		0x00, 0x00, 0x00, 0x00, // CRC_32
+	})
+	pmt := tsSection(0x02, []byte{
+		0x00, 0x01, // program_number 1
+		0xC1, 0x00, 0x00, // version 0, current, section 0 of 0
+		0xE0 | vidHi, vidLo, // PCR_PID
+		0xF0, 0x00, // program_info_length 0
+		0x02, 0xE0 | vidHi, vidLo, 0xF0, 0x00, // MPEG-2 video
+		0x00, 0x00, 0x00, 0x00, // CRC_32
+	})
+	return append(tsPSIPacket(0, pat), tsPSIPacket(pmtPID, pmt)...)
+}
+
+// TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter is #191 end to
+// end: one datagram in at the branch, one refusal out on the transport it
+// arrived on, with a real demux session in between.
+//
+// It is the test that holds the wire. The unit test above drives
+// reportUnsupportedCodecs directly, so it says nothing about whether the branch
+// still calls it after a datagram — which is the half of #191 that was missing
+// in the first place: the demux knew, and nothing asked it.
+func TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter(t *testing.T) {
+	refusals := newRecordingDoor()
+	b := &branch{
+		input: InputSpec{
+			Name:    "main",
+			Address: Address{Transport: TransportUDP},
+			Tracks:  []demux.TrackBinding{{ID: videoTrack, Kind: demux.KindVideo}},
+		},
+		options:               CompositeOptions{Refusals: refusals},
+		log:                   slog.New(slog.DiscardHandler),
+		said:                  map[string]bool{},
+		reportedFormatChanges: map[api.TrackID]int{},
+	}
+
+	session, err := demux.New(demux.Options{
+		Input:  "main",
+		Tracks: b.input.Tracks,
+	})
+	if err != nil {
+		t.Fatalf("building the session: %v", err)
+	}
+
+	// Twice, as a real multiplex repeats its program information: the stream is
+	// dropped once and counted once.
+	var units []api.MediaUnit
+	datagram := mpeg2VideoDatagram()
+	b.demuxDatagram(session, datagram, time.Unix(0, 0).UTC(), &units)
+	b.demuxDatagram(session, datagram, time.Unix(0, 0).UTC(), &units)
+
+	if got := refusals.count(TransportUDP, RefusedUnsupportedCodec); got != 1 {
+		t.Errorf("the branch counted %d %s refusals on %s, want 1 — the demux dropped the "+
+			"stream either way, and #191 is whether anything asked it",
+			got, RefusedUnsupportedCodec, TransportUDP)
+	}
+	if len(units) != 0 {
+		t.Errorf("an unpackaged codec produced %d access units, want none", len(units))
+	}
 }

@@ -57,6 +57,15 @@ type Reporter interface {
 	// gauge and not this one (TIME-5, m3-contribution AD-7).
 	IngestClockSkewPPM(track api.TrackID, ppm float64)
 
+	// SkewWindowRestarted reports that a track's clock-skew estimator threw away
+	// its filter and its open slope window and began again from the current
+	// reading, for a reason that was not a re-anchor — a repeated or backwards
+	// decode timestamp on a track that already had an estimate in progress. The
+	// window that follows a restart is a biased first window (see observeSkew),
+	// so this is what says whether a published slope was taken in that regime or
+	// out of it (#194).
+	SkewWindowRestarted(track api.TrackID)
+
 	// DriftCorrected reports one drift correction applied to a track's content:
 	// a frame dropped because its source clock is fast, or one padded because it
 	// is slow (TIME-5). The direction vocabulary is closed at those two values
@@ -278,9 +287,16 @@ type StageOptions struct {
 	PaceToArrival bool
 
 	// MaxLead bounds the media a paced stage holds ahead of the clock. Zero means
-	// defaultMaxLead. Past it the oldest unit is handed downstream early, which is
-	// what an unpaced stage does with every unit (ING-12).
+	// defaultMaxLead. It is a *plausibility* bound and it is measured the way this
+	// sentence reads: one grid position against the newest arrival this stage has
+	// seen. A unit past it is refused and counted, not published early — see
+	// overLead.
 	MaxLead time.Duration
+
+	// MaxPaced bounds how many units one track's pacing queue may hold. Zero
+	// means defaultMaxPaced. It is the *memory* bound MaxLead is not (ING-12) —
+	// see pacedFull.
+	MaxPaced int
 
 	// Report receives the plausibility clamp's one SLI. Nil reports nothing.
 	Report Reporter
@@ -331,6 +347,14 @@ func (o StageOptions) maxLead() time.Duration {
 	return defaultMaxLead
 }
 
+// maxPaced is the configured per-track queue bound, or its default.
+func (o StageOptions) maxPaced() int {
+	if o.MaxPaced > 0 {
+		return o.MaxPaced
+	}
+	return defaultMaxPaced
+}
+
 // defaultPlausibilityTolerance is generous against ordinary encoder buffering,
 // mux jitter and NTP-class clock skew — all of which stay under a few seconds in
 // practice — and tight against the failure this clamp exists for: a corrupt PTS
@@ -357,13 +381,46 @@ const DefaultMaxHeld = 512
 // a buffer cannot hold itself to a duration without a clock it does not have.
 const defaultMaxSuspect = 256
 
-// defaultMaxLead bounds the media a paced stage holds ahead of the wall clock.
-// Thirty seconds clears the feeds that legitimately get ahead (an encoder's
-// opening burst, a post-stall catch-up: seconds, not minutes) by an order of
-// magnitude, at a cost of duration × bitrate. A sender blasting a file at 100×
-// real time is published early past the bound instead — every unpaced stage's
-// behaviour, so the degradation is backwards rather than new.
+// defaultMaxLead bounds how far ahead of the wall clock a paced stage will carry
+// one grid position. Thirty seconds clears the feeds that legitimately get ahead
+// (an encoder's opening burst, a post-stall catch-up: seconds, not minutes — the
+// delay line's steady-state lead measured on a live eRTMP door is a draw in
+// [0, ~1.5 s]) by an order of magnitude, and sits well under the 60 s the
+// plausibility clamp allows a unit whose own arrival is the only thing judging
+// it.
+//
+// A sender blasting a file at 100× real time is refused past the bound rather
+// than published early (#196). Publishing early is what put the live edge in
+// 1970 in #173 and restart-looped the channel for it: a position the clock has
+// not reached is a position a restart's arrival-snapped anchor (ADR-0002) then
+// lands behind. Loss on a feed that is already lying about when its media is due
+// is the cheaper of the two, and unlike the publication it is counted.
 const defaultMaxLead = 30 * time.Second
+
+// defaultMaxPaced bounds how many units one track's pacing queue may hold, and
+// it is ING-12's obligation on this buffer rather than MaxLead's.
+//
+// The two are not the same bound and one does not imply the other. MaxLead is a
+// duration, so what it bounds is how stale the queue's contents may be, not how
+// much of them there is: a feed can name any number of units inside a thirty
+// second window simply by sending them, which is ING-12's amplification shape
+// exactly. What makes a count sufficient here rather than a byte budget is that
+// the other factor is already bounded — every unit reaching this stage came
+// through a demuxer whose length fields are bounds-checked (ING-12) — so a
+// bounded count times a bounded unit is a bounded queue, while a byte budget
+// would have to be set below a legitimate contribution bitrate's thirty seconds
+// (20 Mbps × 30 s is 75 MB) to bound anything at all, and would then refuse
+// healthy media for being high quality.
+//
+// Per track rather than for the stage, because a stage-wide cap would let one
+// track's flood evict another track's media — the cross-track coupling #199
+// exists to remove, reintroduced through the memory bound.
+//
+// 4096 is an order of magnitude above what the duration bound admits from an
+// ordinary feed: thirty seconds is 1800 units at 60 fps video and ~1400 at
+// 48 kHz AAC. Nothing a healthy encoder does approaches it, which is what makes
+// tripping it a fact about the sender.
+const defaultMaxPaced = 4096
 
 // Stage runs the anchoring stage. It owns and closes the channel it returns, and
 // closes it when its input closes or ctx is cancelled — the same ownership
@@ -494,6 +551,15 @@ type stage struct {
 	grid  Grid
 	built bool
 
+	// gridRefusal is the last grid NewGrid would not build for a rate the stream
+	// stated, kept so it is said once rather than once per unit and so the MaxHeld
+	// fault can name it instead of describing a stream that said nothing.
+	//
+	// Per channel, like `grid` itself: a segment duration that is not a whole
+	// number of frames at a rate is a fact about the Configuration and the rate,
+	// not about whichever track carried the step that named the rate.
+	gridRefusal error
+
 	anchor Anchor
 
 	// arrived is the newest arrival stamp this stage has seen, on any track: the
@@ -508,10 +574,29 @@ type stage struct {
 	arrived time.Time
 
 	// paced is the delay line PaceToArrival adds: units placed on grid positions
-	// the clock has not reached, in the order they were placed, released as it
-	// does. Empty on an unpaced stage and on a live feed arriving at its own
-	// rate — see emit.
-	paced []pacedUnit
+	// the clock has not reached, released as it does. Empty on an unpaced stage
+	// and on a live feed arriving at its own rate — see emit.
+	//
+	// One queue per track, and that is the whole of #199's fix. What each queue
+	// claims is that its units are in *insertion* order, which is the order they
+	// were placed in, which is decode order — the order the packager needs, and
+	// the reason a grid-time sort is not the repair (B-frames). What no queue
+	// claims is anything about the instants: `at` does not rise with insertion
+	// even within one track, because presentation and decode order differ by the
+	// reorder depth, and at a resolution change two lineages on one track are
+	// numbered on two anchors and interleave arbitrarily. And nothing at all is
+	// claimed *across* tracks, which is the point: a unit whose position the
+	// clock has not reached now holds up its own track and no other (#184, #199).
+	paced map[api.TrackID][]pacedUnit
+
+	// pacedOrder is every track that has ever queued a unit, in the order each
+	// first did. It exists because Go randomises map iteration and the order the
+	// tracks drain in is the order the packager sees units in: iterating `paced`
+	// directly would make cross-track delivery order differ run to run, which the
+	// goldens and the byte-identity lanes read as a diff. Tracks are never
+	// removed from it — it is bounded by the declared track count, and a track
+	// whose queue is empty is skipped.
+	pacedOrder []api.TrackID
 }
 
 // boundaryKind is what a released run's first emitted unit opens: nothing, a new
@@ -704,6 +789,16 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		// caller sees a closed channel either way, and which of the two happened
 		// is the whole difference between a channel that was stopped and a
 		// channel that could not be packaged.
+		if s.gridRefusal != nil {
+			// The stream did state a grid and this channel refused it, so the
+			// sentence below would be false. Which of the two happened is the
+			// difference between a feed to investigate and a segment duration to
+			// retype, and only the refusal carries the duration to retype it to.
+			s.fault(fmt.Errorf(
+				"timing: held %d units after refusing the grid the stream's frame rate names: %w",
+				s.options.MaxHeld, s.gridRefusal))
+			return false
+		}
 		s.fault(fmt.Errorf(
 			"timing: held %d units without the stream stating a grid — no GOP-start IDR "+
 				"and inter-frame step arrived, so no interval can be anchored (ADR-0002)",
@@ -933,6 +1028,7 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 
 	grid, tracks, err := s.regrid(rate)
 	if err != nil {
+		s.refuseGrid(rate, err)
 		return
 	}
 
@@ -974,6 +1070,32 @@ func (s *stage) regrid(rate api.Rational) (Grid, map[api.TrackID]TrackGrid, erro
 		tracks[id] = trackGrid
 	}
 	return grid, tracks, nil
+}
+
+// refuseGrid reports a grid the stream asked for and NewGrid would not build.
+//
+// It exists because both regrid callers used to drop that error, and dropping it
+// tells the operator something true about a state the node is not in. On the
+// discovered-rate path the channel then stopped saying it "held N units without
+// the stream stating a grid" — but the stream had stated one, precisely, and it
+// was refused; on the settled-rate path the Configuration change simply did not
+// happen, with no error, no log and no counter. NewGrid's refusal is the only
+// sentence that names the duration to type back in (#189), so it is what goes
+// out, verbatim.
+//
+// Said once. Both callers run per unit while the stage is still holding — bounded
+// by MaxHeld and by maxSuspect respectively — and the refusal does not change
+// between two units of the same rate, so repeating it would bury it under its own
+// copies. A *different* refusal is a different fact and is said again.
+func (s *stage) refuseGrid(rate api.Rational, err error) {
+	if s.gridRefusal != nil && s.gridRefusal.Error() == err.Error() {
+		return
+	}
+	s.gridRefusal = err
+	s.log("timing: the frame rate the stream states needs a segment duration this channel "+
+		"does not have, so no grid is built and the rate is not adopted",
+		"rate", fmt.Sprintf("%d/%d", rate.Num, rate.Den),
+		"refused", err.Error())
 }
 
 // inherit establishes the anchor from the encoder's own timeline, on the unit
@@ -1256,11 +1378,38 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// is no ambiguity there: a leg whose encoder restarted alone maps onto the
 	// anchor in force at *minus the whole run so far*, seconds to hours out, not
 	// one segment.
+	//
+	// That argument is one-sided and so is the margin (#198). The snap rounds an
+	// anchor *down*, so the offset it hands the Interval is negative: it explains a
+	// unit sitting behind its own arrival and it cannot put one ahead. Nor could
+	// anything else the tree can name — a probe over the whole live suite measured
+	// maximum positive drift **0** against maximum negative −36.6 s. What the
+	// forward half admitted instead was real loss: at a resolution change the
+	// retired encode's audio, mapped through an anchor it was never numbered on,
+	// landed 2.558 s ahead of its own arrival, inside a 3.000 s symmetric margin, so
+	// it was placed and opened a position the wall clock had not reached — and the
+	// new encode's own audio, for the position below it, was refused (#186). So
+	// ahead of its arrival a unit gets the tolerance and no segment with it.
+	//
+	// The exception is the one forward excursion this stage *can* name, and it is
+	// #169's: a clock measurably past maxCorrectablePPM runs ahead of its arrival
+	// by design, since nothing pays that drift back, and this rule's drift half is
+	// what eventually re-anchors it. Narrowing the margin under it would not close
+	// a hole, it would shorten that cadence — at 1001 ppm from roughly fifty
+	// minutes to seventeen, for a feed doing nothing worse than what #169 measured
+	// it doing. So where the slope has named the reason the full margin stands, and
+	// where nothing has, it does not. Inside the band neither applies: the drop/pad
+	// correction holds that drift near one frame and the step arm above returns
+	// before the margin is consulted at all.
 	drift, judgeable := s.drift(unit, trackGrid)
 	if !judgeable {
 		return false
 	}
-	return drift > trackGrid.SegmentDuration+TicksIn(tolerance, trackGrid.Timescale)
+	margin := trackGrid.SegmentDuration + TicksIn(tolerance, trackGrid.Timescale)
+	if drift > 0 && !s.clockPastCorrection() {
+		margin = TicksIn(tolerance, trackGrid.Timescale)
+	}
+	return magnitude(drift) > margin
 }
 
 // sourceStep is the step from a track's last *placed* unit to this one, on the
@@ -1286,7 +1435,13 @@ func (s *stage) sourceStep(unit api.MediaUnit) (int64, bool) {
 }
 
 // drift is how far a unit's PTS-implied grid position sits from where its own
-// wall-clock arrival says it belongs, in that track's timescale.
+// wall-clock arrival says it belongs, in that track's timescale, **signed**:
+// positive is a unit whose timestamps put it *ahead* of its own arrival — a
+// position the wall clock has not reached — and negative is one that puts it
+// behind. The sign is not decoration. The two directions have different causes
+// and only one of them has an innocent one (see anomalous's margin, #198), so a
+// caller that wants the distance alone takes magnitude of this rather than being
+// handed it already taken.
 //
 // The two are never expected to agree exactly — encoder buffering, mux jitter
 // and ordinary NTP-class skew all sit between them — but they are expected to
@@ -1326,11 +1481,7 @@ func (s *stage) drift(unit api.MediaUnit, trackGrid TrackGrid) (int64, bool) {
 	}
 
 	gridTime := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
-	drift := gridTime - s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale)
-	if drift < 0 {
-		drift = -drift
-	}
-	return drift, true
+	return gridTime - s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale), true
 }
 
 // maxSkewSteps bounds the window one track's clock-skew slope is measured over:
@@ -1559,6 +1710,26 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 		// Nothing placed on this track yet, or a repeated or backwards decode
 		// timestamp — which on this track means its timeline broke, so both the
 		// filter and the window start over from this reading.
+		//
+		// Counted when there was something to throw away (#194). The window that
+		// follows a restart is a *biased first window*, and the bias is not
+		// negligible: measured on a deterministic clock-free fixture, a zero-skew
+		// feed reads +20.87 ppm in its first published window, and a feed with a
+		// realistic 74 ms access-unit sawtooth is biased +19 ppm where every
+		// window after it is clean to ±0.3 ppm. A feed that trips this often
+		// enough never leaves that regime, and what an operator is shown then
+		// looks exactly like real drift. So how often it happens is a fact about
+		// the feed rather than an implementation detail — and nothing counted it.
+		//
+		// What this counts is the restarts a re-anchor did *not* cause, and that
+		// is arithmetic rather than a choice: breakAnchor drops s.skews with the
+		// anchor those readings were measured under, so the first unit after one
+		// finds no filter state to lose and adds nothing here. A re-anchor is
+		// already counted, once for the channel, by fluxpackr_reanchors_total.
+		// This climbing while that stays flat is the case #194 asks about.
+		if sk.smoothing && s.options.Report != nil {
+			s.options.Report.SkewWindowRestarted(unit.TrackID)
+		}
 		sk.smoothed, sk.smoothing, sk.filtered = float64(drift), true, 0
 		sk.windowed = false
 		return
@@ -2087,6 +2258,7 @@ func (s *stage) rerate(ctx context.Context, track api.TrackID, out chan<- GridUn
 	}
 	grid, tracks, err := s.regrid(rate)
 	if err != nil {
+		s.refuseGrid(rate, err)
 		return false
 	}
 
@@ -2272,8 +2444,12 @@ func (s *stage) place(
 		return false, true
 	}
 
+	// magnitude, because this clamp is about a corrupt timestamp and a bit flip
+	// lands hours ahead of its own arrival as readily as hours behind. Neither
+	// side of *this* bound has a mechanism explaining it, which is what separates
+	// it from anomalous's margin.
 	if drift, judgeable := s.drift(unit, trackGrid); judgeable &&
-		drift > TicksIn(defaultPlausibilityTolerance, trackGrid.Timescale) {
+		magnitude(drift) > TicksIn(defaultPlausibilityTolerance, trackGrid.Timescale) {
 		if s.options.Report != nil {
 			s.options.Report.PTSImplausible(unit.TrackID, segment)
 		}
@@ -2302,8 +2478,15 @@ func (s *stage) place(
 		Reconfigures: opens == reconfigureBoundary,
 	}
 
-	if !s.emit(ctx, placed, s.grid.InstantOf(gridTime, trackGrid.Timescale), out) {
+	// A unit the pacer refuses is not this track's baseline either: sourceStep
+	// measures the next unit's step against what was actually produced, so the
+	// early return here is the same rule the plausibility clamp above follows.
+	carried, alive := s.emit(ctx, placed, s.grid.InstantOf(gridTime, trackGrid.Timescale), out)
+	if !alive {
 		return false, false
+	}
+	if !carried {
+		return false, true
 	}
 	if s.options.Report != nil {
 		if !unit.ArrivalTS.IsZero() {
@@ -2407,6 +2590,16 @@ func ticksDuration(ticks, timescale int64) time.Duration {
 	return time.Duration(ticksToNanos(ticks, timescale))
 }
 
+// pacing reports whether this unit goes through the delay line at all.
+//
+// A unit carrying no arrival stamp holds no evidence about the clock, and
+// deciding on a fact this stage does not have is what drift already declines to
+// do — so it is delivered as an unpaced stage's units are, and neither of the
+// pacer's two bounds is consulted for it.
+func (s *stage) pacing(unit api.MediaUnit) bool {
+	return s.options.PaceToArrival && !unit.ArrivalTS.IsZero()
+}
+
 // emit hands one placed unit downstream, or holds it while the wall clock is
 // still short of the grid position it landed on.
 //
@@ -2414,32 +2607,109 @@ func ticksDuration(ticks, timescale int64) time.Duration {
 // reached, and a restart's anchor — snapped from the resumed IDR's arrival
 // (ADR-0002) — then lands behind them, so the resuming Interval collides with
 // cells the closed one owns. The unit's position is not wrong (TIME-8 forbids
-// rewriting the PTS that produced it); it is only early, so it waits in arrival
-// order and goes out unchanged, with no SLI. Releasing from the front and
-// stopping at the first not-ready unit is order-safe: grid time rises with PTS
-// and the clock only moves forward. The comparison is strict so that, on a feed
-// whose arrivals land on grid boundaries, the closing Interval never opens the
-// very position the next one anchors at —
-// TestAClosedIntervalPublishesNothingAboveWhereTheResumingOneAnchored carries
-// the arithmetic.
-func (s *stage) emit(ctx context.Context, placed GridUnit, at time.Time, out chan<- GridUnit) bool {
-	if !s.options.PaceToArrival || placed.Unit.ArrivalTS.IsZero() {
-		// A unit carrying no arrival stamp holds no evidence about the clock, and
-		// deciding on a fact this stage does not have is what drift already
-		// declines to do.
-		return s.deliver(ctx, placed, out)
+// rewriting the PTS that produced it); it is only early, so it waits on its own
+// track's queue and goes out unchanged, with no SLI.
+//
+// # What the drain may and may not assume
+//
+// Every unit in a queue is ahead of the clock — that is what it is waiting for,
+// and being ahead is therefore never on its own a fault. What separates the
+// ordinary case from the one #186 measured is degree, and the degree is what
+// overLead bounds.
+//
+// Releasing from the front of one track's queue and stopping at the first unit
+// the clock has not reached preserves *insertion* order, and that is the only
+// order this stage claims. Insertion order is decode order, which is what the
+// packager needs, and it is why sorting the queue by grid time is not the repair:
+// a stream with B-frames would arrive in presentation order (#199, #186).
+//
+// It does not claim that `at` rises along a queue. It does not, even within one
+// track — decode and presentation order differ by the reorder depth — and at a
+// resolution change the retired encode's tail and the new encode's opening units
+// share a track while being numbered on two different anchors. Nothing here needs
+// it to rise: a unit the clock has not reached is simply the end of that track's
+// drain for now, and a later unit with an earlier position is not a problem this
+// stage has to have an opinion about.
+//
+// Across tracks it claims nothing whatever. Each queue drains alone, so a unit
+// waiting on one track holds no other track's output — which is what a single
+// stage-wide FIFO did for 3.4 s and 8.4 s, permanently, in #184.
+//
+// The comparison is strict so that, on a feed whose arrivals land on grid
+// boundaries, the closing Interval never opens the very position the next one
+// anchors at — TestAClosedIntervalPublishesNothingAboveWhereTheResumingOneAnchored
+// carries the arithmetic.
+//
+// # Where the two bounds are tested
+//
+// Both of them here, on the way in, and that is the point rather than an
+// accident of structure. A unit's *place* in a queue is never wrong — insertion
+// order is decode order and has to stay that way — so what a bound can be about
+// is only its `at`, and the moment `at` is decided is the moment it arrives.
+// With one queue per track a wrongly dated unit would otherwise sit behind a
+// hundred healthy ones, unseen until they had all drained: the bound would find
+// it exactly when it began doing harm, which is too late to have a choice about.
+//
+// drainTrack tests overLead again on what it releases. That is a backstop and
+// not a second detector — s.arrived only moves forward, so a position inside the
+// bound on the way in stays inside it — and it is there because #184 and #186
+// each closed one upstream route into the bad state and the defect came back
+// through a new route both times. What the queue holds should be true of the
+// queue, not only of everything that has ever reached it.
+//
+// The first result says whether the unit is now the pacer's to deliver; the
+// second is the stage's usual "keep going".
+func (s *stage) emit(
+	ctx context.Context, placed GridUnit, at time.Time, out chan<- GridUnit,
+) (carried, alive bool) {
+	if !s.pacing(placed.Unit) {
+		return true, s.deliver(ctx, placed, out)
 	}
-	s.paced = append(s.paced, pacedUnit{unit: placed, at: at})
-	return s.drainPaced(ctx, out)
+	track := placed.Unit.TrackID
+	if s.overLead(at) || s.pacedFull(track) {
+		s.refusePaced(placed.Unit, placed.Segment)
+		return false, s.drainPaced(ctx, out)
+	}
+	if s.paced == nil {
+		s.paced = map[api.TrackID][]pacedUnit{}
+	}
+	if len(s.paced[track]) == 0 && !slices.Contains(s.pacedOrder, track) {
+		s.pacedOrder = append(s.pacedOrder, track)
+	}
+	s.paced[track] = append(s.paced[track], pacedUnit{unit: placed, at: at})
+	return true, s.drainPaced(ctx, out)
 }
 
-// drainPaced releases every unit the clock has reached, oldest first, plus
-// whatever the bound will not let the queue keep.
+// drainPaced releases every unit the clock has reached, on every track.
+//
+// Track by track in pacedOrder, so that what one scrape of the output looks like
+// does not depend on Go's map iteration. Within a track, oldest first.
 func (s *stage) drainPaced(ctx context.Context, out chan<- GridUnit) bool {
-	for len(s.paced) > 0 && (s.paced[0].at.Before(s.arrived) || s.overlong()) {
-		head := s.paced[0]
-		s.paced[0] = pacedUnit{}
-		s.paced = s.paced[1:]
+	for _, track := range s.pacedOrder {
+		if !s.drainTrack(ctx, track, out) {
+			return false
+		}
+	}
+	return true
+}
+
+// drainTrack releases one track's queue from the front, stopping at the first
+// unit that is neither due nor past the bound.
+func (s *stage) drainTrack(ctx context.Context, track api.TrackID, out chan<- GridUnit) bool {
+	for len(s.paced[track]) > 0 {
+		head := s.paced[track][0]
+		refuse := s.overLead(head.at)
+		if !refuse && !head.at.Before(s.arrived) {
+			// Not due. Everything behind it on this track waits too, because
+			// insertion order is decode order — and only on this track.
+			return true
+		}
+		s.paced[track][0] = pacedUnit{}
+		s.paced[track] = s.paced[track][1:]
+		if refuse {
+			s.refusePaced(head.unit.Unit, head.unit.Segment)
+			continue
+		}
 		if !s.deliver(ctx, head.unit, out) {
 			return false
 		}
@@ -2447,12 +2717,57 @@ func (s *stage) drainPaced(ctx context.Context, out chan<- GridUnit) bool {
 	return true
 }
 
-// overlong reports whether the queue holds more media than MaxLead allows. The
-// span is measured between the oldest and newest positions waiting rather than
-// against the clock, because it is the queue's own cost that is being bounded and
-// releasing the oldest is what reduces it (ING-12).
-func (s *stage) overlong() bool {
-	return s.paced[len(s.paced)-1].at.Sub(s.paced[0].at) > s.options.maxLead()
+// overLead reports whether a grid position leads the clock by more than MaxLead.
+//
+// This is the *plausibility* bound, and the quantity is the one MaxLead's own
+// documentation names: how far ahead of the clock a position sits. It is not the
+// queue's internal span, which is what it used to be — a difference between the
+// newest and oldest positions waiting, which goes negative exactly when the
+// oldest is the unit in the future, so the one state the bound existed to catch
+// was the one state it could never fire on (#196). Head-versus-tail also has no
+// defined sign once the queue stops being ordered by time, which per-track
+// queues make explicit and B-frames made true all along.
+//
+// The clock is s.arrived, the newest arrival this stage has seen on any track,
+// which is the only reading of the wall clock this package is allowed (see
+// arrived). Before any unit has arrived there is no clock and so no judgement to
+// make: without that guard a zero s.arrived would put every position decades
+// ahead and refuse the entire stream.
+func (s *stage) overLead(at time.Time) bool {
+	if s.arrived.IsZero() {
+		return false
+	}
+	return at.Sub(s.arrived) > s.options.maxLead()
+}
+
+// pacedFull reports whether a track's queue is at the bound on what it may hold.
+//
+// This is the *memory* bound, and it is a separate obligation from overLead's
+// rather than a second spelling of it: ING-12 forbids hostile input from
+// amplifying memory, and a duration bounds staleness, not quantity. See
+// defaultMaxPaced for why the quantity is counted in units.
+func (s *stage) pacedFull(track api.TrackID) bool {
+	return len(s.paced[track]) >= s.options.maxPaced()
+}
+
+// refusePaced drops one unit the pacer will not carry and counts it.
+//
+// The SLI is the plausibility clamp's, for the reason refuse gives for reusing
+// it: what is being reported is a unit whose timestamp does not agree with when
+// it arrived, which is exactly what a position more than MaxLead ahead of the
+// clock is — the same fact the clamp judges at 60 s, judged here at the tighter
+// bound a paced stage can afford because it has the stage's clock and not only
+// the unit's own arrival.
+//
+// Counted rather than absorbed, because anomalous is where a mis-dated unit is
+// meant to be caught and a refusal here therefore means something upstream let
+// one through. An uncounted refusal answers for nothing (#191, #194) — and this
+// one in particular went uncounted through two whole investigations (#184, #196).
+func (s *stage) refusePaced(unit api.MediaUnit, segment int64) {
+	if s.options.Report != nil {
+		s.options.Report.PTSImplausible(unit.TrackID, segment)
+	}
+	s.drop(unit)
 }
 
 // discardPaced drops the queue, keeping the parameter sets of every unit in it.
@@ -2468,11 +2783,18 @@ func (s *stage) overlong() bool {
 // open for was never that Interval's to produce, and the sets it carried are
 // what a Configuration is described from, so those go on to the next unit of the
 // track (see drop).
+// Every track's queue, in pacedOrder for the same reason drainPaced uses it: the
+// sets handed on are per track, but which of two tracks' sets is recorded first
+// should not be a coin flip. pacedOrder itself is kept — it is the tracks this
+// stage paces, not the tracks it is pacing right now, and the queues it names
+// are all empty afterwards.
 func (s *stage) discardPaced() {
-	for _, waiting := range s.paced {
-		s.drop(waiting.unit.Unit)
+	for _, track := range s.pacedOrder {
+		for _, waiting := range s.paced[track] {
+			s.drop(waiting.unit.Unit)
+		}
+		delete(s.paced, track)
 	}
-	s.paced = nil
 }
 
 // deliver is the send itself, and the one place this stage writes to its output.

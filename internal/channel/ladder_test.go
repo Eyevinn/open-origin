@@ -750,6 +750,7 @@ func (r *recordingStates) PTSImplausible(api.TrackID, int64)                 {}
 func (r *recordingStates) Reanchored(uint64)                                 {}
 func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)        {}
 func (r *recordingStates) IngestClockSkewPPM(api.TrackID, float64)           {}
+func (r *recordingStates) SkewWindowRestarted(api.TrackID)                   {}
 func (r *recordingStates) DriftCorrected(api.TrackID, timing.DriftDirection) {}
 func (r *recordingStates) FormatAdopted(api.TrackID, monitor.Adoption)       {}
 func (r *recordingStates) AVDrift(time.Duration)                             {}

@@ -113,6 +113,14 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	readiness := &monitor.Readiness{}
 	metrics := monitor.NewMetrics()
 
+	// The host's own clock discipline (#193), registered here because it needs
+	// nothing else: every other collector below waits on a hub, a store or a
+	// decoder, and this one reads the clock this function already holds. It is
+	// what lets an operator reading fluxpackr_ingest_clock_skew_ppm tell an
+	// encoder that is drifting from a chronyd on this node that is slewing —
+	// both land in that series and they call for opposite actions.
+	metrics.RegisterNodeClock(clock)
+
 	// The packager-health SLIs (MON-11) are held here and turned into series when
 	// Prometheus scrapes, so a channel's series appear and disappear with the
 	// channel rather than going stale. Built before the store below, which is new
@@ -1249,7 +1257,12 @@ func srtDoor(
 		Port:       declared.Port,
 		Limits:     doorLimits(declared.Limits),
 		Passphrase: passphrase,
-		Clock:      clock,
+		// The door's TSBPD delay (#201). Zero here would be gosrt's own
+		// default, which is the same 120 ms the schema defaults this field to —
+		// so a document that says nothing changes nothing, and one that says a
+		// number is the only way this knob moves.
+		Latency: declared.Latency.Duration(),
+		Clock:   clock,
 		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
 		// same satisfaction store.Reporter gets from it and is asserted the same
 		// way at the foot of this file.

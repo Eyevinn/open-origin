@@ -650,10 +650,11 @@ type recordingReporter struct {
 		track api.TrackID
 		seg   int64
 	}
-	clockSkew   map[api.TrackID]time.Duration
-	skewPPM     map[api.TrackID]float64
-	corrections map[api.TrackID]map[DriftDirection]int
-	avDrift     time.Duration
+	clockSkew    map[api.TrackID]time.Duration
+	skewPPM      map[api.TrackID]float64
+	skewRestarts map[api.TrackID]int
+	corrections  map[api.TrackID]map[DriftDirection]int
+	avDrift      time.Duration
 
 	// skewSeries is every value the seconds gauge took, in order, where
 	// clockSkew holds only the last. A scrape reads the last, which is what
@@ -691,6 +692,13 @@ func (r *recordingReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
 	}
 	r.skewPPM[track] = ppm
 	r.skewPPMSeries = append(r.skewPPMSeries, ppm)
+}
+
+func (r *recordingReporter) SkewWindowRestarted(track api.TrackID) {
+	if r.skewRestarts == nil {
+		r.skewRestarts = map[api.TrackID]int{}
+	}
+	r.skewRestarts[track]++
 }
 
 func (r *recordingReporter) DriftCorrected(track api.TrackID, direction DriftDirection) {

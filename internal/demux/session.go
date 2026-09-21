@@ -128,6 +128,11 @@ type Session struct {
 	// produces one log line for a channel's lifetime rather than one per second.
 	announced map[string]bool
 
+	// unsupported counts the elementary streams dropped for a codec this build
+	// does not package — one per stream, incremented where the line is logged,
+	// so the counter and the log line can never say different numbers.
+	unsupported int
+
 	// pending is a discontinuity detected on the transport that has not yet been
 	// stamped on a unit.
 	pending map[int]bool
@@ -544,9 +549,23 @@ func (s *Session) unsupportedOnce(st *stream, track TrackBinding) {
 		return
 	}
 	s.announced[key] = true
+	s.unsupported++
 	s.log.Warn("this build detects this codec and cannot package it",
 		"track", string(track.ID), "pid", st.pid, "codec", st.what.Name)
 }
+
+// UnsupportedCodecs is how many elementary streams this session has dropped for
+// a codec this build does not package — one per stream, counted at the same
+// place the line above is logged.
+//
+// It is read off the session rather than pushed through a reporter this package
+// would have to be handed, which is FormatChanges' rule and for FormatChanges'
+// reason: a second edge out of the demux would need its own lifetime and its own
+// back-pressure answer to carry one integer. It is also why this package still
+// knows nothing about doors — the fact here is "a track was dropped", and
+// whether that is also a door's refusal is internal/ingest's translation to
+// make (#191).
+func (s *Session) UnsupportedCodecs() int { return s.unsupported }
 
 // describe says once what the input carries that no track claimed.
 //

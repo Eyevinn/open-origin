@@ -116,6 +116,12 @@ type SRTListenerConfig struct {
 	// present, and never carries it (OPS-5). Nil admits unencrypted
 	// connections.
 	PassphraseRef *SecretRef `json:"passphraseRef,omitempty"`
+
+	// Latency is the door's TSBPD delay, the one number an SRT deployment is
+	// tuned by (#201). It is the same knob #Address.Latency is on a caller-mode
+	// input's dial, applied to the other direction; the schema defaults both to
+	// the protocol's own 120 ms.
+	Latency Duration `json:"latency"`
 }
 
 // RTMPListenerConfig is the Enhanced RTMP door (ING-5). RTMPS is the same TLS

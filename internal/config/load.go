@@ -1014,8 +1014,18 @@ func checkChannels(cfg *Config) error {
 // segmentDuration to type instead.
 //
 // A channel that declares no rate reaches none of this: its Configuration is what
-// the stream said it was, there is nothing to judge until the rate is locked, and
-// internal/channel says it then.
+// the stream said it was, and there is nothing to judge until the rate is locked.
+// What happens then changed with #189 — timing.NewGrid now refuses such a grid, so
+// a discovered rate that does not fit d builds no grid and the channel never opens
+// a Configuration on it, where before it opened one and warned.
+//
+// That is also why this check stays rather than deferring to the constructor. It
+// is the only one of the two that runs against the operator's document: it names
+// the field (channels.X.segmentDuration), it answers before the process has a
+// stream or a port, and it refuses the file rather than failing a channel at
+// runtime. The constructor's refusal is the floor under every other entry point,
+// not a replacement for reading the document. The two cannot drift apart, because
+// both are timing.SegmentHoldsWholeFrames and the sentence is one string.
 func checkGrid(channel ChannelConfig, prefix string) []FieldError {
 	rate, declared := channel.Rate()
 	if !declared || channel.SegmentDuration <= 0 {

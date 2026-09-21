@@ -510,6 +510,33 @@ never `4s`: a literal would pin a constant the schema is free to stop deriving, 
 instant the harness closed the tap, not on the channel's own `DEGRADED` edge — a timeout measured
 against a number the same detector produced hides the presence threshold entirely.
 
+**Land a timed signal off the producer, never off a playlist** (*review*). A lane that asserts on
+*how far into a position* something happened is asserting on an uncontrolled variable unless it
+chose where its signal landed — and a manifest cannot make that choice for it. An LL-HLS playlist
+lists the position being **written**, so its live edge is an advertisement with two independent lags
+in front of it: the packager opens a position 242–880 ms behind the wall clock, and the playlist
+lists it a further 0.12–1.23 s after it opens (#183). A signal aimed there lands anywhere in roughly
+the first three quarters of a position. `internal/live`'s `requireTheLiveEdgeJustTurned` reads that
+edge, and it is still the only instrument that carries a grid **number** — use it to *name* a
+position, never to land in one.
+
+To land in one, read the producer's own event. `fluxpackr_segments_produced_total{channel,track}` is
+moved by `internal/packager` in `closeSegment`, after the writer's `Complete`, so it moves at the
+instant the packager closed the position it was writing and opened the next — which is the same
+event a drain, a reconfigure or a stop then has to wait for again, with nothing published, listed or
+rendered in between. `requireThePackagerJustClosedAPosition` (`internal/live/drain_live_test.go`) is
+that wait, and the shape is the part to copy: it polls at 10 ms rather than through `WaitFor`'s
+100 ms tick, and it **measures its own scrape gap and discards a completion it noticed late**, so
+what a caller gets back is a landing inside a stated bound or a `t.Fatal` — never a wide landing
+reported as a narrow one. Measured on the drain lane, ten consecutive runs each: off the playlist
+edge the remainder was 0.46–1.06 s; off the counter it was 2.409–2.436 s, a spread of 27 ms on a
+two-second grid (#192). The byte-identity lanes are the rule's second instance: `sharedPositions`
+(`internal/live/srt_live_test.go`) leaves each side's newest listed entry out of the comparison,
+because it is the one the packager may still be writing — measured as a fetch that blocked
+429–845 ms against 1–3 ms for the entries below it (#219) — and the SRT/UDP lane reads the two
+channels' anchors off their `interval.opened` rows before it fetches a byte, because a playlist
+cannot say whether the same number names the same media.
+
 **Two arms through one observer** (*review*). A scenario that asserts an absence — no gap taken
 back, no flap — runs a second arm through the same observer with the opposite expectation (ten flips
 against zero, one span against zero), so an observer that always sees nothing fails the second arm
@@ -1159,7 +1186,17 @@ Mapped through the anchor it was never numbered on, the tail therefore goes one 
   it belonged, and the packager refused it — `refusing a unit for a position already settled`. Real
   media lost, the retired encode's published in its place, roughly one run in seven.
 
-So the stage states the same rule from the second side. A unit that **continues the timeline the
+There are now two guards on that, and they act at different moments. The margin itself is no longer
+symmetric (#198): ADR-0002's snap rounds an anchor *down*, so the extra segment explains a unit
+sitting **behind** its own arrival and can never put one ahead — and a probe over the whole live
+suite measured maximum positive drift **0** against maximum negative **−36.6 s**. Ahead of its
+arrival a unit therefore gets `DriftTolerance` and no segment with it, which is inside what the tail
+above measured. The one forward excursion the stage can name keeps the full margin: a clock the
+estimator has measured past `maxCorrectablePPM` runs ahead of its own arrival by design, and
+narrowing under it would only shorten #169's re-anchor cadence.
+
+The second guard is the stage stating the same rule from the second side, and it is the one that
+catches a tail arriving *inside* the tolerance as well. A unit that **continues the timeline the
 break abandoned**, within one segment of where that timeline stopped, that the **abandoned anchor
 explains better than the anchor in force**, is that Interval's tail and can no longer be placed.
 Both readings are durations on the track's own clock rather than grid positions, because a position

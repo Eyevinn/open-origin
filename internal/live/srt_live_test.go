@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
 // SRT's two directions, and the one thing SRT changes downstream (ING-4).
@@ -331,29 +333,43 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 // same bytes at the same instant, so both anchor from the same IDR and the
 // segments are comparable at the same {track, number} — which is what
 // "compared as bytes over the same positions, not as a manifest diff" asks for.
+//
+// "The same IDR" is not quite "the same instant", and that is the one way this
+// lane can compare the wrong bytes. The SRT leg carries a 120 ms latency buffer
+// the UDP leg does not, so the shared IDR reaches the SRT channel about that
+// much later — and when the UDP arrival falls inside that skew before a grid
+// boundary, the two channels snap their anchors to adjacent cells (ADR-0002,
+// timing.SnapToGrid). Both then number their positions off the same wall
+// clock, so they list the same numbers and the intersection is full; what
+// differs is the media under each number, by exactly one segment, for the life
+// of the anchor. Measured (#219): 1 run in 24 under contention anchored
+// `srt at :50Z, udp at :48Z`, and its oldest shared position held 302072 bytes
+// over SRT against 272983 over UDP — the sizes a straight run prints for two
+// *adjacent* positions. So the alignment is read off the producer's own record,
+// the two interval.opened rows, before a byte is fetched, and a run whose
+// channels anchored apart is started over rather than compared or skipped:
+// anchoredTogether says how many times it had to.
 func TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, "srt-identity")
-	h.startSRTIdentityFeed()
 
 	const (
 		overSRT = "srt"
 		overUDP = "udp"
 	)
+	channels := []string{overSRT, overUDP}
 	tracks := []string{"v1080", "a-main"}
-	for _, channel := range []string{overSRT, overUDP} {
-		waitForLiveChannel(t, h, channel, tracks...)
-	}
+	h := anchoredTogether(t, channels, tracks)
 
-	// Enough positions on both channels that the comparison is over a run of
-	// segments and not over one that happened to line up.
+	// Enough closed positions on both channels that the comparison is over a
+	// run of segments and not over one that happened to line up. Closed, not
+	// listed: see sharedPositions for the entry each side is not trusted on.
 	const want = 3
 	positions := map[string]map[string][]Position{}
-	h.WaitFor(40*time.Second, fmt.Sprintf("%d shared positions on both channels", want),
+	h.WaitFor(40*time.Second, fmt.Sprintf("%d shared closed positions on both channels", want),
 		func() (bool, string, error) {
 			positions = map[string]map[string][]Position{}
 			var observed []string
-			for _, channel := range []string{overSRT, overUDP} {
+			for _, channel := range channels {
 				positions[channel] = map[string][]Position{}
 				for _, track := range tracks {
 					found, body, err := channelPositions(h, channel, track)
@@ -364,11 +380,9 @@ func TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes(t *testing.T
 					observed = append(observed, fmt.Sprintf("%s/%s=%d", channel, track, len(found)))
 				}
 			}
-			for _, channel := range []string{overSRT, overUDP} {
-				for _, track := range tracks {
-					if len(positions[channel][track]) < want {
-						return false, strings.Join(observed, " "), nil
-					}
+			for _, track := range tracks {
+				if len(sharedPositions(positions[overSRT][track], positions[overUDP][track])) < want {
+					return false, strings.Join(observed, " "), nil
 				}
 			}
 			return true, strings.Join(observed, " "), nil
@@ -377,22 +391,31 @@ func TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes(t *testing.T
 	compared, initsCompared := 0, 0
 	for _, track := range tracks {
 		srtSide, udpSide := positions[overSRT][track], positions[overUDP][track]
-
-		// The alignment, stated rather than searched for. If the shared IDR's
-		// arrival straddled a grid boundary the two channels differ by exactly
-		// one segment for the life of the anchor — which is what
-		// fluxpackr_channel_anchor_nondeterministic's own description warns
-		// about — and the honest thing is to say so rather than to slide one
-		// sequence along the other until the bytes agree.
 		shared := sharedPositions(srtSide, udpSide)
-		if len(shared) == 0 {
-			t.Fatalf("%s: the two channels share no position number (srt %d..%d, udp %d..%d). "+
-				"The shared IDR's arrival straddled a grid boundary, which ADR-0002 makes possible: "+
-				"re-run rather than compare misaligned bytes",
-				track, srtSide[0].Number, srtSide[len(srtSide)-1].Number,
-				udpSide[0].Number, udpSide[len(udpSide)-1].Number)
+
+		// What the exclusion in sharedPositions did, on the record: each side's
+		// newest listed entry against the number of positions its packager has
+		// completed. Fewer completions than listed entries is a newest entry
+		// that was still being written when this comparison ran. (The channel
+		// is younger than its window here, so the listed run starts at the
+		// anchor and nothing has rolled out — the counter and the list count
+		// the same positions.)
+		for _, channel := range channels {
+			side := positions[channel][track]
+			newest := side[len(side)-1].Number
+			completed, _, _, err := h.metric(fmt.Sprintf(
+				`fluxpackr_segments_produced_total{channel=%q,track=%q}`, channel, track))
+			if err != nil {
+				t.Fatalf("%s/%s: reading the completion counter: %v", channel, track, err)
+			}
+			state := "closed"
+			if int(completed) < len(side) {
+				state = "still open"
+			}
+			t.Logf("%s/%s: newest listed %d is %s (%d listed from %d, %v completed); excluded",
+				channel, track, newest, state, len(side), side[0].Number, completed)
 		}
-		t.Logf("%s: comparing %d shared position(s) %d..%d",
+		t.Logf("%s: comparing %d shared closed position(s) %d..%d",
 			track, len(shared), shared[0], shared[len(shared)-1])
 
 		bySRT, byUDP := byNumber(srtSide), byNumber(udpSide)
@@ -458,6 +481,92 @@ func waitForLiveChannel(t *testing.T, h *Harness, channel string, tracks ...stri
 	})
 }
 
+// anchoredTogether starts the identity node and its one feeder until every
+// channel has gone LIVE on every track *and* they all anchored on the same grid
+// cell — and it says, on the record, how many starts that took.
+//
+// The precondition is read off the producer, not inferred from the playlists:
+// the interval.opened row each channel logs carries the anchor ADR-0002 snapped
+// for it, and two channels whose rows disagree hold different media under the
+// same numbers for as long as those anchors live. Nothing this lane could fetch
+// would make them comparable, because the packager derives each segment's tfdt
+// from its number (TIME-3), so even the "same" media a cell apart differs in its
+// moof. The only honest ways out are to say so or to anchor again. Starting the
+// node over does the second cleanly — a fresh node has no anchor, no filler span
+// and nothing for the teardown sweep to declare — and the cost is the ~8 s a
+// start takes, paid with the probability of the straddle itself: about the SRT
+// leg's latency over the segment duration, 120 ms in 2 s, and somewhat more
+// under load. Three straddles in a row is a few tenths of a percent at worst,
+// and past that the run fails with the two anchors in the message rather than
+// trying again, because a skew that large is a finding and not a phase.
+//
+// This is a bounded restart of the *setup*, never of the assertion: the bytes
+// are compared once, after the precondition is on the record.
+func anchoredTogether(t *testing.T, channels, tracks []string) *Harness {
+	t.Helper()
+
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		h := newHarness(t, "srt-identity")
+		h.startSRTIdentityFeed()
+
+		var described []string
+		agreed := true
+		var first api.TimingAnchor
+		for i, channel := range channels {
+			waitForLiveChannel(t, h, channel, tracks...)
+			anchor := anchorOf(t, h, channel)
+			described = append(described, fmt.Sprintf("%s pts %d at %s (position %d)",
+				channel, anchor.PTS, anchor.At.UTC().Format(time.RFC3339),
+				gridPositionAt(anchor.At, 2*time.Second)))
+			if i == 0 {
+				first = anchor
+			} else if anchor.PTS != first.PTS || !anchor.At.Equal(first.At) {
+				agreed = false
+			}
+		}
+		if agreed {
+			t.Logf("start %d: the channels anchored together: %s", attempt, strings.Join(described, "; "))
+			return h
+		}
+		if attempt == attempts {
+			t.Fatalf("the channels anchored apart on %d consecutive starts, the last as %s. "+
+				"One skew of a segment's width is ADR-0002's straddle; three in a row is not a "+
+				"phase and wants looking at", attempts, strings.Join(described, "; "))
+		}
+		t.Logf("start %d: the shared IDR's arrival straddled a grid boundary (%s), which ADR-0002 "+
+			"makes possible and which puts different media under the same numbers; starting the "+
+			"node over rather than comparing them", attempt, strings.Join(described, "; "))
+		h.Close()
+	}
+}
+
+// anchorOf is one channel's Interval anchor, read off the node's own timeline
+// record (the interval.opened row) rather than inferred from what it publishes.
+func anchorOf(t *testing.T, h *Harness, channel string) api.TimingAnchor {
+	t.Helper()
+	var opened []timelineRecord
+	for _, record := range recordsOfType(timelineRecords(t, h), "interval.opened") {
+		if record.Channel == channel {
+			opened = append(opened, record)
+		}
+	}
+	if len(opened) == 0 {
+		t.Fatalf("%s: no interval.opened row on the timeline", channel)
+	}
+	anchor, ok := opened[len(opened)-1].Payload["anchor"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s: interval.opened carries no anchor: %v", channel, opened[len(opened)-1].Payload)
+	}
+	pts, _ := anchor["pts"].(float64)
+	rawAt, _ := anchor["at"].(string)
+	at, err := time.Parse(time.RFC3339, rawAt)
+	if err != nil {
+		t.Fatalf("%s: anchor at %q: %v", channel, rawAt, err)
+	}
+	return api.TimingAnchor{PTS: int64(pts), At: at}
+}
+
 // channelPositions is mediaPositions for a named channel.
 func channelPositions(h *Harness, channel, track string) ([]Position, string, error) {
 	target := h.publicBase + "/channels/" + channel + "/hls/" + track + ".m3u8"
@@ -473,24 +582,45 @@ func channelPositions(h *Harness, channel, track string) ([]Position, string, er
 	return positions, string(body), err
 }
 
-// sharedPositions is the position numbers both sides advertise, in order.
+// sharedPositions is the position numbers both sides list as closed, in order.
 //
 // Neither side's window is the other's — one channel may have rolled a position
-// off while the other has not — so the comparison is over the intersection, and
-// an empty intersection is the straddled-boundary case rather than a failure to
-// find one.
+// off while the other has not — so the comparison is over the intersection.
+//
+// Each side's newest entry is left out, because an LL-HLS playlist lists the
+// position that is still being written. The document's upper bound is the wall
+// clock's — internal/hls's mediaRuns lists N once the clock passes d·(N+1) —
+// and the packager completes N some hundreds of milliseconds after that (#183),
+// so for that long the newest entry names an open segment. The origin streams
+// an open position to completion (OUT-3) rather than tearing it, which is why
+// reading one never *compared* torn bytes — measured on the SRT/UDP lane, a
+// fetch of the newest entry blocked 429–845 ms against 1–3 ms for the ones
+// below it (#219) — but it makes the comparison wait on the producer against
+// the harness's two-second client, and the rule is to land off the producer,
+// never off a playlist (docs/developer-guide.md section 6). Every entry below
+// the newest is closed as long as the packager keeps pace with the grid, which
+// LIVE on every track already says it does; a two-node round that skips its
+// newest entry compares it on the next round.
 func sharedPositions(left, right []Position) []int64 {
 	present := map[int64]bool{}
-	for _, position := range right {
+	for _, position := range closed(right) {
 		present[position.Number] = true
 	}
 	var shared []int64
-	for _, position := range left {
+	for _, position := range closed(left) {
 		if present[position.Number] {
 			shared = append(shared, position.Number)
 		}
 	}
 	return shared
+}
+
+// closed is a playlist without its newest entry, the one that may still be open.
+func closed(positions []Position) []Position {
+	if len(positions) == 0 {
+		return nil
+	}
+	return positions[:len(positions)-1]
 }
 
 func byNumber(positions []Position) map[int64]Position {

@@ -119,6 +119,17 @@ type CompositeOptions struct {
 	// Report receives the per-edge SLIs. Nil reports nothing.
 	Report Reporter
 
+	// Refusals receives the one fact a transport-stream input shares with the
+	// doors that answer a connection: a codec this build does not package
+	// (#191). It is the node-level counter and not Report, because
+	// fluxpackr_ingest_refusals_total is a door's series rather than a
+	// channel's — the reason monitor.Health carries DoorRefused and
+	// monitor.Reporter does not.
+	//
+	// Nil counts nothing, which is what a test that only cares about the
+	// dropped track wants.
+	Refusals DoorReporter
+
 	// Edge is the label the ingest-to-demux edge is reported under. It is handed
 	// down rather than named here so this package and internal/monitor have one
 	// vocabulary instead of two.
@@ -435,6 +446,11 @@ type branch struct {
 	said                  map[string]bool
 	reportedFormatChanges map[api.TrackID]int
 
+	// reportedUnsupported is how many of the session's dropped codecs have
+	// already reached the door counter, so a session polled once per datagram
+	// counts each stream once.
+	reportedUnsupported int
+
 	// reportedService and reportedProgrammes are the instants of the last
 	// service-information facts forwarded, so a table repeating every two
 	// seconds is forwarded once per section rather than once per datagram. The
@@ -744,6 +760,41 @@ func (b *branch) demuxDatagram(
 	}
 	b.reportFormatChanges(session)
 	b.reportServiceInformation(session)
+	b.reportUnsupportedCodecs(session)
+}
+
+type unsupportedCodecCounter interface {
+	UnsupportedCodecs() int
+}
+
+// reportUnsupportedCodecs counts, on this input's transport, every elementary
+// stream the demux dropped for a codec this build does not package (#191).
+//
+// It is the same pull off the session reportFormatChanges is, and it is where
+// the translation from a track-level fact to a door-level one happens: the
+// demux knows it dropped a track, this package knows the track arrived on a
+// door, and #180's vocabulary already has the word for what was dropped —
+// RefusedUnsupportedCodec means "a codec this build does not package" at every
+// door that counts. Before this, it meant that at two of the four and was a log
+// line at the other two, so a flat counter could not be told apart from a route
+// that does not count.
+//
+// The event is not a refused connection, and the runbook says so where an
+// operator reads the reason: on a transport-stream door the stream is named,
+// dropped, and the input carries on with every other track. What makes it the
+// same series anyway is that it is the same question — "did something arrive
+// here this build cannot package" — and the same fix, a word with whoever runs
+// the encoder.
+func (b *branch) reportUnsupportedCodecs(source unsupportedCodecCounter) {
+	dropped := source.UnsupportedCodecs()
+	if dropped <= b.reportedUnsupported || b.options.Refusals == nil {
+		b.reportedUnsupported = max(b.reportedUnsupported, dropped)
+		return
+	}
+	for range dropped - b.reportedUnsupported {
+		b.options.Refusals.DoorRefused(b.input.Address.Transport, RefusedUnsupportedCodec)
+	}
+	b.reportedUnsupported = dropped
 }
 
 // serviceInformationSource is the demux's half of DEMUX-6, declared here for the

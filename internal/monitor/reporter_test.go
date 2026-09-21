@@ -410,3 +410,37 @@ func labelledGauge(t *testing.T, health *Health, name, label string) float64 {
 	t.Fatalf("no %s series with %s", name, label)
 	return 0
 }
+
+// TestASkewWindowRestartIsExportedPerTrackAndOnlyOnceItHappens is #194's
+// counter read where an operator reads it.
+//
+// Per track, because the estimator is per track and a ladder has several video
+// ones; and absent until the first restart, for driftCorrections' reason — a
+// series that is zero on every track of every channel says nothing its absence
+// does not. What makes it worth exporting at all is that the window after a
+// restart is a biased first window and nobody yet knows what rate a real feed
+// produces: a published fluxpackr_ingest_clock_skew_ppm within a window of an
+// increment here is provisional.
+func TestASkewWindowRestartIsExportedPerTrackAndOnlyOnceItHappens(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+
+	if exported := scrape(t, health); strings.Contains(
+		exported, "fluxpackr_ingest_clock_skew_restarts_total") {
+		t.Errorf("a track whose estimator has never restarted carries a series:\n%s", exported)
+	}
+
+	reporter.SkewWindowRestarted("v720")
+	reporter.SkewWindowRestarted("v720")
+	reporter.SkewWindowRestarted("v1080")
+
+	exported := scrape(t, health)
+	for _, want := range []string{
+		`fluxpackr_ingest_clock_skew_restarts_total{channel="ch-a",track="v720"} 2`,
+		`fluxpackr_ingest_clock_skew_restarts_total{channel="ch-a",track="v1080"} 1`,
+	} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("missing %q:\n%s", want, exported)
+		}
+	}
+}

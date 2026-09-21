@@ -74,6 +74,12 @@ listeners: {
 		// unencrypted connections. That is what a closed contribution VLAN
 		// wants and what no internet-reachable door should have.
 		passphraseRef: file: "/tmp/fluxpackr-srt-passphrase"
+		// The TSBPD delay every connection arriving here negotiates — the one
+		// number an SRT deployment is tuned by, and the rule of thumb is about
+		// four times the contribution RTT. 120ms is the protocol's own default
+		// and what this line would leave it at; raise it for a long or lossy
+		// path, at the cost of that much more latency to air.
+		latency: "120ms"
 		limits: {connections: 8, attemptsPerMinute: 60, bytesPerSecond: 12_500_000}
 	}
 

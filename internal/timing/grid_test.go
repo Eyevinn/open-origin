@@ -31,7 +31,9 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 	out.WriteString("# TIME-2's claim, checked: every broadcast rate has an exact integer frame\n")
 	out.WriteString("# duration in 240000. The remainder column is a different question — whether\n")
 	out.WriteString("# the segment is a whole number of frames — and it is what PKG-6's alignment\n")
-	out.WriteString("# check reads: non-zero means no IDR cadence can land on every boundary.\n")
+	out.WriteString("# check reads: non-zero means no IDR cadence can land on every boundary —\n")
+	out.WriteString("# and, since #189, a grid NewGrid refuses to build at all. Every row with a\n")
+	out.WriteString("# remainder below is a (rate, d) pair no channel can be configured on.\n")
 	out.WriteString("#\n")
 	out.WriteString("#      rate  segmentTicks  frameDuration  framesPerSegment  remainder  framesPerChunk\n")
 
@@ -40,15 +42,18 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 			time.Duration(segment)*time.Second/time.Duration(VideoTimescale))
 
 		for _, rate := range rateTable {
-			grid, err := NewGrid(api.GridConfig{
+			// Assembled rather than constructed, because half these pairs are
+			// ones NewGrid now refuses and the arithmetic they are refused for
+			// is what this table prints. The constructor's verdict is asserted
+			// against the remainder below, so the table cannot drift away from
+			// the rule it illustrates.
+			cfg := api.GridConfig{
 				SegmentDuration:   segment,
 				Timescale:         VideoTimescale,
 				FrameRate:         rate,
 				AvailabilityStart: Epoch(),
-			}, 500*time.Millisecond)
-			if err != nil {
-				t.Fatalf("a grid at %d/%d fps: %v", rate.Num, rate.Den, err)
 			}
+			grid := Grid{cfg: cfg, chunk: 500 * time.Millisecond}
 
 			frame, err := grid.frameDuration()
 			if err != nil {
@@ -69,6 +74,18 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 				t.Errorf("%d/%d fps: %d frames of %d ticks plus %d is %d, not the segment's %d",
 					rate.Num, rate.Den, frames, frame, remainder, frame*frames+remainder, segment)
 			}
+
+			// And the constructor's verdict is the remainder's, in both
+			// directions (#189): every whole pair builds, no other pair does.
+			_, buildErr := NewGrid(cfg, 500*time.Millisecond)
+			switch {
+			case remainder == 0 && buildErr != nil:
+				t.Errorf("%d/%d fps holds %d whole frames in %d ticks and NewGrid refused it: %v",
+					rate.Num, rate.Den, frames, segment, buildErr)
+			case remainder != 0 && buildErr == nil:
+				t.Errorf("%d/%d fps leaves %d ticks over in %d and NewGrid built a grid on it",
+					rate.Num, rate.Den, remainder, segment)
+			}
 		}
 	}
 
@@ -78,13 +95,28 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 // TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment is the practical
 // consequence of the remainder column, stated once so a reader does not have to
 // derive it: 29.97 fps against a 2 s grid can never put an IDR on every boundary,
-// and 2.002 s is the d that can.
+// so since #189 there is no such grid to be had, and 2.002 s is the d there is.
 func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T) {
 	rate := api.Rational{Num: 30000, Den: 1001}
 
-	twoSeconds := mustGridWith(t, 2*VideoTimescale, rate)
-	if _, remainder, _ := twoSeconds.framesPerSegment(); remainder == 0 {
-		t.Error("29.97 fps against a 2 s segment reports no remainder; 59.94 frames is not 60")
+	_, err := NewGrid(api.GridConfig{
+		SegmentDuration:   2 * VideoTimescale,
+		Timescale:         VideoTimescale,
+		FrameRate:         rate,
+		AvailabilityStart: Epoch(),
+	}, 500*time.Millisecond)
+	if err == nil {
+		t.Fatal("a 2 s grid at 29.97 fps was built; 59.94 frames is not a number of frames, and no " +
+			"encoder cadence divides it, so there is no Configuration this grid could carry (#189)")
+	}
+	// A refusal that does not say what to type instead leaves the operator to
+	// derive 2.002 s from 8008 and 480000, which is the derivation #189 exists to
+	// spare them.
+	for _, wanted := range []string{"2.002s", "60 whole frames"} {
+		if !strings.Contains(err.Error(), wanted) {
+			t.Errorf("the refusal does not name %q, so it states a fault without its remedy: %v",
+				wanted, err)
+		}
 	}
 
 	twoPointZeroZeroTwo := mustGridWith(t, 2002*VideoTimescale/1000, rate)
@@ -95,6 +127,88 @@ func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T)
 	if remainder != 0 || frames != 60 {
 		t.Errorf("29.97 fps against 2.002 s is %d frames with %d ticks over, want 60 and 0",
 			frames, remainder)
+	}
+}
+
+// TestNewGridRefusesEveryPairThatHoldsNoWholeFrame is #189 over the family #179
+// measured rather than over the case that found it.
+//
+// The reversal it pins: NewGrid used to build any of these and leave the fault to
+// be discovered later, on the argument that an IDR cadence is a fact about the
+// stream. It is not a fact any stream can supply here — an IDR is a frame, so
+// every cadence is a whole number of frame durations and a d that is not one
+// admits none (TestAGridThatHoldsNoWholeFrameCanHoldNoGOPCadenceEither walks
+// 1800 of them). So the constructor's verdict must be exactly the arithmetic's,
+// over every pair and not just the 1001-rates that made the case.
+//
+// Three shapes are in the table below and all three are refused: every 1001-rate
+// against every whole-second d, every whole rate against a 1.001-family d — 25 fps
+// on "2.002s" is as impossible as 29.97 on "2s" — and the ordinary misfits, 25 fps
+// against "1.5s" and "2.5s".
+//
+// And each refusal has to be actionable, which is the second half: the duration it
+// offers is parsed back out of the sentence and has to build a grid at that rate.
+// Advice that fails the check it is advice about is worse than no advice.
+func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
+	// The golden's durations plus 1.5 s, which is the misfit that is neither a
+	// 1001-rate nor a 1.001-family d and so is the third shape's only witness.
+	durations := append(append([]time.Duration{}, segmentDurationTable...), 1500*time.Millisecond)
+
+	refused := 0
+	for _, rate := range broadcastRates {
+		for _, d := range durations {
+			cfg := api.GridConfig{
+				SegmentDuration:   TicksIn(d, VideoTimescale),
+				Timescale:         VideoTimescale,
+				FrameRate:         rate,
+				AvailabilityStart: Epoch(),
+			}
+			whole := SegmentHoldsWholeFrames(cfg) == nil
+
+			_, err := NewGrid(cfg, 500*time.Millisecond)
+			if whole {
+				if err != nil {
+					t.Errorf("%s fps on %s holds whole frames and NewGrid refused it: %v",
+						renderRate(rate), d, err)
+				}
+				continue
+			}
+			if err == nil {
+				t.Errorf("%s fps on %s is not a whole number of frames and NewGrid built it",
+					renderRate(rate), d)
+				continue
+			}
+			refused++
+
+			// The duration the refusal offers, read out of the sentence the
+			// operator reads and not recomputed — a recomputed one would agree
+			// with the code by construction.
+			_, advice, cut := strings.Cut(err.Error(), "use ")
+			if !cut {
+				t.Errorf("%s fps on %s: the refusal offers no segmentDuration: %v",
+					renderRate(rate), d, err)
+				continue
+			}
+			offered, parseErr := time.ParseDuration(strings.Split(advice, ",")[0])
+			if parseErr != nil {
+				t.Errorf("%s fps on %s: the refusal offers %q, which is not a duration an operator "+
+					"could type", renderRate(rate), d, advice)
+				continue
+			}
+			cfg.SegmentDuration = TicksIn(offered, VideoTimescale)
+			if _, offerErr := NewGrid(cfg, 500*time.Millisecond); offerErr != nil {
+				t.Errorf("%s fps on %s: the refusal offers %s, which NewGrid refuses too: %v",
+					renderRate(rate), d, offered, offerErr)
+			}
+		}
+	}
+
+	// The family is most of the table, and a rule that had quietly stopped
+	// refusing would otherwise pass every assertion above by refusing nothing.
+	if want := 43; refused != want {
+		t.Errorf("NewGrid refused %d of the %d pairs, want %d; the family #179 measured has not "+
+			"changed, so a different count is this rule firing differently",
+			refused, len(broadcastRates)*len(durations), want)
 	}
 }
 
@@ -370,22 +484,32 @@ func TestTheRateIsReadOffTheBitstreamExactly(t *testing.T) {
 // whole number of frames floors, so two nodes cut the same chunks (HA-4). 500 ms at
 // 25 fps is 12.5 frames, and 12 is the answer on every node.
 func TestFramesPerChunkIsAFrameCountAndNotWallTime(t *testing.T) {
+	// Each case carries the d its rate holds whole frames of, because since #189
+	// there is no grid at the other pairing to ask this of — 29.97 fps lives on
+	// 2.002 s. The answer does not depend on d either way: a chunk is a frame
+	// count, and a frame is the rate's.
 	cases := []struct {
-		rate  api.Rational
-		chunk time.Duration
-		want  int64
+		rate    api.Rational
+		segment int64
+		chunk   time.Duration
+		want    int64
 	}{
-		{rate: api.Rational{Num: 25, Den: 1}, chunk: 500 * time.Millisecond, want: 12},
-		{rate: api.Rational{Num: 25, Den: 1}, chunk: 480 * time.Millisecond, want: 12},
-		{rate: api.Rational{Num: 50, Den: 1}, chunk: 500 * time.Millisecond, want: 25},
-		{rate: api.Rational{Num: 30000, Den: 1001}, chunk: 500 * time.Millisecond, want: 14},
+		{rate: api.Rational{Num: 25, Den: 1}, segment: 2 * VideoTimescale,
+			chunk: 500 * time.Millisecond, want: 12},
+		{rate: api.Rational{Num: 25, Den: 1}, segment: 2 * VideoTimescale,
+			chunk: 480 * time.Millisecond, want: 12},
+		{rate: api.Rational{Num: 50, Den: 1}, segment: 2 * VideoTimescale,
+			chunk: 500 * time.Millisecond, want: 25},
+		{rate: api.Rational{Num: 30000, Den: 1001}, segment: 2002 * VideoTimescale / 1000,
+			chunk: 500 * time.Millisecond, want: 14},
 		// Never zero: a chunk shorter than a frame is one frame, because an empty
 		// chunk is not a chunk.
-		{rate: api.Rational{Num: 25, Den: 1}, chunk: time.Millisecond, want: 1},
+		{rate: api.Rational{Num: 25, Den: 1}, segment: 2 * VideoTimescale,
+			chunk: time.Millisecond, want: 1},
 	}
 	for _, c := range cases {
 		grid, err := NewGrid(api.GridConfig{
-			SegmentDuration:   2 * VideoTimescale,
+			SegmentDuration:   c.segment,
 			Timescale:         VideoTimescale,
 			FrameRate:         c.rate,
 			AvailabilityStart: Epoch(),
@@ -402,6 +526,28 @@ func TestFramesPerChunkIsAFrameCountAndNotWallTime(t *testing.T) {
 func mustGrid(t *testing.T, num, den int64) Grid {
 	t.Helper()
 	return mustGridWith(t, 2*VideoTimescale, api.Rational{Num: num, Den: den})
+}
+
+// unbuildableGridWith is the Grid value NewGrid refuses to return (#189),
+// assembled from its fields for the tests whose subject is *why* it is refused —
+// the arithmetic on such a grid still has to be computable to be argued about.
+//
+// It asserts the refusal itself, so it cannot become a way of quietly keeping a
+// grid the constructor has started accepting again.
+func unbuildableGridWith(t *testing.T, segment int64, rate api.Rational) Grid {
+	t.Helper()
+	cfg := api.GridConfig{
+		SegmentDuration:   segment,
+		Timescale:         VideoTimescale,
+		FrameRate:         rate,
+		AvailabilityStart: Epoch(),
+	}
+	if _, err := NewGrid(cfg, 500*time.Millisecond); err == nil {
+		t.Fatalf("NewGrid built a grid of %d ticks at %d/%d fps; this helper is for the grids it "+
+			"refuses, and a grid it accepts should be built with mustGridWith",
+			segment, rate.Num, rate.Den)
+	}
+	return Grid{cfg: cfg, chunk: 500 * time.Millisecond}
 }
 
 func mustGridWith(t *testing.T, segment int64, rate api.Rational) Grid {

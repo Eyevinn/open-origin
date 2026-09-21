@@ -140,6 +140,21 @@ func (m *Metrics) RegisterHealth(health *Health) {
 	m.registry.MustRegister(newHealthCollector(health))
 }
 
+// RegisterNodeClock installs the host's wall-against-monotonic slew gauge
+// (#193). It takes the node's one clock rather than constructing a SystemClock,
+// which is the rule this package is under and internal/timing's charter states:
+// nothing below cmd/ constructs one.
+//
+// It is a separate call for a different reason from the ones above. Those wait
+// on something built after the metrics — a hub, a health store, a decoder. This
+// one waits on nothing: the host's clock is readable from the first scrape, and
+// registering it here rather than in NewMetrics is so that a test binary that
+// builds a Metrics gets the series only when it asks for it, the way every other
+// collector in this package behaves.
+func (m *Metrics) RegisterNodeClock(clk timing.Clock) {
+	m.registry.MustRegister(newNodeClockCollector(clk))
+}
+
 // RegisterPreview installs /preview.jpg's decode counters (MON-4). It is a
 // separate call for the same reason RegisterChannels and RegisterHealth are: the
 // decoder is built beside the channel cells it reads and after the metrics the

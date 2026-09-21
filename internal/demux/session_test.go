@@ -462,3 +462,54 @@ func TestACorruptPMTIsNotANewTruth(t *testing.T) {
 			video, audio, craftedVideoPID, craftedAudioPID)
 	}
 }
+
+// TestEveryStreamDroppedForAnUnpackagedCodecIsCountedOnce is #191's half of the
+// fact inside this package: the line that names a codec this build cannot
+// package now also moves a number, so the two doors that carry MPEG-2 TS can be
+// counted beside the two that answer a connection.
+//
+// It counts streams and not announcements. A PMT repeating every hundred
+// milliseconds re-announces the same PID for the life of the channel, and a
+// counter that grew with it would be a rate of PMT sections wearing the name of
+// a codec problem.
+func TestEveryStreamDroppedForAnUnpackagedCodecIsCountedOnce(t *testing.T) {
+	session, err := New(Options{
+		Input: "two-unpackaged",
+		Tracks: []TrackBinding{
+			{ID: videoTrack, Kind: KindVideo},
+			{ID: audioTrack, Kind: KindAudio},
+		},
+		Logger: slog.New(&recordingHandler{}),
+	})
+	if err != nil {
+		t.Fatalf("building the session: %v", err)
+	}
+
+	if counted := session.UnsupportedCodecs(); counted != 0 {
+		t.Fatalf("a session that has seen nothing counts %d, want 0", counted)
+	}
+
+	arrival := time.Unix(0, 0).UTC()
+	var units []api.MediaUnit
+	// The PMT is fed twice, which is what a real multiplex does: MPEG-2 video
+	// and MPEG-1 audio, neither of them packaged, both announced for good.
+	for _, pkt := range [][]byte{
+		psiPacket(0, 0, patSection(1, craftedPMTPID)),
+		psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedVideoPID, []craftedStream{
+			{Type: 0x02, PID: craftedVideoPID},
+			{Type: 0x03, PID: craftedAudioPID},
+		})),
+		psiPacket(craftedPMTPID, 1, pmtSection(1, 0, craftedVideoPID, []craftedStream{
+			{Type: 0x02, PID: craftedVideoPID},
+			{Type: 0x03, PID: craftedAudioPID},
+		})),
+	} {
+		if err := session.Feed(pkt, arrival, &units); err != nil {
+			t.Fatalf("feeding: %v", err)
+		}
+	}
+
+	if counted := session.UnsupportedCodecs(); counted != 2 {
+		t.Errorf("the session counted %d dropped codecs, want one per stream (2)", counted)
+	}
+}

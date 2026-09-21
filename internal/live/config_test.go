@@ -494,6 +494,47 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 			t.Fatalf("rtmp segmentDuration = %s, want 2s: the lane's GOP of 50 at 25 fps is derived "+
 				"from it", ladder.SegmentDuration)
 		}
+	case "rtmp-ratelock.cue.tmpl":
+		// The 29.97 lane's own document (#207), and the one field it may differ
+		// from rtmp.cue.tmpl in is asserted as the arithmetic rather than as a
+		// string. At the video timescale a 30000/1001 frame is 240000·1001/30000
+		// = 8008 ticks; 2.002 s is 480480 ticks, which is exactly 60 of them,
+		// and 2 s is 480000, which is 59.94 and is what timing.NewGrid refuses
+		// (#189). Drifted back to 2 s the lane would lock its rate, build no
+		// grid, open no Configuration and time out waiting for a manifest that
+		// never carries a frameRate — which is the failure this template was
+		// split off to end. The arithmetic is spelled out rather than taken from
+		// internal/timing so that this file keeps importing only internal/config.
+		const videoTimescale, rateNum, rateDen = 240000, 30000, 1001
+		frame := int64(videoTimescale) * rateDen / rateNum
+		ticks := ladder.SegmentDuration.Duration().Nanoseconds() * videoTimescale / int64(time.Second)
+		if frame <= 0 || ticks%frame != 0 {
+			t.Fatalf("rtmp-ratelock segmentDuration = %s (%d ticks), which is %d frames and a remainder "+
+				"of %d at %d/%d fps; the lane's own rate cannot be packaged on it",
+				ladder.SegmentDuration, ticks, ticks/frame, ticks%frame, rateNum, rateDen)
+		}
+		// The door itself, on rtmp.cue.tmpl's rules: a publish has to have
+		// somewhere to arrive, the app is the routing key the door matches
+		// exactly, and the stream key is a #SecretRef the harness writes rather
+		// than a credential in a committed file (OPS-5).
+		if cfg.Listeners.RTMP == nil {
+			t.Fatal("rtmp-ratelock declares no listeners.rtmp door; a publish has nothing to arrive on")
+		}
+		address := ladder.Inputs["hi"].Address
+		if address.Transport != "ertmp" || address.App != "ladder" {
+			t.Fatalf("rtmp-ratelock address = %#v, want an Enhanced RTMP input on the ladder app", address)
+		}
+		if address.StreamKeyRef == nil || address.StreamKeyRef.File == "" {
+			t.Fatalf("rtmp-ratelock streamKeyRef = %#v, want a file reference the harness can write",
+				address.StreamKeyRef)
+		}
+		// The channel declares no frame rate, and that is load-bearing rather
+		// than an omission: a declared rate is judged by config.Load's own
+		// checkGrid, and this lane's whole subject is the rate the *stream*
+		// locks.
+		if _, declared := ladder.Rate(); declared {
+			t.Fatal("rtmp-ratelock declares a frame rate; the lane's subject is the rate the stream locks")
+		}
 	case "rtp.cue.tmpl":
 		address := ladder.Inputs["rtp"].Address
 		if address.Transport != "rtp" || address.Host != "127.0.0.1" || address.Port != 15000 {

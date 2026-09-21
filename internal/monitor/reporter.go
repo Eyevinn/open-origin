@@ -233,6 +233,15 @@ type Reporter interface {
 	// the second one was added beside the first rather than replacing it.
 	IngestClockSkewPPM(track api.TrackID, ppm float64)
 
+	// SkewWindowRestarted reports that the timing stage's clock-skew estimator
+	// threw away a track's filter and its open slope window and began again from
+	// the current reading, for a reason that was not a re-anchor (#194). The
+	// window that follows one is a biased first window, so the count is what
+	// separates a slope measured in that regime from one measured out of it —
+	// which is a different question from how often the channel re-anchored, the
+	// reading Reanchored above already gives.
+	SkewWindowRestarted(track api.TrackID)
+
 	// DriftCorrected reports one drift correction the timing stage applied to a
 	// track's content: a frame dropped because its source clock is fast, or one
 	// padded because it is slow (TIME-5, ADR-0008's "drift is absorbed"). The
@@ -443,6 +452,11 @@ type channelHealth struct {
 	clockSkew    map[api.TrackID]time.Duration
 	clockSkewPPM map[api.TrackID]float64
 
+	// skewRestarts is per track and absent until the track's first one, for
+	// driftCorrections' reason: a series that is zero everywhere says nothing an
+	// absent one does not.
+	skewRestarts map[api.TrackID]int64
+
 	// driftCorrections is per track and per direction, absent until the first
 	// correction like refused and missed: a channel whose clock does not drift
 	// must not grow two zero series per track.
@@ -546,6 +560,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			missed:       map[api.TrackID]int64{},
 			clockSkew:    map[api.TrackID]time.Duration{},
 			clockSkewPPM: map[api.TrackID]float64{},
+			skewRestarts: map[api.TrackID]int64{},
 
 			driftCorrections: map[api.TrackID]map[timing.DriftDirection]int64{},
 			ingestJitter:     map[string]time.Duration{},
@@ -667,6 +682,10 @@ func (r channelReporter) IngestClockSkew(track api.TrackID, skew time.Duration) 
 
 func (r channelReporter) IngestClockSkewPPM(track api.TrackID, ppm float64) {
 	r.edit(func(c *channelHealth) { c.clockSkewPPM[track] = ppm })
+}
+
+func (r channelReporter) SkewWindowRestarted(track api.TrackID) {
+	r.edit(func(c *channelHealth) { c.skewRestarts[track]++ })
 }
 
 func (r channelReporter) DriftCorrected(track api.TrackID, direction timing.DriftDirection) {

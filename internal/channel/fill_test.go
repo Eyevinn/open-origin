@@ -5,18 +5,19 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/hub"
 	"github.com/Eyevinn/fluxpackr/internal/loss"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
+	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -640,66 +641,47 @@ func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 	}
 }
 
-// TestAGridThatHoldsNoWholeFrameSaysSoWhenTheConfigurationOpens is #179's
-// diagnostic at the moment it matters.
+// TestAGridThatHoldsNoWholeFrameNeverOpensAConfiguration is what #179's
+// diagnostic became when #189 decided the argument under it.
 //
-// A 29.97 fps channel on a two-second grid has no filler at all — 480000 ticks is
-// 59.94 frames of 8008 — and until this line existed the only signal was one WARN
-// per track saying "no filler for this track" beside the field codec=avc, which
-// is a correct codec being blamed for a segmentDuration. The line is asked of the
-// grid rather than of a track, so it is said once for the Configuration and says
-// what to type instead.
+// #179 put a line here — "this channel's grid can hold no filler", said once as
+// the Configuration opened — because a 29.97 fps channel on a two-second grid has
+// no filler at all: 480000 ticks is 59.94 frames of 8008, so the generator has no
+// frame position to lay a frame on. What that line could not say is that the same
+// arithmetic leaves the *programme* nowhere to land either — an IDR is a frame, so
+// no encoder cadence divides such a d (PKG-6) — which makes a warning the wrong
+// shape for it. #189 moved the refusal into timing.NewGrid, so the grid this
+// channel would have warned about is one no Configuration can be opened on.
 //
-// adoptFills is the moment: it runs when a Configuration opens, before that
-// Configuration has carried a segment, so the channel says it cannot keep the
-// always-on guarantee before it is on air under it.
-func TestAGridThatHoldsNoWholeFrameSaysSoWhenTheConfigurationOpens(t *testing.T) {
-	const track api.TrackID = "v-main"
-	sets := api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS}}
+// The declaring channel is where it is visible from here: GEN-5 says such a
+// channel may go on air before its first ingest, and this is the one that must
+// not. It fails by name, permanently, with the segmentDuration to type — rather
+// than opening a Configuration, going on air, and serving an empty ladder under a
+// grid nothing could ever have been packaged on.
+func TestAGridThatHoldsNoWholeFrameNeverOpensAConfiguration(t *testing.T) {
+	run := startDeclaredOn(t, store.NewMemory(store.Options{}), newEvents(t), func(o *SinkOptions) {
+		o.FrameRate = api.Rational{Num: 30000, Den: 1001}
+	})
 
-	for name, expected := range map[string]struct {
-		rate   api.Rational
-		warned bool
-	}{
-		"25 fps holds 50 whole frames":  {rate: api.Rational{Num: 25, Den: 1}, warned: false},
-		"29.97 fps holds 59.94 of them": {rate: api.Rational{Num: 30000, Den: 1001}, warned: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := ladderGrid()
-			cfg.FrameRate = expected.rate
-			grid, err := timing.NewGrid(cfg, 500*time.Millisecond)
-			if err != nil {
-				t.Fatalf("building the grid: %v", err)
-			}
+	run.starve(4 * defaultStartGrace(sinkSegment))
+	err := run.stop()
 
-			var lines bytes.Buffer
-			sink := NewSink(SinkOptions{
-				Tracks: []trackSpec{{id: track, kind: paramsets.KindVideo}},
-				Slate:  slate.New(slate.Options{}),
-				Logger: slog.New(slog.NewTextHandler(&lines, nil)),
-			})
-			sink.current = &generation{grid: grid}
-			sink.observed.sets[track] = sets
-
-			sink.adoptFills()
-
-			if got := sink.slate.fillable[track]; got == expected.warned {
-				t.Errorf("adoptFills marked the track fillable=%v at %d/%d fps",
-					got, expected.rate.Num, expected.rate.Den)
-			}
-			said := strings.Count(lines.String(), "this channel's grid can hold no filler")
-			if want := 0; !expected.warned && said != want {
-				t.Errorf("said the grid holds no filler %d times at a rate that fits, want %d", said, want)
-			}
-			if want := 1; expected.warned && said != want {
-				t.Errorf("said the grid holds no filler %d times, want %d: %s", said, want, lines.String())
-			}
-			// The line is worth having only if it carries the number to type, and
-			// the operator reads it off this line and nowhere else.
-			if expected.warned && !strings.Contains(lines.String(), "use 2.002s") {
-				t.Errorf("the line offers no workable segmentDuration: %s", lines.String())
-			}
-		})
+	if !errors.Is(err, hub.ErrPermanentDefect) {
+		t.Fatalf("Drain returned %v for a 29.97 fps channel on a 2 s grid, want "+
+			"hub.ErrPermanentDefect: no encoder cadence divides that d, so waiting for media "+
+			"cannot help it", err)
+	}
+	// The reason is only worth having if it carries the number to type — the
+	// operator's fix is arithmetic in their own document, and this sentence is
+	// where they read it.
+	for _, want := range []string{"30000/1001", "2.002s", "60 whole frames"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason %q does not name %q", err, want)
+		}
+	}
+	if len(run.states.states) != 0 {
+		t.Errorf("the channel reported %v; a grid no Configuration can be built on must produce "+
+			"no Configuration and no state at all", run.states.states)
 	}
 }
 

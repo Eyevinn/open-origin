@@ -349,9 +349,15 @@ func TestWhichRateAndSegmentDurationPairsHoldWholeFrames(t *testing.T) {
 // d that is not a whole number of frames is one no cadence can divide, for any
 // encoder, at any GOP length — which is why #179's symptom was a missing filler
 // and its cause is a grid the live media could not have been packaged on either.
+//
+// It is also the argument #189 acted on: a check that can only ever refuse is not
+// a check the grid should be built to wait for. The grid below is therefore one
+// NewGrid no longer returns, assembled by unbuildableGridWith — which asserts the
+// refusal — so this stays the reason the refusal exists rather than becoming a
+// second opinion about it.
 func TestAGridThatHoldsNoWholeFrameCanHoldNoGOPCadenceEither(t *testing.T) {
 	rate := api.Rational{Num: 30000, Den: 1001}
-	grid := mustGridWith(t, 2*VideoTimescale, rate)
+	grid := unbuildableGridWith(t, 2*VideoTimescale, rate)
 	if err := SegmentHoldsWholeFrames(grid.Config()); err == nil {
 		t.Fatal("29.97 fps against a 2 s segment reports whole frames; 59.94 is not 60")
 	}

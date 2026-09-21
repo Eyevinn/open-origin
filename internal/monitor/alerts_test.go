@@ -272,6 +272,19 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	}
 	metrics.RegisterNode(states, config.NewStore(cfg))
 
+	// #193's host-slew gauge, registered here for the reason the node gauges
+	// are: a collector this helper does not build is a collector both directions
+	// of this file are blind to. It needs a clock of its own and two scrapes,
+	// because it samples on scrape and is absent until its samples span
+	// nodeSlewMinimumSpan — so one throwaway gather, an advance, and the gather
+	// at the end of this function is the second sample.
+	slewing := timing.NewScriptedClock(healthEpoch)
+	metrics.RegisterNodeClock(slewing)
+	if _, err := metrics.Registry().Gather(); err != nil {
+		t.Fatalf("the first scrape of the host-slew sampler: %v", err)
+	}
+	slewing.Advance(2 * nodeSlewMinimumSpan)
+
 	// MON-8's two TLS series. The handshake is internal/output's and the
 	// collector is this package's, and that split is what makes this line
 	// possible: internal/output imports this package, so a collector declared
