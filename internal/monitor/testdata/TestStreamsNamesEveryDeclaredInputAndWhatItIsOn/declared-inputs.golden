@@ -21,7 +21,7 @@
           "name": "contribution",
           "transport": "cmaf-ingest",
           "endpoint": "cmaf-ingest:///live/ch-a",
-          "timeline_inherited": true
+          "timeline_inherited": false
         },
         {
           "name": "main",
@@ -56,7 +56,7 @@
           "name": "main",
           "transport": "udp",
           "endpoint": "udp://239.0.0.7:5000",
-          "timeline_inherited": false
+          "timeline_inherited": true
         }
       ],
       "config_hash": "d3391f70",

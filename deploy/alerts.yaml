@@ -160,6 +160,21 @@ groups:
             encoder restarted alone.
           runbook_url: "docs/runbook.md#a8-implausible-timestamps"
 
+      - alert: FluxpackrUnanchorableMedia
+        expr: increase(fluxpackr_units_unanchorable_total[5m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.channel }}/{{ $labels.track }} lost media this node could not anchor"
+          description: >-
+            The stage held a run, ADR-0008 corroborated it, and the track could
+            neither break the channel anchor nor be given a map of its own. The
+            timestamps are sound and this node dropped the media. On a video
+            track that is one ladder leg restarting alone, which ADR-0012 refuses
+            by design; on an audio track it is a defect here. The smallest
+            reading is a whole evidence buffer.
+          runbook_url: "docs/runbook.md#a26-media-this-node-could-not-anchor"
+
   # ------------------------------------------------------------------- edges
   - name: fluxpackr-edges
     rules:

@@ -155,12 +155,40 @@ func NewLimiter(door string, limits Limits, clock timing.Clock, report DoorRepor
 // The returned Connection must be Closed exactly once, which is what releases
 // the connection count. A door that forgot would leak its own capacity.
 func (l *Limiter) Admit(source string) (*Connection, error) {
+	return l.admit(source, true)
+}
+
+// AdmitEstablished is Admit for a connection from a source that is *already
+// publishing into this node*: it takes the connection slot and hands back the
+// byte budget exactly as Admit does, and charges no attempt.
+//
+// **It exists because "an attempt" is not the same unit at every door (#249).**
+// On SRT and Enhanced RTMP one connection carries a whole publish, so a
+// connection and an attempt are the same thing and neither of those doors calls
+// this — their semantics are untouched. On CMAF-Ingest an encoder opens a
+// request per track (§6.2 item 8) and, on the shape §6.2 item 3 actually
+// describes, a request per *fragment*. Counting each of those as an attempt
+// made a two-track encoder spend its own budget on itself: the observed failure
+// was one track declaring its format while the other went on being refused
+// under `attempts` until its feeder gave up, which leaves a channel running on
+// audio alone — the condition #233's media loss is reached through.
+//
+// What it does not do is weaken the bound for anyone who is not already being
+// served: a source with no session on this door is charged by Admit, before
+// authentication, exactly as it was. Which of the two applies is the caller's
+// to decide, because only the caller knows whether this peer is already
+// publishing.
+func (l *Limiter) AdmitEstablished(source string) (*Connection, error) {
+	return l.admit(source, false)
+}
+
+func (l *Limiter) admit(source string, attempt bool) (*Connection, error) {
 	now := l.clock.Now()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if reason, refused := l.refuse(source, now); refused {
+	if reason, refused := l.refuse(source, now, attempt); refused {
 		if l.report != nil {
 			l.report.DoorRefused(l.door, reason)
 		}
@@ -168,7 +196,7 @@ func (l *Limiter) Admit(source string) (*Connection, error) {
 	}
 
 	l.held++
-	if l.limits.AttemptsPerMinute > 0 {
+	if attempt && l.limits.AttemptsPerMinute > 0 {
 		// Only a door that is counting attempts keeps a table. An unbounded one
 		// that recorded them would accumulate an entry per source that ever
 		// connected, for a bound it is never going to check.
@@ -184,9 +212,15 @@ func (l *Limiter) Admit(source string) (*Connection, error) {
 // if any. It is a separate function so the three clauses read in the order they
 // are argued for in the header — cheapest check first, and the one that does not
 // allocate before the one that does.
-func (l *Limiter) refuse(source string, now time.Time) (string, bool) {
+func (l *Limiter) refuse(source string, now time.Time, attempt bool) (string, bool) {
 	if l.limits.Connections > 0 && l.held >= l.limits.Connections {
 		return RefusedConnections, true
+	}
+	if !attempt {
+		// A source already publishing into this node is not attempting
+		// anything (AdmitEstablished). The connection bound above still
+		// applies to it: what it has stopped being is churn.
+		return "", false
 	}
 	if l.limits.AttemptsPerMinute <= 0 {
 		// No attempt bound, so no table to keep: a door that is not counting

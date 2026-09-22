@@ -139,10 +139,10 @@ type SourceEvent struct {
 // Designed against: ING-8 (Describe on the transport seam), MON-14 (/api/streams
 // reports what a channel is ingesting), OPS-5 (a description is logged and
 // served, so it carries references and endpoints, never credentials), ING-14
-// (a CMAF-Ingest source inherits the encoder's timeline, and this is the
-// interface ING-14 says Describe exists for: whether the grid is the source's
-// own is a fact about the source, known before it starts, and a field here is
-// what lets a channel read it without asking the transport what it is).
+// (a channel anchored on the encoder's timeline inherits it, and this is the
+// interface ING-14 says Describe exists for: whether the grid is read or
+// estimated is settled before the source starts, and a field here is what lets
+// an operator read it without inferring it from the transport's name).
 type SourceInfo struct {
 	// Transport is the transport's own name — "udp", "rtp", "srt", "ertmp",
 	// "cmaf-ingest", "null".
@@ -157,17 +157,26 @@ type SourceInfo struct {
 	// it starts. It is empty for transports that only learn from the stream.
 	Tracks []TrackID
 
-	// TimelineInherited says the source carries its own timeline rather than
-	// one this node derives from arrival (ING-14). It is true for CMAF-Ingest,
-	// whose fragments state the grid position exactly in the encoder's own
-	// timescale, and false for every transport whose grid has to be estimated
-	// from when bytes showed up.
+	// TimelineInherited says this node reads the source's grid position from
+	// the media's own timestamps rather than deriving one from arrival
+	// (ING-14). It is the channel's anchor as a fact — true exactly when the
+	// channel declared `anchorSource: cmaf-ingest-tfdt`, false on the default
+	// arrival-time anchor — and not the transport's capability. CMAF-Ingest is
+	// the one transport in this build whose fragments state the position
+	// exactly, but a cmaf-ingest source on a channel that declared no anchor is
+	// anchored from arrival like any other and says so here (ADR-0002).
+	//
+	// Whether a transport *could* carry a timeline is not a second field
+	// because it is not a second fact: Transport is stated beside this, and
+	// which transports can carry one is a property of the build rather than of
+	// the channel.
 	//
 	// It is a property of the source and not of a unit, which is why it is
-	// here: it is known before the first fragment, it does not change while the
-	// source runs, and a channel decides on the strength of it whether it
-	// estimates an anchor at all. A false reading on a source that does carry a
-	// timeline is a channel whose grid is reproducible and does not say so; a
-	// true one on a source that does not is a channel with no anchor.
+	// here: an anchor source is static channel configuration, so this is known
+	// before the first fragment and does not change while the source runs. A
+	// false reading on a channel that does read its timeline is a grid that is
+	// reproducible and does not say so; a true one on a channel that does not
+	// is an operator told the plausibility clamp is off when it is on, which is
+	// the wrong half of a timestamp investigation to start from (#248).
 	TimelineInherited bool
 }

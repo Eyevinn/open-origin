@@ -85,15 +85,33 @@ listeners: {
 
 	rtmp: {
 		host: "0.0.0.0", port: 5011
+		// How long an admitted publisher may deliver nothing before this door
+		// lets go of it. A publisher that freezes rather than disconnects — an
+		// encoder wedged on a full disk, a stalled capture card — would
+		// otherwise hold this connection slot for as long as its process lived,
+		// and the channel would have to starve through the whole of its own
+		// lossTimeout. 5s is the default and is the patience SRT's library
+		// gives that door for free; "0s" switches the clock off.
+		idleTimeout: "5s"
 		limits: {connections: 8, attemptsPerMinute: 60, bytesPerSecond: 12_500_000}
 	}
 
 	cmafIngest: {
 		host: "0.0.0.0", port: 5012
 		// A chunked POST per track runs for the length of the contribution, so
-		// an idle-read deadline is the wrong tool on this door: 0s turns it off
-		// and lets the connection live as long as the encoder does.
+		// a deadline on the whole request is the wrong tool on this door: 0s
+		// turns it off and lets the connection live as long as the encoder
+		// does.
 		readTimeout: "0s"
+		// The door's own idle clock, which is the field readTimeout looks like
+		// and is not: how long this input may deliver nothing before the door
+		// reports it gone. It covers both POST shapes — a chunked encoder that
+		// goes quiet inside its request, and a per-fragment one that stops
+		// opening them — and 8s sits above the longest fragment a conforming
+		// encoder sends. Raise it above your own fragment duration; "0s"
+		// leaves this door with no clock and the channel's lossTimeout as the
+		// only one.
+		sourceIdleTimeout: "8s"
 		auth: mode: "none"
 		limits: {connections: 8, attemptsPerMinute: 60, bytesPerSecond: 12_500_000}
 	}

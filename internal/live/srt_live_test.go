@@ -128,7 +128,8 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 			input.Transport, input.Endpoint, "srt://"+srtLaneStreamID)
 	}
 	if input.TimelineInherited {
-		t.Error("/api/streams says an SRT input carries its own timeline; only CMAF-Ingest does")
+		t.Error("/api/streams says this channel reads its grid rather than estimating it, and " +
+			"the scenario declares no anchorSource, so it is on the arrival-time anchor (#248)")
 	}
 	// A datagram transport meters arrival, so this one has a rate beside its
 	// description — the pairing the block exists to show.

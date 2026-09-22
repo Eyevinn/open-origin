@@ -264,6 +264,12 @@ type feedChoice struct {
 	// (#108's matrix), and the three that are wrong together or right together.
 	audio []string
 
+	// door names the contribution door a *generated* scenario binds — "srt",
+	// "ertmp" or "cmaf-ingest", empty for UDP. The committed templates infer
+	// this from their file name; the transport matrix has no file, so it says
+	// so here. See newHarnessFromBody.
+	door string
+
 	// coldStart starts the node with no feed at all, which is the one thing the
 	// enforced startup order (feed first, then origin) exists to prevent and the
 	// one scenario shape that needs it: a channel that goes on air on slate
@@ -553,6 +559,28 @@ func newHarness(t *testing.T, template string) *Harness {
 // newHarnessWith is newHarness with the feed pinned. See feedChoice.
 func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	t.Helper()
+	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newHarnessFromBody(t, template, body, choice)
+}
+
+// newHarnessFromBody is newHarnessWith for a document this process generated
+// rather than one committed under hack/live.
+//
+// It exists for the transport matrix (matrix_test.go), which runs one scenario
+// body over four transports and therefore cannot have a file per arm — and it
+// is a split rather than a second constructor because everything below is what
+// a generated document needs too: the port reservation and its retry, the
+// token rendering, the secret files a #SecretRef is resolved from at bind, the
+// taps, the enforced feed-then-origin order and the teardown sweep. `template`
+// is still passed, because it names the scenario in reports and because the
+// committed lanes key their shape off it; a generated arm says what it binds
+// through feedChoice.door instead, since there is no file name to infer it
+// from.
+func newHarnessFromBody(t *testing.T, template string, body []byte, choice feedChoice) *Harness {
+	t.Helper()
 	h := &Harness{t: t, tmp: t.TempDir(), control: &http.Client{Timeout: 2 * time.Second}, public: &http.Client{Timeout: 2 * time.Second}}
 	h.choice = choice
 	h.rtp = template == "rtp"
@@ -569,7 +597,7 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	// and nothing can be dialled until the node is up. What it does *not* share
 	// is the feeder, which is why it is startColdStartSRTFeed that the scenario
 	// calls rather than startSRTFeed.
-	h.srtListener = template == "srt" || template == "cold-start-srt"
+	h.srtListener = template == "srt"
 	h.srtCaller = template == "srt-caller"
 	// Enhanced RTMP has one shape and not two: a publisher always dials, so
 	// the node is always the side that binds and the feed always starts after
@@ -587,6 +615,20 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	h.cmafIngestPost = strings.HasPrefix(template, "cmaf-ingest")
 	h.srtIdentity = template == "srt-identity"
 	h.redundancy = template == "redundancy"
+	// A generated arm names its door, because the three things the name-based
+	// flags above decide are all true of it and none of them can be read off
+	// "matrix": the credential file that has to be on disk before the node
+	// starts, the PTS taps that have no leg to sit on behind a door, and the
+	// enforced order — the node is the side that binds, so there is nothing to
+	// dial until it is up.
+	switch choice.door {
+	case "srt":
+		h.srtListener = true
+	case "ertmp":
+		h.rtmpPublish = true
+	case "cmaf-ingest":
+		h.cmafIngestPost = true
+	}
 	if template == "multicast" {
 		h.multicastLocal = os.Getenv("LIVE_MULTICAST_LOCALADDR")
 		var resolveErr error
@@ -606,10 +648,6 @@ func newHarnessWith(t *testing.T, template string, choice feedChoice) *Harness {
 	h.expectsWarning("this spill directory holds files fluxpackr did not mark as its own",
 		"SEGDIR is the harness's temporary directory, and the one entry a node with a spill directory finds unmarked is the scenario.cue rendered into it")
 	t.Cleanup(h.Close)
-	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	configPath := filepath.Join(h.tmp, "scenario.cue")
 	h.configPath = configPath
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -1491,34 +1529,6 @@ func (h *Harness) startColdStartFeed(size string, rate int) time.Time {
 	h.feed = startProcess(h.t, "ffmpeg cold-start", "ffmpeg",
 		h.coldStartFeedArgs(size, rate,
 			fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.RelayHi))...)
-	return h.waitForColdStartFeed()
-}
-
-// startColdStartSRTFeed is startColdStartFeed through a door: the same encoder,
-// the same size and rate, dialling the node's own SRT listener as a caller with
-// the streamid that routes it to the channel's one input.
-//
-// It is a second starter rather than a URL argument to the first because the
-// door has to be observed before anything is dialled at it — startSRTFeed's own
-// reason, and the same wait: the node logs the address its door actually took,
-// and that line is proof the socket exists where the ~2 s a person would allow
-// is a guess.
-//
-// What it does **not** share with startSRTFeed is the feed itself, and that is
-// the point of it. That feeder is the ladder's 640x360 encode; a cold-start
-// channel's feed has to match a declaration, so the size and the rate are the
-// caller's for startColdStartFeed's stated reason (#77) and the two arms of the
-// cold-start lane then differ by their transport and by nothing else.
-func (h *Harness) startColdStartSRTFeed(size string, rate int) time.Time {
-	h.t.Helper()
-	h.WaitFor(15*time.Second, "the node's srt door to name the address it bound", func() (bool, string, error) {
-		log := processText(h.node)
-		return strings.Contains(log, fmt.Sprintf("srt=127.0.0.1:%d", h.ports.SRT)), log, nil
-	})
-	h.feed = startProcess(h.t, "ffmpeg cold-start srt-caller", "ffmpeg",
-		h.coldStartFeedArgs(size, rate,
-			fmt.Sprintf("srt://127.0.0.1:%d?mode=caller&latency=120000&streamid=%s&passphrase=%s&pkt_size=1316",
-				h.ports.SRT, srtLaneStreamID, srtLanePassphrase))...)
 	return h.waitForColdStartFeed()
 }
 

@@ -249,11 +249,17 @@ package schema
 // the delivery origin and the control plane take. Two consequences are worth
 // stating rather than discovering:
 //
-//   - The four timeouts are defaulted *here* and not in defaults.cue. A door
+//   - The timeouts are defaulted *here* and not in defaults.cue. A door
 //     block is optional, and defaults.cue cannot default a field inside a block
 //     that may be absent — so an operator who declares a door writes a port and
 //     nothing else. The values are the delivery listener's, for the same
-//     reasons stated there.
+//     reasons stated there. idleTimeout is the exception, and it is defaulted
+//     by each door below rather than here: on the RTMP door it is a clock on a
+//     publisher that has stopped sending, and five seconds is the right answer
+//     for that and the wrong one for an HTTP connection between requests (#236).
+//     A default written here and narrowed there would be two defaults unifying
+//     to none, which CUE reports as an incomplete value on a field the operator
+//     never wrote.
 //   - Two of the three doors are not HTTP, and they read the timeouts as
 //     connection deadlines rather than as request ones. That is a deliberate
 //     reuse of one vocabulary: an operator who has learnt what readTimeout
@@ -268,7 +274,10 @@ package schema
 	readHeaderTimeout: #Duration | *"10s"
 	readTimeout:       #Duration | *"30s"
 	writeTimeout:      #Duration | *"0s"
-	idleTimeout:       #Duration | *"120s"
+
+	// idleTimeout carries no default here; each door below sets its own. See
+	// the second bullet above.
+	idleTimeout: #Duration
 
 	// limits are this door's own bounds (ING-12, m3-contribution AD-9). Per
 	// door and not per node, because the three transports cost different
@@ -343,6 +352,13 @@ package schema
 	// and everything arriving here takes this one. 120 ms is the protocol's
 	// own default.
 	latency: #Duration | *"120ms"
+
+	// idleTimeout is the delivery listener's value and this door reads nothing
+	// off it, because SRT carries its own: gosrt drops a peer after five seconds
+	// of silence, a deadline any packet resets — keepalives included — so a
+	// frozen encoder is already ended here without this node deciding anything
+	// (#236). It is defaulted so that a door declaring only a port still renders.
+	idleTimeout: #Duration | *"120s"
 }
 
 // #RTMPListener is the Enhanced RTMP door (ING-5): a TCP socket this node
@@ -360,6 +376,39 @@ package schema
 	// #Address.streamKeyRef, which is the finer-grained answer and the one a
 	// multi-tenant node wants.
 	streamKeyRef?: #SecretRef
+
+	// idleTimeout is how long an admitted publisher may deliver nothing before
+	// this door closes its connection (#236). It is the clock the other two
+	// doors get from somewhere else — SRT from its own protocol, CMAF-Ingest
+	// from the request this door has no equivalent of — and until it existed
+	// this one had none at all: a publisher frozen on a full disk or a stalled
+	// capture card was indistinguishable from a slow one for as long as its
+	// process lived, and it held a connection slot the whole time. `connections`
+	// is the only bound in front of that, and a source that wedges rather than
+	// disconnects never reconnects, so `attemptsPerMinute` never sees it.
+	//
+	// It is an *idle* bound and not a bound on the publish: it is re-armed on
+	// every read, so a publisher that keeps sending never approaches it however
+	// long it stays connected.
+	//
+	// **Five seconds, which is deliberately the number SRT's library already
+	// chose.** An Enhanced RTMP publisher sends continuously — a frame, an
+	// audio packet, at worst an acknowledgement — so five seconds of nothing is
+	// not a slow encoder, it is a stopped one; and the two doors that hold a
+	// connection open for hours should not disagree about how long silence is
+	// allowed to last. It is well inside any `filler.lossTimeout` an operator
+	// would write, which is what makes the outage shorter rather than merely
+	// the slot free: the loss is *reported* at this deadline instead of starved
+	// into at the channel's.
+	//
+	// Raise it on a contribution path whose uplink stalls for seconds at a time
+	// — the cost of reaping a publisher that was only slow is a reconnect and a
+	// re-anchor. "0s" switches the clock off entirely and restores the
+	// behaviour this door had before the field existed, which is the same
+	// direction every bound under `limits` takes: zero is no bound, not no
+	// patience. A reaping is logged and counted under
+	// `fluxpackr_ingest_refusals_total{transport="ertmp",reason="idle"}`.
+	idleTimeout: #Duration | *"5s"
 }
 
 // #CMAFIngestListener is the DASH-IF CMAF-Ingest Interface 1 door (ING-14): an
@@ -369,11 +418,62 @@ package schema
 // on the delivery origin — with the one exception writeTimeout already
 // documents: a long-running POST is read over the length of the stream, so
 // readTimeout on this door bounds a connection an encoder intends to hold open
-// for hours and is the one field an operator has to think about.
+// for hours, and on this door it belongs at "0s".
+//
+// **Three of this door's timeouts sound alike and none of them is the other,
+// so they are set out together once.** The first two are http.Server's and are
+// about a *connection*; the third is this door's own and is about the *source*.
+//
+//	readTimeout        one request, measured from the instant it starts. On
+//	                   this door a healthy chunked POST lasts as long as the
+//	                   programme, so a positive value cuts a healthy encoder on
+//	                   a timer (#237). Leave it at "0s".
+//	idleTimeout        the gap between two requests on a kept-alive connection,
+//	                   which is what a per-fragment encoder has between its
+//	                   objects. It closes a connection nobody is using; it says
+//	                   nothing about whether the input is delivering.
+//	sourceIdleTimeout  the gap between two *fragments* of one track, wherever
+//	                   it falls — inside an open POST or between two of them.
+//	                   This is the one that reports an input gone, and it is
+//	                   what an operator reaching for readTimeout on this door
+//	                   actually wanted.
 #CMAFIngestListener: {
 	#IngestDoor
 
+	// sourceIdleTimeout is how long a bound input may deliver nothing before
+	// this door reports it gone. "0s" leaves the door with no clock of its own,
+	// and the channel's filler.lossTimeout is then the only one.
+	//
+	// It bounds the gap between *complete fragments*, per track, which is what
+	// makes it the one clock both POST shapes are under: a chunked encoder goes
+	// quiet inside an open request, and a per-fragment encoder — Interface 1
+	// §6.2 item 3's own shape, and what ffmpeg's dash muxer sends — goes quiet
+	// between two of them, with no open request to time out. Until #235 only
+	// the first of those was ever noticed, so the normative shape's outage ran
+	// the whole written-down lossTimeout out: measured 10.5 s against a 10 s
+	// timeout, which is what connectionless UDP does.
+	//
+	// **Eight seconds, and the derivation matters more than the number.** The
+	// floor is what a *healthy* encoder legitimately leaves between fragments:
+	// §6.3 item 3 puts a CMAF fragment between about one and six seconds, so
+	// anything at or below six would cut a conforming encoder on its own
+	// cadence. Eight is that maximum plus a third of it, for jitter and for the
+	// fragment this receiver has not finished reading. The ceiling is the
+	// channel's own filler.lossTimeout, which defaults to 2·d — so on an
+	// ordinary 2 s grid the channel still decides first and this bound changes
+	// nothing, and it is the deployments that write down a long lossTimeout
+	// that get a door-side clock out of it. Raise it above the longest fragment
+	// your encoder produces; never set it below one.
+	sourceIdleTimeout: #Duration | *"8s"
+
 	auth: #IngestAuth
+
+	// idleTimeout is net/http's bound on a kept-alive connection between
+	// requests, which is what it means on the delivery origin and on the
+	// control listener. It is defaulted here rather than on #IngestDoor only
+	// because the RTMP door needed a different number for a different fact
+	// (#236); the value is unchanged.
+	idleTimeout: #Duration | *"120s"
 }
 
 // #IngestAuth is how the CMAF-Ingest door is guarded.

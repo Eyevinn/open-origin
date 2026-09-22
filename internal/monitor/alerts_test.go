@@ -232,6 +232,7 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	reporter.Dropped(EdgeIngestDemux, 1)
 	reporter.QueueDepth(EdgeIngestDemux, 1)
 	reporter.PTSImplausible(track, 1)
+	reporter.UnitsUnanchorable(track, 1)
 	reporter.SegmentMissed(track, 1)
 	reporter.Reanchored(1)
 	reporter.IngestClockSkew(track, time.Millisecond)

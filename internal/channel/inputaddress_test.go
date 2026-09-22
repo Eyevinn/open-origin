@@ -128,10 +128,14 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		"a-multicast": {"udp", "udp://239.1.2.3:5000", false},
 		"b-srt":       {"srt", "srt://ladder/hi", false},
 		"c-rtmp":      {"ertmp", "ertmp://live", false},
-		// The one transport that carries its own timeline, answered from the
-		// declaration rather than from a fragment nobody has posted yet
-		// (ING-14).
-		"d-cmaf": {"cmaf-ingest", "cmaf-ingest:///live/ch-a", true},
+		// False on the CMAF-Ingest input too, and that is the assertion rather
+		// than an oversight: this document declares no anchorSource, so the
+		// channel is on the arrival-time anchor and its timing stage estimates
+		// the grid for every input it has, whichever door the bytes came
+		// through. The transports do not differ here; the anchor does, and this
+		// document declares none (#248). The channel that declares one is
+		// TestAnInputSaysWhetherItsChannelReadsTheGridOrEstimatesIt's subject.
+		"d-cmaf": {"cmaf-ingest", "cmaf-ingest:///live/ch-a", false},
 	}
 	for _, input := range described {
 		expected, declared := want[input.Name]
@@ -162,5 +166,102 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 			t.Errorf("the descriptions are out of order: %q before %q",
 				described[i-1].Name, described[i].Name)
 		}
+	}
+}
+
+// An input's `timeline_inherited` is its channel's anchor, not its own
+// transport. This is #248.
+//
+// The two configurations behave completely differently and the operator surface
+// used to describe only one of them. On the inherited anchor the grid position
+// is the fragment's own tfdt over d, so `drift` judges nothing and `place`'s
+// plausibility clamp is off entirely (internal/timing's stage.go, and
+// docs/runbook.md's "What it means on a channel whose anchor is the encoder's
+// own timeline"). On the arrival-time anchor — the default, and what every
+// document here but the second and third declares — the clamp is on and drift is
+// judged. Reading the transport's name said "inherited" about the first kind of
+// channel and the second alike, which is what sent #233's investigation to the
+// wrong stage.
+//
+// Each document is loaded rather than hand-built, because two of the three cases
+// are claims about what an operator can actually write: that the default really
+// is the arrival-time anchor, and that the inherited anchor really is reachable
+// on a transport other than CMAF-Ingest. Nothing in config.Load ties the anchor
+// to a door — checkTransports refuses an unimplemented transport and
+// checkChannels refuses an inherited channel that did not declare its format,
+// and neither relates the two — so the third document is a document a node will
+// run, and the transport check got it wrong in the opposite direction.
+func TestAnInputSaysWhetherItsChannelReadsTheGridOrEstimatesIt(t *testing.T) {
+	const arrivalCMAF = `
+channels: news: inputs: contribution: {
+	address: {transport: "cmaf-ingest", path: "/live/news"}
+	tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]
+}
+`
+	const inheritedCMAF = `
+channels: news: {
+	anchorSource: "cmaf-ingest-tfdt"
+	frameRate:    "25"
+	inputs: contribution: {
+		address: {transport: "cmaf-ingest", path: "/live/news"}
+		tracks: [
+			{name: "v720", kind: "video", bandwidth: 3_000_000, resolution: "1280x720"},
+			{name: "a-main", kind: "audio", bandwidth: 128_000, channels: 2},
+		]
+	}
+}
+`
+	const inheritedSRT = `
+channels: news: {
+	anchorSource: "cmaf-ingest-tfdt"
+	frameRate:    "25"
+	inputs: contribution: {
+		address: {transport: "srt", mode: "listener", streamid: "news/hi"}
+		tracks: [
+			{name: "v720", kind: "video", bandwidth: 3_000_000, resolution: "1280x720"},
+			{name: "a-main", kind: "audio", bandwidth: 128_000, channels: 2},
+		]
+	}
+}
+`
+	for _, want := range []struct {
+		what      string
+		document  string
+		transport string
+		inherited bool
+	}{
+		// The defect itself: the door that can carry a timeline, on a channel
+		// that did not ask for it.
+		{"a cmaf-ingest input on a channel declaring no anchorSource",
+			arrivalCMAF, "cmaf-ingest", false},
+		{"a cmaf-ingest input on a channel anchored on the encoder's timeline",
+			inheritedCMAF, "cmaf-ingest", true},
+		// The same mislabel in the other direction, and reachable: the anchor is
+		// a channel's declaration and no rule ties it to a door.
+		{"an srt input on a channel anchored on the encoder's timeline",
+			inheritedSRT, "srt", true},
+	} {
+		t.Run(want.what, func(t *testing.T) {
+			cfg, err := config.Load(config.FromBytes("config.cue", []byte(want.document)))
+			if err != nil {
+				t.Fatalf("loading %s: %v", want.what, err)
+			}
+			described := DescribeInputs(cfg.Channels["news"])
+			if len(described) != 1 {
+				t.Fatalf("one declared input described %d of themselves: %+v", len(described), described)
+			}
+			input := described[0]
+			if input.Transport != want.transport {
+				t.Fatalf("the input describes itself as %s, want %s — the case under test is not "+
+					"the one the document declares", input.Transport, want.transport)
+			}
+			if input.TimelineInherited != want.inherited {
+				t.Errorf("%s reports timelineInherited=%t, want %t: it is the channel's "+
+					"anchorSource %q that decides whether this node reads the grid or estimates "+
+					"it, not the %s door the bytes arrive through (#248)",
+					want.what, input.TimelineInherited, want.inherited,
+					cfg.Channels["news"].AnchorSource, input.Transport)
+			}
+		})
 	}
 }

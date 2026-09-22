@@ -25,6 +25,34 @@ const PacketSize = packet.PacketSize
 // the shifted bytes after a lost datagram as a packet with an arbitrary PID.
 const syncByte = 0x47
 
+// maxArrivalSilence is how long an input may say nothing before the next packet
+// on it is evidence that media was lost (#252).
+//
+// The continuity counter is four bits wide, so a cut that loses an exact
+// multiple of sixteen payload packets on a PID advances it exactly as an
+// unbroken stream would. Measured over the hysteresis lane's six 6 s cuts, that
+// hid half of them on the video PID — three detected of six, against six of six
+// on audio and six of six on the PSI PIDs — because video carries the most
+// packets per second and so lands on a multiple of sixteen most often. A gap in
+// arrivals is the evidence that survives it, being the receiver's own
+// observation rather than an inference from what the stream says about itself.
+//
+// It is an absolute bound and not a multiple of the input's own observed
+// spacing, and that is the whole of what makes it safe on a capture replayed at
+// socket speed: such a replay arrives *faster* than real time, so every gap in
+// it is smaller than a live feed's and this clause cannot fire on one. A rule
+// scaled to measured spacing would do the reverse — where datagrams are
+// microseconds apart, one scheduling hiccup is a thousandfold excursion.
+//
+// The value brackets both ends. The format's own conformance thresholds put a
+// PAT no more than half a second apart (TR 101 290's PAT_error) and stuff the
+// space between media with null packets, so an input of any bitrate silent for
+// twice that is not merely sparse. And it is below every loss timeout this tree
+// configures — two segments by default, ten seconds in the transport matrix —
+// so a tear is stamped on the media that resumes rather than arriving after
+// something upstream has declared the input down and built this session again.
+const maxArrivalSilence = time.Second
+
 // elementary is the one operation an elementary-stream parser has. Keeping the
 // interface here rather than in internal/demux/es is what makes registering a
 // codec a decision of this package: es supplies parsers, this package decides
@@ -123,6 +151,18 @@ type Session struct {
 	// continuity is the last continuity counter seen per PID, for every PID
 	// including the PSI ones.
 	continuity map[int]int
+
+	// lastArrival is when this input last delivered anything, which is the half
+	// of discontinuity detection the continuity counter cannot carry.
+	//
+	// Per input and not per PID, deliberately. A gap is a fact about the
+	// receiver — it stopped hearing — and a PID that legitimately delivers
+	// rarely, a spare audio language or a subtitle stream, has no established
+	// rate of its own to be late against. The cost of that choice is stated
+	// where it falls: a gap tears every declared track, including one that
+	// happened to lose nothing, because nothing in the silence says which
+	// stream was in the datagrams that did not come.
+	lastArrival time.Time
 
 	// announced remembers what has already been said once, so an unmapped PID
 	// produces one log line for a channel's lifetime rather than one per second.
@@ -223,6 +263,12 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 	var tsPacket packet.Packet
 	copy(tsPacket[:], pkt)
 
+	// Before the null-packet return, because stuffing is delivery: an input
+	// sending nothing but null packets is an input that has not gone silent.
+	if s.arrivalGap(arrival) {
+		s.tear()
+	}
+
 	pid := packet.Pid(&tsPacket)
 	if packet.IsNull(&tsPacket) {
 		return nil
@@ -322,6 +368,44 @@ func (s *Session) continuityBroken(pid int, pkt *packet.Packet, signalled bool) 
 	return true
 }
 
+// arrivalGap reports whether this input went silent for longer than a healthy
+// one can, and records this packet's arrival either way.
+//
+// The first packet of a session is not a gap: there is nothing before it to have
+// been silent since. Neither is an arrival that does not move the stamp forward —
+// every packet of one datagram shares an instant, and a reorder buffer can
+// release two of them out of order — because that is delivery all the same.
+func (s *Session) arrivalGap(arrival time.Time) bool {
+	last := s.lastArrival
+	if arrival.After(last) {
+		s.lastArrival = arrival
+	}
+	return !last.IsZero() && arrival.Sub(last) > maxArrivalSilence
+}
+
+// tear drops what every PID was accumulating, the way a continuity break drops
+// what one was, and leaves each declared track a discontinuity to stamp on the
+// unit it completes next.
+//
+// Every PID for the reason lastArrival is per input, and dropping rather than
+// merely marking for continuityBroken's reason: the bytes on either side of the
+// silence are no more one access unit than they are across a lost packet, and
+// the unit that must carry the flag is the first one after the gap rather than
+// the truncated one held across it.
+func (s *Session) tear() {
+	s.announceOnce("arrival-gap",
+		"this input went silent for longer than a healthy one can; the media across it is torn",
+		"silence", maxArrivalSilence)
+
+	s.pat.Reset()
+	s.pmt.Reset()
+	s.sdt.Reset()
+	s.eit.Reset()
+	for pid := range s.streams {
+		s.resetStream(pid)
+	}
+}
+
 // reset drops whatever was being accumulated on one PID.
 func (s *Session) reset(pid int) {
 	switch pid {
@@ -334,10 +418,16 @@ func (s *Session) reset(pid int) {
 	case psi.EITPID:
 		s.eit.Reset()
 	default:
-		if st, known := s.streams[pid]; known && st.assembler != nil {
-			st.assembler.Reset()
-			s.pending[pid] = true
-		}
+		s.resetStream(pid)
+	}
+}
+
+// resetStream is reset's elementary arm, named because tear reaches it for every
+// PID at once and a second copy of it would be a second rule.
+func (s *Session) resetStream(pid int) {
+	if st, known := s.streams[pid]; known && st.assembler != nil {
+		st.assembler.Reset()
+		s.pending[pid] = true
 	}
 }
 

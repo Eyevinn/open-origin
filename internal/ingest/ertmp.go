@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -115,6 +116,20 @@ const (
 	// — a second video or a second audio stream (see the multitrack note on
 	// ertmpProducer.bind).
 	RefusedTracks = "tracks"
+
+	// RefusedIdle is a publisher this door reaped because it delivered nothing
+	// for listeners.rtmp.idleTimeout: a wedged encoder rather than a rejected
+	// one (#236). It is counted under the same series as every other refusal
+	// because what it records is the same fact — a connection this door will
+	// not go on holding — and an operator watching for sources that wedge has
+	// no other number to watch: a source that freezes rather than disconnects
+	// never reconnects, so the attempt bound never sees it.
+	//
+	// The word is no transport's, in spelling or in meaning, so a second door
+	// that grows an idle clock uses this constant rather than declaring one of
+	// its own: MON-12 wants one label for one fact, and "the peer stopped
+	// sending and this node let go" is one fact wherever it happens.
+	RefusedIdle = "idle"
 )
 
 // ertmpHandshakeDeadline bounds the whole of connect, publish and the routing
@@ -124,10 +139,21 @@ const (
 //
 // It is real time and not the injected clock's, because a net.Conn deadline is
 // an absolute wall instant the kernel enforces and no scripted clock can move
-// it. Nothing about media time is decided here: the deadline is cleared before
-// the connection is handed to a branch, and every instant that reaches a
-// MediaUnit comes off CompositeOptions.Clock.
+// it. Nothing about media time is decided here: the deadline is replaced by the
+// idle one before the connection is handed to a branch, and every instant that
+// reaches a MediaUnit comes off CompositeOptions.Clock.
 const ertmpHandshakeDeadline = 15 * time.Second
+
+// errERTMPIdle is what a reaped connection fails with, and it is a named error
+// so that the loss the branch reports says which clock ended the publish rather
+// than "i/o timeout".
+//
+// It replaces the deadline error rather than wrapping it. os.ErrDeadlineExceeded
+// is what every read deadline in the process produces, so a caller matching on
+// it would be matching on "a deadline somewhere"; what a reader of the log wants
+// is the one sentence this door can say and nothing else can.
+var errERTMPIdle = errors.New(
+	"ingest: the publisher delivered nothing for the rtmp door's idle timeout")
 
 // maxERTMPParamSet bounds one parameter-set record off the wire before
 // internal/paramsets parses it, on internal/demux's rule: the record is
@@ -380,7 +406,65 @@ type ertmpPublisher struct {
 	// what the branch turns into api.SourceRepublished.
 	republished bool
 
+	// idle is the door's patience with a publisher that has stopped sending,
+	// and zero is no patience *bound* rather than none at all. It is set once,
+	// by armIdle, at the handover — before the send on the route's channel that
+	// gives the branch this publisher, so the goroutine that reads it is
+	// ordered after the one that wrote it and neither needs a lock.
+	idle time.Duration
+
+	// reaped is what the door counts and logs one reaping with. It is the
+	// door's own closure, taken at the handover so that it can name the app and
+	// the input the connection was routed to; nil before then and in a test
+	// that drives the producer without a door.
+	reaped func()
+
+	reaping sync.Once
 	closing sync.Once
+}
+
+// armIdle replaces the handshake deadline with the door's idle one, at the
+// instant ertmpDoor.serve used to clear the deadline outright (#236).
+//
+// The handshake deadline cannot stay — a session carrying it would die fifteen
+// seconds into a healthy publish — but clearing it left the connection with no
+// clock of any kind: a publisher frozen on a full disk or a stalled capture card
+// was indistinguishable from a slow one for as long as its process existed, and
+// it held its connection slot the whole time. The attempt bound never sees such
+// a source, because it never reconnects.
+//
+// The deadline is on reads and not on the connection, because writes here are
+// the door's own status messages and a peer that is not reading them is a
+// different fault from one that is not sending.
+func (p *ertmpPublisher) armIdle(idle time.Duration, reaped func()) {
+	_ = p.conn.SetDeadline(time.Time{})
+	p.idle, p.reaped = idle, reaped
+	p.rearmIdle()
+}
+
+// rearmIdle pushes the idle deadline out by the door's bound. It is called
+// before every read off the socket, which is what makes the bound an idle one
+// rather than a bound on the whole publish: a publisher that keeps sending
+// never reaches it, and one that stops reaches it exactly once.
+//
+// It is real time and not the injected clock's, for ertmpHandshakeDeadline's
+// reason: a net.Conn deadline is an absolute wall instant the kernel enforces.
+func (p *ertmpPublisher) rearmIdle() {
+	if p.idle > 0 {
+		_ = p.conn.SetReadDeadline(time.Now().Add(p.idle))
+	}
+}
+
+// reap counts and logs one reaping, once. The connection itself is closed by
+// the two owners that already close it — the error travels out through Produce,
+// the branch reports SourceLost, and the session's Close releases the
+// connection and the door slot.
+func (p *ertmpPublisher) reap() {
+	p.reaping.Do(func() {
+		if p.reaped != nil {
+			p.reaped()
+		}
+	})
 }
 
 // hangUp releases the connection and the door slot, idempotently — under
@@ -413,13 +497,18 @@ func (p *ertmpPublisher) hangUp() {
 // the same bytes for different purposes: theirs is a cumulative total a caller
 // can read, this one is the per-second budget.
 func (p *ertmpPublisher) budget() io.ReadWriter {
-	return &ertmpBudget{conn: p.conn, admitted: p.admitted}
+	return &ertmpBudget{publisher: p}
 }
 
-// ertmpBudget counts what a publisher delivers against its connection's budget.
+// ertmpBudget counts what a publisher delivers against its connection's budget,
+// and is where that connection's idle deadline is re-armed.
+//
+// It holds the publisher rather than the socket because it is the one place
+// every byte of a publish passes through, in both directions of the decision:
+// bytes that arrive are spent against the byte bound, and bytes that do not
+// arrive are what the idle bound is about.
 type ertmpBudget struct {
-	conn     net.Conn
-	admitted *Connection
+	publisher *ertmpPublisher
 }
 
 // Read takes bytes off the socket and spends them.
@@ -431,17 +520,28 @@ type ertmpBudget struct {
 // refusal itself is counted by the limiter under RefusedBytes, so this path
 // reports nothing of its own.
 //
+// The idle deadline is the one bound this path does count, under RefusedIdle,
+// because nothing else in the process can tell a deadline this door set from any
+// other: the error is replaced by errERTMPIdle here, at the only frame that
+// knows whose deadline fired.
+//
 // Closing the socket is left to the two owners that already do it, because both
 // paths are reached from here and hangUp is idempotent: before the handover
 // ertmpDoor.serve's defer hangs up when the handshake fails, and after it the
 // error travels out through Produce, the branch reports SourceLost, and the
 // session's Close releases the connection and the door slot.
 func (b *ertmpBudget) Read(p []byte) (int, error) {
-	read, err := b.conn.Read(p)
-	if read > 0 && b.admitted != nil {
-		if refusal := b.admitted.Deliver(read); refusal != nil {
+	publisher := b.publisher
+	publisher.rearmIdle()
+	read, err := publisher.conn.Read(p)
+	if read > 0 && publisher.admitted != nil {
+		if refusal := publisher.admitted.Deliver(read); refusal != nil {
 			return 0, refusal
 		}
+	}
+	if err != nil && publisher.idle > 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+		publisher.reap()
+		return read, errERTMPIdle
 	}
 	return read, err
 }
@@ -451,7 +551,7 @@ func (b *ertmpBudget) Read(p []byte) (int, error) {
 // the only thing written here is the door's own half of the handshake and the
 // status messages it answers with — charging a peer for the bytes this node
 // chose to send it would make a rejected publish cost the publisher its budget.
-func (b *ertmpBudget) Write(p []byte) (int, error) { return b.conn.Write(p) }
+func (b *ertmpBudget) Write(p []byte) (int, error) { return b.publisher.conn.Write(p) }
 
 func (p *ertmpPublisher) refuse(reason string) {
 	if p.refused != nil {
@@ -492,6 +592,16 @@ type ERTMPDoorOptions struct {
 
 	// Limits are the door's bounds (AD-9). Zero on any of them is no limit.
 	Limits Limits
+
+	// IdleTimeout is how long an admitted publisher may deliver nothing before
+	// this door reaps its connection (listeners.rtmp.idleTimeout, #236). Zero
+	// is no bound, which is the direction every other door bound takes and
+	// which restores the behaviour this door had before: a wedged publisher
+	// held its slot until its process died.
+	//
+	// It applies only after the routing pair is known. Before that the
+	// handshake deadline is the clock, and it is a shorter one.
+	IdleTimeout time.Duration
 
 	// Clock paces the limiter. Nil is a programming error, as it is for
 	// NewLimiter.
@@ -543,6 +653,7 @@ func NewERTMPDoor(o ERTMPDoorOptions) (func(net.Listener) error, error) {
 		report:  o.Report,
 		log:     logger.With("door", "rtmp", "transport", TransportERTMP),
 		routes:  routes,
+		idle:    o.IdleTimeout,
 	}
 	door.handle = door.serve
 	return door.accept, nil
@@ -554,6 +665,10 @@ type ertmpDoor struct {
 	report  DoorReporter
 	log     *slog.Logger
 	routes  *ertmpRouter
+
+	// idle is this door's patience with a publisher that has stopped sending,
+	// armed on every connection at the handover. Zero is no bound.
+	idle time.Duration
 
 	// handle is what one accepted connection is given to, and it is a field so
 	// that the guard around it can be proved: a test builds a door whose
@@ -657,10 +772,18 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		return
 	}
 
-	// Cleared before the handover: from here the branch owns the read loop, and
+	// Replaced before the handover: from here the branch owns the read loop, and
 	// a session with a handshake deadline still on it would die fifteen seconds
-	// into a healthy publish.
-	_ = conn.SetDeadline(time.Time{})
+	// into a healthy publish. What takes its place is the door's own idle
+	// deadline, re-armed on every read, so that a publisher which freezes rather
+	// than disconnects is ended by this door instead of waiting out the
+	// channel's filler timeout while holding a connection slot (#236).
+	publisher.armIdle(d.idle, func() {
+		d.refuse(RefusedIdle)
+		d.log.Warn("the rtmp door reaped a publisher that delivered nothing for the door's "+
+			"idle timeout; its connection slot is released",
+			"peer", peer, "app", app, "input", id.String(), "idleTimeout", d.idle)
+	})
 
 	if err := d.routes.deliver(id, publisher); err != nil {
 		reason := RefusedRoute

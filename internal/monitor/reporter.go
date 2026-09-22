@@ -212,6 +212,15 @@ type Reporter interface {
 	// corruption the store caught one layer later.
 	PTSImplausible(track api.TrackID, seg int64)
 
+	// UnitsUnanchorable reports a unit of a corroborated timeline shift the
+	// anchoring stage would not act on: the track it arrived on cannot break
+	// the channel anchor (ADR-0002 anchors on a GOP-start IDR, and ADR-0012
+	// will not let one leg of a ladder move the grid under the others) and
+	// could not be given a map of its own either. Non-zero means this node is
+	// dropping media whose timestamps are *sound* — which is the opposite
+	// reading from PTSImplausible's, and the reason the two are apart (#233).
+	UnitsUnanchorable(track api.TrackID, seg int64)
+
 	// SegmentMissed reports that a track's deadline backstop fired: the segment
 	// was completed short, with whatever samples had arrived by then, because
 	// nothing closed it in the ordinary way (PKG-5).
@@ -444,7 +453,13 @@ type channelHealth struct {
 	// occurrence like refused: a healthy track must not grow a zero series that
 	// buries the one track that is losing spans.
 	implausible map[api.TrackID]int64
-	missed      map[api.TrackID]int64
+
+	// unanchorable is refuse's own series, apart from implausible for the
+	// reason the two counters are apart (#233): one says the feed's timestamps
+	// disagree with when they arrived, the other says they agree with each
+	// other and this node dropped the media anyway.
+	unanchorable map[api.TrackID]int64
+	missed       map[api.TrackID]int64
 
 	// reanchors is channel-scoped rather than per-track: a re-anchor is the
 	// channel's Interval boundary, not a fact about one rendition.
@@ -557,6 +572,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			dropped:      map[Edge]int64{},
 			depth:        map[Edge]int64{},
 			implausible:  map[api.TrackID]int64{},
+			unanchorable: map[api.TrackID]int64{},
 			missed:       map[api.TrackID]int64{},
 			clockSkew:    map[api.TrackID]time.Duration{},
 			clockSkewPPM: map[api.TrackID]float64{},
@@ -666,6 +682,10 @@ func (r channelReporter) QueueDepth(edge Edge, depth int) {
 
 func (r channelReporter) PTSImplausible(track api.TrackID, _ int64) {
 	r.edit(func(c *channelHealth) { c.implausible[track]++ })
+}
+
+func (r channelReporter) UnitsUnanchorable(track api.TrackID, _ int64) {
+	r.edit(func(c *channelHealth) { c.unanchorable[track]++ })
 }
 
 func (r channelReporter) SegmentMissed(track api.TrackID, _ int64) {

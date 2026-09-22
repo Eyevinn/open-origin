@@ -210,6 +210,11 @@ func TestTenThousandOversizePostsNeverReachTheCMAFIngestChannel(t *testing.T) {
 		reasons: []string{
 			"fragment-too-large", "box-too-large", "fragment-malformed",
 			"path-unknown-channel", "path-unknown-track", "unauthorized",
+			// The door's own two clocks, permitted rather than expected: ten
+			// thousand hostile posts can starve the real feed for long enough
+			// to trip the idle bound, and the rebind that follows opens the
+			// window #232 named. Neither is this lane's subject.
+			"idle", "rebinding",
 		},
 		warnings: []string{"a cmaf-ingest request was refused"},
 	})

@@ -587,6 +587,10 @@ is not relayable here.
   nominal end) is planned for a later milestone.
 - **Encoder-side suspicion:** `fluxpackr_reanchors_total` (restarts), `fluxpackr_pts_implausible_total`
   (broken timestamps), `fluxpackr_track_missing` (a ladder leg gone).
+- **Node-side loss:** `fluxpackr_units_unanchorable_total` — media whose timestamps corroborate each
+  other and that this node dropped anyway, because the track could neither break the channel anchor
+  nor be given a map of its own. It reads the opposite way from the counter above it and is kept
+  apart for that reason (#233).
 - **A live test failed:** its evidence is already persisted under
   `/tmp/fluxpackr-live/<TestName>-<timestamp>/` — node log, feed log, probes — written *before*
   cleanup. Read that before re-running.

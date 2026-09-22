@@ -195,7 +195,7 @@ func TestTheIngestDoorRoutesOnlyBeneathADeclaredPublishingPoint(t *testing.T) {
 // TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants is MON-12
 // over the whole vocabulary rather than over the limiter's three.
 //
-// Thirty-seven Refused* constants are declared across limits.go, srt.go,
+// Thirty-eight Refused* constants are declared across limits.go, srt.go,
 // ertmp.go and cmafingest.go and all of them report through one series. The
 // closed-ness that matters is that no reason is ever built from something the
 // peer sent: a reason interpolated from a rejected streamid, path or stream key
@@ -224,9 +224,10 @@ func TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants(t *test
 		RefusedTimescaleUnusable, RefusedTooManySamples, RefusedTracks, RefusedTransport,
 		RefusedUnauthorized, RefusedUnsupportedCodec, RefusedInitUnpackageable,
 		RefusedOffGrid, RefusedTfdtNotWallclock, RefusedNotSyncStart,
+		RefusedIdle, RefusedRebinding, RefusedRequestDeadline,
 	}
-	if len(vocabulary) != 37 {
-		t.Fatalf("this list holds %d reasons and the package declares 37; a reason added here "+
+	if len(vocabulary) != 40 {
+		t.Fatalf("this list holds %d reasons and the package declares 40; a reason added here "+
 			"needs a rule or a runbook entry in the same commit", len(vocabulary))
 	}
 

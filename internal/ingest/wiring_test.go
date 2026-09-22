@@ -181,6 +181,15 @@ var deliberatelyZero = map[string]string{
 	"cmafSession.connecting": "a sync.Once's zero value is an Once that has not run; it closes the " +
 		"connected channel the literal does build.",
 	"cmafSession.closing": "connecting's footing exactly, over closed.",
+	"cmafSession.publisher": "a nil pointer is \"no encoder has turned up on this session yet\", " +
+		"which is what a session between attach and its first request is — and it is exactly the " +
+		"state in which the door limiter must charge the next request an attempt (#249). arrived " +
+		"assigns it inside the same sync.Once opened is assigned in.",
+	"cmafSession.opened": "the zero instant is \"no POST has been routed to this session yet\", " +
+		"which is what a session between attach and its first request is. arrived assigns it " +
+		"inside the same sync.Once that starts the idle watchdog, so the watchdog never reads a " +
+		"zero — and it is out of the literal because attach happens when the branch binds, while " +
+		"the instant this bound is measured from is when the encoder turns up.",
 }
 
 // TestTheDoorsWireEveryFieldOfEveryOptionStructTheyBuild is #212 over

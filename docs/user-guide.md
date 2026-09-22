@@ -66,7 +66,12 @@ Inside that scope, the pipeline is real and verified.
     one thing to know before pointing a 29.97 fps encoder at it: a 30000/1001 source steps 33 and 34
     ms alternately, so the grid rate is fitted over a window rather than read off two steps. AV1 and
     VP9 are refused by name at this door. A second publisher with the same key is refused by
-    default, so a stolen key cannot take a live channel off air.
+    default, so a stolen key cannot take a live channel off air. A publisher that stops sending
+    without disconnecting — an encoder wedged on a full disk, a stalled capture card — is let go
+    after `listeners.rtmp.idleTimeout`, `5s` by default and re-armed on every message the node
+    reads; that is what turns a frozen encoder into a reported loss instead of a silence the
+    channel has to starve through, and it is what gives the connection slot back. Set it to `0s`
+    to switch the clock off, and raise it on an uplink that stalls for seconds at a time.
   - **DASH-IF CMAF-Ingest** Interface 1 receives CMAF fragments as chunked POSTs on a URL path,
     matched as a prefix. It is the one transport that carries its own timeline, so
     `anchorSource: "cmaf-ingest-tfdt"` builds the grid from the fragments' `tfdt` — which is what
@@ -82,7 +87,13 @@ Inside that scope, the pipeline is real and verified.
   refusal counted. **A door counts every attempt, your own encoder's included, and refuses a source
   that reconnects too often**: the handshake is what `attemptsPerMinute` protects and a friendly one
   costs this node exactly what a hostile one does, so an encoder flapping its connection is refused
-  like anything else — the intended outcome, not a defect. Size the bound above what your own
+  like anything else — the intended outcome, not a defect. On CMAF-Ingest an attempt is a source
+  *turning up* and not each request it then makes, because that door takes one request per track
+  and, on the normative shape, one per fragment; a peer already publishing into a publishing point
+  is not charged again for the rest of what it sends there (#249). That exemption is as narrow as
+  it sounds: it needs the same peer address **and** the same publishing point **and** an accepted
+  credential, so a second client behind the same NAT gets nothing from it unless it is already
+  being served on that publishing point itself (#250). Size the bound above what your own
   encoders do when they are having a bad day; a source that is being refused stays refused until its
   oldest admitted attempt is a minute old. `examples/contribution-doors.cue` is the three of them
   side by side.
@@ -561,9 +572,46 @@ derived `2·d` on a 2 s grid therefore fills between 4 and 5 s (measured 4.19, 4
 which of the two clocks ended the outage is a coin toss. The outage is the same length either way;
 it is only the reason in the log that changes.
 
-**A wedged CMAF-Ingest encoder is the exception, and it is slower than the others on purpose.** A
-CMAF-Ingest publisher holding its POST open and sending nothing is the one case the report above
-cannot cover, so it is found by the silence itself — and on this transport the silence threshold is
+**On CMAF-Ingest the door has a clock of its own, and it is the field an operator should reach
+for.** `listeners.cmafIngest.sourceIdleTimeout` — **8 s** unless you write something else — is how
+long a bound input may deliver nothing before the door reports it gone, and it is the only bound on
+this door that covers *both* shapes an encoder can publish in. A chunked encoder goes quiet inside
+an open POST; a per-fragment encoder — one object per request, which is what DASH-IF Interface 1
+§6.2 item 3 describes and what ffmpeg's dash muxer sends — goes quiet between two of them, with no
+open request to time out at all. Until #235 only the first of those was ever noticed, so the
+normative shape's outage ran the whole written-down `lossTimeout` out: measured 10.5 s against a
+10 s timeout, which to the millisecond is what connectionless UDP produced on the same run.
+
+Choose the number against your encoder's fragment duration and not against your `lossTimeout`. The
+floor is the longest gap a *healthy* encoder leaves between fragments — the CMAF-Ingest
+specification puts a fragment between about one and six seconds, which is where the 8 s default
+comes from — and a value under that cuts a conforming encoder on its own cadence. `"0s"` leaves the
+door with no clock and the channel's `lossTimeout` as the only one, which is what this door had
+before the field existed. On an ordinary 2 s grid the derived 4 s `lossTimeout` decides first and
+the door's bound changes nothing; it is the channels with a long written-down timeout that get
+something out of it.
+
+**Three of this door's timeouts sound alike and none of them is the other.** `readTimeout` bounds
+one request, measured from the instant it starts. `idleTimeout` bounds the gap between two requests
+on a kept-alive connection — which is what a per-fragment encoder has between its objects — and
+closes a connection nobody is using; it says nothing about whether the input is delivering.
+`sourceIdleTimeout` bounds the gap between two *fragments* of one track, wherever that gap falls,
+and it is the only one of the three that reports an input gone.
+
+**`readTimeout` on this door is not that clock, and belongs at `"0s"`.** It is `http.Server`'s,
+measured from the instant a request *starts*, so on a door where a healthy chunked POST lasts as
+long as the programme any positive value cuts a healthy encoder on a timer — measured 5.002 s after
+the request began and 3.5 s after the encoder actually froze. It is still honoured, and since #237 it
+has a reason of its own: a request it ends is answered 408 under `reason="request-deadline"` instead
+of being counted as `fragment-malformed` and blamed on the encoder. What it is *not* is a reported
+loss — a request getting old says nothing about whether the source is still sending, and reporting it
+would give a healthy chunked encoder a branch rebind every `readTimeout` seconds for ever. Only
+`sourceIdleTimeout` expiring reports an input gone, under `reason="idle"`.
+
+**Under that door clock a wedged CMAF-Ingest encoder is found by the silence itself, and that is
+slower than the others on purpose.** A CMAF-Ingest publisher holding its POST open and sending
+nothing for less than `sourceIdleTimeout` is the one case neither the report above nor the door's
+own bound covers — and on this transport the silence threshold is
 `2·d` longer than elsewhere. The reason is the delivery shape: a CMAF-Ingest object is a whole CMAF
 segment, so a *healthy* encoder is silent between fragments, and the threshold every other transport
 runs on (below `d`, because a TS feed delivers a frame every 40 ms) called such a channel `DEGRADED`
@@ -903,8 +951,10 @@ span at all.
   affected. What the audio does **not** do is come back on the next leg's clock: until #184 a track
   whose whole burst went that way had nothing left to measure its next unit against, and that unit —
   and every unit after it — went out unchecked, seconds above the live edge, holding the rest of the
-  channel's output behind it in the pacer. Such a track is now refused until the channel re-anchors
-  for it, which is [A8](runbook.md#a8-implausible-timestamps).
+  channel's output behind it in the pacer. Such a track is now given a map of its own onto the same
+  grid — restored to the offset its own interval established for it — so it keeps its media, opens no
+  boundary and disturbs no other track, whether or not the channel's video half is still running
+  (#233).
 - **A channel that fails over often will cross A18.** The re-anchor alarm counts exactly this, and
   it is meant to: a pair flapping between its legs is a fault upstream, not a feature.
 
@@ -957,6 +1007,36 @@ Each scenario is tested two ways:
 All behaviour tests live in `internal/live/`. The outcomes below are what the automated runs
 measured.
 
+**Six of these scenarios run over every transport.** Input loss, a flapping source, a wedged
+source, a cold start, an encoder restart and a node restart are one test body each, run as a table
+over UDP, SRT, Enhanced RTMP and CMAF-Ingest (`internal/live/matrix_live_test.go`). The claim is
+one sentence for every transport; the mechanism that satisfies it is not, and each scenario carries
+a per-transport row saying which. Three differences are worth knowing before you read the outcomes
+below:
+
+- **A loss is reported on some transports and starved into on others.** A closed SRT or RTMP
+  connection, and a chunked CMAF POST that ends, reach the channel's fill decision in 15–30 ms; a
+  UDP sender that goes away is indistinguishable from silence, and the channel waits the whole
+  written-down `lossTimeout` out (measured 2026-09-21: 10.53 s against a 10 s timeout). A
+  *per-fragment* CMAF encoder — the shape DASH-IF Interface 1 §6.2 item 3 describes — used to be in
+  the second group for the same reason, since it has no open request to end; since #235 the door's
+  own `sourceIdleTimeout` reports it instead, so it is reported at that bound rather than at the
+  channel's.
+- **An "attempt" is a different unit per door.** A TCP connection on Enhanced RTMP (the limiter is
+  asked after `accept`, before the handshake), a handshake on SRT, and on CMAF-Ingest a *source
+  turning up*: a request that does not reach a session an encoder is already publishing into. It
+  was one HTTP request until #249, which made the same `attemptsPerMinute` that is generous to a
+  chunked encoder refuse a per-fragment one within seconds — and, worse, made a two-track encoder
+  spend its budget on itself and run with one track live and one refused. UDP has no door and
+  counts nothing.
+- **Three of the four end a wedged source early, and each on its own clock.** A frozen encoder that
+  holds its connection open is dropped by SRT's 5 s peer-idle timeout, on Enhanced RTMP by
+  `listeners.rtmp.idleTimeout` (#236), which defaults to the same 5 s and is re-armed on every
+  message the node reads, and on CMAF-Ingest by the door's own `sourceIdleTimeout` (#237), the one
+  of the three an operator configures per door. Only on UDP is the channel's own `lossTimeout`
+  still the sole clock — it has no door to hold a deadline. See section 6.1 and "A written-down
+  loss timeout" below.
+
 ### ABR ladder
 
 **Scenario.** Streaming at scale means serving several quality levels of one piece of content so a player
@@ -986,7 +1066,9 @@ again with the same command; watch `fluxpackr_reanchors_total` increment.
 stream's advertised start time never moved.
 
 **Tests.** Live: `TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity`
-(`internal/live/restart_live_test.go`). Player:
+(`internal/live/restart_live_test.go`) and, over all four transports,
+`TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel`
+(`internal/live/matrix_live_test.go`). Player:
 `TestPlayersSurviveEncoderRestartAndReconfiguration` (`internal/live/player_live_test.go`).
 
 ### Packager restart
@@ -1009,7 +1091,10 @@ one stall, and a retry obligation the client has to honour, measured in `docs/de
 §8.10.
 
 **Tests.** Live: `TestTwelveStartsDeclareOneFrameRate` (`internal/live/repeat_live_test.go`) and
-`TestANodeRestartRepublishesTheSameGrid` (`internal/live/restart_live_test.go`).
+`TestANodeRestartRepublishesTheSameGrid` (`internal/live/restart_live_test.go`), and over all four
+transports `TestANodeRestartRepublishesTheSameGridOnEveryTransport`
+(`internal/live/matrix_live_test.go`) — which asks more of a door than of UDP, because on a door
+the node *is* the peer and the encoder has to reconnect into a listener that has only just bound.
 
 ### Resolution change
 
@@ -1087,8 +1172,10 @@ on each side were unchanged across two reads. The player and validator half is i
 entries at the end of this section.
 
 **Tests.** Live: `TestKillingOneRenditionDegradesAndRecoversWithoutRestart`
-(`internal/live/degradation_live_test.go`) and
-`TestALostInputFillsAndComesBackWithoutOverlappingANumber` (`internal/live/filler_live_test.go`).
+(`internal/live/degradation_live_test.go`),
+`TestALostInputFillsAndComesBackWithoutOverlappingANumber` (`internal/live/filler_live_test.go`)
+and, over all four transports and both CMAF-Ingest POST shapes,
+`TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport` (`internal/live/matrix_live_test.go`).
 Player:
 `TestPlayersKillRenditionAgainstTheKnownFinding` (`internal/live/player_live_test.go`, run via
 `make live-player-diagnose`) — a diagnostic that reproduces the open pinned-player question rather
@@ -1293,7 +1380,10 @@ tick of the restore.
 **Tests.** Live: `TestAFlappingInputDoesNotFlapTheChannel` (`internal/live/filler_live_test.go`),
 which since #70 also fetches every short-concealed position still in the window and holds its media
 duration to its EXTINF within one frame, and every video segment's first sample to a sync sample;
-and `TestAReturnShorterThanTheWindowDoesNotEndTheFill` (`internal/live/hysteresis_live_test.go`).
+`TestAReturnShorterThanTheWindowDoesNotEndTheFill` (`internal/live/hysteresis_live_test.go`); and,
+over all four transports with the three doors' attempt bounds,
+`TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor`
+(`internal/live/matrix_live_test.go`).
 
 ### Audio-only loss
 
@@ -1347,8 +1437,12 @@ the fill had written it (#23, one cold start in eight). With the fill now starti
 Configuration's handover rather than at the clock, a sweep of the channel's start phase across one
 whole grid position went from 8 of 20 runs failing to 0 of 20.
 
-**Tests.** In-process: `internal/channel/coldstart_test.go`. Live: the manual phases in
-`docs/internal/m2-verification.md`; there is no automated live lane for it yet.
+**Tests.** In-process: `internal/channel/coldstart_test.go`. Live:
+`TestAColdStartedChannelServesSlateAndAdoptsItsEncoder` (`internal/live/matrix_live_test.go`) over
+all four transports, and `TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt`
+(`internal/live/coldstart_live_test.go`) for the HEVC slate. Each measures slate published within
+GEN-5's ten seconds, the channel held past the strict start deadline with its route still offered,
+and the encoder adopted with one discontinuity and no restart.
 
 ### A written-down loss timeout
 
@@ -1376,7 +1470,15 @@ The playlist history was also checked rather than sampled — 9540 revisions acr
 no position's marking ever changing in either direction.
 
 **Tests.** Live: `TestAGapIsNeverTakenBackAtAnyLossTimeout` (`internal/live/filler_live_test.go`),
-on `hack/live/filler-slow.cue.tmpl`. Hermetic:
+on `hack/live/filler-slow.cue.tmpl`, and `TestAWedgedSourceIsEndedByWhicheverClockIsShortest`
+(`internal/live/matrix_live_test.go`), which freezes the encoder with SIGSTOP on each transport and
+measures which clock ends the silence: SRT's 5 s peer-idle timeout, the Enhanced RTMP door's own
+`idleTimeout` (also 5 s by default), the CMAF-Ingest door's own `sourceIdleTimeout`, or the
+channel's `lossTimeout` on UDP, the one transport with no door-side clock. The CMAF arm is run
+twice, once with the bound switched off, so that "this door has a clock" and "this knob is what
+provides it" are separate measurements. `readTimeout` is no longer part of that answer: it is a
+deadline on the whole request rather than on an idle read, and until #237 it was also recorded as
+`fragment-malformed` and bought the outage nothing. Hermetic:
 `TestNoGapIsAdvertisedOverAPositionTheOriginServes` (`internal/channel/gap_test.go`), at three loss
 timeouts.
 
@@ -1488,9 +1590,14 @@ transports that meter arrival, what is arriving on it:
   at, and it is the answer to "which of these two channels is that publisher reaching". It **never
   carries a credential**: an SRT passphrase and an eRTMP stream key are secret references the node
   resolves for the door, and no input rendering can contain one.
-- **`timeline_inherited`** is true only on CMAF-Ingest, the one transport that carries its own
-  timeline — it says the grid is built from the fragments' `tfdt` rather than estimated from when
-  bytes arrived.
+- **`timeline_inherited`** is the **channel's anchor** and not the input's transport. It is true
+  exactly when the channel declares `anchorSource: "cmaf-ingest-tfdt"`, and it then says the grid is
+  built from the fragments' `tfdt` rather than estimated from when bytes arrived. A CMAF-Ingest
+  input on a channel that declares no `anchorSource` reads **false**: such a channel is on the
+  default arrival-time anchor and estimates its grid like any other, whichever door the bytes came
+  through. The two behave differently under a restarted encoder — the 60 s plausibility clamp is off
+  entirely on the inherited anchor (runbook, [A16](runbook.md#a16-ingest-clock-skew)) — so this is
+  the field to read before deciding whether a timestamp problem is yours or your encoder's.
 - **The four arrival fields are absent on eRTMP and CMAF-Ingest**, and that absence is the honest
   answer rather than a gap: those two doors deliver access units rather than datagrams, so there is
   nothing to count. A live input on one of them is a description with no rate, and its liveness is
@@ -1584,6 +1691,8 @@ The metrics to alert on, in order of usefulness:
   what to read instead.
 - `fluxpackr_track_missing` — per-track input presence; the ladder's early warning.
 - `fluxpackr_reanchors_total`, `fluxpackr_pts_implausible_total` — upstream encoder health.
+- `fluxpackr_units_unanchorable_total` — media this node could not anchor although the timestamps
+  were sound; it says to look here, not upstream.
 - `fluxpackr_spill_resident_bytes`, `fluxpackr_time_shift_depth_seconds` — the DVR tier.
 
 ## 9. Restarting a node: what survives, what does not

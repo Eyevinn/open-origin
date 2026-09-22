@@ -720,13 +720,26 @@ func driveCMAFConnections(t *testing.T, over bool) (refusalCount, error) {
 func driveCMAFAttempts(t *testing.T, over bool) (refusalCount, error) {
 	door, counted, clock := cmafLimitedDoor(t, Limits{AttemptsPerMinute: 2})
 	testBranch(t, door, clock, "/live/ch1", "v1080")
-	body := fragmentStream(t)
+
+	// **The requests are manifests and not fragments, and since #249 that is
+	// the difference between this cell and nothing at all.** An attempt on
+	// this door is a source *turning up*: a peer already publishing into a
+	// bound session opens a request per track and, on the per-fragment shape,
+	// a request per fragment, and charging each of those an attempt made a
+	// two-track encoder spend its budget on itself. §6.2 item 2's manifest is
+	// routed, bounded and dropped without opening a session, so a peer posting
+	// them is a source arriving over and over — which is exactly what this
+	// bound counts, and exactly what the live flap lane flaps with.
+	body := []byte(`<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>`)
+	arrive := func() error {
+		return answerOf(t, door, "/live/ch1/manifest.mpd", newBody(body), int64(len(body)))
+	}
 
 	// Two attempts, which is the bound. Each is a complete request, so neither
 	// holds a connection: the attempt bound is about the cost of arriving and
 	// not the cost of staying.
 	for attempt := range 2 {
-		if err := answerOf(t, door, "/live/ch1/v1080", newBody(body), int64(len(body))); err != nil {
+		if err := arrive(); err != nil {
 			return counted, fmt.Errorf("attempt %d, inside the bound, was refused: %w", attempt+1, err)
 		}
 	}
@@ -735,12 +748,12 @@ func driveCMAFAttempts(t *testing.T, over bool) (refusalCount, error) {
 		// is what makes this a rate and not a quota. The clock is advanced
 		// rather than waited on (NFR-5).
 		clock.Advance(2 * time.Minute)
-		if err := answerOf(t, door, "/live/ch1/v1080", newBody(body), int64(len(body))); err != nil {
+		if err := arrive(); err != nil {
 			return counted, fmt.Errorf("an attempt a whole window later was refused: %w", err)
 		}
 		return counted, nil
 	}
-	return counted, answerOf(t, door, "/live/ch1/v1080", newBody(body), int64(len(body)))
+	return counted, arrive()
 }
 
 func driveCMAFBytes(t *testing.T, over bool) (refusalCount, error) {

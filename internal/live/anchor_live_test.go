@@ -409,7 +409,8 @@ func assertKeySetsAgree(t *testing.T, seen map[string]map[segmentKey]string) {
 }
 
 // assertAnchorIsDeterministic reads the ADR-0002 gauge on one node: present,
-// labelled with the source the document declared, and 0.
+// labelled with the source the document declared, and 0 — and then the same
+// fact on the operator's other surface, /api/streams.
 func assertAnchorIsDeterministic(t *testing.T, name string, h *Harness) {
 	t.Helper()
 
@@ -424,6 +425,27 @@ func assertAnchorIsDeterministic(t *testing.T, name string, h *Harness) {
 		t.Fatalf("the %s node does not export %s — the channel declared the deterministic anchor "+
 			"and a 1 (or an absence) here means it is not running on it (docs/runbook.md A25)\n%s",
 			name, want, body)
+	}
+
+	// The true half of #248. This is the one live scenario whose document
+	// declares `anchorSource: cmaf-ingest-tfdt`, so it is the one whose inputs
+	// should say the node reads the grid rather than estimating it. The
+	// arrival-anchored lane asserts the false half over the identical door
+	// (cmafingest_live_test.go), and the pair is what makes this field a
+	// reading about the timing stage rather than a restatement of the
+	// transport's name.
+	readout, streams, err := streamsChannel(h, identityChannel)
+	if err != nil {
+		t.Fatalf("the %s node's /api/streams: %v\n%s", name, err, streams)
+	}
+	if len(readout.Inputs) != 1 {
+		t.Fatalf("the %s node renders %d inputs for %s, want the one it declares:\n%s",
+			name, len(readout.Inputs), identityChannel, streams)
+	}
+	if input := readout.Inputs[0]; !input.TimelineInherited {
+		t.Errorf("the %s node says timeline_inherited=false for its %s input on a channel "+
+			"anchored on the encoder's own timeline, whose grid it does not estimate at all "+
+			"(ING-14, #248):\n%s", name, input.Transport, streams)
 	}
 }
 

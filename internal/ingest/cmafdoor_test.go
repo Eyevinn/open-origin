@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -750,33 +751,57 @@ func TestTheLimitersReasonIsReadBackFromItsError(t *testing.T) {
 	}
 }
 
-// A CMAF-Ingest input says it carries its own timeline, which is the field
-// ING-14 says Describe exists for — and every other transport says it does not.
+// An input says whether its channel reads the grid or estimates it, which is the
+// field ING-14 says Describe exists for — and it says it from its channel's
+// anchor, on every transport, never from the transport itself (#248).
 //
-// It is answered from the declared transport and not from anything the wire
-// said, because SourceInfo's rule is that this is known before the first
-// fragment: a field that became true when a header arrived would make a
-// channel's answer depend on when it was asked.
-func TestACMAFIngestInputReportsThatItCarriesItsOwnTimeline(t *testing.T) {
-	describe := func(transport string) api.SourceInfo {
+// The transport was the answer here for two milestones, and it is the wrong
+// question asked on both halves. A cmaf-ingest input on a channel that declared
+// no anchorSource is anchored from arrival like any other and used to report the
+// opposite of its own timing stage; an input on any other door of a channel that
+// *did* declare the anchor is not estimated either, and used to say it was.
+//
+// It is still answered from a declaration and not from anything the wire said,
+// which is the invariant the transport reading was there to keep: an
+// anchorSource is static channel configuration, so the answer is settled before
+// the first fragment and does not move while the source runs. A field that
+// became true when a header arrived would make a channel's answer depend on when
+// it was asked, and this one still cannot.
+//
+// The paired test in internal/channel
+// (TestAnInputSaysWhetherItsChannelReadsTheGridOrEstimatesIt) is the same claim
+// from a loaded document, and it is where each case is shown to be reachable.
+func TestAnInputReportsItsChannelsAnchorAndNotItsOwnTransport(t *testing.T) {
+	describe := func(transport string, inherited bool) api.SourceInfo {
 		return newBranch(
 			CompositeOptions{Channel: "ch1", Clock: timing.NewScriptedClock(time.Now()), Heartbeat: time.Hour},
 			InputSpec{
-				Name:    "in",
-				Address: Address{Transport: transport, Path: "/live/ch1", Host: "127.0.0.1", Port: 5000},
-				Tracks:  []demux.TrackBinding{{ID: "v1080", Kind: demux.KindVideo}},
+				Name:              "in",
+				Address:           Address{Transport: transport, Path: "/live/ch1", Host: "127.0.0.1", Port: 5000},
+				Tracks:            []demux.TrackBinding{{ID: "v1080", Kind: demux.KindVideo}},
+				InheritedTimeline: inherited,
 			}, slog.New(slog.DiscardHandler), dialCMAFIngest).Describe()
 	}
 
-	if got := describe(TransportCMAFIngest); !got.TimelineInherited {
-		t.Error("a cmaf-ingest input reports that its grid is estimated from arrival")
+	if got := describe(TransportCMAFIngest, false); got.TimelineInherited {
+		t.Error("a cmaf-ingest input on a channel anchored from arrival reports that it " +
+			"carries its own timeline, which is the door answering for the anchor (#248)")
 	}
-	if got := describe(TransportCMAFIngest); got.Transport != TransportCMAFIngest {
+	if got := describe(TransportCMAFIngest, true); !got.TimelineInherited {
+		t.Error("a cmaf-ingest input on the inherited anchor reports that its grid is estimated")
+	}
+	if got := describe(TransportCMAFIngest, true); got.Transport != TransportCMAFIngest {
 		t.Errorf("transport = %q, want %q", got.Transport, TransportCMAFIngest)
 	}
 	for _, transport := range []string{TransportUDP, TransportRTP, TransportSRT, TransportERTMP} {
-		if describe(transport).TimelineInherited {
-			t.Errorf("a %s input reports that it carries its own timeline", transport)
+		if describe(transport, false).TimelineInherited {
+			t.Errorf("a %s input on a channel anchored from arrival reports that it carries "+
+				"its own timeline", transport)
+		}
+		if !describe(transport, true).TimelineInherited {
+			t.Errorf("a %s input on a channel anchored on the encoder's timeline reports that "+
+				"this node estimates its grid — the door answering for the anchor in the "+
+				"other direction (#248)", transport)
 		}
 	}
 }
@@ -1224,5 +1249,586 @@ func TestAWallclockTfdtPassesAndAZeroBasedOneIsFineOnArrivalTime(t *testing.T) {
 
 	if len(refusals.byWho) != 0 {
 		t.Errorf("the controls were refused: %v", refusals.byWho)
+	}
+}
+
+// testIdleDoor is testDoor with the door's own idle bound set, which is the one
+// option no other test in this file varies (#235, #237).
+//
+// A helper of its own rather than a sixth parameter on testDoor, because a door
+// with no idle bound is what every other test here is about and a door with one
+// is what these three are: the bound starts a watchdog per session, and a test
+// measuring something else should not have one running underneath it.
+func testIdleDoor(t *testing.T, idle time.Duration) (
+	*CMAFIngestDoor, *recordingRefusals, *timing.ScriptedClock) {
+
+	t.Helper()
+	clock := timing.NewScriptedClock(time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC))
+	refusals := &recordingRefusals{}
+	handler, err := NewCMAFIngestDoor(CMAFIngestOptions{
+		Auth:              CMAFIngestAuth{Mode: CMAFIngestAuthNone},
+		Clock:             clock,
+		Report:            refusals,
+		Logger:            slog.New(slog.DiscardHandler),
+		SourceIdleTimeout: idle,
+	})
+	if err != nil {
+		t.Fatalf("building the door: %v", err)
+	}
+	t.Cleanup(func() { _ = handler.Close() })
+	return handler, refusals, clock
+}
+
+// firstLoss drains the session the way branch.session does — units first, then
+// whatever ends the producer — and returns the error the branch would turn into
+// a SourceLost, or nil if none arrived in time.
+func firstLoss(t *testing.T, session *cmafSession) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		var units []api.MediaUnit
+		for {
+			units = units[:0]
+			err := session.Produce(context.Background(), &units)
+			if err != nil || len(units) == 0 {
+				done <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		return nil
+	}
+}
+
+// A per-fragment encoder that stops posting is reported on the door's own idle
+// bound, with no open request to time out (#235).
+//
+// This is the shape DASH-IF Interface 1 §6.2 item 3 describes and the one
+// ffmpeg's dash muxer sends: every POST ends cleanly, thousands of times over a
+// channel's life, so nothing is ever truncated and until the bound existed
+// nothing was ever reported — the channel starved for the whole written-down
+// lossTimeout instead (measured 10.5 s against a 10 s timeout, which is what
+// connectionless UDP does).
+func TestAnInputThatStopsPostingBetweenFragmentsIsReportedOnTheIdleBound(t *testing.T) {
+	const idle = 8 * time.Second
+	door, refusals, clock := testIdleDoor(t, idle)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	// One object per request, each ending where the object does.
+	if got := post(t, door, "/live/ch1/v1080",
+		encodeInit(t, testAVCInit(t, 90000)), nil).StatusCode; got != 200 {
+		t.Fatalf("the CMAF header was answered %d, want 200", got)
+	}
+	if got := post(t, door, "/live/ch1/v1080",
+		testFragment(t, 1, 0, testVideoSamples(2, 3600), 512), nil).StatusCode; got != 200 {
+		t.Fatalf("a per-fragment POST was answered %d, want 200", got)
+	}
+
+	// And then the encoder dies between two of them. Nothing ends, because
+	// nothing is open.
+	clock.Advance(idle + idle/4)
+
+	err := firstLoss(t, session)
+	if err == nil {
+		t.Fatal("an input that stopped posting reported no loss, so the branch would starve")
+	}
+	if !strings.Contains(err.Error(), "encoder-a") || !strings.Contains(err.Error(), "v1080") {
+		t.Errorf("the loss names neither the input nor the quiet track: %v", err)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 1 {
+		t.Errorf("the idle bound was counted %d times under %q, want 1: %v",
+			got, RefusedIdle, refusals.byWho)
+	}
+}
+
+// A healthy per-fragment encoder is not reported: the bound is re-armed by every
+// item, so an encoder posting inside it goes on for ever (#235's other half).
+func TestAnEncoderThatKeepsPostingIsNeverReportedIdle(t *testing.T) {
+	const idle = 8 * time.Second
+	door, refusals, clock := testIdleDoor(t, idle)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	post(t, door, "/live/ch1/v1080", encodeInit(t, testAVCInit(t, 90000)), nil)
+	// Six fragments at three quarters of the bound each, which is four and a
+	// half bounds of wall clock and no silence longer than one.
+	for i := range 6 {
+		clock.Advance(idle - idle/4)
+		if got := post(t, door, "/live/ch1/v1080",
+			testFragment(t, uint32(i+1), uint64(i)*3600, testVideoSamples(2, 3600), 512),
+			nil).StatusCode; got != 200 {
+			t.Fatalf("fragment %d was answered %d, want 200", i+1, got)
+		}
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 0 {
+		t.Fatalf("a healthy per-fragment encoder was reported idle %d times", got)
+	}
+	select {
+	case err := <-session.lost:
+		t.Fatalf("a healthy per-fragment encoder was reported gone: %v", err)
+	default:
+	}
+}
+
+// wedgedWriter is a request body that hands over what it has and then does what
+// a connection whose read deadline has expired does.
+type wedgedWriter struct{ from io.Reader }
+
+func (w *wedgedWriter) Read(p []byte) (int, error) {
+	n, err := w.from.Read(p)
+	if errors.Is(err, io.EOF) {
+		return n, os.ErrDeadlineExceeded
+	}
+	return n, err
+}
+
+// deadlineRecorder is an httptest.ResponseRecorder that can carry a read
+// deadline, and it records every one the door sets.
+//
+// A plain recorder cannot: http.ResponseController asks the ResponseWriter for
+// SetReadDeadline and a recorder does not have it, so the door's idle bound
+// disarms itself and the *arming* half of that bound — the half that is a
+// syscall on a real connection and nothing at all here — goes unmeasured. This
+// makes it visible, which is what lets a test say the deadline is re-armed per
+// read and cleared on the way out.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+
+	mu        sync.Mutex
+	deadlines []time.Time
+}
+
+func (d *deadlineRecorder) SetReadDeadline(at time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.deadlines = append(d.deadlines, at)
+	return nil
+}
+
+func (d *deadlineRecorder) armed() []time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.deadlines)
+}
+
+// A read deadline this door armed is its own clock running out, and it is
+// answered, counted and reported as one (#237).
+//
+// Before the bound existed it arrived here as RefusedFragmentMalformed with the
+// detail "reading a box header: ... i/o timeout" — the same reason and the same
+// counter a genuinely bad fragment earns, so an operator was told their encoder
+// sent garbage when this receiver had given up waiting. And it was a refusal
+// and not a loss, so cutting the request bought the channel nothing: it still
+// reached FILLER by starvation.
+func TestAReadDeadlineUnderAnOpenPostIsAnIdleLossAndNotAMalformedFragment(t *testing.T) {
+	const idle = 8 * time.Second
+	door, refusals, clock := testIdleDoor(t, idle)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	body := encodeInit(t, testAVCInit(t, 90000))
+	body = append(body, testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
+
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080",
+		&wedgedWriter{from: bytes.NewReader(body[:len(body)-200])})
+	request.RemoteAddr = "10.1.2.3:44444"
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	door.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusRequestTimeout {
+		t.Errorf("a receiver-side read deadline was answered %d, want %d",
+			recorder.Code, http.StatusRequestTimeout)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 1 {
+		t.Errorf("the deadline was counted %d times under %q, want 1: %v",
+			got, RefusedIdle, refusals.byWho)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 0 {
+		t.Errorf("a receiver-side deadline was counted %d times under %q, which is the reason a "+
+			"genuinely bad fragment earns", got, RefusedFragmentMalformed)
+	}
+	if err := firstLoss(t, session); err == nil {
+		t.Error("the door ended its own request and reported no loss, so the channel would still " +
+			"reach filler by starvation")
+	}
+
+	// The arming half, which no other test reaches. It is re-armed per read
+	// rather than set once — that is the whole difference between an idle
+	// bound and the whole-request deadline it replaces — and it is cleared on
+	// the way out, because this connection is kept alive for the next fragment
+	// of a per-fragment encoder and a deadline left armed on it would cut that
+	// encoder between two perfectly healthy requests.
+	armed := recorder.armed()
+	if len(armed) < 3 {
+		t.Fatalf("the door armed a read deadline %d times over a body it read in several reads; "+
+			"a deadline set once is a whole-request deadline, which is what #237 was about",
+			len(armed))
+	}
+	if last := armed[len(armed)-1]; !last.IsZero() {
+		t.Errorf("the door left a read deadline of %s armed on the connection when the handler "+
+			"returned; the next request on it would be cut on that", last)
+	}
+	for _, at := range armed[:len(armed)-1] {
+		if at.IsZero() {
+			t.Error("the door armed a zero read deadline mid-request, which is no deadline at all")
+			break
+		}
+	}
+}
+
+// A request arriving while its branch rebinds is held until the route is back
+// and then served, rather than being refused at all (#232).
+//
+// **The refusal this replaced was measured doing real harm.** Answering the
+// window 503 rather than 404 told the truth and was not enough: on the live
+// matrix's per-fragment arm, ffmpeg's dash muxer posted its two init objects
+// 259 ms into the window, took the 503 and the Connection: close with it, and
+// died of a broken pipe without retrying — so a channel that had just reported
+// a loss never came back. The door knows the rebind is in flight and knows it
+// takes about a second, so it waits.
+func TestAnEncoderRetryingWhileTheBranchRebindsIsHeldAndThenServed(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	// The loss: the branch tears its session down and will bind again. This is
+	// the window.
+	_ = session.Close()
+
+	answered := make(chan answer, 1)
+	go func() {
+		answered <- post(t, door, "/live/ch1/v1080", encodeInit(t, testAVCInit(t, 90000)), nil)
+	}()
+
+	// The request is in the door and has not been answered: a door that
+	// refused it would have done so long before this.
+	select {
+	case got := <-answered:
+		t.Fatalf("a request arriving while the branch rebound was answered %d straight away; it "+
+			"is held for the second the rebind takes", got.StatusCode)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// And the branch comes back.
+	_, rebound := testBranch(t, door, clock, "/live/ch1", "v1080")
+	select {
+	case got := <-answered:
+		if got.StatusCode != 200 {
+			t.Errorf("the held request was answered %d once the branch was back, want 200", got.StatusCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held request was never answered after the branch bound again")
+	}
+	if len(refusals.byWho) != 0 {
+		t.Errorf("an encoder that came back during a rebind was refused: %v", refusals.byWho)
+	}
+	select {
+	case <-rebound.connected:
+	default:
+		t.Error("the held request was served without the new session seeing its encoder arrive")
+	}
+}
+
+// A branch that does not come back inside the door's patience gets the 503 and
+// the Retry-After after all, and a publishing point nobody rebinds is an
+// unknown path again once the grace is out (#232).
+func TestAnEncoderIsToldToComeBackWhenTheRebindOutlastsTheDoorsPatience(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+	_ = session.Close()
+
+	answered := post(t, door, "/live/ch1/v1080", encodeInit(t, testAVCInit(t, 90000)), nil)
+	if answered.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("a request that outwaited the door's patience was answered %d, want %d: 404 is "+
+			"what a misconfigured encoder earns and is not a status a sensible client retries",
+			answered.StatusCode, http.StatusServiceUnavailable)
+	}
+	if got := answered.Header.Get("Retry-After"); got == "" {
+		t.Error("the 503 carried no Retry-After, so an encoder is told to wait and not for how long")
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedRebinding); got != 1 {
+		t.Errorf("the rebind window was counted %d times under %q, want 1: %v",
+			got, RefusedRebinding, refusals.byWho)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedPathUnknownChannel); got != 0 {
+		t.Errorf("ordinary loss recovery moved %q %d times, so an alert on it cannot mean "+
+			"'somebody is posting to the wrong place'", RefusedPathUnknownChannel, got)
+	}
+
+	// And a publishing point nobody rebinds is an unknown path again once the
+	// grace is out, because that is then the truth about it — answered at once
+	// rather than after the door's patience, since there is no longer anything
+	// to be patient for.
+	clock.Advance(rebindGrace)
+	began := time.Now()
+	if got := post(t, door, "/live/ch1/v1080",
+		encodeInit(t, testAVCInit(t, 90000)), nil).StatusCode; got != http.StatusNotFound {
+		t.Errorf("a POST %s after the branch went away was answered %d, want 404: the patience is "+
+			"a courtesy to an encoder whose receiver is coming back, not a permanent answer",
+			rebindGrace, got)
+	}
+	if held := time.Since(began); held > rebindHold {
+		t.Errorf("an unknown path was held %s before its 404; an expired mark is not a rebind", held)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedPathUnknownChannel); got != 1 {
+		t.Errorf("the expired window was counted %d times under %q, want 1: %v",
+			got, RefusedPathUnknownChannel, refusals.byWho)
+	}
+}
+
+// A whole-request readTimeout expiring is not a loss, and is not the door's own
+// idle bound either (#237).
+//
+// **The split was measured rather than reasoned into.** With the two folded
+// together, a wedged arm carrying readTimeout 5s and no idle bound filled 4.3 s
+// after the freeze and logged "the input went away" — which reads as an
+// improvement and is a healthy chunked encoder's outage in disguise: on this
+// door such an encoder's request is *always* five seconds old five seconds in,
+// so it would earn a branch rebind on a timer for ever.
+func TestAWholeRequestDeadlineIsRefusedAndNotReportedAsALoss(t *testing.T) {
+	// No idle bound: the only deadline on this request is the listener's, which
+	// is what a door with sourceIdleTimeout "0s" and a positive readTimeout has.
+	door, refusals, clock := testIdleDoor(t, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	body := encodeInit(t, testAVCInit(t, 90000))
+	body = append(body, testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
+
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080",
+		&wedgedWriter{from: bytes.NewReader(body[:len(body)-200])})
+	request.RemoteAddr = "10.1.2.3:44444"
+	recorder := httptest.NewRecorder()
+	door.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusRequestTimeout {
+		t.Errorf("a whole-request deadline was answered %d, want %d",
+			recorder.Code, http.StatusRequestTimeout)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedRequestDeadline); got != 1 {
+		t.Errorf("the deadline was counted %d times under %q, want 1: %v",
+			got, RefusedRequestDeadline, refusals.byWho)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 0 {
+		t.Errorf("a receiver-side deadline was counted %d times under %q, which is the reason a "+
+			"genuinely bad fragment earns", got, RefusedFragmentMalformed)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 0 {
+		t.Errorf("a whole-request deadline was counted %d times under %q, which promises the "+
+			"input has been reported gone", got, RefusedIdle)
+	}
+	select {
+	case err := <-session.lost:
+		t.Fatalf("a whole-request deadline reported the input gone: %v — a healthy chunked "+
+			"encoder meets this deadline every readTimeout seconds", err)
+	default:
+	}
+}
+
+// The bound is per track: one track going quiet under a live one is an input
+// loss, and the report names the track that stopped (#235).
+//
+// §6.2 item 8 has an ingest source use a parallel connection per CMAF track, so
+// half an encoder failing is a shape this door actually meets — and a
+// session-wide bound would go on being re-armed by the healthy half for ever.
+func TestOneQuietTrackUnderALiveOneIsReportedOnTheIdleBound(t *testing.T) {
+	const idle = 8 * time.Second
+	door, refusals, clock := testIdleDoor(t, idle)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080", "v720")
+
+	header := encodeInit(t, testAVCInit(t, 90000))
+	post(t, door, "/live/ch1/v1080", header, nil)
+	post(t, door, "/live/ch1/v720", header, nil)
+
+	// v720 goes on delivering for a bound and a half; v1080 stopped at the
+	// header. A session-wide clock would never fire here.
+	for i := range 3 {
+		clock.Advance(idle / 2)
+		if got := post(t, door, "/live/ch1/v720",
+			testFragment(t, uint32(i+1), uint64(i)*3600, testVideoSamples(2, 3600), 512),
+			nil).StatusCode; got != 200 {
+			t.Fatalf("a fragment on the live track was answered %d, want 200", got)
+		}
+	}
+
+	err := firstLoss(t, session)
+	if err == nil {
+		t.Fatal("a track that stopped under a live one reported no loss")
+	}
+	if !strings.Contains(err.Error(), "v1080") {
+		t.Errorf("the loss does not name the quiet track: %v", err)
+	}
+	if strings.Contains(err.Error(), "v720") {
+		t.Errorf("the loss names the track that was still delivering: %v", err)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedIdle); got != 1 {
+		t.Errorf("the idle bound was counted %d times under %q, want 1: %v",
+			got, RefusedIdle, refusals.byWho)
+	}
+}
+
+// A two-track encoder is never left with one track live and the other refused
+// under the attempt bound (#249).
+//
+// **The bound this door had was per request, and an encoder is not a request.**
+// §6.2 item 8 has an ingest source open a connection per CMAF track and §6.2
+// item 3's shape opens one per fragment, all from one address — so a two-track
+// encoder spent its own attempt budget on itself. The observed failure was one
+// track declaring its format while the other went on being refused under
+// `attempts` until that feeder gave up, leaving the channel running on audio
+// alone: the shape #233's media loss is reached through, manufactured by the
+// door out of an ordinary reconnect.
+//
+// The budget here is one. Under the old rule the second track could not be
+// admitted at all; under this one it rides in on the first track's session,
+// and every fragment after it does too.
+func TestATwoTrackEncoderIsNeverLeftHalfAdmittedByTheAttemptBound(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone},
+		Limits{AttemptsPerMinute: 1}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080", "a-main")
+
+	header := encodeInit(t, testAVCInit(t, 90000))
+	// The whole encoder, in the order a source that opens a connection per
+	// track produces it: both headers, then fragments on both, all from one
+	// peer and all well inside one minute.
+	for _, track := range []string{"v1080", "a-main"} {
+		if got := post(t, door, "/live/ch1/"+track, header, nil).StatusCode; got != 200 {
+			t.Fatalf("the CMAF header for track %s was answered %d, want 200: a two-track "+
+				"encoder must not spend its attempt budget on itself", track, got)
+		}
+	}
+	for i := range 4 {
+		for _, track := range []string{"v1080", "a-main"} {
+			fragment := testFragment(t, uint32(i+1), uint64(i)*3600, testVideoSamples(2, 3600), 512)
+			if got := post(t, door, "/live/ch1/"+track, fragment, nil).StatusCode; got != 200 {
+				t.Fatalf("fragment %d on track %s was answered %d, want 200: a per-fragment "+
+					"encoder must not spend an attempt per fragment", i+1, track, got)
+			}
+		}
+	}
+
+	if got := refusals.count(TransportCMAFIngest, RefusedAttempts); got != 0 {
+		t.Errorf("one encoder was refused under %q %d times by its own budget: %v",
+			RefusedAttempts, got, refusals.byWho)
+	}
+	// And the half-admitted state itself: both declared tracks have state, so
+	// neither is the one that gave up.
+	for _, track := range []api.TrackID{"v1080", "a-main"} {
+		if session.tracks[track].timescale == 0 {
+			t.Errorf("track %s never declared its format, so this channel is running on the "+
+				"other one alone — which is what #249 is about", track)
+		}
+	}
+}
+
+// And the bound still bites a source that is arriving rather than publishing:
+// the exemption is for an encoder already being served, not for everyone who
+// shares its address (#249).
+func TestTheAttemptBoundStillRefusesASourceThatIsOnlyArriving(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone},
+		Limits{AttemptsPerMinute: 2}, 0)
+	testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	// §6.2 item 2's manifest is routed and dropped without opening a session,
+	// so a peer posting them is a source turning up over and over.
+	manifest := []byte(`<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"/>`)
+	for attempt := range 2 {
+		if got := post(t, door, "/live/ch1/manifest.mpd", manifest, nil).StatusCode; got != 200 {
+			t.Fatalf("attempt %d, inside the bound, was answered %d", attempt+1, got)
+		}
+	}
+	if got := post(t, door, "/live/ch1/manifest.mpd", manifest, nil).StatusCode; got != 429 {
+		t.Errorf("the attempt past the bound was answered %d, want 429: a source that is not "+
+			"publishing is still counted", got)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedAttempts); got != 1 {
+		t.Errorf("%s = %d, want 1: %v", RefusedAttempts, got, refusals.byWho)
+	}
+}
+
+// The attempt exemption is the publishing point's and not the address's, so a
+// second client sharing a peer address gets nothing from a publisher's session
+// unless it is posting into the same publishing point (#250).
+//
+// **This is the NAT case, and the door cannot tell it from the encoder's own
+// second track.** "One peer address" and "one encoder" are not the same thing
+// in a great many deployments — every client behind one NAT is one address to
+// this door — so an exemption keyed on the address alone hands
+// `attemptsPerMinute` to whoever shares it. Keyed on the publishing point as
+// well, the co-located client is exempt only where it is already being served,
+// which is exactly the case #249 is about.
+func TestTheAttemptExemptionIsThePublishingPointsAndNotTheAddresss(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone},
+		Limits{AttemptsPerMinute: 1}, 0)
+	testBranch(t, door, clock, "/live/ch1", "v1080")
+	testBranch(t, door, clock, "/live/ch2", "v1080")
+
+	// The publisher turns up on ch1 and spends the whole budget doing it.
+	header := encodeInit(t, testAVCInit(t, 90000))
+	if got := post(t, door, "/live/ch1/v1080", header, nil).StatusCode; got != 200 {
+		t.Fatalf("the publisher's first request was answered %d, want 200", got)
+	}
+	// Its own next request into the same publishing point rides on that
+	// session, which is #249 and must go on being true.
+	if got := post(t, door, "/live/ch1/v1080",
+		testFragment(t, 1, 0, testVideoSamples(2, 3600), 512), nil).StatusCode; got != 200 {
+		t.Fatalf("the publisher's own second request into its publishing point was answered %d, "+
+			"want 200: one encoder must not spend its budget on itself (#249)", got)
+	}
+
+	// And the client next to it behind the same NAT, posting somewhere else,
+	// is charged like anyone else — the budget is gone, so it is refused.
+	if got := post(t, door, "/live/ch2/v1080", header, nil).StatusCode; got != 429 {
+		t.Errorf("a request from the publisher's address to a *different* publishing point was "+
+			"answered %d, want 429: the exemption is the publishing point's, not the address's "+
+			"(#250)", got)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedAttempts); got != 1 {
+		t.Errorf("%s = %d, want 1: %v", RefusedAttempts, got, refusals.byWho)
+	}
+}
+
+// And an unauthenticated request is never exempt, whatever address it comes
+// from, so the timing of a 429 says nothing about which publishing points are
+// live (#250).
+//
+// That is the same property this door's gate order already buys for the status
+// codes — authentication is answered before the routing table so that an
+// unauthenticated peer learns nothing about which publishing points exist — and
+// the attempt bound would have been a way round it: a co-located peer that was
+// exempt on one path and charged on another could read the door's routing table
+// off the *absence* of a refusal, without ever presenting a credential.
+func TestAnUnauthenticatedRequestIsNeverExemptFromTheAttemptBound(t *testing.T) {
+	door, refusals, clock := testDoor(t,
+		CMAFIngestAuth{Mode: CMAFIngestAuthBearer, Credential: []byte("token")},
+		Limits{AttemptsPerMinute: 2}, 0)
+	testBranch(t, door, clock, "/live/ch1", "v1080")
+
+	bearer := func(r *http.Request) { r.Header.Set("Authorization", "Bearer token") }
+	header := encodeInit(t, testAVCInit(t, 90000))
+
+	// The publisher turns up, spending one attempt, and its next request into
+	// the same publishing point is free.
+	if got := post(t, door, "/live/ch1/v1080", header, bearer).StatusCode; got != 200 {
+		t.Fatalf("the publisher's first request was answered %d, want 200", got)
+	}
+	if got := post(t, door, "/live/ch1/v1080",
+		testFragment(t, 1, 0, testVideoSamples(2, 3600), 512), bearer).StatusCode; got != 200 {
+		t.Fatalf("an established publisher's next request was answered %d, want 200", got)
+	}
+
+	// Now the same address with no credential, onto the same publishing point.
+	// It is charged, so the second of them is past the bound — where an
+	// exemption that did not read the credential would have let it post for
+	// ever and learn that this path is live.
+	if got := post(t, door, "/live/ch1/v1080", header, nil).StatusCode; got != 401 {
+		t.Fatalf("an unauthenticated request was answered %d, want 401", got)
+	}
+	if got := post(t, door, "/live/ch1/v1080", header, nil).StatusCode; got != 429 {
+		t.Errorf("an unauthenticated request from an established publisher's address was answered "+
+			"%d, want 429: nothing is exempt before it has presented a credential (#250)", got)
+	}
+	if got := refusals.count(TransportCMAFIngest, RefusedAttempts); got != 1 {
+		t.Errorf("%s = %d, want 1: %v", RefusedAttempts, got, refusals.byWho)
 	}
 }

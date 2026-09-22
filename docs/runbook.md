@@ -452,11 +452,11 @@ packager's settled-position guard, as a WARN line with no counter (see A7 for wh
 restarted without the others; the leg produces nothing until it re-anchors, which shows as `DEGRADED`
 and as a gap in that rendition's playlist.
 
-The **audio** track is the other shape, and it reads the same way. An audio track cannot re-anchor on
-its own (ADR-0012), so when its timestamps break while no video track's have, its units are refused
-until something re-anchors the channel — which on a feed whose video is healthy is nothing. A run of
-refusals on the audio track alone therefore says the audio elementary stream's timeline broke, and
-the fix is upstream of this node.
+**What it is not, since #233: a track whose own timeline moved.** That used to land here and it was
+the wrong reading twice over — the timestamps were sound, and what refused them was this node. It
+has its own counter now, [A26](#a26-media-this-node-could-not-anchor), and an audio track whose
+timeline steps is repaired rather than counted at all. So a run on this series is what its name says:
+timestamps that do not agree with when they arrived.
 
 ---
 
@@ -736,7 +736,13 @@ derived from the 60 s plausibility clamp, and that clamp does not apply to a cha
 `d`, so there is no arrival-time claim for a unit to be implausible against (ING-14,
 m3-contribution AD-6). The gauge keeps reporting, because a CMAF-Ingest unit does carry the instant
 its POST was read, but it is then measuring the encoder's **delivery latency** — how far behind the
-grid its bytes are arriving — and not its clock. So on those channels:
+grid its bytes are arriving — and not its clock.
+
+**Which channels those are** is `timeline_inherited` on each input in `/api/streams`, and it is the
+channel's declared anchor rather than its transport: a CMAF-Ingest channel that declared no
+`anchorSource` is on the arrival-time anchor, reads `false`, and everything above applies to it
+unchanged. Reading the transport's name instead is what sent #233's investigation to the wrong
+stage, and until #248 that is what the field did. So on the channels that do read `true`:
 
 - a large, steady reading is a contribution path with a deep buffer, not a clock to fix;
 - it does **not** walk into [A8](#a8-implausible-timestamps): the units are not clamped, and what
@@ -1052,6 +1058,49 @@ and a ticket. The two door refusals that go with the anchor are the companion ev
 `reason="not-sync-start"` — and an encoder producing either is honouring neither the grid nor
 `startWithSAP`, which is a conversation with whoever runs the encoder.
 
+### A26 media this node could not anchor
+
+```promql
+increase(fluxpackr_units_unanchorable_total[5m]) > 0
+```
+
+No `for:`, **ticket**.
+
+**What it says, and why it is not [A8](#a8-implausible-timestamps).** The anchoring stage held a run
+of units, ADR-0008 corroborated them — their steps agree with each other, frame after frame, which is
+the one thing a corrupt timestamp essentially never reproduces — and this node dropped them anyway.
+A8 says *the feed's timestamps are wrong*. This says *the feed is fine and we could not use it*. They
+were one series until #233, and reading them as one sent an operator to look at a working encoder.
+
+**Why zero tolerance and a five-minute window**, when A8 next to it allows ten in fifteen. A8's floor
+exists because the plausibility clamp is a hostile-input guard that is *supposed* to fire on single
+corrupt packets. Nothing fires this counter singly: the stage only reaches it after a run has been
+held to the evidence buffer's bound, so the smallest reading it can produce is a whole buffer of 256
+units — about five seconds of audio, or ten seconds of video at 25 fps. There is no noise floor to
+clear, so any reading is the event, and five minutes is short enough that the second buffer has not
+yet been lost by the time the ticket is written.
+
+**One shape reaches it, and it is a video track every time: one leg of a pre-encoded ladder whose
+encoder restarted while its siblings did not.** ADR-0012 will not let one leg move the grid under
+renditions that are still numbering correctly against it, so that leg produces nothing until it
+re-anchors — `DEGRADED` on the channel, a gap in that rendition's playlist, and the filler covering
+it. That is the design working, and the fix is upstream: restart the ladder, or find why one encoder
+restarted alone.
+
+**A track with no random-access point of its own — audio, always — no longer reaches this counter at
+all.** It used to be the other half of this alert, and it was the larger half by volume. Since #233
+such a track is given a map of its own onto the same grid whenever its own timeline moves and the
+channel's does not: no boundary, no other track disturbed, and the track keeps its media. It does not
+need a video track to be placing for that to be correct, because what it is restored to is the offset
+its own Interval established for it rather than another track's reading. If you see an **audio** track
+on this series, that is a finding rather than a diagnosis — the two remaining ways to reach it are a
+unit that carries no arrival stamp and a residue no integer rescale between two timescales could
+clear, and neither should happen on a running channel.
+
+**What to do.** Identify the track from the label. A video track is one ladder leg restarting alone:
+look upstream at that encoder, and expect it to clear when the leg re-anchors. An audio track is a
+defect in this node: file it with the channel, the track and the window.
+
 ### A20 delivery server errors
 
 ```promql
@@ -1210,6 +1259,44 @@ encoder's uplink or a larger number, not a suspicion about the door. The window 
 over the attempts that were *admitted*, so a refused source stays refused until the oldest of those
 ages out, however long it goes on trying.
 
+**`idle` is the Enhanced RTMP door reaping a publisher that stopped sending without hanging up.**
+It is the one reason in this family that is not a connection turned away: the publish was admitted,
+routed and on air, and then the encoder went silent for `listeners.rtmp.idleTimeout` (`5s` by
+default) and the door let go of it. That is what a process frozen on a full disk or a stalled
+capture card looks like on the wire, and before #236 nothing on this door had an opinion about it —
+the channel starved through the whole of its own `filler.lossTimeout` and the connection slot stayed
+spent for as long as the encoder's process lived, with `attempts` never seeing it because a source
+that wedges never reconnects.
+
+A non-zero `idle` on `ertmp` therefore means **the door is working and an encoder is wedged**, and
+the encoder is where to look — its disk, its capture card, the machine under it — not this node. It
+arrives beside a `the rtmp door reaped a publisher that delivered nothing for the door's idle
+timeout` WARN naming the peer, the app and the input, and beside the ordinary `the input went away;
+rebinding` that any reported loss produces; the outage itself reads as
+[A2](#a2-one-rendition-on-filler) or [A5](#a5-a-track-stopped-producing) as usual. A count that
+climbs steadily on a path whose encoder is *healthy* is the other reading: an uplink that stalls for
+more than five seconds at a time is being reaped for being slow, and the answer is a larger
+`idleTimeout` — each reaping costs that publisher a reconnect and the channel a re-anchor. `"0s"`
+switches the clock off entirely and restores the behaviour this door had before it existed.
+
+**What counts as one attempt is not the same at every door, and on CMAF-Ingest it changed in #249.**
+SRT and Enhanced RTMP carry a whole publish on one connection, so a connection and an attempt are
+the same thing there. CMAF-Ingest takes one request per track and, on the shape DASH-IF Interface 1
+§6.2 item 3 describes, one per fragment — so counting each request made a two-track encoder spend
+its budget on itself, and the symptom was a channel running on one track with the other refused
+under `attempts` until its feeder gave up. An attempt on that door is now a source *turning up*: a
+request that does not reach a session an encoder is already publishing into. A count that climbs
+there is a source arriving over and over without ever being served, which is a wrong path, a
+credential that does not work, or a channel that is not running — check those before the bound.
+
+**What is exempt is narrow, and worth knowing before you read a flat counter as "nothing is
+arriving".** Three things must all hold: the request comes from the address an encoder is already
+publishing from, it names the publishing point that encoder is publishing into, and it carries a
+credential the door accepts. Anything else is charged. So a second client behind the same NAT as a
+publisher is charged like a stranger unless it is already being served on that same publishing
+point, and nothing at all is exempt before it has authenticated — which is what stops the *absence*
+of a 429 telling an unauthenticated peer which publishing points are live.
+
 **The codec and format refusals** are a conversation with whoever runs the encoder rather than a
 change here. Two reasons draw one distinction, and **each of them means the same thing at every door
 that emits it** — so the reason is what happened and the `transport` label is only where:
@@ -1250,6 +1337,21 @@ those transports as "no such refusals" was reading a route that did not count th
 `off-grid` and `not-sync-start` sit beside them on CMAF-Ingest, and
 [A25](#a25-anchor-not-deterministic) reads both as the companion evidence for a deterministic
 anchor.
+
+**Three CMAF-Ingest reasons are about this receiver's own clocks rather than about the encoder, and
+all three were something else until #232 and #237.**
+
+| reason | what happened | what to do |
+|---|---|---|
+| `idle` | a bound input delivered nothing for `listeners.cmafIngest.sourceIdleTimeout` (8 s by default), either on an open POST or between two of them. The input is **reported gone** — this is what opens filler on a wedged encoder and on a per-fragment one that died — and a request still open is answered 408, which releases the connection it was holding | read it as an outage on that input, not as a bad fragment. It moves on every ordinary encoder stop, so alarm on the channel state rather than on this counter. If it moves on a channel that is working, the bound is under the encoder's fragment duration: raise it |
+| `request-deadline` | `listeners.cmafIngest.readTimeout` ended a request that was still arriving. It is `http.Server`'s deadline on the *whole* request, measured from the instant it started, so on this door it cuts a healthy chunked encoder on a timer. The request is answered 408 and **nothing is reported**: a request getting old is not a source that stopped sending | set `readTimeout: "0s"` on this door and use `sourceIdleTimeout` instead. A sustained count here is that misconfiguration and not an encoder fault |
+| `rebinding` | a request arrived at a publishing point whose branch had reported a loss, waited for the branch to bind again, and was **still** waiting when the door's patience ran out — so it was answered 503 with a `Retry-After`. The ordinary case does not appear here at all: such a request is held for the second the rebind takes and then served, because a status the encoder may retry is worth nothing when the encoder does not | nothing, unless it is frequent. A count that climbs means rebinds are taking longer than the door waits, which is worth reading beside the channel's own restarts |
+
+Before those three, an idle deadline was counted as `fragment-malformed` — so a receiver-side timeout
+read as "your encoder sent garbage", under the same label a genuinely bad fragment earns — and a
+rebind window as `path-unknown-channel`, so that label moved on every recovery and an alert on it
+could not mean "somebody is posting to the wrong place". A dashboard or alert built on either of
+those two labels before #232/#237 was counting this node's own recoveries.
 
 **`route` means the connection reached a door with no input waiting for it, and there is one case
 where that is not a typo.** The ordinary cause is a mismatched routing key: an SRT `streamid`, an

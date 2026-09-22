@@ -987,11 +987,41 @@ func (s *Sink) recordConfiguration(opened api.ConfigurationOpened) {
 // document. So a Configuration that did not describe every track at its handover
 // passes its own floor on unchanged and the next one takes the position it could
 // not hold.
+//
+// # And every position the generator won (#231)
+//
+// The third kind of claim, and the one the two above cannot express, because it
+// is not made at a handover at all. "The slot the fill won stays won" (fill.go):
+// a position the generator wrote is the fill's, push drops the media the feed
+// brings back for it, and the live run begins at the first position the fill did
+// not reach. Those bytes are in the *filling* Configuration's namespace — so a
+// successor whose handover lands at or below them claims a position it will
+// never write, because the very rule that made the position the fill's is what
+// drops its own units there.
+//
+// It is the cold-start join that reaches it, on every transport: a channel on
+// declared slate fills the cell the joining encoder's first unit arrives in, the
+// reconfiguration's floor is that cell minus one (commitReconfigure), and the
+// new Configuration therefore takes over at a position whose media is under the
+// old one. Measured as 54–56 s of a playlist entry answering 404 — the whole
+// time-shift window, since it left by rolling out rather than by arriving (#231,
+// over CMAF-Ingest, eRTMP and UDP alike).
+//
+// Every track's reach and not the fill's newest, because a handover is one
+// position for the whole channel: a floor that cleared the video leg's filled
+// cell and not the audio leg's would move the boundary onto a position one
+// rendition holds under the old namespace and the other under the new.
 func (s *Sink) handoverFloor(projected int64) int64 {
+	floor := projected
 	if s.occupied != unoccupied {
-		return s.occupied
+		floor = s.occupied
 	}
-	return projected
+	for _, filled := range s.slate.generated {
+		if floor == unoccupied || filled > floor {
+			floor = filled
+		}
+	}
+	return floor
 }
 
 // priorHandover is the grid position the Configuration in force took its

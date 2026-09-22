@@ -191,12 +191,20 @@ func TestTheDetailPageRendersEverythingAChannelPublishes(t *testing.T) {
 		// is answered for all three, and what is arriving on it, which only the
 		// two datagram transports below meter. The CMAF-Ingest row is the one
 		// the table has to render without a rate — it counts access units, not
-		// packets — and the one that carries its own timeline (#166, ING-14).
+		// packets (#166, ING-14).
+		//
+		// All three wear the inherited-timeline badge, and they wear it because
+		// this channel declares `anchorSource: cmaf-ingest-tfdt` — not because
+		// of the door any of them is on (#248). An anchor belongs to a channel,
+		// so a fixture that set it on one input of three would be a channel
+		// that cannot exist, and the SRT and UDP rows below are what makes the
+		// badge legible as the channel's anchor rather than as a second
+		// spelling of the transport's name.
 		Inputs: []hub.InputDescription{
 			{Name: "primary", SourceInfo: api.SourceInfo{
-				Transport: "srt", Endpoint: "srt://ch-a/primary"}},
+				Transport: "srt", Endpoint: "srt://ch-a/primary", TimelineInherited: true}},
 			{Name: "backup", SourceInfo: api.SourceInfo{
-				Transport: "udp", Endpoint: "udp://239.0.0.7:5000"}},
+				Transport: "udp", Endpoint: "udp://239.0.0.7:5000", TimelineInherited: true}},
 			{Name: "contribution", SourceInfo: api.SourceInfo{
 				Transport: "cmaf-ingest", Endpoint: "cmaf-ingest:///live/ch-a",
 				TimelineInherited: true}},

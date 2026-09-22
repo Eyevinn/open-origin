@@ -96,6 +96,26 @@ type InputSpec struct {
 	// stage holds one value for the whole channel, so a channel whose inputs
 	// disagree is refused at load (see timescale.go).
 	Timescale int64
+
+	// InheritedTimeline says the channel this input feeds takes its grid
+	// position from the media's own timestamps rather than estimating one from
+	// arrival: the translated form of `anchorSource: cmaf-ingest-tfdt`, and the
+	// same fact timing.StageOptions.InheritedTimeline carries (ING-14,
+	// ADR-0002). It is what Describe answers api.SourceInfo.TimelineInherited
+	// from.
+	//
+	// It is the channel's anchor rather than this input's transport, which is
+	// the whole of #248: the two are different questions, and the transport
+	// answered the wrong one on every cmaf-ingest input of a channel that
+	// declared no anchor — the default one.
+	//
+	// It is a channel fact carried per input for Timescale's reason: the branch
+	// is what reads it, the one place an InputSpec is built is the one place it
+	// is derived, and a description built from the same specs as the running
+	// source cannot disagree with it. It is never the operator's field either —
+	// the operator declares `anchorSource`, and the loader refuses the branches
+	// this build does not implement.
+	InheritedTimeline bool
 }
 
 // CompositeOptions are what a channel's source is built from.
@@ -211,7 +231,8 @@ const redialDelay = time.Second
 
 // Describe is what one declared input says about itself: the transport it is on,
 // the routing key or address it reads from, the tracks it expects, and whether
-// it carries its own timeline (ING-14).
+// its channel reads the grid from the media or estimates one from arrival
+// (ING-14).
 //
 // It builds that input's source and asks it, rather than re-deriving the answer
 // from the InputSpec. The derivation is the same three lines either way today,
@@ -542,18 +563,30 @@ func (b *branch) Describe() api.SourceInfo {
 		Transport: b.input.Address.Transport,
 		Endpoint:  b.input.Address.String(),
 		Tracks:    tracks,
-		// CMAF-Ingest is the one transport in this build that carries its own
-		// timeline: its fragments state the grid position exactly, in the
-		// encoder's own timescale, so a channel fed over it has an anchor to
-		// read rather than one to estimate (ING-14). Every other transport
-		// estimates its grid from arrival.
+		// Whether this node reads the grid or estimates it is decided by the
+		// channel's anchor, not by the door the media arrives through
+		// (ADR-0002). CMAF-Ingest is the one transport in this build *able* to
+		// carry a timeline — its fragments state the position exactly, in the
+		// encoder's own timescale — but a cmaf-ingest input on a channel that
+		// declared no anchorSource is anchored from arrival like any other, and
+		// its timing stage has InheritedTimeline false. Answering from the
+		// transport said the opposite of the stage on every such channel, which
+		// is the default one, and it cost #233 an investigation (#248).
 		//
-		// It is answered from the declared transport and not from anything the
-		// wire said, because SourceInfo's own rule is that this is known before
-		// the first fragment and does not change while the source runs — and
-		// because a field that became true when a header arrived would make a
-		// channel's answer depend on when it was asked.
-		TimelineInherited: b.input.Address.Transport == TransportCMAFIngest,
+		// It is still answered from a declaration and not from anything the
+		// wire said, which is the invariant the transport reading was there to
+		// keep: an anchorSource is static channel configuration, fixed at
+		// construction and refused at load if it is not one this build
+		// implements, so this is known before the first fragment and does not
+		// move while the source runs. A field that became true when a header
+		// arrived would make a channel's answer depend on when it was asked;
+		// this one cannot.
+		//
+		// The door's *capability* needs no second field: Transport is rendered
+		// beside this on every surface that carries it, and "cmaf-ingest is the
+		// transport that can carry a timeline" is a fact about the build that a
+		// reader gets from that name alone.
+		TimelineInherited: b.input.InheritedTimeline,
 	}
 }
 

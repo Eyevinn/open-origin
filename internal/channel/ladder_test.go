@@ -747,6 +747,7 @@ func (r *recordingStates) Dropped(monitor.Edge, int)                         {}
 func (r *recordingStates) QueueDepth(monitor.Edge, int)                      {}
 func (r *recordingStates) Anchored(string, bool)                             {}
 func (r *recordingStates) PTSImplausible(api.TrackID, int64)                 {}
+func (r *recordingStates) UnitsUnanchorable(api.TrackID, int64)              {}
 func (r *recordingStates) Reanchored(uint64)                                 {}
 func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)        {}
 func (r *recordingStates) IngestClockSkewPPM(api.TrackID, float64)           {}

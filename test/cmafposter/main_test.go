@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The fixture is what gen.go says it is, and the two tracks disagree about
@@ -280,5 +282,45 @@ func TestARefusedFragmentDoesNotStopTheTrack(t *testing.T) {
 	if refuseThird <= 3 {
 		t.Fatalf("the server refused the third body and then saw %d in total, so the track stopped "+
 			"at the refusal", refuseThird)
+	}
+}
+
+// A scripted restart ends one track's session where it has got to, so run
+// reconnects it from the fragment after — which is what a receiver closing a
+// single POST does to a real encoder (§6.2 item 5), and the only way a lane can
+// produce #233's seam on purpose rather than waiting for a door's attempt table
+// to produce it by accident.
+func TestAScriptedRestartEndsTheSessionWhereItHasGotTo(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+
+	// The instant has already passed, so the session ends before its first
+	// fragment — the header having gone out first, as §6.2 item 6 requires of
+	// every reconnect.
+	posted := 0
+	f := feeder{track: tracks[0], restartAt: time.Now().Add(-time.Second)}
+	reached, err := f.each(0, func([]byte) error { posted++; return nil })
+	if !errors.Is(err, errRestartScripted) {
+		t.Fatalf("a session past its scripted restart ended with %v, want %v", err, errRestartScripted)
+	}
+	if reached != 0 {
+		t.Errorf("the session ended at fragment %d, want the one it had reached, 0", reached)
+	}
+	if posted != 1 {
+		t.Errorf("%d objects were posted, want the CMAF header alone", posted)
+	}
+
+	// And a restart instant that has not arrived changes nothing: the session
+	// runs to the end of its loops exactly as it does without the flag.
+	posted = 0
+	f = feeder{track: tracks[0], loops: 2, restartAt: time.Now().Add(time.Hour)}
+	if _, err := f.each(0, func([]byte) error { posted++; return nil }); err != nil {
+		t.Fatalf("a session short of its scripted restart ended with %v", err)
+	}
+	if want := 1 + 2*len(tracks[0].Fragments); posted != want {
+		t.Errorf("%d objects were posted, want the header and %d fragments (%d)",
+			posted, 2*len(tracks[0].Fragments), want)
 	}
 }

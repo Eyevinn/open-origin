@@ -47,7 +47,7 @@
     <tbody>
       <tr class="stale">
         <td>backup</td>
-        <td>udp</td>
+        <td>udp <span class="never">inherited timeline</span></td>
         <td><code>udp://239.0.0.7:5000</code></td>
         <td class="n">0 bit/s</td>
         <td class="n">0/s</td>
@@ -55,7 +55,7 @@
       </tr>
       <tr>
         <td>contribution</td>
-        <td>cmaf-ingest <span class="never">own timeline</span></td>
+        <td>cmaf-ingest <span class="never">inherited timeline</span></td>
         <td><code>cmaf-ingest:///live/ch-a</code></td>
         <td class="n">—</td>
         <td class="n">—</td>
@@ -63,7 +63,7 @@
       </tr>
       <tr>
         <td>primary</td>
-        <td>srt</td>
+        <td>srt <span class="never">inherited timeline</span></td>
         <td><code>srt://ch-a/primary</code></td>
         <td class="n">4.81 Mbit/s</td>
         <td class="n">1478/s</td>

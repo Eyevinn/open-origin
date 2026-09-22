@@ -35,6 +35,22 @@ type TraceEvent struct {
 	Channel api.ChannelID
 	Kind    TraceKind
 	Detail  string
+
+	// Fatal marks the one transition an operator must not have to go looking
+	// for: a channel that has entered a terminal failure and will not come back
+	// on its own.
+	//
+	// It exists because every transition a channel makes is one of these
+	// events, and a consumer that logs them all at one level says "this channel
+	// died, permanently, and here is the number you have to change" in exactly
+	// the voice it says "this channel started". Measured: a channel failed by a
+	// misaligned GOP left a node log with **no ERROR line in it at all**, which
+	// is how the same defect was closed unreproduced once already — the reason
+	// was there, at INFO, between two heartbeats.
+	//
+	// It is not part of String(): the rendered line is a golden surface and the
+	// level a consumer picks is not part of the history it renders.
+	Fatal bool
 }
 
 // String renders the event as one stable line. Time is UTC because two nodes'
@@ -425,7 +441,8 @@ func (c *Channel) enter(lifecycle Lifecycle, reason string) {
 	if reason != "" {
 		detail += " (" + reason + ")"
 	}
-	c.emit(TraceEvent{At: at, Channel: c.id, Kind: TraceLifecycle, Detail: detail})
+	c.emit(TraceEvent{At: at, Channel: c.id, Kind: TraceLifecycle, Detail: detail,
+		Fatal: lifecycle == LifecycleFailed})
 }
 
 func isTerminal(lifecycle Lifecycle) bool {

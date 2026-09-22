@@ -162,11 +162,20 @@ func TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal(t *testing.T) {
 // transport said which door or routing key it was on.
 //
 // The three rows below are the three cases that fixes: a metered input, an
-// unmetered one, and one that carries its own timeline (ING-14). The refused
-// channel is the fourth: a rejection is exactly when an operator asks which
-// routing key a channel would have been on, and the answer survives the refusal
-// because the description is a fact about the declaration and not about a
-// running pipeline.
+// unmetered one, and one on the door that can carry a timeline (ING-14). The
+// refused channel is the fourth: a rejection is exactly when an operator asks
+// which routing key a channel would have been on, and the answer survives the
+// refusal because the description is a fact about the declaration and not about
+// a running pipeline.
+//
+// The two channels are on opposite anchors, and deliberately the opposite way
+// round from the transports: ch-a's three inputs include a CMAF-Ingest one and
+// all three say the grid is estimated, because ch-a declared no anchorSource;
+// ch-z's lone UDP input says it is not, because ch-z declared
+// `anchorSource: cmaf-ingest-tfdt` (#248). Whichever way a channel is
+// configured, this package renders the description it was handed and derives
+// nothing from the transport's name — which is what the crossed fixture is here
+// to hold.
 func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 	handler, deps := control(t, config.Load, scripted{
 		{
@@ -178,8 +187,7 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 				{Name: "publish", SourceInfo: api.SourceInfo{
 					Transport: "ertmp", Endpoint: "ertmp://live"}},
 				{Name: "contribution", SourceInfo: api.SourceInfo{
-					Transport: "cmaf-ingest", Endpoint: "cmaf-ingest:///live/ch-a",
-					TimelineInherited: true}},
+					Transport: "cmaf-ingest", Endpoint: "cmaf-ingest:///live/ch-a"}},
 			},
 		},
 		{
@@ -187,7 +195,8 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 			ConfigHash: "d3391f70", Since: stateEpoch,
 			Inputs: []hub.InputDescription{
 				{Name: "main", SourceInfo: api.SourceInfo{
-					Transport: "udp", Endpoint: "udp://239.0.0.7:5000"}},
+					Transport: "udp", Endpoint: "udp://239.0.0.7:5000",
+					TimelineInherited: true}},
 			},
 		},
 	})
@@ -238,9 +247,15 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 						channel.ID, input.Name, *input.BitsPerSecond)
 				}
 			}
-			if (input.Transport == "cmaf-ingest") != input.Inherited {
-				t.Errorf("%s input %s is on %s and reports timeline_inherited=%t",
-					channel.ID, input.Name, input.Transport, input.Inherited)
+			// The channel's anchor, rendered as it was described and not
+			// re-derived from the door (#248): every input of ch-a is
+			// estimated, including its CMAF-Ingest one, and ch-z's UDP input
+			// is not.
+			if want := channel.ID == "ch-z"; input.Inherited != want {
+				t.Errorf("%s input %s on %s reports timeline_inherited=%t, want %t — this "+
+					"package renders the description it was handed, and %s's was %t",
+					channel.ID, input.Name, input.Transport, input.Inherited, want,
+					channel.ID, want)
 			}
 		}
 	}

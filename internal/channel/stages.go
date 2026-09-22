@@ -194,11 +194,9 @@ func Stages(o Options) hub.Stages {
 		// at zero rather than a measurement.
 
 		// The anchor source as a fact rather than as the document's word, for
-		// the two stages that act on it. It is the translation fillerThresholds
-		// is: internal/timing must not import internal/config, and a door must
-		// not either (its limits.go says why), so this is the package that
-		// turns "cmaf-ingest-tfdt" into what each of them does about it.
-		inherited := stage.Config.AnchorSource == config.AnchorCMAFIngestTfdt
+		// the stages that act on it and for what the channel says about its own
+		// inputs (inheritedTimeline, below).
+		inherited := inheritedTimeline(stage.Config)
 
 		specs := inputs(stage.Config)
 		source := ingest.Composite(ingest.CompositeOptions{
@@ -294,6 +292,21 @@ func DescribeInputs(cfg config.ChannelConfig) []hub.InputDescription {
 		described = append(described, hub.InputDescription{Name: spec.Name, SourceInfo: info})
 	}
 	return described
+}
+
+// inheritedTimeline is the channel's anchor source as a fact rather than as the
+// document's word: does this channel read its grid position from the media's own
+// timestamps, or estimate one from arrival (ADR-0002, ING-14)?
+//
+// It is the translation fillerThresholds is — internal/timing must not import
+// internal/config, and neither must a door (its limits.go says why), so this is
+// the package that turns "cmaf-ingest-tfdt" into what each of them does about
+// it. It is a function rather than a line repeated at each call site because the
+// stages and the description of the same channel's inputs must not be able to
+// disagree: a description built from a different answer than the running source
+// is exactly the operator-facing defect #248 was.
+func inheritedTimeline(cfg config.ChannelConfig) bool {
+	return cfg.AnchorSource == config.AnchorCMAFIngestTfdt
 }
 
 // segmentDurationFor is the channel's d as a door needs it, and zero for a
@@ -480,6 +493,18 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 			// document able to declare it would be a document able to tell
 			// the stage that a 90 kHz feed counts in milliseconds.
 			Timescale: ingest.SourceTimescale(input.Address.Transport),
+			// Whether this channel reads its grid position or estimates one, on
+			// the same footing and read here for the same reason: the branch is
+			// what answers api.SourceInfo.TimelineInherited, and this is the one
+			// place an InputSpec is built — so the description DescribeInputs
+			// hands the control plane and the source the channel actually runs
+			// are built from one value and cannot disagree.
+			//
+			// It is the channel's anchor and not the input's transport, which is
+			// #248: a cmaf-ingest input on a channel that declared no
+			// anchorSource is anchored from arrival like any other, and the
+			// operator surface said the opposite of its own timing stage.
+			InheritedTimeline: inheritedTimeline(cfg),
 		})
 	}
 	return specs

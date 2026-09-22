@@ -308,6 +308,38 @@ func TestAnImplausiblePTSIsCountedPerTrack(t *testing.T) {
 	}
 }
 
+// TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps is #233's
+// counter split, from the side an operator reads it: the two series answer
+// opposite questions about the same dropped unit — "the feed's timestamps are
+// wrong" against "the feed is fine and this node could not use it" — so a
+// channel losing media to the second must not appear to be losing it to the
+// first.
+func TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps(t *testing.T) {
+	clock := timing.NewScriptedClock(healthEpoch)
+	health := NewHealth(clock)
+
+	reporter := health.Channel("ch-a")
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_units_unanchorable_total") {
+		t.Errorf("a channel that has refused nothing exports an unanchorable series:\n%s", exported)
+	}
+
+	reporter.UnitsUnanchorable("a-main", 893627961)
+	reporter.UnitsUnanchorable("a-main", 893627962)
+	reporter.PTSImplausible("v720", 893627961)
+
+	exported := scrape(t, health)
+	if !strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",track="a-main"} 2`) {
+		t.Errorf("the unanchorable counter did not move for a-main:\n%s", exported)
+	}
+	if strings.Contains(exported, `fluxpackr_pts_implausible_total{channel="ch-a",track="a-main"}`) {
+		t.Errorf("media this node could not anchor was also counted as an implausible "+
+			"timestamp, which sends an operator to look at a working encoder:\n%s", exported)
+	}
+	if strings.Contains(exported, `fluxpackr_units_unanchorable_total{channel="ch-a",track="v720"}`) {
+		t.Errorf("an implausible timestamp was also counted as unanchorable media:\n%s", exported)
+	}
+}
+
 // TestASegmentMissedByDeadlineIsCountedPerTrack: PKG-5's deadline backstop
 // completes a stalled segment short, and this counter is the honest reading of
 // a timer that actually fired.

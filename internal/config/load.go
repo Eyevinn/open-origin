@@ -732,6 +732,18 @@ func checkIngestDoors(l ListenersConfig) []FieldError {
 	if door := l.CMAFIngest; door != nil {
 		out = append(out, checkTLS("listeners.cmafIngest.tls", door.TLS)...)
 
+		// Zero is meaningful on this field — it is "this door keeps no clock of
+		// its own" — so it is not in checkDurations' positive bound. A negative
+		// one is not meaningful at all: it would arm a deadline in the past on
+		// every read and report every healthy encoder gone at once.
+		if door.SourceIdleTimeout < 0 {
+			out = append(out, FieldError{
+				Path: "listeners.cmafIngest.sourceIdleTimeout",
+				Msg: fmt.Sprintf(`must not be negative, got %s: use "0s" to leave this door `+
+					"without an idle clock", door.SourceIdleTimeout),
+			})
+		}
+
 		// The same relation the control listener's auth has, and it is stated
 		// here for the same reason: it is a rule between two fields of one
 		// struct, which CUE can only express as a hidden assertion that reports

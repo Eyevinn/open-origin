@@ -140,9 +140,18 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 	// it, and the field ING-14 says Describe exists for with it.
 	//
 	// The branch's own answer is asserted in internal/ingest
-	// (TestACMAFIngestInputReportsThatItCarriesItsOwnTimeline); this is the
+	// (TestAnInputReportsItsChannelsAnchorAndNotItsOwnTransport); this is the
 	// same answer having travelled through internal/hub, internal/monitor and
 	// the node's own wiring.
+	//
+	// **And the answer for this scenario is false**, which is #248 and not a
+	// regression: cmaf-ingest.cue.tmpl declares no anchorSource, so this
+	// channel is on the arrival-time anchor and its timing stage estimates the
+	// grid from arrival — exactly like the same door's channel in
+	// cmaf-ingest-anchored.cue.tmpl does not. The field said true here for two
+	// milestones because it was read off the transport's name, and that reading
+	// is what sent #233's investigation to the wrong stage. The true half is
+	// asserted on the anchored lane (anchor_live_test.go).
 	readout, body, err := streamsChannel(h, "ladder")
 	if err != nil {
 		t.Fatalf("reading /api/streams: %v\n%s", err, body)
@@ -152,9 +161,10 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 			len(readout.Inputs), body)
 	}
 	input := readout.Inputs[0]
-	if input.Transport != "cmaf-ingest" || !input.TimelineInherited {
-		t.Errorf("/api/streams renders the input as %s with timeline_inherited=%t, "+
-			"want cmaf-ingest carrying its own timeline (ING-14)",
+	if input.Transport != "cmaf-ingest" || input.TimelineInherited {
+		t.Errorf("/api/streams renders the input as %s with timeline_inherited=%t, want "+
+			"cmaf-ingest with false — this scenario declares no anchorSource, so the node "+
+			"estimates its grid from arrival whatever door it came through (#248)",
 			input.Transport, input.TimelineInherited)
 	}
 	if input.Endpoint == "" {

@@ -161,6 +161,7 @@ type healthCollector struct {
 	dropped       *prometheus.Desc
 	depth         *prometheus.Desc
 	implausible   *prometheus.Desc
+	unanchorable  *prometheus.Desc
 	missed        *prometheus.Desc
 	reanchors     *prometheus.Desc
 	stateTime     *prometheus.Desc
@@ -236,7 +237,7 @@ func newHealthCollector(health *Health) *healthCollector {
 		),
 		dropped: prometheus.NewDesc(
 			"fluxpackr_dropped_units_total",
-			"Units lost on the edge. NFR-3 gives the two edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug. On ingest-demux the unit is not uniform: the reorder window counts whole datagrams — a sequence number that never arrived, or one that arrived too late to be placed — and a datagram carries seven transport packets in the standard framing, while the demuxer below it counts one unusable transport packet, or one datagram that is not a transport stream at all, as one. Which of the two is climbing depends on which failure is occurring, so read the magnitude as a trend rather than as a measurement of loss. On a plain UDP input this series is close to blind to the wire: UDP carries no sequence number, so the reorder window has nothing to detect loss by and what is left here is malformed datagrams and demux errors. Packets the network dropped are found one layer down by the demuxer's continuity counters, which mark the units discontinuous and never reach this counter — so a zero here is not evidence of a clean UDP wire.",
+			"Units lost on the edge. NFR-3 gives the two edges opposite policies: on ingest-demux a bounded window drops with gap accounting and a non-zero count is normal, and on demux-trunk dropping is forbidden and a non-zero count is a bug. On ingest-demux the unit is not uniform: the reorder window counts whole datagrams — a sequence number that never arrived, or one that arrived too late to be placed — and a datagram carries seven transport packets in the standard framing, while the demuxer below it counts one unusable transport packet, or one datagram that is not a transport stream at all, as one. Which of the two is climbing depends on which failure is occurring, so read the magnitude as a trend rather than as a measurement of loss. On a plain UDP input this series is close to blind to the wire: UDP carries no sequence number, so the reorder window has nothing to detect loss by and what is left here is malformed datagrams and demux errors. Packets the network dropped are found one layer down by the demuxer, which marks the units discontinuous and never reaches this counter — by the continuity counter, and, where a cut took a whole multiple of sixteen packets off a PID and that counter reads unbroken across it, by the gap in arrivals (#252) — so a zero here is not evidence of a clean UDP wire.",
 			[]string{"channel", "edge"}, nil,
 		),
 		depth: prometheus.NewDesc(
@@ -247,6 +248,11 @@ func newHealthCollector(health *Health) *healthCollector {
 		implausible: prometheus.NewDesc(
 			"fluxpackr_pts_implausible_total",
 			"Units the anchoring stage refused to place because their own PTS implied a grid position too far from their wall-clock arrival to be jitter. Non-zero means the track is receiving corrupt timestamps upstream; the unit is dropped and the channel keeps running (ING-12).",
+			[]string{"channel", "track"}, nil,
+		),
+		unanchorable: prometheus.NewDesc(
+			"fluxpackr_units_unanchorable_total",
+			"Units of a corroborated timeline shift the anchoring stage would not act on, because the track they arrived on cannot break the channel anchor and could not be given a map of its own either. It is not fluxpackr_pts_implausible_total and the two must not be read as one series: that counter says a track's timestamps disagree with when they arrived, which is a fact about the feed, while this one says they agree with each other — ADR-0008 corroborated them over the channel's debounce — and this node dropped the media anyway, which is a fact about the node. Two shapes reach it. One leg of a pre-encoded ladder whose encoder restarted alone is refused by design, because ADR-0012 will not let it move the grid under the renditions that still agree, and it recovers when its own timestamps come back. A track with no random-access point of its own — audio, always — is given a per-track anchor instead (#233) and reaches this only when there is no video placing on the channel to sync that anchor to, which is a track that will not recover on its own. The units are dropped, the channel keeps running, and the affected track's span is covered by the filler. Absent until the track's first refusal.",
 			[]string{"channel", "track"}, nil,
 		),
 		missed: prometheus.NewDesc(
@@ -474,6 +480,10 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		for track, count := range channel.implausible {
 			out <- prometheus.MustNewConstMetric(
 				c.implausible, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, count := range channel.unanchorable {
+			out <- prometheus.MustNewConstMetric(
+				c.unanchorable, prometheus.CounterValue, float64(count), name, string(track))
 		}
 		for track, count := range channel.missed {
 			out <- prometheus.MustNewConstMetric(

@@ -32,8 +32,8 @@ func TestEveryIngestEventKindHasItsOwnStableWireValue(t *testing.T) {
 }
 
 // TimelineInherited is a fact about the source and defaults to false, which is
-// what every transport before CMAF-Ingest is: a grid this node estimates from
-// arrival. The zero value being the estimating one is the property worth
+// what a channel on the default arrival-time anchor is: a grid this node
+// estimates. The zero value being the estimating one is the property worth
 // pinning — a source that forgot to set the field must not claim a
 // reproducible grid.
 func TestASourceInfoInheritsNoTimelineUnlessItSaysSo(t *testing.T) {

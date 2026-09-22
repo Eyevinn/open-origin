@@ -139,6 +139,15 @@ type RTMPListenerConfig struct {
 type CMAFIngestListenerConfig struct {
 	IngestDoorConfig
 
+	// SourceIdleTimeout is how long a bound input may deliver nothing before
+	// the door reports it gone (#235, #237). Zero leaves the door without a
+	// clock of its own; the schema's default is "8s".
+	//
+	// It belongs to this door and not to #Listener because it is not a listener
+	// timeout: ReadTimeout bounds one request, and this bounds the gap between
+	// the fragments of one input, which outlives any request carrying them.
+	SourceIdleTimeout Duration `json:"sourceIdleTimeout"`
+
 	Auth IngestAuthConfig `json:"auth"`
 }
 

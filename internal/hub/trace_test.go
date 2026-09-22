@@ -312,3 +312,58 @@ func (r *traceRecorder) reset() {
 		}
 	}
 }
+
+// TestOnlyATerminalFailureIsMarkedFatal is what makes a channel's death
+// findable.
+//
+// Every transition a channel makes is a TraceEvent, and a consumer that logs
+// them all at one level announces "this channel died permanently, and here is
+// the number you have to change" in the same voice it announces "this channel
+// started". Measured on the hysteresis lane: a channel failed by a misaligned
+// GOP left a node log with no ERROR line in it at all, the reason sitting at
+// INFO between two heartbeats — which is how the same defect was closed
+// unreproduced once already.
+//
+// The flag is on the event rather than in the consumer because the consumer
+// would otherwise have to parse Detail, and Detail is prose.
+func TestOnlyATerminalFailureIsMarkedFatal(t *testing.T) {
+	clock := timing.NewScriptedClock(traceEpoch)
+	recorder := newTraceRecorder()
+
+	channels := New(Options{
+		Config: mustLoad(t, `
+node: restart: {base: "1s", factor: 1, maxIn: 2, window: "10m", stableFor: "5m"}
+channels: "ch-a": heartbeatInterval: "1h"
+`),
+		Clock:  clock,
+		Logger: discardLogger(),
+		Stages: stagesPanicking(99).build,
+		Trace:  recorder.record,
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+	recorder.await(t, 3) // admitted, running, restarting
+	clock.Advance(time.Second)
+	recorder.await(t, 2) // running, restarting
+	clock.Advance(time.Second)
+	recorder.await(t, 2) // running, failed
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	fatal := 0
+	for _, event := range recorder.events {
+		terminal := event.Kind == TraceLifecycle && strings.HasPrefix(event.Detail, "failed")
+		if event.Fatal != terminal {
+			t.Errorf("event %q has Fatal=%t, want %t", event, event.Fatal, terminal)
+		}
+		if event.Fatal {
+			fatal++
+		}
+	}
+	if fatal != 1 {
+		t.Errorf("%d of %d events are marked fatal, want exactly the one terminal failure",
+			fatal, len(recorder.events))
+	}
+}

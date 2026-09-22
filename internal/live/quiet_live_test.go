@@ -32,12 +32,14 @@ import (
 // corruption lane asserts its own refusals rise, so a permission that went stale
 // there is red in that lane rather than silent here.
 
-// quietCounters are the three the sweep holds at zero. They are the ones whose
+// quietCounters are the four the sweep holds at zero. They are the ones whose
 // non-zero value is a ticket rather than a reading: bytes the archive would not
-// take, units the demux threw away, and timestamps no anchor could explain.
+// take, units the demux threw away, timestamps no anchor could explain, and
+// media this node could not anchor although the timestamps were sound (#233).
 var quietCounters = []string{
 	"fluxpackr_segments_refused_total",
 	"fluxpackr_pts_implausible_total",
+	"fluxpackr_units_unanchorable_total",
 	"fluxpackr_dropped_units_total",
 }
 

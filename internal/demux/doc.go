@@ -18,10 +18,24 @@
 // there: the instant of each observation travels with it and how old is too old
 // is internal/monitor's rule, decided at the surface that renders it.
 //
-// It also owns the *detection* of discontinuity (DEMUX-10, ADR-0008). Exactly two
-// of the five sources reach api.MediaUnit.Discontinuity from here: a signalled PCR
-// discontinuity indicator, and a continuity-counter break. Both are reported on
-// the next unit the affected PID completes.
+// It also owns the *detection* of discontinuity (DEMUX-10, ADR-0008). Exactly
+// three of the five sources reach api.MediaUnit.Discontinuity from here: a
+// signalled PCR discontinuity indicator, a continuity-counter break, and a gap in
+// the input's own arrivals. All three are reported on the next unit the affected
+// PID completes.
+//
+// The third is not a refinement of the second, it is there because the second
+// cannot stand alone. The continuity counter is four bits wide, so a cut losing
+// an exact multiple of sixteen payload packets on a PID advances it exactly as
+// an unbroken stream would — measured, that hid two of every three cuts on a
+// video PID while hiding none on audio or PSI, because a video PID carries the
+// most packets per second and so lands on a multiple of sixteen most often
+// (#252). A gap in arrivals is the receiver's own observation and owes the
+// stream nothing, so it survives that; it is per input rather than per PID, and
+// it is an absolute threshold rather than one scaled to the input's measured
+// pacing, so that a capture replayed at socket speed — which arrives faster than
+// real time, not slower — cannot trip it. session.go's maxArrivalSilence carries
+// the argument for the value.
 //
 // Being precise about the other three is load-bearing rather than pedantic — this
 // comment used to name all five as though the flag carried them, and a reader who

@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 )
@@ -445,5 +446,48 @@ channels: c: inputs: main: {
 				}
 			}
 		})
+	}
+}
+
+// The CMAF-Ingest door's idle bound has a default a document need not write, and
+// zero is a value rather than an omission (#235, #237).
+//
+// The pair is asserted together because the default is what makes the fix reach
+// a node nobody reconfigured, and the zero is what makes "this door keeps no
+// clock" expressible at all — which is why the field is out of checkDurations'
+// positive bound and has a rule of its own.
+func TestTheCMAFIngestDoorsIdleBoundDefaultsAndAcceptsZero(t *testing.T) {
+	for _, each := range []struct {
+		name  string
+		door  string
+		wants time.Duration
+	}{
+		{"unwritten", `cmafIngest: port: 9000`, 8 * time.Second},
+		{"written", `cmafIngest: {port: 9000, sourceIdleTimeout: "30s"}`, 30 * time.Second},
+		{"switched off", `cmafIngest: {port: 9000, sourceIdleTimeout: "0s"}`, 0},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			cfg, err := Load(FromBytes("config.cue",
+				[]byte("listeners: "+each.door+"\nchannels: {}\n")))
+			if err != nil {
+				t.Fatalf("loading: %v", err)
+			}
+			if got := cfg.Listeners.CMAFIngest.SourceIdleTimeout.Duration(); got != each.wants {
+				t.Errorf("sourceIdleTimeout = %s, want %s", got, each.wants)
+			}
+		})
+	}
+}
+
+// A negative idle bound is refused by name: it would arm a deadline in the past
+// on every read and report every healthy encoder gone at once.
+func TestANegativeCMAFIngestIdleBoundIsRefused(t *testing.T) {
+	_, err := Load(FromBytes("config.cue", []byte(
+		"listeners: cmafIngest: {port: 9000, sourceIdleTimeout: \"-5s\"}\nchannels: {}\n")))
+	if err == nil {
+		t.Fatal("a negative sourceIdleTimeout was accepted")
+	}
+	if !strings.Contains(err.Error(), "listeners.cmafIngest.sourceIdleTimeout") {
+		t.Errorf("the refusal does not name the field:\n%v", err)
 	}
 }

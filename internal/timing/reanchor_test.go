@@ -327,10 +327,22 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 
 	// And it is counted, on that track alone, so the degradation is visible rather
 	// than silent.
-	if len(report.implausible) == 0 {
+	//
+	// On refuse's own series and not on the plausibility clamp's (#233). This
+	// leg's timestamps are not implausible — they corroborate each other, which
+	// is what made the verdict a re-anchor — and what is being reported is that
+	// this *node* would not act on them, because ADR-0012 will not let one leg
+	// move the grid under two that still agree. An operator who read that as
+	// "corrupt timestamps upstream" would go and look at a working encoder.
+	if len(report.unanchorable) == 0 {
 		t.Error("the restarted leg's refused units were not reported, so the leg goes quiet without a signal")
 	}
-	for _, refused := range report.implausible {
+	if len(report.implausible) != 0 {
+		t.Errorf("the stage called %d of the restarted leg's units implausible; a corroborated "+
+			"run this node declined to act on is not a corrupt timestamp",
+			len(report.implausible))
+	}
+	for _, refused := range report.unanchorable {
 		if refused.track != legLo {
 			t.Errorf("the stage refused a unit on %s; only the restarted leg may lose units", refused.track)
 		}
@@ -964,11 +976,12 @@ func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
 		}
 	}
 
-	// The audio the new anchor cannot place is refused and counted, rather than
-	// placed into the future silently — the degradation ADR-0012 asks for.
-	if len(report.implausible) == 0 {
-		t.Error("the stage refused no audio unit, so a track it cannot place is invisible")
-	}
+	// And since #233 the audio is not lost for it. The channel anchor is not
+	// this track's to move, so it is given one of its own — synced to where the
+	// video legs sit, which is why the worst reading above is 0 and not merely
+	// inside the margin — and nothing is refused on either series.
+	audioUnanchorableIsEmpty(t, report)
+	trackDeliversInFull(t, units, placed, legAud)
 }
 
 // TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass is the same hole
@@ -1004,7 +1017,8 @@ func TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass(t *testing.T) {
 	options.Report = report
 	options.PaceToArrival = true
 
-	placed := runStage(t, restartLadder(restartAt, frames, legLo, legMid, legHi), options)
+	units := restartLadder(restartAt, frames, legLo, legMid, legHi)
+	placed := runStage(t, units, options)
 
 	if boundaries := boundaryUnits(placed); len(boundaries) != 1 {
 		t.Fatalf("the stage opened %d boundaries, want exactly 1: %v",
@@ -1037,7 +1051,44 @@ func TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass(t *testing.T) {
 				ticksDuration(margin, trackGrid.Timescale))
 		}
 	}
-	if len(report.implausible) == 0 {
-		t.Error("the stage refused no audio unit, so a track it cannot place is invisible")
+	audioUnanchorableIsEmpty(t, report)
+	trackDeliversInFull(t, units, placed, legAud)
+}
+
+// audioUnanchorableIsEmpty is #233's half of the two #184 lanes: a track the
+// channel anchor cannot place is given a map of its own rather than refused,
+// so neither series moves.
+func audioUnanchorableIsEmpty(t *testing.T, report *recordingReporter) {
+	t.Helper()
+	if len(report.unanchorable) != 0 || len(report.implausible) != 0 {
+		t.Errorf("the stage refused %d audio units as unanchorable and %d as implausible; a "+
+			"track whose own timeline moved takes an anchor of its own (#233)",
+			len(report.unanchorable), len(report.implausible))
+	}
+}
+
+// trackDeliversInFull is the assertion #184's lanes could not make before
+// #233: the track keeps its media instead of being refused in whole evidence
+// buffers for as long as it keeps sending.
+//
+// The budget is one segment's worth of audio frames and it is not slack. A
+// break costs the units that map *below* the anchor that replaced the one they
+// were numbered on — audio needs no random-access point and resumes at once,
+// so the frames between the break and the IDR ADR-0002 pins the new anchor to
+// are all below it (#176 measured 0.26 s to 1.19 s of them). That is a bounded
+// cost at the seam; being refused 256 units at a time for ever is not, and it
+// is the difference the number here has to be able to see.
+func trackDeliversInFull(t *testing.T, sent []api.MediaUnit, placed []GridUnit, track api.TrackID) {
+	t.Helper()
+	want := 0
+	for _, unit := range sent {
+		if unit.TrackID == track {
+			want++
+		}
+	}
+	budget := 2 * AudioTimescale / 1024
+	if got := placedOn(placed, track); int64(want-got) > budget {
+		t.Errorf("%s delivered %d of the %d units it sent, losing %d — more than the %d frames "+
+			"one segment's worth of seam can account for", track, got, want, want-got, budget)
 	}
 }

@@ -176,6 +176,11 @@ type ertmpRigOptions struct {
 	// limits are the door's bounds. The zero value is no limit, which is what
 	// every test that is not about a bound wants.
 	limits Limits
+
+	// idleTimeout is the door's patience with an admitted publisher that has
+	// stopped sending. Zero is no bound, which is what every test that is not
+	// about the idle clock wants — and what this door had before #236.
+	idleTimeout time.Duration
 }
 
 func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
@@ -205,11 +210,12 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 		Keys: func() []ERTMPKey {
 			return []ERTMPKey{{Channel: channel, Input: "main", App: o.app, Key: []byte(o.key)}}
 		},
-		Limits: o.limits,
-		Clock:  clock,
-		Report: refusals,
-		Logger: logger,
-		Routes: router,
+		Limits:      o.limits,
+		IdleTimeout: o.idleTimeout,
+		Clock:       clock,
+		Report:      refusals,
+		Logger:      logger,
+		Routes:      router,
 	})
 	if err != nil {
 		t.Fatalf("building the rtmp door: %v", err)

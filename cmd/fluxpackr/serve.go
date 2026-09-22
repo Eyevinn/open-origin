@@ -216,7 +216,15 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		// they are (#166).
 		Describe: channel.DescribeInputs,
 		Trace: func(event hub.TraceEvent) {
-			logger.Info("channel trace",
+			// A channel that has failed terminally is the one trace an operator
+			// must not have to find between two heartbeats, so it is the one
+			// that changes level (hub.TraceEvent.Fatal). Everything else is a
+			// channel's ordinary history and reads as such.
+			log := logger.Info
+			if event.Fatal {
+				log = logger.Error
+			}
+			log("channel trace",
 				"at", event.At.UTC().Format(time.RFC3339),
 				"channel", event.Channel, "kind", event.Kind, "detail", event.Detail)
 		},
@@ -1184,6 +1192,11 @@ func ingestDoors(
 // clock is the node's one clock: it stamps the instant a POST arrived, which
 // becomes api.MediaUnit.ArrivalTS and is what the timing stage snaps an anchor
 // from (NFR-5, TIME-8).
+//
+// sourceIdleTimeout is handed over here and *not* to internal/output, which is
+// the whole difference between it and readTimeout beside it: the four listener
+// timeouts are http.Server's and are set on the socket, and this one is the
+// door's own bound on how long an input may deliver nothing (#235, #237).
 func cmafIngestHandler(
 	listeners config.ListenersConfig, clock timing.Clock, health *monitor.Health,
 	logger *slog.Logger,
@@ -1203,11 +1216,12 @@ func cmafIngestHandler(
 	}
 
 	return ingest.NewCMAFIngestDoor(ingest.CMAFIngestOptions{
-		Auth:   auth,
-		Limits: doorLimits(door.Limits),
-		Clock:  clock,
-		Report: health,
-		Logger: logger,
+		Auth:              auth,
+		Limits:            doorLimits(door.Limits),
+		Clock:             clock,
+		Report:            health,
+		Logger:            logger,
+		SourceIdleTimeout: door.SourceIdleTimeout.Duration(),
 	})
 }
 
@@ -1406,7 +1420,13 @@ func ertmpAccept(
 			return keys
 		},
 		Limits: doorLimits(cfg.Listeners.RTMP.Limits),
-		Clock:  clock,
+		// The door's patience with an admitted publisher that has stopped
+		// sending (#236). It is read at bind and not per publish, like the
+		// bounds beside it: a deadline already armed on a live connection is
+		// not something a SIGHUP can move, so re-reading it would leave the
+		// document and the connections disagreeing.
+		IdleTimeout: cfg.Listeners.RTMP.IdleTimeout.Duration(),
+		Clock:       clock,
 		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
 		// same satisfaction srtDoor takes and is asserted the same way at the
 		// foot of this file.

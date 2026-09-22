@@ -650,6 +650,14 @@ type recordingReporter struct {
 		track api.TrackID
 		seg   int64
 	}
+
+	// unanchorable is refuse's own series (#233), kept apart from implausible
+	// for the reason the two counters are apart: one is a fact about the feed
+	// and the other a fact about this stage.
+	unanchorable []struct {
+		track api.TrackID
+		seg   int64
+	}
 	clockSkew    map[api.TrackID]time.Duration
 	skewPPM      map[api.TrackID]float64
 	skewRestarts map[api.TrackID]int
@@ -673,6 +681,13 @@ var _ Reporter = (*recordingReporter)(nil)
 
 func (r *recordingReporter) PTSImplausible(track api.TrackID, seg int64) {
 	r.implausible = append(r.implausible, struct {
+		track api.TrackID
+		seg   int64
+	}{track, seg})
+}
+
+func (r *recordingReporter) UnitsUnanchorable(track api.TrackID, seg int64) {
+	r.unanchorable = append(r.unanchorable, struct {
 		track api.TrackID
 		seg   int64
 	}{track, seg})

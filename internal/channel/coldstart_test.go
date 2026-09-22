@@ -3,8 +3,10 @@ package channel
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -550,7 +552,117 @@ func TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow(t *te
 	}
 }
 
+// TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises is #231, which
+// is the test above one Configuration boundary later and was reached by the
+// same kind of probe.
+//
+// A cold-started channel that adopts the encoder joining it gains a second
+// EXT-X-MAP and an EXT-X-DISCONTINUITY, and the first position under the new
+// Configuration was advertised and never served: measured over CMAF-Ingest,
+// eRTMP and UDP alike, it answered 404 from the instant the EXT-X-MAP moved
+// until it aged out of a sixty-second window — so it stopped being advertised
+// by rolling out rather than by arriving.
+//
+// The segment existed the whole time, under the *previous* Configuration's
+// namespace. The fill wrote the cell the joining encoder's first unit arrived
+// in, "the slot the fill won stays won" (fill.go) drops the encoder's own units
+// for that cell, and the new Configuration's handover landed on it anyway — so
+// the playlist pointed a client at a position that the rule making the position
+// the fill's guaranteed nobody would ever write there. handoverFloor now clears
+// every position the generator won, which is where ADR-0004's "a Configuration's
+// content is [handover, next handover)" was being broken.
+//
+// Both tracks, because a handover is one position for the whole channel, and
+// every position either playlist ever named rather than only the boundary: an
+// assertion narrow enough to name the boundary would pass over a fix that moved
+// the hole rather than closed it.
+func TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises(t *testing.T) {
+	run := startDeclaredOn(t, store.NewMemory(store.Options{}), newEvents(t), func(*SinkOptions) {})
+	origin := originOver(t, run)
+	run.starve(fillTimeout + 2*sinkSegment)
+
+	// 1080p and an ASC of its own, which is the join that opens a Configuration
+	// — TestMediaInAnotherFormatIsACleanConfigurationBoundary's feed, read here
+	// for what the documents do about it rather than for the boundary itself.
+	run.feedUnits(declaredFeed(t, run.clock.Now(), api.ParamSets{
+		Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS},
+	}))
+
+	advertised := map[string]bool{}
+	const watch = 20 * time.Second
+	for elapsed := time.Duration(0); elapsed < watch; elapsed += pollStep {
+		run.starve(pollStep)
+		nowMS := decimal(run.clock.Now().UnixMilli())
+		for _, track := range []api.TrackID{"v720", "a-main"} {
+			body, code := probePlaylist(origin, track, nowMS)
+			if code != http.StatusOK {
+				continue
+			}
+			for _, uri := range listedSegmentURIs(body) {
+				advertised[uri] = true
+			}
+		}
+	}
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if configs := configurations(t, run); len(configs) != 2 {
+		t.Fatalf("the join opened %d Configurations, want 2: with one there is no boundary here "+
+			"and this test measured nothing", len(configs))
+	}
+	crossed := false
+	for uri := range advertised {
+		crossed = crossed || strings.HasPrefix(uri, "../2/")
+	}
+	if !crossed {
+		t.Fatal("no playlist ever named a position under the adopted Configuration, so the " +
+			"window never reached the boundary this test is about")
+	}
+
+	// After the run rather than the instant each row appeared, which is the one
+	// difference from the test above. The origin serves a position whose segment
+	// is still open by handing over the bytes and blocking for the rest (OUT-7),
+	// and on a scripted clock nothing is left to advance it — so a live edge
+	// probed in the loop is a deadlock rather than a status. The defect this
+	// guards against is not a live-edge race in any case: the position stayed
+	// unfetchable for a whole window.
+	for _, uri := range slices.Sorted(maps.Keys(advertised)) {
+		if got := probeURI(origin, uri); got != http.StatusOK {
+			t.Errorf("the playlist advertised %s and the origin answers %d for it; the bytes for "+
+				"that position are under the Configuration the playlist did not name", uri, got)
+		}
+	}
+}
+
 // --- helpers -----------------------------------------------------------------
+
+// listedSegmentURIs is the segment URIs a media playlist names, as it spells
+// them: relative, and carrying the configID whose namespace holds the bytes
+// (ARC-1). Reading the rows rather than recomputing them is what lets a caller
+// ask whether the document addressed a position under the right Configuration
+// at all — advertisedGapModes keeps only the position, which is the half of the
+// URI that was never in doubt.
+func listedSegmentURIs(playlist string) []string {
+	var out []string
+	for _, line := range strings.Split(playlist, "\n") {
+		if strings.HasPrefix(line, "../") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// probeURI is probeCode for a URI the playlist stated, rather than for a
+// position under a Configuration the caller names: the two differ exactly where
+// a document spans a boundary, which is the case that has to be asked this way.
+func probeURI(origin *output.Origin, uri string) int {
+	request := httptest.NewRequest(http.MethodGet,
+		"/channels/ch-a/"+strings.TrimPrefix(uri, "../"), nil)
+	response := httptest.NewRecorder()
+	origin.ServeHTTP(response, request)
+	return response.Code
+}
 
 // probePlaylist is fetch without the fatal: a media playlist and the code it
 // came back with, because a channel polled from before it opened answers 404

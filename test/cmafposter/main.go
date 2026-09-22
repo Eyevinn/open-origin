@@ -89,6 +89,10 @@ func main() {
 	pace := flag.Bool("pace", true, "post each fragment at the rate its own decode times imply")
 	wallclock := flag.Bool("wallclock", false,
 		"count decode times from the Unix epoch, the way an encoder for the inherited anchor must")
+	restartTrack := flag.String("restart-track", "",
+		"end this track's session once, so it reconnects while the others keep posting")
+	restartAfter := flag.Duration("restart-after", 0,
+		"how long into the run -restart-track's session ends; zero is never")
 	flag.Parse()
 
 	if len(urls) == 0 {
@@ -132,6 +136,9 @@ func main() {
 					from:          uint64(base) * uint64(track.Timescale),
 					oversizeAt:    0,
 					oversizeBytes: *oversizeBytes,
+				}
+				if track.Name == *restartTrack && *restartAfter > 0 {
+					feed.restartAfter = *restartAfter
 				}
 				if first {
 					feed.oversizeAt = *oversize
@@ -396,7 +403,29 @@ type feeder struct {
 	// timescale: zero for the fixture's own timeline, and the wall clock for an
 	// encoder feeding the inherited anchor (see wallclockBase).
 	from uint64
+
+	// restartAfter ends this track's session once, that long into the run, so
+	// that run reconnects it while every other track keeps posting on the
+	// connection it already has.
+	//
+	// It is the one seam a lane cannot otherwise produce on purpose. A flap or
+	// a kill takes the whole encoder, and which of its tracks the door
+	// readmits first is decided by an attempt table — so the case where *one*
+	// track's timeline moves and the channel's does not (#233) could only be
+	// waited for, never scripted. What it imitates is exactly what a receiver
+	// closing one POST does to a real encoder: §6.2 item 5 has the source
+	// establish a new connection, and this poster carries on from the fragment
+	// after the one that failed, which steps that track's decode times forward
+	// by a fragment while every other track's carry on unbroken.
+	restartAfter time.Duration
+
+	// restartAt is the instant each walks to before ending the session, set by
+	// run from restartAfter. Zero is a session that runs to its own end.
+	restartAt time.Time
 }
+
+// errRestartScripted ends a session because -restart-after said to.
+var errRestartScripted = errors.New("the scripted restart instant passed")
 
 // maxFeederAttempts bounds the reconnects one track will make.
 //
@@ -429,8 +458,23 @@ const retryDelay = time.Second
 // ever.
 func (f feeder) run() error {
 	from := 0
+	began := time.Now()
+	restarted := false
 	for attempt := range maxFeederAttempts {
+		if f.restartAfter > 0 && !restarted {
+			f.restartAt = began.Add(f.restartAfter)
+		}
 		next, err := f.session(from)
+		if f.restartAfter > 0 && !restarted && err != nil {
+			// The scripted end of the session, not a failure of the run: log
+			// it as what it is and reconnect exactly as a real source does.
+			restarted = true
+			f.restartAt = time.Time{}
+			log.Printf("cmafposter: track %s: ending its session %s in, on purpose, at fragment %d",
+				f.track.Name, f.restartAfter, next)
+			from = next + 1
+			continue
+		}
 		if err == nil {
 			return nil
 		}
@@ -557,6 +601,9 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 				return index, fmt.Errorf("the oversize fragment was refused: %w", err)
 			}
 			continue
+		}
+		if !f.restartAt.IsZero() && !time.Now().Before(f.restartAt) {
+			return index, errRestartScripted
 		}
 		if err := post(body); err != nil {
 			return index, fmt.Errorf("posting fragment %d: %w", index+1, err)

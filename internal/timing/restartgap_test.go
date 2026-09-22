@@ -1,0 +1,894 @@
+package timing
+
+import (
+	"testing"
+	"time"
+
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// --- #233: a source that returns with its timeline restarted ---------------
+//
+// These are the unit-level reproduction of #233. They are *investigation*
+// tests: they record what the stage does today, including the part of it that
+// is the defect, so that a fix has something to move.
+//
+// **What the issue got wrong, and the reason to read the fixture carefully.**
+// #233 reads the loss as belonging to the inherited-timeline path, because
+// api.SourceInfo.TimelineInherited was true on the input. That field is set
+// from the transport name alone (internal/ingest/composite.go), and the lane
+// that produced the reading declares no anchorSource — so the channel is on
+// the *arrival-time* anchor and timing.StageOptions.InheritedTimeline is
+// false. A genuinely inherited channel cannot reach any of this: drift returns
+// judgeable=false there, so nothing is anomalous and nothing is clamped.
+//
+// **What the loss actually needs** is that the audio track comes back and the
+// video track does not. ADR-0002 anchors on a GOP-start IDR, so canBreakAnchor
+// refuses to act on an audio run however well it corroborates; the run is
+// marked refused and held; at defaultMaxSuspect units hold's bound fires and
+// refuse counts every one of them under the plausibility clamp's SLI; the next
+// unit opens the next buffer. The outage's own length decides nothing.
+
+// issue233Policy is the policy internal/channel builds for a 2 s grid
+// (classificationPolicy in internal/channel/stages.go): half a segment of
+// drift tolerance and eight units of debounce.
+//
+// It is emphatically not StageOptions.Classification's zero value, whose
+// DriftTolerance falls back to the 60 s clamp — under which a restart of less
+// than a minute opens no evidence run at all and the whole of this is
+// unreachable.
+func issue233Policy() api.ClassificationPolicy {
+	return api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8}
+}
+
+// restartFixture is one scripted run: a first session, an outage, and a second
+// session whose timestamps begin again at zero — hack/cmafposter on a fresh
+// start, and any encoder that does not carry a wall-clock base.
+type restartFixture struct {
+	before, gap, after time.Duration
+
+	// videoReturns says the video track comes back with the audio one. False
+	// is the seam the live lane reproduced: the attempt bound admitted stream1
+	// and went on refusing stream0.
+	videoReturns bool
+}
+
+func (f restartFixture) units() []api.MediaUnit {
+	var all []api.MediaUnit
+	ticks := func(d time.Duration) int64 {
+		return int64(d) * MPEG2TSTimescale / int64(time.Second)
+	}
+	type track struct {
+		id    api.TrackID
+		step  int64
+		video bool
+	}
+	session := func(from, span time.Duration, tracks []track) {
+		for _, tr := range tracks {
+			for pts := int64(0); pts < ticks(span); pts += tr.step {
+				all = append(all, api.MediaUnit{
+					TrackID: tr.id,
+					PTS:     pts,
+					DTS:     pts,
+					ArrivalTS: stageEpoch.Add(from +
+						time.Duration(pts)*time.Second/time.Duration(MPEG2TSTimescale)),
+					// Video is a random-access point once per 2 s segment;
+					// every audio frame is one.
+					RandomAccess: !tr.video || pts%(2*MPEG2TSTimescale) == 0,
+				})
+			}
+		}
+	}
+	video := track{"v720", videoStep, true}
+	audio := track{"a-main", audioStep, false}
+
+	session(0, f.before, []track{video, audio})
+	returning := []track{audio}
+	if f.videoReturns {
+		returning = []track{video, audio}
+	}
+	session(f.before+f.gap, f.after, returning)
+
+	// Arrival order, stably.
+	for i := 1; i < len(all); i++ {
+		for j := i; j > 0 && all[j].ArrivalTS.Before(all[j-1].ArrivalTS); j-- {
+			all[j], all[j-1] = all[j-1], all[j]
+		}
+	}
+	return all
+}
+
+// issue233Outcome is what became of the returning stream.
+type issue233Outcome struct {
+	sent, placed, refusedVideo, refusedAudio int
+
+	// worstFromEdge is the furthest any placed unit of the returning stream sat
+	// from its own arrival: grid time minus arrival, magnitude. It is what says
+	// whether the track came back *at the live edge* or was merely emitted
+	// somewhere — a track restored to a timeline a minute in the past is placed
+	// and useless.
+	worstFromEdge time.Duration
+}
+
+func (f restartFixture) run(t *testing.T) issue233Outcome {
+	t.Helper()
+	report := &recordingReporter{}
+	options := twoTracks()
+	options.PaceToArrival = true
+	options.Classification = issue233Policy()
+	options.Report = report
+
+	units := f.units()
+	seam := stageEpoch.Add(f.before + f.gap)
+	var out issue233Outcome
+	for _, unit := range units {
+		if unit.TrackID == "a-main" && !unit.ArrivalTS.Before(seam) {
+			out.sent++
+		}
+	}
+	for _, placed := range runStage(t, units, options) {
+		if placed.Unit.TrackID != "a-main" || placed.Unit.ArrivalTS.Before(seam) {
+			continue
+		}
+		out.placed++
+		grid, err := placed.Grid.Track(AudioTimescale)
+		if err != nil {
+			t.Fatalf("Track(%d): %v", AudioTimescale, err)
+		}
+		from := ticksDuration(magnitude(
+			placed.Anchor.GridTime(placed.Grid, placed.Unit.PTS, grid.Timescale)-
+				placed.Grid.TicksSince(placed.Unit.ArrivalTS, grid.Timescale)), grid.Timescale)
+		if from > out.worstFromEdge {
+			out.worstFromEdge = from
+		}
+	}
+	// Both series: the clamp's and refuse's own (#233). A repair that moved
+	// the loss from one counter to the other would have repaired nothing, and
+	// a test reading one of them could not say so.
+	for _, refused := range append(report.implausible, report.unanchorable...) {
+		if refused.track == "v720" {
+			out.refusedVideo++
+			continue
+		}
+		out.refusedAudio++
+	}
+	return out
+}
+
+// TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage is the
+// control, and it is what refutes #233's own reading of the threshold: a
+// restart the two tracks make together costs nothing at ten seconds and
+// nothing at ninety. The video half breaks the anchor and breakAnchor releases
+// the audio half against the new one.
+func TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage(t *testing.T) {
+	for _, gap := range []time.Duration{
+		10 * time.Second, 30 * time.Second, 60 * time.Second, 90 * time.Second,
+	} {
+		got := restartFixture{before: 20 * time.Second, gap: gap, after: 20 * time.Second,
+			videoReturns: true}.run(t)
+		if got.refusedVideo != 0 || got.refusedAudio != 0 {
+			t.Errorf("a %s outage both tracks returned from: video lost %d units and audio %d,"+
+				" want none — a restart both tracks make together is a re-anchor",
+				gap, got.refusedVideo, got.refusedAudio)
+		}
+	}
+}
+
+// TestAnAudioTrackThatReturnsAloneKeepsItsMediaWithNoVideoAtAll is #233's
+// outcome after the gate came off, and it is the case that cost the most.
+//
+// The track's timeline restarts from zero while the channel's video is gone
+// entirely — the shape a door produces when it readmits one track of a
+// two-track encoder and the other has spent its reconnect attempts. Before the
+// repair the track was destroyed 256 units at a time for as long as it kept
+// sending, and every one of those units was real media the node was holding.
+//
+// The repair needs no video to be correct, and that is settledDrift's doing:
+// the track is put back on the offset its *own* Interval established, so it
+// lands at the live edge rather than on the timeline it restarted from. What is
+// given up is the absolute A/V guarantee for the span where there is no video
+// to be in sync with — a trade taken deliberately, because a node that will not
+// place the one track it has reports FILLER when it should report DEGRADED, so
+// the refusal lost the media and made the channel state lie about it.
+func TestAnAudioTrackThatReturnsAloneKeepsItsMediaWithNoVideoAtAll(t *testing.T) {
+	for _, c := range []struct{ before, gap time.Duration }{
+		{20 * time.Second, 10 * time.Second},
+		{20 * time.Second, 30 * time.Second},
+		{40 * time.Second, 10 * time.Second},
+		// Past defaultPlausibilityTolerance, which used to make the loss total
+		// rather than partial. The repair intercepts the run before place ever
+		// judges it, so the clamp's own threshold no longer governs a returning
+		// track at all.
+		{20 * time.Second, 90 * time.Second},
+	} {
+		got := restartFixture{before: c.before, gap: c.gap, after: 60 * time.Second}.run(t)
+		if got.refusedVideo != 0 {
+			t.Errorf("the video track lost %d units without sending any", got.refusedVideo)
+		}
+		if got.refusedAudio != 0 {
+			t.Errorf("before=%s gap=%s: the audio track returned alone and lost %d units; a track "+
+				"whose own timeline moved takes a map of its own, and needs no video to do it",
+				c.before, c.gap, got.refusedAudio)
+		}
+		if got.placed != got.sent {
+			t.Errorf("before=%s gap=%s: the audio track delivered %d of the %d units it sent",
+				c.before, c.gap, got.placed, got.sent)
+		}
+		// And it came back at the live edge, not on the timeline it restarted
+		// from: one segment is the whole of ADR-0002's snap residue, so
+		// anything inside it is where the track belongs.
+		if got.worstFromEdge > 2*time.Second {
+			t.Errorf("before=%s gap=%s: a returning unit was placed %v from its own arrival; the "+
+				"track was restored to a timeline rather than to the live edge",
+				c.before, c.gap, got.worstFromEdge)
+		}
+		t.Logf("before=%s gap=%s: the audio track returned alone onto a channel with no video, "+
+			"kept all %d units and landed within %v of its own arrival",
+			c.before, c.gap, got.placed, got.worstFromEdge)
+	}
+}
+
+// TestAReturningTrackNeverReachesThePlausibilityClamp records what became of
+// the threshold the issue went looking for.
+//
+// It was real and it was defaultPlausibilityTolerance, but the distance it
+// measured was the age of the anchor plus the outage rather than the outage:
+// measured at 5f02c40, a returning audio track was partly placed at 59 s since
+// the anchor and wholly refused at 60 s. That boundary is no longer reachable
+// by such a track, because the run is repaired before place is ever asked to
+// judge it — which is worth a test of its own, since a threshold nobody can
+// reach is a threshold that will be documented long after it stopped applying.
+//
+// The clamp itself is untouched and still guards what it was written for: a
+// single corrupt timestamp with no corroboration behind it, on a track that has
+// placed something for it to be judged against.
+func TestAReturningTrackNeverReachesThePlausibilityClamp(t *testing.T) {
+	for _, c := range []struct{ before, gap time.Duration }{
+		{50 * time.Second, 9 * time.Second},  // 59 s since the anchor: partly refused, once
+		{50 * time.Second, 11 * time.Second}, // 61 s: wholly refused, once
+		{20 * time.Second, 39 * time.Second},
+		{20 * time.Second, 40 * time.Second},
+	} {
+		got := restartFixture{before: c.before, gap: c.gap, after: 60 * time.Second}.run(t)
+		if got.placed != got.sent {
+			t.Errorf("before=%s gap=%s (%s since the anchor): %d of %d returning units were "+
+				"placed; nothing of a repaired track should reach the %s clamp",
+				c.before, c.gap, c.before+c.gap, got.placed, got.sent,
+				defaultPlausibilityTolerance)
+		}
+	}
+}
+
+// jumpFixture is the other half of #233's seam, and the one the live lane
+// caught on its second run: both tracks keep running, and the audio track
+// alone steps its own timeline — a reconnecting feeder that skipped the
+// fragment its last request died in (hack/cmafposter's feeder.run does exactly
+// that, and so does §6.2 item 5's source that does not resend).
+type jumpFixture struct {
+	before, after time.Duration
+
+	// by is how far the audio timeline steps forward at the seam.
+	by time.Duration
+
+	// onVideo puts the same step on the video track instead, which is the
+	// comparison that makes the asymmetry a fact about canBreakAnchor rather
+	// than about audio.
+	onVideo bool
+
+	// originOffset shifts every arrival, which is the only way a test can
+	// choose the Interval's *snap residue*: ADR-0002 snaps the anchor down to
+	// the grid boundary containing the first IDR's arrival, so how far behind
+	// their own arrivals this Interval's units sit is decided by where in a
+	// segment the channel happened to start. It is the accident #233's forward
+	// margin used to hand a step as extra headroom.
+	originOffset time.Duration
+}
+
+// snapResidue is how far behind its own arrivals this fixture's Interval sits:
+// the distance from the first video IDR's arrival down to the grid boundary
+// below it.
+func (f jumpFixture) snapResidue() time.Duration {
+	start := stageEpoch.Add(f.originOffset)
+	const d = 2 * time.Second
+	return time.Duration(start.UnixNano() % int64(d))
+}
+
+// run reports what each track lost and the worst A/V offset the run ever
+// reached: how far an audio unit was placed from where the video track's own
+// units sit, measured on the grid both were placed on.
+func (f jumpFixture) run(t *testing.T) (video, audio int, worstAV time.Duration) {
+	t.Helper()
+	ticks := func(d time.Duration) int64 {
+		return int64(d) * MPEG2TSTimescale / int64(time.Second)
+	}
+	var all []api.MediaUnit
+	for _, tr := range []struct {
+		id    api.TrackID
+		step  int64
+		video bool
+	}{{"v720", videoStep, true}, {"a-main", audioStep, false}} {
+		jump := int64(0)
+		if tr.video == f.onVideo {
+			jump = ticks(f.by)
+		}
+		for pts := int64(0); pts < ticks(f.before+f.after); pts += tr.step {
+			stamp := pts
+			if pts >= ticks(f.before) {
+				stamp += jump
+			}
+			all = append(all, api.MediaUnit{
+				TrackID: tr.id,
+				PTS:     stamp,
+				DTS:     stamp,
+				ArrivalTS: stageEpoch.Add(f.originOffset +
+					time.Duration(pts)*time.Second/time.Duration(MPEG2TSTimescale)),
+				RandomAccess: !tr.video || pts%(2*MPEG2TSTimescale) == 0,
+			})
+		}
+	}
+	for i := 1; i < len(all); i++ {
+		for j := i; j > 0 && all[j].ArrivalTS.Before(all[j-1].ArrivalTS); j-- {
+			all[j], all[j-1] = all[j-1], all[j]
+		}
+	}
+
+	report := &recordingReporter{}
+	options := twoTracks()
+	options.PaceToArrival = true
+	options.Classification = issue233Policy()
+	options.Report = report
+	placed := runStage(t, all, options)
+	for _, refused := range append(report.implausible, report.unanchorable...) {
+		if refused.track == "v720" {
+			video++
+			continue
+		}
+		audio++
+	}
+	worstAV = worstAVOffset(t, placed)
+	return video, audio, worstAV
+}
+
+// worstAVOffset is the furthest the audio track was ever placed from where the
+// video track sits, in wall-clock terms.
+//
+// Both readings are a unit's own distance from its arrival — grid time minus
+// arrival — so their difference is what an A/V gauge would show and does not
+// depend on the two tracks carrying units at the same instants. It is the
+// quantity maxTrackAnchorAVSkew bounds, read off the output rather than off
+// the branch that was supposed to bound it.
+func worstAVOffset(t *testing.T, placed []GridUnit) time.Duration {
+	t.Helper()
+	if len(placed) == 0 {
+		return 0
+	}
+	video, audio := time.Duration(0), time.Duration(0)
+	seen := false
+	worst := time.Duration(0)
+	for _, unit := range placed {
+		if unit.Unit.ArrivalTS.IsZero() {
+			continue
+		}
+		timescale := int64(VideoTimescale)
+		if unit.Unit.TrackID == "a-main" {
+			timescale = AudioTimescale
+		}
+		grid, err := unit.Grid.Track(timescale)
+		if err != nil {
+			t.Fatalf("Track: %v", err)
+		}
+		at := ticksDuration(
+			unit.Anchor.GridTime(unit.Grid, unit.Unit.PTS, grid.Timescale)-
+				unit.Grid.TicksSince(unit.Unit.ArrivalTS, grid.Timescale), grid.Timescale)
+		if unit.Unit.TrackID == "a-main" {
+			audio, seen = at, true
+		} else {
+			video = at
+		}
+		if !seen {
+			continue
+		}
+		if off := video - audio; off > worst || -off > worst {
+			if off < 0 {
+				off = -off
+			}
+			worst = off
+		}
+	}
+	return worst
+}
+
+// TestOneFragmentOfForwardStepOnTheAudioTrackAloneIsAbsorbed is #233's
+// regression gate, and it is the test that inverted.
+//
+// Before the repair, the *same* step cost zero on the track ADR-0002 can
+// anchor from and destroyed the track it cannot — 2560 units over a minute,
+// ten whole evidence buffers, with no end to it while the feed kept sending.
+// Now both cost nothing: the video track re-anchors the channel and the audio
+// track takes a map of its own (reanchorTrack), and the A/V offset that second
+// map introduces is inside maxTrackAnchorAVSkew.
+//
+// Two seconds is one fragment of this grid, and it is over the margin for a
+// reason worth naming: anomalous gives a unit *ahead* of its own arrival the
+// tolerance alone and no segment with it (#198, #186), so the forward margin
+// on this channel is DriftTolerance — 1 s — and one skipped fragment clears it.
+//
+// **The headroom is not exactly 1 s, and that is why this is intermittent.**
+// ADR-0002 snaps an anchor down to the grid boundary containing the anchoring
+// unit's arrival, so every unit of the Interval already sits up to a whole d
+// *behind* its own arrival. A forward step has to spend that residue before it
+// reaches the margin, so what a skipped fragment costs depends on where the
+// channel's anchor happened to snap: measured against this file's stageEpoch,
+// whose residue is 0.6 s, 1.1 s of forward step is absorbed and 2 s is not.
+func TestOneFragmentOfForwardStepOnTheAudioTrackAloneIsAbsorbed(t *testing.T) {
+	const by = 2 * time.Second
+
+	video, audio, worstAV := jumpFixture{before: 20 * time.Second, after: 60 * time.Second,
+		by: by}.run(t)
+	if video != 0 || audio != 0 {
+		t.Errorf("a %s forward step on the audio track alone cost %d video and %d audio units,"+
+			" want none: the channel anchor is not the track's to move, but its own map is",
+			by, video, audio)
+	}
+	if worstAV > maxTrackAnchorAVSkew {
+		t.Errorf("the audio track was placed %v from the video track, past the %v a second"+
+			" anchor may introduce", worstAV, maxTrackAnchorAVSkew)
+	}
+	t.Logf("a %s forward step on the audio track alone cost nothing and left the tracks %v apart",
+		by, worstAV)
+
+	onVideo, alsoAudio, _ := jumpFixture{before: 20 * time.Second, after: 60 * time.Second,
+		by: by, onVideo: true}.run(t)
+	if onVideo != 0 || alsoAudio != 0 {
+		t.Errorf("the same %s step taken by the video track cost %d video and %d audio units;"+
+			" the track that can break the anchor loses nothing", by, onVideo, alsoAudio)
+	}
+}
+
+// TestTheSecondAnchorNeedsNoVideoToBeCorrect is the bound restated after the
+// gate came off, and it is still a bound — it is just not a gate any more.
+//
+// The repair used to require a fresh reading from a placing video track and
+// refuse without one. What made that safe to drop is that the arithmetic stopped
+// needing another track at all: settledDrift restores this track to the offset
+// its own Interval gave it, so the A/V relationship the Interval established is
+// preserved by construction. The bound that remains is the residue check —
+// twenty milliseconds, which is one integer rescale's worth — and it is checked
+// against that same offset.
+//
+// This asserts the part a reader would otherwise have to take on trust: with
+// the video track running and with it absent, the repaired track lands in the
+// same place relative to its own arrivals.
+func TestTheSecondAnchorNeedsNoVideoToBeCorrect(t *testing.T) {
+	withVideo := jumpFixture{before: 20 * time.Second, after: 40 * time.Second,
+		by: 2 * time.Second}
+	video, audio, worstAV := withVideo.run(t)
+	if video != 0 || audio != 0 {
+		t.Fatalf("with the video half running, a 2s step cost %d video and %d audio units",
+			video, audio)
+	}
+	if worstAV > maxTrackAnchorAVSkew {
+		t.Errorf("with the video half running the tracks ended %v apart, past %v",
+			worstAV, maxTrackAnchorAVSkew)
+	}
+
+	// The same track, with no video on the channel at all. The reading that
+	// matters here is its distance from its own arrival, because there is no
+	// video to be measured against — and it is the same small residue.
+	alone := restartFixture{before: 20 * time.Second, gap: 30 * time.Second,
+		after: 60 * time.Second}.run(t)
+	if alone.refusedAudio != 0 || alone.placed != alone.sent {
+		t.Fatalf("with no video the track lost %d units and delivered %d of %d",
+			alone.refusedAudio, alone.placed, alone.sent)
+	}
+	if alone.worstFromEdge > 2*time.Second {
+		t.Errorf("with no video the track was placed %v from its own arrival; the offset it is "+
+			"restored to is its own Interval's, which is the live edge", alone.worstFromEdge)
+	}
+	t.Logf("with video the repaired track sits %v from it; with no video at all it sits %v from "+
+		"its own arrival", worstAV, alone.worstFromEdge)
+}
+
+// TestAForwardStepIsJudgedTheSameWhereverTheAnchorSnapped is repair (b), and it
+// is the half that has nothing to do with audio.
+//
+// anomalous gives a unit ahead of its own arrival the tolerance alone and no
+// segment with it (#198, #186). Measured from zero that is not one rule but a
+// family of them: ADR-0002 snaps an anchor *down*, so the Interval starts up to
+// a whole d behind its own arrivals, and a forward step has to spend that
+// residue before it reaches the margin. The same one-and-a-half-second step was
+// therefore noticed on a channel whose anchor snapped by 0.2 s and silently
+// placed on one whose anchor snapped by 1.8 s — leaving that track a second and
+// a half from the video with no counter, no log line and no repair.
+//
+// Measuring the forward half from the Interval's own offset makes the rule the
+// one its documentation already claimed: a step past DriftTolerance is
+// evidence, wherever the channel started.
+func TestAForwardStepIsJudgedTheSameWhereverTheAnchorSnapped(t *testing.T) {
+	// A step comfortably past the 1 s tolerance and comfortably short of the
+	// segment the old margin could add to it, so that the two rules disagree on
+	// every residue below rather than on a boundary case.
+	const by = 1500 * time.Millisecond
+
+	for _, offset := range []time.Duration{
+		-400 * time.Millisecond, 0, 400 * time.Millisecond, 1200 * time.Millisecond,
+	} {
+		f := jumpFixture{before: 20 * time.Second, after: 40 * time.Second, by: by,
+			originOffset: offset}
+		video, audio, worstAV := f.run(t)
+		if video != 0 || audio != 0 {
+			t.Errorf("snap residue %v: a %v forward step cost %d video and %d audio units",
+				f.snapResidue(), by, video, audio)
+		}
+		if worstAV > maxTrackAnchorAVSkew {
+			t.Errorf("snap residue %v: a %v forward step left the tracks %v apart, past the %v "+
+				"bound — a step past the tolerance is evidence wherever the channel started",
+				f.snapResidue(), by, worstAV, maxTrackAnchorAVSkew)
+		}
+		t.Logf("snap residue %v: a %v forward step left the tracks %v apart",
+			f.snapResidue(), by, worstAV)
+	}
+}
+
+// TestAForwardStepInsideTheToleranceIsStillContent is the other side of the
+// same rule, and it is what stops repair (b) from turning DriftTolerance into
+// a hair trigger: a step the policy says is absorbable is still absorbed, and
+// the track is left where its own timestamps put it rather than being held,
+// judged and re-anchored for a drift the channel chose to allow.
+func TestAForwardStepInsideTheToleranceIsStillContent(t *testing.T) {
+	const by = 900 * time.Millisecond
+
+	f := jumpFixture{before: 20 * time.Second, after: 40 * time.Second, by: by}
+	video, audio, worstAV := f.run(t)
+	if video != 0 || audio != 0 {
+		t.Errorf("a %v step inside the %v tolerance cost %d video and %d audio units",
+			by, issue233Policy().DriftTolerance, video, audio)
+	}
+	if worstAV < by {
+		t.Errorf("a %v step inside the tolerance was repaired to %v apart; a policy that says "+
+			"half a segment of drift is absorbable has to absorb it", by, worstAV)
+	}
+}
+
+// orderingFixture is the interleaving the live seam produced and the unit
+// tests above did not: one track steps its own timeline alone and is given a
+// map of its own, and then the *channel's* anchor is replaced under it.
+//
+// It exists because breakAnchor deliberately throws every per-track override
+// away — an override is an offset from the anchor being replaced — so the
+// question it leaves open is whether the track that was repaired is repaired
+// again, or whether it falls back into the refusing path with its own timeline
+// now twice removed from the channel's.
+type orderingFixture struct {
+	audioStepsAt, videoBreaksAt, total time.Duration
+
+	// by is how far the audio timeline steps at audioStepsAt.
+	by time.Duration
+}
+
+func (f orderingFixture) run(t *testing.T) (sent, placed, refused int, worstAV time.Duration) {
+	t.Helper()
+	ticks := func(d time.Duration) int64 {
+		return int64(d) * MPEG2TSTimescale / int64(time.Second)
+	}
+	var all []api.MediaUnit
+	for _, tr := range []struct {
+		id    api.TrackID
+		step  int64
+		video bool
+	}{{"v720", videoStep, true}, {"a-main", audioStep, false}} {
+		for pts := int64(0); pts < ticks(f.total); pts += tr.step {
+			stamp := pts
+			switch {
+			case !tr.video && pts >= ticks(f.audioStepsAt):
+				stamp += ticks(f.by)
+			case tr.video && pts >= ticks(f.videoBreaksAt):
+				// The video encoder restarts: its timeline begins again at
+				// zero while its arrivals carry on, which is what breaks the
+				// channel anchor.
+				stamp = pts - ticks(f.videoBreaksAt)
+			}
+			all = append(all, api.MediaUnit{
+				TrackID: tr.id, PTS: stamp, DTS: stamp,
+				ArrivalTS: stageEpoch.Add(
+					time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale)),
+				RandomAccess: !tr.video || pts%(2*MPEG2TSTimescale) == 0,
+			})
+			if !tr.video {
+				sent++
+			}
+		}
+	}
+	for i := 1; i < len(all); i++ {
+		for j := i; j > 0 && all[j].ArrivalTS.Before(all[j-1].ArrivalTS); j-- {
+			all[j], all[j-1] = all[j-1], all[j]
+		}
+	}
+
+	report := &recordingReporter{}
+	options := twoTracks()
+	options.PaceToArrival = true
+	options.Classification = issue233Policy()
+	options.Report = report
+	out := runStage(t, all, options)
+	for _, unit := range out {
+		if unit.Unit.TrackID == "a-main" {
+			placed++
+		}
+	}
+	refused = len(report.implausible) + len(report.unanchorable)
+	return sent, placed, refused, worstAVOffset(t, out)
+}
+
+// TestAChannelReanchorUnderARepairedTrackRepairsItAgain is the ordering the
+// live run put the question to, written down.
+//
+// breakAnchor throws every per-track override away, which is right — an
+// override is an offset from the anchor being replaced, and one measured
+// against an abandoned anchor means nothing. What that leaves to prove is that
+// the track it was repairing does not fall back into the refusing path: its own
+// timeline is now two steps from the channel's, and nothing about the new
+// channel anchor describes it.
+func TestAChannelReanchorUnderARepairedTrackRepairsItAgain(t *testing.T) {
+	sent, placed, refused, worstAV := orderingFixture{
+		audioStepsAt: 20 * time.Second, videoBreaksAt: 40 * time.Second,
+		total: 80 * time.Second, by: 2 * time.Second,
+	}.run(t)
+
+	if refused != 0 {
+		t.Errorf("a channel re-anchor under a repaired track cost it %d units; the override is "+
+			"thrown away with the anchor it was measured against and has to be re-established",
+			refused)
+	}
+	if placed != sent {
+		t.Errorf("the audio track delivered %d of the %d units it sent across a step of its own "+
+			"and a channel re-anchor over it", placed, sent)
+	}
+	if worstAV > maxTrackAnchorAVSkew {
+		t.Errorf("the tracks ended %v apart, past the %v a second anchor may introduce",
+			worstAV, maxTrackAnchorAVSkew)
+	}
+	t.Logf("the audio track stepped alone, the channel re-anchored over it, and the track kept "+
+		"all %d of its units %v from the video", placed, worstAV)
+}
+
+// TestARepairedTrackIsRepairedAgainWhenItsVideoIsGone is the live seam's own
+// shape, and it is the case the gate used to refuse.
+//
+// A track steps its own timeline and is repaired; the video half then goes away
+// entirely — which on a live channel is the filler taking over, invisible to
+// this stage, because a filled segment is synthesised below it. A further step
+// of the track's own is repaired just the same, because what it is restored to
+// is its own offset and not a reading from a track that is no longer there.
+func TestARepairedTrackIsRepairedAgainWhenItsVideoIsGone(t *testing.T) {
+	// The control: the video half runs throughout, so the two cases differ in
+	// one fact and not two.
+	withVideo := orderingFixture{audioStepsAt: 20 * time.Second,
+		videoBreaksAt: time.Hour, total: 60 * time.Second, by: 2 * time.Second}
+	sent, placed, refused, _ := withVideo.run(t)
+	if refused != 0 || placed != sent {
+		t.Fatalf("with the video half running the audio step cost %d units and delivered %d of %d",
+			refused, placed, sent)
+	}
+
+	alone := restartFixture{before: 20 * time.Second, gap: 10 * time.Second,
+		after: 60 * time.Second}.run(t)
+	if alone.refusedAudio != 0 {
+		t.Errorf("with no video placing, the track's own step cost it %d units; the offset it is "+
+			"restored to is its own and needs no other track", alone.refusedAudio)
+	}
+	if alone.placed != alone.sent {
+		t.Errorf("with no video placing the track delivered %d of the %d units it sent",
+			alone.placed, alone.sent)
+	}
+}
+
+// perFragmentArrival is the arrival model every other fixture in this file does
+// not have, and the one the live seam actually runs on.
+//
+// A receiver that delivers whole CMAF fragments learns one arrival instant per
+// fragment and stamps every sample of it with that instant (internal/ingest's
+// CMAF-Ingest door). So a drift reading — grid time minus arrival — is not a
+// number, it is a sawtooth: at its peak on a fragment's first sample and a
+// whole fragment lower on its last.
+//
+// Every fixture above stamps each sample with its own arrival, which is what an
+// MPEG-2 transport stream gives and what makes drift a flat line. That is why
+// they could not see #233's repair mis-phasing itself: it compared a reading
+// taken at one phase of that sawtooth with one taken at another.
+type perFragmentArrival struct {
+	stepAt, by, total time.Duration
+}
+
+func (f perFragmentArrival) run(t *testing.T) (sent, placed, refused int, worstAV time.Duration) {
+	t.Helper()
+	ticks := func(d time.Duration) int64 {
+		return int64(d) * MPEG2TSTimescale / int64(time.Second)
+	}
+	const fragment = 2 * time.Second
+	var all []api.MediaUnit
+	for _, tr := range []struct {
+		id    api.TrackID
+		step  int64
+		video bool
+	}{{"v720", videoStep, true}, {"a-main", audioStep, false}} {
+		for pts := int64(0); pts < ticks(f.total); pts += tr.step {
+			stamp := pts
+			if !tr.video && pts >= ticks(f.stepAt) {
+				stamp += ticks(f.by)
+			}
+			// The whole fragment lands when its last sample does.
+			delivered := (pts/ticks(fragment) + 1) * ticks(fragment)
+			all = append(all, api.MediaUnit{
+				TrackID: tr.id, PTS: stamp, DTS: stamp,
+				ArrivalTS: stageEpoch.Add(
+					time.Duration(delivered) * time.Second / time.Duration(MPEG2TSTimescale)),
+				RandomAccess: !tr.video || pts%ticks(fragment) == 0,
+			})
+			if !tr.video {
+				sent++
+			}
+		}
+	}
+	for i := 1; i < len(all); i++ {
+		for j := i; j > 0 && all[j].ArrivalTS.Before(all[j-1].ArrivalTS); j-- {
+			all[j], all[j-1] = all[j-1], all[j]
+		}
+	}
+	report := &recordingReporter{}
+	options := twoTracks()
+	options.PaceToArrival = true
+	options.Classification = issue233Policy()
+	options.Report = report
+	out := runStage(t, all, options)
+	for _, unit := range out {
+		if unit.Unit.TrackID == "a-main" {
+			placed++
+		}
+	}
+	return sent, placed, len(report.implausible) + len(report.unanchorable), worstAVOffset(t, out)
+}
+
+// TestTheRepairCostsNoAlignmentWhenArrivalIsStampedPerFragment is the unit-level
+// counterpart of the live run that caught this.
+//
+// The claim is a *comparison* and it has to be: on this arrival model the A/V
+// reading is never near zero, because a whole fragment's samples share one
+// arrival and the reading sawtooths across the fragment whatever the stage
+// does. So the question is not what the number is, it is whether the repair
+// changed it — and it must not, because a track put back on its own offset is
+// a track that has not moved relative to anything.
+//
+// Measured before the phase fix: the control read 1.9947 s and the repaired run
+// 2.5947 s, six hundred milliseconds of misalignment introduced by the repair
+// itself, which the live lane then read as 2.042 s of A/V drift on a channel
+// whose baseline was 2 s.
+func TestTheRepairCostsNoAlignmentWhenArrivalIsStampedPerFragment(t *testing.T) {
+	const total = 60 * time.Second
+
+	// The control: the same feed with no step at all, so what differs between
+	// the two runs is one fact.
+	_, quietPlaced, quietRefused, quiet := perFragmentArrival{
+		stepAt: 20 * time.Second, by: 0, total: total}.run(t)
+	if quietRefused != 0 {
+		t.Fatalf("the control feed lost %d units without stepping anything", quietRefused)
+	}
+
+	sent, placed, refused, repaired := perFragmentArrival{
+		stepAt: 20 * time.Second, by: 2 * time.Second, total: total}.run(t)
+	if refused != 0 {
+		t.Errorf("a one-fragment step cost the track %d units on a receiver that stamps arrival "+
+			"per fragment", refused)
+	}
+	if placed < quietPlaced-1 {
+		t.Errorf("the repaired track delivered %d units against the control's %d, of %d sent",
+			placed, quietPlaced, sent)
+	}
+	if repaired != quiet {
+		t.Errorf("the repair moved the A/V reading from %v to %v; a track put back on its own "+
+			"offset has not moved relative to anything, and a difference here is the repair "+
+			"mis-phasing itself against a sawtooth (#233)", quiet, repaired)
+	}
+	t.Logf("a one-fragment step cost nothing and left the A/V reading at the control's %v", repaired)
+}
+
+// --- #73's second route, found by a lane that only fails sometimes ----------
+
+// periodicOutage is the shape the hysteresis lane feeds a channel: a free
+// running encoder the node hears for two seconds in every eight, because a tap
+// is cut for six and restored for two, three times over.
+//
+// The surviving random-access points are therefore exactly one period apart,
+// every cycle, by construction — which is #73 exactly: "a 6 s off / 2 s on
+// relay put the surviving IDRs 8 s apart, twice, and locked that as an 8 s
+// GOP", and GOPDividesSegment then fails the channel permanently against a 2 s
+// grid.
+type periodicOutage struct {
+	on, off, gop, run time.Duration
+
+	// flagged says the demux reported the transport break on the first unit
+	// after each gap, which is what #73's original fix relies on.
+	flagged bool
+}
+
+func (f periodicOutage) cadence(t *testing.T) (gop time.Duration, steps int) {
+	t.Helper()
+	ticks := func(d time.Duration) int64 {
+		return int64(d) * MPEG2TSTimescale / int64(time.Second)
+	}
+	options := videoOnly()
+	s, err := newStage(options)
+	if err != nil {
+		t.Fatalf("newStage: %v", err)
+	}
+	s.options.SourceTimescale = MPEG2TSTimescale
+
+	period := f.on + f.off
+	gapped := false
+	for pts := int64(0); pts < ticks(f.run); pts += videoStep {
+		if time.Duration(pts)*time.Second/time.Duration(MPEG2TSTimescale)%period >= f.on {
+			// The tap is cut: the encoder produced this frame and the node
+			// never saw it.
+			gapped = true
+			continue
+		}
+		unit := api.MediaUnit{
+			TrackID: "v720", PTS: pts, DTS: pts,
+			ArrivalTS: stageEpoch.Add(
+				time.Duration(pts) * time.Second / time.Duration(MPEG2TSTimescale)),
+			RandomAccess:  pts%ticks(f.gop) == 0,
+			Discontinuity: gapped && f.flagged,
+		}
+		gapped = false
+		s.observeGOP(unit)
+	}
+	c := s.cadences["v720"]
+	return ticksDuration(c.gop, s.options.Timescale), c.steps
+}
+
+// TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence is the regression test
+// that would have caught this without a six-branch merge, and the reason it did
+// not exist is the finding.
+//
+// #73's fix is `torn`, set from the demux's discontinuity flag — and over
+// MPEG-2 transport stream that flag comes from a **four-bit** continuity
+// counter. A cut that loses a multiple of sixteen payload packets on a PID
+// advances the counter exactly as an unbroken stream would, so the break is
+// invisible and the outage's period is measured as the encoder's cadence.
+//
+// It is not a rare corner. Instrumented on the hysteresis lane's own cuts on
+// 2026-09-21: the break was detected on three of three cuts for every PSI and
+// audio PID, and on **one of three** for the video PID that decides the check —
+// so two consecutive misses, which is all it takes, are an ordinary outcome.
+// That is why the lane failed twice and then passed six times on the same tree,
+// and why it was attributed to whichever change happened to be under test.
+//
+// The unflagged half of this test fails before the fix and is the whole point of
+// it; the flagged half pins #73's original defence so that neither can be
+// removed believing the other covers it.
+func TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence(t *testing.T) {
+	for _, flagged := range []bool{true, false} {
+		f := periodicOutage{on: 2 * time.Second, off: 6 * time.Second,
+			gop: 2 * time.Second, run: 80 * time.Second, flagged: flagged}
+		gop, steps := f.cadence(t)
+		if gop != 0 {
+			t.Errorf("a %s-on %s-off relay with the break flagged=%t locked a %s cadence over %d "+
+				"steps; the period of an outage is not an encoder's GOP (#73)",
+				f.on, f.off, flagged, gop, steps)
+		}
+	}
+}
+
+// TestAnUninterruptedFeedStillLocksItsCadence is the other side, and it is what
+// stops the arrival-gap half of the defence from being a rule that never lets a
+// cadence lock at all: the same encoder, heard continuously, locks the GOP it
+// actually has.
+func TestAnUninterruptedFeedStillLocksItsCadence(t *testing.T) {
+	// on == run, so the tap is never cut.
+	f := periodicOutage{on: time.Hour, off: 6 * time.Second,
+		gop: 2 * time.Second, run: 20 * time.Second}
+	gop, steps := f.cadence(t)
+	if gop != 2*time.Second {
+		t.Errorf("an uninterrupted feed with a %s GOP locked %s over %d steps", f.gop, gop, steps)
+	}
+}

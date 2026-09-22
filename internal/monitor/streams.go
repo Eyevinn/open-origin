@@ -204,10 +204,14 @@ type inputState struct {
 	// key are #SecretRefs that never reach the Address this renders (OPS-5).
 	Endpoint string `json:"endpoint,omitempty"`
 
-	// TimelineInherited says the input carries its own timeline rather than one
-	// this node estimates from arrival (ING-14). It is always stated rather than
-	// omitted when false, because false is the answer for four of the five
-	// transports and an absent field would read as "not known".
+	// TimelineInherited says this node reads the input's grid position from the
+	// media's own timestamps rather than estimating one from arrival (ING-14).
+	// It is the channel's declared anchor and not the input's transport: a
+	// cmaf-ingest input on a channel that declared no anchorSource reads false
+	// here, because its timing stage estimates the grid like every other
+	// channel on the default anchor (#248). It is always stated rather than
+	// omitted when false, because false is that default and an absent field
+	// would read as "not known".
 	TimelineInherited bool `json:"timeline_inherited"`
 
 	// The arrival reading, absent for an input that has no meter or has not yet

@@ -72,7 +72,7 @@ not exist is a 404 an operator has to read to learn nothing.
     {{- range .Channel.Inputs}}
       <tr{{if .Metered}}{{if .Stale}} class="stale"{{end}}{{end}}>
         <td>{{.Name}}</td>
-        <td>{{.Transport}}{{if .TimelineInherited}} <span class="never">own timeline</span>{{end}}</td>
+        <td>{{.Transport}}{{if .TimelineInherited}} <span class="never">inherited timeline</span>{{end}}</td>
         <td><code>{{.Endpoint}}</code></td>
         {{- if .Metered}}
         <td class="n">{{bitrate .BitsPerSecond}}</td>

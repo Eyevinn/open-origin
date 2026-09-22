@@ -37,7 +37,7 @@ listeners: {
 		readHeaderTimeout: "10s"
 		readTimeout:       "30s"
 		writeTimeout:      "0s"
-		idleTimeout:       "120s"
+		idleTimeout:       "5s"
 		limits: {
 			connections:       8
 			attemptsPerMinute: 30
@@ -45,16 +45,17 @@ listeners: {
 		}
 	}
 	cmafIngest: {
-		auth: {
-			mode: "bearer"
-			credentialRef: file: "/run/secrets/cmaf-token"
-		}
 		host:              "10.0.0.3"
 		port:              9000
 		readHeaderTimeout: "10s"
 		readTimeout:       "30s"
-		writeTimeout:      "0s"
-		idleTimeout:       "120s"
+		sourceIdleTimeout: "8s"
+		auth: {
+			mode: "bearer"
+			credentialRef: file: "/run/secrets/cmaf-token"
+		}
+		writeTimeout: "0s"
+		idleTimeout:  "120s"
 		limits: {
 			connections:       0
 			attemptsPerMinute: 0

@@ -46,6 +46,19 @@ type Reporter interface {
 	// the store's high-water mark for the life of the Configuration.
 	PTSImplausible(track api.TrackID, seg int64)
 
+	// UnitsUnanchorable reports a unit of a *corroborated* timeline shift this
+	// stage would not act on, because the track it arrived on cannot break the
+	// channel anchor and could not be given an anchor of its own either.
+	//
+	// It is not PTSImplausible and the difference is the whole reason it exists
+	// (#233). That counter says the timestamps disagree with when they arrived,
+	// which is a fact about the feed. This one says the timestamps agree with
+	// each other, ADR-0008 judged them a real continuing shift, and this node
+	// dropped the media anyway — a fact about the node. An operator who reads
+	// the two as one series is told to go and look at an encoder that is
+	// working.
+	UnitsUnanchorable(track api.TrackID, seg int64)
+
 	// IngestClockSkew reports signed PTS-derived grid time minus arrival time.
 	IngestClockSkew(track api.TrackID, skew time.Duration)
 
@@ -526,6 +539,50 @@ type stage struct {
 	// merely early or late — see anomalous.
 	lastPlaced map[api.TrackID]int64
 
+	// intervalDrift is, per track, the drift of the *first* unit that track
+	// placed under the anchor now in force, in that track's own timescale.
+	//
+	// It is the systematic offset ADR-0002's snap hands the whole Interval:
+	// the anchor is snapped *down* to the grid boundary containing the
+	// anchoring unit's arrival, so every unit of the Interval sits up to a
+	// whole d behind its own arrival, uniformly and by design, and each track
+	// carries its own share of it because the mux gives one track a different
+	// arrival latency from another.
+	//
+	// It is written once per track per anchor and never updated, which is what
+	// separates it from a running average of drift: what anomalous needs is the
+	// offset this Interval *started* with, so that a forward step is measured
+	// from where the Interval sits rather than from zero (#233). A baseline
+	// that tracked the latest reading would move with a drifting clock and the
+	// forward arm would never fire at all, which is #169's cadence removed.
+	intervalDrift map[api.TrackID]int64
+
+	// trackAnchors are per-track overrides of the channel anchor: the map from
+	// one track's timestamps onto the grid, when that track's own timeline has
+	// moved and the channel's has not.
+	//
+	// **Why a second anchor exists at all.** ADR-0002 anchors on a GOP-start
+	// IDR, so canBreakAnchor will not act on a run from a track that has none:
+	// an audio run that corroborates is real evidence, but it is not evidence
+	// this stage can act on channel-wide. Until #233 the only other answer was
+	// to refuse the run, which is right for one leg of a ladder — that leg
+	// recovers when its own timestamps come back — and wrong for audio, which
+	// has no such recovery: nothing will ever re-anchor for it, so the track
+	// was destroyed maxSuspect units at a time for as long as it kept sending.
+	//
+	// A per-track anchor is the answer that leaves both ADRs intact. The
+	// channel anchor does not move, so ADR-0012's blast radius is untouched and
+	// no rendition that still agrees with the grid is disturbed; no Interval is
+	// opened, so ADR-0002's "an Interval starts on a random-access point" is
+	// not weakened; and the grid never bends, which is TIME-1. What moves is
+	// one track's map onto it, which is the smallest thing that can fix the
+	// track.
+	//
+	// It is cleared whenever the channel anchor is replaced: an override is an
+	// offset *from* the anchor in force, and one measured against an abandoned
+	// anchor means nothing. See breakAnchor.
+	trackAnchors map[api.TrackID]Anchor
+
 	// abandoned is lastPlaced as it stood when the most recent break replaced the
 	// anchor: per track, the last source timestamp the *closed* Interval placed.
 	// abandonedAnchor is the anchor that placed it. Together they are what tells
@@ -737,12 +794,45 @@ func (s *stage) estimating() bool { return !s.options.InheritedTimeline }
 // are held and replayed exactly as they are on the other path.
 func (s *stage) placing() bool { return s.built && s.anchored }
 
+// anchorFor is the map from one track's timestamps onto the grid: the channel
+// anchor, or this track's own override where it has one (trackAnchors).
+//
+// Every site that turns a timestamp into a grid position reads this rather than
+// s.anchor, and that is the whole of the second anchor's reach — place, drift,
+// stranded and refuse. The channel anchor is still what breakAnchor replaces
+// and what an Interval boundary publishes, because those are channel-level acts
+// and an override is not one.
+func (s *stage) anchorFor(track api.TrackID) Anchor {
+	if anchor, overridden := s.trackAnchors[track]; overridden {
+		return anchor
+	}
+	return s.anchor
+}
+
 // forward places one unit and sends whatever that made emittable. It reports false
 // when the context ended mid-send, which is the only way it stops early.
-// log states one of this stage's two encoder facts. It is a method rather than
-// a bare field read so that every site spells the package prefix once.
+// log states one of this stage's encoder facts — something an operator has to
+// be told and no counter can carry, because the numbers in it are rationals and
+// durations rather than a series (MON-12). It is a method rather than a bare
+// field read so that every site spells the package prefix once.
 func (s *stage) log(message string, args ...any) {
 	s.options.Logger.Warn(message, args...)
+}
+
+// note states something this stage *did* successfully, at INFO.
+//
+// The level is the whole difference and it is not cosmetic. A WARN line is a
+// standing claim that a human should look at the channel, and every live
+// scenario's teardown sweep reads the node's WARN lines as findings unless the
+// scenario declared them by name. A per-track anchor is an ordinary, successful
+// absorption — it happens on any encoder restart where the audio half
+// corroborates before the video half does — so logging it at WARN would put a
+// line nobody should act on into every outage lane in the suite and into every
+// operator's alerting, for the one event that means the node handled it. What
+// an operator is warned about here is the *refusal*, and that has a counter and
+// an alert of its own (fluxpackr_units_unanchorable_total, runbook A26).
+func (s *stage) note(message string, args ...any) {
+	s.options.Logger.Info(message, args...)
 }
 
 // fault reports a stop the stage chose, for the callers that told it how.
@@ -1118,6 +1208,28 @@ func (s *stage) inherit(unit api.MediaUnit) {
 	s.anchor = anchor
 }
 
+// maxArrivalGap is how long a track may deliver nothing before the run across
+// that silence stops being evidence about its encoder's cadence.
+//
+// One segment, and it is the grid's own d rather than a constant because what
+// it has to separate is "this track is delivering" from "this track is not". A
+// video track on air delivers at the frame rate — 40 ms apart at 25 fps — and
+// an audio track more often still, so a whole segment of silence is one to two
+// orders of magnitude past anything a healthy feed does, while every outage
+// worth calling one passes it inside one position. A capture replayed at socket
+// speed arrives *faster* than real time, so the bound is slack there rather than
+// tight (TestABurstDeliveredFeedIsNotADiscontinuity).
+//
+// It is read off the *declaration* and not off the built grid, so it applies
+// from the first unit. observeGOP runs during the held phase too — a stage
+// estimating its rate is still measuring a cadence, and an outage that lands
+// before the first grid is built would otherwise lock its own period with
+// nothing to stop it. newStage refuses a non-positive SegmentDuration, so this
+// is always a real bound.
+func (s *stage) maxArrivalGap() time.Duration {
+	return ticksDuration(s.options.SegmentDuration, s.options.Timescale)
+}
+
 // maxGOPSteps bounds how long the stage keeps looking for two agreeing IDR
 // cadences. Past this many random-access points a feed whose cadence never repeats
 // has no cadence to divide d by, and the check that would have used it stays quiet
@@ -1138,10 +1250,38 @@ type cadence struct {
 	step       int64
 	steps      int
 
-	// torn is set when the demux reported a transport break since the last
-	// random-access point, so the step to the next one spans frames that never
-	// arrived and measures the outage rather than the encoder (#73).
+	// torn is set when the step to the next random-access point spans frames
+	// that never arrived, so it measures the outage rather than the encoder
+	// (#73). Two things set it: the demux reporting a transport break, and a
+	// gap in this track's own arrivals — see lastArrival.
 	torn bool
+
+	// lastArrival is when this track last delivered anything, and it is the
+	// second half of #73's defence.
+	//
+	// **Why the demux's flag is not enough.** Over MPEG-2 transport stream that
+	// flag comes from the continuity counter, which is four bits: a cut that
+	// loses a multiple of sixteen payload packets on a PID advances the counter
+	// exactly as an unbroken stream would, and the break is invisible. It is not
+	// a rare corner either — measured on the hysteresis lane's own 6 s cuts, the
+	// break was seen on three of three cuts for every PSI and audio PID and on
+	// **one of three** for the video PID that decides this check, twice in one
+	// run. Two consecutive misses lock the outage's period as the cadence, and
+	// since the lane's period is 8 s against a 2 s grid, GOPDividesSegment then
+	// fails the channel permanently. That is #73 reaching the same end by a
+	// route its own fix does not cover.
+	//
+	// **Why an arrival gap is the right second signal, when PTS alone is not.**
+	// A free-running encoder that the node stopped hearing for six seconds hands
+	// back an 8 s PTS step, and an encoder that genuinely emits an IDR every
+	// eight seconds hands back the same 8 s step: the two are indistinguishable
+	// from timestamps. They are not indistinguishable from *arrivals*. In the
+	// second case units keep arriving throughout at the frame rate; in the first
+	// nothing arrives at all for six seconds, because the media that would have
+	// arrived is the media that was lost. So a gap in a track's own arrivals is
+	// exactly the evidence the timestamps cannot carry, and it is available on
+	// every transport rather than only on the ones with a continuity counter.
+	lastArrival time.Time
 
 	// gop is the locked cadence in the grid's timescale, or 0.
 	gop int64
@@ -1181,6 +1321,14 @@ func (s *stage) observeGOP(unit api.MediaUnit) {
 	}
 	if unit.Discontinuity {
 		c.torn = true
+	}
+	// A gap in this track's own arrivals is media that never came, whatever the
+	// transport said about it — see cadence.lastArrival.
+	if !unit.ArrivalTS.IsZero() {
+		if !c.lastArrival.IsZero() && unit.ArrivalTS.Sub(c.lastArrival) > s.maxArrivalGap() {
+			c.torn = true
+		}
+		c.lastArrival = unit.ArrivalTS
 	}
 	if !unit.RandomAccess {
 		return
@@ -1306,9 +1454,13 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 // re-anchor, waiting for a verdict ADR-0002's video-anchoring can never give it.
 //
 // The demux's flag substitutes for the step and not for the drift. It is a
-// transport fact — a signalled PCR discontinuity or a continuity-counter break —
-// and ordinary datagram loss raises it on a feed whose timestamps never moved, so
-// on its own it must not hold a unit up at all.
+// transport fact — a signalled PCR discontinuity, a continuity-counter break, or
+// a gap in the input's own arrivals (#252) — and ordinary datagram loss raises it
+// on a feed whose timestamps never moved, so on its own it must not hold a unit
+// up at all. The third source raises it *more often* than the counter alone did,
+// on exactly the losses the counter's four bits could not see, and this arm is
+// why that costs nothing here: a torn unit whose timing is intact still agrees
+// with the anchor, so it is placed (TestATransportFlagWithIntactTimingIsConcealed).
 //
 // A measured slope past the correctable band substitutes for the step as well,
 // and that is the one case where the drift half stands alone (#169). A steady
@@ -1379,6 +1531,20 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// anchor in force at *minus the whole run so far*, seconds to hours out, not
 	// one segment.
 	//
+	// The forward half is measured from where this Interval's own units sit and
+	// not from zero, which is #233's half of this rule. The snap that makes the
+	// argument above also gives every unit of the Interval up to a whole d of
+	// negative offset, so a margin read from zero hands a forward step that
+	// residue as extra headroom: the same one-segment step destroys a track on
+	// a channel whose anchor snapped by 0.6 s and is absorbed on one whose
+	// anchor snapped by 1.4 s, which is a coin flip rather than a rule.
+	// intervalDrift is that residue, recorded once per track per anchor, so
+	// what the tolerance bounds is the step the track *took* rather than the
+	// step plus an accident of where the channel started. It cannot reopen
+	// #186: that unit was a retired encoder's audio mapped through an anchor it
+	// was never numbered on, and measuring its excursion from the live
+	// Interval's offset makes it larger, not smaller.
+	//
 	// That argument is one-sided and so is the margin (#198). The snap rounds an
 	// anchor *down*, so the offset it hands the Interval is negative: it explains a
 	// unit sitting behind its own arrival and it cannot put one ahead. Nor could
@@ -1406,8 +1572,9 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 		return false
 	}
 	margin := trackGrid.SegmentDuration + TicksIn(tolerance, trackGrid.Timescale)
-	if drift > 0 && !s.clockPastCorrection() {
-		margin = TicksIn(tolerance, trackGrid.Timescale)
+	if forward := drift - s.intervalDrift[unit.TrackID]; forward > 0 &&
+		!s.clockPastCorrection() {
+		return forward > TicksIn(tolerance, trackGrid.Timescale)
 	}
 	return magnitude(drift) > margin
 }
@@ -1480,7 +1647,7 @@ func (s *stage) drift(unit api.MediaUnit, trackGrid TrackGrid) (int64, bool) {
 		return 0, false
 	}
 
-	gridTime := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
+	gridTime := s.anchorFor(unit.TrackID).GridTime(s.grid, unit.PTS, trackGrid.Timescale)
 	return gridTime - s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale), true
 }
 
@@ -2103,6 +2270,14 @@ func (s *stage) hold(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 		return s.release(ctx, s.take(unit.TrackID), noBoundary, out)
 	case VerdictReanchored, VerdictReconfigured:
 		if !s.canBreakAnchor(unit.TrackID) {
+			// The channel anchor is not this run's to move — but the track's
+			// own map onto the grid may be (#233).
+			if s.reanchorTrack(ctx, unit.TrackID, out) {
+				return true
+			}
+			if ctx.Err() != nil {
+				return false
+			}
 			run.refused = true
 			break
 		}
@@ -2179,8 +2354,8 @@ func (s *stage) refuse(run []api.MediaUnit) {
 		if !known {
 			continue
 		}
-		gridTime := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
-		s.options.Report.PTSImplausible(unit.TrackID, trackGrid.Segment(gridTime))
+		gridTime := s.anchorFor(unit.TrackID).GridTime(s.grid, unit.PTS, trackGrid.Timescale)
+		s.options.Report.UnitsUnanchorable(unit.TrackID, trackGrid.Segment(gridTime))
 	}
 }
 
@@ -2234,6 +2409,212 @@ func (s *stage) canBreakAnchor(track api.TrackID) bool {
 func (s *stage) reanchor(ctx context.Context, track api.TrackID, out chan<- GridUnit) bool {
 	return s.breakAnchor(ctx, track, s.grid, s.tracks, reanchorBoundary, out)
 }
+
+// reanchorTrack gives one track a map of its own onto the grid, for a
+// corroborated run the channel anchor may not be moved for (#233).
+//
+// **What it is for.** canBreakAnchor answers false for every track without a
+// GOP-start IDR, which is every audio track there has ever been. Before this,
+// the only other answer was refuse: the run is held to maxSuspect and every
+// unit of it dropped and counted. For one leg of a ladder that is right and
+// ADR-0012 says why — the leg recovers when its own timestamps come back. For
+// audio it is not right and never was, because "when its own timestamps come
+// back" describes nothing an audio track can do: nothing will re-anchor for it,
+// so the track is destroyed 256 units at a time for as long as it keeps
+// sending. Measured on a live CMAF-Ingest channel whose audio feeder skipped
+// one fragment on a reconnect: 4352 units, seventeen whole buffers, with the
+// video half untouched and the channel LIVE throughout.
+//
+// **What it moves and what it does not.** One entry in trackAnchors. The
+// channel anchor stays, so no rendition that still agrees with the grid is
+// disturbed (ADR-0012); the grid stays, so availabilityStartTime cannot move
+// (TIME-1); and the run is released with no boundary, so no Interval opens on a
+// track that has no random-access point to open one at (ADR-0002). Nothing is
+// published about it but a log line: an Interval boundary would be a lie and
+// fluxpackr_reanchors_total counts channel-level acts, which this is not.
+//
+// **How A/V survives a second anchor.** The override is not derived from this
+// track's own arrivals — that would snap it to a grid boundary up to a whole d
+// away from where the pictures are — nor from another track's reading, which
+// was the first attempt and is the phase mistake settledDrift's comment below
+// describes. It is derived from the offset *this Interval established for this
+// track*, so the track is put back exactly where it was before its own timeline
+// moved. A track that has not moved relative to anything cannot have moved
+// relative to the video, and that holds whether or not a video track is
+// currently placing.
+//
+// That last clause is the whole of what #233's second wave changed. The repair
+// used to require a fresh video reading to sync to and refused without one, so
+// an audio track returning onto a channel whose video had also gone was still
+// destroyed maxSuspect units at a time. With the arithmetic phase-consistent
+// that condition was conservatism rather than correctness, and it cost more
+// than it bought: the node held real audio it would not place, so the channel
+// reported FILLER — whole loss — while it had one of its two tracks in hand.
+// The track is now placed, the channel reports DEGRADED, and the absolute A/V
+// guarantee is given up only for the span where there is no video to be in sync
+// with. When video returns it breaks the channel anchor, which clears every
+// override, and both tracks are re-established together.
+//
+// There is deliberately no bound on how far the override may shift the track.
+// What licenses a shift is corroboration, exactly as it licenses a video
+// re-anchor: classify has already seen Debounce units whose steps agree, which
+// is the one thing a corrupt timestamp essentially never reproduces. A
+// magnitude bound here would refuse a genuine audio restart for being large
+// while admitting a small corruption, which is the wrong way round.
+//
+// It reports false when the run cannot be acted on, and the caller then holds
+// it exactly as it did before.
+func (s *stage) reanchorTrack(ctx context.Context, track api.TrackID, out chan<- GridUnit) bool {
+	if s.options.Tracks[track].Video {
+		// A video track that cannot break the anchor is ADR-0012's leg of a
+		// ladder, and its answer is refusal by design: giving it a map of its
+		// own would let one rendition number itself against a timeline the
+		// others are not on, which is the cross-rendition tear the blast-radius
+		// rule exists to prevent.
+		return false
+	}
+	trackGrid, known := s.tracks[track]
+	if !known {
+		return false
+	}
+	run := s.suspect[track].held
+	if len(run) == 0 {
+		return false
+	}
+	first := run[0]
+
+	drift, judgeable := s.drift(first, trackGrid)
+	if !judgeable {
+		return false
+	}
+	settled, anchored := s.settledDrift(track, trackGrid)
+	if !anchored {
+		return false
+	}
+	// The shift is how far this track has moved from *its own* offset under the
+	// anchor in force — the same reading, on the same track, at the same phase.
+	//
+	// **Phase is the whole of why this is not measured against the video's
+	// drift, which is what it used to be.** A drift reading is grid time minus
+	// arrival, and a receiver that delivers whole fragments stamps every sample
+	// of one with the instant that fragment was read (internal/ingest's
+	// CMAF-Ingest door does exactly this), so the reading sawtooths across a
+	// whole fragment: it is at its peak on a fragment's first sample and a
+	// segment lower on its last. The unit opening a run is always a fragment's
+	// first sample; the most recently placed *video* unit is at whatever phase
+	// the interleaving left it. Subtracting the second from the first mixed two
+	// phases of the same sawtooth and put up to a whole fragment of error into
+	// the shift — measured on a live CMAF-Ingest channel as 0.6 s of A/V error
+	// introduced by the repair itself.
+	//
+	// Both readings here are this track's own first-of-fragment samples, so the
+	// sawtooth cancels exactly, and what is left is the step the track took.
+	// A/V is preserved because the offsets the Interval began with were
+	// established together, under one anchor, and this puts the track back on
+	// the one it started with — which is also why intervalDrift is cleared
+	// whenever that anchor is replaced.
+	base := s.anchorFor(track)
+	shift := drift - settled
+	if shift == 0 {
+		return false
+	}
+	override := Anchor{
+		PTS:       base.PTS + Rescale(shift, trackGrid.Timescale, base.Timescale),
+		Timescale: base.Timescale,
+		At:        base.At,
+	}
+
+	// And the bound is checked against the anchor that was built rather than
+	// assumed from the arithmetic that built it: Rescale is integer, the two
+	// timescales need not divide, and a residue that survived into the override
+	// is exactly the A/V offset this must not introduce.
+	if s.trackAnchors == nil {
+		s.trackAnchors = map[api.TrackID]Anchor{}
+	}
+	was, overridden := s.trackAnchors[track]
+	s.trackAnchors[track] = override
+	if placed, still := s.drift(first, trackGrid); !still ||
+		magnitude(placed-settled) > TicksIn(maxTrackAnchorAVSkew, trackGrid.Timescale) {
+		if overridden {
+			s.trackAnchors[track] = was
+		} else {
+			delete(s.trackAnchors, track)
+		}
+		return false
+	}
+
+	// The track's memory of the timeline it was on goes with the map that
+	// placed it, for breakAnchor's reasons: a step measured against the
+	// abandoned numbering can never resolve, and a skew window and an Interval
+	// offset are both readings taken under the anchor they were measured on.
+	delete(s.lastPlaced, track)
+	delete(s.intervalDrift, track)
+	delete(s.skews, track)
+
+	s.note("timing: a track's own timeline moved and the channel's did not, so the track takes a "+
+		"map of its own onto the grid; the channel anchor, the grid and every other track are "+
+		"untouched",
+		"track", track,
+		"shift", ticksDuration(shift, trackGrid.Timescale).String())
+
+	return s.release(ctx, s.take(track), noBoundary, out)
+}
+
+// settledDrift is the offset this Interval gives a track: how far behind its own
+// arrival the track's units sit under the anchor in force.
+//
+// The track's own reading where it has one. Where it has not — a track that has
+// placed nothing since the anchor was established, which is what breakAnchor
+// leaves behind on every track whose held run mapped below the new anchor
+// (#176, #184) — the offset the Interval gave the track it was *anchored from*.
+// That is the only reading that describes this Interval at all, and it is the
+// right one for A/V: it puts the track where the video sits, which is what
+// ADR-0002's snap decided for the whole Configuration.
+//
+// Both are first-unit-under-this-anchor readings, so they share the phase of
+// whatever sawtooth the receiver's arrival stamping imposes — see reanchorTrack
+// for why that matters more than it looks.
+//
+// Video tracks in name order, because Go's map iteration is not an order and
+// which of two legs' offsets is adopted must not be a coin flip.
+func (s *stage) settledDrift(track api.TrackID, trackGrid TrackGrid) (int64, bool) {
+	if settled, known := s.intervalDrift[track]; known {
+		return settled, true
+	}
+	anchors := make([]api.TrackID, 0, len(s.options.Tracks))
+	for id, declared := range s.options.Tracks {
+		if declared.Video {
+			anchors = append(anchors, id)
+		}
+	}
+	slices.Sort(anchors)
+	for _, id := range anchors {
+		settled, known := s.intervalDrift[id]
+		if !known {
+			continue
+		}
+		from, declared := s.tracks[id]
+		if !declared {
+			continue
+		}
+		return Rescale(settled, from.Timescale, trackGrid.Timescale), true
+	}
+	return 0, false
+}
+
+// maxTrackAnchorAVSkew is how far a per-track anchor may leave a track from the
+// offset this Interval established for it, once it has been applied.
+//
+// It is a residue bound and not a policy: reanchorTrack computes the override
+// so that the track's drift *becomes* that offset again, so the only thing that
+// can survive is the rounding of one integer rescale between two timescales. Twenty milliseconds is two orders of magnitude inside what an
+// audio track's own frame quantum already costs alignment on this grid (a
+// 1024-sample AAC frame at 48 kHz is 21.3 ms, and TIME-4 says a segment
+// boundary falls inside one), and it is half the ±40 ms ITU-R BT.1359 window
+// that decides whether anybody can see the difference. A repair that cannot
+// hold that has not repaired anything and the track is better refused, which is
+// what exceeding this does.
+const maxTrackAnchorAVSkew = 20 * time.Millisecond
 
 // rerate opens a Configuration for a run that settled at a new frame rate.
 //
@@ -2327,6 +2708,14 @@ func (s *stage) breakAnchor(
 	// anchor is established — see stranded.
 	s.abandoned, s.abandonedAnchor = s.lastPlaced, replaced
 	s.lastPlaced, s.lastAgreed = nil, nil
+
+	// Every per-track override goes too, and the Interval offsets with them.
+	// An override is an offset *from* the channel anchor and an Interval offset
+	// is the residue the snap left on one track; both are measured against the
+	// anchor being replaced here, and kept, they would describe a map that no
+	// longer exists (trackAnchors, intervalDrift).
+	s.trackAnchors, s.intervalDrift = nil, nil
+	s.haveReferenceVideo, s.haveReferenceAudio = false, false
 
 	// And every track's clock-skew estimate, for the same reason: a window and a
 	// correction baseline are measured against the anchor they were taken under,
@@ -2436,10 +2825,11 @@ func (s *stage) place(
 		return false, true
 	}
 
-	gridTime := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
+	anchor := s.anchorFor(unit.TrackID)
+	gridTime := anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
 	segment := trackGrid.Segment(gridTime)
 
-	if gridTime < s.grid.TicksSince(s.anchor.At, trackGrid.Timescale) {
+	if gridTime < s.grid.TicksSince(anchor.At, trackGrid.Timescale) {
 		s.drop(unit)
 		return false, true
 	}
@@ -2470,7 +2860,7 @@ func (s *stage) place(
 	placed := GridUnit{
 		Unit:         s.carry(unit),
 		Grid:         s.grid,
-		Anchor:       s.anchor,
+		Anchor:       anchor,
 		Segment:      segment,
 		GOP:          s.gopOf(unit.TrackID),
 		Pad:          correction == DriftPadded,
@@ -2488,25 +2878,39 @@ func (s *stage) place(
 	if !carried {
 		return false, true
 	}
-	if s.options.Report != nil {
-		if !unit.ArrivalTS.IsZero() {
-			arrivalTicks := s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale)
-			skew := ticksDuration(gridTime-arrivalTicks, trackGrid.Timescale)
+	// The reference skews are stage state and not only a reported gauge, which
+	// is why this sits outside the Report guard it used to be inside: a
+	// per-track anchor syncs to the reference video's own distance from its
+	// arrival (reanchorTrack), so a stage with no Reporter must still know it.
+	if !unit.ArrivalTS.IsZero() {
+		arrivalTicks := s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale)
+		skew := ticksDuration(gridTime-arrivalTicks, trackGrid.Timescale)
+		if s.intervalDrift == nil {
+			s.intervalDrift = map[api.TrackID]int64{}
+		}
+		// The Interval's own systematic offset on this track, recorded once —
+		// see intervalDrift. The condition is the track's first placement under
+		// the anchor in force, which is exactly what an absent entry means: the
+		// map is cleared with lastPlaced whenever the anchor is replaced.
+		if _, known := s.intervalDrift[unit.TrackID]; !known {
+			s.intervalDrift[unit.TrackID] = gridTime - arrivalTicks
+		}
+		switch unit.TrackID {
+		case s.options.ReferenceVideo:
+			s.latestReferenceVideoSkew, s.haveReferenceVideo = skew, true
+		case s.options.ReferenceAudio:
+			s.latestReferenceAudioSkew, s.haveReferenceAudio = skew, true
+		}
+		if s.options.Report != nil {
 			s.options.Report.IngestClockSkew(unit.TrackID, skew)
-			switch unit.TrackID {
-			case s.options.ReferenceVideo:
-				s.latestReferenceVideoSkew, s.haveReferenceVideo = skew, true
-			case s.options.ReferenceAudio:
-				s.latestReferenceAudioSkew, s.haveReferenceAudio = skew, true
-			}
 		}
-		if s.haveReferenceVideo && s.haveReferenceAudio {
-			drift := s.latestReferenceVideoSkew - s.latestReferenceAudioSkew
-			if drift < 0 {
-				drift = -drift
-			}
-			s.options.Report.AVDrift(drift)
+	}
+	if s.options.Report != nil && s.haveReferenceVideo && s.haveReferenceAudio {
+		drift := s.latestReferenceVideoSkew - s.latestReferenceAudioSkew
+		if drift < 0 {
+			drift = -drift
 		}
+		s.options.Report.AVDrift(drift)
 	}
 	s.placedOn(unit)
 	return true, true
@@ -2573,7 +2977,7 @@ func (s *stage) stranded(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// grid positions: a position only means something against the grid that
 	// defines it, and these two anchors need not share one.
 	arrival := s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale)
-	inForce := s.anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) - arrival
+	inForce := s.anchorFor(unit.TrackID).GridTime(s.grid, unit.PTS, trackGrid.Timescale) - arrival
 	abandoned := s.abandonedAnchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale) - arrival
 	return magnitude(abandoned) < magnitude(inForce)
 }
