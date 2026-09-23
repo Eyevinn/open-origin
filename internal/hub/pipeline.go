@@ -62,8 +62,8 @@ type Pipeline struct {
 	wired     atomic.Bool
 }
 
-// BuildPipeline composes the stages. Nothing runs until Run.
-func BuildPipeline(src Source, sink Sink) *Pipeline {
+// buildPipeline composes the stages. Nothing runs until Run.
+func buildPipeline(src Source, sink Sink) *Pipeline {
 	return &Pipeline{
 		source:  src,
 		sink:    sink,

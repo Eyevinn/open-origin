@@ -294,6 +294,33 @@ cover:
 ## answer is the one ertmp.go states — a key's length is not its value — and not
 ## a grep.
 ##
+## The requirement-ID rule is #260's, and it runs from the document outward
+## rather than from the code back. 43 of the 171 IDs REQUIREMENTS.md declares
+## appear in no .go or .cue file, and nearly all of them are legitimate: SUB,
+## DRM, MOQ and the back half of HA are milestones nobody has started. A gate
+## that demanded an anchor per ID would refuse the roadmap, and a gate that
+## demanded a requirement per citation is green today and guards drift that has
+## never happened — one ID is cited in code and absent from the document
+## (MPEG-4, a standard's name matching the ID shape), and the 120 IDs the 26
+## `Governed by:` charters cite are all declared.
+##
+## What a reader cannot do is tell the two cases apart from a citation, and
+## `Governed by:` is a scope statement rather than a delivery claim —
+## internal/ingest owns ING-1..14 including the MoQT and RTSP readers nobody has
+## written. So REQUIREMENTS.md carries the list of IDs with no anchor, and this
+## rule keeps it exact in both directions: an ID named in Go or CUE has to leave
+## the block, and a newly declared requirement with no anchor has to enter it.
+## A marked-up document is the cheap answer and goes stale; gating the markup is
+## what stops it.
+##
+## The declaration grep reads the requirement-table row shape (`| ID | Pn |`)
+## and the NFR bullets, and not every line starting with an ID: the Reuse Matrix
+## opens a row with `| SCTE-35 binary decode |`, which is a standard and not a
+## requirement. The anchor grep reads the whole .go/.cue corpus, so a range
+## citation like `ING-1..14` anchors ING-1 and nothing between — which is why
+## OUT-5 and ING-9 are on the list while OUT-1 is not, and is the behaviour the
+## rule wants.
+##
 ## NOT_REPOSITORY_CONTENT is what the recursive spelling grep below must not
 ## read. Every entry is gitignored, and `grep -r .` walks a gitignored tree just
 ## the same — so a local directory that is not part of the repository can fail a
@@ -363,6 +390,23 @@ conventions:
 		echo "$$digesteq"; fail=1; }; \
 	printf '%s\n' "$$authcode" | awk '/^func \(a \*Auth\) Verify\(/,/^}/' | grep -q 'subtle\.ConstantTimeCompare' || { \
 		echo "$$authguard: Auth.Verify does not call subtle.ConstantTimeCompare (#65)"; fail=1; }; \
+	declared=$$(grep -ohE '^(\| *[A-Z][A-Z0-9]{1,7}-[0-9]{1,4} *\| *P[0-9]|- \*\*[A-Z][A-Z0-9]{1,7}-[0-9]{1,4})' REQUIREMENTS.md \
+		| grep -oE '[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}' | sort -u); \
+	anchored=$$(grep -rhoE '\b[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}\b' --include='*.go' --include='*.cue' \
+		$(NOT_REPOSITORY_CONTENT) . | sort -u); \
+	unbuilt=$$(printf '%s\n' "$$declared" | grep -vxF "$$anchored" | grep -v '^$$' || true); \
+	listed=$$(sed -n '/BEGIN UNBUILT/,/END UNBUILT/p' REQUIREMENTS.md \
+		| grep -oE '[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}' | sort -u); \
+	anchoredNow=$$(printf '%s\n' "$$listed" | grep -vxF "$$unbuilt" | grep -v '^$$' || true); \
+	[ -z "$$anchoredNow" ] || { \
+		echo "REQUIREMENTS.md says these IDs appear in no .go or .cue file, and the tree now names them (#260)."; \
+		echo "Strike them from its 'Requirement IDs with no code anchor' block:"; \
+		echo "$$anchoredNow"; fail=1; }; \
+	unlisted=$$(printf '%s\n' "$$unbuilt" | grep -vxF "$$listed" | grep -v '^$$' || true); \
+	[ -z "$$unlisted" ] || { \
+		echo "these IDs are declared in REQUIREMENTS.md and appear in no .go or .cue file (#260)."; \
+		echo "Add them to its 'Requirement IDs with no code anchor' block, one line per family:"; \
+		echo "$$unlisted"; fail=1; }; \
 	exit $$fail
 
 ## conformance-verdict-check: the fail-closed Apple and DASH-IF report parsers'

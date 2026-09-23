@@ -25,24 +25,24 @@ type NodeRole string
 
 // The roles a node can run.
 const (
-	// RoleAllInOne is the standalone profile: every plane on one node.
-	RoleAllInOne NodeRole = "all-in-one"
+	// roleAllInOne is the standalone profile: every plane on one node.
+	roleAllInOne NodeRole = "all-in-one"
 
-	// RolePackager runs channels — ingest through store and timeline.
-	RolePackager NodeRole = "packager"
+	// rolePackager runs channels — ingest through store and timeline.
+	rolePackager NodeRole = "packager"
 
-	// RoleView serves manifests from an externalized timeline and runs no
+	// roleView serves manifests from an externalized timeline and runs no
 	// channels at all (ARC-4). Its `channels:` block is configuration for the
 	// fleet, not for this node.
-	RoleView NodeRole = "view"
+	roleView NodeRole = "view"
 
-	// RoleWorker takes off-real-time jobs and runs no channels.
-	RoleWorker NodeRole = "worker"
+	// roleWorker takes off-real-time jobs and runs no channels.
+	roleWorker NodeRole = "worker"
 )
 
 // RunsChannels reports whether a node in this role admits channels.
 func (r NodeRole) RunsChannels() bool {
-	return r == RoleAllInOne || r == RolePackager
+	return r == roleAllInOne || r == rolePackager
 }
 
 // Rejection reasons, as the stable tokens that appear in /api/streams, in the
@@ -110,27 +110,6 @@ func (r *Rejection) Error() string {
 	}
 	return r.Reason + ": " + r.Detail
 }
-
-// Is matches on the reason, so errors.Is(err, ErrAtCapacity) holds for a
-// rejection carrying the numbers as well as for the bare sentinel.
-func (r *Rejection) Is(target error) bool {
-	other, ok := target.(*Rejection)
-	return ok && other.Reason == r.Reason
-}
-
-// The sentinels callers match against.
-var (
-	// ErrRoleDoesNotRunChannels is a view or worker node reading a channels
-	// block: valid configuration, not this node's job.
-	ErrRoleDoesNotRunChannels = &Rejection{Reason: ReasonRoleDoesNotRunChannels}
-
-	// ErrAtCapacity is an operator sizing error, answered honestly.
-	ErrAtCapacity = &Rejection{Reason: ReasonAtCapacity}
-
-	// ErrOverBudget is the same sizing error priced rather than counted: the
-	// node has a slot free and cannot afford what would go in it.
-	ErrOverBudget = &Rejection{Reason: ReasonOverBudget}
-)
 
 // Admission is the gate. It is a value with no state of its own: the running
 // count is a parameter, so nothing here can disagree with the hub about how many

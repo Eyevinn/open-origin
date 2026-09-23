@@ -33,12 +33,12 @@ const (
 	// LifecycleRunning is a channel whose stages are wired and consuming.
 	LifecycleRunning Lifecycle = "running"
 
-	// LifecycleRestarting is a channel between a stage failure and the rebuild
+	// lifecycleRestarting is a channel between a stage failure and the rebuild
 	// of its chain, waiting out the backoff.
-	LifecycleRestarting Lifecycle = "restarting"
+	lifecycleRestarting Lifecycle = "restarting"
 
-	// LifecycleStopping is a channel draining towards a deliberate stop.
-	LifecycleStopping Lifecycle = "stopping"
+	// lifecycleStopping is a channel draining towards a deliberate stop.
+	lifecycleStopping Lifecycle = "stopping"
 
 	// LifecycleStopped is a channel that finished draining.
 	LifecycleStopped Lifecycle = "stopped"
@@ -54,7 +54,7 @@ const (
 func Lifecycles() []Lifecycle {
 	return []Lifecycle{
 		LifecycleRejected, LifecycleAdmitted, LifecycleRunning,
-		LifecycleRestarting, LifecycleStopping, LifecycleStopped, LifecycleFailed,
+		lifecycleRestarting, lifecycleStopping, LifecycleStopped, LifecycleFailed,
 	}
 }
 

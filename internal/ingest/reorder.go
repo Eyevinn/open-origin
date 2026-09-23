@@ -1,5 +1,7 @@
 package ingest
 
+import "bytes"
+
 // The bounded reorder window: ING-11's edge, and the only place in the pipeline
 // where loss is permitted.
 //
@@ -69,7 +71,7 @@ func (w *window) add(sequence uint16, payload []byte) ([][]byte, int, int) {
 		if _, held := w.pending[sequence]; held {
 			return nil, 1, 0
 		}
-		w.pending[sequence] = clone(payload)
+		w.pending[sequence] = bytes.Clone(payload)
 		if len(w.pending) < w.size {
 			return nil, 0, 0
 		}
@@ -126,19 +128,5 @@ func (w *window) drain() [][]byte {
 // (NFR-3, ING-11); what is required is that the reader never blocks and that
 // what the window gives up on is counted, and both are add's job above.
 
-// reset forgets the sequence entirely, for a redial: the sequence numbers on the
-// far side of a reconnect are a different sender's, and comparing them to the old
-// ones would report a whole window's worth of loss that never happened.
-func (w *window) reset() {
-	w.started = false
-	w.pending = make(map[uint16][]byte, w.size)
-}
-
 // depth is how many datagrams the window is holding.
 func (w *window) depth() int { return len(w.pending) }
-
-func clone(payload []byte) []byte {
-	out := make([]byte, len(payload))
-	copy(out, payload)
-	return out
-}

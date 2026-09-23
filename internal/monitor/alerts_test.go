@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -206,11 +207,23 @@ func resolveFamily(name string, exported map[string]bool) string {
 }
 
 // exportedMetricNames builds the registry the control listener would build and
-// drives every reporter method, so that a series which is absent until its first
-// occurrence — freshness, filled, refused, evictions, packs — is present here.
-// That absence rule is deliberate in collectors.go and it means an empty node
-// exports about half this surface; a name-check against an empty node would call
-// half the rules broken.
+// drives the whole reporting surface, so that a series which is absent until its
+// first occurrence — freshness, filled, refused, evictions, packs — is present
+// here. That absence rule is deliberate in collectors.go and it means an empty
+// node exports about half this surface; a name-check against an empty node would
+// call half the rules broken.
+//
+// The surface is driven by reflection over the method sets, not from a list
+// written out here. The list was the bug (#255). The hand-kept one this replaces
+// named nineteen of the Reporter's methods and was missing FormatAdopted,
+// IngestRate, IngestClockSkewPPM, SkewWindowRestarted, DriftCorrected and
+// Health.DoorRefused — so their families never reached the registry below, and
+// the reverse check at the end of this file was structurally blind to four of
+// them: it named no rule, no runbook row and no fault, with make check green.
+// internal/testroutes/doc.go states the principle for routes; this is the same
+// failure one surface over. A method added next month is driven by the same loop
+// as the ones already here, and one whose argument this helper cannot make is a
+// hard failure rather than a silent omission.
 func exportedMetricNames(t *testing.T) map[string]bool {
 	t.Helper()
 
@@ -218,36 +231,9 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	health := NewHealth(clock)
 
 	const channel api.ChannelID = "ch-a"
-	const track api.TrackID = "v720"
-	ref := api.TrackRef{Channel: channel, ConfigID: 1, Track: track}
 
-	reporter := health.Channel(channel)
-	reporter.SegmentProduced(track, 1, healthEpoch)
-	reporter.SegmentRefused(track, 1, os.ErrInvalid)
-	reporter.State(ChannelLive)
-	reporter.TrackMissing(track, false)
-	reporter.SegmentFilled(track, 1)
-	reporter.FillerExceeded(false)
-	reporter.Anchored("arrival-time", false)
-	reporter.Dropped(EdgeIngestDemux, 1)
-	reporter.QueueDepth(EdgeIngestDemux, 1)
-	reporter.PTSImplausible(track, 1)
-	reporter.UnitsUnanchorable(track, 1)
-	reporter.SegmentMissed(track, 1)
-	reporter.Reanchored(1)
-	reporter.IngestClockSkew(track, time.Millisecond)
-	reporter.AVDrift(time.Millisecond)
-	reporter.IngestJitter("in-a", time.Millisecond)
-	reporter.InputActive("in-a", true)
-	reporter.Reordered("in-a", 1)
-	reporter.FormatChanged(track, 1)
-
-	health.PartitionEvicted(ref, 1, 1)
-	health.Resident(ref, 1)
-	health.TimeShiftDepth(channel, time.Minute)
-	health.SpillResident(ref, 1)
-	health.PackWritten(ref, 1, 1)
-	health.PackRefused(ref, 1)
+	driveEveryMethod(t, reflect.ValueOf(health.Channel(channel)))
+	driveEveryMethod(t, reflect.ValueOf(health))
 
 	states := fixedChannels{{
 		ID:            channel,
@@ -294,8 +280,16 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	// failure they were written after. Both are vectors, so both need a child
 	// before a gathered registry reports the family.
 	series := metrics.RegisterTLS()
-	series.Expires("public", healthEpoch)
-	series.RenewalFailed("public")
+	driveEveryMethod(t, reflect.ValueOf(series))
+
+	// The six lines above are still a list, and a list is what #255 was — so it
+	// is asserted rather than trusted. A Register* method added next month and
+	// not called here would be a collector both directions of this file are
+	// blind to, which is #67, and this is what makes that cost a red gate at the
+	// commit that adds it.
+	assertEveryCollectorIsRegistered(t, metrics,
+		"RegisterHealth", "RegisterPreview", "RegisterChannels",
+		"RegisterNode", "RegisterNodeClock", "RegisterTLS")
 
 	// The two request families have no series until something is served, and a
 	// gathered registry only reports families that have children. One request
@@ -318,6 +312,109 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 		names[family.GetName()] = true
 	}
 	return names
+}
+
+// assertEveryCollectorIsRegistered fails if *Metrics exposes a registration
+// method that exportedMetricNames above does not call. It reads the method set
+// off the type, so the thing being checked is the helper and not this list.
+func assertEveryCollectorIsRegistered(t *testing.T, metrics *Metrics, called ...string) {
+	t.Helper()
+
+	set := map[string]bool{}
+	for _, name := range called {
+		set[name] = true
+	}
+	typ := reflect.TypeOf(metrics)
+	for i := range typ.NumMethod() {
+		// Registry is the accessor and not a registration; it is the one
+		// exported name on this type that the prefix catches by accident.
+		if name := typ.Method(i).Name; strings.HasPrefix(name, "Register") && name != "Registry" && !set[name] {
+			t.Errorf("%s registers a collector and exportedMetricNames does not call it, so every "+
+				"family it exports is invisible to both directions of this file (#67, #255).\n"+
+				"Call it there and name it here.", name)
+		}
+	}
+}
+
+// driveEveryMethod calls every exported method of a value with arguments this
+// file synthesises, so that every family those methods feed has a child by the
+// time the registry is gathered. Nothing here names a method: the method set is
+// read off the value, which is what makes it impossible to forget one.
+//
+// It runs the whole set twice, once with every bool false and once with every
+// bool true. A reporter is free to record only one polarity — FillerExceeded and
+// TrackMissing each read their argument — and which one is not a fact a helper
+// that is deliberately ignorant of the method list should have to know.
+func driveEveryMethod(t *testing.T, target reflect.Value) {
+	t.Helper()
+
+	for _, flag := range []bool{false, true} {
+		for i := range target.NumMethod() {
+			name := target.Type().Method(i).Name
+			method := target.Method(i)
+			if method.Type().IsVariadic() {
+				t.Fatalf("%s is variadic, and this helper passes a fixed argument list; teach it, "+
+					"because an undriven method is a family both directions of this file are blind to (#255)", name)
+			}
+
+			args := make([]reflect.Value, method.Type().NumIn())
+			for j := range args {
+				args[j] = probeArgument(t, name, method.Type().In(j), flag)
+			}
+			method.Call(args)
+		}
+	}
+}
+
+// probeArgument makes one argument of a driven method. The values are chosen to
+// be the ones that record rather than the zero ones: counters that read "n <= 0
+// means nothing happened" would otherwise be driven into their own early return,
+// which is the silent-omission failure this whole helper exists to end.
+//
+// An argument type it does not know is a test failure and not a skipped method,
+// for the same reason: a method this file cannot drive is a family it cannot
+// see, and that must cost a red gate at the commit that adds it.
+func probeArgument(t *testing.T, method string, typ reflect.Type, flag bool) reflect.Value {
+	t.Helper()
+
+	switch typ {
+	case reflect.TypeOf(time.Time{}):
+		return reflect.ValueOf(healthEpoch)
+	case reflect.TypeOf(time.Duration(0)):
+		return reflect.ValueOf(time.Millisecond)
+	case reflect.TypeOf((*error)(nil)).Elem():
+		return reflect.ValueOf(os.ErrInvalid)
+	}
+
+	value := reflect.New(typ).Elem()
+	switch typ.Kind() {
+	case reflect.String:
+		// Every string on this surface is a label value, and a closed vocabulary
+		// (MON-12) is checked by the collector's own tests rather than here:
+		// what this file reads is the family name, which no label value moves.
+		value.SetString("probe")
+	case reflect.Bool:
+		value.SetBool(flag)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		value.SetInt(1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		value.SetUint(1)
+	case reflect.Float32, reflect.Float64:
+		value.SetFloat(1)
+	case reflect.Struct:
+		// api.TrackRef is the one that lands here: a struct of exported scalars
+		// the store identifies what it evicted by.
+		for j := range typ.NumField() {
+			if field := typ.Field(j); field.IsExported() {
+				value.Field(j).Set(probeArgument(t, method, field.Type, flag))
+			}
+		}
+	default:
+		t.Fatalf("%s takes a %s and this helper does not know what to pass for one. Teach it rather "+
+			"than leaving the method undriven: an undriven method is a family both directions of "+
+			"this file are blind to (#255).", method, typ)
+	}
+	return value
 }
 
 // previewWithOneFailure builds MON-4's decoder and drives exactly one failure

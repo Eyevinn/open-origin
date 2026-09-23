@@ -151,7 +151,7 @@ func prepareHEVC(o Options, target api.SlateTarget) (*hevcBackend, error) {
 		clock:            clock,
 	}
 
-	if why := patternRefusal(sps, pps); why != "" {
+	if why := patternRefusal(sps); why != "" {
 		// AD-3: the appearance degrades, the capability does not. One line per
 		// Configuration, because this is a property of the stream rather than of
 		// the outage — an operator looking at flat grey where they configured
@@ -243,7 +243,7 @@ func supportedHEVC(sps *hevc.SPS, pps *hevc.PPS) error {
 // generator, and that is what it is. The two that every default x265 stream
 // trips are the last two: a 64-sample coding tree unit and a minimum coding
 // block of 8, against a pattern writer that codes 16x16 CTUs.
-func patternRefusal(sps *hevc.SPS, pps *hevc.PPS) string {
+func patternRefusal(sps *hevc.SPS) string {
 	if d := 8 + int(sps.BitDepthLumaMinus8); d != 8 {
 		return fmt.Sprintf("%d-bit luma, and the pattern encoder codes 8-bit samples", d)
 	}
@@ -277,7 +277,6 @@ func patternRefusal(sps *hevc.SPS, pps *hevc.PPS) string {
 	if size := 1 << log2MinCb; size != 8 && size != ctu {
 		return fmt.Sprintf("a %d-sample minimum coding block", size)
 	}
-	_ = pps
 	return ""
 }
 
@@ -387,7 +386,17 @@ func (b *hevcBackend) encodePSkips() ([][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("slate: coding P-skip %d: %w", frame, err)
 		}
-		pskip = append(pskip, naluSample(slice))
+		// Reframing hi265's annex-B output as a sample: each NAL unit behind
+		// its four-byte length, which is what an hvcC with
+		// lengthSizeMinusOne=3 declares and what internal/demux writes for a
+		// live access unit.
+		//
+		// mp4ff's converter is in its avc package and there is no hevc twin,
+		// which looks like the wrong package until you read it: it is
+		// start-code arithmetic with no AVC semantics in it at all, and hi265
+		// itself reads its own byte streams with avc.ExtractNalusFromByteStream
+		// for the same reason.
+		pskip = append(pskip, avc.ConvertByteStreamToNaluSample(slice))
 	}
 	return pskip, nil
 }
@@ -415,7 +424,7 @@ func (b *hevcBackend) encodeIDR(overlay string) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("slate: coding the grey IDR: %w", err)
 		}
-		return naluSample(slice), nil
+		return avc.ConvertByteStreamToNaluSample(slice), nil
 	}
 
 	grid, colours := b.background, b.colours
@@ -431,19 +440,7 @@ func (b *hevcBackend) encodeIDR(overlay string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("slate: coding the IDR: %w", err)
 	}
-	return naluSample(slice), nil
-}
-
-// naluSample reframes hi265's annex-B output as a sample: each NAL unit behind
-// its four-byte length, which is what an hvcC with lengthSizeMinusOne=3 declares
-// and what internal/demux writes for a live access unit.
-//
-// mp4ff's converter is in its avc package and there is no hevc twin, which looks
-// like the wrong package until you read it: it is start-code arithmetic with no
-// AVC semantics in it at all, and hi265 itself reads its own byte streams with
-// avc.ExtractNalusFromByteStream for the same reason.
-func naluSample(byteStream []byte) []byte {
-	return avc.ConvertByteStreamToNaluSample(byteStream)
+	return avc.ConvertByteStreamToNaluSample(slice), nil
 }
 
 // SynthesiseHEVC is SynthesiseAVC's twin for a channel that declared
@@ -468,11 +465,11 @@ func naluSample(byteStream []byte) []byte {
 //
 // # What it leaves at a default, and why
 //
-// The quantizer is hi265's own, which is 26. It is not the operator's
-// `filler.appearance` QP and must not become it: init_qp_minus26 is a field of
-// the picture parameter set, so a tunable one would put an appearance knob
-// inside the Configuration's identity and give a channel a new ConfigID and a
-// new init for a cosmetic edit.
+// The quantizer is hi265's own, which is 26. It is not an operator's knob and
+// must not become one: init_qp_minus26 is a field of the picture parameter set,
+// so a tunable quantizer would put an appearance knob inside the
+// Configuration's identity and give a channel a new ConfigID and a new init for
+// a cosmetic edit.
 //
 // The colour is BT.709 limited range, and that is a claim this function makes
 // rather than one the operator did — the schema has no colour field. It is the

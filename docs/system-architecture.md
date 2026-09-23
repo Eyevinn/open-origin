@@ -1,5 +1,13 @@
 # fluxpackr — System Architecture Study: 24/7 + Events + Retrieval + VOD/FAST
 
+**This document is in the future tense.** It is an exploratory design study of a system that does
+not exist yet, and it argues between four candidate architectures for it. Its sibling
+[`docs/architecture.md`](architecture.md) is in the past tense: the as-built 4+1 view of the code at
+a named commit, every claim citing the file it was read from. **Nothing here is a statement about
+what runs today, and nothing there is a statement about where the system is going.** A capability
+you find here and not there has not been built — read a paragraph of this document as a design
+option, never as a shipped fact.
+
 **Status:** exploratory design study. This document deliberately steps *outside* the current
 REQUIREMENTS.md scope (a single-node live origin packager with an in-memory sliding window) and asks:
 what does a **full system** look like that

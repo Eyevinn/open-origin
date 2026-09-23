@@ -84,10 +84,10 @@ const protocolDASHTimeline api.Protocol = "dash-timeline"
 // declared and a channel that does not exist are the same fact.
 var errNoSuchTrack = errors.New("output: no such track in the configuration in force")
 
-// DefaultWindow is the live window a channel advertises when none is configured.
+// defaultWindow is the live window a channel advertises when none is configured.
 // It is the schema's default restated, because the origin has to answer a request
 // for a channel whose ChannelConfig it was not handed.
-const DefaultWindow = 60 * time.Second
+const defaultWindow = 60 * time.Second
 
 // ChannelTimeline is the read side the origin projects: one channel's events over
 // a span.
@@ -156,7 +156,7 @@ type OriginOptions struct {
 	Clock timing.Clock
 
 	// Window resolves a channel's advertised live window. Nil, or a nil answer,
-	// means DefaultWindow — the origin answers for channels it holds no
+	// means defaultWindow — the origin answers for channels it holds no
 	// ChannelConfig for, which is the whole point of being a projection.
 	Window func(api.ChannelID) time.Duration
 
@@ -596,12 +596,12 @@ func (o *Origin) manifestInput(
 // windowFor resolves the channel's advertised live window.
 func (o *Origin) windowFor(channel api.ChannelID) time.Duration {
 	if o.window == nil {
-		return DefaultWindow
+		return defaultWindow
 	}
 	if window := o.window(channel); window > 0 {
 		return window
 	}
-	return DefaultWindow
+	return defaultWindow
 }
 
 // serveInit serves a track's init segment.

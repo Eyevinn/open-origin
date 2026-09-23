@@ -76,62 +76,66 @@ func TestAdmitChecksRoleThenCapacityThenBudget(t *testing.T) {
 		running   int
 		used      int
 		weight    int
-		want      error
+		// want is the Reason token the refusal has to carry, or "" for a
+		// channel that is admitted. It is the token rather than an error value
+		// because the token is what /api/streams publishes and what the
+		// ordering cases below are about.
+		want string
 	}{
 		{
 			name:      "a packager node with room admits",
-			admission: Admission{Role: RolePackager, MaxChannels: 2, MaxUnits: 100},
+			admission: Admission{Role: rolePackager, MaxChannels: 2, MaxUnits: 100},
 			running:   1,
 			used:      14,
 			weight:    14,
 		},
 		{
 			name:      "all-in-one runs channels too",
-			admission: Admission{Role: RoleAllInOne, MaxChannels: 1, MaxUnits: 100},
+			admission: Admission{Role: roleAllInOne, MaxChannels: 1, MaxUnits: 100},
 			weight:    14,
 		},
 		{
 			name:      "a view node runs none",
-			admission: Admission{Role: RoleView, MaxChannels: 100, MaxUnits: 1000},
-			want:      ErrRoleDoesNotRunChannels,
+			admission: Admission{Role: roleView, MaxChannels: 100, MaxUnits: 1000},
+			want:      ReasonRoleDoesNotRunChannels,
 		},
 		{
 			name:      "a worker node runs none",
-			admission: Admission{Role: RoleWorker, MaxChannels: 100, MaxUnits: 1000},
-			want:      ErrRoleDoesNotRunChannels,
+			admission: Admission{Role: roleWorker, MaxChannels: 100, MaxUnits: 1000},
+			want:      ReasonRoleDoesNotRunChannels,
 		},
 		{
 			name:      "full",
-			admission: Admission{Role: RolePackager, MaxChannels: 4, MaxUnits: 1000},
+			admission: Admission{Role: rolePackager, MaxChannels: 4, MaxUnits: 1000},
 			running:   4,
 			weight:    14,
-			want:      ErrAtCapacity,
+			want:      ReasonAtCapacity,
 		},
 		{
 			// The role is checked first on purpose: a view node that also
 			// happened to be at capacity should say what it is, not what it is
 			// full of.
 			name:      "the role is answered before the capacity",
-			admission: Admission{Role: RoleView, MaxChannels: 1, MaxUnits: 1000},
+			admission: Admission{Role: roleView, MaxChannels: 1, MaxUnits: 1000},
 			running:   9,
-			want:      ErrRoleDoesNotRunChannels,
+			want:      ReasonRoleDoesNotRunChannels,
 		},
 		{
 			// The node has a slot free and cannot afford what would go in it,
 			// which is the whole reason the second gate exists: a heavy channel
 			// on a node sized by count alone is admitted and then degrades.
 			name:      "a slot free and no units to fill it with",
-			admission: Admission{Role: RolePackager, MaxChannels: 50, MaxUnits: 100},
+			admission: Admission{Role: rolePackager, MaxChannels: 50, MaxUnits: 100},
 			running:   7,
 			used:      95,
 			weight:    6,
-			want:      ErrOverBudget,
+			want:      ReasonOverBudget,
 		},
 		{
 			// Exactly filling the budget is admitted: the gate is on what would
 			// be over, not on what would be at.
 			name:      "a channel that exactly fills the budget fits",
-			admission: Admission{Role: RolePackager, MaxChannels: 50, MaxUnits: 100},
+			admission: Admission{Role: rolePackager, MaxChannels: 50, MaxUnits: 100},
 			running:   7,
 			used:      94,
 			weight:    6,
@@ -143,34 +147,38 @@ func TestAdmitChecksRoleThenCapacityThenBudget(t *testing.T) {
 			// at_capacity assertion written before the cost model existed
 			// depends on this.
 			name:      "at capacity and over budget answers at_capacity",
-			admission: Admission{Role: RolePackager, MaxChannels: 2, MaxUnits: 10},
+			admission: Admission{Role: rolePackager, MaxChannels: 2, MaxUnits: 10},
 			running:   2,
 			used:      10,
 			weight:    14,
-			want:      ErrAtCapacity,
+			want:      ReasonAtCapacity,
 		},
 		{
 			// An empty node whose budget is smaller than one channel refuses
 			// honestly rather than admitting the first of something it cannot
 			// afford.
 			name:      "an empty node too small for one channel refuses it",
-			admission: Admission{Role: RolePackager, MaxChannels: 50, MaxUnits: 3},
+			admission: Admission{Role: rolePackager, MaxChannels: 50, MaxUnits: 3},
 			weight:    4,
-			want:      ErrOverBudget,
+			want:      ReasonOverBudget,
 		},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			err := c.admission.Admit(c.running, c.used, c.weight)
-			if c.want == nil {
+			if c.want == "" {
 				if err != nil {
 					t.Fatalf("Admit = %v, want admitted", err)
 				}
 				return
 			}
-			if !errors.Is(err, c.want) {
-				t.Fatalf("Admit = %v, want %v", err, c.want)
+			var rejection *Rejection
+			if !errors.As(err, &rejection) {
+				t.Fatalf("Admit = %v (%T), want a *Rejection carrying %q", err, err, c.want)
+			}
+			if rejection.Reason != c.want {
+				t.Fatalf("Admit refused for %q, want %q", rejection.Reason, c.want)
 			}
 		})
 	}
@@ -180,7 +188,7 @@ func TestAdmitChecksRoleThenCapacityThenBudget(t *testing.T) {
 // for the operator who has to decide whether to raise maxChannels or move a
 // channel.
 func TestARejectionSaysWhatTheNumbersWere(t *testing.T) {
-	err := Admission{Role: RolePackager, MaxChannels: 3, MaxUnits: 100}.Admit(3, 0, 14)
+	err := Admission{Role: rolePackager, MaxChannels: 3, MaxUnits: 100}.Admit(3, 0, 14)
 
 	var rejection *Rejection
 	if !errors.As(err, &rejection) {
@@ -200,7 +208,7 @@ func TestARejectionSaysWhatTheNumbersWere(t *testing.T) {
 // everything but the log — NewRejectedChannel keeps only the token — so a
 // structured field is the carrier and not a duplicate of one.
 func TestAnOverBudgetRejectionCarriesTheThreeNumbers(t *testing.T) {
-	err := Admission{Role: RolePackager, MaxChannels: 50, MaxUnits: 100}.Admit(3, 95, 6)
+	err := Admission{Role: rolePackager, MaxChannels: 50, MaxUnits: 100}.Admit(3, 95, 6)
 
 	var rejection *Rejection
 	if !errors.As(err, &rejection) {
@@ -230,8 +238,8 @@ func TestOnlyAnOverBudgetRejectionCarriesNumbers(t *testing.T) {
 		name      string
 		admission Admission
 	}{
-		{"role", Admission{Role: RoleView, MaxChannels: 1, MaxUnits: 100}},
-		{"capacity", Admission{Role: RolePackager, MaxChannels: 1, MaxUnits: 100}},
+		{"role", Admission{Role: roleView, MaxChannels: 1, MaxUnits: 100}},
+		{"capacity", Admission{Role: rolePackager, MaxChannels: 1, MaxUnits: 100}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var rejection *Rejection
@@ -245,26 +253,12 @@ func TestOnlyAnOverBudgetRejectionCarriesNumbers(t *testing.T) {
 	}
 }
 
-// TestErrorsIsHoldsForAnOverBudgetRejectionCarryingNumbers is the Is-on-reason
-// contract, asserted for the new token: a caller matches the sentinel and gets
-// the rejection that carries the numbers.
-func TestErrorsIsHoldsForAnOverBudgetRejectionCarryingNumbers(t *testing.T) {
-	err := Admission{Role: RolePackager, MaxChannels: 50, MaxUnits: 10}.Admit(1, 8, 4)
-
-	if !errors.Is(err, ErrOverBudget) {
-		t.Errorf("errors.Is(%v, ErrOverBudget) is false", err)
-	}
-	if errors.Is(err, ErrAtCapacity) {
-		t.Error("an over_budget rejection matches ErrAtCapacity; the two tokens are not distinguishable")
-	}
-}
-
 // TestEveryRoleTheSchemaPermitsIsKnownHere closes the drift between the schema's
 // role list and the behavior this package attaches to it. A role added to the
 // CUE enum and not here would run no channels and give no usable reason, which
 // is the quiet failure ADR-0013's split exists to avoid.
 func TestEveryRoleTheSchemaPermitsIsKnownHere(t *testing.T) {
-	known := []NodeRole{RoleAllInOne, RolePackager, RoleView, RoleWorker}
+	known := []NodeRole{roleAllInOne, rolePackager, roleView, roleWorker}
 	runsChannels := 0
 	for _, name := range config.NodeRoles() {
 		role := NodeRole(name)

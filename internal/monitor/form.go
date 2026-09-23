@@ -331,9 +331,6 @@ const redactedSecret = `"«redacted: give a secret by reference, not as a litera
 // accepted save answers 303 and renders no document at all, and applying it to a
 // document on the way *in* would write the placeholder to the file.
 func redactSecrets(document string) string {
-	if document == "" {
-		return document
-	}
 	return secretPosition.ReplaceAllString(document, "${1}"+redactedSecret)
 }
 

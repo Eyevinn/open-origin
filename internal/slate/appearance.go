@@ -53,6 +53,11 @@ var (
 	ctuFont   = font{yuv.AutoTextScale, yuv.TextWidth, yuv.TextHeight}
 )
 
+// overlayLabel is what precedes the clock. It is a constant rather than an
+// operator's string: the schema has no label field, so every slate this node
+// draws says the same thing, and the glyph set is upper case.
+const overlayLabel = "NO INPUT"
+
 // legend is the overlay as laid out: what is written over the picture, how
 // large, in which colours, and whether it is written at all.
 //
@@ -89,7 +94,7 @@ func layOutText(o Options, f font, cellW, cellH int,
 	space yuv.ColorSpace, valueRange yuv.Range) legend {
 
 	laid := legend{
-		label: o.label(),
+		label: overlayLabel,
 		fg:    yuv.RGBToYCbCrCS(255, 255, 255, space, valueRange),
 		bg:    yuv.RGBToYCbCrCS(0, 0, 0, space, valueRange),
 	}
@@ -102,10 +107,7 @@ func layOutText(o Options, f font, cellW, cellH int,
 	}
 	for _, separator := range []string{" ", "\n"} {
 		widest := laid.label + separator + "00:00:00"
-		scale := o.TextScale
-		if scale <= 0 {
-			scale = f.autoScale(widest, cellW, cellH)
-		}
+		scale := f.autoScale(widest, cellW, cellH)
 		if scale*f.width(widest) <= cellW && scale*f.height(widest) <= cellH {
 			laid.separator, laid.scale, laid.drawn = separator, scale, true
 			return laid

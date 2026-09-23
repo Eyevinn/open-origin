@@ -137,7 +137,6 @@ func prepareAVC(o Options, target api.SlateTarget) (*avcBackend, error) {
 		params: encode.EncodeParams{
 			Width:      mbWidth * macroblock,
 			Height:     mbHeight * macroblock,
-			QP:         o.QP,
 			ColorSpace: space,
 			Range:      valueRange,
 		},

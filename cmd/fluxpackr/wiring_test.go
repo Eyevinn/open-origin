@@ -46,12 +46,6 @@ import (
 // source is shared. testsupport.Wiring's own header is where the machinery's
 // limits are written down.
 
-// fluxpackrModule is the prefix that separates this repository's option structs
-// from the standard library's. slog.HandlerOptions is assembled at the root too
-// and is none of this test's business: what the gate cannot see is our own
-// wiring, not Go's.
-const fluxpackrModule = "github.com/Eyevinn/fluxpackr/"
-
 // alsoWired names the wiring-shaped literals the root builds that do not carry
 // the Options suffix. They are written down because the suffix rule is what
 // keeps this test from also demanding every field of every value type the root
@@ -108,9 +102,6 @@ var deliberatelyZero = map[string]string{
 // until this test there was nothing in `make check` that noticed.
 func TestTheRootWiresEveryFieldOfEveryOptionStructItBuilds(t *testing.T) {
 	testsupport.Wiring{
-		Dir:              ".",
-		Root:             "../..",
-		Module:           fluxpackrModule,
 		AlsoWired:        alsoWired,
 		MustBeWired:      mustBeWired,
 		DeliberatelyZero: deliberatelyZero,

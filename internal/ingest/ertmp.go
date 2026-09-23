@@ -1322,7 +1322,7 @@ func (p *ertmpProducer) Close() error {
 func (p *ertmpProducer) onVideo(pts, dts time.Duration, au [][]byte) {
 	unit, coded := ertmpVideoUnit(p.videoCodec, p.video, pts, dts, au)
 	if sets, err := ertmpSequenceHeader(p.videoCodec, au); err == nil && sets != nil {
-		if !sameERTMPSets(sets, p.videoEpoch) {
+		if !sameParamSets(sets, p.videoEpoch) {
 			p.pendingVideo, p.videoEpoch = sets, sets
 		}
 	} else if err != nil {
@@ -1358,7 +1358,7 @@ func (p *ertmpProducer) onSequenceStart(tag *message.VideoExSequenceStart) {
 			"error", err)
 		return
 	}
-	if !sameERTMPSets(sets, p.videoEpoch) {
+	if !sameParamSets(sets, p.videoEpoch) {
 		p.pendingVideo, p.videoEpoch = sets, sets
 	}
 }
@@ -1719,21 +1719,4 @@ func ac3Record(frame []byte) ([]byte, error) {
 		return nil, fmt.Errorf("encoding the dac3 record: %w", err)
 	}
 	return encoded.Bytes(), nil
-}
-
-// sameERTMPSets is api.ParamSets' own equality: the codec and the records as an
-// ordered sequence of byte strings.
-func sameERTMPSets(a, b *api.ParamSets) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	if a.Codec != b.Codec || len(a.Records) != len(b.Records) {
-		return false
-	}
-	for i := range a.Records {
-		if !bytes.Equal(a.Records[i], b.Records[i]) {
-			return false
-		}
-	}
-	return true
 }

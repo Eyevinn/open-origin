@@ -760,7 +760,7 @@ func checkIngestDoors(l ListenersConfig) []FieldError {
 				Path: "listeners.cmafIngest.auth.mode",
 				Msg: fmt.Sprintf("a credentialRef is set but mode is %q, so the credential would be "+
 					"resolved and never compared: set mode to %q or %q, or drop the reference",
-					IngestAuthNone, IngestAuthBearer, IngestAuthBasic),
+					IngestAuthNone, ingestAuthBearer, ingestAuthBasic),
 			})
 		}
 	}
@@ -1661,11 +1661,13 @@ func checkTransports(channel ChannelConfig, prefix string) []FieldError {
 // timeline. Which is why this is a refusal at load and not a warning: there is
 // no degraded behaviour to fall back to.
 //
-// The lookup is a parameter rather than a direct call so the rule is provable
-// before the transport that can break it exists. Every transport this build
-// reads answers 90 kHz, so no document an operator can write reaches the
-// refusal today; the task that lands a millisecond producer declares one number
-// in one line and inherits a checked rule rather than having to invent it.
+// The lookup is a parameter rather than a direct call so the rule was provable
+// before a transport existed that could break it. One does now: eRTMP counts in
+// milliseconds, so ingest.SourceTimescale answers 1000 for it while the
+// transport-stream transports and CMAF-Ingest all answer 90 kHz, and a channel
+// naming an eRTMP input beside any of the others reaches this refusal. The
+// parameter is what still lets the test reach every branch of the rule without
+// a document that happens to have two clocks in it.
 //
 // A zero is "this build has no reader for that transport" and is skipped rather
 // than compared. Such a document is refused, but by the registry lookup and in

@@ -959,7 +959,7 @@ func assertTheNodeMatchesItsTrace(
 	traced := make([]string, 0, len(plan))
 	recorder.mu.Lock()
 	for _, event := range recorder.events {
-		if event.Kind == TraceReconcile {
+		if event.Kind == traceReconcile {
 			traced = append(traced, string(event.Channel)+" "+event.Detail)
 		}
 	}

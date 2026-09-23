@@ -92,8 +92,6 @@ var deliberatelyZero = map[string]string{
 		"the cancel of the context it derives. It is out of the literal because there is no context " +
 		"to cancel until Start is called, and it is listed here because the walk sees composite " +
 		"literals only.",
-	"branch.started": "an atomic.Bool's zero value is false, which is what a branch that has not " +
-		"been started is.",
 	"branch.bound": "false is \"this branch has not had a session\", which is what makes the first " +
 		"bind report SourceConnected and the second SourceReconnected. A branch constructed as " +
 		"bound would skip the event a channel comes up on.",
@@ -196,9 +194,6 @@ var deliberatelyZero = map[string]string{
 // internal/ingest.
 func TestTheDoorsWireEveryFieldOfEveryOptionStructTheyBuild(t *testing.T) {
 	testsupport.Wiring{
-		Dir:              ".",
-		Root:             "../..",
-		Module:           "github.com/Eyevinn/fluxpackr/",
 		AlsoWired:        alsoWired,
 		MustBeWired:      mustBeWired,
 		DeliberatelyZero: deliberatelyZero,

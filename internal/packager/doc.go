@@ -52,10 +52,17 @@
 // ordinary test beside it. It produces no Conditioned CMAF and is called by
 // nothing in the product's own path.
 //
-// null.go is a slot-holder, not a packager: it forwards nothing and closes the
-// channel it created when its input closes. M1 demotes it to a test double when
-// CMAF fragmentation lands in this package, and the supervisor above it never
-// learns the difference.
+// There is no slot-holder packager. This paragraph described a null.go that
+// forwarded nothing and closed the channel it created, to be demoted to a test
+// double when CMAF fragmentation landed in this package. Fragmentation landed —
+// it is what the first paragraph above describes — and the file went with it in
+// 5b41499: there is no such file in the package and no packager.Null anywhere in
+// the tree, so the charter named a file a reader could not open. Nor is there a
+// supervisor above it any more: internal/hub holds no reference to this package,
+// because it supervises a channel rather than opening one. What enters here is
+// internal/channel's write chain (generation.go) and internal/output's filler
+// (filler.go), each calling New directly — a muxer a caller owns, and not a slot
+// in a supervised transform chain.
 //
 // Governed by: PKG-1..15, TIME-2, TIME-3, TIME-9, GEN-8, OUT-7, ARC-1, DRM-2,
 // DEMUX-13, NFR-1, NFR-3, NFR-10; ADR-0004, ADR-0008, ADR-0009, ADR-0014.

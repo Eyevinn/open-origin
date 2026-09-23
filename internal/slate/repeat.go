@@ -176,7 +176,7 @@ func RepeatHEVC(sets api.ParamSets, last []byte, count int) ([][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("slate: coding repeat %d: %w", frame, err)
 		}
-		repeats = append(repeats, naluSample(slice))
+		repeats = append(repeats, avc.ConvertByteStreamToNaluSample(slice))
 	}
 	return repeats, nil
 }

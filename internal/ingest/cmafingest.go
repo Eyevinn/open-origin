@@ -916,27 +916,38 @@ var ingestContainers = map[string]int{
 // is what stops a peer from spending this node's stack on nesting alone.
 const maxIngestBoxDepth = 8
 
-// scanIngestBoxes walks a box's own bytes and refuses a denied box at any
-// depth, before mp4ff is asked to decode any of it.
+// scanIngestBoxes walks a box's own bytes and refuses one that nests deeper
+// than maxIngestBoxDepth, before mp4ff is asked to decode any of it.
+//
+// **The denial is not here.** It was, and the byte search in decodeScannedBox
+// replaced it: that search runs over the whole payload this walk is handed a
+// suffix of, and it runs first, so a denied name this walk could reach has
+// already been refused by the time the walk starts. What is left here is the
+// nesting bound.
 //
 // It walks headers only: four bytes of size, four of type, and a skip. It never
 // looks at a payload, which is what makes it cheap enough to run on every box
 // and honest enough to be a gate — there is nothing here to get wrong about a
 // box's contents.
 //
-// **A box tree this function cannot walk is refused rather than abandoned**, and
-// that is the difference between a bound and a suggestion. The first version of
-// this scan returned without a refusal when a child's declared size did not fit
-// what remained — on the reasoning that mp4ff would report the malformation
-// itself — and the fuzz target went straight through the gap in one run: a
-// 442-byte body whose `mfhd` declares 18 bytes instead of 16 desynchronises this
-// walk from mp4ff's, the walk gives up, and mp4ff then reaches an `sgpd` the
-// scan never looked at. Four point six gigabytes, same function as before.
+// **A box tree this function cannot walk is abandoned rather than refused**, and
+// the round trip that arrived at that is worth the sentence. The first version
+// returned without a refusal when a child's declared size did not fit what
+// remained — on the reasoning that mp4ff would report the malformation itself —
+// and the fuzz target went straight through the gap in one run: a 442-byte body
+// whose `mfhd` declares 18 bytes instead of 16 desynchronises this walk from
+// mp4ff's, the walk gives up, and mp4ff then reaches an `sgpd` the scan never
+// looked at. Four point six gigabytes, same function as before. That made the
+// walk strict; strict then refused well-formed streams in the suite the moment
+// the container table was one offset out. The denial moved into
+// decodeScannedBox's byte search, which does not depend on this walk tiling at
+// all, and the leniency came back with it.
 //
-// So a size that does not fit, a size below a header, and a depth past the bound
-// are all refusals. What this gives up is tolerance of a box tree that does not
-// tile exactly — which CMAF's own tree always does, and which a decoder should
-// not be handed regardless.
+// So exactly two things here are refusals: a depth past the bound, and a
+// container box declaring fewer bytes than its own fixed part. A size below a
+// header and a size that does not fit return nil, which the comment inside that
+// branch is what explains — the nesting bound is all that is left here, and a
+// tree that does not tile does not nest.
 func scanIngestBoxes(body []byte, depth int) error {
 	if depth > maxIngestBoxDepth {
 		return refuse(RefusedBoxNotAllowed,
@@ -945,15 +956,13 @@ func scanIngestBoxes(body []byte, depth int) error {
 	for at := 0; at+8 <= len(body); {
 		size := int(binary.BigEndian.Uint32(body[at:]))
 		name := string(body[at+4 : at+8])
-		if why, denied := deniedIngestBoxes[name]; denied {
-			return refuse(RefusedBoxNotAllowed, "a %s box is %s", name, why)
-		}
 		if size < 8 || at+size > len(body) {
 			// Lenient again, and deliberately: a strict version of this refused
 			// every well-formed stream in the suite the moment the container
 			// table was one offset out, and the *denial* no longer depends on
-			// this walk at all (see deniedIngestBytes). What is left here is the
-			// nesting bound, and a tree that does not tile does not nest.
+			// this walk at all (see decodeScannedBox's byte search). What is
+			// left here is the nesting bound, and a tree that does not tile
+			// does not nest.
 			return nil
 		}
 		if offset, container := ingestContainers[name]; container {
@@ -1731,19 +1740,21 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 // matches and their records are equal as an *ordered* sequence of byte strings
 // (api.ParamSets' own rule), so a header that re-sent the same sets in a
 // different order would open a Configuration for nothing.
+//
+// It is one function for both producer doors rather than one each. A CMAF
+// header and an Enhanced RTMP sequence header are the same event — a track
+// re-declaring its parameter sets — and the rule that decides whether one of
+// them opens a Configuration is ADR-0004's, not the transport's. Two copies of
+// it could drift, and a copy that loosened on one door would open an epoch the
+// other door would have absorbed.
+//
+// nil is a track that has no sets yet, so two of them are the same epoch and a
+// declared one never matches an undeclared one.
 func sameParamSets(a, b *api.ParamSets) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if a.Codec != b.Codec || len(a.Records) != len(b.Records) {
-		return false
-	}
-	for i := range a.Records {
-		if !bytes.Equal(a.Records[i], b.Records[i]) {
-			return false
-		}
-	}
-	return true
+	return a.Codec == b.Codec && slices.EqualFunc(a.Records, b.Records, bytes.Equal)
 }
 
 // rescale converts one of this track's tick counts into the delivered

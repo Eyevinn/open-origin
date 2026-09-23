@@ -48,21 +48,21 @@ type Metrics struct {
 	deliveryDuration *prometheus.HistogramVec
 }
 
-// RequestKind classifies a delivery request by what it asked for (MON-2). It is
+// requestKind classifies a delivery request by what it asked for (MON-2). It is
 // set by the route rather than sniffed from the path, so a new route cannot
 // silently land in an existing bucket.
-type RequestKind string
+type requestKind string
 
 // The three things the public listener serves.
 const (
 	// KindManifest is an MPD or a playlist.
-	KindManifest RequestKind = "manifest"
+	KindManifest requestKind = "manifest"
 
 	// KindInit is a track's init segment.
-	KindInit RequestKind = "init"
+	KindInit requestKind = "init"
 
 	// KindMedia is a media segment.
-	KindMedia RequestKind = "media"
+	KindMedia requestKind = "media"
 )
 
 // NewMetrics builds the registry with the Go runtime and process collectors —
@@ -196,7 +196,7 @@ func observe(clk timing.Clock, counter *prometheus.CounterVec, hist *prometheus.
 // kind and protocol are arguments rather than derived from the request, because
 // the router already knows both and a second classifier would be a second thing
 // that can disagree with it (MON-2).
-func (m *Metrics) Delivery(clk timing.Clock, kind RequestKind, protocol api.Protocol) func(http.Handler) http.Handler {
+func (m *Metrics) Delivery(clk timing.Clock, kind requestKind, protocol api.Protocol) func(http.Handler) http.Handler {
 	return observe(clk, m.delivery, m.deliveryDuration, string(kind), string(protocol))
 }
 

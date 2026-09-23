@@ -15,6 +15,13 @@
 // what must be true of each one, which is why this package has no knowledge of
 // authentication, of /healthz, or of any exemption.
 //
+// It also does not own how much of a router a handler has to be. What it asks
+// for is the two methods a walk reads — Routes and Middlewares — declared here
+// as its own interface rather than taken as chi.Routes, which is that pair plus
+// the matching half. A handler is walkable by having a route tree, not by
+// implementing everything a chi router implements, and the difference is two
+// forwarding methods that monitor.ControlPlane no longer carries (#242).
+//
 // Governed by: MON-10, SEC-1.
 //
 // Vocabulary (CONTEXT.md): a "route" here is an HTTP method and the pattern it

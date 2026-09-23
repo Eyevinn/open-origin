@@ -531,7 +531,7 @@ type channelHealth struct {
 	// Nothing expires them. How old is too old is a rendering decision, made
 	// against the instant each carries and the instant the snapshot was taken —
 	// never against a clock read while the response is being written.
-	service            *ServiceReading
+	service            *serviceReading
 	present, following *ProgrammeReading
 
 	// timeShiftDepth is the janitor's one channel-scoped series: the depth its
@@ -920,7 +920,7 @@ type ContentHealth struct {
 	// Service is what the multiplex last published about this channel's service,
 	// nil when no SDT has been read on any of its inputs. Present, Following are
 	// the two halves of the EIT readout, each nil until that half arrives.
-	Service            *ServiceReading
+	Service            *serviceReading
 	Present, Following *ProgrammeReading
 
 	// Declared is every track the channel's Configuration declares, with
@@ -947,7 +947,7 @@ type ContentHealth struct {
 // closed: bits per second, datagrams per second, and when that was (MON-3).
 //
 // The instant is carried rather than turned into an age here for the reason
-// ServiceReading's is: staleness is a rendering decision, made against the
+// serviceReading's is: staleness is a rendering decision, made against the
 // instant the snapshot was taken, and a reading judged against a clock read
 // while the response is being written would let two fields of one page disagree
 // about when they were read.
@@ -1021,7 +1021,7 @@ func (h *Health) ContentAsOf(now time.Time) map[api.ChannelID]ContentHealth {
 	return content
 }
 
-// ServiceReading is what an SDT last published about a channel's service: the
+// serviceReading is what an SDT last published about a channel's service: the
 // DVB identity, and the two operator-visible names beside it (DEMUX-6).
 //
 // The identity travels with the names because it is what makes them checkable.
@@ -1034,7 +1034,7 @@ func (h *Health) ContentAsOf(now time.Time) map[api.ChannelID]ContentHealth {
 // and are sanitised on their way in here (see sanitise), so every consumer of
 // this type — the JSON body, and the page #34 renders from the same snapshot —
 // gets the same string rather than each applying its own idea of safe.
-type ServiceReading struct {
+type serviceReading struct {
 	ID       uint16
 	Name     string
 	Provider string
@@ -1080,7 +1080,7 @@ func (p ProgrammeReading) Started(at time.Time) bool {
 
 func (r channelReporter) ServiceObserved(id uint16, name, provider string, at time.Time) {
 	r.edit(func(c *channelHealth) {
-		c.service = &ServiceReading{
+		c.service = &serviceReading{
 			ID:       id,
 			Name:     sanitise(name),
 			Provider: sanitise(provider),

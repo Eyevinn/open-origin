@@ -458,7 +458,6 @@ type branch struct {
 	starting sync.Once
 	stopping sync.Once
 	stop     func()
-	started  atomic.Bool
 
 	// bound records that this branch has had a session, so the second one
 	// reports SourceReconnected rather than SourceConnected.
@@ -509,7 +508,6 @@ func (b *branch) Start(ctx context.Context) (<-chan api.MediaUnit, error) {
 		err = nil
 		ctx, cancel := context.WithCancel(ctx)
 		b.stop = cancel
-		b.started.Store(true)
 
 		go func() {
 			// Both channels, on every exit path, exactly once: the deferred

@@ -15,12 +15,6 @@ const (
 
 	// DefaultPollInterval is how often it looks while waiting.
 	DefaultPollInterval = time.Millisecond
-
-	// defaultLeakMessage is used only when a caller leaves LeakMessage empty.
-	// Every current call site sets its own — see GoroutineOptions.LeakMessage —
-	// so this exists for a future caller that has nothing package-specific to
-	// say yet, not because it is expected to appear in a real failure.
-	defaultLeakMessage = "a goroutine that should have exited is still running"
 )
 
 // GoroutineOptions configures SettledGoroutineCount and
@@ -54,8 +48,8 @@ type GoroutineOptions struct {
 	// this package existed, and the three say genuinely different things — a
 	// stage outliving its channel, a branch outliving its socket, a sink stage
 	// outliving the scenario that composed it — so this field exists to keep
-	// all three rather than flatten them into one generic message. Empty
-	// means defaultLeakMessage.
+	// all three rather than flatten them into one generic message. Every call
+	// site sets it; empty prints the stack dump with no sentence ahead of it.
 	LeakMessage string
 }
 
@@ -66,9 +60,6 @@ func (o GoroutineOptions) resolved() GoroutineOptions {
 	}
 	if o.PollInterval <= 0 {
 		o.PollInterval = DefaultPollInterval
-	}
-	if o.LeakMessage == "" {
-		o.LeakMessage = defaultLeakMessage
 	}
 	return o
 }

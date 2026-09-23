@@ -38,8 +38,18 @@ type Config struct {
 	Preview PreviewConfig `json:"preview"`
 
 	// Templates are the reusable ChannelConfigs channels were built from
-	// (ADR-0011). They are already applied to Channels below; they are kept so
-	// that GET /api/config can show an operator what a channel inherited.
+	// (ADR-0011). They are already applied to Channels below, and what still
+	// reads them is load.go's per-channel validation loop, which bounds a
+	// template's own body whether or not a channel inherited it — an unused
+	// template is a document an operator will use next, so it is refused now
+	// rather than at the apply that reaches for it.
+	//
+	// Exported for the decoder and not for a reader: cue.Value.Decode fills
+	// exported fields only, so unexporting this map decodes it into nothing
+	// and the loop silently validates nothing. The json tag is the same
+	// decoder's, and roundtrip_test.go fails the build without it. Nothing
+	// marshals this struct, so none of it is an operator-facing read-back;
+	// GET /api/config is the effective CUE rendering below.
 	Templates map[string]ChannelConfig `json:"templates"`
 
 	// Channels is the set the hub runs, keyed by the operator's channel id.
@@ -152,11 +162,12 @@ type CMAFIngestListenerConfig struct {
 }
 
 // Ingest-door auth modes. Interface 1 names bearer and basic; "none" is here
-// for the reason AuthModeNone is, and the loader treats it the same way.
+// for the reason #Auth gives on the control listener — a door on a closed
+// network — and the loader treats it the same way.
 const (
 	IngestAuthNone   = "none"
-	IngestAuthBearer = "bearer"
-	IngestAuthBasic  = "basic"
+	ingestAuthBearer = "bearer"
+	ingestAuthBasic  = "basic"
 )
 
 // IngestAuthConfig is how the CMAF-Ingest door is guarded.
@@ -222,18 +233,12 @@ func (l ListenerConfig) Loopback() bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// Auth mode values. They are the two the schema permits, stated here so that
-// internal/monitor and cmd/fluxpackr compare against a constant rather than
-// against a string literal repeated in three places.
-const (
-	// AuthModeNone serves the control routes to anything that can reach the
-	// listener. It is only permitted on a loopback bind.
-	AuthModeNone = "none"
-
-	// AuthModeBearer requires a bearer token on every control route but
-	// /healthz.
-	AuthModeBearer = "bearer"
-)
+// AuthModeBearer requires a bearer token on every control route but /healthz.
+// It is named here so that internal/monitor, cmd/fluxpackr and this package's
+// own loader compare against a constant rather than against a string literal
+// repeated in three places. The other mode #Auth permits, "none", needs no
+// constant: every check is written as a comparison against this one.
+const AuthModeBearer = "bearer"
 
 // AuthConfig is the control listener's credential (MON-10).
 type AuthConfig struct {
@@ -376,9 +381,9 @@ type RestartConfig struct {
 // rather than a bool because a third profile (an actually-running HA node)
 // arrives in Milestone HA, and a bool would have to be reinterpreted then.
 const (
-	// HAProfileStandalone is a node with no postgres block: ADR-0002 semantics,
+	// haProfileStandalone is a node with no postgres block: ADR-0002 semantics,
 	// single writer, WriteScope.Term 0.
-	HAProfileStandalone = "standalone"
+	haProfileStandalone = "standalone"
 	// HAProfileConfiguredInert is a node whose configuration asks for HA while
 	// this binary still runs standalone. It is a node fact so an alert can fire
 	// on it without walking the channel list.
@@ -390,7 +395,7 @@ const (
 // node says about itself.
 func (n NodeConfig) HAProfile() string {
 	if n.Postgres == nil {
-		return HAProfileStandalone
+		return haProfileStandalone
 	}
 	return HAProfileConfiguredInert
 }

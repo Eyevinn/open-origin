@@ -148,7 +148,7 @@ func TestSourceLostSatisfiesTheTimeoutOutrightAndAUnitClearsIt(t *testing.T) {
 	d := open(t, policy())
 
 	d.Observe(api.SourceEvent{Kind: api.SourceLost, At: at(10 * time.Millisecond)})
-	if !d.Lost() {
+	if !d.lost {
 		t.Fatal("the latch is clear after SourceLost")
 	}
 	for _, subject := range []string{"main", "backup"} {
@@ -158,7 +158,7 @@ func TestSourceLostSatisfiesTheTimeoutOutrightAndAUnitClearsIt(t *testing.T) {
 	}
 
 	d.Saw("main", at(20*time.Millisecond))
-	if d.Lost() {
+	if d.lost {
 		t.Fatal("a real unit did not clear the latch")
 	}
 }
@@ -198,7 +198,7 @@ func TestAHeartbeatIsTimePassingAndNotMediaArriving(t *testing.T) {
 	if !d.Edge().Equal(at(timeout)) {
 		t.Fatalf("edge = %v after heartbeats to %v", d.Edge(), at(timeout))
 	}
-	if d.Lost() {
+	if d.lost {
 		t.Fatal("a heartbeat set the transport latch")
 	}
 	if !d.Down("main", true) {
@@ -419,9 +419,10 @@ func TestSourceLostDiscardsEveryRunInProgress(t *testing.T) {
 	}
 }
 
-// TestTheSubjectSetAndThePolicyAreWhatTheDetectorWasOpenedOn is the caller's
-// two read-only handles: internal/channel iterates Subjects in its own tick and
-// the arbiter reads the thresholds back to log them.
+// TestTheSubjectSetAndThePolicyAreWhatTheDetectorWasOpenedOn is what New put in
+// the detector: internal/channel iterates Subjects in its own tick, and the
+// policy is read here rather than through an accessor because no caller outside
+// this file ever asked the detector for its own thresholds back.
 func TestTheSubjectSetAndThePolicyAreWhatTheDetectorWasOpenedOn(t *testing.T) {
 	d := open(t, policy())
 
@@ -431,7 +432,7 @@ func TestTheSubjectSetAndThePolicyAreWhatTheDetectorWasOpenedOn(t *testing.T) {
 	if _, ok := d.Subjects()["main"]; !ok {
 		t.Fatal("Subjects does not carry main")
 	}
-	if got := d.Policy(); got != policy() {
+	if got := d.policy; got != policy() {
 		t.Fatalf("Policy = %+v, want %+v", got, policy())
 	}
 	if got := len(d.Verdicts()); got != 0 {

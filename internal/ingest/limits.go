@@ -11,11 +11,11 @@ import (
 
 // The shared door limiter (m3-contribution AD-9, ING-12).
 //
-// One implementation for three doors, shipped here with no caller at all. That
-// is deliberate: SRT, Enhanced RTMP and CMAF-Ingest land in three parallel
-// tasks, and three tasks each writing a limiter is three limiters with three
-// sets of bounds, three counters and three off-by-ones. #163 wires this one to
-// each door and demonstrates each bound refusing.
+// One implementation for three doors. It shipped here with no caller at all,
+// which was deliberate: SRT, Enhanced RTMP and CMAF-Ingest landed in three
+// parallel tasks, and three tasks each writing a limiter is three limiters with
+// three sets of bounds, three counters and three off-by-ones. #163 wired it, and
+// each door now constructs one of these — srt.go, ertmp.go and cmafingest.go.
 //
 // It bounds three things, because the three costs a hostile source can impose on
 // a contribution door are different and only one of them is bandwidth:
@@ -51,9 +51,16 @@ import (
 // reachable from the internet.
 var ErrDoorLimit = errors.New("ingest: a door limit is reached")
 
-// The reasons a door refuses, which are the counter's label values. They are a
-// closed set of three because MON-12 wants a label whose cardinality is bounded
-// by the code and not by the wire.
+// The three reasons the shared door limiter refuses, which are three of the
+// counter's label values.
+//
+// They are not the whole vocabulary. Every transport declares its own reasons
+// beside these in its own file — srt.go, ertmp.go and cmafingest.go — and the
+// label's values are the union, forty Refused* constants in this package at
+// this tip. What MON-12 asks for is the property that survives that number:
+// every value is a constant this package declares, so the label's cardinality
+// is bounded by the code and never by what a peer sends. refusalreasons_test.go
+// holds the count to a ceiling, so the bound is checked rather than asserted.
 const (
 	// RefusedConnections is the door holding as many connections as it may.
 	RefusedConnections = "connections"
@@ -87,8 +94,8 @@ const maxTrackedSources = 4096
 // documentation of what the limiter reports, and internal/monitor imports
 // nothing from this package.
 type DoorReporter interface {
-	// DoorRefused reports one refusal on a door, under one of the three
-	// reasons above.
+	// DoorRefused reports one refusal on a door, under one of the reasons
+	// this package declares: the three above, plus each transport's own.
 	DoorRefused(door, reason string)
 }
 

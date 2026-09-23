@@ -116,25 +116,6 @@ func TestTheWindowWrapsWithTheSequenceNumber(t *testing.T) {
 	}
 }
 
-// TestAResetForgetsTheSequenceRatherThanReportingAWindowOfLoss is why a redial
-// resets: the numbers on the far side of a reconnect are a different sender's.
-func TestAResetForgetsTheSequenceRatherThanReportingAWindowOfLoss(t *testing.T) {
-	w := newWindow(8)
-
-	if _, lost, _ := release(w, []uint16{100, 101}); lost != 0 {
-		t.Fatalf("%d datagrams lost before the reset", lost)
-	}
-	w.reset()
-
-	got, lost, _ := release(w, []uint16{50000, 50001})
-	if lost != 0 {
-		t.Errorf("%d datagrams were declared lost after a reset; the new sender's numbers are its own", lost)
-	}
-	if want := []uint16{50000, 50001}; !equal(got, want) {
-		t.Errorf("the window released %v after a reset, want %v", got, want)
-	}
-}
-
 func TestAHeldPayloadIsCopiedSoTheReaderMayReuseItsBuffer(t *testing.T) {
 	w := newWindow(8)
 

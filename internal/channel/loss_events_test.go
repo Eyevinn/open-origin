@@ -96,7 +96,7 @@ func TestAnUnrecognisedEventKindIsInertExceptForTheEdge(t *testing.T) {
 	if run.detector.core.Edge() != at {
 		t.Errorf("the detector's edge is %v, want the event's instant %v", run.detector.core.Edge(), at)
 	}
-	if run.detector.core.Lost() {
-		t.Error("an unrecognised event set the transport latch")
+	if filled := filledNow(run, run.evaluate()); filled != 0 {
+		t.Errorf("an unrecognised event set the transport latch: %d tracks filled", filled)
 	}
 }

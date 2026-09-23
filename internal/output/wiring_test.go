@@ -121,9 +121,6 @@ var deliberatelyZero = map[string]string{
 // internal/output.
 func TestDeliveryWiresEveryFieldOfEveryOptionStructItBuilds(t *testing.T) {
 	testsupport.Wiring{
-		Dir:              ".",
-		Root:             "../..",
-		Module:           "github.com/Eyevinn/fluxpackr/",
 		AlsoWired:        alsoWired,
 		MustBeWired:      mustBeWired,
 		DeliberatelyZero: deliberatelyZero,

@@ -129,11 +129,11 @@ type Options struct {
 //
 // Walking it is why the route-tree walks in auth_test.go and page_test.go can
 // assert "every control route is guarded" over the tree rather than over a list
-// somebody remembered to extend (internal/testroutes). Of the four methods
-// forwarded, the walk uses two: chi.Walk needs Routes and Middlewares. Match and
-// Find are called nowhere in this repo and are forwarded only because
-// testroutes.Of type-asserts to chi.Routes, which is the whole interface — so
-// they are the price of that assertion, not a capability anything uses.
+// somebody remembered to extend (internal/testroutes). The walk needs Routes
+// and Middlewares and nothing else, and those two are exactly what is
+// forwarded: internal/testroutes asks for that pair by name rather than for
+// chi.Routes entire, so this type does not carry Match and Find to satisfy an
+// interface whose matching half nothing here ever calls.
 type ControlPlane struct {
 	router chi.Router
 
@@ -144,17 +144,11 @@ func (c *ControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.router.ServeHTTP(w, r)
 }
 
-// The read half of chi.Router, forwarded so that a built control plane can be
-// walked. None of these serves a request or changes the tree.
+// What a walk reads, forwarded so that a built control plane can be walked.
+// Neither serves a request nor changes the tree.
 
 func (c *ControlPlane) Routes() []chi.Route          { return c.router.Routes() }
 func (c *ControlPlane) Middlewares() chi.Middlewares { return c.router.Middlewares() }
-func (c *ControlPlane) Match(rctx *chi.Context, method, path string) bool {
-	return c.router.Match(rctx, method, path)
-}
-func (c *ControlPlane) Find(rctx *chi.Context, method, path string) string {
-	return c.router.Find(rctx, method, path)
-}
 
 // Adopt hands the control plane the writable document a reload has just opened,
 // or the reason there is no longer one. The two values are config.OpenDocument's

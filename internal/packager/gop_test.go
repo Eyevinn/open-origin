@@ -2278,3 +2278,50 @@ func packagePaddedRun(t *testing.T, padAt int) *recordingWriter {
 	}
 	return written
 }
+
+// TestEveryPolicyReachesTheTimelineUnderItsOwnName is the assertion GEN-8's own
+// path does not make (#258).
+//
+// A policy crosses three independently-declared constant blocks on its way from
+// the operator's document to a stored event — the schema's `gopPolicy` enum,
+// this package's Policy, and pkg/api's ConcealPolicy — and each join is a
+// conversion rather than a mapping: internal/channel writes
+// packager.Policy(...) and stageConcealed above writes api.ConcealPolicy(...).
+// A conversion agrees with its destination only for as long as the two
+// spellings do, and this destination is persisted: the SegmentConcealed row
+// carries the policy into the timeline, where a dashboard that never linked
+// against this package reads it back.
+//
+// So renaming one literal on either side leaves both packages compiling and
+// says nothing. What noticed before this test was the end-to-end comparisons
+// further up this file, which report a rename as a wrong payload three layers
+// from where it happened.
+//
+// The types stay separate — doc.go's firewall is why Policy exists at all
+// rather than this package consuming api.ConcealPolicy — so the agreement is
+// what gets asserted, not the duplication removed.
+//
+// What it does not catch, stated rather than implied: a fourth policy added
+// here and not to pkg/api. Neither constant block can be enumerated at run
+// time, so the table below *is* the enumeration, and a policy added to
+// validPolicy's switch without a row here is invisible to it. Add the row with
+// the constant.
+func TestEveryPolicyReachesTheTimelineUnderItsOwnName(t *testing.T) {
+	for _, pair := range []struct {
+		policy   Policy
+		recorded api.ConcealPolicy
+	}{
+		{PolicyShort, api.ConcealShort},
+		{PolicyPad, api.ConcealPad},
+		{PolicySplice, api.ConcealSplice},
+	} {
+		if !validPolicy(pair.policy) {
+			t.Errorf("this package refuses %q, so the table below is not its own vocabulary", pair.policy)
+		}
+		if got := api.ConcealPolicy(pair.policy); got != pair.recorded {
+			t.Errorf("a position concealed by %q is recorded in the timeline as %q, want %q: the "+
+				"two constant blocks have drifted and it is the stored row that is wrong",
+				pair.policy, got, pair.recorded)
+		}
+	}
+}

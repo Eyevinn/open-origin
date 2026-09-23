@@ -3,6 +3,7 @@ package testgolden
 import (
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -30,7 +31,8 @@ func render(want, got []byte) string {
 // is reviewed with -update and `git diff`, which is the committed-golden
 // discipline anyway.
 func textDiff(want, got []byte) string {
-	a, b := splitLines(want), splitLines(got)
+	a := slices.Collect(strings.Lines(string(want)))
+	b := slices.Collect(strings.Lines(string(got)))
 
 	var out strings.Builder
 	fmt.Fprintf(&out, "--- want (%d lines)\n+++ got  (%d lines)\n", len(a), len(b))
@@ -59,17 +61,6 @@ func textDiff(want, got []byte) string {
 		out.WriteString("+" + strings.TrimSuffix(b[line], "\n") + "\n")
 	}
 	return out.String()
-}
-
-func splitLines(b []byte) []string {
-	if len(b) == 0 {
-		return nil
-	}
-	lines := strings.SplitAfter(string(b), "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines
 }
 
 // hexDiff renders the byte view: lengths, the first differing offset, and an

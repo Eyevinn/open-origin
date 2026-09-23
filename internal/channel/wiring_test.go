@@ -104,9 +104,6 @@ var mustBeWired = []string{
 // TestTheStagesWireEveryFieldOfEveryOptionStructTheyBuild is #205.
 func TestTheStagesWireEveryFieldOfEveryOptionStructTheyBuild(t *testing.T) {
 	testsupport.Wiring{
-		Dir:              ".",
-		Root:             "../..",
-		Module:           "github.com/Eyevinn/fluxpackr/",
 		NotWiring:        notWiring,
 		ZeroValue:        zeroValue,
 		MustBeWired:      mustBeWired,

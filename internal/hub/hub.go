@@ -160,7 +160,7 @@ func (h *Hub) installChannel(
 	ctx context.Context, id api.ChannelID, chCfg config.ChannelConfig, rejection *Rejection,
 ) {
 	h.mu.RLock()
-	policy := RestartPolicyFrom(h.cfg.Node.Restart)
+	policy := restartPolicyFrom(h.cfg.Node.Restart)
 	h.mu.RUnlock()
 
 	options := ChannelOptions{
@@ -180,7 +180,7 @@ func (h *Hub) installChannel(
 		return
 	}
 
-	channel := NewChannel(options)
+	channel := admittedChannel(options)
 	h.put(id, channel)
 	channel.Start(ctx)
 	h.logger.Info("channel started",

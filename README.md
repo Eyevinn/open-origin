@@ -407,53 +407,23 @@ input, and per-segment database rows.
 ## The documents
 
 Start with [`CONTEXT.md`](CONTEXT.md) for the vocabulary, the [user guide](docs/user-guide.md) to
-run it, and the [developer guide](docs/developer-guide.md) to change it — then
-[ADR-0001](docs/adr/0001-architecture-b-target.md) and
+run it, the [developer guide](docs/developer-guide.md) to change it, and the
+[runbook](docs/runbook.md) to alarm on it — then [`REQUIREMENTS.md`](REQUIREMENTS.md) for the
+specification, and [ADR-0001](docs/adr/0001-architecture-b-target.md) and
 [ADR-0004](docs/adr/0004-channel-intervals.md) for the two decisions everything else hangs off.
 
-**Guides**
+**The index is [`docs/document-map.md`](docs/document-map.md)**: every document the repository owns,
+with the question it answers, the question it **refuses**, and its audience. Placing a new paragraph
+is the same map read backwards, and that rule is
+[developer guide § 9](docs/developer-guide.md#9-which-document-takes-this-paragraph).
 
-| File | What it is |
-|---|---|
-| [`docs/user-guide.md`](docs/user-guide.md) | running and operating the binary: quickstart, configuration, the always-on channel, the sixteen-scenario cookbook, the metrics to alert on, what a restart costs a deploy, the test lanes |
-| [`docs/developer-guide.md`](docs/developer-guide.md) | contributing: a code-level walk of the pipeline, where the rules come from, the `pkg/api` contract layer, which gate to run when, the pinned tool versions, the test conventions, a debugging playbook, and the mechanisms the user guide points at |
-| [`docs/runbook.md`](docs/runbook.md) | alerting: every alarmable condition with its expression, its threshold and the argument for that number; the three traps that make a naively written rule silently wrong; the SLOs with their windows and error budgets; and the conditions this milestone cannot yet fire. The rules themselves are [`deploy/alerts.yaml`](deploy/alerts.yaml) |
-
-**Design authority**
-
-| File | What it is |
-|---|---|
-| [`REQUIREMENTS.md`](REQUIREMENTS.md) | the full specification — ~200 numbered, prioritized requirements with reuse mapping, NFRs, module layout and roadmap |
-| [`CONTEXT.md`](CONTEXT.md) | the ubiquitous language: Conditioned CMAF, wall-clock grid, Configuration, Interval, filler span, timing anchor/lock |
-| [`docs/system-architecture.md`](docs/system-architecture.md) | the four-architecture study — 24/7 + events + retrieval + VOD/FAST, storage that does not choke on deletion, DRM placement, what MoQ changes |
-| [`docs/adr/`](docs/adr/) | 14 accepted decisions — target architecture, anchoring & active/active, HA, Configurations/Intervals, at-rest keys, FAST, recordings, discontinuities, storage tiers, thumbnails, config management, multi-input, topology, AV1 |
-| [`docs/landscape.md`](docs/landscape.md) | build-vs-reuse: Shaka, GPAC, ffmpeg, GStreamer, MediaMTX, the Eyevinn stack |
-| [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md) | the cited sources that cannot be obtained, what each costs, and what would close it (`hi265` closed on 2026-08-25; `dash24_7`'s M2 rows closed on 2026-09-02 by having been built) |
-| [`docs/internal/efp-ingest-study.md`](docs/internal/efp-ingest-study.md) | a study, not a decision: what Eyevinn/strom's EFP egress puts on the wire, which fluxpackr seams already fit it, and the two questions strom has to answer before an M3 EFP input is costed |
-
-**Contracts — generated, never hand-edited**
-
-| File | What it is |
-|---|---|
-| [`docs/internal/interface-freeze.md`](docs/internal/interface-freeze.md) | every `pkg/api` type, its stability posture, and the requirements it was designed against (`make generate`; `make api-freeze` fails when stale) |
-
-**Testing & verification**
-
-| File | What it is |
-|---|---|
-| [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) | the verification document every later record builds on: the fifteen verification methods, how to run every lane, the M1 status and open findings, and the protocol for reviewing the M1 pull request |
-| [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) | the always-on channel's record: M2's success criteria one row each with their verdicts, the mutations run, the open findings, the by-hand verification of 2026-09-06 and 07, and the pass that closed the milestone |
-| [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md) | the operability epic's record in two parts: NFR-13 and SEC-1 closed by assertion, then the epic-wide pass — the eleven criteria, the mutation-discipline register, the MON-3/MON-10 conflict, and what is open at the close of M2 |
-| [`docs/internal/ffmpeg-references.md`](docs/internal/ffmpeg-references.md) | every feed command, the committed captures' derivations, and the fixture diversity matrix |
-| [`docs/internal/scenario-walkthrough-record.md`](docs/internal/scenario-walkthrough-record.md) | the by-hand walkthrough of the eight-scenario cookbook, with measured outcomes, findings, and coverage gaps |
-
-**Tool docs** live beside the tools: [`hack/tsfeed/`](hack/tsfeed/README.md) (the corruption
-feeder), [`hack/player/`](hack/player/README.md) (the browser player harness),
-[`hack/macos/`](hack/macos/README.md) (the composed macOS verification lane),
-[`hack/live/`](hack/live/README.md) (live-scenario templates),
-[`hack/inspect/`](hack/inspect/README.md) (MP4 box dumps), and
-[`internal/channel/testdata/`](internal/channel/testdata/README.md) (the committed captures' two
-layouts).
+The map replaces the four tables this section used to carry, rather than sitting beside them. Those
+tables were a table of contents, and a table of contents cannot tell a reader that their question
+belongs in a different document — which is the thing that sends people grepping. Being a second copy
+of every description, they also drifted: they named 21 of the 44 documents and 5 of the 13
+verification records while reading as a complete list, and quoted "~200 requirements" against the 171
+IDs `REQUIREMENTS.md` declares (#260 measured them). One list, maintained where the rule that fills
+it lives.
 
 ---
 

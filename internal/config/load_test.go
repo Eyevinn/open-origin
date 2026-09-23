@@ -46,8 +46,8 @@ func TestBuiltinDefaultsAloneAreAValidConfiguration(t *testing.T) {
 	if got, want := cfg.Listeners.DrainTimeout.Duration().String(), "30s"; got != want {
 		t.Errorf("drain timeout = %s, want %s", got, want)
 	}
-	if got := cfg.Node.HAProfile(); got != HAProfileStandalone {
-		t.Errorf("ha profile = %q, want %q", got, HAProfileStandalone)
+	if got := cfg.Node.HAProfile(); got != haProfileStandalone {
+		t.Errorf("ha profile = %q, want %q", got, haProfileStandalone)
 	}
 }
 
@@ -167,8 +167,8 @@ func TestHAProfileIsANodeFact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got := standalone.Node.HAProfile(); got != HAProfileStandalone {
-		t.Errorf("no postgres block: ha profile = %q, want %q", got, HAProfileStandalone)
+	if got := standalone.Node.HAProfile(); got != haProfileStandalone {
+		t.Errorf("no postgres block: ha profile = %q, want %q", got, haProfileStandalone)
 	}
 
 	ha, err := Load(FromBytes("config.cue", []byte("node: postgres: dsn: env: \"PG\"\n")))

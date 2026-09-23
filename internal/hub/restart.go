@@ -47,8 +47,8 @@ type RestartPolicy struct {
 	Window time.Duration
 }
 
-// RestartPolicyFrom reads the policy out of a validated node configuration.
-func RestartPolicyFrom(c config.RestartConfig) RestartPolicy {
+// restartPolicyFrom reads the policy out of a validated node configuration.
+func restartPolicyFrom(c config.RestartConfig) RestartPolicy {
 	return RestartPolicy{
 		Base:      c.Base.Duration(),
 		Factor:    c.Factor,

@@ -214,26 +214,36 @@ type Address struct {
 	Path string `json:"path,omitempty"`
 }
 
-// SRT modes, stated here so the loader and internal/ingest compare against a
-// constant rather than against a string literal in two packages.
+// SRT modes, as #Address.mode spells them. They are what checkRouting compares
+// an input's declared direction against, so the loader's refusals name the word
+// once rather than repeating it as a literal per branch.
+//
+// They are not shared with internal/ingest, which this comment used to claim.
+// That package declares its own pair with the same two values (SRTModeListener
+// and SRTModeCaller, srt.go) and compares a bare "listener" in Address.String
+// (udp.go), so the vocabulary is held identical across three artifacts — the
+// CUE enum, these constants, and that pair — by convention. Two more vocabularies
+// have the same shape: the switch-back policies (redundancy.go) and the
+// CMAF-Ingest auth modes (cmafingest.go).
+//
+// The duplication is structural and not an oversight to delete: this package
+// imports internal/ingest for the transport registry, so the reverse import is
+// a cycle, which limits.go's header and redundancy.go both state from the other
+// side. The way out this tree has taken once is a leaf both sides import —
+// internal/loss.Policy — and it was weighed for these three vocabularies and
+// declined (#256): one package and one import edge buys the removal of one
+// constant per family, which does not pay while the families are this small.
+// Reconsider it at the fourth.
+//
+// What may not drift either way is the values. They are the CUE schema's enum
+// and appear in every operator's document, so the names below are ours to move
+// and the strings are not.
 const (
 	// SRTListener waits on the node's SRT door and routes by streamid.
 	SRTListener = "listener"
 
 	// SRTCaller dials out from this node and needs a peer of its own.
 	SRTCaller = "caller"
-)
-
-// Republish policies (MEDIA-2, ING-5).
-const (
-	// RepublishRefuse keeps the incumbent publisher. It is the default,
-	// because a stolen stream key must not be able to take a live channel off
-	// air.
-	RepublishRefuse = "refuse"
-
-	// RepublishReplace hands the channel to the new publisher and emits a
-	// republish event.
-	RepublishReplace = "replace"
 )
 
 // Track is one declared elementary stream: the name it is stored and served

@@ -33,7 +33,7 @@ func TestEveryChannelIsClosedByItsOwner(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	pipeline := BuildPipeline(source, testSink("ch-a").Drain)
+	pipeline := buildPipeline(source, testSink("ch-a").Drain)
 
 	done := make(chan error, 1)
 	go func() { done <- pipeline.Run(ctx) }()
@@ -75,7 +75,7 @@ func TestCancellationReachesEveryStage(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	pipeline := BuildPipeline(source, sink)
+	pipeline := buildPipeline(source, sink)
 
 	done := make(chan error, 1)
 	go func() { done <- pipeline.Run(ctx) }()
@@ -123,7 +123,7 @@ func TestRunReturnsTheFirstErrorAndUnwinds(t *testing.T) {
 		return failure
 	}
 
-	err := BuildPipeline(source, sink).Run(t.Context())
+	err := buildPipeline(source, sink).Run(t.Context())
 	if !errors.Is(err, failure) {
 		t.Fatalf("Run = %v, want %v", err, failure)
 	}
@@ -135,11 +135,11 @@ func TestRunReturnsTheFirstErrorAndUnwinds(t *testing.T) {
 // other forty-nine down with it (NFR-4).
 func TestAPanicBecomesAFailureRatherThanADeadProcess(t *testing.T) {
 	cases := map[string]*Pipeline{
-		"source": BuildPipeline(
+		"source": buildPipeline(
 			func(context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 				panic("the source came apart")
 			}, testSink("ch-a").Drain),
-		"sink": BuildPipeline(finiteSource(),
+		"sink": buildPipeline(finiteSource(),
 			func(context.Context, <-chan api.MediaUnit, <-chan api.SourceEvent) error {
 				panic("the sink came apart")
 			}),
@@ -162,7 +162,7 @@ func TestAPanicBecomesAFailureRatherThanADeadProcess(t *testing.T) {
 // pipeline that will never come up.
 func TestStartedIsClosedEvenWhenWiringFails(t *testing.T) {
 	broken := errors.New("no transport")
-	pipeline := BuildPipeline(
+	pipeline := buildPipeline(
 		func(context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
 			return nil, nil, broken
 		}, testSink("ch-a").Drain)
@@ -190,7 +190,7 @@ func TestTheSinkSeesEveryUnitTheChainForwards(t *testing.T) {
 	}
 
 	sink := testSink("ch-a")
-	if err := BuildPipeline(source, sink.Drain).Run(t.Context()); err != nil {
+	if err := buildPipeline(source, sink.Drain).Run(t.Context()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if got, want := sink.Units(), int64(3); got != want {
@@ -235,7 +235,7 @@ func TestTheSinkAndTheWatcherBothSeeEverySourceEvent(t *testing.T) {
 	}
 
 	var watched []api.SourceEventKind
-	pipeline := BuildPipeline(source, sink).WatchSourceEvents(func(event api.SourceEvent) {
+	pipeline := buildPipeline(source, sink).WatchSourceEvents(func(event api.SourceEvent) {
 		watched = append(watched, event.Kind)
 	})
 	if err := pipeline.Run(t.Context()); err != nil {
@@ -290,7 +290,7 @@ func TestTheTapOutlivesASinkThatHasAlreadyReturned(t *testing.T) {
 		return nil
 	}
 
-	pipeline := BuildPipeline(source, sink).WatchSourceEvents(func(api.SourceEvent) {
+	pipeline := buildPipeline(source, sink).WatchSourceEvents(func(api.SourceEvent) {
 		select {
 		case watched <- struct{}{}:
 		default:

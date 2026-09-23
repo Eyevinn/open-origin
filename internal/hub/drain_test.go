@@ -104,8 +104,8 @@ func TestADrainOverrunIsItsOwnOutcome(t *testing.T) {
 		t.Errorf("Stop = %v, want it to name the channel that did not finish", err)
 	}
 	// And the channel says so too: stopping, not stopped.
-	if got := channels.Snapshot()[0].Lifecycle; got != LifecycleStopping {
-		t.Errorf("lifecycle = %s after an overrun, want %s", got, LifecycleStopping)
+	if got := channels.Snapshot()[0].Lifecycle; got != lifecycleStopping {
+		t.Errorf("lifecycle = %s after an overrun, want %s", got, lifecycleStopping)
 	}
 }
 
@@ -232,7 +232,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 	// And it never announced one either. The counter says whether a chain was
 	// rebuilt; this says whether an operator watching the drain was told the
 	// channel was failing — which is the same wrong answer one step earlier.
-	if trace := string(recorder.rendered()); strings.Contains(trace, string(LifecycleRestarting)) {
+	if trace := string(recorder.rendered()); strings.Contains(trace, string(lifecycleRestarting)) {
 		t.Errorf("a channel that failed on its way out was announced as restarting:\n%s", trace)
 	}
 }

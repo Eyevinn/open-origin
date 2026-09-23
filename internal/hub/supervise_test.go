@@ -127,8 +127,8 @@ func TestTheRestartingChannelSaysWhyAndForHowLong(t *testing.T) {
 	recorder.await(t, 3)
 
 	state := channels.Snapshot()[0]
-	if state.Lifecycle != LifecycleRestarting {
-		t.Fatalf("lifecycle = %s, want %s", state.Lifecycle, LifecycleRestarting)
+	if state.Lifecycle != lifecycleRestarting {
+		t.Fatalf("lifecycle = %s, want %s", state.Lifecycle, lifecycleRestarting)
 	}
 	for _, want := range []string{"restart 1", "in 1s", "panicked", "the sink came apart"} {
 		if !strings.Contains(state.Reason, want) {

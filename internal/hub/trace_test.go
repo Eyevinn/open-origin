@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -90,7 +91,7 @@ func TestTheHeartbeatCadenceIsTheConfiguredOne(t *testing.T) {
 	recorder.await(t, 2)
 
 	clock.Advance(499 * time.Millisecond)
-	if beats := recorder.count(TraceSource); beats != 0 {
+	if beats := recorder.count(traceSource); beats != 0 {
 		t.Fatalf("%d heartbeats after 499ms of a 500ms cadence, want 0", beats)
 	}
 
@@ -285,13 +286,26 @@ func (r *traceRecorder) count(kind TraceKind) int {
 	return seen
 }
 
+// traceLine renders one event as the stable golden line this package's goldens
+// are written in. Time is UTC because two nodes' logs have to be comparable
+// (MON-1), and Fatal is deliberately not in it: the level a consumer picks is
+// not part of the history the line renders.
+//
+// It lives here because nothing in production renders a whole event — serve
+// logs the fields as attributes — so the only consumer of a one-line form is
+// the golden below and the failure message that quotes one event.
+func traceLine(e TraceEvent) string {
+	return fmt.Sprintf("%s %s %s %s",
+		e.At.UTC().Format(time.RFC3339), e.Channel, e.Kind, e.Detail)
+}
+
 func (r *traceRecorder) rendered() []byte {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	var out strings.Builder
 	for _, event := range r.events {
-		out.WriteString(event.String())
+		out.WriteString(traceLine(event))
 		out.WriteString("\n")
 	}
 	return []byte(out.String())
@@ -354,9 +368,9 @@ channels: "ch-a": heartbeatInterval: "1h"
 	defer recorder.mu.Unlock()
 	fatal := 0
 	for _, event := range recorder.events {
-		terminal := event.Kind == TraceLifecycle && strings.HasPrefix(event.Detail, "failed")
+		terminal := event.Kind == traceLifecycle && strings.HasPrefix(event.Detail, "failed")
 		if event.Fatal != terminal {
-			t.Errorf("event %q has Fatal=%t, want %t", event, event.Fatal, terminal)
+			t.Errorf("event %q has Fatal=%t, want %t", traceLine(event), event.Fatal, terminal)
 		}
 		if event.Fatal {
 			fatal++

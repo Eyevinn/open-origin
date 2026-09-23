@@ -162,14 +162,8 @@ func New[K comparable](policy Policy, subjects []K, at time.Time) *Detector[K] {
 // caller that does not exist.
 func (d *Detector[K]) Subjects() map[K]struct{} { return d.declared }
 
-// Policy is the thresholds this detector was built with.
-func (d *Detector[K]) Policy() Policy { return d.policy }
-
 // Edge is the leading edge every gap here is measured against.
 func (d *Detector[K]) Edge() time.Time { return d.edge }
-
-// Lost reports whether the transport's own verdict is latched.
-func (d *Detector[K]) Lost() bool { return d.lost }
 
 // Verdict reports whether this subject is currently believed down.
 func (d *Detector[K]) Verdict(subject K) bool { return d.down[subject] }

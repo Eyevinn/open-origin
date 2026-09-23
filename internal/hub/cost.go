@@ -1,9 +1,6 @@
 package hub
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/Eyevinn/fluxpackr/internal/config"
 )
 
@@ -25,9 +22,10 @@ import (
 //     no clock, no hub state, no node configuration — so its test is a table and
 //     two nodes given the same document agree about what it costs.
 //   - No weight number is written anywhere else. The runbook's capacity table is
-//     rendered from these constants (WeightTable) and a test fails when the
-//     committed table disagrees with them, so calibration moves numbers here and
-//     regenerates a document rather than starting a doc sweep.
+//     rendered from these constants by cost_test.go's weightTable, and the test
+//     around it fails when the committed table disagrees with them — so
+//     calibration moves numbers here and pastes what the failure prints, rather
+//     than starting a doc sweep.
 //   - The units are fluxpackr's own and are not seconds, bytes or cores. They
 //     are an ordering over channel shapes: what they have to get right is that a
 //     channel costing twice another one weighs about twice as much.
@@ -328,46 +326,4 @@ func Occupancy(states []State) (running, used int) {
 		used += state.Weight
 	}
 	return running, used
-}
-
-// weightRow is one line of the table WeightTable renders below, as the runbook
-// prints it.
-type weightRow struct {
-	term     string
-	constant string
-	units    int
-}
-
-// WeightTable renders the capacity section's weight table from the constants
-// above, as GitHub-flavoured Markdown.
-//
-// The runbook's copy is generated from this and checked against it by
-// TestTheRunbookCarriesTheTableTheConstantsRender, so the document cannot go
-// stale behind a calibration: task #147 edits the constants, runs the test, and
-// pastes what it prints. That is the whole of AD-6's "calibration is one commit
-// and not a doc sweep".
-func WeightTable() string {
-	rows := []weightRow{
-		{"Every channel, before any track or input", "weightChannelBase", weightChannelBase},
-		{"Video track under 2.5 Mbit/s", "weightVideoSmall", weightVideoSmall},
-		{"Video track from 2.5 up to 9 Mbit/s", "weightVideoMedium", weightVideoMedium},
-		{"Video track at 9 Mbit/s and above", "weightVideoLarge", weightVideoLarge},
-		{"Audio track", "weightAudio", weightAudio},
-		{"Track of any other kind", "weightTrackOther", weightTrackOther},
-		{"Input over UDP", "weightInputUDP", weightInputUDP},
-		{"Input over RTP", "weightInputRTP", weightInputRTP},
-		{"Input over SRT — measured 2026-09-16 (`make calibrate-weights`)", "weightInputSRT", weightInputSRT},
-		{"Input over eRTMP — measured 2026-09-16 (`make calibrate-weights`)", "weightInputRTMP", weightInputRTMP},
-		{"Input over CMAF-Ingest — measured 2026-09-16 (`make calibrate-weights`)", "weightInputCMAFIngest", weightInputCMAFIngest},
-		{"**The reference channel**: HD video, one audio track, one UDP input",
-			"ReferenceChannelUnits", ReferenceChannelUnits},
-	}
-
-	var out strings.Builder
-	out.WriteString("| Term | Constant in `internal/hub/cost.go` | Units |\n")
-	out.WriteString("|---|---|---|\n")
-	for _, row := range rows {
-		fmt.Fprintf(&out, "| %s | `%s` | %d |\n", row.term, row.constant, row.units)
-	}
-	return out.String()
 }

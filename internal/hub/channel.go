@@ -16,20 +16,22 @@ import (
 type TraceKind string
 
 const (
-	// TraceLifecycle is a supervision transition: admitted, running, stopping.
-	TraceLifecycle TraceKind = "lifecycle"
+	// traceLifecycle is a supervision transition: admitted, running, stopping.
+	traceLifecycle TraceKind = "lifecycle"
 
-	// TraceSource is something the channel's source reported.
-	TraceSource TraceKind = "source"
+	// traceSource is something the channel's source reported.
+	traceSource TraceKind = "source"
 
-	// TraceReconcile is what a new configuration generation decided about a
+	// traceReconcile is what a new configuration generation decided about a
 	// channel: started, stopped, restarted, rejected, or left alone.
-	TraceReconcile TraceKind = "reconcile"
+	traceReconcile TraceKind = "reconcile"
 )
 
 // TraceEvent is one line of a channel's observable history. It is the golden
 // surface the null-pipeline test asserts on and the thing serve logs, so the two
-// cannot drift: what a test pins is what an operator reads.
+// cannot drift: what a test pins is what an operator reads. Both read the
+// fields; neither reads a rendering of the whole event, so the one-line form
+// lives with the golden that wants it (trace_test.go) rather than here.
 type TraceEvent struct {
 	At      time.Time
 	Channel api.ChannelID
@@ -48,16 +50,9 @@ type TraceEvent struct {
 	// is how the same defect was closed unreproduced once already — the reason
 	// was there, at INFO, between two heartbeats.
 	//
-	// It is not part of String(): the rendered line is a golden surface and the
-	// level a consumer picks is not part of the history it renders.
+	// It is not part of the golden line: that line is a rendering of a
+	// channel's history, and the level a consumer picks is not part of it.
 	Fatal bool
-}
-
-// String renders the event as one stable line. Time is UTC because two nodes'
-// logs have to be comparable (MON-1).
-func (e TraceEvent) String() string {
-	return fmt.Sprintf("%s %s %s %s",
-		e.At.UTC().Format(time.RFC3339), e.Channel, e.Kind, e.Detail)
 }
 
 // StageOptions are what a channel hands its stage builder: its identity, its
@@ -195,10 +190,10 @@ func (c *Channel) stopSignal() <-chan struct{} {
 	return c.graceful
 }
 
-// NewChannel builds a channel in the admitted lifecycle. Nothing runs until
+// admittedChannel builds a channel in the admitted lifecycle. Nothing runs until
 // Start: a constructor that started goroutines could not be used by an admission
 // gate, which has to decide before any goroutine exists.
-func NewChannel(o ChannelOptions) *Channel {
+func admittedChannel(o ChannelOptions) *Channel {
 	c := newChannel(o)
 	c.enter(LifecycleAdmitted, "")
 	return c
@@ -330,7 +325,7 @@ func (c *Channel) stop(ctx context.Context, atBoundary bool) error {
 		return nil
 	}
 
-	c.enter(LifecycleStopping, "")
+	c.enter(lifecycleStopping, "")
 	if atBoundary && !asked && graceful != nil {
 		close(graceful)
 	} else if !atBoundary {
@@ -413,7 +408,7 @@ func (c *Channel) observe(event api.SourceEvent) {
 		c.lastHeartbeat = event.At
 		c.mu.Unlock()
 	}
-	c.emit(TraceEvent{At: event.At, Channel: c.id, Kind: TraceSource, Detail: string(event.Kind)})
+	c.emit(TraceEvent{At: event.At, Channel: c.id, Kind: traceSource, Detail: string(event.Kind)})
 }
 
 // enter moves the channel to a lifecycle, stamps when, and traces it.
@@ -441,18 +436,18 @@ func (c *Channel) enter(lifecycle Lifecycle, reason string) {
 	if reason != "" {
 		detail += " (" + reason + ")"
 	}
-	c.emit(TraceEvent{At: at, Channel: c.id, Kind: TraceLifecycle, Detail: detail,
+	c.emit(TraceEvent{At: at, Channel: c.id, Kind: traceLifecycle, Detail: detail,
 		Fatal: lifecycle == LifecycleFailed})
 }
 
+// isTerminal reports whether a lifecycle is one the channel will not leave. The
+// other four — admitted, running, restarting, stopping — are each a state
+// something is still expected to happen from, which is why reconcile.go reads
+// this as "leave it alone".
 func isTerminal(lifecycle Lifecycle) bool {
-	switch lifecycle {
-	case LifecycleRejected, LifecycleFailed, LifecycleStopped:
-		return true
-	case LifecycleAdmitted, LifecycleRunning, LifecycleRestarting, LifecycleStopping:
-		return false
-	}
-	return false
+	return lifecycle == LifecycleRejected ||
+		lifecycle == LifecycleFailed ||
+		lifecycle == LifecycleStopped
 }
 
 // countRestart records that the channel is being rebuilt. It is separate from

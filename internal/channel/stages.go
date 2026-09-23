@@ -572,11 +572,19 @@ func bindings(input config.Input) []demux.TrackBinding {
 // declaredTracks flattens the ChannelConfig's inputs into the one track set a
 // Configuration has.
 //
-// A track is declared once and appears in one input, because a track name is a
-// storage-key component: the same name arriving on two inputs would be two streams
-// of bytes competing for one key. internal/config refuses that at validation, so
-// the dedup below is a belt rather than a rule — a ChannelConfig that reached here
-// has already been checked.
+// A track is declared once here and may be declared by more than one input,
+// because a track name is a storage-key component: the same name arriving on two
+// inputs would be two streams of bytes competing for one key, and a redundant
+// channel is exactly the case where two inputs carry the same names on purpose.
+//
+// internal/config's checkTrackNames refuses a name declared on two *active*
+// inputs and skips standby inputs entirely (load.go:1401), because the whole a
+// standby has to declare is what the actives declare. So the dedup below is not a
+// belt: for a channel with a standby leg it is the only thing that stops the
+// packager being handed one track twice. #242 deleted it on the reading that the
+// loader already refused every duplicate, and two redundancy lanes in the live
+// suite failed with "track stream0 is declared twice" while make check stayed
+// green.
 func declaredTracks(cfg config.ChannelConfig) []trackSpec {
 	seen := map[api.TrackID]bool{}
 	tracks := make([]trackSpec, 0, len(cfg.Inputs))
@@ -692,16 +700,6 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 		// follower with the Configuration (PKG-1, HA-4).
 		InbandParamSets: cfg.Carriage == config.CarriageInband,
 	}
-}
-
-// Timescales is the track timescale table a Configuration uses: the grid's own for
-// video, 48000 for audio (TIME-2). It is exported so the composition root and the
-// tests describe tracks the same way.
-func Timescales(kind paramsets.TrackKind) int64 {
-	if kind == paramsets.KindAudio {
-		return timing.AudioTimescale
-	}
-	return timing.VideoTimescale
 }
 
 // announceRefusals wraps the channel's Reporter so the first span a track loses

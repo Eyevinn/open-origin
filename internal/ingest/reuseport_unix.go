@@ -10,10 +10,20 @@ import (
 
 // setReusePort is the SO_REUSEPORT half of ING-3, in house.
 //
-// It is four lines of syscall rather than a dependency. go-reuseport exists and
-// does exactly this, but a module whose whole content is this function is a module
-// whose supply chain is larger than its code — and the only platforms this build
-// targets define the option in the standard library's own constant set.
+// It is two setsockopt calls rather than a dependency on go-reuseport, which
+// exists and does exactly this: a module whose whole content is this function is
+// a module whose supply chain is larger than its code.
+//
+// It does take a dependency, and the older version of this comment had the
+// reason backwards — it claimed the platforms this build targets all define the
+// option in the standard library's own constant set. They do not.
+// syscall.SO_REUSEPORT is undefined on linux/amd64, one of OPS-6's two
+// deployment architectures, although it resolves on linux/arm64 and on darwin:
+// syscall's per-platform tables are frozen, and the option arrived after
+// amd64's. So the constant has to come from golang.org/x/sys/unix, which this
+// file is the only importer of in the whole binary. The trade is a golang.org/x
+// module the Go team ships beside the standard library against a third-party
+// module for one function — not a dependency against none.
 //
 // SO_REUSEADDR comes with it, because on some kernels binding a multicast group
 // address needs it and on others it is what lets two processes share the port at

@@ -7,7 +7,7 @@
 //
 // It does not own any stage. The pipeline is two function types — Source and
 // Sink — and the supervisor never learns what a demuxer is: M1 swaps
-// implementations by changing the arguments to BuildPipeline, and nothing here
+// implementations by changing the arguments to buildPipeline, and nothing here
 // moves. It does not own the configuration either (internal/config validates and
 // stamps it; this package reacts to a snapshot), nor what the node says about
 // itself (internal/monitor reads the state this package publishes and never

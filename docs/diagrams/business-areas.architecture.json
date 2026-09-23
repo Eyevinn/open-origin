@@ -1,0 +1,421 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "fluxpackr business areas, as built at 75247a6",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1360,
+      695
+    ]
+  },
+  "components": [
+    {
+      "id": "ingest",
+      "type": "backend",
+      "label": "Ingest",
+      "sublabel": "internal/ingest",
+      "tag": "four transports",
+      "pos": [
+        60,
+        62
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "demux",
+      "type": "backend",
+      "label": "Demux",
+      "sublabel": "internal/demux",
+      "pos": [
+        400,
+        62
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "timing",
+      "type": "backend",
+      "label": "Timing",
+      "sublabel": "internal/timing",
+      "pos": [
+        740,
+        62
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "generation",
+      "type": "backend",
+      "label": "Generation",
+      "sublabel": "internal/channel",
+      "pos": [
+        1080,
+        62
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "loss",
+      "type": "backend",
+      "label": "Loss verdict",
+      "sublabel": "internal/loss",
+      "pos": [
+        400,
+        185
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "slate",
+      "type": "backend",
+      "label": "Slate",
+      "sublabel": "internal/slate",
+      "pos": [
+        740,
+        185
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "timeline",
+      "type": "database",
+      "label": "Timeline",
+      "sublabel": "internal/timeline",
+      "pos": [
+        740,
+        308
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "packaging",
+      "type": "backend",
+      "label": "Packaging",
+      "sublabel": "internal/packager",
+      "pos": [
+        1080,
+        308
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "delivery",
+      "type": "cloud",
+      "label": "Delivery edge",
+      "sublabel": "internal/output",
+      "tag": "pair + doors",
+      "pos": [
+        400,
+        431
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "rendering",
+      "type": "backend",
+      "label": "Rendering",
+      "sublabel": "internal/dash, hls",
+      "pos": [
+        740,
+        431
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "archive",
+      "type": "database",
+      "label": "Archive",
+      "sublabel": "internal/store",
+      "pos": [
+        1080,
+        431
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "config",
+      "type": "security",
+      "label": "Configuration plane",
+      "sublabel": "internal/config",
+      "pos": [
+        400,
+        554
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "monitor",
+      "type": "frontend",
+      "label": "Node self-report",
+      "sublabel": "internal/monitor",
+      "pos": [
+        740,
+        554
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "supervision",
+      "type": "backend",
+      "label": "Supervision",
+      "sublabel": "internal/hub",
+      "pos": [
+        1080,
+        554
+      ],
+      "size": [
+        180,
+        74
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "doors",
+      "from": "delivery",
+      "to": "ingest",
+      "label": "binds the contribution doors",
+      "variant": "dashed",
+      "fromSide": "left",
+      "toSide": "left",
+      "via": [
+        [
+          20,
+          468.0
+        ],
+        [
+          20,
+          99.0
+        ]
+      ]
+    },
+    {
+      "id": "wire-to-meaning",
+      "from": "ingest",
+      "to": "demux",
+      "label": "datagrams",
+      "variant": "emphasis"
+    },
+    {
+      "id": "meaning-to-grid",
+      "from": "demux",
+      "to": "timing",
+      "label": "access units",
+      "variant": "emphasis"
+    },
+    {
+      "id": "grid-to-generation",
+      "from": "timing",
+      "to": "generation",
+      "label": "grid position",
+      "variant": "emphasis"
+    },
+    {
+      "id": "verdict-to-ingest",
+      "from": "loss",
+      "to": "ingest",
+      "label": "switch the leg",
+      "fromSide": "left",
+      "toSide": "bottom"
+    },
+    {
+      "id": "verdict-to-generation",
+      "from": "loss",
+      "to": "generation",
+      "label": "reach for the generator",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "via": [
+        [
+          490,
+          156
+        ],
+        [
+          1170,
+          156
+        ]
+      ]
+    },
+    {
+      "id": "generation-to-packaging",
+      "from": "generation",
+      "to": "packaging",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "slate-to-packaging",
+      "from": "slate",
+      "to": "packaging",
+      "label": "filler on the same grid"
+    },
+    {
+      "id": "packaging-to-timeline",
+      "from": "packaging",
+      "to": "timeline",
+      "label": "boundary events",
+      "labelDy": 26
+    },
+    {
+      "id": "packaging-to-archive",
+      "from": "packaging",
+      "to": "archive",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "timeline-to-rendering",
+      "from": "timeline",
+      "to": "rendering",
+      "label": "events at an instant",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 44
+    },
+    {
+      "id": "rendering-to-delivery",
+      "from": "rendering",
+      "to": "delivery",
+      "label": "manifests"
+    },
+    {
+      "id": "archive-to-delivery",
+      "from": "archive",
+      "to": "delivery",
+      "label": "segment reads",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          1170,
+          525
+        ],
+        [
+          490,
+          525
+        ]
+      ]
+    },
+    {
+      "id": "config-to-supervision",
+      "from": "config",
+      "to": "supervision",
+      "label": "a validated generation",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          490,
+          651
+        ],
+        [
+          1170,
+          651
+        ]
+      ]
+    },
+    {
+      "id": "supervision-to-generation",
+      "from": "supervision",
+      "to": "generation",
+      "label": "admit, run, restart",
+      "fromSide": "right",
+      "toSide": "right",
+      "via": [
+        [
+          1310,
+          591.0
+        ],
+        [
+          1310,
+          99.0
+        ]
+      ]
+    },
+    {
+      "id": "monitor-reads-supervision",
+      "from": "monitor",
+      "to": "supervision",
+      "label": "reads, never mutates",
+      "variant": "dashed"
+    },
+    {
+      "id": "monitor-writes-config",
+      "from": "monitor",
+      "to": "config",
+      "label": "the one mutating surface",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "One verdict, two callers",
+      "items": [
+        "internal/loss answers 'is this subject down, and may it change yet' once",
+        "Generation reads it per track to decide when to fill; Ingest per input to decide when a standby carries the channel",
+        "A leaf because internal/channel imports internal/ingest, so neither could hold it"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Door is not input",
+      "items": [
+        "A door is a node-level socket a connection arrives on, owned by the delivery edge",
+        "An input is what a channel declares; a connection routes to one by streamid, app + key, or path prefix",
+        "UDP and RTP have no door; SRT in caller mode binds nothing"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Two axes kept apart",
+      "items": [
+        "Lifecycle — running, restarting, stopped, failed — is Supervision's",
+        "Health — LIVE, DEGRADED, FILLER — is Generation's",
+        "A channel can be running and degraded at once"
+      ]
+    }
+  ]
+}

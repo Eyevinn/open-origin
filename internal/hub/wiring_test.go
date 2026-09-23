@@ -84,7 +84,7 @@ var deliberatelyZero = map[string]string{
 
 	// --- Pipeline (pipeline.go) ----------------------------------------------
 
-	"Pipeline.onEvent": "nil is no tap, which is what BuildPipeline promises: WatchSourceEvents " +
+	"Pipeline.onEvent": "nil is no tap, which is what buildPipeline promises: WatchSourceEvents " +
 		"is a separate call so a caller can build and subscribe in one expression, and a " +
 		"pipeline nobody taps runs with no observer rather than with a broken one.",
 	"Pipeline.startOnce": "a sync.Once's zero value is an Once that has not run; it is what makes " +
@@ -98,9 +98,6 @@ var deliberatelyZero = map[string]string{
 // internal/hub.
 func TestTheSupervisorWiresEveryFieldOfEveryOptionStructItBuilds(t *testing.T) {
 	testsupport.Wiring{
-		Dir:              ".",
-		Root:             "../..",
-		Module:           "github.com/Eyevinn/fluxpackr/",
 		AlsoWired:        alsoWired,
 		MustBeWired:      mustBeWired,
 		DeliberatelyZero: deliberatelyZero,

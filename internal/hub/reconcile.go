@@ -372,7 +372,7 @@ func (h *Hub) emit(step ReconcileStep) {
 	h.trace(TraceEvent{
 		At:      h.clk.Now(),
 		Channel: step.Channel,
-		Kind:    TraceReconcile,
+		Kind:    traceReconcile,
 		Detail:  step.Detail(),
 	})
 }

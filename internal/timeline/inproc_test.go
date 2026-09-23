@@ -3,6 +3,7 @@ package timeline
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -189,7 +190,7 @@ func TestARecordCarriesTheScopeItWasWrittenUnder(t *testing.T) {
 		t.Fatalf("Append: %v", appendErr)
 	}
 
-	records := log.Records()
+	records := allRecords(log)
 	if len(records) != 2 {
 		t.Fatalf("the log holds %d records, want 2", len(records))
 	}
@@ -282,7 +283,7 @@ func TestARecordWatcherThatStopsReadingIsDisconnected(t *testing.T) {
 	}
 
 	// The writer was never held up by the consumer that stopped reading.
-	if got, want := len(log.Records()), appended; got != want {
+	if got, want := len(allRecords(log)), appended; got != want {
 		t.Errorf("the log holds %d records, want %d — a stalled watcher reached the write path", got, want)
 	}
 }
@@ -361,22 +362,13 @@ func TestClosingTheTimelineReleasesEverything(t *testing.T) {
 	}
 }
 
-// TestRecordsReturnsACopyInAppendOrder: the projection path takes the whole
-// log, and taking a copy is what keeps a caller from mutating it.
-func TestRecordsReturnsACopyInAppendOrder(t *testing.T) {
-	log := New()
-	appender := openAppender(t, log, 0)
-	mustAppend(t, appender,
-		api.ConfigurationOpened{ConfigID: 1, Opened: epoch},
-		api.IntervalOpened{ConfigID: 1, IntervalID: 1, Opened: epoch},
-	)
-
-	all := log.Records()
-	if len(all) != 2 {
-		t.Fatalf("Records returned %d records, want 2", len(all))
-	}
-	all[0] = Record{}
-	if again := log.Records(); again[0].Event == nil {
-		t.Error("Records handed out the log itself; a caller mutated it")
-	}
+// allRecords is the whole log with each event's scope, in append order.
+//
+// It lives here because that read is a test's question and no longer a type's
+// method: production follows the log with WatchRecords and queries it by
+// channel, and the one caller that took it whole was this file.
+func allRecords(log *InProcess) []Record {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	return slices.Clone(log.records)
 }

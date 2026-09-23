@@ -1,0 +1,371 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "fluxpackr package dependencies at 75247a6",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1360,
+      761
+    ]
+  },
+  "components": [
+    {
+      "id": "cmd",
+      "type": "frontend",
+      "label": "cmd/fluxpackr",
+      "sublabel": "composition root",
+      "pos": [
+        590,
+        36
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "channel",
+      "type": "backend",
+      "label": "internal/channel",
+      "sublabel": "the generation",
+      "pos": [
+        590,
+        141
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "output",
+      "type": "cloud",
+      "label": "internal/output",
+      "sublabel": "listeners, doors",
+      "pos": [
+        250,
+        246
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "monitor",
+      "type": "frontend",
+      "label": "internal/monitor",
+      "sublabel": "self-report",
+      "pos": [
+        590,
+        246
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "hub",
+      "type": "backend",
+      "label": "internal/hub",
+      "sublabel": "supervision",
+      "pos": [
+        930,
+        246
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "config",
+      "type": "security",
+      "label": "internal/config",
+      "sublabel": "only cuelang importer",
+      "pos": [
+        590,
+        351
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "ingest",
+      "type": "backend",
+      "label": "internal/ingest",
+      "sublabel": "four transports",
+      "pos": [
+        250,
+        456
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "loss",
+      "type": "backend",
+      "label": "internal/loss",
+      "sublabel": "a leaf on purpose",
+      "pos": [
+        60,
+        561
+      ],
+      "size": [
+        170,
+        74
+      ]
+    },
+    {
+      "id": "demux",
+      "type": "backend",
+      "label": "internal/demux",
+      "sublabel": "es, pes, psi",
+      "pos": [
+        250,
+        561
+      ],
+      "size": [
+        170,
+        74
+      ]
+    },
+    {
+      "id": "timing",
+      "type": "backend",
+      "label": "internal/timing",
+      "sublabel": "the grid",
+      "pos": [
+        440,
+        561
+      ],
+      "size": [
+        170,
+        74
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "internal/store",
+      "sublabel": "ring, spill",
+      "pos": [
+        630,
+        561
+      ],
+      "size": [
+        170,
+        74
+      ]
+    },
+    {
+      "id": "timeline",
+      "type": "database",
+      "label": "internal/timeline",
+      "sublabel": "event log",
+      "pos": [
+        820,
+        561
+      ],
+      "size": [
+        170,
+        74
+      ]
+    },
+    {
+      "id": "api",
+      "type": "security",
+      "label": "pkg/api",
+      "sublabel": "frozen, stdlib only",
+      "tag": "50 types",
+      "pos": [
+        590,
+        666
+      ],
+      "size": [
+        180,
+        74
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "cmd-channel",
+      "from": "cmd",
+      "to": "channel",
+      "variant": "emphasis"
+    },
+    {
+      "id": "channel-output",
+      "from": "channel",
+      "to": "output"
+    },
+    {
+      "id": "channel-monitor",
+      "from": "channel",
+      "to": "monitor"
+    },
+    {
+      "id": "channel-hub",
+      "from": "channel",
+      "to": "hub"
+    },
+    {
+      "id": "channel-ingest",
+      "from": "channel",
+      "to": "ingest",
+      "label": "builds the composite source",
+      "fromSide": "left",
+      "toSide": "left",
+      "via": [
+        [
+          160,
+          178.0
+        ],
+        [
+          160,
+          493.0
+        ]
+      ]
+    },
+    {
+      "id": "channel-loss",
+      "from": "channel",
+      "to": "loss",
+      "label": "per track",
+      "fromSide": "left",
+      "toSide": "left",
+      "via": [
+        [
+          25,
+          178.0
+        ],
+        [
+          25,
+          598.0
+        ]
+      ]
+    },
+    {
+      "id": "output-monitor",
+      "from": "output",
+      "to": "monitor"
+    },
+    {
+      "id": "output-config",
+      "from": "output",
+      "to": "config"
+    },
+    {
+      "id": "monitor-hub",
+      "from": "monitor",
+      "to": "hub"
+    },
+    {
+      "id": "monitor-config",
+      "from": "monitor",
+      "to": "config"
+    },
+    {
+      "id": "hub-config",
+      "from": "hub",
+      "to": "config"
+    },
+    {
+      "id": "config-ingest",
+      "from": "config",
+      "to": "ingest",
+      "label": "the transport registry",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ingest-loss",
+      "from": "ingest",
+      "to": "loss",
+      "label": "per input",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDx": -55
+    },
+    {
+      "id": "ingest-demux",
+      "from": "ingest",
+      "to": "demux",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "ingest-timing",
+      "from": "ingest",
+      "to": "timing",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "loss-api",
+      "from": "loss",
+      "to": "api",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "demux-api",
+      "from": "demux",
+      "to": "api",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "timing-api",
+      "from": "timing",
+      "to": "api",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "store-api",
+      "from": "store",
+      "to": "api",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "timeline-api",
+      "from": "timeline",
+      "to": "api",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "internal/config imports internal/ingest",
+      "items": [
+        "The arrow looks backwards and is not: each transport registers its constructor from its own init()",
+        "A registry in a leaf both could import would be empty in internal/config's own test binary and would refuse every transport, including the ones that work",
+        "So internal/ingest may never import internal/config, and config.ResolveSecret hands the composition root raw bytes"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "internal/loss is a leaf on purpose",
+      "items": [
+        "internal/channel needs the down verdict per track, internal/ingest per input",
+        "internal/channel imports internal/ingest, so the rule could not live in either",
+        "Thirteen of nineteen packages drawn; the seven omitted leaves would not change the shape"
+      ]
+    }
+  ]
+}

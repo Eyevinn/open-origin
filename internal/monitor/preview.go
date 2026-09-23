@@ -1,7 +1,6 @@
 package monitor
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/Eyevinn/fluxpackr/internal/preview"
@@ -62,9 +61,6 @@ func (h *controlHandler) previewJPEG(w http.ResponseWriter, r *http.Request) {
 	picture, err := h.preview.JPEG(r.Context(), channel)
 	switch {
 	case err == nil:
-	case errors.Is(err, preview.ErrNoIDR):
-		writeText(w, http.StatusServiceUnavailable, err.Error()+"\n")
-		return
 	case preview.UnsupportedCodec(err):
 		writeText(w, http.StatusNotImplemented, err.Error()+"\n")
 		return

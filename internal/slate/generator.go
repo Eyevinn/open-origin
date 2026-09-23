@@ -66,22 +66,6 @@ type Options struct {
 	// clock, or nothing at all. The zero value is OverlayClock (GEN-1, #13).
 	Overlay Overlay
 
-	// Label is what precedes the clock — "NO INPUT" when empty. The glyph set
-	// is upper case, so the text is upper-cased before it is rendered and a
-	// lower-case label is not an error.
-	Label string
-
-	// TextScale is the glyph magnification. Zero means "as large as fits",
-	// which is what a slate wants on every frame size from 320x180 to UHD
-	// without an operator computing anything.
-	TextScale int
-
-	// QP is the quantizer the flat picture is coded at. Zero takes hi264's own
-	// default of 26. It exists because a filler span's wire cost is the one
-	// thing an operator might reasonably want to trade against sharpness on a
-	// stream nobody is watching.
-	QP int
-
 	// Logger is where the one thing this package has to say goes: an HEVC
 	// Configuration whose appearance had to be degraded to flat grey because the
 	// live parameter sets describe a picture hi265's pattern encoder cannot draw
@@ -103,14 +87,6 @@ func (o Options) log() *slog.Logger {
 		return slog.New(slog.DiscardHandler)
 	}
 	return o.Logger
-}
-
-// label is the overlay's prefix, defaulted.
-func (o Options) label() string {
-	if o.Label == "" {
-		return "NO INPUT"
-	}
-	return o.Label
 }
 
 // maxBackends bounds the frame cache. A channel fills one track of one

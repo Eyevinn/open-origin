@@ -3,6 +3,7 @@ package channel
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -98,6 +100,52 @@ func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
 		if got := fillerThresholds(config.Filler{GOPPolicy: policy}).GOPPolicy; got != policy {
 			t.Errorf("a channel document asking for %q reaches the sink as %q", policy, got)
 		}
+	}
+}
+
+// TestTheSchemaAndThePackagerSpellGOPPolicyTheSameWay is the other half of
+// #258, on the join above: generation.go converts the document's string to a
+// packager.Policy with a bare cast, so the schema's `gopPolicy` enum and the
+// packager's three constants are two independently-declared spellings of one
+// vocabulary with nothing between them.
+//
+// This package is where that has to be asserted, because it is the only one
+// that can see both — the same argument ingestAddress and kindOf are written
+// under. The document is loaded rather than hand-built for the reason
+// inputaddress_test.go loads its three: the claim is about what an operator can
+// actually write, and a hand-built config.Filler would assert the cast against
+// itself.
+//
+// A rename on either side is silent today in the direction that matters least
+// and loud in the other: a schema value the packager does not know is refused
+// when the packager is built (validPolicy), but a packager constant the schema
+// no longer accepts makes a correct document unloadable, and neither failure
+// names the drift. Both directions are read out here.
+func TestTheSchemaAndThePackagerSpellGOPPolicyTheSameWay(t *testing.T) {
+	const document = `
+channels: news: {
+	filler: gopPolicy: %q
+	inputs: contribution: {
+		address: {transport: "cmaf-ingest", path: "/live/news"}
+		tracks: [{name: "v720", kind: "video", bandwidth: 3_000_000}]
+	}
+}
+`
+	for _, policy := range []packager.Policy{packager.PolicyShort, packager.PolicyPad, packager.PolicySplice} {
+		cfg, err := config.Load(config.FromBytes("config.cue", []byte(fmt.Sprintf(document, string(policy)))))
+		if err != nil {
+			t.Errorf("the schema refuses gopPolicy: %q, which is one of the three names the "+
+				"packager acts on: %v", policy, err)
+			continue
+		}
+		if got := packager.Policy(cfg.Channels["news"].Filler.GOPPolicy); got != policy {
+			t.Errorf("a channel declaring gopPolicy: %q reaches the packager as %q", policy, got)
+		}
+	}
+	if _, err := config.Load(config.FromBytes("config.cue", []byte(fmt.Sprintf(document, "hold")))); err == nil {
+		t.Error("the schema accepts gopPolicy: \"hold\"; a fourth name the packager does not know " +
+			"is a channel that refuses to start, and the enumeration the loader exists to apply " +
+			"has stopped being the packager's")
 	}
 }
 

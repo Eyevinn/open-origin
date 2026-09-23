@@ -323,7 +323,7 @@ func TestAnEmptySpanIsNotAFailure(t *testing.T) {
 // TestASolidSlateIsAlsoDecodable exercises the other pattern and the operator's
 // own colour, which reach the encoder through a different path than the bars do.
 func TestASolidSlateIsAlsoDecodable(t *testing.T) {
-	units, err := New(Options{Pattern: PatternSolid, Colour: Colour{R: 32, G: 32, B: 48}, Label: "off air"}).
+	units, err := New(Options{Pattern: PatternSolid, Colour: Colour{R: 32, G: 32, B: 48}}).
 		Generate(liveTarget(), api.SlateSpan{FirstSegment: 2, Segments: 1, Elapsed: time.Minute})
 	if err != nil {
 		t.Fatalf("generating a solid slate: %v", err)

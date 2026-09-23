@@ -14,6 +14,7 @@ import (
 	hi265 "github.com/Eyevinn/hi265/pkg/decoder"
 	h265 "github.com/Eyevinn/hi265/pkg/encode"
 	hi265frame "github.com/Eyevinn/hi265/pkg/frame"
+	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/hevc"
 
 	"github.com/Eyevinn/fluxpackr/internal/packager"
@@ -593,7 +594,7 @@ func TestTheHEVCRefusalsAreTheOnesHi265Makes(t *testing.T) {
 			// The appearance: hi265 refusing the pattern IDR is a Configuration
 			// that has to fall back to grey.
 			_, patternErr := h265.EncodeIDRSliceFromSPSPPS(sps, pps, grid, colours)
-			if why := patternRefusal(sps, pps); (patternErr != nil) != (why != "") {
+			if why := patternRefusal(sps); (patternErr != nil) != (why != "") {
 				t.Errorf("hi265's pattern encoder says %v but patternRefusal says %q", patternErr, why)
 			}
 		})
@@ -699,7 +700,7 @@ func TestRepeatHEVCContinuesTheLastPicturesOrderCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("coding the picture to repeat: %v", err)
 	}
-	last := naluSample(slice)
+	last := avc.ConvertByteStreamToNaluSample(slice)
 
 	repeats, err := RepeatHEVC(sets, last, 3)
 	if err != nil {

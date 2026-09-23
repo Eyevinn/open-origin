@@ -513,7 +513,11 @@ measurement or from a constant in the code, only from arithmetic:
 
 **What to do.** Look at the contribution network, not at the node. `fluxpackr_ingest_jitter_seconds`
 and `fluxpackr_ingest_reordered_packets_total` are the two series that say whether the loss is
-bursty or steady, and whether reordering is recovering any of it.
+bursty or steady, and whether reordering is recovering any of it. On a datagram transport
+`fluxpackr_ingest_bitrate_bps` and `fluxpackr_ingest_datagrams_per_second` say whether the input is
+delivering less than it was, which is the question this rule cannot ask on plain UDP (caveat 3); read
+`fluxpackr_ingest_rate_age_seconds` beside them, because a silent input holds its last bitrate rather
+than publishing a zero. Section [7](#7-watched-but-not-alarmed) has why none of the three is a rule.
 
 ### A11 spill tier refusing packs
 
@@ -854,9 +858,13 @@ increase(fluxpackr_ingest_clock_skew_restarts_total[1h])
 
 climbing while `fluxpackr_reanchors_total` stays flat is a feed whose decode timestamps are going
 backwards or repeating, and every ppm reading it published in the window after one is provisional.
-There is no alarm rule for it and no expected rate: no lane in this tree has been measured tripping
-it, and what a real feed does is the open question the series exists to answer. Treat a first
-non-zero reading as something to report rather than as a threshold that was crossed.
+There is no alarm rule for it and no expected rate, and that is a decision rather than an omission:
+what a real feed does is the open question the series exists to answer, and no live lane in this
+tree has been observed incrementing it. `internal/timing`'s restart lane trips it deliberately, with
+a backwards decode timestamp, which proves the mechanism and says nothing about the rate. Treat a
+first non-zero reading as something to report rather than as a threshold that was crossed; section
+[7](#7-watched-but-not-alarmed) carries the rest of that argument and what would have to be measured
+before a rule is written.
 
 Its precision is better than "trend" suggests — two 1500 s lanes put it within **1.3 and 1.9 ppm** of
 an independently measured reference (#182). What to be careful of is not its noise but its *subject*:
@@ -1235,12 +1243,15 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_channel_heartbeat_age_seconds` | At M0/M1 the source's heartbeat carries no content signal; freshness (A5) is the liveness question, and this would be a second answer to it. |
 | `fluxpackr_segments_produced_total` | A rate, useful beside `segments_filled_total` for "what share of today was slate". The liveness question it could answer is A5's, expressed better. |
 | `fluxpackr_ingest_jitter_seconds`, `fluxpackr_ingest_reordered_packets_total` | Diagnostics for A10, not conditions. Both are absent for plain UDP. |
+| `fluxpackr_ingest_bitrate_bps`, `fluxpackr_ingest_datagrams_per_second`, `fluxpackr_ingest_rate_age_seconds` | The arrival meter, counted off the wire before an RTP header is stripped or a reorder window holds anything back. What an input *should* be delivering is its encoder's business and differs by an order of magnitude across one ladder, so there is no healthy value this document could name and any threshold would have to be written per channel — and the condition it would be reaching for arrives one layer later as [A5](#a5-a-track-stopped-producing) and [A2](#a2-one-rendition-on-filler). They earn their place as [A10](#a10-sustained-ingest-loss)'s other half, and on plain UDP as its only half: A10 is close to blind there (caveat 3), and an input delivering half of what it was is visible here and nowhere else. Read the age gauge first — the bitrate is a held reading and not a live rate, so an input that has gone silent publishes no zero, and only the age says how old the number you are looking at is. All three are absent, not zero, on a transport that frames access units rather than datagrams: they come from one meter, and a transport with no datagrams builds none. |
+| `fluxpackr_format_adoptions_total{channel,track,outcome}` | What the channel *did* about each format change, where [A19](#a19-format-churn) counts only that one happened. The diagnosis and not the condition: `absorbed` is a change the channel carried at no cost — same **Configuration**, same init, no boundary — and alarming on it would page for the feature working, while the outcome that does cost, `adopted`, is the one A19's threshold is already counting at the ingest edge. Read the split under a firing A19: changes running ahead of adoptions is a channel still assembling them, and adoptions with no changes beneath them are `rate`, a frame rate that settled at a new value, which the demux never sees. |
 | `fluxpackr_ingest_refusals_total{transport,reason}` | A door reachable from the internet refuses things as its ordinary work, so the count is a dashboard fact and the *reason* is the diagnosis (ING-12). There is no threshold here that is not already somebody else's condition: a refusal that takes a channel off air arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler), and the memory and CPU the bounds protect arrive as [A23](#a23-node-nearly-out-of-units) and the node's own RSS. Alarming on the family would page for the feature working. Read the reasons instead — see below. |
 | `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A dashboard fact: a healthy failover is the feature working, so alarming on the switch would page for a success. The condition worth paging on is the loss that caused it, which [A2](#a2-one-rendition-on-filler) and [A5](#a5-a-track-stopped-producing) already carry — and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. |
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition. It is bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer, not whether anything is wrong. Its *absence* of growth is not a fault either: nobody looking at the UI is the normal state. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — counted as `reason="budget"` — and not the distribution beneath it. Useful for choosing `preview.deadline`, which is what it is for. |
 | `fluxpackr_tls_renewal_failures_total` | A diagnostic for [A24](#a24-certificate-close-to-expiry), not a condition. certmagic retries, so one failure is a CA that was busy; a sustained one arrives as a certificate nobody replaced, which A24 already pages on. Alarming on the first increment would page for an outcome that fixes itself twenty minutes later. |
 | `fluxpackr_node_clock_slew_ppm` | This host's own clock discipline, and a time daemon doing its job is not a fault: a healthy machine sits in the tens of ppm and steps when it is corrected, so any threshold here would page for NTP working. It earns its place beside `fluxpackr_ingest_clock_skew_ppm` and not on its own — the sum of the two is what says whether an encoder is drifting or this node is ([A16](#a16-ingest-clock-skew)). A node whose clock is genuinely broken arrives there, and as [A0](#a0-node-not-scraped) if it is far enough out to break scraping. |
+| `fluxpackr_ingest_clock_skew_restarts_total{channel,track}` | A qualifier on another series' reading rather than a condition of its own: a restart makes the *next* `fluxpackr_ingest_clock_skew_ppm` window a **biased first window**, so an increment says treat the ppm published around it as provisional — see [A16](#a16-ingest-clock-skew), which is where this is read. **There is no threshold here and none is invented.** What is measured is the bias and the mechanism: on a deterministic clock-free fixture a zero-skew feed reads +20.87 ppm in its first published window and a feed with a realistic 74 ms access-unit sawtooth is biased +19 ppm, where every later window is clean to ±0.3 ppm (#194), and `internal/timing`'s restart lane trips the counter with a backwards decode timestamp and asserts it is counted once. What is **not** measured is the rate a real feed produces — no live lane in this tree has been observed incrementing it — and that rate is exactly the number a threshold would have to be chosen against. So a first non-zero reading is something to report, with the ppm readings around it, rather than a bound that was crossed; the day a deployment has a rate for it, that is what turns this row into a rule. |
 | `fluxpackr_control_request_duration_milliseconds`, `fluxpackr_delivery_request_duration_milliseconds` | Latency histograms. Necessary for a dashboard and insufficient for an alarm — a request histogram stays green while a channel is silently dead, which is why MON-11 exists. |
 
 ### Reading a door's refusal reasons
@@ -1515,7 +1526,7 @@ The table is generated from `internal/hub/cost.go`, and
 `TestTheRunbookCarriesTheTableTheConstantsRender` fails `make check` when the two disagree, so a
 calibration that forgets this page cannot merge.
 
-<!-- BEGIN GENERATED: internal/hub/cost.go WeightTable -->
+<!-- BEGIN GENERATED: internal/hub/cost_test.go weightTable -->
 | Term | Constant in `internal/hub/cost.go` | Units |
 |---|---|---|
 | Every channel, before any track or input | `weightChannelBase` | 4 |

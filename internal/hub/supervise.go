@@ -78,8 +78,12 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 			// rebuilt against the same input would fail the same way. Failing at
 			// once and carrying the stage's own words is the whole value: an
 			// operator reads "GOP 1.92s does not divide segmentDuration 2s" and
-			// knows which of two numbers to change.
-			c.enter(LifecycleFailed, defectReason(err))
+			// knows which of two numbers to change. It goes in unprefixed,
+			// unlike the demotion below: the detail is the two numbers or the
+			// track and address that disagree, and a word naming the supervisor
+			// in front of them pushes those past where an operator stops
+			// reading.
+			c.enter(LifecycleFailed, err.Error())
 			return
 		case errors.Is(err, api.ErrStaleTerm):
 			// A demotion, not a fault. Another writer holds this channel's
@@ -114,7 +118,7 @@ func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.
 		Clock:    c.clk,
 		Graceful: c.stopSignal(),
 	})
-	pipeline := BuildPipeline(source, sink).WatchSourceEvents(c.observe)
+	pipeline := buildPipeline(source, sink).WatchSourceEvents(c.observe)
 
 	done := make(chan error, 1)
 	go func() { done <- pipeline.Run(ctx) }()
@@ -146,14 +150,14 @@ func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.
 // the same handshake Pipeline.Started provides for the heartbeat cadence.
 func (c *Channel) backoff(ctx context.Context, delay time.Duration, attempt int, cause error) bool {
 	if delay <= 0 {
-		c.enter(LifecycleRestarting, restartReason(attempt, 0, cause))
+		c.enter(lifecycleRestarting, restartReason(attempt, 0, cause))
 		return ctx.Err() == nil && !c.stopRequested()
 	}
 
 	wake := c.clk.NewTicker(delay)
 	defer wake.Stop()
 
-	c.enter(LifecycleRestarting, restartReason(attempt, delay, cause))
+	c.enter(lifecycleRestarting, restartReason(attempt, delay, cause))
 	select {
 	case <-ctx.Done():
 		return false
@@ -183,12 +187,6 @@ func restartReason(attempt int, delay time.Duration, cause error) string {
 func demotionReason(cause error) string {
 	return fmt.Sprintf("demoted: %v", cause)
 }
-
-// defectReason is what /api/streams shows for a channel whose input cannot be
-// packaged as configured. It is the stage's own sentence and nothing else: the
-// detail is the two numbers or the track and address that disagree, and a prefix
-// naming the supervisor would push them past where an operator stops reading.
-func defectReason(cause error) string { return cause.Error() }
 
 // causeText renders a failure for a human. A panic is named as one, because "a
 // stage panicked" and "a stage returned an error" call for different reading.

@@ -1,13 +1,14 @@
 package testsupport
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -80,25 +81,31 @@ import (
 // sets was the other candidate — it restates writableDocument's invariant word
 // for word — and lost on legibility: a key that spells every field a literal
 // does set is not a key anyone reads.
+// The three facts the guard needs about where it is running were fields every
+// call site set to the same values. They are constants now: a package under
+// guard runs the check from its own directory, two levels below the module
+// root, against this repository's own import prefix. A package at another
+// depth would have to say so again — which is the trade this makes, and no
+// caller has ever needed it.
+const (
+	// wiringDir is the package's source directory, relative to the working
+	// directory of the test that runs the check.
+	wiringDir = "."
+
+	// wiringRoot is the module root, relative to that same working directory.
+	// It is how an import path is turned back into a directory, so that the
+	// field list is read out of the package that *declares* the struct rather
+	// than out of the literal that sets it.
+	wiringRoot = "../.."
+
+	// wiringModule is the import-path prefix that separates this repository's
+	// option structs from the standard library's. slog.HandlerOptions is
+	// assembled in more than one of these packages and is none of this guard's
+	// business: what a hermetic gate cannot see is our own wiring, not Go's.
+	wiringModule = "github.com/Eyevinn/fluxpackr/"
+)
+
 type Wiring struct {
-	// Dir is the package's source directory, relative to the working directory
-	// of the test that runs the check — "." for a test that guards its own
-	// package.
-	Dir string
-
-	// Root is the module root, relative to that same working directory. It is
-	// how an import path is turned back into a directory, so that the field
-	// list is read out of the package that *declares* the struct rather than
-	// out of the literal that sets it. That is the half that makes this notice
-	// a field nobody at the call site has heard of yet.
-	Root string
-
-	// Module is the import-path prefix that separates this repository's option
-	// structs from the standard library's. slog.HandlerOptions is assembled in
-	// more than one of these packages and is none of this guard's business:
-	// what a hermetic gate cannot see is our own wiring, not Go's.
-	Module string
-
 	// AlsoWired names the wiring-shaped literals the package builds that do not
 	// carry the Options suffix, qualified as the source spells them. The suffix
 	// rule is what keeps the guard from also demanding every field of every
@@ -158,15 +165,6 @@ type Wiring struct {
 	ZeroValue map[string]string
 }
 
-// where names the package under guard in a failure, since "." is what most
-// callers pass and is not a sentence.
-func (w Wiring) where() string {
-	if w.Dir == "." || w.Dir == "" {
-		return "this package"
-	}
-	return w.Dir
-}
-
 // Check runs the guard.
 func (w Wiring) Check(t *testing.T) {
 	t.Helper()
@@ -217,28 +215,28 @@ func (w Wiring) Check(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("the walk over %s found no %s literal. Either the package stopped "+
 				"building one — in which case fix this list — or discovery broke and this test "+
-				"is now asserting nothing", w.where(), want)
+				"is now asserting nothing", "this package", want)
 		}
 	}
 
 	for key := range w.DeliberatelyZero {
 		if !claimed[key] {
 			t.Errorf("deliberatelyZero names %s, which is not a field of any option struct %s "+
-				"builds. A stale exception is an unguarded field wearing a reason", key, w.where())
+				"builds. A stale exception is an unguarded field wearing a reason", key, "this package")
 		}
 	}
 
 	for key := range w.NotWiring {
 		if !seen[key] {
 			t.Errorf("notWiring names %s, which %s builds no literal of. A stale exclusion is a "+
-				"struct nobody is checking and nobody is reading about either", key, w.where())
+				"struct nobody is checking and nobody is reading about either", key, "this package")
 		}
 	}
 
 	for key := range w.ZeroValue {
 		if !empty[key] {
 			t.Errorf("zeroValue names %s, of which %s builds no empty literal. A stale exception "+
-				"is a whole struct wearing a reason it no longer has", key, w.where())
+				"is a whole struct wearing a reason it no longer has", key, "this package")
 		}
 	}
 }
@@ -288,7 +286,7 @@ func (w Wiring) literals(t *testing.T) []optionLiteral {
 
 	fileSet := token.NewFileSet()
 	var found []optionLiteral
-	for _, file := range parseNonTestFiles(t, fileSet, w.Dir) {
+	for _, file := range parseNonTestFiles(t, fileSet, wiringDir) {
 		imports := importsOf(file)
 		for _, declaration := range declarationsOf(file) {
 			ast.Inspect(declaration.node, func(node ast.Node) bool {
@@ -313,11 +311,11 @@ func (w Wiring) literals(t *testing.T) []optionLiteral {
 		}
 	}
 
-	sort.Slice(found, func(i, j int) bool {
-		if found[i].at.Filename != found[j].at.Filename {
-			return found[i].at.Filename < found[j].at.Filename
-		}
-		return found[i].at.Offset < found[j].at.Offset
+	slices.SortFunc(found, func(a, b optionLiteral) int {
+		return cmp.Or(
+			strings.Compare(a.at.Filename, b.at.Filename),
+			cmp.Compare(a.at.Offset, b.at.Offset),
+		)
 	})
 	return sited(found)
 }
@@ -381,14 +379,14 @@ func (w Wiring) wiringType(expr ast.Expr, imports map[string]string) (qualified,
 			return "", "", "", false
 		}
 		path, imported := imports[pkg.Name]
-		if !imported || !strings.HasPrefix(path, w.Module) {
+		if !imported || !strings.HasPrefix(path, wiringModule) {
 			return "", "", "", false
 		}
 		qualified = pkg.Name + "." + typed.Sel.Name
 		if !strings.HasSuffix(typed.Sel.Name, "Options") && !w.AlsoWired[qualified] {
 			return "", "", "", false
 		}
-		dir = filepath.Join(w.Root, strings.TrimPrefix(path, w.Module))
+		dir = filepath.Join(wiringRoot, strings.TrimPrefix(path, wiringModule))
 		return qualified, dir, typed.Sel.Name, true
 
 	case *ast.Ident:
@@ -399,7 +397,7 @@ func (w Wiring) wiringType(expr ast.Expr, imports map[string]string) (qualified,
 		if !strings.HasSuffix(typed.Name, "Options") && !w.AlsoWired[typed.Name] {
 			return "", "", "", false
 		}
-		return typed.Name, w.Dir, typed.Name, true
+		return typed.Name, wiringDir, typed.Name, true
 	}
 	return "", "", "", false
 }
@@ -447,7 +445,7 @@ func keyedFields(composite *ast.CompositeLit) map[string]ast.Expr {
 func (w Wiring) fieldsOf(t *testing.T, literal optionLiteral) []string {
 	t.Helper()
 
-	local := literal.dir == w.Dir
+	local := literal.dir == wiringDir
 	for _, file := range parseNonTestFiles(t, token.NewFileSet(), literal.dir) {
 		structure := structNamed(file, literal.name)
 		if structure == nil {

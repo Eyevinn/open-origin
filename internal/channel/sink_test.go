@@ -45,7 +45,7 @@ func TestTheTrunkWritesSegmentsAndBoundaryEvents(t *testing.T) {
 
 	written := runTrunk(t)
 
-	testgolden.Assert(t, "timeline", renderTimeline(t, written.events.Records()))
+	testgolden.Assert(t, "timeline", renderTimeline(t, written.events, "ch-a"))
 	testgolden.Assert(t, "segments", renderSegments(t, written))
 
 	assertNoGoroutineGrowth(t, baseline)
@@ -189,8 +189,8 @@ func TestARestartReusesTheConfigurationRatherThanMintingOne(t *testing.T) {
 	}
 
 	configurations := 0
-	for _, record := range events.Records() {
-		if _, opened := record.Event.(api.ConfigurationOpened); opened {
+	for _, event := range publishedBy(t, events, "ch-a") {
+		if _, opened := event.(api.ConfigurationOpened); opened {
 			configurations++
 		}
 	}
@@ -276,8 +276,8 @@ func TestAChannelWithNoDeclaredTracksDrains(t *testing.T) {
 	if got := sink.ConfigID(); got != 0 {
 		t.Errorf("a channel with no tracks opened Configuration %d", got)
 	}
-	if len(events.Records()) != 0 {
-		t.Errorf("a channel with no tracks recorded %d timeline events", len(events.Records()))
+	if published := publishedBy(t, events, "ch-a"); len(published) != 0 {
+		t.Errorf("a channel with no tracks recorded %d timeline events", len(published))
 	}
 }
 
@@ -415,21 +415,38 @@ func sinkOptions(segments *store.Memory, events *timeline.InProcess, at time.Tim
 // renderTimeline turns the log into the readable text the golden pins. It goes
 // through the package's own codec rather than through %+v, so a change to the wire
 // format an external adapter depends on breaks this fixture too.
-func renderTimeline(t *testing.T, records []timeline.Record) []byte {
+//
+// It reads the log the way the origin does, by channel: QueryChannel matches on
+// the scope the sink attached, so a row reaching this rendering is a row that
+// was attributed to the channel named here — which is what printing the name
+// beside each event claims.
+func renderTimeline(t *testing.T, events *timeline.InProcess, channel api.ChannelID) []byte {
 	t.Helper()
 
 	var out strings.Builder
-	for _, record := range records {
-		eventType, payload, err := api.MarshalEvent(record.Event)
+	for _, event := range publishedBy(t, events, channel) {
+		eventType, payload, err := api.MarshalEvent(event)
 		if err != nil {
-			t.Fatalf("MarshalEvent(%T): %v", record.Event, err)
+			t.Fatalf("MarshalEvent(%T): %v", event, err)
 		}
 		fmt.Fprintf(&out, "%s %s %s %s %s\n",
-			record.Event.At().UTC().Format(time.RFC3339),
-			record.Scope.Channel,
+			event.At().UTC().Format(time.RFC3339),
+			channel,
 			api.KindOf(eventType), eventType, payload)
 	}
 	return []byte(out.String())
+}
+
+// publishedBy is every event this channel put on the log, in the order it
+// appended them.
+func publishedBy(t *testing.T, events *timeline.InProcess, channel api.ChannelID) []api.TimelineEvent {
+	t.Helper()
+
+	published, err := events.QueryChannel(channel, time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatalf("QueryChannel(%q): %v", channel, err)
+	}
+	return published
 }
 
 // renderSegments lists what reached the store: which segments, how many bytes, and

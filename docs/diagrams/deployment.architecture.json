@@ -1,0 +1,283 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "fluxpackr deployment at 75247a6: one process, and everything outside it",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1360,
+      686
+    ]
+  },
+  "components": [
+    {
+      "id": "encoder",
+      "type": "external",
+      "label": "Encoder",
+      "sublabel": "contribution feed",
+      "pos": [
+        60,
+        105
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "cdn",
+      "type": "external",
+      "label": "CDN or LB",
+      "sublabel": "fronts delivery",
+      "pos": [
+        60,
+        329
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "prom",
+      "type": "external",
+      "label": "Prometheus",
+      "sublabel": "15s scrape",
+      "pos": [
+        60,
+        483
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "operator",
+      "type": "external",
+      "label": "Operator",
+      "sublabel": "control surface",
+      "pos": [
+        60,
+        581
+      ],
+      "size": [
+        180,
+        74
+      ]
+    },
+    {
+      "id": "doors",
+      "type": "security",
+      "label": "Contribution doors",
+      "sublabel": "srt, rtmp, cmafIngest",
+      "tag": "no default port",
+      "pos": [
+        420,
+        77
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "socket",
+      "type": "backend",
+      "label": "Per-input sockets",
+      "sublabel": "udp, rtp, multicast",
+      "tag": "port from the input",
+      "pos": [
+        420,
+        175
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "public",
+      "type": "cloud",
+      "label": "Public listener",
+      "sublabel": "host \"\", :8081",
+      "tag": "plaintext by default",
+      "pos": [
+        420,
+        329
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "control",
+      "type": "cloud",
+      "label": "Control listener",
+      "sublabel": "host 127.0.0.1, :8080",
+      "tag": "bearer off loopback",
+      "pos": [
+        420,
+        532
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "ring",
+      "type": "database",
+      "label": "In-memory ring",
+      "sublabel": "sized by window",
+      "tag": "lost on restart",
+      "pos": [
+        820,
+        175
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "segdir",
+      "type": "database",
+      "label": "node.segdir",
+      "sublabel": "disk spill tier",
+      "tag": "quota required",
+      "pos": [
+        820,
+        287
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "tlsdir",
+      "type": "security",
+      "label": "tls.storage",
+      "sublabel": "acme mode only",
+      "tag": "renewed in process",
+      "pos": [
+        820,
+        399
+      ],
+      "size": [
+        200,
+        74
+      ]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "lease and timeline",
+      "tag": "configured_inert",
+      "pos": [
+        1120,
+        532
+      ],
+      "size": [
+        190,
+        74
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "fluxpackr node — one process, one static binary",
+      "wraps": [
+        "doors",
+        "socket",
+        "public",
+        "control",
+        "ring",
+        "segdir",
+        "tlsdir"
+      ],
+      "pad": 34
+    }
+  ],
+  "connections": [
+    {
+      "id": "enc-doors",
+      "from": "encoder",
+      "to": "doors",
+      "label": "srt, enhanced rtmp, cmaf-ingest",
+      "variant": "emphasis"
+    },
+    {
+      "id": "enc-socket",
+      "from": "encoder",
+      "to": "socket",
+      "label": "ts over udp, rtp, multicast",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cdn-public",
+      "from": "cdn",
+      "to": "public",
+      "label": "player and CDN reads",
+      "variant": "emphasis"
+    },
+    {
+      "id": "prom-control",
+      "from": "prom",
+      "to": "control",
+      "label": "scrapes /metrics"
+    },
+    {
+      "id": "op-control",
+      "from": "operator",
+      "to": "control",
+      "label": "reads and edits the document",
+      "variant": "security"
+    },
+    {
+      "id": "public-ring",
+      "from": "public",
+      "to": "ring",
+      "label": "segment reads"
+    },
+    {
+      "id": "ring-segdir",
+      "from": "ring",
+      "to": "segdir",
+      "label": "spill on partition roll",
+      "variant": "dashed",
+      "labelDy": 31
+    },
+    {
+      "id": "control-postgres",
+      "from": "control",
+      "to": "postgres",
+      "label": "validated, warned, never dialled",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "No deployment descriptor exists",
+      "items": [
+        "No Dockerfile, systemd unit, Kubernetes manifest or Terraform for the serving node; deploy/ holds only alerts.yaml",
+        "The one Dockerfile builds the DASH-IF conformance validator for the nightly lane; the one unit file is a macOS LaunchAgent for the weekly soak",
+        "The three doors have no default port: examples/contribution-doors.cue picks 5010-5012, and those are the example's numbers"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Declared, not exercised",
+      "items": [
+        "Node roles packager, view and worker are accepted by the schema; this build runs every role as all-in-one",
+        "The HA profile validates and logs configured_inert; go.mod carries no Postgres driver",
+        "TLS mode acme is accepted by the schema and refused by the loader, though internal/output/acme.go is written and reachable"
+      ]
+    }
+  ]
+}

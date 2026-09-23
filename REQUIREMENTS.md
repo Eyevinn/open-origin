@@ -491,3 +491,47 @@ TRANS-1, TRANS-2, TRANS-4 (then TRANS-3). Deliverable: Transcoder interface (wit
 
 **Milestone 10 — MoQ I/O**
 MOQ-1..5, ING-9, TIME-7. Deliverable: MSF/CMSF + LOCMAF MoQT output (and subscribe input) reusing moqlivemock with verified quic-go v0.59 config.
+
+---
+
+## Requirement IDs with no code anchor
+
+The IDs below are declared above and appear in no `.go` or `.cue` file in this
+tree. Most are unbuilt roadmap — `SUB-*`, `DRM-*`, `MOQ-*` and `HA-5..9` are
+waiting on the milestones they are listed under — and the list exists so that a
+reader who meets one of them elsewhere can tell that case from a shipped one.
+The ID namespace is cited as authority throughout the source, and a `Governed
+by:` line states the scope a package owns rather than what it has delivered:
+`internal/ingest` cites `ING-1..14`, and ING-9 (MoQT input) and ING-10 (RTSP)
+are on this list.
+
+It is a mechanical fact and not a verdict. An ID leaves the list the moment it
+is first *named* in Go or CUE, which is not the moment the requirement is met;
+and a requirement carried by something other than Go — NFR-9's licence policy
+lives in `make conventions` and in review — stays on it while being honoured.
+Read a line here as "nothing in the code claims this", which is the claim a
+citation would otherwise make on its own.
+
+`make conventions` fails while this list and the tree disagree, in either
+direction, so it cannot go stale: naming one of these in code fails the gate
+until the ID is struck, and declaring a new requirement fails it until the ID is
+added.
+
+<!-- BEGIN UNBUILT: checked by make conventions -->
+```
+AD-11
+DEMUX-7, DEMUX-8, DEMUX-11, DEMUX-14
+DRM-1, DRM-4, DRM-5, DRM-7, DRM-9, DRM-10, DRM-11, DRM-12, DRM-14
+HA-5, HA-6, HA-7, HA-9
+ING-9, ING-10
+MON-13
+MOQ-2, MOQ-3, MOQ-4, MOQ-5
+NFR-8, NFR-9, NFR-12
+OPS-4
+OUT-5, OUT-9
+PKG-8
+SUB-1, SUB-2, SUB-3, SUB-4, SUB-5, SUB-6, SUB-8
+TIME-7
+TRANS-3, TRANS-4
+```
+<!-- END UNBUILT -->

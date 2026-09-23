@@ -5,8 +5,9 @@ contributors changing the code.*
 
 This guide is the contributor's on-ramp: a code-level walk of the pipeline, where the rules come
 from, the `pkg/api` contract layer, which gate to run when, the pinned tool versions, the test
-conventions, and a debugging playbook. Design authority stays where it lives — `REQUIREMENTS.md`
-and `docs/adr/` — and this guide does not restate it.
+conventions, a debugging playbook, the mechanisms the user guide points at rather than explains, and
+the rule for deciding which document a paragraph belongs in. Design authority stays where it lives —
+`REQUIREMENTS.md` and `docs/adr/` — and this guide does not restate it.
 
 ---
 
@@ -95,7 +96,7 @@ Follow one video frame:
     writes the two rows it reads, and the same file refuses to regenerate a position the timeline
     records as missing (#21).
 11. **`internal/hub`** supervises: a pipeline is two function types, `Source → Sink`
-    (`pipeline.go`), and `supervise.go` calls `BuildPipeline` without knowing what a demuxer is. A
+    (`pipeline.go`), and `supervise.go` calls `buildPipeline` without knowing what a demuxer is. A
     stage's *type* is its channel-ownership contract — it creates and closes exactly the channel it
     returns, and can close nothing else because it received its input as receive-only — which is
     how NFR-4's single-owner rule becomes a compile-time fact rather than a convention. Admission,
@@ -1233,3 +1234,120 @@ is what keeps "cannot do better" from becoming "does nothing at all".
 `TestAResolutionChangeKeepsBothProtocolsContinuous`
 (`internal/live/reconfiguration_live_test.go`), which failed 3 runs in 20 before the fix and 0 in 25
 after it.
+
+---
+
+## 9. Which document takes this paragraph
+
+Four documents answer four questions, and the reason this section exists is that a paragraph rarely
+announces which one it is. A paragraph that answers two readers at once is in the wrong document for
+one of them, and the reader it is wrong for pays by grepping the other three.
+
+The inventory of what exists is [`docs/document-map.md`](document-map.md) — every document with the
+question it answers, the question it **refuses**, and its audience. That page is the lookup; this
+section is the rule that decides where the next paragraph goes.
+
+### 9.1 The four corners
+
+| Document | Its one question | The reader's next move |
+|---|---|---|
+| [`README.md`](../README.md) | What is this, what does it do today, and where is everything else? | decides whether to keep reading at all |
+| [`docs/user-guide.md`](user-guide.md) | I am running this binary — what do I do, what will I see, what will it cost me? | **types** something |
+| [`docs/developer-guide.md`](developer-guide.md) | I am changing this code — where is it, what rule governs it, which gate proves it, and why is it built this way? | **edits** something |
+| [`docs/runbook.md`](runbook.md) | Something fired — what is the threshold, why that number, what do I do? | **decides whether to act now** |
+
+Read the paragraph and ask what its reader does in the next sixty seconds. That question separates
+more paragraphs than any rule about subject matter does, because two documents can be *about* the
+grid and only one of them is read by somebody with their hands on a keyboard about to change it.
+
+### 9.2 The decision, in order
+
+Apply these in order and stop at the first that fires.
+
+1. **Does it carry a number something should alarm at, with an argument for that number?** →
+   **runbook**, whoever the reader is. It is the only document that argues a threshold, and a
+   threshold stated anywhere else is a second copy that will drift from `deploy/alerts.yaml`.
+   Inverted, the same rule: a paragraph with no number in it is usually not the runbook's — which is
+   why the drain, an operational procedure with no threshold, got its own section there rather than
+   being filed under § 1's alarms.
+2. **Does it record what was measured, on what, on a date?** → **`docs/internal/`**, as a record.
+   A guide cites a record for the measurement and states the current behaviour in its own words; it
+   never sends a reader to a record to find out what the code does now.
+3. **Does it say what was decided and what it was decided *against*?** → **`docs/adr/`**. The
+   distinction that matters: this guide holds the mechanism a decision produced, an ADR holds the
+   alternatives it beat. A paragraph starting "we considered X and rejected it" is an ADR's.
+4. **Does it answer "why is it built this way"?** → **this guide**. This is the rule with the most
+   traffic and § 8 exists to receive it.
+5. **Does it answer "what do I do and what will it cost me"?** → **user guide**.
+6. **Is it a claim about the project as a whole — what ships, what is deliberately not being built,
+   where to start?** → **README**.
+
+Nothing reaches the bottom of that list. A paragraph that seems to is usually two paragraphs; see
+§ 9.4.
+
+### 9.3 The worked example: PR #165
+
+PR #165 (`1095a35`) is this rule applied across the user guide — 951 of its lines changed in one
+pass — before the rule was written down. It is the reason the rule is here rather than in a commit message.
+
+Three sections of the user guide — the I-frame ladder, colour signalling, the HDR deployment shape —
+each answered two questions in one breath: what an operator sees, and why the packager is built that
+way. Under § 9.2 the second answer is rule 4's, so it moved into a new developer-guide § 8: why the
+trick-mode track is derived and carries no `AVERAGE-BANDWIDTH`, why colour is copied out of the VUI
+and the two manifests are therefore asymmetric, and the Safari readings behind the two-channel HDR
+rule. What stayed is what an operator acts on — the URL shape, the object count, the `VIDEO-RANGE`
+rule, one colour volume per channel, the two channels an HDR deployment takes.
+
+The same PR ran the other rules too, and each is worth reading as a case:
+
+- **Rule 1.** The guide's § 6.9 listed metrics to watch. Runbook A1–A3 and A6 were the same metrics
+  *with thresholds and an argument for each number*, so § 6.9 was **deleted rather than moved** — and
+  the one thing it had that the runbook did not, the timeline grep answering "how much of last night
+  was slate", became part of A1. Deleting is the right move when the other document already answers
+  the question better; moving would have produced a third copy.
+- **Rule 1, inverted.** "Watching a drain" is a procedure with no threshold, so it left runbook § 1
+  for a section of its own.
+- **Rule 4, at scale.** User-guide § 9 was 266 lines of mechanism wrapped around one operator
+  decision. The decision stayed (what a restart costs with and without `segdir`, what a client at the
+  live edge sees, size `segdirQuota` before the deploy). The mechanism — the epoch grid, the
+  namespace floor, the `.configuration` record, the four states of a restart, the clamp both
+  manifests answer to — moved to developer-guide § 8.8–8.11.
+- **Duplication resolved by pointing, not by copying.** The guide's TLS section restated runbook
+  § 10 — same three modes, same argument for reading the email from stdin. It kept the static
+  example and one sentence, and points at the posture for the rest.
+
+### 9.4 A paragraph that splits, and the pointer it owes
+
+Most boundary paragraphs are two paragraphs wearing one. Split them, and then pay the cost the split
+creates: **every pointer names where the content went.** #165 spent a whole commit on exactly that —
+the guide's two references to its own deleted § 6.9 were rewritten to name the runbook rules that
+replaced it, the restart and HEVC-measurement pointers were rewritten to name the developer guide,
+and four Go comments citing user-guide section numbers followed the sections they cited.
+
+That last one is the trap: **code comments cite section numbers**, and `grep -rn 'user-guide' --include='*.go'`
+is part of moving a section, not an afterthought. So is the runbook's mechanical constraint — a
+rule's `runbook_url` annotation points at a heading, and `internal/monitor/alerts_test.go` fails
+`make check` when that heading stops existing. Renaming a runbook heading is a code change.
+
+### 9.5 The documents this rule does not govern
+
+- **`hack/*/README.md` and the two `testdata/README.md`** are exempt, under a rule of their own: a
+  document whose subject is a directory belongs in that directory. `hack/tsfeed/README.md` documents
+  three scripts, and a reader arrives by opening the directory rather than by searching a guide. The
+  exemption covers how to run the thing and what its output means; it does not cover an argument
+  about how the packager works, which is still rule 4's, and it does not cover what a run of it
+  proved, which is still rule 2's.
+- **`CONTEXT.md`** takes a paragraph only when the paragraph is a definition — what a word means
+  here and which wordings to avoid. Its implementation is rule 4's and its rationale is rule 3's.
+- **`REQUIREMENTS.md`** takes a paragraph only when it changes what is in scope or at what priority.
+  Note that `make conventions` gates its `BEGIN UNBUILT` block against the tree in both directions
+  (#260), so citing a requirement ID in a new `.go` or `.cue` file is a documentation change too.
+- **`CLAUDE.md`** takes nothing. It is 23 lines of pointers, read in full every session, and its
+  value is that length.
+
+### 9.6 Adding a document
+
+A new document is a new row in [`docs/document-map.md`](document-map.md), in the same commit, and the
+row is not finished until it can state what the document **refuses**. If the refusal cannot be
+written — if the honest answer is "anything the others don't take" — the document does not have a
+question of its own yet, and the paragraphs in it belong in one of the four above.

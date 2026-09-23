@@ -236,16 +236,19 @@ type Transactions struct {
 	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
 	logger    *slog.Logger
 
-	// read and write are os.ReadFile and config.WriteDocument in a running
-	// node. They are fields because the ordering property this transaction is
-	// built around — nothing is swapped and nothing is reconciled until the
-	// bytes are on disk — is only observable by making one of them fail at a
-	// chosen moment. A read-only directory is not that: a node whose directory
-	// cannot be written has no document at all, because config.OpenDocument
-	// probes the directory by creating a temporary file in it before it hands
-	// one back (config.writeTarget), and a directory made read-only after that
-	// fails every write from then on rather than the one a test names.
-	read  func(path string) ([]byte, error)
+	// write is config.WriteDocument in a running node. It is a field because
+	// the ordering property this transaction is built around — nothing is
+	// swapped and nothing is reconciled until the bytes are on disk — is only
+	// observable by making it fail at a chosen moment. A read-only directory is
+	// not that: a node whose directory cannot be written has no document at
+	// all, because config.OpenDocument probes the directory by creating a
+	// temporary file in it before it hands one back (config.writeTarget), and a
+	// directory made read-only after that fails every write from then on rather
+	// than the one a test names.
+	//
+	// The read side needs no seam. The re-read below is os.ReadFile directly:
+	// its failure is not an ordering question, and a test that wants it to fail
+	// has the file.
 	write func(path string, doc []byte) error
 }
 
@@ -280,7 +283,6 @@ func newTransactions(o Options) *Transactions {
 		store:     o.Store,
 		reconcile: o.Reconcile,
 		logger:    o.Logger,
-		read:      os.ReadFile,
 		write:     config.WriteDocument,
 	}
 	t.install(o.Document, o.DocumentRefusal)
@@ -447,8 +449,8 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// the two cannot drift into two vocabularies (MON-9).
 	defer func() { t.audit(ctx, req, result) }()
 
-	if refusal := checkIfMatch(req.IfMatch, result.ETag, generation); refusal != nil {
-		result.Status, result.Refusal = refusal.status, refusal.message
+	if status, refusal := checkIfMatch(req.IfMatch, result.ETag, generation); status != 0 {
+		result.Status, result.Refusal = status, refusal
 		return result
 	}
 	// One reading of the writable value for the whole transaction. It cannot
@@ -462,7 +464,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	}
 	document := writable.document
 
-	current, err := t.read(document.Path())
+	current, err := os.ReadFile(document.Path())
 	if err != nil {
 		result.Status = http.StatusInternalServerError
 		result.Refusal = "the writable configuration document could not be read: " + err.Error()
@@ -631,12 +633,6 @@ func stage(document *config.Document, req TransactionRequest) (int, []config.Fie
 	return http.StatusUnprocessableEntity, []config.FieldError{{Path: req.target(), Msg: err.Error()}}
 }
 
-// preconditionRefusal is one If-Match verdict: the status and the sentence.
-type preconditionRefusal struct {
-	status  int
-	message string
-}
-
 // checkIfMatch is the precondition every mutating route requires, and it
 // requires it — there is no unconditional write on this API.
 //
@@ -665,34 +661,30 @@ type preconditionRefusal struct {
 //
 // A weak tag never matches: If-Match is defined to use the strong comparison
 // function, and Config.ETag is a strong tag (render.go).
-func checkIfMatch(header, tag string, generation uint64) *preconditionRefusal {
+//
+// A status of 0 is the tag matching, and the only outcome with nothing to say.
+func checkIfMatch(header, tag string, generation uint64) (status int, message string) {
 	header = strings.TrimSpace(header)
 	if header == "" {
-		return &preconditionRefusal{
-			status: http.StatusPreconditionRequired,
-			message: "If-Match is required on every mutating control route: " +
+		return http.StatusPreconditionRequired,
+			"If-Match is required on every mutating control route: " +
 				"GET /api/config, take its ETag, and send it back — an unconditional write would " +
-				"silently overwrite an edit made between the two requests",
-		}
+				"silently overwrite an edit made between the two requests"
 	}
 	if header == "*" {
-		return &preconditionRefusal{
-			status: http.StatusPreconditionFailed,
-			message: fmt.Sprintf("If-Match: * means \"any current representation\", which is a way of writing "+
+		return http.StatusPreconditionFailed, fmt.Sprintf(
+			"If-Match: * means \"any current representation\", which is a way of writing "+
 				"\"overwrite whatever is there\"; this node is at generation %d, "+
-				"send that generation's ETag instead", generation),
-		}
+				"send that generation's ETag instead", generation)
 	}
 	for _, candidate := range strings.Split(header, ",") {
 		if strings.TrimSpace(candidate) == tag {
-			return nil
+			return 0, ""
 		}
 	}
-	return &preconditionRefusal{
-		status: http.StatusPreconditionFailed,
-		message: fmt.Sprintf("the If-Match this request carried is not this node's current entity tag; "+
-			"it is at generation %d, whose tag is on this response — GET /api/config and retry", generation),
-	}
+	return http.StatusPreconditionFailed, fmt.Sprintf(
+		"the If-Match this request carried is not this node's current entity tag; "+
+			"it is at generation %d, whose tag is on this response — GET /api/config and retry", generation)
 }
 
 // renderPlan turns the reapply's decision into the body's plan. Every channel

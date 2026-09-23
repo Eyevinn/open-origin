@@ -95,11 +95,15 @@
 // seed should be the smallest input that reproduces it, and each of those layers
 // has its own fuzz target and its own committed corpus for that reason.
 //
-// null.go is a slot-holder, not a demuxer: it forwards nothing and closes the
-// channel it created when its input closes, which is the single-owner rule as a
-// compile-time fact. Now that session.go exists it is reached only from
-// internal/hub's own supervision topology, and it goes away with the last of
-// those.
+// There is no slot-holder demuxer. This paragraph described a null.go that
+// forwards nothing and closes the channel it created when its input closes, and
+// there is no such file in the package and no reference to a demux.Null anywhere
+// in the tree — the charter named a file a reader could not open. It also named
+// a shape this package does not have: Session is fed one packet at a time and
+// appends to the caller's slice (Feed, Flush), so nothing here owns a channel it
+// could close. The one demuxer is session.go's Session, built per
+// single-program transport stream by demux.New, and an input it can make nothing
+// of yields no units rather than stand-in ones.
 //
 // Governed by: DEMUX-1..14, ING-12, MEDIA-1, MEDIA-4, TIME-5, TIME-8, NFR-3,
 // NFR-4, GEN-8, AD-1, SUB-9, HA-4; ADR-0004, ADR-0008, ADR-0012, ADR-0014.

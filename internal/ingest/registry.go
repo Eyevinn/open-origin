@@ -35,7 +35,8 @@ import (
 // binary that links the registering package, so a registry in, say,
 // internal/ingest/transport would be *empty* in a test binary that imports
 // internal/config alone — which internal/config's own tests are — and would
-// refuse every transport including the two that work. internal/config therefore
+// refuse every transport that works — all five of them at the time of writing, and
+// whatever the set is when you read this. internal/config therefore
 // imports internal/ingest directly, and that import is what guarantees the
 // inits have run. It is legal: this package imports internal/demux,
 // internal/timing and pkg/api, and none of the three imports internal/config.

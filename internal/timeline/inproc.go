@@ -160,13 +160,6 @@ func (t *InProcess) QueryChannel(channel api.ChannelID, from, to time.Time) ([]a
 	return matched, nil
 }
 
-// Records returns the whole log with each event's scope, in append order.
-func (t *InProcess) Records() []Record {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return slices.Clone(t.records)
-}
-
 // WatchRecords follows the log from now on, with each event's scope, so a
 // consumer can say which channel an event belonged to. The channel is closed
 // when ctx is done, when the timeline closes, or when the watcher falls too far

@@ -52,8 +52,6 @@ type RTPPacket struct {
 	Timestamp uint32
 
 	PayloadType uint8
-	Marker      bool
-	SSRC        uint32
 
 	// Payload is the transport-stream bytes, aliasing the datagram. The caller
 	// owns the datagram, so a caller that keeps the payload copies it.
@@ -84,9 +82,7 @@ func Depacketize(datagram []byte) (RTPPacket, error) {
 	packet := RTPPacket{
 		Sequence:    uint16(datagram[2])<<8 | uint16(datagram[3]),
 		Timestamp:   uint32(datagram[4])<<24 | uint32(datagram[5])<<16 | uint32(datagram[6])<<8 | uint32(datagram[7]),
-		SSRC:        uint32(datagram[8])<<24 | uint32(datagram[9])<<16 | uint32(datagram[10])<<8 | uint32(datagram[11]),
 		PayloadType: datagram[1] & 0x7F,
-		Marker:      datagram[1]&0x80 != 0,
 	}
 
 	offset := RTPHeaderSize + int(datagram[0]&0x0F)*4
