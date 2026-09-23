@@ -27,7 +27,7 @@ func release(w *window, arrivals []uint16) ([]uint16, int, int) {
 		recovered int
 	)
 	for _, sequence := range arrivals {
-		released, dropped, reordered := w.add(sequence, payloadFor(sequence))
+		released, dropped, reordered := w.add(testSSRC, sequence, payloadFor(sequence))
 		lost += dropped
 		recovered += reordered
 		for _, payload := range released {
@@ -120,17 +120,17 @@ func TestAHeldPayloadIsCopiedSoTheReaderMayReuseItsBuffer(t *testing.T) {
 	w := newWindow(8)
 
 	buffer := []byte{0x00, 0x65}
-	if released, _, _ := w.add(100, buffer); len(released) != 1 {
+	if released, _, _ := w.add(testSSRC, 100, buffer); len(released) != 1 {
 		t.Fatalf("the first datagram released %d, want 1", len(released))
 	}
 	// 102 is held, so the window keeps it; the reader then reuses its buffer.
 	buffer = []byte{0x00, 0x66}
-	if released, _, _ := w.add(102, buffer); len(released) != 0 {
+	if released, _, _ := w.add(testSSRC, 102, buffer); len(released) != 0 {
 		t.Fatalf("an out-of-order datagram was released immediately")
 	}
 	copy(buffer, []byte{0xFF, 0xFF})
 
-	released, _, _ := w.add(101, []byte{0x00, 0x65})
+	released, _, _ := w.add(testSSRC, 101, []byte{0x00, 0x65})
 	if len(released) != 2 {
 		t.Fatalf("closing the gap released %d datagrams, want 2", len(released))
 	}
@@ -149,4 +149,133 @@ func equal(got, want []uint16) bool {
 		}
 	}
 	return true
+}
+
+// testSSRC is the sender every single-sender test above is from.
+const testSSRC = 0xDEADBEEF
+
+// sender is one RTP sender's run of consecutive sequence numbers.
+type sender struct {
+	ssrc  uint32
+	first uint16
+	count int
+}
+
+// releaseSenders offers each sender's run in turn and reports what came out,
+// as sequence numbers, and what was counted lost.
+func releaseSenders(w *window, senders ...sender) ([]uint16, int) {
+	var out []uint16
+	lost := 0
+	for _, s := range senders {
+		for i := range s.count {
+			sequence := s.first + uint16(i)
+			released, dropped, _ := w.add(s.ssrc, sequence, payloadFor(sequence))
+			lost += dropped
+			for _, payload := range released {
+				out = append(out, uint16(payload[0])<<8|uint16(payload[1]))
+			}
+		}
+	}
+	return out, lost
+}
+
+// TestARestartedSenderIsFollowedWhereverItsSequenceBegins is #294: a sender
+// restart behind a bound UDP socket is not a redial, so the window outlives
+// the sender it was built for and has to recognise the next one itself. Every
+// datagram the restarted sender sends is released, in order, and nothing is
+// counted lost — before the fix a new base behind the old one released none
+// of them and one ahead counted the jump as thousands of lost datagrams.
+func TestARestartedSenderIsFollowedWhereverItsSequenceBegins(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		restarted sender
+	}{
+		{"a new SSRC, behind", sender{0x1234, 10000, 1400}},
+		{"a new SSRC, ahead", sender{0x1234, 60000, 1400}},
+		{"a new SSRC, just ahead", sender{0x1234, 40210, 1400}},
+		{"a new SSRC, just behind", sender{0x1234, 40190, 1400}},
+		{"the same SSRC, far behind", sender{testSSRC, 10000, 1400}},
+		{"the same SSRC, far ahead", sender{testSSRC, 60000, 1400}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWindow(defaultWindow)
+			first := sender{testSSRC, 40000, 200}
+			got, lost := releaseSenders(w, first, tc.restarted)
+			if lost != 0 {
+				t.Errorf("%d datagrams were counted lost across a restart that lost none", lost)
+			}
+			if len(got) != first.count+tc.restarted.count {
+				t.Fatalf("the window released %d datagrams, want all %d of both senders",
+					len(got), first.count+tc.restarted.count)
+			}
+			for i, sequence := range got[first.count:] {
+				if want := tc.restarted.first + uint16(i); sequence != want {
+					t.Fatalf("the restarted sender's datagram %d came out as %d, want %d in order",
+						i, sequence, want)
+				}
+			}
+			if w.resyncs != 1 {
+				t.Errorf("the window followed a new sender %d times, want once", w.resyncs)
+			}
+		})
+	}
+}
+
+// TestAStrayDatagramDoesNotMoveTheWindow is probation's other half: on a
+// multicast group anyone can send one datagram, and a single datagram from
+// elsewhere — another SSRC, even one numbered exactly where this sender is, or
+// this SSRC far from this sender's sequence — is not a new sender. It is never
+// released, it is counted once something supersedes it, and the sender being
+// followed loses nothing.
+func TestAStrayDatagramDoesNotMoveTheWindow(t *testing.T) {
+	strayPayload := []byte{0xEE, 0xEE, 0xEE}
+	for _, stray := range []struct {
+		ssrc     uint32
+		sequence uint16
+	}{{0x1234, 100}, {testSSRC, 7000}} {
+		w := newWindow(defaultWindow)
+		var out []uint16
+		lost := 0
+		offer := func(ssrc uint32, sequence uint16, payload []byte) {
+			released, dropped, _ := w.add(ssrc, sequence, payload)
+			lost += dropped
+			for _, p := range released {
+				if bytes.Equal(p, strayPayload) {
+					t.Fatalf("stray %+v: the stray datagram was released", stray)
+				}
+				out = append(out, uint16(p[0])<<8|uint16(p[1]))
+			}
+		}
+		for sequence := uint16(0); sequence < 200; sequence++ {
+			if sequence == 100 {
+				offer(stray.ssrc, stray.sequence, strayPayload)
+			}
+			offer(testSSRC, sequence, payloadFor(sequence))
+		}
+		offer(0x5678, 3, strayPayload)
+		if len(out) != 200 || out[0] != 0 || out[199] != 199 {
+			t.Errorf("stray %+v: the window released %d of the sender's 200 datagrams", stray, len(out))
+		}
+		if w.resyncs != 0 {
+			t.Errorf("stray %+v: one datagram moved the window to a new sender", stray)
+		}
+		if lost != 1 {
+			t.Errorf("stray %+v: %d datagrams counted lost, want the one superseded stray", stray, lost)
+		}
+	}
+}
+
+// TestWhatTheOldSenderLeftIsReleasedWithItsGapCounted: a restart can land while
+// the window holds datagrams behind a gap. The gap was real loss and is
+// counted; the datagrams behind it are released before the new sender's.
+func TestWhatTheOldSenderLeftIsReleasedWithItsGapCounted(t *testing.T) {
+	w := newWindow(defaultWindow)
+	got, lost := releaseSenders(w, sender{testSSRC, 100, 3}, sender{testSSRC, 104, 2},
+		sender{0x1234, 9000, 3})
+	if want := []uint16{100, 101, 102, 104, 105, 9000, 9001, 9002}; !equal(got, want) {
+		t.Errorf("the window released %v, want %v", got, want)
+	}
+	if lost != 1 {
+		t.Errorf("%d datagrams counted lost, want 103 alone", lost)
+	}
 }

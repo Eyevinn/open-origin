@@ -279,6 +279,20 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 
 	waitForLive(t, h, "v1080", "a-main")
 
+	// The negotiated latency, read off the node rather than off the peer
+	// (#272): the caller's 300ms beats the feeder's 120ms, so 0.3 says the
+	// input's latency was applied and the handshake's result was reported.
+	latencyKey := `fluxpackr_ingest_srt_latency_seconds{channel="ladder",input="hi"}`
+	if latency, present, body, err := h.metric(latencyKey); err != nil || !present || latency != 0.3 {
+		t.Fatalf("%s = %v (present %v, %v), want 0.3:\n%s", latencyKey, latency, present, err, body)
+	}
+	// The same number on /api/streams, where the input's other facts are.
+	readout, streams, err := streamsChannel(h, "ladder")
+	if err != nil || len(readout.Inputs) != 1 || readout.Inputs[0].SRTLatencyMS == nil ||
+		*readout.Inputs[0].SRTLatencyMS != 300 {
+		t.Fatalf("/api/streams does not render the caller's srt_latency_ms as 300 (%v):\n%s", err, streams)
+	}
+
 	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`
 	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
 	producedBefore, _, _, _ := h.metric(producedKey)

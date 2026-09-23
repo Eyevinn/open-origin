@@ -30,6 +30,9 @@ func TestTheFixedHeaderIsStrippedAndTheSequenceIsRead(t *testing.T) {
 	if packet.PayloadType != RTPPayloadTypeMP2T {
 		t.Errorf("the payload type is %d, want %d", packet.PayloadType, RTPPayloadTypeMP2T)
 	}
+	if packet.SSRC != 0xDEADBEEF {
+		t.Errorf("the SSRC is %#x, want 0xdeadbeef", packet.SSRC)
+	}
 	if !bytes.Equal(packet.Payload, payload) {
 		t.Errorf("the payload is %d bytes, want the %d that went in", len(packet.Payload), len(payload))
 	}

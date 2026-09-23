@@ -34,7 +34,7 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 		10 * time.Second, 30 * time.Second, 60 * time.Second, 90 * time.Second,
 	} {
 		t.Run(fmt.Sprintf("gap-%s", gap), func(t *testing.T) {
-			r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"})
+			r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "ffmpeg")
 			r.declareOutageNoise()
 			r.startFeed(feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -141,7 +141,7 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 	t.Parallel()
 	feed := matrixFeed{size: "640x360", rate: 25, chunked: true}
 	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s",
-		AttemptsPerMinute: 8})
+		AttemptsPerMinute: 8}, "ffmpeg")
 	r.declareFlapNoise(false)
 	r.startFeed(feed)
 	waitForLive(t, r.Harness, r.tracks()...)
@@ -252,7 +252,7 @@ func channelStates(body string) string {
 // boundary, and the channel does not leave LIVE for it.
 func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 	t.Parallel()
-	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"})
+	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "ffmpeg")
 	// The reconnect is one closed POST on one track: the branch reports the
 	// track it lost and refuses the request that arrives while it rebinds
 	// (#232), and neither is this lane's subject.

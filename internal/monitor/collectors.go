@@ -176,6 +176,8 @@ type healthCollector struct {
 	ingestPackets *prometheus.Desc
 	ingestRateAge *prometheus.Desc
 	reordered     *prometheus.Desc
+	dialRejected  *prometheus.Desc
+	srtLatency    *prometheus.Desc
 	formatChanges *prometheus.Desc
 	adoptions     *prometheus.Desc
 
@@ -328,6 +330,16 @@ func newHealthCollector(health *Health) *healthCollector {
 		reordered: prometheus.NewDesc(
 			"fluxpackr_ingest_reordered_packets_total",
 			"RTP packets held out of order and later released when the missing sequence arrived.",
+			[]string{"channel", "input"}, nil,
+		),
+		dialRejected: prometheus.NewDesc(
+			"fluxpackr_ingest_dial_rejections_total",
+			"Dials this node made as an SRT caller that the peer answered with a rejection, by input and by reason (#272). It is not fluxpackr_ingest_refusals_total and the two must not be summed: that series is this node's doors turning a peer away, this one is a peer turning this node away, and the fix is on the other side of the link. The reason label is a closed set internal/ingest maps the protocol's reject codes onto (MON-12) — encryption when one end has a passphrase and the other has none, passphrase when both have one and they differ, and the rest by the class of the code — so the peer's own number never becomes a label; the log line beside each dial names the exact code. The branch redials once a second, so a peer that keeps refusing climbs by about one a second. Absent until the input's first rejected dial.",
+			[]string{"channel", "input", "reason"}, nil,
+		),
+		srtLatency: prometheus.NewDesc(
+			"fluxpackr_ingest_srt_latency_seconds",
+			"The TSBPD delay an SRT input's most recent connection negotiated, caller or listener (#272). SRT settles on the larger of the two ends' values, so this is what the input is actually running at and can differ from the latency this node configured. It holds its value across a disconnect and is replaced at the next connection. Absent until the input's first connection.",
 			[]string{"channel", "input"}, nil,
 		),
 		formatChanges: prometheus.NewDesc(
@@ -534,6 +546,15 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		}
 		for input, count := range channel.reordered {
 			out <- prometheus.MustNewConstMetric(c.reordered, prometheus.CounterValue, float64(count), name, input)
+		}
+		for input, reasons := range channel.dialRejections {
+			for reason, count := range reasons {
+				out <- prometheus.MustNewConstMetric(c.dialRejected, prometheus.CounterValue,
+					float64(count), name, input, reason)
+			}
+		}
+		for input, latency := range channel.srtLatency {
+			out <- prometheus.MustNewConstMetric(c.srtLatency, prometheus.GaugeValue, latency.Seconds(), name, input)
 		}
 		for track, count := range channel.formatChanges {
 			out <- prometheus.MustNewConstMetric(

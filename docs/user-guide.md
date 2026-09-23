@@ -61,7 +61,11 @@ Inside that scope, the pipeline is real and verified.
     `listeners.srt.latency` for everything arriving at the door, and the input's own
     `address.latency` for a caller dialling out. Both default to the protocol's own `120ms`, about
     four times a typical contribution RTT; raise it for a long or lossy path and pay that much more
-    latency to air.
+    latency to air. The handshake uses the larger of the two ends' values, so check the value it
+    agreed on rather than the one you set. It is logged once per connection, shown as
+    `srt_latency_ms` on the input in `/api/streams`, and exported as
+    `fluxpackr_ingest_srt_latency_seconds`. A caller whose peer rejects it logs the reason by name
+    and counts it. The runbook's § 7 says how to read both.
   - **Enhanced RTMP v2** routes by (`app`, stream key) and counts in **milliseconds**, which is the
     one thing to know before pointing a 29.97 fps encoder at it: a 30000/1001 source steps 33 and 34
     ms alternately, so the grid rate is fitted over a window rather than read off two steps. AV1 and
@@ -1009,7 +1013,8 @@ measured.
 
 **Six of these scenarios run over every transport.** Input loss, a flapping source, a wedged
 source, a cold start, an encoder restart and a node restart are one test body each, run as a table
-over UDP, SRT, Enhanced RTMP and CMAF-Ingest (`internal/live/matrix_live_test.go`). The claim is
+over UDP — with the transport stream in plain datagrams and behind RTP — SRT, Enhanced RTMP and
+CMAF-Ingest (`internal/live/matrix_live_test.go`). The claim is
 one sentence for every transport; the mechanism that satisfies it is not, and each scenario carries
 a per-transport row saying which. Three differences are worth knowing before you read the outcomes
 below:
@@ -1027,7 +1032,11 @@ below:
   turning up*: a request that does not reach a session an encoder is already publishing into. It
   was one HTTP request until #249, which made the same `attemptsPerMinute` that is generous to a
   chunked encoder refuse a per-fragment one within seconds — and, worse, made a two-track encoder
-  spend its budget on itself and run with one track live and one refused. UDP has no door and
+  spend its budget on itself and run with one track live and one refused. One case survives #249:
+  tracks whose *first* requests arrive together are each charged, since neither has a session to
+  be exempted by yet, so on CMAF-Ingest set `attemptsPerMinute` to at least 2 (the default, 0, is
+  unbounded). Closing it would mean routing before the limiter, which is what keeps an
+  unauthenticated peer from learning which publishing points exist (#251). UDP has no door and
   counts nothing.
 - **Three of the four end a wedged source early, and each on its own clock.** A frozen encoder that
   holds its connection open is dropped by SRT's 5 s peer-idle timeout, on Enhanced RTMP by
@@ -1036,6 +1045,25 @@ below:
   of the three an operator configures per door. Only on UDP is the channel's own `lossTimeout`
   still the sole clock — it has no door to hold a deadline. See section 6.1 and "A written-down
   loss timeout" below.
+
+**Each of those cells also runs with every encoder that can send on its transport** (#273):
+ffmpeg, GStreamer 1.28 and tsduck. They take different paths through the node — GStreamer's audio
+reaches it before its video on every return, ffmpeg's never does, and each restarts on its own
+first timestamps — so a behaviour measured with one encoder is not assumed of the others. Where an
+encoder cannot carry a cell the table says so rather than leaving it out: tsduck sends no RTMP,
+neither GStreamer nor tsduck is a CMAF-Ingest client, and the restart cells that need the
+restarted timeline placed a chosen distance back run on ffmpeg alone — GStreamer's transport stream
+begins at the same timestamp on every run, and tsduck, pacing a file, can only begin part-way into
+it mid-GOP. Two consequences are limits of what has been
+measured rather than of the node, and worth knowing if your encoder is not ffmpeg:
+
+- **HEVC over Enhanced RTMP has been measured with ffmpeg alone.** GStreamer's FLV muxer writes
+  HEVC without the Enhanced RTMP extended header, so it cannot send it; the door's FourCC connect
+  gate has no evidence from any other real encoder either.
+- **CMAF-Ingest has been measured with ffmpeg alone**, and ffmpeg's dash muxer begins its `tfdt` at
+  zero, which the door refuses on a channel anchored with `anchorSource: "cmaf-ingest-tfdt"`
+  (`tfdt-not-wallclock`). That anchor is therefore proven only with the repository's own test
+  poster, which stamps wall-clock `tfdt`; an encoder that does the same is the missing evidence.
 
 ### ABR ladder
 
@@ -1580,7 +1608,7 @@ transports that meter arrival, what is arriving on it:
 
 ```json
 { "name": "main", "transport": "srt", "endpoint": "srt://srt-in/main", "timeline_inherited": false,
-  "bits_per_second": 3090947.6, "datagrams_per_second": 310.9,
+  "srt_latency_ms": 120, "bits_per_second": 3090947.6, "datagrams_per_second": 310.9,
   "observed_at": "2026-09-17T14:39:29Z", "stale": false }
 ```
 
@@ -1598,6 +1626,12 @@ transports that meter arrival, what is arriving on it:
   through. The two behave differently under a restarted encoder — the 60 s plausibility clamp is off
   entirely on the inherited anchor (runbook, [A16](runbook.md#a16-ingest-clock-skew)) — so this is
   the field to read before deciding whether a timestamp problem is yours or your encoder's.
+- **`srt_latency_ms`** is the TSBPD delay the input's most recent SRT connection **negotiated**,
+  in either mode (#272). SRT uses the larger of the two ends' values, so it can be higher than the
+  `latency` you configured, and it is the number that adds to latency to air. It is absent on every
+  other transport and before an SRT input's first connection, and it keeps its value across a
+  disconnect until the next connection replaces it. `fluxpackr_ingest_srt_latency_seconds` is the
+  same number as a metric.
 - **The four arrival fields are absent on eRTMP and CMAF-Ingest**, and that absence is the honest
   answer rather than a gap: those two doors deliver access units rather than datagrams, so there is
   nothing to count. A live input on one of them is a description with no rate, and its liveness is

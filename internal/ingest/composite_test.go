@@ -194,6 +194,48 @@ func TestALoopbackRTPInputAccountsForEveryDatagramItDidNotGet(t *testing.T) {
 	}
 }
 
+// TestALoopbackRTPInputFollowsASenderThatRestarts is #294 over a real socket.
+// A sender restart behind a bound UDP socket is not a redial, so the input's
+// reader and its reorder window outlive the sender. The first sender sends a
+// few datagrams; the restarted one then begins where encoders do, at a new SSRC
+// and a sequence number that here lands behind the first sender's — the case
+// that used to have every datagram dropped as late until the new sequence
+// caught up, which on this capture is never, and the access units never came.
+func TestALoopbackRTPInputFollowsASenderThatRestarts(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	clock := timing.NewScriptedClock(epoch)
+	address := Address{Transport: TransportRTP, Host: "127.0.0.1", Port: freePort(t)}
+	reporter := &recordingReporter{}
+
+	units, drained := runComposite(t, clock, address, reporter, func(conn net.Conn) {
+		datagrams := captureDatagrams(t)[:sentDatagrams]
+		for i, datagram := range datagrams[:5] {
+			if _, err := conn.Write(rtpDatagram(40000+uint16(i), datagram)); err != nil {
+				t.Errorf("writing a datagram: %v", err)
+				return
+			}
+		}
+		for i, datagram := range datagrams {
+			packet := rtpDatagram(10000+uint16(i), datagram)
+			packet[8], packet[9], packet[10], packet[11] = 0x12, 0x34, 0x56, 0x78
+			if _, err := conn.Write(packet); err != nil {
+				t.Errorf("writing a datagram: %v", err)
+				return
+			}
+		}
+	})
+	<-drained
+	assertNoGoroutineGrowth(t, baseline)
+
+	if len(units) < wantUnits {
+		t.Fatalf("%d access units after the sender restarted, want %d", len(units), wantUnits)
+	}
+	if dropped := reporter.dropped(edge); dropped != 0 {
+		t.Errorf("the edge reports %d dropped across a restart that lost nothing on the wire", dropped)
+	}
+}
+
 // TestALoopbackUDPInputCannotAccountForTheDatagramItDidNotGet is the negative
 // half of the test above, and it exists because that asymmetry is documented to
 // operators. fluxpackr_dropped_units_total's help text tells whoever reads
@@ -453,6 +495,11 @@ type recordingReporter struct {
 	formats  map[api.TrackID]int
 	reorders map[string]int
 
+	// rejections and latency are the SRT caller's two #272 reports: rejected
+	// dials per input and reason, and the last negotiated latency per input.
+	rejections map[string]map[string]int
+	latency    map[string]time.Duration
+
 	// The service-information reports, counted rather than accumulated: what
 	// serviceinfo_test.go asks is how often a repeating table is forwarded, and
 	// the last one forwarded is what says with what.
@@ -544,6 +591,27 @@ type rateReading struct {
 	at            time.Time
 }
 
+func (r *recordingReporter) DialRejected(input, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rejections == nil {
+		r.rejections = map[string]map[string]int{}
+	}
+	if r.rejections[input] == nil {
+		r.rejections[input] = map[string]int{}
+	}
+	r.rejections[input][reason]++
+}
+
+func (r *recordingReporter) SRTLatency(input string, latency time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.latency == nil {
+		r.latency = map[string]time.Duration{}
+	}
+	r.latency[input] = latency
+}
+
 func (r *recordingReporter) FormatChanged(track api.TrackID, n int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -566,6 +634,42 @@ func TestRTPJitterUsesTheRTPClockAndHandlesTimestampWrap(t *testing.T) {
 	recorder.mu.Unlock()
 	if want := time.Millisecond / 16; got < want-time.Nanosecond || got > want+time.Nanosecond {
 		t.Fatalf("jitter = %s, want %s", got, want)
+	}
+}
+
+// TestANewRTPSenderRestartsTheJitterEstimate: the restarted sender's RTP clock
+// has nothing to do with the old one's, so the jump between them is not jitter.
+// Neither the datagram held on probation nor the one that confirms the new
+// sender may be read against the old sender's timestamps.
+func TestANewRTPSenderRestartsTheJitterEstimate(t *testing.T) {
+	recorder := &recordingReporter{}
+	r := testRTPReader(recorder, 4)
+	datagram := func(ssrc uint32, sequence uint16, timestamp uint32) []byte {
+		packet := rtpDatagram(sequence, []byte{0x47})
+		packet[4], packet[5], packet[6], packet[7] = byte(timestamp>>24), byte(timestamp>>16), byte(timestamp>>8), byte(timestamp)
+		packet[8], packet[9], packet[10], packet[11] = byte(ssrc>>24), byte(ssrc>>16), byte(ssrc>>8), byte(ssrc)
+		return packet
+	}
+	// 40 ms apart on the wall and on the RTP clock: no jitter at all.
+	at := epoch
+	for i := range 3 {
+		r.depacketize(datagram(1, uint16(100+i), uint32(i)*3600), at)
+		at = at.Add(40 * time.Millisecond)
+	}
+	// The restarted sender, on a clock a billion ticks away.
+	for i := range 3 {
+		r.depacketize(datagram(2, uint16(9000+i), 1_000_000_000+uint32(i)*3600), at)
+		at = at.Add(40 * time.Millisecond)
+	}
+	if r.window.resyncs != 1 {
+		t.Fatalf("the reader followed a new sender %d times, want once", r.window.resyncs)
+	}
+	recorder.mu.Lock()
+	got := recorder.jitter["hi"]
+	recorder.mu.Unlock()
+	if got > time.Millisecond {
+		t.Fatalf("jitter = %s after a sender restart on a perfectly paced feed; the jump between two "+
+			"senders' clocks was read as jitter", got)
 	}
 }
 
@@ -597,6 +701,7 @@ func testRTPReader(recorder Reporter, size int) *rtpReader {
 	return &rtpReader{
 		datagramSocket: &datagramSocket{report: report{to: recorder}, input: "hi"},
 		window:         newWindow(size),
+		log:            log,
 		once: func(key, message string, args ...any) {
 			if said[key] {
 				return

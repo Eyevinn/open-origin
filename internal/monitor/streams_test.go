@@ -206,6 +206,9 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 	// access units rather than packets, and a rate rendered for them would be a
 	// live channel reporting that nothing arrives.
 	deps.Health.Channel("ch-a").IngestRate("main", 4_812_400, 1478, deps.Clock.Now())
+	// The SRT input's negotiated latency (#272): the only input here that has
+	// one, so the only one that may carry srt_latency_ms.
+	deps.Health.Channel("ch-a").SRTLatency("main", 500*time.Millisecond)
 
 	response := do(t, handler, http.MethodGet, "/api/streams", nil)
 	if response.Code != http.StatusOK {
@@ -226,6 +229,7 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 				Endpoint      string   `json:"endpoint"`
 				Inherited     bool     `json:"timeline_inherited"`
 				BitsPerSecond *float64 `json:"bits_per_second"`
+				SRTLatencyMS  *int64   `json:"srt_latency_ms"`
 			} `json:"inputs"`
 		} `json:"channels"`
 	}
@@ -240,6 +244,16 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 			if input.Transport == "" || input.Endpoint == "" {
 				t.Errorf("%s input %s renders transport %q endpoint %q; both are declared",
 					channel.ID, input.Name, input.Transport, input.Endpoint)
+			}
+			// srt_latency_ms is present on the SRT input that negotiated, and
+			// absent everywhere else, including ch-z's UDP input (#272).
+			if channel.ID == "ch-a" && input.Name == "main" {
+				if input.SRTLatencyMS == nil || *input.SRTLatencyMS != 500 {
+					t.Errorf("%s input %s srt_latency_ms = %v, want 500", channel.ID, input.Name, input.SRTLatencyMS)
+				}
+			} else if input.SRTLatencyMS != nil {
+				t.Errorf("%s input %s on %s carries srt_latency_ms %d, and no SRT connection negotiated it",
+					channel.ID, input.Name, input.Transport, *input.SRTLatencyMS)
 			}
 			if input.Name != "main" || channel.ID != "ch-a" {
 				if input.BitsPerSecond != nil {

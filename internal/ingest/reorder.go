@@ -24,17 +24,41 @@ import "bytes"
 // datagram is not visible at a two-second segment duration.
 const defaultWindow = 16
 
+// maxDropout and maxMisorder are RFC 3550 Appendix A.1's bounds on how far a
+// datagram may sit from the next expected sequence number and still belong to
+// the sender the window is following: 3000 ahead, 100 behind. Anything further,
+// or anything under a different SSRC, is not reordering or loss but a
+// different sender, and is put on probation instead (see probation).
+const (
+	maxDropout  = 3000
+	maxMisorder = 100
+)
+
 // window releases datagrams in sequence order, dropping what does not arrive in
 // time.
 type window struct {
 	size int
 
 	next    uint16
+	ssrc    uint32
 	started bool
 
 	// pending is what arrived early, keyed by sequence number. It is bounded by
 	// size, which is the whole of the memory this edge can be made to use.
 	pending map[uint16][]byte
+
+	// candidate is the last datagram that did not belong to the sender being
+	// followed, held on probation, and resyncs counts the times one became the
+	// sender. See probation.
+	candidate *candidate
+	resyncs   int
+}
+
+// candidate is one datagram of what may be a new sender.
+type candidate struct {
+	ssrc     uint32
+	sequence uint16
+	payload  []byte
 }
 
 func newWindow(size int) *window {
@@ -50,9 +74,12 @@ func newWindow(size int) *window {
 // The payload is cloned only when it is held. A datagram that is in order — which
 // is nearly all of them — is passed straight through, so the ordinary path
 // allocates nothing.
-func (w *window) add(sequence uint16, payload []byte) ([][]byte, int, int) {
+func (w *window) add(ssrc uint32, sequence uint16, payload []byte) ([][]byte, int, int) {
 	if !w.started {
-		w.next, w.started = sequence, true
+		w.next, w.ssrc, w.started = sequence, ssrc, true
+	}
+	if delta := int16(sequence - w.next); ssrc != w.ssrc || delta > maxDropout || delta < -maxMisorder {
+		return w.probation(ssrc, sequence, payload)
 	}
 
 	switch delta := int16(sequence - w.next); {
@@ -98,6 +125,55 @@ func (w *window) forward() ([][]byte, int) {
 	lost := int(int16(lowest - w.next))
 	w.next = lowest
 	return w.drain(), lost
+}
+
+// probation is RFC 3550 Appendix A.1's source tracking, and it exists because a
+// sender restart is not a redial (#294).
+//
+// On UDP and RTP a sender that goes away and comes back closes nothing: the
+// socket stays bound, the branch never redials, and this window outlives the
+// sender it was built for. A restarted encoder begins at a new random sequence
+// number and a new SSRC — ffmpeg, GStreamer and tsduck all do — so before this,
+// a new sequence that landed behind the old one had every datagram dropped as
+// late until it caught up (up to 32k datagrams, minutes of a contribution
+// feed), and one that landed ahead had the jump counted as loss that never
+// happened.
+//
+// A datagram that does not belong to the sender being followed is held, not
+// released and not counted, and the window follows the new sender when the
+// next datagram continues it: same SSRC, next sequence number. Two in a row is
+// A.1's MIN_SEQUENTIAL, and it is what keeps a single stray datagram on a
+// multicast group from moving the window. What the old sender left in the
+// window is released in order with its gaps counted as lost, because those
+// gaps were real; the jump to the new sender is not counted, because it was
+// not. A held candidate that something else supersedes was one datagram
+// nothing could place, and is counted as such.
+func (w *window) probation(ssrc uint32, sequence uint16, payload []byte) ([][]byte, int, int) {
+	held := w.candidate
+	if held == nil || held.ssrc != ssrc || sequence != held.sequence+1 {
+		lost := 0
+		if held != nil {
+			lost = 1
+		}
+		w.candidate = &candidate{ssrc: ssrc, sequence: sequence, payload: bytes.Clone(payload)}
+		return nil, lost, 0
+	}
+	var released [][]byte
+	lost := 0
+	for len(w.pending) > 0 {
+		run, gap := w.forward()
+		released, lost = append(released, run...), lost+gap
+	}
+	released = append(released, held.payload, payload)
+	w.candidate, w.ssrc, w.next = nil, ssrc, sequence+1
+	w.resyncs++
+	return released, lost, 0
+}
+
+// probing reports whether the datagram just offered is the one held on
+// probation: it belongs to no sender yet, so nothing may be measured on it.
+func (w *window) probing(ssrc uint32, sequence uint16) bool {
+	return w.candidate != nil && w.candidate.ssrc == ssrc && w.candidate.sequence == sequence
 }
 
 // drain releases the contiguous run the window now holds.

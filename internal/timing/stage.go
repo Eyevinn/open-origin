@@ -1492,21 +1492,36 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 // output behind them, permanently 8.39 s late.
 func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	step, comparable := s.sourceStep(unit)
+	// A unit decoding before the last one its track placed does not continue
+	// that timeline at any size (#269). DTS only moves forward within one run
+	// of an encoder, so what steps back is a timeline begun again — an encoder
+	// restarted less than the tolerance into its run replays the timestamps it
+	// began on, a step no larger than a continuation's — and the anchor in
+	// force can only place it behind media already placed, where the packager
+	// refuses it for a settled position or the sink drops it behind the fill.
+	// The step arm read that as a continuation and placed it, silently. So a
+	// backward unit is held on that fact alone, and the run it opens is judged
+	// on the anchor, from the offset the Interval started with, once its later
+	// units pass the old timeline's last timestamp and step forward again. A
+	// lone backward unit — a jitter, a duplicate — is held for one unit and
+	// released by the next one that continues the track.
+	backward := comparable && step < 0
+	replayed := backward || (comparable && s.holdingReplay(unit.TrackID))
 	if step < 0 {
 		step = -step
 	}
 	tolerance := s.options.driftTolerance()
 
 	// Did the unit break its track's own timeline? A step below the tolerance is
-	// absorbed inside the segment it lands in, which is what conceal means, and
-	// the magnitude is what is compared rather than the signed step because PTS is
-	// presentation order — a small backwards step is B-frame reordering.
+	// absorbed inside the segment it lands in, which is what conceal means — for
+	// a step forward. The step is on DTS, which B-frame reordering does not move
+	// backwards, so a backwards step of any size is a replay and skips this arm.
 	//
 	// A track with nothing placed has no step at all, and the absence of a step is
 	// not evidence of a small one (#184). Such a track is un-anchored rather than
 	// trivially-in-tolerance, so it skips this arm and is judged on the anchor
 	// alone below — which is the only evidence about it that exists.
-	if comparable && !unit.Discontinuity && step <= TicksIn(tolerance, s.options.SourceTimescale) &&
+	if comparable && !unit.Discontinuity && !replayed && step <= TicksIn(tolerance, s.options.SourceTimescale) &&
 		!s.clockPastCorrection() {
 		return false
 	}
@@ -1571,12 +1586,41 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if !judgeable {
 		return false
 	}
+	if backward {
+		return true
+	}
 	margin := trackGrid.SegmentDuration + TicksIn(tolerance, trackGrid.Timescale)
 	if forward := drift - s.intervalDrift[unit.TrackID]; forward > 0 &&
 		!s.clockPastCorrection() {
 		return forward > TicksIn(tolerance, trackGrid.Timescale)
 	}
+	// The backward half is measured from the same offset once the track has
+	// one and its step moved (#253), for the forward half's reason: the margin
+	// read from zero spends a segment on the snap that intervalDrift already
+	// accounts for. That segment was room for an encoder restarted two seconds
+	// into its run to replay the timestamps it began on — its units landed
+	// 2.3 s behind their arrival, inside the 3 s margin, so the replay was
+	// placed on the anchor it abandoned and the packager refused it for a
+	// position already settled, or appended it into the open one. Only on a
+	// step: late arrival alone moves drift and not the step, and the slope
+	// case keeps the whole margin, as it does forward.
+	stepped := comparable && (step > TicksIn(tolerance, s.options.SourceTimescale) || replayed)
+	if settled, known := s.intervalDrift[unit.TrackID]; known && stepped && !s.clockPastCorrection() &&
+		settled-drift > TicksIn(tolerance, trackGrid.Timescale) {
+		return true
+	}
 	return magnitude(drift) > margin
+}
+
+// holdingReplay reports whether the run a track is holding began behind the
+// last unit that track placed — a timeline begun again (#269).
+func (s *stage) holdingReplay(track api.TrackID) bool {
+	run, holding := s.suspect[track]
+	if !holding || len(run.held) == 0 {
+		return false
+	}
+	previous, placed := s.lastPlaced[track]
+	return placed && run.held[0].DTS < previous
 }
 
 // sourceStep is the step from a track's last *placed* unit to this one, on the

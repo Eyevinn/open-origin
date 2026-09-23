@@ -28,6 +28,7 @@
           "transport": "srt",
           "endpoint": "srt://ch-a/main",
           "timeline_inherited": false,
+          "srt_latency_ms": 500,
           "bits_per_second": 4812400,
           "datagrams_per_second": 1478,
           "observed_at": "2026-08-14T11:00:00Z",

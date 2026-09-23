@@ -673,6 +673,17 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 // backstop — that one is a statement about a segment being overdue, which no
 // event makes true.
 //
+// A heartbeat does not earn one. It moves the edge and nothing else (internal/
+// loss's package doc), and a decision it triggered was a second decision inside
+// the tick's poll: the delivery evidence the tick had already spent, and an edge
+// moved past stamps the pacer's lead holds behind the clock (#185), read a track
+// still delivering as silent and broke the run its recovery needs. Every five
+// seconds against a five-second hysteresis that broke every run, and an eRTMP
+// channel that came back from filler stayed DEGRADED for as long as its feed ran
+// (#268). The other kinds keep their evaluation: dropping it for every kind but
+// SourceLost gapped audio positions in the twenty-cycle failover lane, three runs
+// of three.
+//
 // What it is honestly worth is bounded by the transport. UDP and RTP hold a
 // bound socket whether or not anything is sending into it, so a sender that goes
 // away produces no read error and no SourceLost: what fills those channels is
@@ -683,9 +694,10 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 		return nil
 	}
 	s.detector.observe(event)
-	if s.current == nil {
-		// Nothing to serve yet: the event moved the detector's leading edge and
-		// its latch, and the generation will adopt both when it opens.
+	if s.current == nil || event.Kind == api.SourceHeartbeat {
+		// Nothing to serve yet, or nothing to decide: the event moved the
+		// detector's leading edge and its latch, and the generation adopts both
+		// when it opens and the next tick decides on them.
 		return nil
 	}
 	if err := s.fillLost(event.At); err != nil {

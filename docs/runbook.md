@@ -171,7 +171,10 @@ fault.
 
 **How much of the night was slate.** Every switchover writes `filler.opened` and `filler.closed`
 rows carrying the `configID` and a grid-boundary instant, so that question is answerable from the
-timeline rather than from this gauge's history. With no timeline adapter attached the node's log is
+timeline rather than from this gauge's history. A pair whose two instants are equal is a span that
+held no position: the channel read FILLER, but the feed came back inside the position its old run
+was still writing, so no slate went out (#279). Its `filler.opened` is dated up to a segment
+*after* the log line, not before it. With no timeline adapter attached the node's log is
 that record:
 
 ```sh
@@ -1246,6 +1249,8 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_ingest_bitrate_bps`, `fluxpackr_ingest_datagrams_per_second`, `fluxpackr_ingest_rate_age_seconds` | The arrival meter, counted off the wire before an RTP header is stripped or a reorder window holds anything back. What an input *should* be delivering is its encoder's business and differs by an order of magnitude across one ladder, so there is no healthy value this document could name and any threshold would have to be written per channel — and the condition it would be reaching for arrives one layer later as [A5](#a5-a-track-stopped-producing) and [A2](#a2-one-rendition-on-filler). They earn their place as [A10](#a10-sustained-ingest-loss)'s other half, and on plain UDP as its only half: A10 is close to blind there (caveat 3), and an input delivering half of what it was is visible here and nowhere else. Read the age gauge first — the bitrate is a held reading and not a live rate, so an input that has gone silent publishes no zero, and only the age says how old the number you are looking at is. All three are absent, not zero, on a transport that frames access units rather than datagrams: they come from one meter, and a transport with no datagrams builds none. |
 | `fluxpackr_format_adoptions_total{channel,track,outcome}` | What the channel *did* about each format change, where [A19](#a19-format-churn) counts only that one happened. The diagnosis and not the condition: `absorbed` is a change the channel carried at no cost — same **Configuration**, same init, no boundary — and alarming on it would page for the feature working, while the outcome that does cost, `adopted`, is the one A19's threshold is already counting at the ingest edge. Read the split under a firing A19: changes running ahead of adoptions is a channel still assembling them, and adoptions with no changes beneath them are `rate`, a frame rate that settled at a new value, which the demux never sees. |
 | `fluxpackr_ingest_refusals_total{transport,reason}` | A door reachable from the internet refuses things as its ordinary work, so the count is a dashboard fact and the *reason* is the diagnosis (ING-12). There is no threshold here that is not already somebody else's condition: a refusal that takes a channel off air arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler), and the memory and CPU the bounds protect arrive as [A23](#a23-node-nearly-out-of-units) and the node's own RSS. Alarming on the family would page for the feature working. Read the reasons instead — see below. |
+| `fluxpackr_ingest_dial_rejections_total{channel,input,reason}` | An SRT caller's dials that the peer rejected (#272): the other direction from `ingest_refusals_total`, so never sum the two. A peer that keeps rejecting takes the input off air, and that arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler). The branch redials once a second, so the rate says the rejection is still happening, and the reason says which side to fix. See [below](#reading-an-srt-callers-rejected-dials). |
+| `fluxpackr_ingest_srt_latency_seconds{channel,input}` | The TSBPD delay an SRT input's latest connection negotiated, in either mode (#272). SRT uses the larger of the two ends' values, so this can be higher than the `latency` you configured, and it is the delay the input actually runs at. It is a setting, not a health reading, so it has no threshold. Compare it with the configured value when a channel's latency to air is higher than you planned. The INFO line `the srt connection negotiated its latency` logs both values once per connection, and `/api/streams` shows the negotiated value as the input's `srt_latency_ms`. |
 | `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A dashboard fact: a healthy failover is the feature working, so alarming on the switch would page for a success. The condition worth paging on is the loss that caused it, which [A2](#a2-one-rendition-on-filler) and [A5](#a5-a-track-stopped-producing) already carry — and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. |
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition. It is bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer, not whether anything is wrong. Its *absence* of growth is not a fault either: nobody looking at the UI is the normal state. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — counted as `reason="budget"` — and not the distribution beneath it. Useful for choosing `preview.deadline`, which is what it is for. |
@@ -1391,6 +1396,29 @@ the second case. The remedies are `startPolicy: "degraded"` for an encoder that 
 late, or restarting the channel once the encoder is up. (The eRTMP door folds both causes into
 `route`; the SRT door separates `stopped` from `channel`, `input` and `transport`. Giving eRTMP a
 reason of its own is filed as #168.)
+
+### Reading an SRT caller's rejected dials
+
+When this node is the SRT **caller**, the peer can reject the handshake. SRT sends back a numeric
+reject code. `fluxpackr_ingest_dial_rejections_total` groups those codes into one closed set of
+reasons (#272). Each dial also logs `the input went away; rebinding` with the exact code, for
+example `the peer rejected the connection for encryption (SRT_REJ_UNSECURE, code 1011: …)`. Before
+#272 that line said only `REJECT (vj)`, which is the same code written in base 32.
+
+| reason | codes | what to change |
+|---|---|---|
+| `encryption` | 1011 `SRT_REJ_UNSECURE` | One end has a passphrase and the other has none. Add the input's `passphraseRef`, or remove the peer's passphrase. |
+| `passphrase` | 1010 `SRT_REJ_BADSECRET` | Both ends have a passphrase and they differ. Check which secret the input's `passphraseRef` resolves to. |
+| `handshake` | 1004 `SRT_REJ_ROGUE`, 1400 | The peer did not accept something in the handshake, usually the `streamid`. A fluxpackr door sends this code for a streamid it does not route. |
+| `resource` | 1404–1406, 1415 | The peer's access control has nothing to serve under this `streamid` in this mode. Fix the streamid. |
+| `refused` | 1002 `SRT_REJ_PEER`, 1401, 1403 | The peer's application refused this node without giving a more specific reason. Check the peer's access rules for this node's address. |
+| `busy` | 1003, 1005, 1402, 1407, 1423 | The peer can't take the connection now: its backlog is full, it is overloaded, or another publisher already holds the resource. |
+| `incompatible` | 1008, 1009, 1012–1015 | The two ends disagree on SRT version, message mode, congestion control, packet filter or group. Fix the peer's configuration, because this node sends gosrt's defaults. |
+| `peer-error` | 1000, 1001, 1006, 1007, 1424, 1500 | The peer reported a fault on its own side. Look at the peer. |
+| `other` | any other code | A code this build does not name. The log line has the number. |
+
+Timeouts and other dial failures are not rejections and are not counted here. They appear only in
+the same log line.
 
 ### Conditions the origin cannot observe
 

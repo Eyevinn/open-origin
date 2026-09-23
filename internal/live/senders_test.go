@@ -1,0 +1,186 @@
+package live
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The sender axis (#273): every scenario a transport supports runs with every
+// sender that can carry that transport, and each cell is either measured or
+// named impossible — the transport matrix's own rule, extended from
+// transports to senders.
+//
+// **Why senders are a parameter at all.** Every arm used to run the one ffmpeg
+// command, so the lanes were fitted to one encoder's habits: ffmpeg's restart
+// replays the timestamps it began on, it sends no fourCcList, its dash muxer
+// posts one fragment at a time. A different sender takes different paths
+// through the node — GStreamer's audio reaches the node first on every SRT
+// return and ffmpeg's never does, and #268's stuck-DEGRADED case showed with
+// ffmpeg alone — so a sender picked per scenario would have missed one of the
+// two. No sender is tied to a scenario; a hole in this table is visible, and
+// an absent sender is not.
+//
+// **The senders.** ffmpeg and GStreamer encode colour bars and a sine live, on
+// the same media shape every arm declares (25 fps, a key frame every segment,
+// mono AAC). tsduck encodes nothing: it paces a long transport stream that
+// `make live-senders` generates with ffmpeg once, so its cells test tsduck's
+// UDP, RTP and SRT sending and pacing with another encoder's content, and a
+// tsduck restart replays the file from its start the way an encoder that
+// restarts on its own first timestamps does.
+//
+// This file is the part of the axis that needs no node: which senders a run
+// asks for, and which cells are impossible and why. senders_live_test.go
+// starts them.
+
+// matrixSenders is every sender in scope, in the order a cell's subtests run.
+// OBS and GPAC are out of scope for now (#273).
+var matrixSenders = []string{"ffmpeg", "gstreamer", "tsduck"}
+
+// sendersVar is the environment variable that selects the senders a run
+// uses. Unset is ffmpeg alone, which is what plain `make live` runs and why
+// its arms are the ones it has always run; `make live-senders` sets all three.
+const sendersVar = "LIVE_SENDERS"
+
+// senderRepeatsVar is how many times the scenarios whose findings are
+// occasional run each cell. Only the loss and the encoder-restart scenarios
+// read it: #271's seam overlap showed about one run in ten, so a single pass
+// of those two would be a coin toss rather than a measurement. It is per
+// scenario and never per sender, for the axis's own rule.
+const senderRepeatsVar = "LIVE_SENDER_REPEATS"
+
+// requestedSenders parses the sendersVar value: a comma-separated subset of
+// matrixSenders, empty meaning ffmpeg alone.
+func requestedSenders(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return []string{"ffmpeg"}, nil
+	}
+	var out []string
+	for _, name := range strings.Split(value, ",") {
+		name = strings.TrimSpace(name)
+		if !slices.Contains(matrixSenders, name) {
+			return nil, fmt.Errorf("%s names %q, and the senders are %v", sendersVar, name, matrixSenders)
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// cellShape is what a cell asks of its sender, beyond the transport it is on.
+type cellShape struct {
+	transport, framing string
+
+	// placesTimeline is a restart that must begin a chosen distance behind
+	// where the first run ended (#269's replay arms), which only a sender whose
+	// timeline the rig can move is able to do.
+	placesTimeline bool
+}
+
+// senderCannot is the table of impossible cells: why sender cannot carry a
+// cell of this shape, or "" when it can. Every reason is a fact about the
+// sender, measured on 2026-09-23 (#273), and not a choice about which
+// scenarios it deserves.
+func senderCannot(sender string, cell cellShape) string {
+	switch sender {
+	case "gstreamer":
+		switch {
+		case cell.transport == "cmaf-ingest":
+			return "GStreamer has no DASH-IF CMAF-Ingest client"
+		case cell.placesTimeline:
+			// Measured on 1.28.4: mpegtsmux begins every run at PTS 3600 s, and
+			// neither the sources' timestamp-offset nor the muxer's
+			// start-time-selection=set moves it. A restart therefore replays
+			// the timestamps it began on, as ffmpeg's does, and the unplaced
+			// restart arm is that cell.
+			return "a GStreamer transport stream begins at PTS 3600 s on every run and nothing the rig sets moves it"
+		}
+	case "tsduck":
+		switch {
+		case cell.transport == "ertmp":
+			return "tsduck is not an RTMP sender"
+		case cell.transport == "cmaf-ingest":
+			return "tsduck is not a CMAF-Ingest sender"
+		case cell.placesTimeline:
+			// Measured 2026-09-23: tsduck paces a file, and a file started
+			// part-way begins mid-GOP, so the restart's first decodable
+			// picture is the next key frame rather than the chosen point. On
+			// a 2 s GOP the step back came out at about zero, and the node
+			// rightly read it as a continuation.
+			return "tsduck started part-way into its file begins mid-GOP, so the step back cannot be placed"
+		}
+	}
+	return ""
+}
+
+// senderRepeats is how many times an occasional-finding scenario runs a cell.
+func senderRepeats(value string) (int, error) {
+	if strings.TrimSpace(value) == "" {
+		return 1, nil
+	}
+	var n int
+	if _, err := fmt.Sscanf(value, "%d", &n); err != nil || n < 1 {
+		return 0, fmt.Errorf("%s = %q, want a whole number of at least 1", senderRepeatsVar, value)
+	}
+	return n, nil
+}
+
+// TestTheSenderAxisIsFfmpegAloneUnlessAskedAndRefusesAnUnknownSender pins the
+// one property plain `make live` depends on: an unset variable is ffmpeg
+// alone, so the default suite runs exactly the arms it ran before the axis.
+func TestTheSenderAxisIsFfmpegAloneUnlessAskedAndRefusesAnUnknownSender(t *testing.T) {
+	if got, err := requestedSenders(""); err != nil || !slices.Equal(got, []string{"ffmpeg"}) {
+		t.Fatalf("an unset %s gave %v (%v), want ffmpeg alone", sendersVar, got, err)
+	}
+	if got, err := requestedSenders("tsduck, ffmpeg,tsduck"); err != nil || !slices.Equal(got, []string{"tsduck", "ffmpeg"}) {
+		t.Fatalf("got %v (%v), want tsduck and ffmpeg once each, in the order asked", got, err)
+	}
+	if _, err := requestedSenders("obs"); err == nil {
+		t.Fatal("an unknown sender was accepted; a typo would silently run a smaller grid")
+	}
+	if n, err := senderRepeats(""); err != nil || n != 1 {
+		t.Fatalf("an unset %s gave %d (%v), want 1", senderRepeatsVar, n, err)
+	}
+	if _, err := senderRepeats("0"); err == nil {
+		t.Fatal("zero repeats was accepted, which would run nothing and pass")
+	}
+}
+
+// TestEveryImpossibleCellIsNamed is the grid the issue writes down, as the
+// table's own output: nine sender-transport pairs, twelve with RTP on the UDP
+// row, and every other pair refused with a reason.
+func TestEveryImpossibleCellIsNamed(t *testing.T) {
+	carried := map[string][]string{}
+	for _, transport := range matrixTransports {
+		for _, framing := range matrixFramings(transport) {
+			for _, sender := range matrixSenders {
+				if senderCannot(sender, cellShape{transport: transport, framing: framing}) == "" {
+					row := addressTransport(transport, framing)
+					carried[row] = append(carried[row], sender)
+				}
+			}
+		}
+	}
+	want := map[string][]string{
+		"udp":         {"ffmpeg", "gstreamer", "tsduck"},
+		"rtp":         {"ffmpeg", "gstreamer", "tsduck"},
+		"srt":         {"ffmpeg", "gstreamer", "tsduck"},
+		"ertmp":       {"ffmpeg", "gstreamer"},
+		"cmaf-ingest": {"ffmpeg"},
+	}
+	pairs := 0
+	for row, senders := range want {
+		pairs += len(senders)
+		if !slices.Equal(carried[row], senders) {
+			t.Errorf("%s is carried by %v, want %v", row, carried[row], senders)
+		}
+	}
+	if pairs != 12 {
+		t.Fatalf("the grid has %d pairs, want 12", pairs)
+	}
+	if reason := senderCannot("ffmpeg", cellShape{transport: "udp", placesTimeline: true}); reason != "" {
+		t.Fatalf("ffmpeg cannot place a timeline (%s), and the replay arms were written for it", reason)
+	}
+}

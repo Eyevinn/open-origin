@@ -116,6 +116,7 @@ type channelReadout struct {
 		Endpoint          string   `json:"endpoint"`
 		TimelineInherited bool     `json:"timeline_inherited"`
 		BitsPerSecond     *float64 `json:"bits_per_second"`
+		SRTLatencyMS      *int64   `json:"srt_latency_ms"`
 	} `json:"inputs"`
 
 	Service *struct {

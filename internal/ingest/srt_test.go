@@ -283,6 +283,8 @@ func (r *countingReport) IngestJitter(string, time.Duration)                    
 func (r *countingReport) InputActive(string, bool)                                            {}
 func (r *countingReport) IngestRate(string, float64, float64, time.Time)                      { r.rates++ }
 func (r *countingReport) FormatChanged(api.TrackID, int)                                      {}
+func (r *countingReport) DialRejected(string, string)                                         {}
+func (r *countingReport) SRTLatency(string, time.Duration)                                    {}
 func (r *countingReport) ServiceObserved(uint16, string, string, time.Time)                   {}
 func (r *countingReport) ProgrammeObserved(bool, string, time.Time, time.Duration, time.Time) {}
 

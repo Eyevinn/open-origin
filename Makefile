@@ -138,6 +138,15 @@ SCALE_LOAD_TIMEOUT_SECONDS  ?= 3480
 # one being hit. Lower it, never raise it, on a box falling back to libx264.
 LIVE_PARALLEL ?= 4
 
+# The sender axis (#273): which senders `make live-senders` runs, how many times
+# its occasional-finding scenarios repeat each cell, where tsduck's generated
+# feeds live, and the six matrix scenarios it runs.
+LIVE_SENDERS ?= ffmpeg,gstreamer,tsduck
+LIVE_SENDER_REPEATS ?= 10
+LIVE_SENDER_FEEDS ?= $(LIVE_REPORT_DIR)/sender-feeds
+LIVE_SENDERS_TIMEOUT_SECONDS ?= 14400
+LIVE_MATRIX_RUN = ^(TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport|TestAWedgedSourceIsEndedByWhicheverClockIsShortest|TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel|TestANodeRestartRepublishesTheSameGridOnEveryTransport|TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor|TestAColdStartedChannelServesSlateAndAdoptsItsEncoder)$$
+
 # Which H.264 encoder the live lane's generated feed uses. `auto` prefers
 # VideoToolbox where this ffmpeg has it — the hardware encoder on the Macs the
 # lane is normally run on — and falls back to libx264. Naming one pins it, and a
@@ -187,7 +196,7 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
 ## the convention greps, and the conformance-verdict tests — the one command CI
@@ -437,6 +446,37 @@ live: build
 	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPEAT=$(LIVE_REPEAT) \
 		LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_CORRUPTION_SECONDS=$(LIVE_CORRUPTION_SECONDS) \
 		go test -tags live -count=1 -v -timeout $(LIVE_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN)
+
+## live-senders: the transport matrix over every sender that can carry each
+## transport (#273) — ffmpeg, GStreamer and tsduck — with the loss and the
+## encoder-restart scenarios repeated LIVE_SENDER_REPEATS times, because #271's
+## seam overlap showed about one run in ten. Plain `live` runs the same matrix
+## with ffmpeg alone, once. A sender whose tool or a plugin it needs is absent
+## is skipped by name; a cell no sender can carry is skipped with the reason
+## (internal/live/senders_test.go). Every run appends each sender's version to
+## $(LIVE_REPORT_DIR)/sender-versions.txt, and every report names its sender.
+##
+## tsduck encodes nothing: it paces a ten-minute transport stream per coded
+## size, generated here once by ffmpeg at a constant mux rate so that tsduck's
+## regulate plugin paces it evenly. Generated, not committed, and not a looped
+## capture, which rewinds its timestamps every lap.
+live-senders: build $(LIVE_SENDER_FEEDS)/feed-640x360.ts $(LIVE_SENDER_FEEDS)/feed-1280x720.ts
+	@command -v ffmpeg >/dev/null || { echo "make live-senders needs ffmpeg"; exit 1; }
+	@mkdir -p $(LIVE_REPORT_DIR) && rm -f $(LIVE_REPORT_DIR)/sender-versions.txt
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) \
+		LIVE_SENDERS=$(LIVE_SENDERS) LIVE_SENDER_REPEATS=$(LIVE_SENDER_REPEATS) \
+		LIVE_SENDER_FEEDS=$(LIVE_SENDER_FEEDS) \
+		go test -tags live -count=1 -v -timeout $(LIVE_SENDERS_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) \
+		./internal/live -run '$(if $(RUN),$(RUN),$(LIVE_MATRIX_RUN))'
+	@cat $(LIVE_REPORT_DIR)/sender-versions.txt 2>/dev/null || true
+
+$(LIVE_SENDER_FEEDS)/feed-%.ts:
+	@mkdir -p $(@D)
+	ffmpeg -hide_banner -loglevel error -y \
+		-f lavfi -i testsrc2=size=$*:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=48000 \
+		-t 600 -map 0:v -map 1:a -pix_fmt yuv420p \
+		-c:v libx264 -preset veryfast -b:v 1400k -maxrate 1400k -bufsize 1400k -g 50 -keyint_min 50 -sc_threshold 0 \
+		-c:a aac -b:a 128k -ac 1 -f mpegts -muxrate 2000k $@.tmp && mv $@.tmp $@
 
 ## tls-acme-live: MON-8 (c) end to end — a node with `mode: "acme"` obtains a
 ## certificate from a letsencrypt/pebble instance this lane starts, serves the

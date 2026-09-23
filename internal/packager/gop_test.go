@@ -1682,6 +1682,149 @@ func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
 	}
 }
 
+// TestAnAudioSeamThatStepsBackIsNotPresentedTwice is #264: the audio of a
+// failover lands inside one position under two maps — the standby's per-track
+// anchor, then the channel anchor its video breaks — and the second placed the
+// track 1873 ticks (1.83 frames) behind where the first had reached. Each unit
+// behind the held one used to be given a nominal duration, so the position held
+// 96 frames over a 2 s span, the overlap presented twice.
+//
+// Built without audioAnomalyUnits' sort, which would interleave the two runs by
+// decode time and hide the backward step this test exists for.
+func TestAnAudioSeamThatStepsBackIsNotPresentedTwice(t *testing.T) {
+	const seam, behind = 100, 3512 // the step measured live, on a 90 kHz clock
+	grid := fixtureGrid(t)
+	audio, err := grid.Track(timing.AudioTimescale)
+	if err != nil {
+		t.Fatalf("the audio track's grid: %v", err)
+	}
+	var nominal []int64
+	for frame := range fixtureAudioFrames {
+		nominal = append(nominal, int64(frame)*audioStep)
+	}
+	units, frame := audioAnomalyUnits(grid, nominal), 0
+	for i := range units {
+		if units[i].Unit.TrackID != "a-main" {
+			continue
+		}
+		if frame > seam {
+			units[i].Unit.PTS -= behind
+			units[i].Unit.DTS -= behind
+			units[i].Segment = audio.Segment(units[i].Anchor.GridTime(grid, units[i].Unit.PTS, timing.AudioTimescale))
+		}
+		frame++
+	}
+
+	written := newRecordingWriter()
+	media := mustPackager(t, written, nil)
+	for _, unit := range units {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	for i := range int64(wholeSegments) {
+		seg := firstSegment + i
+		body, complete := written.segment("a-main", seg)
+		if !complete {
+			t.Errorf("audio segment %d was never completed", seg)
+			continue
+		}
+		var samples, covered int64
+		for _, fragment := range mustParseSegment(t, body).Segments[0].Fragments {
+			for _, sample := range fragment.Moof.Traf.Trun.Samples {
+				samples++
+				covered += int64(sample.Dur)
+			}
+		}
+		// Within one frame either way, for the reason the #84 test above gives.
+		if drift := covered - audio.SegmentDuration; drift >= aacFrameTicks || drift <= -aacFrameTicks {
+			t.Errorf("audio segment %d covers %d ticks of its %d-tick span in %d samples; "+
+				"a seam that steps back must not present the overlap twice (#264)",
+				seg, covered, audio.SegmentDuration, samples)
+		}
+	}
+}
+
+// TestAVideoIDRBehindTheHeldSampleEndsThePosition is #271, the video half of
+// #264's seam: an encoder that restarts inside the position its predecessor's
+// tail is still open in re-anchors into that position, so the new GOP's IDR
+// decodes behind the held picture. Appending it wrote the new GOP behind the
+// old frames — 74 frames under a 2 s EXTINF on SRT, the last 0.92 s of them
+// presented again by the next position. The shape is the pilot's f10: 24
+// frames of the old run, then the new run's IDR at the position's own start.
+//
+// The position ends on the old frames and the next one opens on the new run's
+// next IDR. Dropping the IDR alone would not be the repair: every frame after
+// it references it.
+func TestAVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T) {
+	const seam, behind = 73, 24 * videoStep
+	grid := fixtureGrid(t)
+	video, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatalf("the video track's grid: %v", err)
+	}
+	var nominal []int64
+	for frame := range fixtureAudioFrames {
+		nominal = append(nominal, int64(frame)*audioStep)
+	}
+	units, frame := audioAnomalyUnits(grid, nominal), 0
+	for i := range units {
+		if units[i].Unit.TrackID != "v720" {
+			continue
+		}
+		if frame > seam {
+			units[i].Unit.PTS -= behind
+			units[i].Unit.DTS -= behind
+			// The new run's GOPs start on its own frame 0, which is frame 74
+			// here, and it keeps the fixture's fifty-frame cadence from there.
+			units[i].Unit.RandomAccess = (frame-seam-1)%50 == 0
+			units[i].Segment = video.Segment(units[i].Anchor.GridTime(grid, units[i].Unit.PTS, timing.VideoTimescale))
+		}
+		frame++
+	}
+
+	written := newRecordingWriter()
+	media := mustPackager(t, written, nil)
+	for _, unit := range units {
+		if err := media.Push(unit); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+	seamSeg, nextSeg := firstSegment+1, firstSegment+2
+	body, complete := written.segment("v720", seamSeg)
+	if !complete {
+		t.Fatalf("video segment %d was never completed", seamSeg)
+	}
+	samples := allSamples(t, body)
+	first, last := samples[0], samples[len(samples)-1]
+	end := last.DecodeTime + uint64(last.Dur)
+	if held := end - first.DecodeTime; held > uint64(video.SegmentDuration+videoStep) {
+		t.Errorf("video segment %d holds %d samples over %d ticks, more than its %d-tick position: "+
+			"the re-anchored GOP was appended behind the closed run's frames (#271)",
+			seamSeg, len(samples), held, video.SegmentDuration)
+	}
+	for i, sample := range samples[1:] {
+		if sample.Flags == mp4.SyncSampleFlags {
+			t.Errorf("video segment %d holds a second sync sample at sample %d: the IDR behind the "+
+				"held picture was appended into the closed run's position (#271)", seamSeg, i+1)
+		}
+	}
+
+	next, complete := written.segment("v720", nextSeg)
+	if !complete {
+		t.Fatalf("video segment %d was never completed", nextSeg)
+	}
+	opening := allSamples(t, next)
+	if opening[0].Flags != mp4.SyncSampleFlags || len(opening) != 50 {
+		t.Errorf("video segment %d opens on flags %#x with %d samples, want the new run's own IDR "+
+			"and its whole GOP", nextSeg, opening[0].Flags, len(opening))
+	}
+	if end > opening[0].DecodeTime {
+		t.Errorf("video segment %d decodes to %d, past segment %d's first sample at %d: the overlap "+
+			"is presented twice (#271)", seamSeg, end, nextSeg, opening[0].DecodeTime)
+	}
+}
+
 // aacFrameTicks is one AAC-LC frame in the audio track's own timescale: 1024
 // samples, and that timescale is the sample rate, so it is 1024 ticks exactly.
 const aacFrameTicks = 1024

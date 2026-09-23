@@ -465,6 +465,16 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 		return nil, err
 	}
 
+	// The latency the handshake settled on, which is the larger of the two
+	// ends' and so not necessarily the one this node configured (#272). Read
+	// once per connection because it is fixed for a connection's life.
+	var stats srt.Statistics
+	taken.conn.Stats(&stats)
+	negotiated := time.Duration(stats.Instantaneous.MsRecvTsbPdDelay) * time.Millisecond
+	b.report.SRTLatency(b.input.Name, negotiated)
+	b.log.Info("the srt connection negotiated its latency", "peer", taken.peer,
+		"mode", b.input.Address.Mode, "latency", negotiated, "configured", configuredSRTLatency(b))
+
 	stop := context.AfterFunc(ctx, func() { _ = taken.conn.Close() })
 	return b.tsSession(&srtReader{
 		conn:     taken.conn,
@@ -510,9 +520,154 @@ func dialSRTCaller(b *branch) (srtConnection, error) {
 	if err != nil {
 		// The address and never the passphrase (OPS-5). Address.String() cannot
 		// render one — it does not hold one — and neither does this line.
+		if code, rejected := dialRejection(err); rejected {
+			why := describeRejection(code)
+			b.report.DialRejected(b.input.Name, why.reason)
+			return srtConnection{}, fmt.Errorf("ingest: dialling %s: the peer rejected the connection for %s (%s, code %d: %s): %w",
+				b.input.Address, why.reason, why.name, uint32(code), why.meaning, err)
+		}
 		return srtConnection{}, fmt.Errorf("ingest: dialling %s: %w", b.input.Address, err)
 	}
 	return srtConnection{conn: conn, peer: conn.RemoteAddr().String()}, nil
+}
+
+// configuredSRTLatency is the TSBPD delay this node asked for on one input's
+// connections: the caller's own, or the door's for a listener, and the
+// protocol's default where neither was set.
+func configuredSRTLatency(b *branch) time.Duration {
+	configured := b.input.Address.Latency
+	if b.input.Address.Mode == SRTModeListener {
+		configured = 0
+		if door := srtDoor(); door != nil {
+			configured = door.Latency()
+		}
+	}
+	if configured <= 0 {
+		configured = srt.DefaultConfig().ReceiverLatency
+	}
+	return configured
+}
+
+// The reasons a peer rejects this node's dial, which are
+// fluxpackr_ingest_dial_rejections_total's reason label (#272). A closed set
+// this file maps the protocol's reject codes onto, so the peer's own number
+// never becomes a label (MON-12); the exact code goes in the log line.
+//
+// They are not the Refused* vocabulary, because the direction is the other
+// one: a refusal is this node's door turning a peer away, and a rejection is a
+// peer turning this node away. The two words that mean the same fix at both
+// ends are spelled the same.
+const (
+	// RejectedEncryption is SRT_REJ_UNSECURE: one end has a passphrase and the
+	// other has none.
+	RejectedEncryption = "encryption"
+
+	// RejectedPassphrase is SRT_REJ_BADSECRET: both ends have a passphrase and
+	// they differ.
+	RejectedPassphrase = "passphrase"
+
+	// RejectedRefused is the peer's application saying no without saying why:
+	// SRT_REJ_PEER, and access control's unauthorized and forbidden.
+	RejectedRefused = "refused"
+
+	// RejectedHandshake is SRT_REJ_ROGUE and access control's bad request: the
+	// peer did not accept something this node sent in the handshake. A
+	// fluxpackr door answers it for a streamid it does not route.
+	RejectedHandshake = "handshake"
+
+	// RejectedResource is access control saying the streamid names nothing the
+	// peer will serve in that mode or format.
+	RejectedResource = "resource"
+
+	// RejectedBusy is a peer that cannot take this connection now: a full
+	// backlog, no resources, an overload, or a resource already being
+	// published.
+	RejectedBusy = "busy"
+
+	// RejectedIncompatible is a peer this node cannot talk to at all: version,
+	// message API, congestion control, packet filter or group.
+	RejectedIncompatible = "incompatible"
+
+	// RejectedPeerError is a fault the peer reported about itself.
+	RejectedPeerError = "peer-error"
+
+	// RejectedOther is a code this build does not name, including the
+	// application-defined range.
+	RejectedOther = "other"
+)
+
+// srtRejection is what one reject code means, in the three forms an operator
+// reads it in: the protocol's own name, the label, and a sentence.
+type srtRejection struct{ name, reason, meaning string }
+
+// srtRejections names every reject code gosrt declares. SRT_REJX_* are the
+// access-control codes (1400 and up) a listener answers a streamid with.
+var srtRejections = map[srt.RejectionReason]srtRejection{
+	srt.REJ_UNKNOWN:    {"SRT_REJ_UNKNOWN", RejectedPeerError, "the peer gave no reason"},
+	srt.REJ_SYSTEM:     {"SRT_REJ_SYSTEM", RejectedPeerError, "a system call failed on the peer"},
+	srt.REJ_PEER:       {"SRT_REJ_PEER", RejectedRefused, "the peer refused the connection"},
+	srt.REJ_RESOURCE:   {"SRT_REJ_RESOURCE", RejectedBusy, "the peer could not allocate resources"},
+	srt.REJ_ROGUE:      {"SRT_REJ_ROGUE", RejectedHandshake, "the peer did not accept the handshake, often the streamid"},
+	srt.REJ_BACKLOG:    {"SRT_REJ_BACKLOG", RejectedBusy, "the peer's listen backlog is full"},
+	srt.REJ_IPE:        {"SRT_REJ_IPE", RejectedPeerError, "an internal error on the peer"},
+	srt.REJ_CLOSE:      {"SRT_REJ_CLOSE", RejectedPeerError, "the peer's socket is closing"},
+	srt.REJ_VERSION:    {"SRT_REJ_VERSION", RejectedIncompatible, "the peer requires a newer SRT version"},
+	srt.REJ_RDVCOOKIE:  {"SRT_REJ_RDVCOOKIE", RejectedIncompatible, "a rendezvous cookie collision"},
+	srt.REJ_BADSECRET:  {"SRT_REJ_BADSECRET", RejectedPassphrase, "the passphrases differ"},
+	srt.REJ_UNSECURE:   {"SRT_REJ_UNSECURE", RejectedEncryption, "one end has a passphrase and the other has none"},
+	srt.REJ_MESSAGEAPI: {"SRT_REJ_MESSAGEAPI", RejectedIncompatible, "the ends disagree on message mode"},
+	srt.REJ_CONGESTION: {"SRT_REJ_CONGESTION", RejectedIncompatible, "the ends disagree on congestion control"},
+	srt.REJ_FILTER:     {"SRT_REJ_FILTER", RejectedIncompatible, "the ends disagree on the packet filter"},
+	srt.REJ_GROUP:      {"SRT_REJ_GROUP", RejectedIncompatible, "the ends disagree on socket groups"},
+
+	srt.REJX_BAD_REQUEST:   {"SRT_REJX_BAD_REQUEST", RejectedHandshake, "the peer could not parse the streamid"},
+	srt.REJX_UNAUTHORIZED:  {"SRT_REJX_UNAUTHORIZED", RejectedRefused, "the peer did not authenticate this node"},
+	srt.REJX_OVERLOAD:      {"SRT_REJX_OVERLOAD", RejectedBusy, "the peer is overloaded"},
+	srt.REJX_FORBIDDEN:     {"SRT_REJX_FORBIDDEN", RejectedRefused, "the peer forbids this streamid"},
+	srt.REJX_NOTFOUND:      {"SRT_REJX_NOTFOUND", RejectedResource, "the peer has no resource by this streamid"},
+	srt.REJX_BAD_MODE:      {"SRT_REJX_BAD_MODE", RejectedResource, "the peer does not support the streamid's mode"},
+	srt.REJX_UNACCEPTABLE:  {"SRT_REJX_UNACCEPTABLE", RejectedResource, "the peer cannot satisfy the streamid's parameters"},
+	srt.REJX_CONFLICT:      {"SRT_REJX_CONFLICT", RejectedBusy, "the resource is already locked for publishing"},
+	srt.REJX_NOTSUP_MEDIA:  {"SRT_REJX_NOTSUP_MEDIA", RejectedResource, "the peer does not support the media type"},
+	srt.REJX_LOCKED:        {"SRT_REJX_LOCKED", RejectedBusy, "the resource is locked"},
+	srt.REJX_FAILED_DEPEND: {"SRT_REJX_FAILED_DEPEND", RejectedPeerError, "a session this one depends on is gone"},
+	srt.REJX_ISE:           {"SRT_REJX_ISE", RejectedPeerError, "an internal error on the peer"},
+}
+
+// describeRejection is what one reject code means, RejectedOther for a code
+// this build does not name.
+func describeRejection(code srt.RejectionReason) srtRejection {
+	if known, named := srtRejections[code]; named {
+		return known
+	}
+	return srtRejection{"an unnamed code", RejectedOther, "a code this build does not name"}
+}
+
+// srtRejectPrefix is how gosrt v0.11.0 renders a rejected dial: an unwrapped
+// fmt.Errorf of the handshake type, whose String() writes a reject code in base
+// 32 ("REJECT (vj)" is 1011). The library exposes no typed reason on Dial, so
+// the code is read back out of that text — and a gosrt that changed the text
+// would make every rejection an ordinary dial error again, which
+// TestACallersRejectedDialIsCountedUnderItsReadableReason pins against the
+// library itself.
+const srtRejectPrefix = "connection rejected: REJECT ("
+
+// dialRejection reports the reject code a failed dial carries, or false for a
+// dial that failed some other way.
+func dialRejection(err error) (srt.RejectionReason, bool) {
+	_, rest, found := strings.Cut(err.Error(), srtRejectPrefix)
+	if !found {
+		return 0, false
+	}
+	digits, _, closed := strings.Cut(rest, ")")
+	if !closed {
+		return 0, false
+	}
+	code, parseErr := strconv.ParseUint(digits, 32, 32)
+	if parseErr != nil {
+		return 0, false
+	}
+	return srt.RejectionReason(code), true
 }
 
 // acceptSRTListener registers this input's route with the node's door and waits

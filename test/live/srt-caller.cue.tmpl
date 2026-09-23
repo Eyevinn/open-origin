@@ -17,6 +17,10 @@
 //
 // The grid is the listener template's, so the two lanes' segments are
 // comparable and neither has a timing argument of its own.
+//
+// The caller asks for 300ms against the feeder's 120ms, so the lane can read the
+// negotiated latency off the node's own gauge and tell it from either default
+// (#272).
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
@@ -25,7 +29,7 @@ logging: {handler: "text", level: "info", utc: true}
 node: role: "all-in-one"
 channels: ladder: {
 	inputs: hi: {
-		address: {transport: "srt", mode: "caller", host: "127.0.0.1", port: @SRT_PORT@}
+		address: {transport: "srt", mode: "caller", host: "127.0.0.1", port: @SRT_PORT@, latency: "300ms"}
 		tracks: [
 			{name: "v1080", kind: "video", bandwidth: 3000000},
 			{name: "a-main", kind: "audio", bandwidth: 128000},

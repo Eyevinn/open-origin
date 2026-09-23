@@ -406,6 +406,31 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 	}
 }
 
+// TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput is
+// #272's two series at the collector: rejected dials counted per input and
+// reason, and the negotiated latency held per input.
+func TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	reporter := health.Channel("ch-a")
+
+	reporter.DialRejected("hi", "encryption")
+	reporter.DialRejected("hi", "encryption")
+	reporter.DialRejected("hi", "passphrase")
+	reporter.SRTLatency("hi", 120*time.Millisecond)
+	reporter.SRTLatency("hi", 500*time.Millisecond)
+
+	exported := scrape(t, health)
+	for _, want := range []string{
+		`fluxpackr_ingest_dial_rejections_total{channel="ch-a",input="hi",reason="encryption"} 2`,
+		`fluxpackr_ingest_dial_rejections_total{channel="ch-a",input="hi",reason="passphrase"} 1`,
+		`fluxpackr_ingest_srt_latency_seconds{channel="ch-a",input="hi"} 0.5`,
+	} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("missing %q:\n%s", want, exported)
+		}
+	}
+}
+
 func TestChannelStateTimeUsesTheInjectedClockAndResetsOnTransition(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)

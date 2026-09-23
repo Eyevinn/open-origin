@@ -282,6 +282,16 @@ type Reporter interface {
 	// separates an input arriving at zero from an input that is not arriving.
 	IngestRate(input string, bits, packets float64, at time.Time)
 
+	// DialRejected reports one dial this node made that the peer answered with
+	// a rejection (#272). reason is internal/ingest's closed vocabulary over
+	// the protocol's reject codes (MON-12), never the peer's own string.
+	DialRejected(input, reason string)
+
+	// SRTLatency reports the TSBPD delay one SRT input's connection negotiated,
+	// once per connection (#272). It is the larger of the two ends' values, so
+	// it can differ from what this node configured.
+	SRTLatency(input string, latency time.Duration)
+
 	// Reordered reports RTP packets recovered by the bounded reorder window.
 	Reordered(input string, n int)
 
@@ -488,6 +498,13 @@ type channelHealth struct {
 	// bool rather than an instant to subtract from.
 	ingestRate map[string]InputRate
 
+	// dialRejections is per input and per reason, absent until the first
+	// rejection for refused's reason; srtLatency is the latency each SRT
+	// input's most recent connection negotiated, absent until its first one
+	// (#272).
+	dialRejections map[string]map[string]int64
+	srtLatency     map[string]time.Duration
+
 	// A format change is detected by one input's demux session on one track.
 	// Keeping that scope identifies which independently encoded ladder leg moved.
 	formatChanges map[api.TrackID]int64
@@ -582,6 +599,8 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			ingestJitter:     map[string]time.Duration{},
 			inputActive:      map[string]bool{},
 			ingestRate:       map[string]InputRate{},
+			dialRejections:   map[string]map[string]int64{},
+			srtLatency:       map[string]time.Duration{},
 			reordered:        map[string]int64{},
 			formatChanges:    map[api.TrackID]int64{},
 			adoptions:        map[api.TrackID]map[Adoption]int64{},
@@ -733,6 +752,19 @@ func (r channelReporter) IngestRate(input string, bits, packets float64, at time
 	r.edit(func(c *channelHealth) {
 		c.ingestRate[input] = InputRate{Name: input, Bits: bits, Packets: packets, At: at}
 	})
+}
+
+func (r channelReporter) DialRejected(input, reason string) {
+	r.edit(func(c *channelHealth) {
+		if c.dialRejections[input] == nil {
+			c.dialRejections[input] = map[string]int64{}
+		}
+		c.dialRejections[input][reason]++
+	})
+}
+
+func (r channelReporter) SRTLatency(input string, latency time.Duration) {
+	r.edit(func(c *channelHealth) { c.srtLatency[input] = latency })
 }
 
 func (r channelReporter) Reordered(input string, n int) {
@@ -941,6 +973,11 @@ type ContentHealth struct {
 	// Inputs is the last arrival reading per input, in a stable order by name.
 	// Empty for a channel whose inputs have never delivered a full window.
 	Inputs []InputRate
+
+	// SRTLatency is the TSBPD delay each SRT input's most recent connection
+	// negotiated (#272), absent for an input that is not SRT or has not
+	// connected yet.
+	SRTLatency map[string]time.Duration
 }
 
 // InputRate is what one input was delivering when its meter's window last
@@ -1003,6 +1040,8 @@ func (h *Health) ContentAsOf(now time.Time) map[api.ChannelID]ContentHealth {
 			Declared:  maps.Clone(channel.missing),
 			Filled:    maps.Clone(channel.filled),
 			Inputs:    inputRates(channel.ingestRate),
+
+			SRTLatency: maps.Clone(channel.srtLatency),
 		}
 		for track, missing := range reading.Declared {
 			// The store records "is this track missing", which is the negation

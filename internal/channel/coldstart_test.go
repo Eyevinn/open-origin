@@ -611,6 +611,18 @@ func TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises(t *testing.T) 
 		t.Fatalf("the join opened %d Configurations, want 2: with one there is no boundary here "+
 			"and this test measured nothing", len(configs))
 	}
+	// The adopted Configuration is still FILLER for the hysteresis the cold
+	// start's fill carries across the join, but its media is flowing, so no span
+	// opens for it: that outage already has one, under the Configuration it ran
+	// under. The live cold-start lane read a second, empty span here (#279).
+	opened, closed := fillerSpans(t, run)
+	for i := range min(len(opened), len(closed)) {
+		if opened[i].ConfigID == 2 && closed[i].To.Equal(opened[i].From) {
+			t.Errorf("the join wrote an empty filler span at %s under the Configuration the "+
+				"encoder opened; the cold start's span is the outage's only one",
+				opened[i].From.Sub(sinkEpoch))
+		}
+	}
 	crossed := false
 	for uri := range advertised {
 		crossed = crossed || strings.HasPrefix(uri, "../2/")

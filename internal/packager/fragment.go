@@ -11,6 +11,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/mp4"
 
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -601,6 +602,43 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 
 	if f.chunkTicks == 0 {
 		f.chunkTicks = timing.TicksIn(gu.Grid.ChunkDuration(), f.spec.Timescale)
+	}
+
+	if f.holding && dts < f.heldDTS && f.spec.Kind == paramsets.KindAudio {
+		// An audio unit decoding before the one already held: two maps of one
+		// timeline meeting inside a position, the later one behind the earlier
+		// (#264). A failover does this — the standby's audio is placed on a
+		// per-track anchor until its video breaks the channel's, and the two
+		// disagree by the snap — and emitHeld would give the held sample its
+		// nominal duration across the overlap, so the position carries the same
+		// span of media twice: 96 AAC frames in a 2 s position, measured live.
+		// The overlap can be presented once, so the units inside it are dropped
+		// and the timeline resumes on the first unit past the held one.
+		//
+		// Unit by unit for audio alone, because every audio unit is a sync
+		// sample and dropping one costs that frame alone. Video is below.
+		return nil
+	}
+
+	if f.holding && dts < f.heldDTS && f.heldSeg == gu.Segment {
+		// A video unit decoding before the one already held is the IDR of an
+		// Interval that re-anchored into the open position (#271, and #253
+		// before it): ADR-0002 snaps the new anchor down to the cell containing
+		// the resumed IDR's arrival, and an encoder that comes back inside the
+		// cell its predecessor's tail is still open in lands its first GOP
+		// there. Appended, that GOP is written behind the old frames with
+		// sequential durations: measured on SRT as 74 frames under
+		// EXTINF:2.000, the new encoder's first 50 presented 0.96 s late and
+		// the last 0.92 s of them again by the next position.
+		//
+		// The cell is the closed Interval's — its chunks may already be out,
+		// and they cannot be un-written — so the new media for it is what goes.
+		// Not the IDR alone, which would leave every frame after it
+		// referencing a picture the segment does not hold, but the rest of
+		// the position, exactly as a hole inside one is answered: the old
+		// frames end on their nominal duration, the policy covers the
+		// shortfall, and the next position opens on the new GOP's own IDR.
+		return f.truncate(gu.Segment)
 	}
 
 	if f.holding && f.heldSeg == gu.Segment && f.lostFrames(dts-f.heldDTS) {

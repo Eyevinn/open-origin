@@ -106,6 +106,10 @@ type Harness struct {
 	multicastGroup, multicastLocal, multicastInterface string
 	rtp                                                bool
 
+	// sender is the transport matrix's sender and its version (#273), and is
+	// written into every report so that no verdict exists without it.
+	sender string
+
 	// drift marks the scenario whose feed is tsfeed pacing a long capture at a
 	// deliberate source-clock skew (TIME-5's lanes). It is a template flag for
 	// the reason rtp is: the feed command is a different program, not a
@@ -1899,6 +1903,9 @@ func (h *Harness) persistReport(kind string, evidence any) string {
 	sha, _ := exec.Command("git", "rev-parse", "HEAD").Output()
 	ffmpeg, _ := exec.Command("ffmpeg", "-version").Output()
 	report := map[string]any{"kind": kind, "test": h.t.Name(), "at": time.Now().UTC(), "sha": strings.TrimSpace(string(sha)), "go": runtime.Version(), "ffmpeg": strings.SplitN(string(ffmpeg), "\n", 2)[0], "evidence": evidence}
+	if h.sender != "" {
+		report["sender"] = h.sender
+	}
 	body, _ := json.MarshalIndent(report, "", "  ")
 	_ = os.WriteFile(filepath.Join(dir, "report.json"), body, 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "feed.log"), []byte(processText(h.feed)), 0o644)

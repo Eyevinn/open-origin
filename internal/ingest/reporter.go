@@ -68,6 +68,15 @@ type Reporter interface {
 	// absent with it, for the same reason and from the same meter.
 	IngestRate(input string, bits, packets float64, at time.Time)
 
+	// DialRejected reports one dial this input made that the peer answered
+	// with a rejection, under one of the DialRejected* reasons (#272). Only an
+	// SRT caller dials a peer that can reject it.
+	DialRejected(input, reason string)
+
+	// SRTLatency reports the TSBPD delay an SRT connection negotiated, once
+	// per connection and in either mode (#272).
+	SRTLatency(input string, latency time.Duration)
+
 	// FormatChanged reports parameter-set changes after a track's opening epoch.
 	FormatChanged(track api.TrackID, n int)
 
@@ -133,6 +142,18 @@ func (r report) InputActive(input string, active bool) {
 func (r report) IngestRate(input string, bits, packets float64, at time.Time) {
 	if r.to != nil {
 		r.to.IngestRate(input, bits, packets, at)
+	}
+}
+
+func (r report) DialRejected(input, reason string) {
+	if r.to != nil {
+		r.to.DialRejected(input, reason)
+	}
+}
+
+func (r report) SRTLatency(input string, latency time.Duration) {
+	if r.to != nil {
+		r.to.SRTLatency(input, latency)
 	}
 }
 

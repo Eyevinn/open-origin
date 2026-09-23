@@ -289,6 +289,113 @@ func TestTheFillerSpanIsBracketedOnTheTimeline(t *testing.T) {
 	}
 }
 
+// TestAFillThatGeneratesNothingStillBracketsASpan is #279, on the shape the #271
+// investigation measured on the SRT lane: cut at 42.13, the encoder's new IDR at
+// 43.54, both inside [42, 44). Here the cut is at 4.13 and the return at 5.54,
+// both inside position [4, 6).
+//
+// The transport reports the loss, so the channel reaches FILLER on the spot, with
+// the clock inside a position the old run is still writing. That position is the
+// ingest's, and the returning feed is already in it before the clock leaves it, so
+// the generator never gets a position of its own. The state machine still went
+// LIVE → FILLER → LIVE, and the timeline has to say so: one span, opened and
+// closed on the same grid boundary, the one where the fill would have taken over.
+// Holding no position, the span gives a catch-up view nothing to regenerate and a
+// harvest nothing to elide.
+func TestAFillThatGeneratesNothingStillBracketsASpan(t *testing.T) {
+	const (
+		cut  = 4130 * time.Millisecond
+		back = 5540 * time.Millisecond
+	)
+
+	units := ladderFixture(readFixture(t))
+	var before []fixtureUnit
+	for _, unit := range units {
+		if unit.arrivalOffset < cut {
+			before = append(before, unit)
+		}
+	}
+
+	run := startFilledLadder(t)
+	run.feed(before)
+	run.starve(cut - cut%pollStep)
+	run.say(api.SourceLost)
+	run.feed(restartedAfter(units, back))
+	run.starve(fillHysteresis + 2*sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	filledAt, filler := run.states.enteredAt(monitor.ChannelFiller)
+	if !filler {
+		t.Fatalf("the transport reported the loss and the channel never reached FILLER; states: %v",
+			run.states.states)
+	}
+	if _, live := run.states.enteredAtAfter(monitor.ChannelLive, filledAt); !live {
+		t.Fatalf("the feed came back and the channel never left FILLER; states: %v", run.states.states)
+	}
+	for _, track := range ladderTrackIDs() {
+		if filled := run.states.filled[track]; len(filled) != 0 {
+			t.Fatalf("track %s was filled at %v, so the generator had a position and this measures "+
+				"nothing", track, filled)
+		}
+	}
+
+	opened, closed := fillerSpans(t, run)
+	if len(opened) != 1 || len(closed) != 1 {
+		t.Fatalf("LIVE → FILLER → LIVE recorded %d filler.opened and %d filler.closed rows, want one "+
+			"of each", len(opened), len(closed))
+	}
+	grid := ladderGrid()
+	boundary := timing.InstantOfSegment(grid, timing.SegmentAt(grid, sinkEpoch.Add(cut))+1)
+	if !opened[0].From.Equal(boundary) || !closed[0].To.Equal(boundary) {
+		t.Errorf("the span runs from %s to %s, want it opened and closed on %s, the boundary after the "+
+			"position the ingest held", opened[0].From.Sub(sinkEpoch), closed[0].To.Sub(sinkEpoch),
+			boundary.Sub(sinkEpoch))
+	}
+	for _, id := range []api.ConfigID{opened[0].ConfigID, closed[0].ConfigID} {
+		if id != 1 {
+			t.Errorf("a filler row names Configuration %d, want the live 1", id)
+		}
+	}
+}
+
+// TestAFillThatGeneratesNothingIsClosedOnShutdown is #279's other half: a channel
+// stopped while it is on FILLER and before the generator has written a position
+// still leaves a closed span, rather than no span or one a replay reads as
+// running.
+func TestAFillThatGeneratesNothingIsClosedOnShutdown(t *testing.T) {
+	const cut = 4130 * time.Millisecond
+
+	var before []fixtureUnit
+	for _, unit := range ladderFixture(readFixture(t)) {
+		if unit.arrivalOffset < cut {
+			before = append(before, unit)
+		}
+	}
+
+	run := startFilledLadder(t)
+	run.feed(before)
+	run.starve(cut - cut%pollStep)
+	run.say(api.SourceLost)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if _, filler := run.states.enteredAt(monitor.ChannelFiller); !filler {
+		t.Fatalf("the transport reported the loss and the channel never reached FILLER; states: %v",
+			run.states.states)
+	}
+	opened, closed := fillerSpans(t, run)
+	if len(opened) != 1 || len(closed) != 1 {
+		t.Fatalf("a channel stopped on FILLER recorded %d filler.opened and %d filler.closed rows, "+
+			"want one of each", len(opened), len(closed))
+	}
+	if closed[0].To.Before(opened[0].From) {
+		t.Errorf("the span runs from %s to %s", opened[0].From.Sub(sinkEpoch), closed[0].To.Sub(sinkEpoch))
+	}
+}
+
 // TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid: the input comes back
 // on its own clock, the existing TIME-8/DEMUX-10 path opens the next Interval,
 // and availabilityStartTime, the ConfigID and the store's numbering all stay
@@ -1545,6 +1652,65 @@ func TestTheTickLeavesAPositionToMediaThatIsFlowingIntoIt(t *testing.T) {
 					"took a position the feed was about to deliver", track, seg)
 			}
 		}
+	}
+}
+
+// TestAHeartbeatDoesNotBreakARecoveryWhoseStampsTrailTheClock is #268.
+//
+// A returning feed's arrival stamps trail the sink's clock by the pacer's lead
+// (#185), drawn once per run and measured at about a second on the eRTMP lane,
+// and the tick's decision still sees the track delivering on every poll. A
+// heartbeat that arrived between two ticks moved the detector's edge and was
+// then decided on as well: a second decision inside the poll, with the delivery
+// evidence the tick had already spent and the stamps now further behind the
+// edge than Silence, so the track read as quiet and its run was broken. At the
+// default heartbeat interval and hysteresis, both five seconds, the run was
+// broken short of the window every time: the track stayed filled, and the
+// channel DEGRADED, for as long as the feed kept running.
+//
+// Here the lead is half a poll, inside Silence on every tick, and the heartbeat
+// lands six tenths of a poll after the tick, which puts the same stamps past it.
+func TestAHeartbeatDoesNotBreakARecoveryWhoseStampsTrailTheClock(t *testing.T) {
+	const (
+		outage = 20 * time.Second
+		lead   = pollStep / 2
+		beat   = 3 * pollStep / 5
+	)
+
+	units := ladderFixture(readFixture(t))
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(outage)
+	returned := run.clock.Now()
+
+	back := afterOutage(units, outage)
+	for next := 0; next < len(back); {
+		due := next
+		tick := run.clock.Now().Add(pollStep)
+		for due < len(back) && !sinkEpoch.Add(back[due].arrivalOffset).Add(lead).After(tick) {
+			due++
+		}
+		run.feed(back[next:due])
+		next = due
+		run.starve(pollStep)
+		run.said <- api.SourceEvent{Kind: api.SourceHeartbeat, At: tick.Add(beat), Detail: "test"}
+	}
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	filledAt, filled := run.states.enteredAt(monitor.ChannelFiller)
+	if !filled {
+		t.Fatalf("the outage never filled, so this measures nothing; states: %v", run.states.states)
+	}
+	if elapsed := run.clock.Now().Sub(returned); elapsed < fillHysteresis+2*pollStep {
+		t.Fatalf("the feed ran for %s after the outage, too little past the %s hysteresis to "+
+			"measure a recovery", elapsed, fillHysteresis)
+	}
+	if _, recovered := run.states.enteredAtAfter(monitor.ChannelLive, filledAt); !recovered {
+		t.Errorf("the feed ran for %s after the outage, past the %s hysteresis, and the channel "+
+			"never came back to LIVE; states: %v",
+			run.clock.Now().Sub(returned), fillHysteresis, run.states.states)
 	}
 }
 

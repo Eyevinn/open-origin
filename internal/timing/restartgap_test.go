@@ -108,6 +108,10 @@ type issue233Outcome struct {
 	// somewhere — a track restored to a timeline a minute in the past is placed
 	// and useless.
 	worstFromEdge time.Duration
+
+	// boundaries is how many units of the returning stream, on either track,
+	// opened an Interval.
+	boundaries int
 }
 
 func (f restartFixture) run(t *testing.T) issue233Outcome {
@@ -127,6 +131,9 @@ func (f restartFixture) run(t *testing.T) issue233Outcome {
 		}
 	}
 	for _, placed := range runStage(t, units, options) {
+		if placed.Boundary && !placed.Unit.ArrivalTS.Before(seam) {
+			out.boundaries++
+		}
 		if placed.Unit.TrackID != "a-main" || placed.Unit.ArrivalTS.Before(seam) {
 			continue
 		}
@@ -170,6 +177,73 @@ func TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage(t *testi
 			t.Errorf("a %s outage both tracks returned from: video lost %d units and audio %d,"+
 				" want none — a restart both tracks make together is a re-anchor",
 				gap, got.refusedVideo, got.refusedAudio)
+		}
+	}
+}
+
+// TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored is #253: an encoder
+// restarted a couple of seconds into its run replays the timeline it started
+// on, so its units map through the anchor in force to where the run began —
+// behind their own arrival by the run's length plus the snap. The margin
+// anomalous allows behind arrival is a segment plus the tolerance, measured
+// from zero, and a run shorter than that fits inside it: nothing re-anchored,
+// the replay was placed on the old anchor, and the packager either refused it
+// for a position already settled or appended it into the open one. The step
+// is measured from the offset this Interval started with, as #233 made the
+// forward half, so what the tolerance bounds is the step the track took.
+func TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored(t *testing.T) {
+	for _, before := range []time.Duration{1500 * time.Millisecond, 2200 * time.Millisecond, 2300 * time.Millisecond} {
+		got := restartFixture{before: before, gap: 100 * time.Millisecond, after: 6 * time.Second,
+			videoReturns: true}.run(t)
+		if got.boundaries != 1 {
+			t.Errorf("before=%s: the replayed timeline opened %d Intervals, want 1 — an encoder that "+
+				"restarted from the timestamps it began on is a re-anchor", before, got.boundaries)
+		}
+		if got.worstFromEdge >= 2*time.Second {
+			t.Errorf("before=%s: the returning audio sits %s from its own arrival, a whole segment or "+
+				"more — it was placed on the anchor the restart abandoned", before, got.worstFromEdge)
+		}
+	}
+}
+
+// TestAnEncoderRestartedInsideTheToleranceIsReanchored is #269: an encoder
+// restarted less than DriftTolerance into its run replays the timestamps it
+// began on, so its units step back by less than the tolerance — a step the
+// step arm read as a continuation, which let the replay past the anchor check
+// altogether. Placed on the abandoned anchor, the replay sat behind media
+// already placed and behind its own arrival by the run plus the outage, and
+// the packager refused it or the sink dropped it behind the fill, with no
+// boundary published. A unit decoding before the last one its track placed is
+// not continuing that timeline, so it is held, and the run it opens is judged
+// on the anchor once it steps forward again.
+//
+// The cases span both halves. Where the outage is short the replay sits less
+// than the tolerance from the Interval's offset, so only the backward step
+// says it is a new timeline (the UDP shape: an encoder bounced in 0.1 s). A
+// 0.2 s run is five frames, fewer than the eight a verdict needs before the
+// replay passes the old timeline's last timestamp, so there the anchor decides
+// the rest of the run, which it can only do past the tolerance.
+func TestAnEncoderRestartedInsideTheToleranceIsReanchored(t *testing.T) {
+	for _, c := range []struct{ before, gap time.Duration }{
+		{500 * time.Millisecond, 100 * time.Millisecond},
+		{900 * time.Millisecond, 100 * time.Millisecond},
+		{200 * time.Millisecond, time.Second},
+		{500 * time.Millisecond, time.Second},
+		{900 * time.Millisecond, time.Second},
+		{200 * time.Millisecond, 3 * time.Second},
+		{500 * time.Millisecond, 3 * time.Second},
+		{900 * time.Millisecond, 3 * time.Second},
+	} {
+		got := restartFixture{before: c.before, gap: c.gap, after: 6 * time.Second, videoReturns: true}.run(t)
+		if got.boundaries != 1 {
+			t.Errorf("before=%s gap=%s: the replayed timeline opened %d Intervals, want 1 — an "+
+				"encoder that restarted from the timestamps it began on is a re-anchor, however "+
+				"short its run", c.before, c.gap, got.boundaries)
+		}
+		if got.worstFromEdge >= 2*time.Second || got.refusedVideo != 0 || got.refusedAudio != 0 {
+			t.Errorf("before=%s gap=%s: the returning audio sits %s from its own arrival and %d/%d "+
+				"units were refused — it was placed on the anchor the restart abandoned",
+				c.before, c.gap, got.worstFromEdge, got.refusedVideo, got.refusedAudio)
 		}
 	}
 }

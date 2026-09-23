@@ -200,7 +200,59 @@ func (s *Sink) fillLost(now time.Time) error {
 	// handles it, and the state follows one tick later on the fillable it
 	// narrows there.
 	s.presence.fill(s.covered(verdict))
-	return s.fillTracks(verdict, now)
+	if err := s.fillTracks(verdict, now); err != nil {
+		return err
+	}
+	return s.holdFillerSpan(now)
+}
+
+// holdFillerSpan opens the span for a covering the generator has written no
+// position for yet (#279), so the timeline says FILLER when channel_state does.
+//
+// A feed that goes away and comes back inside the position its old run is still
+// writing takes the state LIVE → FILLER → LIVE without the generator ever
+// getting a position: the one the clock is in is the ingest's, and the returning
+// feed is in the next one before the clock is. openFillerSpan was reached only
+// from a generated position, so that outage wrote no span at all.
+//
+// The span opens on the boundary after the position the clock is in, which is
+// where the fill takes over if it takes over at all: every position up to the
+// clock is still the ingest's, or the pass just run would have filled it. A
+// span's instants are grid boundaries (ARC-3), and one dated where the loss
+// landed would put a position holding real media inside it, for a catch-up view
+// to regenerate as slate and a harvest to elide. If the generator does fill a
+// position later, the span is the one it would have opened there anyway; if the
+// feed wins every position, it closes on the boundary it opened on and holds
+// none.
+func (s *Sink) holdFillerSpan(now time.Time) error {
+	if s.slate.open || !s.awaitingFill() {
+		return nil
+	}
+	at := max(timing.SegmentAt(s.current.grid.Config(), now)+1, s.current.handover)
+	if err := s.openFillerSpan(at); err != nil {
+		return err
+	}
+	s.slate.through = at
+	return nil
+}
+
+// awaitingFill is whether the generator stands in for a track, which is what
+// channel_state reads as FILLER or DEGRADED, and nothing is arriving on it.
+//
+// fillable is asked again, not only covered, because a generator that refused
+// on this pass has narrowed it since covered was computed. And a covered track
+// whose media is flowing does not count: it is a hysteresis tail, not dead air.
+// The outage it is the tail of already has its span, and the one place this
+// arises without a fill is a Configuration the returning feed opened (a cold
+// start's join, an encoder back in a new format) — whose positions are all the
+// feed's, so a span there would be a second one for the same outage.
+func (s *Sink) awaitingFill() bool {
+	for track, covered := range s.slate.covered {
+		if covered && s.slate.fillable[track] && !s.detector.flowing(track) {
+			return true
+		}
+	}
+	return false
 }
 
 // covered is the tracks the generator is actually standing in for: the detector
@@ -572,7 +624,7 @@ func (s *Sink) adoptFills() {
 }
 
 // openFillerSpan records the span beginning, once, at the first position the
-// generator actually filled.
+// generator actually filled, or where holdFillerSpan expects it to.
 //
 // At the position and not at the tick that decided it: FillerOpened's instant is
 // a grid boundary, so a view service replaying the log knows which positions to

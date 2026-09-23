@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -53,6 +54,10 @@ type RTPPacket struct {
 
 	PayloadType uint8
 
+	// SSRC identifies the sender. A new one is a new sender (RFC 3550 §8), which
+	// is how the reorder window tells a restarted encoder from reordering.
+	SSRC uint32
+
 	// Payload is the transport-stream bytes, aliasing the datagram. The caller
 	// owns the datagram, so a caller that keeps the payload copies it.
 	Payload []byte
@@ -83,6 +88,7 @@ func Depacketize(datagram []byte) (RTPPacket, error) {
 		Sequence:    uint16(datagram[2])<<8 | uint16(datagram[3]),
 		Timestamp:   uint32(datagram[4])<<24 | uint32(datagram[5])<<16 | uint32(datagram[6])<<8 | uint32(datagram[7]),
 		PayloadType: datagram[1] & 0x7F,
+		SSRC:        uint32(datagram[8])<<24 | uint32(datagram[9])<<16 | uint32(datagram[10])<<8 | uint32(datagram[11]),
 	}
 
 	offset := RTPHeaderSize + int(datagram[0]&0x0F)*4
@@ -131,9 +137,10 @@ func Depacketize(datagram []byte) (RTPPacket, error) {
 // package and a reader that grew a second one would be paying for a recovery its
 // transport has already performed.
 //
-// Everything in it is per session. A redial builds a new reader, which is what
-// makes "the sequence numbers on the far side of a reconnect are a different
-// sender's" true without a reset method the branch has to remember to call.
+// Everything in it is per session, and a session is not a sender. A redial
+// builds a new reader, but on a bound UDP socket a sender that restarts causes
+// no redial at all, so the window tells a new sender from reordering itself, by
+// SSRC and by how far the sequence jumped (window.probation, #294).
 type rtpReader struct {
 	*datagramSocket
 
@@ -157,6 +164,7 @@ type rtpReader struct {
 	jitter        float64
 
 	once func(key, message string, args ...any)
+	log  *slog.Logger
 }
 
 // ReadDatagram releases the next transport-stream payload, reading the socket as
@@ -201,9 +209,18 @@ func (r *rtpReader) depacketize(datagram []byte, arrival time.Time) [][]byte {
 			"type", packet.PayloadType, "want", RTPPayloadTypeMP2T)
 		return nil
 	}
-	r.observeJitter(packet.Timestamp, arrival)
-
-	released, lost, recovered := r.window.add(packet.Sequence, packet.Payload)
+	resyncs := r.window.resyncs
+	released, lost, recovered := r.window.add(packet.SSRC, packet.Sequence, packet.Payload)
+	if r.window.resyncs != resyncs {
+		// A new sender's RTP clock has nothing to do with the old one's, so the
+		// estimator starts again rather than reading the jump as jitter.
+		r.haveTransit = false
+		r.log.Info("the RTP sender on this input changed; following the new one",
+			"ssrc", packet.SSRC, "sequence", packet.Sequence)
+	}
+	if !r.window.probing(packet.SSRC, packet.Sequence) {
+		r.observeJitter(packet.Timestamp, arrival)
+	}
 	r.report.Dropped(r.edge, lost)
 	r.report.Reordered(r.input, recovered)
 	return released
@@ -246,6 +263,7 @@ func dialRTP(ctx context.Context, b *branch) (session, error) {
 		datagramSocket: socket,
 		window:         newWindow(defaultWindow),
 		once:           b.once,
+		log:            b.log,
 	})
 }
 

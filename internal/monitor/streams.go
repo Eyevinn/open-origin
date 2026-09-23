@@ -214,6 +214,13 @@ type inputState struct {
 	// would read as "not known".
 	TimelineInherited bool `json:"timeline_inherited"`
 
+	// SRTLatencyMS is the TSBPD delay, in milliseconds, that this SRT input's
+	// most recent connection negotiated in either mode (#272). SRT uses the
+	// larger of the two ends' values, so it can exceed the configured latency.
+	// It is absent on any other transport and before the first connection:
+	// a zero would read as "no latency", which no SRT connection has.
+	SRTLatencyMS *int64 `json:"srt_latency_ms,omitempty"`
+
 	// The arrival reading, absent for an input that has no meter or has not yet
 	// closed a window.
 	//
@@ -474,6 +481,10 @@ func renderInputs(state hub.State, content ContentHealth) []inputState {
 			Transport:         described.Transport,
 			Endpoint:          described.Endpoint,
 			TimelineInherited: described.TimelineInherited,
+		}
+		if latency, negotiated := content.SRTLatency[described.Name]; negotiated {
+			ms := latency.Milliseconds()
+			rendered.SRTLatencyMS = &ms
 		}
 		if rate, metered := readings[described.Name]; metered {
 			rendered.arrivalReading = arrival(rate, content.At)

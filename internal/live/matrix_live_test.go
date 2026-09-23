@@ -3,13 +3,17 @@
 package live
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Eyevinn/mp4ff/mp4"
 )
 
 // The transport matrix: one scenario body per operational situation, run over
@@ -79,21 +83,39 @@ type matrixRun struct {
 	transport    string
 	video, audio string
 	spec         scenarioSpec
+
+	// framing is what the transport carries its transport stream in, and
+	// sender is who sends it (senders_test.go).
+	framing string
+	sender  string
 }
+
+// wire is the arm's transport as the input's address declares it: RTP is a
+// framing on the UDP row, and only the config spells it as a transport.
+func (r *matrixRun) wire() string { return addressTransport(r.transport, r.framing) }
 
 // startMatrix brings up one arm and starts nothing else. The feed is the
 // scenario's to start, because the scenarios differ in when it should arrive —
 // a cold start needs the node on air without one.
-func startMatrix(t *testing.T, spec scenarioSpec) *matrixRun {
+func startMatrix(t *testing.T, spec scenarioSpec, sender string) *matrixRun {
 	t.Helper()
 	video, audio := matrixTrackNames(spec.Transport)
 	door := ""
 	if spec.Transport != "udp" {
 		door = spec.Transport
 	}
-	h := newHarnessFromBody(t, "matrix-"+spec.Transport, scenarioDocument(spec),
+	framing := spec.Framing
+	if framing == "" {
+		framing = "ts"
+	}
+	h := newHarnessFromBody(t, "matrix-"+addressTransport(spec.Transport, framing), scenarioDocument(spec),
 		feedChoice{coldStart: true, door: door})
-	return &matrixRun{Harness: h, transport: spec.Transport, video: video, audio: audio, spec: spec}
+	h.sender = sender
+	if status := senderStatuses[sender]; status != nil {
+		h.sender += " " + status.version
+	}
+	return &matrixRun{Harness: h, transport: spec.Transport, video: video, audio: audio, spec: spec,
+		framing: framing, sender: sender}
 }
 
 // tracks is what every scenario waits on and probes.
@@ -118,6 +140,16 @@ type matrixFeed struct {
 	// per-fragment encoder spends the flap scenario's whole budget on its own
 	// healthy traffic before the flap has begun.
 	chunked bool
+
+	// offset is ffmpeg's -output_ts_offset, which moves where the encoder's
+	// timeline begins. The restart scenario's replay arms set it so that the
+	// restarted encoder begins a chosen distance behind where the first run
+	// ended, rather than wherever the rig's timing happened to leave it (#269).
+	offset time.Duration
+
+	// rtp pins where an RTP sender's numbering begins; nil leaves it to the
+	// sender, which picks at random. Only the RTP framing reads it.
+	rtp *rtpPlacement
 }
 
 func defaultMatrixFeed() matrixFeed { return matrixFeed{size: "640x360", rate: 25} }
@@ -143,11 +175,7 @@ func (r *matrixRun) startFeed(feed matrixFeed) time.Time {
 			})
 		return time.Now()
 	}
-	r.feed = startProcess(r.t, "ffmpeg "+r.transport, "ffmpeg", r.feedArgs(feed)...)
-	r.WaitFor(40*time.Second, r.transport+" feed progress", func() (bool, string, error) {
-		log := processText(r.feed)
-		return strings.Contains(log, "frame="), log, nil
-	})
+	r.startSender(feed)
 	return time.Now()
 }
 
@@ -184,8 +212,24 @@ func (r *matrixRun) feedArgs(feed matrixFeed) []string {
 	// boundary the grid declares, and one audio channel for matrixFeed's
 	// stated reason.
 	args = append(args, "-g", "50", "-c:a", "aac", "-b:a", "128k", "-ac", "1")
+	if feed.offset != 0 {
+		args = append(args, "-output_ts_offset", fmt.Sprintf("%.3f", feed.offset.Seconds()))
+	}
 	switch r.transport {
 	case "udp":
+		if r.framing == "rtp" {
+			// The same transport stream behind an RTP header: seven packets
+			// per RTP payload, which pkt_size's 1328 is (twelve bytes of
+			// header and 1316 of packets), and the RTP muxer's own random
+			// SSRC and first sequence number unless the arm places them.
+			if feed.rtp != nil {
+				args = append(args, "-rtp_muxer_options",
+					fmt.Sprintf("seq=%d:ssrc=%d", feed.rtp.sequence, feed.rtp.ssrc))
+			}
+			return append(args, "-f", "rtp_mpegts",
+				fmt.Sprintf("rtp://127.0.0.1:%d?pkt_size=1328", r.ports.RelayHi),
+				"-progress", "pipe:1", "-nostats")
+		}
 		return append(args, "-f", "mpegts",
 			fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", r.ports.RelayHi),
 			"-progress", "pipe:1", "-nostats")
@@ -260,6 +304,7 @@ func (r *matrixRun) declareOutageNoise() {
 type matrixArm struct {
 	name      string
 	transport string
+	framing   string
 	feed      matrixFeed
 
 	// reported says the node learns its source is gone rather than waiting
@@ -283,6 +328,30 @@ type matrixArm struct {
 	// disappearance closes no connection, so nothing announces it and the
 	// door's own idle bound is what notices (#235).
 	reportedAfter time.Duration
+
+	// replayBehind is, on the restart scenario's replay arms, how far behind
+	// the end of the first run the restarted encoder's timeline begins (#269).
+	replayBehind time.Duration
+
+	// rtpRestart is, on the restart scenario's placed RTP arms, where the
+	// restarted sender's numbering begins; the first run's is feed.rtp (#294).
+	rtpRestart *rtpPlacement
+}
+
+// matrixRTPSSRC is the SSRC both runs of a placed RTP arm keep, so that the
+// sequence jump is the only thing that says the sender restarted.
+const matrixRTPSSRC = 0x4C414444
+
+// matrixRTPRestartLoss is the most an RTP arm's ingest edge may count across
+// an encoder restart. The cut itself costs a handful — half a PES packet that
+// the demuxer finds when the next sender's datagrams arrive — and the defect
+// this bounds counted the whole jump in sequence numbers, 19,800 on the placed
+// arm that lands ahead, and every datagram of the arm that lands behind (#294).
+const matrixRTPRestartLoss = 100
+
+// cell is what this arm asks of its sender.
+func (a matrixArm) cell() cellShape {
+	return cellShape{transport: a.transport, framing: a.framing, placesTimeline: a.replayBehind > 0}
 }
 
 // matrixCMAFIdle is the CMAF-Ingest door's own idle bound wherever this matrix
@@ -338,6 +407,7 @@ const matrixCMAFAttempts = 20
 func matrixOutageArms() []matrixArm {
 	return []matrixArm{
 		{name: "udp", transport: "udp", feed: defaultMatrixFeed(), reported: false},
+		{name: "udp-rtp", transport: "udp", framing: "rtp", feed: defaultMatrixFeed(), reported: false},
 		{name: "srt", transport: "srt", feed: defaultMatrixFeed(), reported: true},
 		{name: "ertmp", transport: "ertmp", feed: defaultMatrixFeed(), reported: true},
 		{name: "cmaf-ingest-chunked", transport: "cmaf-ingest",
@@ -370,13 +440,12 @@ func matrixOutageArms() []matrixArm {
 func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 	t.Parallel()
 	for _, arm := range matrixOutageArms() {
-		t.Run(arm.name, func(t *testing.T) {
-			t.Parallel()
+		runCell(t, arm.name, arm.cell(), arm.feed.chunked, occasionalRepeats(t), func(t *testing.T, sender string) {
 			transport := arm.transport
 			r := startMatrix(t, scenarioSpec{
-				Transport: transport, LossTimeout: "10s", Passphrase: transport == "srt",
+				Transport: transport, Framing: arm.framing, LossTimeout: "10s", Passphrase: transport == "srt",
 				SourceIdleTimeout: arm.idle, AttemptsPerMinute: arm.attempts,
-			})
+			}, sender)
 			r.declareOutageNoise()
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -608,32 +677,34 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 		// opens a whole fragment earlier, which is a fact about the door's
 		// granularity rather than slack.
 		earlyBy time.Duration
+		// framing is the UDP row's RTP arm; empty is TS.
+		framing string
 	}{
-		{"udp", "udp", defaultMatrixFeed(), "", "", matrixLossTimeout, false, 0},
-		{"srt", "srt", defaultMatrixFeed(), "", "", doorClock, true, 0},
+		{"udp", "udp", defaultMatrixFeed(), "", "", matrixLossTimeout, false, 0, ""},
+		{"udp-rtp", "udp", defaultMatrixFeed(), "", "", matrixLossTimeout, false, 0, "rtp"},
+		{"srt", "srt", defaultMatrixFeed(), "", "", doorClock, true, 0, ""},
 		// The arm this scenario's finding came from, now asserting the fix:
 		// the door reaps the frozen publisher on its own idleTimeout and the
 		// branch reports the loss, instead of the channel starving into one
 		// while the connection slot stays spent (#236).
-		{"ertmp", "ertmp", defaultMatrixFeed(), "", "", doorClock, true, 0},
+		{"ertmp", "ertmp", defaultMatrixFeed(), "", "", doorClock, true, 0, ""},
 		// The knob off, with a readTimeout of five seconds beside it so the arm
 		// says both things at once: a door asked for no idle patience starves,
 		// and the whole-request deadline that used to be mistaken for one does
 		// not stand in for it. See theWholeRequestDeadlineIsNotAnIdleBound.
 		{"cmaf-ingest-no-idle-bound", "cmaf-ingest",
 			matrixFeed{size: "640x360", rate: 25, chunked: true}, "0s", "5s",
-			matrixLossTimeout, false, 0},
+			matrixLossTimeout, false, 0, ""},
 		// The knob on: the arm the readTimeout one was written to be, and was
 		// not until #237. See theIdleBoundEndedTheOutageAndNamedItself.
 		{"cmaf-ingest-idle-bound", "cmaf-ingest",
 			matrixFeed{size: "640x360", rate: 25, chunked: true}, doorClock.String(), "0s",
-			doorClock, true, matrixSegment},
+			doorClock, true, matrixSegment, ""},
 	} {
-		t.Run(arm.name, func(t *testing.T) {
-			t.Parallel()
-			r := startMatrix(t, scenarioSpec{Transport: arm.transport, LossTimeout: "10s",
+		runCell(t, arm.name, cellShape{transport: arm.transport, framing: arm.framing}, arm.feed.chunked, 1, func(t *testing.T, sender string) {
+			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				ReadTimeout: arm.readTimeout, SourceIdleTimeout: arm.idle,
-				Passphrase: arm.transport == "srt"})
+				Passphrase: arm.transport == "srt"}, sender)
 			// Permissions rather than predictions: the freeze stops the source
 			// mid-stream and the session ends with whatever the demuxer had of
 			// the last PES packet.
@@ -803,7 +874,51 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 // what changes is only whether the outage in between was reported.
 func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T) {
 	t.Parallel()
-	for _, arm := range matrixOutageArms() {
+	arms := matrixOutageArms()
+	// The replay arms are #269's shape, placed rather than sampled: the
+	// restarted encoder begins a fixed distance behind where the first run
+	// ended, whatever the run's length, so its units step back by less than
+	// the drift tolerance — an encoder restarted less than the tolerance into
+	// its run. Before #269 that step read as a continuation and the replay was
+	// placed on the anchor it abandoned: refused for a settled position on
+	// UDP, dropped behind the fill on SRT, with no discontinuity either way.
+	//
+	// The distance is per transport because what counts is the step from the
+	// last unit the node *received*, and an SRT caller stopped with SIGINT
+	// never delivers the last 0.55 to 0.62 s of its run (measured: the replay
+	// begun 0.5 s behind out_time stepped 0.12 s *forward* of the last unit
+	// placed). 1.2 s behind is a 0.6 s step back on SRT; UDP's relay delivers
+	// the whole run, so 0.5 s behind is a 0.5 s step there, in either framing.
+	for transport, behind := range map[string]time.Duration{
+		"udp": 500 * time.Millisecond, "udp-rtp": 500 * time.Millisecond, "srt": 1200 * time.Millisecond,
+	} {
+		for _, arm := range matrixOutageArms() {
+			if arm.name == transport {
+				arm.name += "-replay-inside-tolerance"
+				arm.replayBehind = behind
+				arms = append(arms, arm)
+			}
+		}
+	}
+	// The RTP arms whose numbering is placed rather than sampled (#294). A
+	// restarted RTP sender begins at a new sequence number, and a reader that
+	// follows sequence numbers has to recognise the new sender rather than
+	// read the jump as reordering or loss: before #294 a new number behind the
+	// old one had every datagram dropped as late until it caught up, and one
+	// ahead counted the jump as loss. Both runs keep one SSRC, so what
+	// recognises the new sender here is the jump alone and not the SSRC
+	// shortcut the unplaced arm above takes, whose sender picks a new one.
+	for name, restart := range map[string]uint16{"behind": 10000, "ahead": 60000} {
+		for _, arm := range matrixOutageArms() {
+			if arm.name == "udp-rtp" {
+				arm.name += "-sequence-" + name
+				arm.feed.rtp = &rtpPlacement{ssrc: matrixRTPSSRC, sequence: 40000}
+				arm.rtpRestart = &rtpPlacement{ssrc: matrixRTPSSRC, sequence: restart}
+				arms = append(arms, arm)
+			}
+		}
+	}
+	for _, arm := range arms {
 		if arm.name == "cmaf-ingest-per-fragment" {
 			// One CMAF row here rather than two: the difference the pair
 			// exists to measure is *whether the outage is reported*, which the
@@ -812,14 +927,25 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			// distinction already recorded.
 			continue
 		}
-		t.Run(arm.name, func(t *testing.T) {
-			t.Parallel()
-			r := startMatrix(t, scenarioSpec{Transport: arm.transport, LossTimeout: "10s",
-				Passphrase: arm.transport == "srt"})
+		runCell(t, arm.name, arm.cell(), arm.feed.chunked, occasionalRepeats(t), func(t *testing.T, sender string) {
+			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
+				Passphrase: arm.transport == "srt"}, sender)
 			r.declareOutageNoise()
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
+			live := time.Now()
 			waitForPublishedHLSPlaylists(t, r.Harness)
+			// The feed runs longer than the channel's drift tolerance (half a
+			// segment) before it is restarted, and that is controlled rather
+			// than sampled (#253). ffmpeg restarts on the timestamps it began
+			// on, so the step back is the length of the run; a run shorter than
+			// the tolerance is a step no different from a continuation, the
+			// replay is placed on the old anchor and dropped behind the fill,
+			// and no discontinuity is published — measured on the SRT arm, whose
+			// bring-up sometimes left 0.1 s between LIVE and the restart. That
+			// shape is a finding of its own; this scenario is the restart the
+			// header describes, which re-anchors.
+			time.Sleep(time.Until(live.Add(1500 * time.Millisecond)))
 
 			restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
 			producedKey := fmt.Sprintf(`fluxpackr_segments_produced_total{channel="ladder",track=%q}`, r.video)
@@ -831,9 +957,22 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			// bouncing an encoder does and is short enough that the return is
 			// not the long-outage path (#233).
 			stopped := time.Now()
+			first := r.feed
 			r.stopFeed()
 			producedBefore, _, _, _ := r.metric(producedKey)
-			r.startFeed(arm.feed)
+			feed := arm.feed
+			if arm.rtpRestart != nil {
+				feed.rtp = arm.rtpRestart
+			}
+			droppedKey := `fluxpackr_dropped_units_total{channel="ladder",edge="ingest-demux"}`
+			droppedBefore, _, _, _ := r.metric(droppedKey)
+			if arm.replayBehind > 0 {
+				ran := lastOutTime(t, processText(first))
+				feed.offset = ran - arm.replayBehind
+				t.Logf("%s: the first run ended %s into its timeline; the restart begins %s behind that",
+					arm.name, ran, arm.replayBehind)
+			}
+			r.startFeed(feed)
 			r.WaitFor(60*time.Second, "the channel back on real media after the encoder restarted",
 				func() (bool, string, error) {
 					body, err := r.metrics()
@@ -848,6 +987,15 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 							producedBefore, values[producedKey], live), nil
 				})
 			recovered := time.Since(stopped)
+			if r.framing == "rtp" {
+				dropped := ParseMetrics(mustScrape(t, r.Harness))[droppedKey] - droppedBefore
+				t.Logf("%s: the ingest edge counted %.0f dropped across the restart", arm.name, dropped)
+				if dropped > matrixRTPRestartLoss {
+					t.Errorf("%s: the ingest edge counted %.0f units dropped across an encoder restart, "+
+						"and the cut itself costs a handful: the reorder window read the restarted "+
+						"sender's new numbering as loss (#294)", arm.name, dropped)
+				}
+			}
 
 			// The grid did not move. This is the assertion that separates
 			// "the channel absorbed a new timeline" from "the channel started
@@ -863,13 +1011,41 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 				t.Fatalf("%s: the channel restarted %v times over an encoder restart (was %v): "+
 					"absorbing a new timeline is not a channel fault", arm.name, restarts, restartsBefore)
 			}
-			positions, playlist, err := mediaPositions(r.Harness, r.video)
-			if err != nil {
-				t.Fatalf("%s: reading the playlist after the restart: %v", arm.name, err)
+			// The playlist is read until it carries the boundary, for up to three
+			// segments: a re-anchor is decided when the replay arrives and
+			// published with the first position it completes, and on a loaded
+			// machine the recovery condition above can be met before that —
+			// measured once in a full suite, 0.66 s after the restart, with the
+			// new Interval already open and not yet in the playlist.
+			var positions []Position
+			var playlist string
+			for deadline := time.Now().Add(6 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+				var err error
+				positions, playlist, err = mediaPositions(r.Harness, r.video)
+				if err != nil {
+					t.Fatalf("%s: reading the playlist after the restart: %v", arm.name, err)
+				}
+				if strings.Contains(playlist, "#EXT-X-DISCONTINUITY") || time.Now().After(deadline) {
+					break
+				}
 			}
 			report, err := ProbeAvailability(t.Context(), r.public, positions)
 			requireCompleteAvailability(t, arm.name+" after the encoder restart", positions, report, err)
+			requireOnePositionOfMedia(t, r.Harness, arm.name+" after the encoder restart", positions)
 			discontinuities := strings.Count(playlist, "#EXT-X-DISCONTINUITY")
+			// Asserted rather than logged since #253: the UDP arm published none in
+			// every run measured, because the feed is restarted about two seconds
+			// in and ffmpeg replays the timestamps it began on, which fitted
+			// inside the margin anomalous allowed behind arrival. The replay was
+			// placed on the abandoned anchor — refused as a position already
+			// settled when the run had crossed a boundary, appended into the open
+			// position when it had not — so the WARN was the visible half of a
+			// defect every run carried, and where the restart landed only decided
+			// which half showed.
+			if discontinuities == 0 {
+				t.Errorf("%s: the encoder restarted and the playlist carries no EXT-X-DISCONTINUITY; "+
+					"a restarted timeline was placed on the anchor it abandoned\n%s", arm.name, playlist)
+			}
 
 			dir := r.persistReport("matrix-encoder-restart-"+arm.name, map[string]any{
 				"transport": arm.transport, "arm": arm.name, "recovered": recovered.String(),
@@ -881,6 +1057,85 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			r.Close()
 		})
 	}
+}
+
+// requireOnePositionOfMedia holds every video position a playlist lists to
+// one position of media (#271): its samples decode across no more than d plus
+// a frame, and they end at or before the next position's first decode time.
+//
+// The wholeness assertions check that a position is not short. This is the
+// other side: a restarted encoder anchored into the position its predecessor's
+// tail was still open in, and the packager appended the new GOP behind the old
+// frames, so the seam position held 74 frames under EXTINF:2.000 and its last
+// 0.92 s was presented again by the position after it. d is read off the
+// segment itself — TIME-3 makes a video segment's tfdt d·N — so the check
+// needs nothing the playlist does not already name.
+func requireOnePositionOfMedia(t *testing.T, h *Harness, label string, positions []Position) {
+	t.Helper()
+
+	type span struct{ first, end, frame uint64 }
+	spans := map[int64]span{}
+	for _, position := range positions {
+		if position.Gap || position.Number <= 0 {
+			continue
+		}
+		body, ok := fetchSegment(t, h, position.URI)
+		if !ok {
+			continue
+		}
+		parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+		if err != nil || len(parsed.Segments) != 1 {
+			t.Fatalf("%s: position %d does not parse as one segment: %v", label, position.Number, err)
+		}
+		var samples []mp4.FullSample
+		for _, fragment := range parsed.Segments[0].Fragments {
+			got, err := fragment.GetFullSamples(nil)
+			if err != nil {
+				t.Fatalf("%s: position %d: reading its samples: %v", label, position.Number, err)
+			}
+			samples = append(samples, got...)
+		}
+		if len(samples) == 0 {
+			continue
+		}
+		first, last := samples[0], samples[len(samples)-1]
+		spans[position.Number] = span{first.DecodeTime, last.DecodeTime + uint64(last.Dur), uint64(first.Dur)}
+
+		d := first.DecodeTime / uint64(position.Number)
+		if held := last.DecodeTime + uint64(last.Dur) - first.DecodeTime; held > d+uint64(first.Dur) {
+			t.Errorf("%s: position %d holds %d samples spanning %d ticks, more than one position "+
+				"(%d ticks) and a frame: media placed twice at a seam (#271)",
+				label, position.Number, len(samples), held, d)
+		}
+	}
+	for number, this := range spans {
+		next, listed := spans[number+1]
+		if listed && this.end > next.first+this.frame/2 {
+			t.Errorf("%s: position %d decodes to %d, past position %d's first sample at %d: "+
+				"%d ticks of media are presented twice (#271)",
+				label, number, this.end, number+1, next.first, this.end-next.first)
+		}
+	}
+}
+
+// lastOutTime is the last out_time_us an ffmpeg -progress log reported, which
+// for a feed stopped with SIGINT is its final block: how far into its own
+// timeline the run got.
+func lastOutTime(t *testing.T, log string) time.Duration {
+	t.Helper()
+	at := strings.LastIndex(log, "out_time_us=")
+	if at < 0 {
+		t.Fatalf("the stopped feed reported no out_time_us:\n%s", log)
+	}
+	field := log[at+len("out_time_us="):]
+	if end := strings.IndexByte(field, '\n'); end >= 0 {
+		field = field[:end]
+	}
+	micros, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
+	if err != nil {
+		t.Fatalf("the stopped feed's out_time_us %q: %v", field, err)
+	}
+	return time.Duration(micros) * time.Microsecond
 }
 
 // TestANodeRestartRepublishesTheSameGridOnEveryTransport is the cookbook's
@@ -904,10 +1159,9 @@ func TestANodeRestartRepublishesTheSameGridOnEveryTransport(t *testing.T) {
 		if arm.name == "cmaf-ingest-per-fragment" {
 			continue // One CMAF row, for the encoder-restart scenario's reason.
 		}
-		t.Run(arm.name, func(t *testing.T) {
-			t.Parallel()
-			r := startMatrix(t, scenarioSpec{Transport: arm.transport, LossTimeout: "10s",
-				Passphrase: arm.transport == "srt"})
+		runCell(t, arm.name, arm.cell(), arm.feed.chunked, 1, func(t *testing.T, sender string) {
+			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
+				Passphrase: arm.transport == "srt"}, sender)
 			r.declareOutageNoise()
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -1161,15 +1415,17 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 		// flapper re-dials under a live encoder, so the recovery it measures
 		// is the door admitting a source rather than a feeder restarting.
 		recovers bool
+		// framing is the UDP row's RTP arm; empty is TS.
+		framing string
 	}{
-		{"udp", "udp", defaultMatrixFeed(), false, true, nil, false},
-		{"srt", "srt", defaultMatrixFeed(), true, true, []string{"republish"}, true},
-		{"ertmp", "ertmp", defaultMatrixFeed(), true, false, nil, false},
+		{"udp", "udp", defaultMatrixFeed(), false, true, nil, false, ""},
+		{"udp-rtp", "udp", defaultMatrixFeed(), false, true, nil, false, "rtp"},
+		{"srt", "srt", defaultMatrixFeed(), true, true, []string{"republish"}, true, ""},
+		{"ertmp", "ertmp", defaultMatrixFeed(), true, false, nil, false, ""},
 		{"cmaf-ingest", "cmaf-ingest", matrixFeed{size: "640x360", rate: 25, chunked: true},
-			true, false, []string{"path-unknown-channel"}, false},
+			true, false, []string{"path-unknown-channel"}, false, ""},
 	} {
-		t.Run(arm.name, func(t *testing.T) {
-			t.Parallel()
+		runCell(t, arm.name, cellShape{transport: arm.transport, framing: arm.framing}, arm.feed.chunked, 1, func(t *testing.T, sender string) {
 			attempts := 0
 			if arm.bound {
 				// Eight, and the number is arithmetic: the flap reconnects
@@ -1179,8 +1435,8 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 				// the refusing side where it can be read.
 				attempts = 8
 			}
-			r := startMatrix(t, scenarioSpec{Transport: arm.transport, LossTimeout: "10s",
-				AttemptsPerMinute: attempts})
+			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
+				AttemptsPerMinute: attempts}, sender)
 			r.declareFlapNoise(arm.survives)
 
 			r.startFeed(arm.feed)
@@ -1439,11 +1695,11 @@ func (r *matrixRun) flapper(t *testing.T, survives bool) *matrixFlapper {
 // anywhere else.
 func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 	t.Parallel()
-	for _, transport := range matrixTransports {
-		t.Run(transport, func(t *testing.T) {
-			t.Parallel()
-			r := startMatrix(t, scenarioSpec{Transport: transport, Declared: true,
-				Window: "1m", Passphrase: transport == "srt"})
+	for _, row := range matrixRows() {
+		transport, framing := row.transport, row.framing
+		runCell(t, addressTransport(transport, framing), cellShape{transport: transport, framing: framing}, false, 1, func(t *testing.T, sender string) {
+			r := startMatrix(t, scenarioSpec{Transport: transport, Framing: framing, Declared: true,
+				Window: "1m", Passphrase: transport == "srt"}, sender)
 			started := firstNodeLogInstant(t, r.Harness)
 
 			// --- slate before the first packet -----------------------------
@@ -1642,9 +1898,9 @@ func (r *matrixRun) assertTheRouteIsStillOffered(t *testing.T) {
 			len(readout.Inputs), body)
 	}
 	input := readout.Inputs[0]
-	if input.Transport != r.transport {
+	if input.Transport != r.wire() {
 		t.Fatalf("/api/streams renders the input as %s, want %s — the node is not waiting on the "+
-			"transport the encoder is about to use:\n%s", input.Transport, r.transport, body)
+			"transport the encoder is about to use:\n%s", input.Transport, r.wire(), body)
 	}
 	// The endpoint carries the routing key the encoder will present, and the
 	// assertion is that it carries *something* addressable rather than the
