@@ -28,11 +28,6 @@ listeners: {
 	cmafIngest: {
 		host: "127.0.0.1"
 		port: @CMAF_INGEST_PORT@
-
-		// Zero is no timeout, which is what a long-running chunked POST needs:
-		// the body is read over the length of the stream, so the pair's default
-		// would close a healthy encoder's connection mid-stream.
-		readTimeout: "0s"
 		auth: mode: "none"
 	}
 }

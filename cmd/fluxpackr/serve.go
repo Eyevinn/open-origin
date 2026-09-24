@@ -181,15 +181,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// two decoders would be two permits, which is the one thing MON-4 says there
 	// must not be.
 	previews := preview.NewCells()
-	previewer := preview.New(preview.Options{
-		Cells:   previews,
-		Clock:   clock,
-		Cadence: cfg.Preview.Cadence.Duration(),
-		Budget: preview.Budget{
-			Deadline:  cfg.Preview.Deadline.Duration(),
-			MaxPixels: cfg.Preview.MaxPixels,
-		},
-	})
+	previewer := newPreviewer(previews, clock, cfg.Preview)
 	metrics.RegisterPreview(previewer)
 
 	channels := hub.New(hub.Options{
@@ -829,6 +821,21 @@ func newLogger(cfg config.LoggingConfig, w io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, options))
 }
 
+// newPreviewer is MON-4's decoder over cells, bounded by the document's preview
+// block. It is a function rather than a literal inside serve so that a test can
+// build the node's own decoder from a loaded document (#287).
+func newPreviewer(cells *preview.Cells, clock timing.Clock, budget config.PreviewConfig) *preview.Decoder {
+	return preview.New(preview.Options{
+		Cells:   cells,
+		Clock:   clock,
+		Cadence: budget.Cadence.Duration(),
+		Budget: preview.Budget{
+			Deadline:  budget.Deadline.Duration(),
+			MaxPixels: budget.MaxPixels,
+		},
+	})
+}
+
 // warnIfHAConfigured makes HA-1's degradation loud. The configuration is
 // accepted so that a file written for the eventual cluster deployment works
 // unchanged from day one; the warning is what keeps "accepted" from being
@@ -1276,7 +1283,12 @@ func srtDoor(
 		// so a document that says nothing changes nothing, and one that says a
 		// number is the only way this knob moves.
 		Latency: declared.Latency.Duration(),
-		Clock:   clock,
+		// The door's connection deadlines (#285). writeTimeout is not here:
+		// this door writes nothing to a peer, so the loader refuses one.
+		ReadHeaderTimeout: declared.ReadHeaderTimeout.Duration(),
+		ReadTimeout:       declared.ReadTimeout.Duration(),
+		IdleTimeout:       declared.IdleTimeout.Duration(),
+		Clock:             clock,
 		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
 		// same satisfaction store.Reporter gets from it and is asserted the same
 		// way at the foot of this file.
@@ -1426,7 +1438,12 @@ func ertmpAccept(
 		// not something a SIGHUP can move, so re-reading it would leave the
 		// document and the connections disagreeing.
 		IdleTimeout: cfg.Listeners.RTMP.IdleTimeout.Duration(),
-		Clock:       clock,
+		// The door's other two connection deadlines, read at bind for the same
+		// reason (#285). readTimeout is not here: idleTimeout is this door's read
+		// deadline, so the loader refuses a second one.
+		ReadHeaderTimeout: cfg.Listeners.RTMP.ReadHeaderTimeout.Duration(),
+		WriteTimeout:      cfg.Listeners.RTMP.WriteTimeout.Duration(),
+		Clock:             clock,
 		// *monitor.Health satisfies ingest.DoorReporter directly, which is the
 		// same satisfaction srtDoor takes and is asserted the same way at the
 		// foot of this file.

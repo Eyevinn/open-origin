@@ -638,7 +638,7 @@ func TestARefusedSaveNeverEchoesALiteralSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading the schema: %v", err)
 	}
-	for _, position := range []string{"passphraseRef?: #SecretRef", "streamKeyRef: #SecretRef"} {
+	for _, position := range []string{"passphraseRef?: #SecretRef", "streamKeyRef?: #SecretRef"} {
 		if !bytes.Contains(source, []byte(position)) {
 			t.Errorf("input.cue no longer declares %q; if a #SecretRef position moved, "+
 				"redactSecrets in form.go has to move with it", position)

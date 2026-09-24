@@ -258,8 +258,8 @@ const (
 	// the deployment manages, loaded once at bind (MON-8 (b)).
 	TLSModeStatic = "static"
 
-	// TLSModeACME obtains and renews the certificate itself (MON-8 (c)). The
-	// schema accepts it; the loader refuses it until task #140 lands it.
+	// TLSModeACME obtains and renews the certificate itself (MON-8 (c)), at
+	// bind in internal/output.
 	TLSModeACME = "acme"
 )
 

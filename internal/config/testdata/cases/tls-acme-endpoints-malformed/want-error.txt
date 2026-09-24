@@ -1,0 +1,4 @@
+invalid configuration:
+  listeners.control.tls.directory: invalid value "http://acme.example.com/directory" (out of bound =~"^https://")
+  listeners.public.tls.trustedRoots: invalid value "roots.pem" (out of bound =~"^/")
+  listeners.rtmp.tls.challengePort: invalid value 65536 (out of bound <65536)

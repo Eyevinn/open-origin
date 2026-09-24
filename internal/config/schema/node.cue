@@ -104,15 +104,17 @@ package schema
 	maxIn:  int & >0
 	window: #Duration
 
-	// base, cap and window all have to be positive, and none of the three fails
-	// loudly on its own. A non-positive base or cap makes Delay return zero or
-	// less for every attempt, so the channel rebuilds in a tight loop with the
-	// backoff silently gone. A non-positive window prunes the whole restart
+	// base, cap, stableFor and window all have to be positive, and none of the
+	// four fails loudly on its own. A non-positive base or cap makes Delay
+	// return zero or less for every attempt, so the channel rebuilds in a tight
+	// loop with the backoff silently gone. A non-positive window prunes the whole restart
 	// history on every failure, so the attempt count never passes maxIn: the
 	// storm limit becomes unreachable and the channel retries forever, which is
 	// the behaviour named above as rejected — reinstated by one line of
 	// configuration, in the one shape an operator cannot see in any signal.
-	// The loader bounds all three (see checkDurations).
+	// A non-positive stableFor is read as "no run is ever stable", so the
+	// attempt count never resets however long the channel ran. The loader
+	// bounds all four (see checkDurations).
 }
 
 #Postgres: {

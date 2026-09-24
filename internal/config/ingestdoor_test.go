@@ -234,24 +234,16 @@ func TestALiteralCredentialOnADoorIsRefusedWithoutEchoingIt(t *testing.T) {
 }
 
 // The same rule holds for a credential pasted into an *input* address, and the
-// message it earns is worse in a way worth recording rather than hiding.
+// message names the field.
 //
 // #Address is a disjunction discriminated on transport, and streamKeyRef exists
-// only in the eRTMP branch. A literal there eliminates that branch, so what CUE
-// has left to report is that no branch matched — and it says so about transport,
-// naming the four transports whose branches are still standing. The two
-// properties OPS-5 asks for hold: it is a validation error, and the message does
-// not carry the pasted key. What is lost is the field, and the operator is
-// pointed at transport instead of at the line they wrote.
-//
-// It is not fixed here, and the alternative was weighed: putting the credential
-// fields in every branch so that a literal fails as a #SecretRef failure
-// whichever transport was declared, which is the argument #TLS's acme branch
-// makes for accepting cert and keyRef. It would also make a passphraseRef on a
-// multicast input a shape the schema accepts and the loader has to refuse, which
-// is three more refusals for one message. Recorded in the verification record as
-// a known sharp edge.
-func TestALiteralCredentialOnAnInputIsRefusedWithoutEchoingItButNamesTheTransport(t *testing.T) {
+// only in the eRTMP branch. A literal there eliminates that branch, and CUE's
+// own report is that no branch matched — about transport, naming the four
+// transports whose branches are still standing, which the verification record
+// kept as a known sharp edge. The loader reports the block against the branch
+// its transport selects instead (#300), so the refusal is the #SecretRef one,
+// at the field the operator wrote.
+func TestALiteralCredentialOnAnInputIsRefusedWithoutEchoingItAndNamesTheField(t *testing.T) {
 	const secret = "per-input-secret-key"
 	_, err := Load(FromBytes("config.cue", []byte(`
 channels: c: inputs: main: {
@@ -265,8 +257,9 @@ channels: c: inputs: main: {
 	if strings.Contains(err.Error(), secret) {
 		t.Fatalf("the message echoes the pasted credential:\n%v", err)
 	}
-	if !strings.Contains(err.Error(), "address.transport") {
-		t.Errorf("the message is not the eliminated-branch one this test records:\n%v", err)
+	if !strings.Contains(err.Error(), "address.streamKeyRef: a secret must be given by reference") ||
+		strings.Contains(err.Error(), "address.transport") {
+		t.Errorf("the message does not name streamKeyRef alone:\n%v", err)
 	}
 }
 

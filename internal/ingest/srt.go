@@ -347,6 +347,33 @@ type srtReader struct {
 	// the library's is cumulative and the series is a delta.
 	stats   srt.Statistics
 	dropped uint64
+
+	// header and read are the door's payload deadlines: how long the first
+	// message may take to arrive, and each one after it (#285). They are this
+	// reader's to enforce because gosrt's own SetReadDeadline is a no-op
+	// (connection.go), and they are not the peer-idle timeout's job: that one
+	// is reset by any packet, and a live peer acknowledges and keepalives
+	// whether or not it has media, so an encoder whose capture has stalled
+	// never reaches it. Zero on both is no bound.
+	//
+	// deadline closes the connection when a read outlasts its bound, which is
+	// the only way to end a blocked Read, and expired records that it did so
+	// the loss names the clock rather than "connection closed". They are real
+	// time and not the injected clock's, for the RTMP door's deadlines' reason:
+	// nothing about media time is decided here.
+	header, read time.Duration
+	started      bool
+	deadline     *time.Timer
+	expired      atomic.Bool
+}
+
+// bound is the deadline on the next read and the field that set it: the header
+// bound until a first message has arrived, and the read bound after it.
+func (r *srtReader) bound() (time.Duration, string) {
+	if !r.started && r.header > 0 {
+		return r.header, "readHeaderTimeout"
+	}
+	return r.read, "readTimeout"
 }
 
 // srtConn is the slice of gosrt's Conn this reader uses, declared here for the
@@ -365,8 +392,26 @@ type srtConn interface {
 // The arrival comes off the injected clock, which is the whole of NFR-5 on this
 // path — it becomes api.MediaUnit.ArrivalTS, and a scripted-clock test and a
 // live node have to agree about the same line.
+//
+// Each read is under the door's payload deadline, re-armed per message, so a
+// peer that keeps sending never approaches it; one that stops is closed at it,
+// and the loss names the field that ended it.
 func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error) {
+	bound, field := r.bound()
+	if bound > 0 {
+		if r.deadline == nil {
+			r.deadline = time.AfterFunc(bound, func() {
+				r.expired.Store(true)
+				_ = r.conn.Close()
+			})
+		} else {
+			r.deadline.Reset(bound)
+		}
+	}
 	read, err := r.conn.Read(r.buffer)
+	if r.deadline != nil {
+		r.deadline.Stop()
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			// The cancelled read: the context closed the connection and there
@@ -375,8 +420,13 @@ func (r *srtReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error)
 			// returns without reporting a loss.
 			return nil, time.Time{}, nil
 		}
+		if r.expired.Load() {
+			return nil, time.Time{}, fmt.Errorf("ingest: %s from %s delivered no payload for the srt door's %s of %s",
+				r.input, r.peer, field, bound)
+		}
 		return nil, time.Time{}, fmt.Errorf("ingest: reading %s from %s: %w", r.input, r.peer, err)
 	}
+	r.started = true
 	arrival := r.clock.Now()
 
 	// The byte bound, before the demux and before the meter, because that is
@@ -486,6 +536,8 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 		edge:     b.options.Edge,
 		admitted: taken.held,
 		release:  stop,
+		header:   taken.header,
+		read:     taken.read,
 	})
 }
 
@@ -495,6 +547,10 @@ type srtConnection struct {
 	conn srtConn
 	peer string
 	held *Connection
+
+	// header and read are the door's payload deadlines (SRTDoorOptions). Zero
+	// on a caller-mode connection, which no door admitted.
+	header, read time.Duration
 }
 
 // dialSRTCaller dials the peer this input names.
@@ -827,6 +883,17 @@ type SRTDoorOptions struct {
 	// tuned by. Zero takes the protocol's own 120 ms default.
 	Latency time.Duration
 
+	// ReadHeaderTimeout, ReadTimeout and IdleTimeout are the door's connection
+	// deadlines (listeners.srt, #285). ReadHeaderTimeout bounds the wait for an
+	// admitted connection's first payload and ReadTimeout each one after it —
+	// zero on the first takes the second, and zero on the second is no bound,
+	// which is net/http's reading of the same pair. IdleTimeout is gosrt's
+	// peer-idle timeout, reset by any packet at all; zero takes gosrt's own
+	// five seconds.
+	ReadHeaderTimeout time.Duration
+	ReadTimeout       time.Duration
+	IdleTimeout       time.Duration
+
 	// Clock paces the limiter. It is required, for NewLimiter's reason: a bound
 	// nobody can test is a comment.
 	Clock timing.Clock
@@ -960,6 +1027,9 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 	config := srt.DefaultConfig()
 	if options.Latency > 0 {
 		config.Latency = options.Latency
+	}
+	if options.IdleTimeout > 0 {
+		config.PeerIdleTimeout = options.IdleTimeout
 	}
 	// The door's key is not set on the listener's own config. A listener-mode
 	// connection's passphrase is per connection — the input it routes to may
@@ -1115,7 +1185,8 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	}
 
 	select {
-	case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held}:
+	case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held,
+		header: d.options.ReadHeaderTimeout, read: d.options.ReadTimeout}:
 		d.log.Info("an srt connection was routed to an input",
 			"peer", peer, "route", route.String(), "encrypted", request.IsEncrypted())
 	default:

@@ -121,6 +121,12 @@ type slateState struct {
 	// and the media for the position the clock is in has not arrived yet.
 	generated map[api.TrackID]int64
 
+	// lead is how far ahead of its position's start the ingest's media for each
+	// track decodes, measured on the sync sample that opened the last position
+	// it reached, and what a filled position's decode times are laid that far
+	// ahead by (see observeLead).
+	lead map[api.TrackID]int64
+
 	// fillable is the tracks the generator can fill under the open
 	// Configuration, asked once when it opens. api.SlateGenerator.Supports is
 	// answered from the codec and the parameter sets alone precisely so that
@@ -166,6 +172,7 @@ func newSlateState() slateState {
 		fills:     map[api.TrackID]*slateFill{},
 		produced:  map[api.TrackID]int64{},
 		generated: map[api.TrackID]int64{},
+		lead:      map[api.TrackID]int64{},
 		fillable:  map[api.TrackID]bool{},
 		covered:   map[api.TrackID]bool{},
 	}
@@ -459,7 +466,9 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	if sibling, has := s.current.derived[units[0].TrackID]; has {
 		s.current.writer.MarkFiller(sibling, segment)
 	}
+	lead := s.slate.lead[units[0].TrackID]
 	for _, unit := range units {
+		unit.DTS -= lead
 		err := s.deliver(timing.GridUnit{
 			Unit:    unit,
 			Grid:    grid,
@@ -485,6 +494,59 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 		s.options.Report.SegmentFilled(units[0].TrackID, segment)
 	}
 	return nil
+}
+
+// observeLead records how far ahead of its position's start a unit that opens one
+// decodes, for deliverFilled to lay the slate the same distance ahead (#297).
+//
+// A filled position has to sit on the decode timeline of the live positions
+// beside it, and a reordered feed's is not the grid's. On an arrival-snapped
+// anchor the IDR's *presentation* time is pinned to d·N and the IDR decodes the
+// reorder depth earlier, so the position's tfdt is d·N less that lead, while the
+// generator lays its frames PTS == DTS from d·N. At every hand-over from slate to
+// such a feed the two decode timelines overlapped by the lead — two frames at
+// libx264's defaults, 19,200 ticks at 25 fps — on every SRT encoder restart the
+// sender matrix ran with B-frames, since a closed connection fills at once; and
+// at the hand-over the other way they left the same span unfilled. Shifting the
+// slate's decode times by the lead gives its samples that lead as a constant
+// composition offset, which is legal for pictures that are never reordered and
+// leaves every presentation time where the generator put it.
+//
+// Measured on the live media rather than read off the SPS's declared reorder,
+// because the lead is a fact about the anchor as much as the stream: an
+// inherited timeline (ING-14) pins the fragment's decode time to d·N, so a
+// CMAF-Ingest feed with B-frames has no lead however much its SPS says it
+// reorders. Only a sync sample opening a position is read — a stray IDR inside
+// one says nothing about where the position starts — and a reading outside
+// [0, d) is not a lead and counts as none, which is what every track that does
+// not reorder measures anyway.
+//
+// What this does not reach is a position regenerated on read (internal/output's
+// filler.go): the log records no lead, so that copy is still laid PTS == DTS and
+// differs from the one the fill published by exactly this offset on a reordered
+// feed. That is the seam as it was before #297, confined to catch-up reads past
+// the hot tier, and closing it needs the lead on the timeline.
+func (s *Sink) observeLead(placed timing.GridUnit) {
+	if !placed.Unit.RandomAccess {
+		return
+	}
+	for _, track := range s.presentTracks() {
+		if track.id != placed.Unit.TrackID {
+			continue
+		}
+		timescale := track.timescaleOn(placed.Grid)
+		trackGrid, err := placed.Grid.Track(timescale)
+		if err != nil {
+			return
+		}
+		lead := trackGrid.PresentationStart(placed.Segment) -
+			placed.Anchor.GridTime(placed.Grid, placed.Unit.DTS, timescale)
+		if lead < 0 || lead >= trackGrid.SegmentDuration {
+			lead = 0
+		}
+		s.slate.lead[track.id] = lead
+		return
+	}
 }
 
 // fillFrom is the position a track's slate takes over at: the one after the last

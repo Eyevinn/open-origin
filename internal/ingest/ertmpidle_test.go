@@ -41,8 +41,8 @@ const ertmpIdleBound = 250 * time.Millisecond
 // A publisher that holds its connection open and stops sending is ended by the
 // door's idle deadline, and the branch learns of it as an ordinary loss.
 //
-// The wait is bounded well under any other clock in the path — the handshake
-// deadline is fifteen seconds and a channel's loss timeout is seconds — so a
+// The wait is bounded well under any other clock in the path — this rig sets no
+// handshake deadline and a channel's loss timeout is seconds — so a
 // build with no idle deadline does not merely take longer here, it never
 // finishes and fails on the bound.
 func TestAWedgedPublisherIsEndedByTheDoorsIdleDeadline(t *testing.T) {
@@ -76,9 +76,8 @@ func TestAWedgedPublisherIsEndedByTheDoorsIdleDeadline(t *testing.T) {
 	}
 	// A ceiling and not an equality: the deadline is re-armed per read, so the
 	// bound is measured from the last byte and not from the freeze. Two of them
-	// is generous on a loaded machine and still an order of magnitude below the
-	// fifteen-second handshake deadline, which is the other clock a build with
-	// no idle one could possibly have hit.
+	// is generous on a loaded machine, and this rig sets no handshake deadline,
+	// so a build with no idle one has no other clock to have hit.
 	if waited > 4*ertmpIdleBound {
 		t.Errorf("the door took %s to end a publisher frozen with a %s idle timeout", waited, ertmpIdleBound)
 	}

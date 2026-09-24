@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.in.address.transport: is required: an address's transport is declared, and the loader does not infer one from its other fields

@@ -1,0 +1,6 @@
+invalid configuration:
+  channels.news.inputs.cmaf.address.path: conflicting values ["/live/news"] and string (mismatched types list and string)
+  channels.news.inputs.rtmp.address.port: field not allowed
+  channels.news.inputs.rtp.address.streamid: field not allowed
+  channels.news.inputs.srt.address.latency: conflicting values 120 and time.Duration() (mismatched types int and string)
+  channels.news.inputs.udp.address.port: conflicting values "5000" and int (mismatched types string and int)

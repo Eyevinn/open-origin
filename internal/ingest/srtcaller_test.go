@@ -272,3 +272,80 @@ func TestAListenerInputReportsTheLatencyItsConnectionNegotiated(t *testing.T) {
 		t.Errorf("the listener input reported %s, want the door's %s", got, declared)
 	}
 }
+
+// encryptingPeer is an SRT listener that demands a key, the way a peer with a
+// passphrase does: an unencrypted request is rejected as unsecured and one
+// whose key opens is accepted. Every request's streamid is sent on the channel.
+func encryptingPeer(t *testing.T, passphrase string) (int, <-chan string) {
+	t.Helper()
+
+	listener, err := srt.Listen("srt", "127.0.0.1:0", srt.DefaultConfig())
+	if err != nil {
+		t.Fatalf("binding the encrypting peer: %v", err)
+	}
+	t.Cleanup(listener.Close)
+	streamIDs := make(chan string, 8)
+	go func() {
+		for {
+			request, err := listener.Accept2()
+			if err != nil {
+				return
+			}
+			streamIDs <- request.StreamId()
+			if !request.IsEncrypted() {
+				request.Reject(srt.REJ_UNSECURE)
+				continue
+			}
+			if err := request.SetPassphrase(passphrase); err != nil {
+				request.Reject(srt.REJ_BADSECRET)
+				continue
+			}
+			_, _ = request.Accept()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	number, _ := strconv.Atoi(port)
+	return number, streamIDs
+}
+
+// TestACallerDialsWithItsOwnKeyAndStreamID is what a caller's passphraseRef
+// and streamid are for (#281): the key the composition root resolved for the
+// route encrypts the dial, and the streamid is the one the peer reads.
+//
+// The unkeyed dial comes first and is the control: it is what a caller that
+// dropped its key would send, and the peer refusing it is what makes the keyed
+// dial's success a statement about the key.
+func TestACallerDialsWithItsOwnKeyAndStreamID(t *testing.T) {
+	const passphrase, streamID = "the-callers-own-pre-shared-key", "#!::r=ladder/hi,m=publish"
+
+	port, streamIDs := encryptingPeer(t, passphrase)
+	recorder := &recordingReporter{}
+	b := callerBranch(port, 0, recorder)
+	b.input.Address.StreamID = streamID
+
+	restore := InstallSRT(&SRTSettings{})
+	t.Cleanup(func() { InstallSRT(restore) })
+	if taken, err := dialSRTCaller(b); err == nil {
+		_ = taken.conn.Close()
+		t.Fatal("an encrypting peer admitted a dial with no key")
+	}
+	recorder.mu.Lock()
+	unkeyed := recorder.rejections["hi"][RejectedEncryption]
+	recorder.mu.Unlock()
+	if unkeyed != 1 {
+		t.Fatalf("the unkeyed dial counted %d %s rejections, want 1", unkeyed, RejectedEncryption)
+	}
+
+	InstallSRT(&SRTSettings{Passphrases: map[SRTRoute][]byte{routeOf(b): []byte(passphrase)}})
+	taken, err := dialSRTCaller(b)
+	if err != nil {
+		t.Fatalf("the caller's own key was refused: %v", err)
+	}
+	_ = taken.conn.Close()
+
+	for range 2 {
+		if got := <-streamIDs; got != streamID {
+			t.Errorf("the peer read the streamid %q, want the declared %q", got, streamID)
+		}
+	}
+}

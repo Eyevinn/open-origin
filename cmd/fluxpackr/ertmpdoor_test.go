@@ -1,13 +1,22 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bluenviron/gortmplib"
+	"github.com/bluenviron/gortmplib/pkg/codecs"
+
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/demux"
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
@@ -142,15 +151,22 @@ func TestAStreamKeyThatCannotBeReadFailsTheStart(t *testing.T) {
 
 // An input with no streamKeyRef of its own falls back to the door's, which is
 // what the schema says listeners.rtmp.streamKeyRef is for.
+//
+// It goes through the real loader, because until #285 the schema required the
+// input's key and this fallback was reachable only from a hand-built Config.
 func TestAnInputWithNoKeyOfItsOwnTakesTheDoors(t *testing.T) {
 	t.Setenv("FLUXPACKR_TEST_RTMP_DOOR_KEY", "the-door-wide-key")
 
-	cfg := ertmpConfig(t, func(cfg *config.Config) {
-		cfg.Listeners.RTMP.StreamKeyRef = &config.SecretRef{Env: "FLUXPACKR_TEST_RTMP_DOOR_KEY"}
-		input := cfg.Channels["ladder"].Inputs["hi"]
-		input.Address.StreamKeyRef = nil
-		cfg.Channels["ladder"].Inputs["hi"] = input
-	})
+	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
+listeners: rtmp: {port: 1935, streamKeyRef: env: "FLUXPACKR_TEST_RTMP_DOOR_KEY"}
+channels: ladder: inputs: hi: {
+	address: {transport: "ertmp", app: "ladder"}
+	tracks: [{name: "v1", kind: "video", bandwidth: 1_000_000}]
+}
+`)))
+	if err != nil {
+		t.Fatalf("loading a document whose only stream key is the door's: %v", err)
+	}
 
 	keys, err := ertmpKeys(cfg)
 	if err != nil {
@@ -167,6 +183,189 @@ func TestAnInputWithNoKeyOfItsOwnTakesTheDoors(t *testing.T) {
 			ingest.ERTMPKey{Channel: keys[0].Channel, Input: keys[0].Input, App: keys[0].App})
 	}
 }
+
+// listeners.rtmp.readHeaderTimeout is the door's handshake deadline, from the
+// document to the socket (#285): a peer that connects and says nothing is
+// closed at the document's number. Until #285 the deadline was a fifteen-second
+// constant and the field was carried into the effective document and read by
+// nothing.
+func TestTheRTMPDoorsHandshakeDeadlineIsTheDocumentsReadHeaderTimeout(t *testing.T) {
+	const header = 300 * time.Millisecond
+	cfg, err := config.Load(config.FromBytes("config.cue", []byte(
+		`listeners: rtmp: {port: 1935, readHeaderTimeout: "300ms"}`)))
+	if err != nil {
+		t.Fatalf("loading the document: %v", err)
+	}
+	accept, err := ertmpDoorFor(t, cfg)
+	if err != nil {
+		t.Fatalf("building the rtmp engine: %v", err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("binding a listener: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() { _ = accept(listener) }()
+
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("connecting to the door: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	began := time.Now()
+	_ = conn.SetReadDeadline(began.Add(3 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("a silent peer is still connected after %s; the document's readHeaderTimeout is %s",
+			time.Since(began), header)
+	}
+}
+
+// listeners.rtmp.idleTimeout is the door's patience with a publisher that has
+// stopped sending, from the document to the socket (#287). A copy that was
+// skipped leaves zero, no bound, which the live lanes see; a copy hard-coded to
+// the schema's five seconds passed every gate. So the document says one second
+// and a frozen publisher must be lost well before five.
+func TestTheRTMPDoorReapsAFrozenPublisherAtTheDocumentsIdleTimeout(t *testing.T) {
+	const idle = time.Second
+	t.Setenv("FLUXPACKR_TEST_RTMP_KEY", "the-key")
+	// A channel of its own per run: the route a branch registers lives in
+	// internal/ingest's package-level table and is withdrawn asynchronously.
+	channel := fmt.Sprintf("reaped%d", time.Now().UnixNano())
+	cfg, err := config.Load(config.FromBytes("config.cue", []byte(fmt.Sprintf(`
+listeners: rtmp: {port: 1935, idleTimeout: "1s"}
+channels: %[1]s: inputs: hi: {
+	address: {transport: "ertmp", app: "%[1]s", streamKeyRef: env: "FLUXPACKR_TEST_RTMP_KEY"}
+	tracks: [{name: "v1", kind: "video", bandwidth: 1_000_000}]
+}
+`, channel))))
+	if err != nil {
+		t.Fatalf("loading the document: %v", err)
+	}
+	accept, err := ertmpDoorFor(t, cfg)
+	if err != nil {
+		t.Fatalf("building the rtmp engine: %v", err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("binding a listener: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() { _ = accept(listener) }()
+
+	// The branch internal/channel would build, whose first dial registers the
+	// route the door hands the publish to.
+	units, events, err := ingest.Composite(ingest.CompositeOptions{
+		Channel: api.ChannelID(channel), Clock: timing.SystemClock{}, Heartbeat: time.Hour,
+		Inputs: []ingest.InputSpec{{
+			Name:    "hi",
+			Address: ingest.Address{Transport: ingest.TransportERTMP, App: channel},
+			Tracks:  []demux.TrackBinding{{ID: "v1", Kind: demux.KindVideo}},
+			Limits:  demux.DefaultLimits(), Timescale: ingest.ERTMPTimescale,
+		}},
+	})(t.Context())
+	if err != nil {
+		t.Fatalf("starting the branch: %v", err)
+	}
+
+	frozen := make(chan struct{})
+	publishAndFreeze(t, listener.Addr().String()+"/"+channel+"#the-key", frozen)
+	select {
+	case <-units:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no media arrived from the publisher")
+	}
+	close(frozen)
+	began := time.Now()
+	go func() {
+		for range units {
+		}
+	}()
+
+	deadline := time.After(3 * idle)
+	for {
+		select {
+		case event := <-events:
+			if event.Kind != api.SourceLost {
+				continue
+			}
+			if waited := time.Since(began); waited < idle/2 {
+				t.Errorf("a publisher frozen under a %s idleTimeout was lost after %s", idle, waited)
+			}
+			if event.Err == nil || !strings.Contains(event.Err.Error(), "idle timeout") {
+				t.Errorf("the frozen publisher was lost with %v, want the door's idle timeout", event.Err)
+			}
+			return
+		case <-deadline:
+			t.Fatalf("a publisher frozen for %s is still connected; the document's idleTimeout is %s", 3*idle, idle)
+		}
+	}
+}
+
+// publishAndFreeze publishes AVC to target until frozen is closed, then holds
+// the connection open and silent until the test ends. It retries the publish
+// while the door has no route for it yet: the branch registers one on its own
+// goroutine.
+func publishAndFreeze(t *testing.T, target string, frozen <-chan struct{}) {
+	t.Helper()
+	parsed, err := url.Parse("rtmp://" + target)
+	if err != nil {
+		t.Fatalf("parsing the publish target: %v", err)
+	}
+	released, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(released)
+		<-done
+	})
+	go func() {
+		defer close(done)
+		var client *gortmplib.Client
+		for attempt := 0; client == nil; attempt++ {
+			client = &gortmplib.Client{URL: parsed, Publish: true}
+			if err := client.Initialize(t.Context()); err != nil {
+				client = nil
+				if attempt == 50 {
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		defer client.Close()
+
+		video := &gortmplib.Track{Codec: &codecs.H264{SPS: testSPS, PPS: testPPS}}
+		writer := &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{video}}
+		if err := writer.Initialize(); err != nil {
+			return
+		}
+		for frame := 0; ; frame++ {
+			select {
+			case <-frozen:
+				<-released
+				return
+			default:
+			}
+			at := time.Duration(frame) * 40 * time.Millisecond
+			nal := append([]byte{0x41}, bytes.Repeat([]byte{byte(frame)}, 24)...)
+			if frame == 0 {
+				nal[0] = 0x65
+			}
+			if err := writer.WriteH264(video, at, at, [][]byte{nal}); err != nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+}
+
+// testSPS and testPPS are ffmpeg's own 320x240 libx264 parameter sets, copied
+// from internal/ingest's eRTMP fixtures: the door validates them, so a
+// synthetic set would be a refused publish.
+var (
+	testSPS = []byte{
+		0x67, 0x42, 0xc0, 0x0d, 0xda, 0x05, 0x07, 0xec, 0x04, 0x40, 0x00, 0x00,
+		0x03, 0x00, 0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x0a, 0xa8,
+	}
+	testPPS = []byte{0x68, 0xce, 0x0f, 0xc8}
+)
 
 // The keys are read from the live configuration, so a channel added by SIGHUP is
 // publishable without a restart. A table built once at bind would leave the

@@ -205,3 +205,36 @@ func TestTheStormLimitCountsRestartsInsideTheWindow(t *testing.T) {
 		t.Error("a fourth restart inside the window was allowed, but the limit is 3")
 	}
 }
+
+// TestTheDocumentsRestartPolicyIsTheOneTheTrackerRuns is node.restart's four
+// durations, from a loaded document to the delays and the storm point (#287).
+// Each is off its default (1s, 60s, 5m, 10m) and one step below reads it: the
+// first delay is base, the third is cap, a two-minute run resets the count under
+// a one-minute stableFor (at 5m it is the storm), and a failure six minutes on
+// finds the last one gone from a five-minute window (at 10m it waits twice base).
+func TestTheDocumentsRestartPolicyIsTheOneTheTrackerRuns(t *testing.T) {
+	clock := timing.NewScriptedClock(traceEpoch)
+	tracker := newRestarts(restartPolicyFrom(mustLoad(t,
+		`node: restart: {base: "3s", factor: 2, cap: "10s", stableFor: "1m", maxIn: 3, window: "5m"}`,
+	).Node.Restart), clock)
+
+	for i, want := range []time.Duration{3 * time.Second, 6 * time.Second, 10 * time.Second} {
+		if got, retry := tracker.failed(time.Time{}); !retry || got != want {
+			t.Fatalf("failure %d waits %v (retry %v), want %v", i+1, got, retry, want)
+		}
+		clock.Advance(time.Second)
+	}
+
+	ranSince := clock.Now()
+	clock.Advance(2 * time.Minute)
+	if got, retry := tracker.failed(ranSince); !retry || got != 3*time.Second {
+		t.Errorf("a failure after a 2m run waits %v (retry %v), want the base 3s: a 1m stableFor resets the count",
+			got, retry)
+	}
+
+	clock.Advance(6 * time.Minute)
+	if got, retry := tracker.failed(time.Time{}); !retry || got != 3*time.Second {
+		t.Errorf("a failure 6m after the last waits %v (retry %v), want the base 3s: a 5m window has let it go",
+			got, retry)
+	}
+}

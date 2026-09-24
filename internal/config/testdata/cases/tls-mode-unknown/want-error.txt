@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.public.tls.mode: invalid value "self-signed" (must be one of: "acme", "static")

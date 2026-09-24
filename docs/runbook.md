@@ -1295,6 +1295,14 @@ more than five seconds at a time is being reaped for being slow, and the answer 
 `idleTimeout` — each reaping costs that publisher a reconnect and the channel a re-anchor. `"0s"`
 switches the clock off entirely and restores the behaviour this door had before it existed.
 
+**Two more door clocks end a connection, and neither is counted in this family.** They arrive only
+as the error on `the input went away; rebinding`, and the outage as A2 or A5:
+
+| the loss reads | what happened | where to look |
+|---|---|---|
+| `… delivered no payload for the srt door's readTimeout of 30s` (or `readHeaderTimeout of 10s`) | a connected SRT encoder sent no media for that long — after its last payload, or ever since admission. On the default clocks its SRT stack was still alive, or the 5 s peer-idle timeout would have ended it first | the encoder's capture or its source, not the network. `"0s"` switches `readTimeout` off; raise it only for a sender that pauses its media on purpose |
+| `the publisher read nothing for the rtmp door's writeTimeout of …` | an eRTMP publisher stopped reading what the door sends it, the acknowledgements included. `writeTimeout` is `"0s"` (off) unless somebody set it | the publisher's process or its receive path |
+
 **What counts as one attempt is not the same at every door, and on CMAF-Ingest it changed in #249.**
 SRT and Enhanced RTMP carry a whole publish on one connection, so a connection and an attempt are
 the same thing there. CMAF-Ingest takes one request per track and, on the shape DASH-IF Interface 1
@@ -1326,6 +1334,12 @@ Both are answered 415 on CMAF-Ingest and drop the publish on eRTMP. The label is
 WARN line beside it carries what the label deliberately does not: the FourCC, the gate that caught it
 (`gate=connect` for a codec an eRTMP publisher declared, `gate=track` for one it sent), and the
 reader's own words for what it objected to.
+
+**`tracks` is the eRTMP door's third format refusal**: a publish offering a second video or a second
+audio stream. Enhanced RTMP multitrack is not built, so the publish is dropped, beside a WARN that
+names the kind and the FourCC. The fix is on the encoder: one video and one audio stream per
+publish. E-AC-3 cannot arrive on this door either, because the RTMP library this build uses has no
+E-AC-3; an encoder that must send it uses another transport.
 
 The eRTMP door spelled the first of these `fourcc` and the second `unsupported-codec` until #180 —
 which is to say `unsupported-codec` meant opposite things at the two doors, and a dashboard adding
@@ -1384,18 +1398,20 @@ curl -s localhost:8080/api/streams |
 
 The endpoint never carries a credential, so the output is safe to paste into a ticket: an SRT
 passphrase and an eRTMP stream key are secret references the node resolves for the door and are not
-part of what any input renders. The other cause is a
-channel that gave up: a `startPolicy: "strict"` channel whose publisher is not connected within the
-10 s start deadline **fails, closes its branch, and withdraws its route from the door** — after
-which every later publish on that key is refused `route` indefinitely, with no restart counter
-moving, while the door itself goes on accepting connections. That is the start-policy contract
-rather than a defect, and it is far more visible on a contribution door than on UDP, because a
-refusal that reads "no bound input is waiting on this routing pair" reads as a misconfiguration.
-Tell them apart by the channel: a channel in `STOPPED` with `no input at …  after 10s` in its log is
-the second case. The remedies are `startPolicy: "degraded"` for an encoder that reliably arrives
-late, or restarting the channel once the encoder is up. (The eRTMP door folds both causes into
-`route`; the SRT door separates `stopped` from `channel`, `input` and `transport`. Giving eRTMP a
-reason of its own is filed as #168.)
+part of what any input renders. The other cause is a channel that gave up: a `startPolicy: "strict"`
+channel whose publisher is not connected within the 10 s start deadline **fails, closes its branch,
+and withdraws its route from the door** — after which every later publish on that key is refused
+`route` indefinitely, with no restart counter moving, while the door itself goes on accepting
+connections. That is the start-policy contract rather than a defect, and it is far more visible on a
+contribution door than on UDP, because a refusal that reads "no bound input is waiting on this
+routing pair" reads as a misconfiguration. Tell them apart by the channel: a channel in `STOPPED`
+with `no input at …  after 10s` in its log is the second case. The remedies are declaring the
+channel's format, so that it goes on air on slate and keeps its route offered until the encoder
+arrives (user guide § 6.5), or restarting the channel once the encoder is up.
+`startPolicy: "degraded"` is not one: it opens a channel on which *some* declared tracks arrived,
+and one on which none did fails at the deadline under either policy. (The eRTMP door folds both causes into `route`;
+the SRT door separates `stopped` from `channel`, `input` and `transport`. Giving eRTMP a reason of
+its own is filed as #168.)
 
 ### Reading an SRT caller's rejected dials
 
@@ -1742,9 +1758,11 @@ HTTP/1.1 to every client that asked for h2.
 
 **`email` is not optional either, and the reason is not the obvious one.** It is the address the CA
 warns about expiry at, which is this alarm's out-of-band half — but it is *refused* rather than
-merely recommended because certmagic's synchronous obtain is an interactive one. An ACME account
-with no contact and no account in storage makes it prompt for an address on **stdin**, and a daemon
-that reads stdin at startup hangs under a supervisor on the one run that matters, its first.
+merely recommended because of what certmagic does without one. With no contact and no account in
+storage, its synchronous obtain prompts for an address on **stdin**. Under a supervisor stdin is
+closed, so the prompt reads end-of-file and certmagic carries on with an account that has **no
+contact at all**: the first start succeeds, and the CA has nowhere to send the expiry warning, which
+nothing on the node reports. Run from a terminal, the same prompt waits for someone to type.
 
 **Storage is not optional under `acme`, and the reason is a rate limit.** `tls.storage` is where the
 ACME account key and the issued certificate persist. A node without it writes both under whatever
@@ -1773,8 +1791,12 @@ listeners: public: {
 
 `domains` must be resolvable to this node and the challenge is HTTP-01 only, so the CA dials port 80;
 if something in front forwards 80 to a port an unprivileged process can take, name that port in
-`challengePort`. `directory` points the node at a different ACME directory — a staging endpoint while
-you work out a rate-limit budget, or a private CA. `storage` must be absolute, for the reason above.
+`challengePort`. `challenge` accepts only `"http-01"` and changes nothing: it records the one
+challenge the node answers, and TLS-ALPN is switched off whatever it says. `directory` points the
+node at a different ACME directory — a staging endpoint while you work out a rate-limit budget, or a
+private CA. A private CA whose root no public root signs also needs `trustedRoots`: an absolute path
+to a PEM bundle the node trusts when it talks to `directory`, and for nothing else. Unset is the
+platform's trust store. `storage` must be absolute, for the reason above.
 
 **A control listener with no `tls` block still assumes a trusted management network, or a
 TLS-terminating proxy in front of it.** That is a deployment requirement, not a nice-to-have:

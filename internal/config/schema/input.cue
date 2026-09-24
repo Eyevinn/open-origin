@@ -66,14 +66,18 @@ package schema
 	// and nothing about how the input is addressed.
 	transport: "udp" | "rtp"
 
-	// host is the unicast listen address or the multicast group.
+	// host is the unicast listen address or the multicast group, as an IP
+	// literal: the socket resolves no name, so the loader refuses one
+	// (checkRouting).
 	host: string
 
 	port: int & >=1 & <=65535
 
 	// interface names the interface the IGMP join happens on (ING-3). On a host
 	// with more than one route the default is usually the wrong one, so this is
-	// how an operator says which.
+	// how an operator says which. It belongs to a multicast group alone, and
+	// the loader refuses it on a unicast host (checkAddresses): a unicast input
+	// joins nothing, and host already names the address it receives on.
 	interface?: string
 
 	// allowSources is an optional SSM or ACL allowlist. Anyone on the segment can
@@ -104,7 +108,20 @@ package schema
 	// number an SRT deployment is actually tuned by, and 120 ms is the
 	// protocol's own default — about four times a typical contribution RTT,
 	// which is the rule of thumb the reference implementation documents.
-	latency: #Duration | *"120ms"
+	//
+	// The loader bounds it positive (see checkDurations): gosrt reads a zero
+	// as its own default, so "0s" would not mean what it says.
+	//
+	// It is a caller's alone, and defaulted only there. A listener-mode
+	// connection negotiates listeners.srt.latency, because gosrt's accept path
+	// has no per-connection setting, so the loader refuses one written on a
+	// listener input (checkRouting) rather than carrying a delay nothing applies
+	// — and a default here would put one in every listener input's effective
+	// document.
+	latency?: #Duration
+	if mode == "caller" {
+		latency: #Duration | *"120ms"
+	}
 
 	// streamid is the routing key a listener-mode connection presents, and the
 	// one a caller sends. It is free text on the wire and it is matched exactly:
@@ -151,7 +168,11 @@ package schema
 	// because a stream key is a bearer credential: whoever has it can publish
 	// to this channel. A literal here is a validation error whose message drops
 	// the value (OPS-5, and isSecretRef in load.go).
-	streamKeyRef: #SecretRef
+	//
+	// Absent takes listeners.rtmp.streamKeyRef, the door-wide key, and the
+	// loader refuses an input with neither (checkChannels): a publish no key
+	// could ever match is a channel nothing can feed.
+	streamKeyRef?: #SecretRef
 
 	// republish is what happens when a second publisher arrives with the same
 	// app and stream key while the first is live. "refuse" keeps the incumbent,

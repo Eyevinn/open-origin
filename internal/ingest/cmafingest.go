@@ -2192,10 +2192,11 @@ func (d *CMAFIngestDoor) Close() error {
 // session its POSTs deliver into.
 //
 // A path that overlaps one already attached is refused by name. internal/config
-// refuses overlapping paths *within* a channel (checkRouting) and cannot refuse
-// them across two channels, because a channel document is validated on its own —
-// so this is the gate that closes that hole, and it closes it at bind rather
-// than letting a fragment reach either of two inputs.
+// refuses overlapping paths in one document, across channels as well as within
+// one (checkRouting), and this is the same rule at the door: the floor under the
+// loader's, holding for whatever reaches attach whether or not a document check
+// ran first. It refuses at bind rather than letting a fragment reach either of
+// two inputs.
 func (d *CMAFIngestDoor) attach(b *branch, prefix string) (*cmafSession, error) {
 	tracks := make(map[string]api.TrackID, len(b.input.Tracks))
 	for _, track := range b.input.Tracks {

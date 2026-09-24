@@ -75,9 +75,9 @@ func TestANodeStartedFromAConfigFileServesAPastFillerSpan(t *testing.T) {
 	// right picture, so nothing downstream would report it — which is why it is
 	// asserted here rather than waited for.
 	//
-	// The count is timing.Grid's rule read off the file's two numbers: a 500 ms
-	// chunk at 25 fps is 12.5 frames and the grid floors it, so the segment's 50
-	// frames are cut 12 at a time and the last fragment is short. Any other
+	// The count is timing.Grid's rule read off the file's two numbers: a 1 s
+	// chunk at 25 fps is 25 frames, so the segment's 50 frames are two
+	// fragments, where the 500 ms default would cut five. Any other
 	// chunkDuration produces a different count.
 	cfg, _ := configs.Current()
 	declared := cfg.Channels[slateChannel]
@@ -111,6 +111,33 @@ func TestTheOriginRegeneratesWithTheChannelsOwnGenerator(t *testing.T) {
 	}
 	if got, want := source.Chunk, cfg.Channels[slateChannel].ChunkDuration.Duration(); got != want {
 		t.Errorf("the origin's chunk cadence = %s, want the channel's %s", got, want)
+	}
+}
+
+// TestTheAdvertisedWindowIsTheChannelsOwn is channels.<id>.window read back off
+// both documents serve's origin renders: the file's 2m, not the 60s default an
+// unwired lookup falls back to (C3-3 in the config coverage audit).
+//
+// Ten minutes into the span, so neither clamp binds: the Configuration's
+// handover is eight minutes behind the window's back edge, and a store with no
+// retention claims no floor. What is left is the window alone — a depth of
+// PT2M, and sixty two-second positions in the media playlist.
+func TestTheAdvertisedWindowIsTheChannelsOwn(t *testing.T) {
+	now := spanEpoch.Add(10 * time.Minute)
+	origin, err := newOrigin(store.NewMemory(store.Options{}), fillerSpanOn(t),
+		timing.NewScriptedClock(now), loadNode(t), channel.NewSlates(nil), nil, nil)
+	if err != nil {
+		t.Fatalf("newOrigin: %v", err)
+	}
+	nowMS := "?nowMS=" + strconv.FormatInt(now.UnixMilli(), 10)
+
+	mpd, _ := get(t, origin, "/channels/"+string(slateChannel)+"/dash/manifest.mpd"+nowMS)
+	if want := `timeShiftBufferDepth="PT2M"`; !bytes.Contains(mpd, []byte(want)) {
+		t.Errorf("the MPD does not advertise the file's window as %s:\n%s", want, mpd)
+	}
+	playlist, _ := get(t, origin, "/channels/"+string(slateChannel)+"/hls/v720.m3u8"+nowMS)
+	if got := bytes.Count(playlist, []byte("#EXTINF")); got != 60 {
+		t.Errorf("the media playlist lists %d positions, want the 60 a 2m window holds:\n%s", got, playlist)
 	}
 }
 

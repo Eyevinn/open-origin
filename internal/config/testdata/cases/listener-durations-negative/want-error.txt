@@ -1,0 +1,4 @@
+invalid configuration:
+  listeners.public.readHeaderTimeout: must be a positive duration, got -1s
+  listeners.control.readHeaderTimeout: must be a positive duration, got -1s
+  listeners.cmafIngest.readHeaderTimeout: must be a positive duration, got -1s

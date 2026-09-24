@@ -1,0 +1,3 @@
+invalid configuration:
+  channels.news.inputs.hi.address.interface: names "en0" for "10.0.0.9", which is not a multicast group: the interface is where the IGMP join happens, a unicast input joins nothing, and its host already names the address it receives on
+  channels.news.inputs.lo.address.interface: names "eth1" for "0.0.0.0", which is not a multicast group: the interface is where the IGMP join happens, a unicast input joins nothing, and its host already names the address it receives on

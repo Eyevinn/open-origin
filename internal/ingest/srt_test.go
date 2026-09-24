@@ -647,12 +647,10 @@ func TestTheInputsOwnKeyBeatsTheDoorsForItsOwnRoute(t *testing.T) {
 // and here it is a comparison this process makes before the connection is
 // accepted.
 //
-// It is driven through the registration rather than through a document, because
-// **no document can express it today**: the srt branch of #Address declares no
-// allowSources field, so CUE refuses one with "field not allowed" before the
-// loader is reached. Recorded in the progress file and routed to the
-// coordinator; the mechanism is here and tested so that the schema change, when
-// it is decided, lands against a working door.
+// It is driven through the registration, so it is the comparison alone. A
+// document can declare the list (internal/config's
+// TestAnSRTListenerInputMayNameItsPeers), and the path from a loaded document to
+// this refusal is TestAnSRTListenersDocumentedAllowlistRefusesAPeerItDoesNotName.
 func TestAPeerTheAllowlistDoesNotNameIsRefusedInAccept(t *testing.T) {
 	rig := newSRTRig(t, nil)
 

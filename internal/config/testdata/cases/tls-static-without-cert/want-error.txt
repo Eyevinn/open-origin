@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.public.tls.cert: is required when mode is "static": a listener with no certificate cannot complete a handshake

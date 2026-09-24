@@ -10,9 +10,9 @@
 // in, finds neither on the next deploy, and orders again. The rate limit is what
 // tells the operator, weeks after the document was written.
 //
-// email is the one that costs something at once, and not for the reason it
-// looks like: certmagic's synchronous obtain is interactive, so an account with
-// no contact makes the node prompt for an address on stdin instead of binding.
+// email is the one nothing else would notice: certmagic prompts for an address
+// on stdin, reads EOF as a blank answer, and carries on with an account the CA
+// has no contact for, so expiry and revocation notices go nowhere.
 listeners: public: tls: {
 	mode:      "acme"
 	challenge: "http-01"

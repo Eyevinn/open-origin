@@ -15,8 +15,9 @@ import (
 // showing up as a silently ignored setting in production.
 //
 // The fixture below must exercise every field in the schema, including the
-// optional postgres block and the optional control-auth tokenRef — a field
-// inside a block no fixture opens is a field this test cannot see.
+// optional postgres block, the optional control-auth tokenRef and both #TLS
+// branches — a field inside a block no fixture opens is a field this test
+// cannot see.
 
 const roundTripFixture = `
 listeners: {
@@ -27,6 +28,11 @@ listeners: {
 		readTimeout:       "9s"
 		writeTimeout:      "2s"
 		idleTimeout:       "45s"
+		tls: {
+			mode: "static"
+			cert: "/etc/fluxpackr/tls/cert.pem"
+			keyRef: file: "/run/secrets/fluxpackr-tls-key"
+		}
 	}
 	control: {
 		// Not 127.0.0.1: since #44 that is the built-in, and
@@ -43,6 +49,16 @@ listeners: {
 		auth: {
 			mode: "bearer"
 			tokenRef: env: "FLUXPACKR_CONTROL_TOKEN"
+		}
+		tls: {
+			mode:          "acme"
+			domains:       ["control.example.com"]
+			email:         "ops@example.com"
+			challenge:     "http-01"
+			storage:       "/var/lib/fluxpackr/acme"
+			directory:     "https://acme.example.com/directory"
+			challengePort: 5002
+			trustedRoots:  "/etc/fluxpackr/tls/acme-roots.pem"
 		}
 	}
 	drainTimeout: "17s"

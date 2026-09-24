@@ -1,0 +1,2 @@
+invalid configuration:
+  node.postgres.leaseTTL: must be a positive duration, got 0s

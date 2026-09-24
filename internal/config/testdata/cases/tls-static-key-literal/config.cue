@@ -6,10 +6,9 @@
 // value %s (must be one of: ...)" branch runs instead, and the value it
 // interpolates is the PEM below.
 //
-// The second line of the expectation is the acme branch of the disjunction
-// reporting why it did not match. It says nothing the first line does not, and
-// it is kept rather than filtered because filtering it would mean teaching
-// validationError which of a disjunction's branches an operator meant.
+// The acme branch's report of why it did not match — that mode is not "acme" —
+// is not in the expectation: the loader reports a #TLS block against the branch
+// its mode selects (#300, selectBranches).
 listeners: public: tls: {
 	mode: "static"
 	cert: "/etc/fluxpackr/tls/origin.pem"

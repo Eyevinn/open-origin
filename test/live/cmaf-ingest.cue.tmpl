@@ -19,15 +19,9 @@ listeners: {
 		host: "127.0.0.1"
 		port: @CMAF_INGEST_PORT@
 
-		// readTimeout is a deadline on the whole request and not on an idle
-		// read, and the lane is where that shows: a long-running chunked POST
-		// is read over the length of the stream, so a readTimeout of the
-		// pair's default would close a healthy encoder's connection
-		// mid-stream. Zero is no timeout, which is what a connection an
-		// encoder intends to hold open for hours needs. The door's own idle
-		// clock is sourceIdleTimeout, left at the schema's 8 s here: both of
-		// this lane's feeders deliver a fragment well inside that.
-		readTimeout: "0s"
+		// The door's own idle clock is sourceIdleTimeout, left at the schema's
+		// 8 s here: both of this lane's feeders deliver a fragment well inside
+		// that.
 		auth: mode: "none"
 	}
 }

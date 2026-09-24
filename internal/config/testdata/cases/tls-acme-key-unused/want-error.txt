@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.public.tls.keyRef: is not used when mode is "acme", which generates its own key: drop it, or set mode to "static"

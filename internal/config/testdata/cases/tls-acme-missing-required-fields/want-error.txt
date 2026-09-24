@@ -1,4 +1,4 @@
 invalid configuration:
   listeners.public.tls.domains: is required when mode is "acme": a certificate order with no names is an order for nothing
   listeners.public.tls.storage: is required when mode is "acme": a certificate that does not survive a restart is a rate-limited CA reissuing on every deploy
-  listeners.public.tls.email: is required when mode is "acme": it is where the CA warns about expiry, and a first start without it stops to ask for one
+  listeners.public.tls.email: is required when mode is "acme": without it the ACME account has no contact for expiry and revocation notices

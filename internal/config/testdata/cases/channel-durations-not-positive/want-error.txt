@@ -1,0 +1,4 @@
+invalid configuration:
+  channels.news.chunkDuration: must be a positive duration, got 0s
+  channels.news.window: must be a positive duration, got 0s
+  templates.slow.heartbeatInterval: must be a positive duration, got 0s

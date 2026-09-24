@@ -1253,6 +1253,7 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	}
 	if at, produced := s.slate.produced[track]; !produced || placed.Segment > at {
 		s.slate.produced[track] = placed.Segment
+		s.observeLead(placed)
 	}
 
 	if at, generated := s.slate.generated[track]; generated && placed.Segment <= at {

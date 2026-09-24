@@ -177,9 +177,9 @@ package schema
 	keyRef?: #SecretRef
 } | {
 	// mode is ACME: the node obtains and renews its own certificate for a
-	// directly-internet-facing origin (MON-8 (c)). The schema accepts it here
-	// and the loader refuses it until task #140 implements it — a document that
-	// asks for ACME must not start a node that silently serves plaintext.
+	// directly-internet-facing origin (MON-8 (c)). The loader requires domains,
+	// email and storage beside it (checkTLS), and internal/output obtains the
+	// certificate at bind.
 	mode: "acme"
 
 	// domains is the set of names to obtain a certificate for; an empty list is
@@ -253,17 +253,32 @@ package schema
 //     block is optional, and defaults.cue cannot default a field inside a block
 //     that may be absent — so an operator who declares a door writes a port and
 //     nothing else. The values are the delivery listener's, for the same
-//     reasons stated there. idleTimeout is the exception, and it is defaulted
-//     by each door below rather than here: on the RTMP door it is a clock on a
-//     publisher that has stopped sending, and five seconds is the right answer
-//     for that and the wrong one for an HTTP connection between requests (#236).
+//     reasons stated there. readTimeout and idleTimeout are the exceptions, and
+//     each door below defaults them rather than here: on the SRT and RTMP doors
+//     idleTimeout is a clock on a peer that has stopped sending, and five
+//     seconds is the right answer for that and the wrong one for an HTTP
+//     connection between requests (#236); on the CMAF-Ingest door readTimeout
+//     would cut a healthy chunked POST, so it defaults to "0s" there (#286), and
+//     on the RTMP door it is "0s" for the reason the second bullet gives.
 //     A default written here and narrowed there would be two defaults unifying
 //     to none, which CUE reports as an incomplete value on a field the operator
 //     never wrote.
 //   - Two of the three doors are not HTTP, and they read the timeouts as
 //     connection deadlines rather than as request ones. That is a deliberate
 //     reuse of one vocabulary: an operator who has learnt what readTimeout
-//     means on the origin has learnt what it means on a door.
+//     means on the origin has learnt what it means on a door. The mapping is
+//     the closest knob each transport has, and a timeout with no such knob is
+//     refused at load rather than carried (#285):
+//
+//	                     SRT                          RTMP
+//	readHeaderTimeout    the wait for the first       connect, publish and the
+//	                     payload after the handshake  routing decision
+//	readTimeout          each payload after it        refused: idleTimeout is
+//	                                                  already the read deadline
+//	writeTimeout         refused: the door writes     each write once published
+//	                     nothing to a peer
+//	idleTimeout          the protocol's peer-idle     each read once published
+//	                     timeout
 #IngestDoor: {
 	#Listener
 
@@ -272,11 +287,11 @@ package schema
 	host: string | *""
 
 	readHeaderTimeout: #Duration | *"10s"
-	readTimeout:       #Duration | *"30s"
 	writeTimeout:      #Duration | *"0s"
 
-	// idleTimeout carries no default here; each door below sets its own. See
-	// the second bullet above.
+	// readTimeout and idleTimeout carry no default here; each door below sets
+	// its own. See the first bullet above.
+	readTimeout: #Duration
 	idleTimeout: #Duration
 
 	// limits are this door's own bounds (ING-12, m3-contribution AD-9). Per
@@ -349,16 +364,30 @@ package schema
 	// a listener door and a caller input should not have to learn that the
 	// word means two things. Which one applies is which direction the
 	// connection went — a caller-mode input dials with its address's value,
-	// and everything arriving here takes this one. 120 ms is the protocol's
-	// own default.
+	// and everything arriving here takes this one, which is why the loader
+	// refuses a latency written on a listener-mode input: gosrt negotiates a
+	// connection's delay from the listener's own config, and its accept path
+	// has no per-connection setting (#285). 120 ms is the protocol's own
+	// default, and the loader bounds it positive for the reason
+	// #Address.latency gives.
 	latency: #Duration | *"120ms"
 
-	// idleTimeout is the delivery listener's value and this door reads nothing
-	// off it, because SRT carries its own: gosrt drops a peer after five seconds
-	// of silence, a deadline any packet resets — keepalives included — so a
-	// frozen encoder is already ended here without this node deciding anything
-	// (#236). It is defaulted so that a door declaring only a port still renders.
-	idleTimeout: #Duration | *"120s"
+	// readTimeout is how long an admitted connection may go without delivering
+	// a payload, re-armed on every one. It is not idleTimeout's clock: the
+	// peer-idle timeout is reset by *any* packet, and a live SRT peer sends
+	// acknowledgements and keepalives whether or not it has media, so an
+	// encoder whose capture has stalled keeps its connection alive through it
+	// indefinitely. This is the clock that ends that one. "0s" switches it off.
+	readTimeout: #Duration | *"30s"
+
+	// idleTimeout is gosrt's peer-idle timeout: how long this door waits on a
+	// peer that has sent nothing at all — not a payload, not a keepalive —
+	// before it drops the connection. That is a peer whose process has frozen or
+	// whose path has gone, and the default is gosrt's own five seconds, which is
+	// the number the RTMP door's idleTimeout deliberately matches (#236). The
+	// loader bounds it positive: gosrt arms it as a timer with no check, so
+	// "0s" would drop every connection the instant it was made.
+	idleTimeout: #Duration | *"5s"
 }
 
 // #RTMPListener is the Enhanced RTMP door (ING-5): a TCP socket this node
@@ -376,6 +405,12 @@ package schema
 	// #Address.streamKeyRef, which is the finer-grained answer and the one a
 	// multi-tenant node wants.
 	streamKeyRef?: #SecretRef
+
+	// readTimeout is "0s" and the loader refuses any other value (#285). A TCP
+	// connection has one read deadline, and idleTimeout below is it — re-armed
+	// on every read — so a second value would either never fire or silently
+	// replace the one an operator tunes.
+	readTimeout: #Duration | *"0s"
 
 	// idleTimeout is how long an admitted publisher may deliver nothing before
 	// this door closes its connection (#236). It is the clock the other two
@@ -418,7 +453,7 @@ package schema
 // on the delivery origin — with the one exception writeTimeout already
 // documents: a long-running POST is read over the length of the stream, so
 // readTimeout on this door bounds a connection an encoder intends to hold open
-// for hours, and on this door it belongs at "0s".
+// for hours, and on this door it defaults to "0s" (#286).
 //
 // **Three of this door's timeouts sound alike and none of them is the other,
 // so they are set out together once.** The first two are http.Server's and are
@@ -427,7 +462,7 @@ package schema
 //	readTimeout        one request, measured from the instant it starts. On
 //	                   this door a healthy chunked POST lasts as long as the
 //	                   programme, so a positive value cuts a healthy encoder on
-//	                   a timer (#237). Leave it at "0s".
+//	                   a timer (#237). It defaults to "0s"; leave it there.
 //	idleTimeout        the gap between two requests on a kept-alive connection,
 //	                   which is what a per-fragment encoder has between its
 //	                   objects. It closes a connection nobody is using; it says
@@ -439,6 +474,10 @@ package schema
 //	                   actually wanted.
 #CMAFIngestListener: {
 	#IngestDoor
+
+	// readTimeout is "0s" for the reason set out above: any positive value
+	// cuts a healthy chunked POST on a timer (#237, #286).
+	readTimeout: #Duration | *"0s"
 
 	// sourceIdleTimeout is how long a bound input may deliver nothing before
 	// this door reports it gone. "0s" leaves the door with no clock of its own,

@@ -163,7 +163,7 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 	}
 
 	if ip.IsMulticast() {
-		if err := join(conn, ip, address); err != nil {
+		if err := join(ipv4.NewPacketConn(conn), ip, address); err != nil {
 			_ = conn.Close()
 			return nil, err
 		}
@@ -171,8 +171,15 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 	return conn, nil
 }
 
+// groupJoiner is the half of *ipv4.PacketConn a join calls, named so a test can
+// see which join was asked for and on which interface.
+type groupJoiner interface {
+	JoinGroup(ifi *net.Interface, group net.Addr) error
+	JoinSourceSpecificGroup(ifi *net.Interface, group, source net.Addr) error
+}
+
 // join performs the IGMP join, source-specific when the operator named sources.
-func join(conn *net.UDPConn, group net.IP, address Address) error {
+func join(packets groupJoiner, group net.IP, address Address) error {
 	var iface *net.Interface
 	if address.Interface != "" {
 		found, err := net.InterfaceByName(address.Interface)
@@ -182,7 +189,6 @@ func join(conn *net.UDPConn, group net.IP, address Address) error {
 		iface = found
 	}
 
-	packets := ipv4.NewPacketConn(conn)
 	if len(address.AllowSources) == 0 {
 		if err := packets.JoinGroup(iface, &net.UDPAddr{IP: group}); err != nil {
 			return fmt.Errorf("ingest: joining %s: %w", address, err)

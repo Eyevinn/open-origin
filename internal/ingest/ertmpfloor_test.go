@@ -507,8 +507,10 @@ type ertmpFeed struct {
 	frames int
 	stepMS int
 
-	// audio sends one AAC frame per video frame when true.
+	// audio sends one AAC frame per video frame when true, or this AC-3
+	// syncframe when ac3 is set.
 	audio bool
+	ac3   []byte
 
 	// sps and pps open the publish. A second pair in changeTo is sent as a
 	// mid-stream sequence header at frame changeAt.
@@ -567,6 +569,9 @@ func publishERTMPTLS(
 	var audio *gortmplib.Track
 	if feed.audio {
 		audio = &gortmplib.Track{Codec: &codecs.MPEG4Audio{Config: ertmpTestASC()}}
+		if feed.ac3 != nil {
+			audio = &gortmplib.Track{Codec: &codecs.AC3{SampleRate: 48000, ChannelCount: 2}}
+		}
 		tracks = append(tracks, audio)
 	}
 
@@ -597,7 +602,11 @@ func publishERTMPTLS(
 		if err := writer.WriteH264(video, at, at, au); err != nil {
 			return err
 		}
-		if audio != nil {
+		if audio != nil && feed.ac3 != nil {
+			if err := writer.WriteAC3(audio, at, feed.ac3); err != nil {
+				return err
+			}
+		} else if audio != nil {
 			if err := writer.WriteMPEG4Audio(audio, at, bytes.Repeat([]byte{0x21}, 16)); err != nil {
 				return err
 			}

@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.news.inputs.main.address.streamKeyRef: is absent and listeners.rtmp declares no streamKeyRef either, so no publish could ever match this input: declare a key here, or a door-wide one

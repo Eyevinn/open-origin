@@ -1,0 +1,6 @@
+invalid configuration:
+  channels.news.inputs.main.tracks.0.name: invalid value "" (out of bound !="")
+  channels.news.inputs.main.tracks.1.kind: invalid value "subtitle" (must be one of: "audio", "video")
+  channels.news.inputs.main.tracks.2.bandwidth: invalid value 0 (out of bound >0)
+  channels.news.inputs.main.tracks.3.pid: invalid value 8192 (out of bound <=8191)
+  channels.news.inputs.main.tracks.4.channels: invalid value 6 (out of bound <=2)

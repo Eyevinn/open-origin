@@ -1,0 +1,8 @@
+invalid configuration:
+  listeners.drainTimeout: must be a positive duration, got 0s
+  listeners.public.readHeaderTimeout: must be a positive duration, got 0s
+  listeners.control.readHeaderTimeout: must be a positive duration, got 0s
+  listeners.srt.readHeaderTimeout: must be a positive duration, got 0s
+  listeners.srt.idleTimeout: must be a positive duration, got 0s
+  listeners.rtmp.readHeaderTimeout: must be a positive duration, got 0s
+  listeners.cmafIngest.readHeaderTimeout: must be a positive duration, got 0s

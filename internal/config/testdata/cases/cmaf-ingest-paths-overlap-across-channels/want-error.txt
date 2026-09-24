@@ -1,0 +1,2 @@
+invalid configuration:
+  channels.sports.inputs.main.address.path: "/live/ch1" and channels.news.inputs.main's "/live" are prefixes of one another: CMAF-Ingest appends the track and the fragment to the declared path, so the match is a prefix match and a fragment could reach either input

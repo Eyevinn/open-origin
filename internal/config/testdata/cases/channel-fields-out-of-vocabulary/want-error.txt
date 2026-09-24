@@ -1,0 +1,4 @@
+invalid configuration:
+  channels.news.frameRate: invalid value "29.97" (out of bound =~"^[1-9][0-9]*(/[1-9][0-9]*)?$")
+  channels.news.startPolicy: invalid value "lenient" (must be one of: "degraded", "strict")
+  channels.news.switchBack: invalid value "automatic" (must be one of: "manual", "preferred")

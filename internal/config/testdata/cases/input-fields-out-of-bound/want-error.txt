@@ -1,0 +1,6 @@
+invalid configuration:
+  channels.news.inputs.empty.tracks: must have at least one entry
+  channels.news.inputs.odd.role: invalid value "backup" (must be one of: "active", "standby")
+  channels.news.inputs.rtmp.address.republish: invalid value "steal" (must be one of: "refuse", "replace")
+  channels.news.inputs.srt.address.mode: invalid value "rendezvous" (must be one of: "caller", "listener")
+  channels.news.inputs.wide.address.port: invalid value 70000 (out of bound <=65535)

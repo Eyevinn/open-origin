@@ -1,0 +1,5 @@
+invalid configuration:
+  listeners.srt.writeTimeout: is 1s, but this door writes nothing to a peer for it to bound: leave it at "0s"
+  listeners.srt.readTimeout: must not be negative, got -1s: use "0s" to switch this door's payload clock off
+  listeners.rtmp.readTimeout: is 30s, but this door's read deadline is idleTimeout: set that, and leave this at "0s"
+  listeners.rtmp.writeTimeout: must not be negative, got -1s: use "0s" for no write deadline

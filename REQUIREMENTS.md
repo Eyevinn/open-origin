@@ -47,7 +47,7 @@ fluxpackr treats all contribution input as hostile and is operated as an always-
 | ING-2 | P0 | Ingest MPEG-2 TS over **RTP** (PT=33 MP2T, 90 kHz clock per **RFC 3551**; RFC 2250 historical). Strip the 12-byte fixed RTP header **in-house** (RTP is simple — no pion dependency), use RTP sequence numbers for loss/reorder detection before TS demux. | in-house RTP + Comcast/gots |
 | ING-3 | P0 | **Multicast** UDP/RTP: IGMP join on a configurable interface (`golang.org/x/net/ipv4`), SO_REUSEPORT (go-reuseport). Optional source allowlist (SSM / ACL) — anyone on the segment can inject (see ING-12). | x/net/ipv4 |
 | ING-4 | P1 | **SRT** listener (and caller) ingest: configurable latency, AES passphrase, `streamid` routing, TSBPD/TLPKTDROP; live-CC profile. `streamid` validated; connection rate-limit + optional allowlist. | **Eyevinn/gosrt** (default, pure-Go); haivision/srtgo behind build tag |
-| ING-5 | P1 | **Enhanced RTMP (E-RTMP v2)** ingest: multitrack, FourCC signaling. Video HEVC/AV1/VP9/AVC. Audio: AAC always; the **extended audio codec set (Opus/FLAC/AC-3/E-AC-3) is gated on what the chosen library actually demuxes AND what PKG can package** — do not advertise an ingest codec fluxpackr cannot carry into a CMAF audio track (see Open Questions). | **bluenviron/gortmplib + mediacommon** (legacy yutopp/go-rtmp only as reference) |
+| ING-5 | P1 | **Enhanced RTMP (E-RTMP v2)** ingest: multitrack, FourCC signaling. Video HEVC/AV1/VP9/AVC. Audio: AAC always; the **extended audio codec set (Opus/FLAC/AC-3/E-AC-3) is gated on what the chosen library actually demuxes AND what PKG can package** — do not advertise an ingest codec fluxpackr cannot carry into a CMAF audio track (settled 2026-09-09; see the ING-5 note under this table). | **bluenviron/gortmplib + mediacommon** (legacy yutopp/go-rtmp only as reference) |
 | ING-6 | P1 | Per-source **jitter buffer / reorder window** with bounded latency; surface arrival timestamps separately from media decode times (carried in `MediaUnit`, MEDIA-1). | new (dash24_7 RTMP unwrap pattern) |
 | ING-7 | P2 | RTP loss handling beyond reorder: gap reporting metrics; optional **SMPTE 2022-1/-7 FEC** module (no Go lib exists — build in-house above the in-house RTP layer). SMPTE 2022-7 hitless merge is also the recommended **input-redundancy** mechanism (see ING-13). | new |
 | ING-8 | P1 | Pluggable **IngestSource interface** so all transports normalize into one internal media model (publisher → bounded per-consumer queues, MediaMTX fan-out pattern). Must expose an **Events/error channel** (connection loss/reconnect/republish/discontinuity), not only a startup error (MEDIA-2). | new (MediaMTX architecture) |
@@ -57,6 +57,108 @@ fluxpackr treats all contribution input as hostile and is operated as an always-
 | ING-12 | P0 | **Hostile-input hardening**: all ingest/demux paths treat input as adversarial — bounded allocations on every length field (PMT `section_length`, PES lengths, descriptor loops), guard against CC-counter bombs / PID floods / PES-length lies; per-source packet/connection rate limits; SRT `streamid` and RTP/multicast source validation. A malformed packet MUST NOT panic the process (per-channel recover boundary, NFR-4) and MUST NOT amplify memory. CI fuzzes PMT/PES/RTP/SRT/eRTMP depacketizers (continuous, native Go fuzzing). | new |
 | ING-13 | P1 | **Input redundancy**: a channel MAY bind ≥2 sources (hot/standby or hot/hot) for one piece of content with automatic failover on loss/degradation, no segment-grid disruption. SMPTE 2022-7 seamless hitless merge (ING-7) is the preferred hot/hot mode; hot/standby uses the input-loss detector (GEN-7). | new |
 | ING-14 | P1 | **DASH-IF CMAF-Ingest** source (Interface 1: POST of fragmented CMAF): accept an already-segmented, already-timelined feed. The encoder owns the timeline, so `tfdt` is inherited verbatim → a **deterministic (Tier-1) timing anchor** with no framerate estimation and no IDR-alignment work; the cleanest path to byte-identical multi-node (ADR-0002). All boxes bounds-checked as hostile input (ING-12). | new (DASH-IF Live Media Ingest) |
+
+#### Where the build departs from an ING row
+
+Nine rows above read as supported where the build deliberately does something
+else. None of them is a defect: each is a design choice or a library fact the
+row does not reflect, and until #291 each was recorded only in code comments and
+in `docs/internal/`, which records deviations and does not legislate them. A
+note says what the row says, what is built, and where that is decided. The row
+itself is left as written.
+
+**ING-3.** The row names go-reuseport for SO_REUSEPORT. The build sets
+SO_REUSEADDR and SO_REUSEPORT itself, with two `setsockopt` calls through
+`golang.org/x/sys/unix`; the IGMP join, its interface and the SSM allowlist are
+as the row says. Decided in `setReusePort` (`internal/ingest/reuseport_unix.go`):
+a module whose whole content is one function is a larger supply chain than its
+code.
+
+**ING-4.** The row names Eyevinn/gosrt, with haivision/srtgo behind a build
+tag, and lists TSBPD, TLPKTDROP and the live-CC profile among what the ingest
+sets. The build uses `datarhei/gosrt` v0.11.0, and has no srtgo path and no
+build tag. TSBPD, TLPKTDROP and live congestion control are not settings either:
+gosrt's `Config.Validate` forces them on every `Listen` and `Dial`, so `latency`
+is the only SRT timing number an operator sets. Decided in `go.mod`, with the
+library surface pinned by `internal/ingest/srtfloor_test.go` and the name
+corrected in `docs/internal/reuse-risks.md` R-4. The Reuse Matrix's SRT row and
+NFR-9's srtgo clause describe the same unbuilt path.
+
+**ING-5.** The row asks for multitrack, AV1 and VP9 video, and an extended
+audio set gated on what the library demuxes and PKG packages. The build binds
+one video and one audio track per publish: a second track of a kind is refused
+as `tracks`, and of a multitrack sequence start only track 0 is read. Video is
+AVC or HEVC and audio is AAC or AC-3. AV1, VP9, Opus and FLAC are refused by
+name as `unsupported-codec`, at the connect-time FourCC list and again on air;
+E-AC-3 cannot arrive, because gortmplib v1.0.2 has no codec for it. Decided in
+`refusedFourCCs` and `ertmpProducer.bind` (`internal/ingest/ertmp.go`), under
+the 2026-09-09 M3 decision recorded in
+`docs/internal/m3-contribution-verification.md` ("Deviations from
+`REQUIREMENTS.md`"). That decision is where the row's codec question is settled.
+
+**ING-6.** The row asks for a per-source jitter buffer with bounded latency. The
+build has one reorder window, on RTP only: 16 datagrams per session, released
+when the gap closes or the window fills, with no timer, so its bound is a packet
+count and not a time. Plain UDP has no sequence number and no window. SRT's
+reordering is gosrt's TSBPD, bounded by the input's `latency`. Enhanced RTMP and
+CMAF-Ingest rely on TCP's ordering and hold none. Arrival time is carried apart
+from media time as `MediaUnit.ArrivalTS`, as the row asks. Decided on
+`rtpReader` (`internal/ingest/rtp.go`) and `defaultWindow`
+(`internal/ingest/reorder.go`), with the no-window posture stated on `udpReader`
+(`udp.go`) and in the header of `srt.go`.
+
+**ING-8.** The row asks for bounded per-consumer queues on the MediaMTX fan-out
+pattern, and an Events channel that reports discontinuity. The build has one
+consumer and no fan-out: each input's branch forwards to the composite over an
+unbuffered channel, and the composite forwards to the channel over another. The
+`api.IngestSource` seam and its `Events()` channel are as the row says, but a
+discontinuity travels on the media as `MediaUnit.Discontinuity` and is not an
+event kind. Decided in `Composite` and `newBranch`
+(`internal/ingest/composite.go`) and in the frozen `SourceEventKind` set
+(`pkg/api/ingest.go`).
+
+**ING-11.** The row says the ingest read never blocks indefinitely. The
+drop-with-gap-accounting half is built: the RTP window, and SRT's TLPKTDROP
+counted from gosrt's statistics. The never-blocks half is not. A branch reads,
+demuxes and forwards in one goroutine and blocks on the forward, because NFR-3
+makes demux→packager must-not-drop; a stalled packager therefore stalls the
+socket read, and on a datagram transport what the kernel then drops is not
+counted. Decided in `branch.produce` and `merge`
+(`internal/ingest/composite.go`).
+
+**ING-12.** The row asks for per-source packet and connection rate limits, RTP
+and multicast source validation, fuzzing of the SRT depacketizer, and a guard
+against CC-counter bombs. Rate limits exist only at the three doors (SRT,
+Enhanced RTMP, CMAF-Ingest), through the shared `Limiter`; a UDP or RTP input
+has none. Source validation is the multicast SSM join: a unicast UDP or RTP
+input has no source filter, and the loader refuses `allowSources` on one. The
+SRT depacketizer is gosrt's, and the SRT fuzz target covers only the `streamid`
+parser. There is no dedicated CC-bomb guard; continuity state is one entry per
+PID, so the 13-bit PID space bounds it. Decided in `internal/ingest/limits.go`,
+`checkAddresses` (`internal/config/load.go`) and `FuzzParseStreamID`
+(`internal/ingest/srt_test.go`); the continuity state is `Session.continuity`
+(`internal/demux/session.go`).
+
+**ING-13.** The row asks for failover on loss or degradation, and allows
+hot/hot. The build fails over when a leg is without input, because the
+transport reports it lost or its gap outlives the channel's loss timeout, and on
+nothing that degrades a leg while it still delivers. Redundancy is hot/standby
+only: `role` is `active` or `standby`, and neither hot/hot nor the SMPTE 2022-7
+merge (ING-7) is built. Decided in `arbiter.reassess`
+(`internal/ingest/redundancy.go`) and `Detector.Down`
+(`internal/loss/detector.go`); the hot/standby scope is recorded in
+`docs/internal/m3-contribution-verification.md` ("What this epic leaves open").
+
+**ING-14.** The row has `tfdt` inherited verbatim and no IDR-alignment work. The
+build inherits the anchor only on a channel that declares `anchorSource:
+"cmaf-ingest-tfdt"`; the default, `arrival-time`, anchors a CMAF-Ingest channel
+on arrival like any other. On the inherited anchor the door does alignment work
+the row says is not needed: it refuses a video fragment whose boundary is not a
+multiple of the segment duration (`off-grid`) or whose first sample is not a
+sync sample (`not-sync-start`), because on that path nothing downstream checks
+either. Decided in the `anchorSource` default
+(`internal/config/schema/channel.cue`) and in the header of
+`internal/ingest/cmafingest.go`.
 
 ### Demux & Elementary Streams (DEMUX)
 

@@ -273,6 +273,31 @@ func TestReadyzFailsOnTheBoundAsTheClockMoves(t *testing.T) {
 	}
 }
 
+// TestReadyzHoldsTheBoundTheDocumentDeclares is the transition above at an
+// operator's bound rather than the built-in one (#287): under a loaded
+// freshnessBound of 30s a channel twenty seconds off the grid is still ready,
+// which the 10s default would already have answered 503.
+func TestReadyzHoldsTheBoundTheDocumentDeclares(t *testing.T) {
+	handler, deps := control(t, func(sources ...config.Source) (*config.Config, error) {
+		return config.Load(append(sources,
+			config.FromBytes("config.cue", []byte("readiness: freshnessBound: \"30s\"\n")))...)
+	}, scripted{{ID: "ch-a", Lifecycle: hub.LifecycleRunning, Since: stateEpoch}})
+	producing(deps, "ch-a", ChannelLive, map[api.TrackID]time.Duration{"v1080": 0})
+
+	deps.Clock.Advance(20 * time.Second)
+	if got, body := readyz(t, handler); got != http.StatusOK {
+		t.Errorf("/readyz 20s after the last segment under a 30s bound = %d, want %d: %s",
+			got, http.StatusOK, body)
+	}
+
+	deps.Clock.Advance(10*time.Second + time.Millisecond)
+	if got, body := readyz(t, handler); got != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "bound 30s") {
+		t.Errorf("/readyz past a 30s bound = %d, want %d naming the bound: %s",
+			got, http.StatusServiceUnavailable, body)
+	}
+}
+
 // TestReadyzIgnoresRejectedChannels: a channel refused for shard ownership —
 // normal under HA — or for capacity — an operator sizing error — is not this
 // node's to run. Holding readiness down for it would take a healthy node out of

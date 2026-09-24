@@ -172,9 +172,13 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, validationError(err)
 	}
 
+	if err := checkTransportsDeclared(document); err != nil {
+		return nil, err
+	}
+
 	unified := schema.Unify(document)
 	if err := unified.Validate(cue.Concrete(true)); err != nil {
-		return nil, validationError(err)
+		return nil, validationError(selectBranches(schema, document, err))
 	}
 
 	cfg := &Config{}
@@ -198,6 +202,9 @@ func Load(sources ...Source) (*Config, error) {
 		return nil, err
 	}
 	if err := checkChannels(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkListenerLatencies(cfg, unified); err != nil {
 		return nil, err
 	}
 
@@ -432,6 +439,12 @@ func validationError(err error) *Error {
 			// follow it; the branches say everything it does.
 			continue
 		}
+		if msg == emptyList {
+			// [_, ...] is how the schema says a list may not be empty (tracks,
+			// domains), and CUE reports an empty one as a length mismatch with
+			// that one-element pattern.
+			msg = "must have at least one entry"
+		}
 		elements := trimRoot(ce.Path())
 		path := strings.Join(elements, ".")
 		if path == "" {
@@ -473,10 +486,77 @@ func validationError(err error) *Error {
 	return out
 }
 
+// discriminators are the fields the schema's discriminated disjunctions are
+// selected by: #Address's transport and #TLS's mode.
+var discriminators = []string{"transport", "mode"}
+
+// selectBranches reports a failed #Address or #TLS block against the one branch
+// its discriminator selects, rather than against the disjunction it is written
+// as (#300).
+//
+// CUE reports why every branch of a failed disjunction failed. The branch the
+// operator meant fails on the field that is wrong and every other branch fails
+// on the discriminator, so a bad field in an eRTMP address also read as
+// transport "ertmp" being none of the other transports — and when the bad field
+// was itself an enum, such as republish, the line naming it was dropped
+// altogether. Validating the block against the selected branch alone names that
+// field and nothing else. A block whose discriminator no branch accepts, or
+// whose branch validates alone, keeps CUE's own report.
+func selectBranches(schema, document cue.Value, err error) error {
+	var out cueerrors.Error
+	reported := make(map[string]bool)
+	for _, ce := range cueerrors.Errors(err) {
+		block, errs := branchErrors(schema, document, trimRoot(ce.Path()))
+		switch {
+		case len(errs) == 0:
+			out = cueerrors.Append(out, ce)
+		case !reported[block]:
+			reported[block] = true
+			for _, e := range errs {
+				out = cueerrors.Append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// branchErrors finds the discriminated block path lies in, and returns its
+// errors against the one branch its discriminator selects. It returns none when
+// there is no such block.
+func branchErrors(schema, document cue.Value, path []string) (string, []cueerrors.Error) {
+	for i, element := range path {
+		schema = schema.LookupPath(cue.MakePath(cue.Str(element).Optional()))
+		op, branches := cue.Dereference(schema).Expr()
+		if op != cue.OrOp {
+			continue
+		}
+		at := cue.ParsePath(strings.Join(path[:i+1], "."))
+		for _, discriminator := range discriminators {
+			value := document.LookupPath(at).LookupPath(cue.ParsePath(discriminator))
+			var selected []cue.Value
+			for _, branch := range branches {
+				field := branch.LookupPath(cue.ParsePath(discriminator))
+				if value.Exists() && field.Exists() && field.Unify(value).Err() == nil {
+					selected = append(selected, branch)
+				}
+			}
+			if len(selected) == 1 {
+				// Filled in place, so each error keeps the path it has in the
+				// document.
+				err := document.FillPath(at, selected[0]).LookupPath(at).Validate(cue.Concrete(true))
+				return at.String(), cueerrors.Errors(err)
+			}
+		}
+	}
+	return "", nil
+}
+
 func errorMessage(err cueerrors.Error) string {
 	format, args := err.Msg()
 	return fmt.Sprintf(format, args...)
 }
+
+const emptyList = "incompatible list lengths (0 and 1)"
 
 func isDisjunctionHeader(msg string) bool {
 	return strings.HasSuffix(msg, "in empty disjunction:")
@@ -565,18 +645,28 @@ func trimRoot(p []string) []string {
 	return p
 }
 
-// checkDurations bounds every duration field the schema declares: each one must
-// be positive, and the loader says so in the operator's words. The bound lives
-// here rather than in CUE because CUE cannot compare duration strings without a
-// hidden `time.ParseDuration(x) & >0` assertion — and a failed assertion names
-// the assertion and a nanosecond count instead of the field and the value the
-// operator wrote.
+// checkDurations bounds every duration field whose zero means nothing: each one
+// must be positive, and the loader says so in the operator's words. The bound
+// lives here rather than in CUE because CUE cannot compare duration strings
+// without a hidden `time.ParseDuration(x) & >0` assertion — and a failed
+// assertion names the assertion and a nanosecond count instead of the field and
+// the value the operator wrote.
 //
 // The consequences of a miss are stated beside each field in the schema: a
 // non-positive heartbeatInterval panics time.NewTicker, a non-positive
 // segmentDuration divides by zero deep in the grid, a non-positive restart
 // window makes the storm limit unreachable, and a negative readHeaderTimeout
-// switches off the one deadline that closes a Slowloris connection.
+// switches off the one deadline that closes a Slowloris connection. A zero SRT
+// latency is not "no delay" but the library's own default, silently.
+//
+// Not every duration is here. Those whose zero is meaningful are bounded
+// non-negative beside their other rules (checkFiller, checkIngestDoors), and the
+// listeners' readTimeout, writeTimeout and idleTimeout are bounded nowhere: zero
+// is meaningful on each, and net/http reads a negative one as no timeout. The
+// SRT and RTMP doors' timeouts are the exception: they are those doors' own
+// connection deadlines, not net/http's (#285). The SRT door's idleTimeout is
+// here, because gosrt arms it as a timer with no check and a zero drops every
+// connection at once; the rest are bounded in checkIngestDoors.
 func checkDurations(cfg *Config) error {
 	type bound struct {
 		path string
@@ -588,6 +678,7 @@ func checkDurations(cfg *Config) error {
 		{"listeners.control.readHeaderTimeout", cfg.Listeners.Control.ReadHeaderTimeout},
 		{"node.restart.base", cfg.Node.Restart.Base},
 		{"node.restart.cap", cfg.Node.Restart.Cap},
+		{"node.restart.stableFor", cfg.Node.Restart.StableFor},
 		{"node.restart.window", cfg.Node.Restart.Window},
 		{"readiness.freshnessBound", cfg.Readiness.FreshnessBound},
 		{"preview.cadence", cfg.Preview.Cadence},
@@ -595,6 +686,19 @@ func checkDurations(cfg *Config) error {
 	}
 	if cfg.Node.Postgres != nil {
 		bounds = append(bounds, bound{"node.postgres.leaseTTL", cfg.Node.Postgres.LeaseTTL})
+	}
+	if door := cfg.Listeners.SRT; door != nil {
+		bounds = append(bounds,
+			bound{"listeners.srt.latency", door.Latency},
+			bound{"listeners.srt.readHeaderTimeout", door.ReadHeaderTimeout},
+			bound{"listeners.srt.idleTimeout", door.IdleTimeout},
+		)
+	}
+	if door := cfg.Listeners.RTMP; door != nil {
+		bounds = append(bounds, bound{"listeners.rtmp.readHeaderTimeout", door.ReadHeaderTimeout})
+	}
+	if door := cfg.Listeners.CMAFIngest; door != nil {
+		bounds = append(bounds, bound{"listeners.cmafIngest.readHeaderTimeout", door.ReadHeaderTimeout})
 	}
 	perChannel := func(prefix string, channel ChannelConfig) {
 		bounds = append(bounds,
@@ -612,6 +716,13 @@ func checkDurations(cfg *Config) error {
 		// refuse the defaults.
 		if channel.SegmentDuration > 0 {
 			bounds = append(bounds, bound{prefix + "filler.lossTimeout", channel.Filler.LossTimeout})
+		}
+		for _, name := range channel.InputNames() {
+			// A caller's alone: a listener input's latency is refused where it
+			// is written (checkListenerLatencies), and absent it decodes as 0.
+			if address := channel.Inputs[name].Address; address.Transport == "srt" && address.Mode == SRTCaller {
+				bounds = append(bounds, bound{prefix + "inputs." + name + ".address.latency", address.Latency})
+			}
 		}
 	}
 	for _, id := range cfg.ChannelIDs() {
@@ -723,10 +834,59 @@ func checkIngestDoors(l ListenersConfig) []FieldError {
 					"would be accepted and ignored",
 			})
 		}
+		// The door reads and never writes: a listener input's connection
+		// carries no payload back to its peer, and gosrt's SetWriteDeadline is
+		// a no-op (connection.go) over control traffic that is the library's.
+		if door.WriteTimeout != 0 {
+			out = append(out, FieldError{
+				Path: "listeners.srt.writeTimeout",
+				Msg: fmt.Sprintf(`is %s, but this door writes nothing to a peer for it to bound: `+
+					`leave it at "0s"`, door.WriteTimeout),
+			})
+		}
+		// "0s" switches the payload clock off; a negative one would arm it in
+		// the past and end every connection at its first read.
+		if door.ReadTimeout < 0 {
+			out = append(out, FieldError{
+				Path: "listeners.srt.readTimeout",
+				Msg: fmt.Sprintf(`must not be negative, got %s: use "0s" to switch this door's `+
+					"payload clock off", door.ReadTimeout),
+			})
+		}
 	}
 
 	if door := l.RTMP; door != nil {
 		out = append(out, checkTLS("listeners.rtmp.tls", door.TLS)...)
+
+		// A TCP connection has one read deadline and idleTimeout is it, re-armed
+		// on every read (#236), so a second value on it would either never fire
+		// or silently replace the one the operator tunes.
+		if door.ReadTimeout != 0 {
+			out = append(out, FieldError{
+				Path: "listeners.rtmp.readTimeout",
+				Msg: fmt.Sprintf(`is %s, but this door's read deadline is idleTimeout: set that, `+
+					`and leave this at "0s"`, door.ReadTimeout),
+			})
+		}
+		// "0s" is no write deadline; a negative one would fail every write.
+		if door.WriteTimeout < 0 {
+			out = append(out, FieldError{
+				Path: "listeners.rtmp.writeTimeout",
+				Msg: fmt.Sprintf(`must not be negative, got %s: use "0s" for no write deadline`,
+					door.WriteTimeout),
+			})
+		}
+
+		// "0s" switches this door's idle clock off, and the door reads a
+		// negative one the same way — so a minus sign would switch it off
+		// without the document saying so.
+		if door.IdleTimeout < 0 {
+			out = append(out, FieldError{
+				Path: "listeners.rtmp.idleTimeout",
+				Msg: fmt.Sprintf(`must not be negative, got %s: use "0s" to switch this door's `+
+					"idle clock off", door.IdleTimeout),
+			})
+		}
 	}
 
 	if door := l.CMAFIngest; door != nil {
@@ -844,19 +1004,17 @@ func checkTLS(path string, tls *TLSConfig) []FieldError {
 					"a restart is a rate-limited CA reissuing on every deploy", TLSModeACME),
 			})
 		}
-		// email is required for a reason that is not the obvious one. The
-		// obvious one stands — it is the address the CA warns about expiry at,
-		// which is A24's out-of-band half — but the reason it is refused here
-		// rather than merely recommended is that certmagic's synchronous obtain
-		// is an *interactive* one, and an ACME account with no contact and no
-		// account in storage makes it prompt for an address on stdin. A daemon
-		// that reads stdin at startup is a daemon that hangs under a supervisor
-		// on the one run that matters, its first.
+		// email is the ACME account's contact, the address the CA sends expiry
+		// and revocation notices to, which is A24's out-of-band half. It is
+		// refused rather than recommended because nothing else would notice its
+		// absence: certmagic prompts for an address on stdin when there is none,
+		// but it reads EOF as a blank answer, so under a supervisor it carries
+		// on with a contactless account and says nothing.
 		if tls.Email == "" {
 			out = append(out, FieldError{
 				Path: path + ".email",
-				Msg: fmt.Sprintf("is required when mode is %q: it is where the CA warns about "+
-					"expiry, and a first start without it stops to ask for one", TLSModeACME),
+				Msg: fmt.Sprintf("is required when mode is %q: without it the ACME account has "+
+					"no contact for expiry and revocation notices", TLSModeACME),
 			})
 		}
 	}
@@ -955,6 +1113,10 @@ func checkReadiness(cfg *Config) error {
 // already wrong.
 func checkChannels(cfg *Config) error {
 	out := &Error{}
+	// paths is every CMAF-Ingest path declared so far, across channels: the
+	// door is node-level, so two channels' inputs overlap on it exactly as two
+	// of one channel's do (checkRouting).
+	paths := map[string]string{}
 	for _, id := range cfg.ChannelIDs() {
 		channel := cfg.Channels[id]
 		prefix := "channels." + string(id) + "."
@@ -996,7 +1158,8 @@ func checkChannels(cfg *Config) error {
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
-		out.Fields = append(out.Fields, checkRouting(channel, prefix)...)
+		out.Fields = append(out.Fields, checkRouting(channel, prefix, paths,
+			cfg.Listeners.RTMP != nil && cfg.Listeners.RTMP.StreamKeyRef != nil)...)
 		out.Fields = append(out.Fields, checkTransports(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTimescales(channel, prefix, ingest.SourceTimescale)...)
 	}
@@ -1518,13 +1681,6 @@ func sortedNames(set map[string]struct{}) []string {
 	return names
 }
 
-// checkAddresses refuses a source allowlist on a unicast input.
-//
-// The allowlist is implemented as a source-specific multicast join (ING-3): the
-// kernel filters senders on the group. A unicast input performs no join, so the
-// field would be accepted, carried, and silently filter nothing — and an operator
-// who named sources would believe in a protection the socket does not have. The
-// group has to be a literal address for the same reason the join needs one.
 // checkRouting holds the per-transport address rules CUE cannot state: the ones
 // that are relations between two fields of one struct, or between two inputs.
 //
@@ -1537,15 +1693,26 @@ func sortedNames(set map[string]struct{}) []string {
 // are here rather than with the readers because they are true of the document
 // whichever build reads it: an SRT listener input with a host is a document its
 // author misunderstood, in this build and in the one that lands the reader.
-func checkRouting(channel ChannelConfig, prefix string) []FieldError {
+func checkRouting(channel ChannelConfig, prefix string, paths map[string]string, doorKeyed bool) []FieldError {
 	var out []FieldError
-	paths := map[string]string{}
 
 	for _, name := range channel.InputNames() {
 		address := channel.Inputs[name].Address
 		at := prefix + "inputs." + name + ".address."
 
 		switch address.Transport {
+		case "udp", "rtp":
+			// The socket binds the address it is given and resolves nothing
+			// (internal/ingest's listen), so a host name validates here and is
+			// refused at start. Said here instead, with the rest of the document.
+			if net.ParseIP(address.Host) == nil {
+				out = append(out, FieldError{
+					Path: at + "host",
+					Msg: fmt.Sprintf("%q is not an IP address: a %s input binds the address it names "+
+						"and resolves no host name", address.Host, address.Transport),
+				})
+			}
+
 		case "srt":
 			// The two directions are opposite deployments, and the fields that
 			// mean something differ between them. A caller with no peer would
@@ -1592,25 +1759,115 @@ func checkRouting(channel ChannelConfig, prefix string) []FieldError {
 				}
 			}
 
+		case "ertmp":
+			// A publish is admitted by its stream key, the input's own or else
+			// the door-wide one, so an input with neither is one nothing can
+			// ever feed.
+			if address.StreamKeyRef == nil && !doorKeyed {
+				out = append(out, FieldError{
+					Path: at + "streamKeyRef",
+					Msg: "is absent and listeners.rtmp declares no streamKeyRef either, so no publish " +
+						"could ever match this input: declare a key here, or a door-wide one",
+				})
+			}
+
 		case "cmaf-ingest":
 			// Interface 1 appends the track and the fragment to the declared
 			// path, so the match is a prefix match — and two inputs whose paths
 			// are prefixes of one another would have the receiver choose
 			// between them per request. Refused here rather than raced there.
-			for path, other := range paths {
-				if strings.HasPrefix(address.Path, path) || strings.HasPrefix(path, address.Path) {
+			//
+			// A prefix of a path is one ending at a "/": /live/ch1 and
+			// /live/ch10 are two publishing points. That is the door's rule,
+			// restated from internal/ingest's attach and normaliseIngestPath so
+			// the two refuse the same pairs.
+			path := "/" + strings.Trim(address.Path, "/")
+			for held, other := range paths {
+				if held == path || strings.HasPrefix(path, held+"/") || strings.HasPrefix(held, path+"/") {
 					out = append(out, FieldError{
 						Path: at + "path",
-						Msg: fmt.Sprintf("%q and input %s's %q are prefixes of one another: "+
+						Msg: fmt.Sprintf("%q and %s's %q are prefixes of one another: "+
 							"CMAF-Ingest appends the track and the fragment to the declared path, "+
 							"so the match is a prefix match and a fragment could reach either input",
-							address.Path, other, path),
+							address.Path, other, held),
 					})
 					break
 				}
 			}
-			paths[address.Path] = name
+			paths[path] = prefix + "inputs." + name
 		}
+	}
+	return out
+}
+
+// checkTransportsDeclared refuses an input address that does not write its
+// transport (#311). #Address is a disjunction discriminated on transport, and
+// CUE fills the discriminator in when the address's other fields fit one branch
+// alone, so without this the schema's "declared and never sniffed" would be the
+// loader sniffing it from the rest of the address.
+//
+// It reads the document before the schema is unified with it, for the reason
+// checkListenerLatencies reads presence: once unified, an inferred transport and
+// a written one are the same value. And it runs before validation, so an
+// omitted transport is this one line rather than CUE's report of every branch
+// the address fails (selectBranches has no discriminator to select by).
+func checkTransportsDeclared(document cue.Value) error {
+	out := &Error{}
+	channels, _ := document.LookupPath(cue.ParsePath("channels")).Fields()
+	for channels.Next() {
+		inputs, _ := channels.Value().LookupPath(cue.ParsePath("inputs")).Fields()
+		for inputs.Next() {
+			address := inputs.Value().LookupPath(cue.ParsePath("address"))
+			if address.Kind() != cue.StructKind || address.LookupPath(cue.ParsePath("transport")).Exists() {
+				continue
+			}
+			out.Fields = append(out.Fields, FieldError{
+				Path: "channels." + channels.Selector().Unquoted() + ".inputs." +
+					inputs.Selector().Unquoted() + ".address.transport",
+				Msg: "is required: an address's transport is declared, and the loader does not infer one from its other fields",
+			})
+		}
+	}
+	if len(out.Fields) == 0 {
+		return nil
+	}
+	return out
+}
+
+// checkListenerLatencies refuses a latency written on a listener-mode SRT input
+// (#285). Every connection arriving at listeners.srt negotiates the door's
+// latency: gosrt's ConnRequest has no per-connection setting, and Accept takes
+// the delay off the listener's own config (conn_request.go). So the input's
+// value would be carried into the effective document and applied to nothing.
+//
+// It reads the unified document rather than cfg, because the decoded field
+// cannot tell a written "0s" from an absent one. The schema defaults latency in
+// caller mode only, so on a listener input the field exists exactly when an
+// operator wrote it.
+func checkListenerLatencies(cfg *Config, document cue.Value) error {
+	out := &Error{}
+	for _, id := range cfg.ChannelIDs() {
+		channel := cfg.Channels[id]
+		for _, name := range channel.InputNames() {
+			address := channel.Inputs[name].Address
+			if address.Transport != "srt" || address.Mode != SRTListener {
+				continue
+			}
+			written := document.LookupPath(cue.MakePath(cue.Str("channels"), cue.Str(string(id)),
+				cue.Str("inputs"), cue.Str(name), cue.Str("address"), cue.Str("latency")))
+			if !written.Exists() {
+				continue
+			}
+			out.Fields = append(out.Fields, FieldError{
+				Path: "channels." + string(id) + ".inputs." + name + ".address.latency",
+				Msg: fmt.Sprintf("a %q input negotiates listeners.srt.latency, because the door's "+
+					"connections take their delay from the door and gosrt has no per-connection "+
+					"setting: set it there, or on a %q input", SRTListener, SRTCaller),
+			})
+		}
+	}
+	if len(out.Fields) == 0 {
+		return nil
 	}
 	return out
 }
@@ -1701,13 +1958,22 @@ func checkTimescales(channel ChannelConfig, prefix string, timescale func(transp
 	return out
 }
 
+// checkAddresses refuses a source allowlist, or an interface, on a unicast input.
+//
+// The allowlist is implemented as a source-specific multicast join (ING-3): the
+// kernel filters senders on the group. A unicast input performs no join, so the
+// field would be accepted, carried, and silently filter nothing — and an operator
+// who named sources would believe in a protection the socket does not have. The
+// group has to be a literal address for the same reason the join needs one.
+//
+// The interface is the same join's other argument and has the same fate (#285).
+// A unicast socket binds host, which already names the address it receives on;
+// binding to a device instead is SO_BINDTODEVICE on Linux, privileged there, and
+// IP_BOUND_IF on Darwin — not one mechanism this build could promise.
 func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
 	for _, name := range channel.InputNames() {
 		address := channel.Inputs[name].Address
-		if len(address.AllowSources) == 0 {
-			continue
-		}
 		if address.Transport != "udp" && address.Transport != "rtp" {
 			// The rule below is about a kernel join, and only these two
 			// transports perform one. An SRT listener's allowlist is a
@@ -1718,12 +1984,23 @@ func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 			// must skip keeps it correct for the transports still to land.
 			continue
 		}
-		if ip := net.ParseIP(address.Host); ip == nil || !ip.IsMulticast() {
+		if ip := net.ParseIP(address.Host); ip != nil && ip.IsMulticast() {
+			continue
+		}
+		if len(address.AllowSources) > 0 {
 			out = append(out, FieldError{
 				Path: prefix + "inputs." + name + ".address.allowSources",
 				Msg: fmt.Sprintf("names sources for %q, which is not a multicast group: the allowlist "+
 					"is a source-specific join the kernel filters, so on a unicast input it would "+
 					"silently filter nothing", address.Host),
+			})
+		}
+		if address.Interface != "" {
+			out = append(out, FieldError{
+				Path: prefix + "inputs." + name + ".address.interface",
+				Msg: fmt.Sprintf("names %q for %q, which is not a multicast group: the interface is "+
+					"where the IGMP join happens, a unicast input joins nothing, and its host already "+
+					"names the address it receives on", address.Interface, address.Host),
 			})
 		}
 	}

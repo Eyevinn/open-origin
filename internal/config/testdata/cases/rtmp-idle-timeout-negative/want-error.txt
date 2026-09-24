@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.rtmp.idleTimeout: must not be negative, got -5s: use "0s" to switch this door's idle clock off

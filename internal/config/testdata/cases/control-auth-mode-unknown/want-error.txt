@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.control.auth.mode: invalid value "basic" (must be one of: "bearer", "none")

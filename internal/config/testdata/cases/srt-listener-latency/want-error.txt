@@ -1,0 +1,3 @@
+invalid configuration:
+  channels.news.inputs.hi.address.latency: a "listener" input negotiates listeners.srt.latency, because the door's connections take their delay from the door and gosrt has no per-connection setting: set it there, or on a "caller" input
+  channels.news.inputs.lo.address.latency: a "listener" input negotiates listeners.srt.latency, because the door's connections take their delay from the door and gosrt has no per-connection setting: set it there, or on a "caller" input

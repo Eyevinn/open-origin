@@ -1,0 +1,4 @@
+invalid configuration:
+  node.restart.factor: invalid value 0.5 (out of bound >=1)
+  node.restart.maxIn: invalid value 0 (out of bound >0)
+  node.role: invalid value "edge" (must be one of: "all-in-one", "packager", "view", "worker")

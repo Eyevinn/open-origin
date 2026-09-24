@@ -1,0 +1,19 @@
+invalid configuration:
+  listeners.cmafIngest.limits.attemptsPerMinute: conflicting values 0 and -1
+  listeners.cmafIngest.limits.attemptsPerMinute: invalid value -1 (out of bound >=0)
+  listeners.cmafIngest.limits.bytesPerSecond: conflicting values 0 and -1
+  listeners.cmafIngest.limits.bytesPerSecond: invalid value -1 (out of bound >=0)
+  listeners.cmafIngest.limits.connections: conflicting values 0 and -1
+  listeners.cmafIngest.limits.connections: invalid value -1 (out of bound >=0)
+  listeners.rtmp.limits.attemptsPerMinute: conflicting values 0 and -1
+  listeners.rtmp.limits.attemptsPerMinute: invalid value -1 (out of bound >=0)
+  listeners.rtmp.limits.bytesPerSecond: conflicting values 0 and -1
+  listeners.rtmp.limits.bytesPerSecond: invalid value -1 (out of bound >=0)
+  listeners.rtmp.limits.connections: conflicting values 0 and -1
+  listeners.rtmp.limits.connections: invalid value -1 (out of bound >=0)
+  listeners.srt.limits.attemptsPerMinute: conflicting values 0 and -1
+  listeners.srt.limits.attemptsPerMinute: invalid value -1 (out of bound >=0)
+  listeners.srt.limits.bytesPerSecond: conflicting values 0 and -1
+  listeners.srt.limits.bytesPerSecond: invalid value -1 (out of bound >=0)
+  listeners.srt.limits.connections: conflicting values 0 and -1
+  listeners.srt.limits.connections: invalid value -1 (out of bound >=0)

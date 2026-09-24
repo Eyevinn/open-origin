@@ -40,10 +40,6 @@ listeners: {
 	cmafIngest: {
 		host: "127.0.0.1"
 		port: @CMAF_INGEST_PORT@
-
-		// A chunked POST per track runs for as long as the publisher does, so
-		// an idle-read deadline is the wrong tool on this door.
-		readTimeout: "0s"
 		auth: mode: "none"
 	}
 }

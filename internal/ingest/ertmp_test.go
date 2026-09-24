@@ -26,6 +26,8 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
+	"github.com/Eyevinn/fluxpackr/internal/demux/es"
+	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -181,6 +183,14 @@ type ertmpRigOptions struct {
 	// stopped sending. Zero is no bound, which is what every test that is not
 	// about the idle clock wants — and what this door had before #236.
 	idleTimeout time.Duration
+
+	// readHeaderTimeout and writeTimeout are the door's other two deadlines
+	// (#285). Zero is no bound, which is what every test not about them wants.
+	readHeaderTimeout, writeTimeout time.Duration
+
+	// wrap, if set, wraps the door's listener, so a test can see what the door
+	// does to the connections it accepts.
+	wrap func(net.Listener) net.Listener
 }
 
 func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
@@ -210,12 +220,14 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 		Keys: func() []ERTMPKey {
 			return []ERTMPKey{{Channel: channel, Input: "main", App: o.app, Key: []byte(o.key)}}
 		},
-		Limits:      o.limits,
-		IdleTimeout: o.idleTimeout,
-		Clock:       clock,
-		Report:      refusals,
-		Logger:      logger,
-		Routes:      router,
+		Limits:            o.limits,
+		IdleTimeout:       o.idleTimeout,
+		ReadHeaderTimeout: o.readHeaderTimeout,
+		WriteTimeout:      o.writeTimeout,
+		Clock:             clock,
+		Report:            refusals,
+		Logger:            logger,
+		Routes:            router,
 	})
 	if err != nil {
 		t.Fatalf("building the rtmp door: %v", err)
@@ -236,7 +248,11 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 			MinVersion:   tls.VersionTLS12,
 		})
 	}
-	go func() { _ = accept(listener) }()
+	served := listener
+	if o.wrap != nil {
+		served = o.wrap(listener)
+	}
+	go func() { _ = accept(served) }()
 
 	b := newBranch(CompositeOptions{
 		Channel:   channel,
@@ -451,6 +467,61 @@ func assertOneERTMPEpoch(t *testing.T, units []api.MediaUnit, kind string) {
 			t.Fatalf("%s unit %d also carries parameter sets; the sets ride on the one unit that "+
 				"opens their epoch and are nil on every other", kind, i+1)
 		}
+	}
+}
+
+// TestAnAC3PublishBecomesUnitsAndADac3Epoch is the carrying half of the ac-3
+// the door advertises (#283): each syncframe published is a unit on the
+// declared audio track, and the epoch opens on the first with the dac3 the
+// transport-stream path derives from the same syncframe, so the track reaches
+// the packager identically whichever door it came in by.
+//
+// It passes the track gate and never the connect gate: gortmplib's client sends
+// a fourCcList only when it is playing, and ffmpeg publishing over flv sends
+// none (see the note above ertmp.go's TransportERTMP), so no publisher this
+// repository can run reaches the connect gate.
+func TestAnAC3PublishBecomesUnitsAndADac3Epoch(t *testing.T) {
+	frame := make([]byte, 768)
+	// 48 kHz, 192 kbps, bsid 8, stereo: es/ac3_test.go's ac3Frame.
+	copy(frame, []byte{0x0B, 0x77, 0x00, 0x00, 0x14, 0x40, 0x40})
+	var parsed []api.MediaUnit
+	want, err := es.NewAC3(1<<20).Parse(pes.Frame{HasPTS: true, Payload: frame}, &parsed)
+	if err != nil {
+		t.Fatalf("the transport-stream parser refused the fixture: %v", err)
+	}
+
+	rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
+		{ID: videoTrack, Kind: demux.KindVideo},
+		{ID: audioTrack, Kind: demux.KindAudio},
+	})
+	go func() {
+		_ = publishERTMP(t, rig.listener.Addr(), "live", "the-key",
+			ertmpFeed{frames: 100, stepMS: 40, audio: true, ac3: frame})
+	}()
+	open, err := rig.open(t.Context())
+	if err != nil {
+		t.Fatalf("awaiting the publish: %v", err)
+	}
+	defer func() { _ = open.close() }()
+
+	var audio []api.MediaUnit
+	for _, unit := range drainERTMP(t, open, 40) {
+		if unit.TrackID == audioTrack {
+			audio = append(audio, unit)
+		}
+	}
+	if len(audio) < 10 {
+		t.Fatalf("the publish produced %d audio units, want at least ten", len(audio))
+	}
+	for i, unit := range audio {
+		if !bytes.Equal(unit.Payload, frame) {
+			t.Fatalf("audio unit %d is not the syncframe published", i)
+		}
+	}
+	assertOneERTMPEpoch(t, audio, "audio")
+	got := audio[0].ParamSets
+	if got.Codec != api.CodecAC3 || len(got.Records) != 1 || !bytes.Equal(got.Records[0], want.Records[0]) {
+		t.Errorf("the AC-3 epoch is %s %x, want %s %x", got.Codec, got.Records, want.Codec, want.Records)
 	}
 }
 

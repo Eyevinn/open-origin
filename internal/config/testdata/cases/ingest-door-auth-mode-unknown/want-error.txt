@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.cmafIngest.auth.mode: invalid value "digest" (must be one of: "basic", "bearer", "none")

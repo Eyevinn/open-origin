@@ -1,10 +1,12 @@
 package demux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"github.com/Eyevinn/fluxpackr/internal/demux/psi"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -153,6 +155,64 @@ func TestAPESLengthThatLiesFailsAgainstTheBoundRatherThanAllocating(t *testing.T
 	if len(units) != 0 {
 		t.Errorf("a frame that never completed produced %d access units", len(units))
 	}
+}
+
+// TestAContinuityBreakMidPESDropsTheFrameRatherThanSplicingIt is the reset a
+// jump in the counter makes (#282): the frame open across the break is
+// dropped, the bytes after it are not appended to it, and the next PES is the
+// only frame the track's parser is handed.
+func TestAContinuityBreakMidPESDropsTheFrameRatherThanSplicingIt(t *testing.T) {
+	session, err := New(Options{
+		Input:  "crafted",
+		Tracks: []TrackBinding{{ID: videoTrack, Kind: KindVideo}},
+	})
+	if err != nil {
+		t.Fatalf("building the session: %v", err)
+	}
+
+	arrival := time.Unix(0, 0).UTC()
+	var units []api.MediaUnit
+	for _, pkt := range [][]byte{
+		psiPacket(0, 0, patSection(1, craftedPMTPID)),
+		psiPacket(craftedPMTPID, 0, pmtSection(1, 0, craftedVideoPID, []craftedStream{
+			{Type: streamTypeAVC, PID: craftedVideoPID},
+		})),
+	} {
+		if err := session.Feed(pkt, arrival, &units); err != nil {
+			t.Fatalf("feeding the program information: %v", err)
+		}
+	}
+	parser := &recordingParser{}
+	session.streams[craftedVideoPID].parser = parser
+
+	header := []byte{0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05, 0x21, 0x00, 0x01, 0x00, 0x01}
+	fill := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+	for _, pkt := range [][]byte{
+		pesPacket(craftedVideoPID, 0, true, append(slices.Clone(header), fill(0xAA)...)),
+		pesPacket(craftedVideoPID, 1, false, fill(0xAA)),
+		// Counter 2 is lost.
+		pesPacket(craftedVideoPID, 3, false, fill(0xBB)),
+		pesPacket(craftedVideoPID, 4, true, append(slices.Clone(header), fill(0xCC)...)),
+	} {
+		if err := session.Feed(pkt, arrival, &units); err != nil {
+			t.Fatalf("feeding the elementary stream: %v", err)
+		}
+	}
+	if err := session.Flush(&units); err != nil {
+		t.Fatalf("flushing: %v", err)
+	}
+
+	if len(parser.frames) != 1 || !bytes.Equal(parser.frames[0], fill(0xCC)) {
+		t.Fatalf("the parser was handed %x, want only the PES after the break", parser.frames)
+	}
+}
+
+// recordingParser keeps every frame it is handed and emits nothing.
+type recordingParser struct{ frames [][]byte }
+
+func (p *recordingParser) Parse(frame pes.Frame, _ *[]api.MediaUnit) (*api.ParamSets, error) {
+	p.frames = append(p.frames, frame.Payload)
+	return nil, nil
 }
 
 // craftedStream is one elementary stream a crafted PMT announces.

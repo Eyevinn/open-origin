@@ -1,0 +1,4 @@
+invalid configuration:
+  node.restart.base: must be a positive duration, got 0s
+  node.restart.cap: must be a positive duration, got 0s
+  node.restart.stableFor: must be a positive duration, got 0s

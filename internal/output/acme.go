@@ -84,9 +84,10 @@ func acmeTermination(ctx context.Context, name string, cfg *config.TLSConfig, lo
 	if cfg.Email == "" {
 		// The one guard here that is not merely defensive. certmagic's
 		// synchronous obtain is an interactive one, and with no contact and no
-		// account in storage it prompts for an address on stdin — so a node
-		// reaching this line with no email would stop and read the terminal at
-		// startup instead of binding.
+		// account in storage it prompts for an address on stdin. Under a
+		// supervisor stdin is closed, the prompt reads end-of-file, and the node
+		// registers an account with no contact at all, so the CA has nowhere to
+		// send the expiry warning.
 		return nil, nil, fmt.Errorf("output: the %s listener asks for acme tls with no account email", name)
 	}
 

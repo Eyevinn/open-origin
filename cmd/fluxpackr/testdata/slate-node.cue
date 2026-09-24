@@ -8,10 +8,13 @@
 // translation of this block would be most likely to disagree about, and the
 // disagreement has no symptom: a segment of the right length, showing a
 // different picture.
+//
+// chunkDuration and window are off their defaults (500ms, 60s), so that a copy
+// site replaced by its default fails a test here (#288).
 channels: demo: {
 	segmentDuration: "2s"
-	chunkDuration:   "500ms"
-	window:          "1m"
+	chunkDuration:   "1s"
+	window:          "2m"
 	filler: appearance: {
 		pattern: "color"
 		color:   "#0000ff"
