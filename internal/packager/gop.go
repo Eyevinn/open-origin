@@ -102,6 +102,13 @@ type Concealment struct {
 	// position, which is a position with nothing to continue.
 	Last []byte
 
+	// Latest is the payload of the sample the position presents last. It is
+	// Last unless the stream reorders: a tail cut after I, P4, B2 decodes B2
+	// last and shows P4 last. Pad continues Last's frame numbering and Latest's
+	// picture order count, so every pad frame orders after the whole tail
+	// (#340).
+	Latest []byte
+
 	// Step is that sample's duration: the cadence the covering frames continue
 	// at. It is measured from the stream rather than derived from the grid, for
 	// the reason the chunk target is (see fragmenter.framesPer) — a track's
@@ -182,7 +189,9 @@ func (f *fragmenter) lostFrames(step int64) bool {
 //
 // The held sample keeps its *nominal* duration rather than the measured step.
 // Measuring it would stretch one frame across the hole, which is the concealed
-// tail ADR-0008 forbids and which no policy asked for.
+// tail ADR-0008 forbids and which no policy asked for. A tail cut mid-reorder
+// adds the decode time its own pictures already present over (#327, emitHeld),
+// which puts nothing new on screen.
 func (f *fragmenter) truncate(seg int64) error {
 	f.damagedSeg = seg
 	open := f.openSeg
@@ -258,9 +267,9 @@ func (f *fragmenter) loseHead(gu timing.GridUnit) error {
 // completed. It is the whole of the decision point.
 //
 // The shortfall is measured in presentation time and not in decode time, because
-// a segment is a presentation interval: a reordered stream's tfdt is below its
-// own first presentation instant by the leading composition offset, so a decode
-// reading would call every healthy B-frame segment short by the reorder depth.
+// a segment is a presentation interval: in a reordered stream the last sample to
+// decode is not the last one shown, so a decode reading would misjudge where a
+// truncated B-frame segment's media actually stops.
 // segEnd is the running maximum the same arithmetic already keeps per chunk.
 func (f *fragmenter) conceal() error {
 	if f.segSamples == 0 && f.damagedSeg != f.openSeg {
@@ -321,6 +330,7 @@ func (f *fragmenter) conceal() error {
 		From:      f.segEnd,
 		To:        end,
 		Last:      f.lastPayload,
+		Latest:    f.latestPayload,
 		Step:      f.frameDuration,
 		Policy:    policy,
 	})
@@ -399,6 +409,7 @@ func (f *fragmenter) padOne() error {
 		From:      f.segEnd,
 		To:        f.segEnd + f.frameDuration,
 		Last:      f.lastPayload,
+		Latest:    f.latestPayload,
 		Step:      f.frameDuration,
 		Policy:    PolicyPad,
 	})

@@ -381,6 +381,55 @@ func TestAnInheritedTimelinePlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) 
 	}
 }
 
+// TestAnInheritedTimelinePlacesAReorderedFragmentByItsDecodeTime is #317 at the
+// stage. An encoder whose IDR carries a positive composition offset decodes its
+// fragment over [d·N, d·(N+1)) and presents it two frames later, so the last
+// pictures of the GOP present past d·(N+1). The fragment is the encoder's
+// position N all the same (tfdt / d), and every unit of it is placed there: by
+// its decode time, not its presentation time.
+func TestAnInheritedTimelinePlacesAReorderedFragmentByItsDecodeTime(t *testing.T) {
+	const (
+		d     = 2 * MPEG2TSTimescale
+		frame = MPEG2TSTimescale / 25
+		lead  = 2 * frame
+	)
+	// The presentation index of each of a 50-frame GOP's frames in decode order:
+	// I, then P B B with the P three frames ahead, then one P.
+	order := []int64{0}
+	for p := int64(3); p < 50; p += 3 {
+		order = append(order, p, p-2, p-1)
+	}
+	for i := int64(len(order)); i < 50; i++ {
+		order = append(order, i)
+	}
+
+	var units []api.MediaUnit
+	for position := range int64(3) {
+		for k, shown := range order {
+			dts := position*d + int64(k)*frame
+			units = append(units, api.MediaUnit{
+				TrackID: "v720", DTS: dts, PTS: position*d + shown*frame + lead,
+				RandomAccess: k == 0,
+			})
+		}
+	}
+	if last := units[49]; last.PTS < d {
+		t.Fatalf("the fixture's GOP ends presenting at %d, inside position 0; this test's premise "+
+			"is a tail that presents past d·(N+1)", last.PTS)
+	}
+
+	placed := runStage(t, units, inheritedOptions())
+	if len(placed) != len(units) {
+		t.Fatalf("the stage placed %d units of %d", len(placed), len(units))
+	}
+	for i, unit := range placed {
+		if want := unit.Unit.DTS / d; unit.Segment != want {
+			t.Errorf("unit %d at dts %d, pts %d landed at position %d, want its fragment's %d = tfdt / d",
+				i, unit.Unit.DTS, unit.Unit.PTS, unit.Segment, want)
+		}
+	}
+}
+
 // TestAnInheritedTimelineHoldsUntilAFragmentBoundaryCanAnchorIt: the grid exists
 // first and the anchor still waits for a unit it can be derived from, so the
 // latch and the replay stay exactly what they are on the arrival-time path. A

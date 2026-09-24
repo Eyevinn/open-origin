@@ -647,6 +647,173 @@ func TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises(t *testing.T) 
 	}
 }
 
+// TestAJoinWhoseAudioArrivesAfterItsVideoIsStillOneSpan is #314: the test
+// above, with a tick landing between the joining encoder's first video unit and
+// its first audio unit.
+//
+// A muxer interleaves by decode time, and a reordered feed's video decodes up
+// to its reorder depth ahead of the audio it presents with, so the video that
+// opens the new Configuration reaches the sink before any audio does, and the
+// commit that video makes widens the gap (9 ms in the instrumented eRTMP run
+// that confirmed the cause). A tick inside
+// that window found audio still covered by the cold start's fill and not
+// flowing, and took it for dead air under the Configuration the feed had just
+// opened. Measured on the live cold-start lane, 4 of 25 B-frame runs, in two
+// shapes:
+//   - the handover still ahead of the clock: holdFillerSpan opened a span on it,
+//     and the span closed empty when the hysteresis released the fill;
+//   - the clock already in the handover position: the fill wrote audio slate
+//     into it, and the encoder's own audio for it was dropped as the fill's.
+//
+// Both are a second span for an outage that ended when this feed arrived.
+func TestAJoinWhoseAudioArrivesAfterItsVideoIsStillOneSpan(t *testing.T) {
+	for _, shape := range []struct {
+		name string
+		// start is where the process starts on the grid, which places the
+		// ticks against the grid's boundaries; lead is how far past the last
+		// tick the encoder's video arrives.
+		start, lead time.Duration
+	}{
+		// Ticks on the boundaries: every position is filled at its first
+		// instant, so the handover is the position after the clock's.
+		{"the handover is ahead of the clock", 0, 0},
+		// Ticks half a second off the boundaries: the video arrives just
+		// past a boundary the fill has not reached yet, so the handover is
+		// the position the clock is in.
+		{"the clock is in the handover position", 1500 * time.Millisecond, 600 * time.Millisecond},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			run := startDeclaredAtOn(t, sinkEpoch.Add(shape.start), store.NewMemory(store.Options{}),
+				newEvents(t), func(*SinkOptions) {})
+			run.starve(fillTimeout + 2*sinkSegment)
+			run.clock.Advance(shape.lead)
+
+			var video, audio []api.MediaUnit
+			for _, unit := range declaredFeed(t, run.clock.Now(), api.ParamSets{
+				Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS},
+			}) {
+				if unit.TrackID == "v720" {
+					video = append(video, unit)
+				} else {
+					audio = append(audio, unit)
+				}
+			}
+			run.feedUnits(video[:3])
+			run.starve(pollStep)
+			run.feedUnits(append(audio, video[3:]...))
+			// Inside the feed's four seconds, and stopped there: the drain closes
+			// whatever span is open, and a fixture that ran out would be a real
+			// outage with a span of its own.
+			run.starve(sinkSegment)
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			if configs := configurations(t, run); len(configs) != 2 {
+				t.Fatalf("the join opened %d Configurations, want 2: with one there is no "+
+					"boundary here and this test measured nothing", len(configs))
+			}
+			opened, closed := fillerSpans(t, run)
+			if len(opened) != 1 || len(closed) != 1 {
+				for _, span := range opened {
+					t.Logf("filler.opened under Configuration %d at %s",
+						span.ConfigID, span.From.Sub(sinkEpoch))
+				}
+				for _, span := range closed {
+					t.Logf("filler.closed under Configuration %d at %s",
+						span.ConfigID, span.To.Sub(sinkEpoch))
+				}
+				t.Errorf("%d filler.opened and %d filler.closed records, want one of each: the "+
+					"cold start is one span, and the audio its encoder sends a tick after "+
+					"its video is not a second outage", len(opened), len(closed))
+			}
+		})
+	}
+}
+
+// TestAJoinThatBringsNoAudioIsFilledFromItsHandover is the bound on the test
+// above: the handover position is the one a lagging track is waited for, and a
+// feed that really came back without its audio has that position, and every one
+// after it, filled.
+func TestAJoinThatBringsNoAudioIsFilledFromItsHandover(t *testing.T) {
+	run := startDeclared(t)
+	run.starve(fillTimeout + 2*sinkSegment)
+
+	var video []api.MediaUnit
+	for _, unit := range declaredFeed(t, run.clock.Now(), api.ParamSets{
+		Codec: api.CodecAVC, Records: [][]byte{reconf1080SPS, reconfPPS},
+	}) {
+		if unit.TrackID == "v720" {
+			video = append(video, unit)
+		}
+	}
+	run.feedUnits(video)
+	// To the end of the feed's four seconds, which is the tick the clock leaves the
+	// handover position on while the video is still flowing.
+	run.starve(2 * sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	configs := configurations(t, run)
+	if len(configs) != 2 {
+		t.Fatalf("the join opened %d Configurations, want 2", len(configs))
+	}
+	handover, anchored := timing.AnchoredAt(channelEvents(t, run.events), configs[1].ConfigID, ladderGrid())
+	if !anchored {
+		t.Fatal("the adopted Configuration opened no Interval, so nothing says where its numbering takes over")
+	}
+	edge := timing.SegmentAt(ladderGrid(), run.clock.Now())
+	for at := handover; at < edge; at++ {
+		if !slices.Contains(run.states.filled["a-main"], at) {
+			t.Errorf("audio position %d was not filled under the adopted Configuration (handover %d, "+
+				"clock in %d); filled: %v", at, handover, edge, run.states.filled["a-main"])
+		}
+	}
+}
+
+// TestAHandoverNothingIsArrivingOnIsFilledOnTheFirstTick is the other half of
+// that wait: it is for a feed that is arriving. A Configuration nothing is
+// arriving on — a cold start's own — has the position the clock is in filled on
+// the first pass after it opens, as every pass does (fill.go).
+//
+// The process starts a second and a half into a position, which is what leaves
+// the cold start's Configuration opening with a tick still to come inside its
+// handover position; from a boundary, that tick falls past it.
+func TestAHandoverNothingIsArrivingOnIsFilledOnTheFirstTick(t *testing.T) {
+	run := startDeclaredAtOn(t, sinkEpoch.Add(1500*time.Millisecond), store.NewMemory(store.Options{}),
+		newEvents(t), func(*SinkOptions) {})
+	for range 20 {
+		if len(configurations(t, run)) > 0 {
+			break
+		}
+		run.starve(pollStep)
+	}
+	run.starve(pollStep)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	configs := configurations(t, run)
+	if len(configs) != 1 {
+		t.Fatalf("the cold start opened %d Configurations, want 1", len(configs))
+	}
+	handover, anchored := timing.AnchoredAt(channelEvents(t, run.events), configs[0].ConfigID, ladderGrid())
+	if !anchored {
+		t.Fatal("the cold start's Configuration opened no Interval, so nothing says where its numbering takes over")
+	}
+	if edge := timing.SegmentAt(ladderGrid(), run.clock.Now()); edge != handover {
+		t.Fatalf("the tick after the Configuration opened is in position %d, not its handover %d, so "+
+			"this test measured nothing", edge, handover)
+	}
+	for _, track := range []api.TrackID{"v720", "a-main"} {
+		if !slices.Contains(run.states.filled[track], handover) {
+			t.Errorf("%s: the handover position %d was not filled on the first tick after the "+
+				"Configuration opened; filled: %v", track, handover, run.states.filled[track])
+		}
+	}
+}
+
 // --- helpers -----------------------------------------------------------------
 
 // listedSegmentURIs is the segment URIs a media playlist names, as it spells

@@ -106,7 +106,10 @@ Inside that scope, the pipeline is real and verified.
     fragment duration.** A fragment's position *is* its `tfdt` over `d`, so a boundary that is not a
     multiple of `d` is not on the grid, and the door refuses it `off-grid` with a 400 and the
     arithmetic in the log line. Two-second fragments into a four-second grid means every second
-    fragment refused.
+    fragment refused. On this anchor each video segment's first picture is presented at its grid
+    start, so an encoder that gives its IDR a positive composition offset (B-frames) without an
+    edit list has its video shown that much earlier against its audio. The door logs one warning
+    naming the offset in milliseconds; turn on the encoder's edit list (`elst`) to keep its A/V sync.
   All three doors are behind one shared limiter — connections per door, connection attempts per
   source per minute, bytes per second per connection — every bound off until you set it and every
   refusal counted. **A door counts every attempt, your own encoder's included, and refuses a source
@@ -590,7 +593,9 @@ sustained for a full window, and it is also the minimum spacing between one trac
 one outage is one span and one pair of transitions however the input flaps inside it. The cost is
 paid on the way out and it is real: the channel stays on slate for the whole window after the feed is
 genuinely healthy again. Zero is legal and means no debounce; it is a test-shaped value rather than
-an operational one.
+an operational one. A feed's tracks come back a few frames apart and each track's window runs from
+its own first unit, so a release that another track's follows within the same poll waits for it: a
+healthy return goes `FILLER` → `LIVE` with no poll of `DEGRADED` between (#319).
 
 **The picture comes back before the state does.** The fill writes whole positions, and a position it
 wrote is its own, so the live run begins at the first position the fill did not write — at most two
@@ -1827,7 +1832,12 @@ What that leaves an operator to decide:
   stall of roughly the restart plus one segment if it keeps asking, or a dead player needing a page
   reload if it does not. Safari's native HLS engine retries and resumes; hls.js and dash.js at their
   defaults conclude the rendition is gone. The retry is the client's obligation, and `hack/player`'s
-  page does not meet it.
+  page does not meet it. A manifest requested after the new Configuration opens but before its first
+  segment completes is held open until that segment exists, at most one and a half segments plus
+  half a second, and then answered with the segment listed, so a player that loads in that second or
+  two starts normally instead of failing on an empty document (#338). A CDN in front needs an origin
+  read timeout longer than that hold. A client that already treats the `404` as transient needs
+  nothing more.
 
 So if viewers seek — a DVR product, a catch-up product, anything where the scrubber is part of the
 offer — configure `node.segdir` with a `segdirQuota` the volume can actually hold **before** the

@@ -408,6 +408,7 @@ func NewSink(o SinkOptions) *Sink {
 	// would have seen on a live one, so it is handed presence's own threshold
 	// and not a number from the channel document (#71, loss.go).
 	s.options.Filler.Silence = s.starvationThreshold()
+	s.options.Filler.Poll = s.deadlineCheckInterval()
 	return s
 }
 
@@ -1253,7 +1254,6 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	}
 	if at, produced := s.slate.produced[track]; !produced || placed.Segment > at {
 		s.slate.produced[track] = placed.Segment
-		s.observeLead(placed)
 	}
 
 	if at, generated := s.slate.generated[track]; generated && placed.Segment <= at {

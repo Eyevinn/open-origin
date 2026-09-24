@@ -89,12 +89,19 @@ var deliberatelyZero = map[string]string{
 		"own logger names manifests it could not project (#222), which is not this packager's " +
 		"business.",
 
+	// And one that is not about the read, but about what is being read.
+	"packager.Options.InheritedTimeline": "false, and it would change nothing if it were true: it " +
+		"normalises a position's composition offsets to its IDR's (#317), and every unit handed to " +
+		"this packager is the generator's slate, PTS == DTS, whose IDR offset is zero on either " +
+		"anchor — so the regenerated position is the one the live channel wrote, byte for byte.",
+
 	// --- Origin (origin.go) --------------------------------------------------
 
 	"Origin.handler": "assigned below the literal, as `origin.handler = router`, because the routes " +
 		"are registered against methods of the struct being built. It is here because the walk " +
 		"sees composite literals only (testsupport.Wiring's header).",
-	"Origin.mu": "a sync.Mutex's zero value is an unlocked mutex.",
+	"Origin.mu":   "a sync.Mutex's zero value is an unlocked mutex.",
+	"Origin.held": "an atomic.Int64's zero value is no request held, which is what a new origin holds.",
 
 	// --- Writer (writer.go): one Configuration's writes ----------------------
 

@@ -2871,7 +2871,7 @@ func (s *stage) place(
 
 	anchor := s.anchorFor(unit.TrackID)
 	gridTime := anchor.GridTime(s.grid, unit.PTS, trackGrid.Timescale)
-	segment := trackGrid.Segment(gridTime)
+	segment := trackGrid.Segment(anchor.GridTime(s.grid, s.placedBy(unit), trackGrid.Timescale))
 
 	if gridTime < s.grid.TicksSince(anchor.At, trackGrid.Timescale) {
 		s.drop(unit)
@@ -2958,6 +2958,32 @@ func (s *stage) place(
 	}
 	s.placedOn(unit)
 	return true, true
+}
+
+// placedBy is the timestamp whose grid time names a unit's position: its
+// presentation time, except on an inherited timeline, where it is its decode
+// time (#317).
+//
+// An inherited timeline's position is the fragment's tfdt over d
+// (InheritTimeline, ING-14), and the door accepts a video fragment only when that
+// division is exact, so the encoder has already said which position each of its
+// samples belongs to: the fragment's. Its samples decode over [d·N, d·(N+1)), so
+// decode time places every one of them there, whatever composition offsets the
+// encoder chose. Presentation time does not. An encoder whose IDR carries a
+// positive offset o presents its GOP over [d·N + o, d·(N+1) + o), and placing by
+// presentation moved the GOP's last pictures into N+1, where they opened the
+// position on a non-sync sample and lost it (loseHead). Re-cutting the encoder's
+// fragment is re-timing, which TIME-3 and PKG-6 forbid on this path.
+//
+// An arrival anchor maps presentation time, because the IDR it snaps is pinned
+// by its presentation time and the packager's lead puts that picture at d·N, so
+// every other path is unchanged. Audio does not reorder, so the two readings
+// agree for it on either anchor.
+func (s *stage) placedBy(unit api.MediaUnit) int64 {
+	if s.options.InheritedTimeline {
+		return unit.DTS
+	}
+	return unit.PTS
 }
 
 // stranded reports whether a unit is the tail of the Interval the last break

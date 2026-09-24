@@ -17,15 +17,16 @@ import (
 // B-frames.
 //
 // SourceLost fills at once, so the clock's position between the cut and the
-// return is slate, and the returning feed opens the next one. A reordered feed's
-// position decodes ahead of its own presentation start — the anchor pins the
-// IDR's presentation time to d·N and the IDR decodes two frames before it
-// (has_b_frames=2) — so its tfdt is d·N minus the reorder delay. A slate position
-// laid PTS == DTS decodes up to d·N exactly, and the two overlapped in decode time
-// by that delay: 19,200 ticks at 25 fps, the reading #271's assertion made on
-// every one of thirteen runs. UDP never showed it, because a connectionless
-// restart reports nothing, fills nothing and hands the old run's tail straight
-// to the new one.
+// return is slate, and the returning feed opens the next one. The anchor pins the
+// returning IDR's presentation time to d·N and the IDR decodes two frames before
+// it (has_b_frames=2). While the packager wrote that decode time as the tfdt, the
+// live position began at d·N minus the reorder delay, and the slate position
+// before it, laid PTS == DTS, decodes up to d·N exactly: the two overlapped by
+// 19,200 ticks at 25 fps, the reading #271's assertion made on every one of
+// thirteen runs. Since #304 every live position's tfdt is d·N (TIME-3), so the
+// seam meets with no shift on either side. UDP never showed it, because a
+// connectionless restart reports nothing, fills nothing and hands the old run's
+// tail straight to the new one.
 //
 // The assertion is #271's (internal/live's requireOnePositionOfMedia), made
 // between every pair of adjacent stored positions of every video track. The cut

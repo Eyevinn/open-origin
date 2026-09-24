@@ -75,6 +75,11 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	spans := periods(in, lock, now)
+	// Served exactly when the SegmentTimeline document lists a Period (#338);
+	// see listedPeriods.
+	if _, err := listedPeriods(in, lock, spans, now); err != nil {
+		return nil, "", err
+	}
 	document := newDocument(in, fmt.Sprintf("cfg-%d", lock.ConfigID), now, spans)
 	if err := renderPeriods(document, in, spans, segmentTemplate); err != nil {
 		return nil, "", err

@@ -324,3 +324,60 @@ func TestAScriptedRestartEndsTheSessionWhereItHasGotTo(t *testing.T) {
 			posted, 2*len(tracks[0].Fragments), want)
 	}
 }
+
+// On -wallclock the poster is an encoder capturing the fixture live: it starts
+// at the fragment being captured now and posts each fragment at the instant its
+// last sample ends, so its timeline trails the grid by one fragment wherever in
+// its eight-second bucket it started. It used to post fragment 0 at once and
+// sleep a fragment's duration after each post, which put the timeline up to
+// eight seconds behind the grid, past the packager's deadline backstop, and let
+// the overshoot of every sleep accumulate on top (#328).
+func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	track := tracks[0]
+	scale := int64(track.Timescale)
+
+	// A base that puts fragment 1's end 300 ms ahead: an encoder started 1.7 s
+	// into fragment 1, with fragment 0 already in its past.
+	now := time.Now()
+	base := now.Add(300*time.Millisecond - time.Duration(track.Duration)*time.Second/time.Duration(scale))
+	f := feeder{
+		track: track,
+		pace:  true,
+		live:  true,
+		loops: 1,
+		from:  uint64(base.Unix()*scale + int64(base.Nanosecond())*scale/int64(time.Second)),
+	}
+
+	from, err := f.liveFrom(now)
+	if err != nil {
+		t.Fatalf("liveFrom: %v", err)
+	}
+	if from != 1 {
+		t.Fatalf("a feed started 1.7 s into fragment 1 starts at fragment %d, want 1", from)
+	}
+	end, err := f.endOf(1)
+	if err != nil {
+		t.Fatalf("endOf: %v", err)
+	}
+	if away := end.Sub(now.Add(300 * time.Millisecond)); away < -time.Millisecond || away > time.Millisecond {
+		t.Fatalf("fragment 1 ends %v from where the base puts it", away)
+	}
+
+	var posted []time.Time
+	if _, err := f.each(from, func([]byte) error { posted = append(posted, time.Now()); return nil }); err != nil {
+		t.Fatalf("each: %v", err)
+	}
+	if len(posted) != 2 {
+		t.Fatalf("%d objects were posted, want the CMAF header and fragment 1", len(posted))
+	}
+	if posted[1].Before(end) {
+		t.Errorf("fragment 1 was posted %v before its last sample ends", end.Sub(posted[1]))
+	}
+	if late := posted[1].Sub(end); late > 200*time.Millisecond {
+		t.Errorf("fragment 1 was posted %v after its last sample ends", late)
+	}
+}

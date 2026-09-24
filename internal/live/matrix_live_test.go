@@ -207,7 +207,14 @@ func (r *matrixRun) feedArgs(feed matrixFeed) []string {
 		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%s:rate=%d", feed.size, feed.rate),
 		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
 		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
-	args = append(args, r.videoEncoder()...)
+	if r.sender == bframeSender {
+		// The encode `make live-senders` generates tsduck's feed with, B-frames
+		// and all (has_b_frames=2), rather than a zero-latency one (#297).
+		args = append(args, "-c:v", encoderX264, "-preset", "veryfast", "-bf", "3",
+			"-keyint_min", "50", "-sc_threshold", "0")
+	} else {
+		args = append(args, r.videoEncoder()...)
+	}
 	// -g 50 is two seconds at 25 fps, so a key frame lands on every segment
 	// boundary the grid declares, and one audio channel for matrixFeed's
 	// stated reason.
@@ -570,6 +577,9 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			}
 			report, err := ProbeAvailability(t.Context(), r.public, positions)
 			requireCompleteAvailability(t, transport+" after the return", positions, report, err)
+			// The slate → live seam the return just made is in this window, and
+			// it is the one #297 overlapped on a feed with B-frames.
+			requireOnePositionOfMedia(t, r.Harness, arm.name+" after the return", positions)
 
 			final, err := r.metrics()
 			if err != nil {
@@ -918,15 +928,12 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			}
 		}
 	}
+	// Both CMAF rows, though the difference the pair exists to measure —
+	// whether the outage is reported — is the loss scenario's: the chunked row
+	// is the suite's own poster replaying one capture, so the per-fragment row
+	// is the only one on which an encoder on the sender axis restarts, and a
+	// restart with B-frames reaches CMAF-Ingest nowhere else (#297).
 	for _, arm := range arms {
-		if arm.name == "cmaf-ingest-per-fragment" {
-			// One CMAF row here rather than two: the difference the pair
-			// exists to measure is *whether the outage is reported*, which the
-			// loss scenario already measures, and a restart's own claim does
-			// not depend on it. Two rows would double the arm's cost for a
-			// distinction already recorded.
-			continue
-		}
 		runCell(t, arm.name, arm.cell(), arm.feed.chunked, occasionalRepeats(t), func(t *testing.T, sender string) {
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				Passphrase: arm.transport == "srt"}, sender)
@@ -1061,7 +1068,10 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 
 // requireOnePositionOfMedia holds every video position a playlist lists to
 // one position of media (#271): its samples decode across no more than d plus
-// a frame, and they end at or before the next position's first decode time.
+// a frame, and they end at the next position's first decode time: not after
+// it, which is media presented twice, and not before it, which is a decode gap
+// no playlist states (#327: a tail cut mid-reorder ended one to three frames
+// short of the next IDR, padded or not).
 //
 // The wholeness assertions check that a position is not short. This is the
 // other side: a restarted encoder anchored into the position its predecessor's
@@ -1070,11 +1080,17 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 // 0.92 s was presented again by the position after it. d is read off the
 // segment itself — TIME-3 makes a video segment's tfdt d·N — so the check
 // needs nothing the playlist does not already name.
+//
+// It also logs each position's lead — how far before d·N its first sample
+// decodes. Since #304 that is zero on every feed, B-frames or not (TIME-3); a
+// feed with B-frames used to read its reorder depth here (#297).
 func requireOnePositionOfMedia(t *testing.T, h *Harness, label string, positions []Position) {
 	t.Helper()
 
 	type span struct{ first, end, frame uint64 }
 	spans := map[int64]span{}
+	leads := map[uint64][]int64{}
+	frame := uint64(0)
 	for _, position := range positions {
 		if position.Gap || position.Number <= 0 {
 			continue
@@ -1100,6 +1116,12 @@ func requireOnePositionOfMedia(t *testing.T, h *Harness, label string, positions
 		}
 		first, last := samples[0], samples[len(samples)-1]
 		spans[position.Number] = span{first.DecodeTime, last.DecodeTime + uint64(last.Dur), uint64(first.Dur)}
+		// d·N less the first decode time, exact while the lead is under N
+		// ticks, which it always is: it is under d.
+		n := uint64(position.Number)
+		lead := (n - first.DecodeTime%n) % n
+		leads[lead] = append(leads[lead], position.Number)
+		frame = uint64(first.Dur)
 
 		d := first.DecodeTime / uint64(position.Number)
 		if held := last.DecodeTime + uint64(last.Dur) - first.DecodeTime; held > d+uint64(first.Dur) {
@@ -1108,12 +1130,19 @@ func requireOnePositionOfMedia(t *testing.T, h *Harness, label string, positions
 				label, position.Number, len(samples), held, d)
 		}
 	}
+	t.Logf("%s: positions by the ticks their first sample decodes before d·N, a frame being %d: %v",
+		label, frame, leads)
 	for number, this := range spans {
 		next, listed := spans[number+1]
 		if listed && this.end > next.first+this.frame/2 {
 			t.Errorf("%s: position %d decodes to %d, past position %d's first sample at %d: "+
 				"%d ticks of media are presented twice (#271)",
 				label, number, this.end, number+1, next.first, this.end-next.first)
+		}
+		if listed && this.end+this.frame/2 < next.first {
+			t.Errorf("%s: position %d decodes to %d, short of position %d's first sample at %d: "+
+				"a %d-tick decode gap between two listed positions (#327)",
+				label, number, this.end, number+1, next.first, next.first-this.end)
 		}
 	}
 }
@@ -1796,6 +1825,10 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			assertTheManifestStatesTheDeclaration(t, r.Harness, transport+" after the join",
 				coldStartAVCSize, coldStartAVCFrameRate)
 			settled := assertTheJoinServesEveryPositionItAdvertises(t, r.Harness, r.video, positions)
+			// The join is a slate → live seam, and on a feed with B-frames it
+			// overlapped by the reorder depth while live positions decoded before
+			// d·N (#304).
+			requireOnePositionOfMedia(t, r.Harness, transport+" after the join", positions)
 
 			metrics, err := r.metrics()
 			if err != nil {
@@ -1849,6 +1882,18 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			if reopened, closed := recordsOfType(after, "filler.opened"), recordsOfType(after, "filler.closed"); len(reopened) != 1 || len(closed) != 1 {
 				t.Errorf("%s: %d filler.opened and %d filler.closed records, want exactly one of "+
 					"each — a cold start is one span, ended once", transport, len(reopened), len(closed))
+			}
+			// A healthy join goes FILLER → LIVE. Its tracks' fills end a few
+			// frames apart, and a poll between the two used to read DEGRADED
+			// for one poll on a feed that had lost nothing (#319).
+			var states []string
+			for _, record := range recordsOfType(after, "state.change") {
+				state, _ := record.Payload["state"].(string)
+				states = append(states, state)
+			}
+			if slices.Contains(states, "DEGRADED") {
+				t.Errorf("%s: the channel read DEGRADED across a healthy cold-start join; "+
+					"state.change sequence %v", transport, states)
 			}
 
 			dir := r.persistReport("matrix-cold-start-"+transport, map[string]any{

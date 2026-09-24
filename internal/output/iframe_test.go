@@ -29,7 +29,9 @@ func TestTheIFrameDocumentsNeedNoNewRouteOrHandler(t *testing.T) {
 	live := fillLive(t)
 	origin := live.viewNode(t)
 
-	playlist, response := get(t, origin, "/channels/ch-a/hls/"+string(iframeTrack)+".m3u8")
+	// At the span's end, where every position of it is listed.
+	end := "?nowMS=" + millis(timing.InstantOfSegment(live.grid, spanTo))
+	playlist, response := get(t, origin, "/channels/ch-a/hls/"+string(iframeTrack)+".m3u8"+end)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET the I-frame playlist = %d: %s", response.Code, playlist)
 	}
@@ -41,7 +43,7 @@ func TestTheIFrameDocumentsNeedNoNewRouteOrHandler(t *testing.T) {
 		t.Errorf("the I-frame playlist points at no segment of its own:\n%s", body)
 	}
 
-	ladder, response := get(t, origin, "/channels/ch-a/hls/index.m3u8")
+	ladder, response := get(t, origin, "/channels/ch-a/hls/index.m3u8"+end)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET the multivariant playlist = %d: %s", response.Code, ladder)
 	}

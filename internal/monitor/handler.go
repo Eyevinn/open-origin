@@ -595,6 +595,14 @@ func ViewTime(r *http.Request, clk timing.Clock) (int64, error) {
 	return nowMS, nil
 }
 
+// ViewTimePinned reports whether the request pins its view time rather than
+// reading the clock. A pinned instant asks about a fixed moment, so an answer
+// about it cannot change by waiting: the delivery origin holds only a request
+// that reads the clock (#338).
+func ViewTimePinned(r *http.Request) bool {
+	return r.URL.Query().Get(viewTimeParameter) != ""
+}
+
 func writeText(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)

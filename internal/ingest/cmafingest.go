@@ -1469,6 +1469,54 @@ type cmafTrack struct {
 	// door's idle bound is measured against (cmafSession.watchIdle), and it is
 	// written under the session's writing lock like everything else here.
 	lastItem time.Time
+
+	// editList says this track's header carried an edit list that displaces
+	// its media (an elst entry with a positive media_time), and offsetRead
+	// that the first fragment after that header has been read for the IDR
+	// offset undisplacedOffset reports.
+	editList, offsetRead bool
+}
+
+// undisplacedOffset is the IDR composition offset the packager normalises away
+// on this channel with nothing in the encoder's own header to say it should
+// (#317), or zero.
+//
+// On the inherited anchor the packager writes every video position's offsets
+// less its IDR's, so the IDR presents at d·N (internal/packager's normOf, the
+// user decision of 2026-09-24). A writer that gives its IDR a positive offset
+// and carries an elst of it on video means exactly that, and loses nothing.
+// One that carries no elst meant its first picture that much later against its
+// audio, and is now shown that much earlier. Only the encoder's header can tell
+// the two apart, and the door is the one place that reads it.
+//
+// It reads the first fragment after a header and no other, because that is the
+// encoder's stated shape; the caller says it once per track either way.
+func (t *cmafTrack) undisplacedOffset(units []api.MediaUnit) time.Duration {
+	if t.offsetRead || !t.video || t.grid == 0 || len(units) == 0 {
+		return 0
+	}
+	t.offsetRead = true
+	if first := units[0]; !t.editList && first.RandomAccess && first.PTS > first.DTS {
+		return time.Duration((first.PTS - first.DTS) * int64(time.Second) / deliveredTimescale)
+	}
+	return 0
+}
+
+// displacesMedia reports whether a track's edit list moves its presentation:
+// an entry whose media_time is positive. An empty edit, media_time -1, and an
+// identity one, media_time 0, move nothing.
+func displacesMedia(trak *mp4.TrakBox) bool {
+	if trak.Edts == nil {
+		return false
+	}
+	for _, elst := range trak.Edts.Elst {
+		for _, entry := range elst.Entries {
+			if entry.MediaTime > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readInitSegment is what a CMAF header tells this receiver about a track.
@@ -1724,6 +1772,7 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 			timescale, t.timescale)
 	}
 	t.timescale, t.trex, t.label = timescale, trex, labl
+	t.editList, t.offsetRead = displacesMedia(init.Moov.Traks[0]), false
 	// The kind, from the codec identity the header declared, because the
 	// sync-start rule below is a video rule (paramsets.KindOf is the one place
 	// "AAC is audio" lives).
@@ -2698,6 +2747,15 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 			"track", string(track),
 			"encoderTimescale", state.timescale,
 			"deliveredTimescale", deliveredTimescale)
+	}
+	if offset := state.undisplacedOffset(units); offset > 0 {
+		s.branch.once("cmaf-undisplaced-offset-"+string(track),
+			"a cmaf-ingest video track's IDR presents after it decodes and its CMAF header carries "+
+				"no edit list; this channel's anchor lands every IDR at its grid start, so the video "+
+				"is presented that much earlier against the audio than the encoder stamped it — "+
+				"enable the encoder's edit list (elst) to keep its A/V sync",
+			"track", string(track),
+			"offsetMs", offset.Milliseconds())
 	}
 	for _, unit := range units {
 		select {

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/gob"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -668,7 +669,7 @@ func (c *slateConcealer) Conceal(request Concealment) ([]api.MediaUnit, error) {
 	}
 
 	count := int((request.To - request.From + request.Step - 1) / request.Step)
-	repeats, err := slate.RepeatAVC(sets, request.Last, count)
+	repeats, err := slate.RepeatAVC(sets, request.Last, request.Latest, count)
 	if err != nil {
 		return nil, nil
 	}
@@ -1756,8 +1757,29 @@ func TestAnAudioSeamThatStepsBackIsNotPresentedTwice(t *testing.T) {
 // The position ends on the old frames and the next one opens on the new run's
 // next IDR. Dropping the IDR alone would not be the repair: every frame after
 // it references it.
+//
+// The second shape is #323's: only the old run's IDR reached the position
+// before the cut, so the new run's IDR decodes not behind the held picture but
+// at its very decode time. Appended, the new GOP lay one frame late behind the
+// old IDR — 51 samples under EXTINF:2.000, whose last frame the next position
+// presented again — measured on SRT with libx264 -bf 3 in about two input
+// losses of five.
 func TestAVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T) {
-	const seam, behind = 73, 24 * videoStep
+	for _, shape := range []struct {
+		name   string
+		seam   int
+		behind int64
+	}{
+		{"24 frames of the old run (#271)", 73, 24 * videoStep},
+		{"the old run's IDR alone (#323)", 50, videoStep},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			aVideoIDRBehindTheHeldSampleEndsThePosition(t, shape.seam, shape.behind)
+		})
+	}
+}
+
+func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind int64) {
 	grid := fixtureGrid(t)
 	video, err := grid.Track(timing.VideoTimescale)
 	if err != nil {
@@ -1823,6 +1845,182 @@ func TestAVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T) {
 		t.Errorf("video segment %d decodes to %d, past segment %d's first sample at %d: the overlap "+
 			"is presented twice (#271)", seamSeg, end, nextSeg, opening[0].DecodeTime)
 	}
+}
+
+// TestAReorderedTruncatedTailDecodesToTheBoundary is #327: a truncated tail that
+// stops mid-reorder. The GOP is libx264 -bf 3 with B-pyramid (I0 P4 B2 B1 B3 …,
+// ending P45 P49 B47 B46 B48, a lead of two frames), and the input dies inside
+// the second position after `kept` of its pictures.
+//
+// Cut after I, P4, B2, the tail decodes to 3 frames and presents to 5, because
+// P4 presents at frame 4 and B1 and B3 are the pictures that were lost. The
+// shortfall was measured from the presentation end and the pad appended on the
+// decode timeline, so the position got 45 pad frames, decoded to d·(N+1) less two
+// frames, and presented its second pad frame in P4's slot — measured live on SRT
+// with ffmpeg -bf 3. Cut before the GOP's last one to three B-frames, P49
+// presents to the boundary, nothing is concealed, and the position decodes that
+// many frames short of it: the gap #271's live check, extended, found on the same
+// cells (9,600, 19,200 and 28,800 ticks).
+//
+// The position must decode over exactly [d·N, d·(N+1)), so the next position's
+// IDR decodes where it ends (TIME-3); no two of its pictures may present in one
+// frame slot or past d·(N+1); and no pad frame may present before a picture that
+// decodes ahead of it. The cut after I alone and the cut after a whole mini-GOP
+// present as far as they decode, and are the controls.
+//
+// The concealment request must also name the tail's two ends: Last, the picture
+// decoded last, and Latest, the one shown last. After I, P4, B2 they are B2 and
+// P4, and pad continues P4's picture order count (#340).
+func TestAReorderedTruncatedTailDecodesToTheBoundary(t *testing.T) {
+	for _, shape := range []struct {
+		name string
+		kept int
+	}{
+		{"after I alone", 1},
+		{"after I, P4", 2},
+		{"after I, P4, B2 (#327)", 3},
+		{"after a whole mini-GOP", 5},
+		{"all but the last B-frame", 49},
+		{"all but the last two B-frames", 48},
+		{"all but the last three B-frames", 47},
+	} {
+		t.Run(shape.name, func(t *testing.T) { aReorderedTruncatedTail(t, shape.kept) })
+	}
+}
+
+func aReorderedTruncatedTail(t *testing.T, kept int) {
+	grid := fixtureGrid(t)
+	video, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatalf("the video track's grid: %v", err)
+	}
+	const frames, lead = 50, 2
+	order := []int{0}
+	for g := 0; g+4 < frames-5; g += 4 {
+		order = append(order, g+4, g+2, g+1, g+3)
+	}
+	order = append(order, frames-5, frames-1, frames-3, frames-4, frames-2)
+
+	written, asked := newRecordingWriter(), &recordingConcealer{}
+	media, err := New(Options{
+		Writer:    written,
+		Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+		Clock:     frozenClock{at: packagerEpoch},
+		GOPPolicy: PolicyPad,
+		Conceal:   asked,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	anchor := timing.Anchor{PTS: 0, Timescale: timing.MPEG2TSTimescale, At: packagerEpoch}
+	for position := range int64(4) {
+		for k, shown := range order {
+			if position == 1 && k >= kept {
+				break
+			}
+			base := position * frames * mpeg2TSFrameStep
+			pts := base + int64(shown)*mpeg2TSFrameStep
+			if err := media.Push(timing.GridUnit{
+				Unit: api.MediaUnit{
+					TrackID:      "v720",
+					Payload:      payload(0x21, 64+k),
+					PTS:          pts,
+					DTS:          base + int64(k-lead)*mpeg2TSFrameStep,
+					RandomAccess: k == 0,
+				},
+				Grid:    grid,
+				Anchor:  anchor,
+				Segment: video.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale)),
+			}); err != nil {
+				t.Fatalf("Push position %d unit %d: %v", position, k, err)
+			}
+		}
+	}
+
+	cut := firstSegment + 1
+	shownLast := 0
+	for k := range kept {
+		if order[k] > order[shownLast] {
+			shownLast = k
+		}
+	}
+	for _, request := range asked.requests {
+		if request.Segment != cut {
+			continue
+		}
+		if !slices.Equal(request.Last, payload(0x21, 64+kept-1)) {
+			t.Errorf("segment %d, cut after %d pictures, asked pad to continue a Last of %d bytes, "+
+				"want picture %d, the one decoded last", cut, kept, len(request.Last), kept-1)
+		}
+		if !slices.Equal(request.Latest, payload(0x21, 64+shownLast)) {
+			t.Errorf("segment %d, cut after %d pictures, asked pad to continue a Latest of %d bytes, "+
+				"want picture %d, the one shown last (#340)", cut, kept, len(request.Latest), shownLast)
+		}
+	}
+
+	body, complete := written.segment("v720", cut)
+	if !complete {
+		t.Fatalf("video segment %d was never completed", cut)
+	}
+	start, end := video.PresentationStart(cut), video.PresentationStart(cut+1)
+	samples := allSamples(t, body)
+	first, last := samples[0], samples[len(samples)-1]
+	if decodeEnd := int64(last.DecodeTime) + int64(last.Dur); int64(first.DecodeTime) != start || decodeEnd != end {
+		t.Errorf("video segment %d, cut after %d pictures, holds %d samples decoding over [%d, %d), "+
+			"want exactly [d·N, d·(N+1)) = [%d, %d): %d ticks short of the next IDR",
+			cut, kept, len(samples), first.DecodeTime, decodeEnd, start, end, end-decodeEnd)
+	}
+	shownAt, latest := map[int64]int{}, int64(math.MinInt64)
+	for i, sample := range samples {
+		presents := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset)
+		if i >= kept && presents <= latest {
+			// A concealing frame shown between the tail's pictures would be
+			// shown before a picture that decodes ahead of it: a splice's IDR
+			// ahead of the closed GOP's P-frame.
+			t.Errorf("video segment %d concealing sample %d presents at %d, not after the tail's "+
+				"latest picture at %d", cut, i, presents, latest)
+		}
+		latest = max(latest, presents)
+		if presents < start || presents >= end {
+			t.Errorf("video segment %d sample %d presents at %d, outside [%d, %d)", cut, i, presents, start, end)
+			continue
+		}
+		slot := (presents - start) / videoFrameTicks
+		if other, taken := shownAt[slot]; taken {
+			t.Errorf("video segment %d samples %d and %d both present in frame slot %d", cut, other, i, slot)
+		}
+		shownAt[slot] = i
+	}
+
+	next, complete := written.segment("v720", cut+1)
+	if !complete {
+		t.Fatalf("video segment %d was never completed", cut+1)
+	}
+	if opening := allSamples(t, next)[0]; int64(opening.DecodeTime) != end || opening.Flags != mp4.SyncSampleFlags {
+		t.Errorf("video segment %d opens on flags %#x decoding at %d, want its IDR at d·(N+1) = %d",
+			cut+1, opening.Flags, opening.DecodeTime, end)
+	}
+}
+
+// repeatingConcealer answers pad with the last sample's bytes repeated at the
+// requested cadence, which is all the packager's half of the seam reads: how
+// many units, and the steps between them. Their bytes are internal/slate's.
+type repeatingConcealer struct{}
+
+func (repeatingConcealer) Conceal(request Concealment) ([]api.MediaUnit, error) {
+	var units []api.MediaUnit
+	for at := request.From; at < request.To; at += request.Step {
+		units = append(units, api.MediaUnit{TrackID: request.Track, Payload: request.Last, PTS: at, DTS: at})
+	}
+	return units, nil
+}
+
+// recordingConcealer is repeatingConcealer keeping every request it answered.
+type recordingConcealer struct{ requests []Concealment }
+
+func (c *recordingConcealer) Conceal(request Concealment) ([]api.MediaUnit, error) {
+	c.requests = append(c.requests, request)
+	return repeatingConcealer{}.Conceal(request)
 }
 
 // aacFrameTicks is one AAC-LC frame in the audio track's own timescale: 1024

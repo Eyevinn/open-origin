@@ -46,6 +46,7 @@ type Metrics struct {
 
 	delivery         *prometheus.CounterVec
 	deliveryDuration *prometheus.HistogramVec
+	manifestHolds    *prometheus.CounterVec
 }
 
 // requestKind classifies a delivery request by what it asked for (MON-2). It is
@@ -97,6 +98,12 @@ func NewMetrics() *Metrics {
 			Help:      "Time to serve a public-listener request, by what was asked for, protocol, and status code.",
 			Buckets:   requestDurationBuckets,
 		}, []string{"kind", "protocol", "code"}),
+		manifestHolds: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "fluxpackr",
+			Subsystem: "delivery",
+			Name:      "manifest_holds_total",
+			Help:      "Manifest requests the origin held because the document had nothing to list yet, by protocol and how the hold ended.",
+		}, []string{"protocol", "outcome"}),
 	}
 
 	m.registry.MustRegister(
@@ -106,6 +113,7 @@ func NewMetrics() *Metrics {
 		m.duration,
 		m.delivery,
 		m.deliveryDuration,
+		m.manifestHolds,
 	)
 	return m
 }
@@ -198,6 +206,16 @@ func observe(clk timing.Clock, counter *prometheus.CounterVec, hist *prometheus.
 // that can disagree with it (MON-2).
 func (m *Metrics) Delivery(clk timing.Clock, kind requestKind, protocol api.Protocol) func(http.Handler) http.Handler {
 	return observe(clk, m.delivery, m.deliveryDuration, string(kind), string(protocol))
+}
+
+// ManifestHeld counts one manifest request the delivery origin held because
+// its document had nothing to list yet (#338), by how the hold ended: "listed"
+// answered 200 once a segment completed, "expired" answered 404 at the bound,
+// "cancelled" ended when the client went away, and "refused" was answered 404
+// at once because the origin was already holding as many as it holds. A hold's
+// latency is in the delivery histogram beside it; this says why it was slow.
+func (m *Metrics) ManifestHeld(protocol api.Protocol, outcome string) {
+	m.manifestHolds.WithLabelValues(string(protocol), outcome).Inc()
 }
 
 // middleware is the control listener's instance of the same recorder.

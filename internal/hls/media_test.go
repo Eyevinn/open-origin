@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -129,21 +130,57 @@ func TestAShorterWindowTrimsTheOldSegments(t *testing.T) {
 	}
 }
 
-// TestAPlaylistThatHasNothingYetIsStillALivePlaylist: a Configuration that opened
-// this second has no complete segment, and that is a playlist a client reloads
-// rather than an error or an EXT-X-ENDLIST. The target duration still has to be
-// there and still has to be d — a client derives its reload interval from it.
-func TestAPlaylistThatHasNothingYetIsStillALivePlaylist(t *testing.T) {
-	body := mustRender(t, oneTrack(renderEpoch, "v720"))
+// TestNeitherHLSDocumentIsServedUntilTheFirstSegment: a Configuration that opened
+// this second has no complete segment, and a live playlist with EXT-X-MAP and no
+// segment is one players do not reload — Safari's native engine fails it with
+// MEDIA_ERR_DECODE, hls.js raises levelEmptyError (#338). So until the first
+// segment completes, the media playlist and the multivariant playlist that
+// names it are api.ErrNothingListed, on which the origin holds the request
+// (internal/output's hold_test.go). From the first segment both render, and the
+// media playlist lists it.
+func TestNeitherHLSDocumentIsServedUntilTheFirstSegment(t *testing.T) {
+	for offset := time.Duration(0); offset <= 2*time.Second; offset += 250 * time.Millisecond {
+		at := renderEpoch.Add(offset)
+		documents := map[string]api.ManifestInput{
+			"index.m3u8": ladder(at), "v720.m3u8": oneTrack(at, "v720"), "a-main.m3u8": oneTrack(at, "a-main"),
+		}
+		for name, in := range documents {
+			body, _, err := api.RenderManifest(in)
+			if offset < 2*time.Second {
+				if !errors.Is(err, api.ErrNothingListed) {
+					t.Errorf("%s at +%s, before the first segment completes: err = %v, want api.ErrNothingListed; body:\n%s",
+						name, offset, err, body)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s at +%s, once the first segment is complete: %v", name, offset, err)
+				continue
+			}
+			if name != "index.m3u8" && strings.Count(string(body), "#EXTINF:") != 1 {
+				t.Errorf("%s at +%s lists %d segments, want the first one:\n%s",
+					name, offset, strings.Count(string(body), "#EXTINF:"), body)
+			}
+		}
+	}
+}
 
-	if strings.Contains(body, "#EXTINF:") {
-		t.Errorf("a Configuration that just opened listed a segment:\n%s", body)
+// TestTheLadderWaitsForEveryRenditionAPlayerStartsOn: the multivariant playlist
+// is the document a client asks for first, so it is held until every video and
+// audio playlist it names lists a segment — one that sent a client to a
+// rendition answering 404 would be a ladder it cannot start on (#338). An
+// I-frame playlist does not hold it: no player starts on one, which is also why
+// internal/dash names none.
+func TestTheLadderWaitsForEveryRenditionAPlayerStartsOn(t *testing.T) {
+	in := ladder(viewInstant6s)
+	in.PackagedThrough = map[api.TrackID]int64{"a-main": firstSegment - 1}
+	if _, _, err := renderMultivariant(in); !errors.Is(err, api.ErrNothingListed) {
+		t.Errorf("a ladder whose audio playlist lists nothing: err = %v, want api.ErrNothingListed", err)
 	}
-	if strings.Contains(body, "#EXT-X-ENDLIST") {
-		t.Errorf("a live playlist was closed:\n%s", body)
-	}
-	if !strings.Contains(body, "#EXT-X-TARGETDURATION:2") {
-		t.Errorf("the playlist does not state the grid's target duration:\n%s", body)
+
+	in.PackagedThrough = map[api.TrackID]int64{"v720-iframe": firstSegment - 1}
+	if _, _, err := renderMultivariant(in); err != nil {
+		t.Errorf("a ladder whose one I-frame playlist lists nothing: %v, want the ladder", err)
 	}
 }
 
@@ -154,7 +191,7 @@ func TestAPlaylistThatHasNothingYetIsStillALivePlaylist(t *testing.T) {
 // it is immutable, so this is one of the few HLS tags that needs no state at all.
 func TestTheTargetDurationComesFromTheGridRatherThanTheWindow(t *testing.T) {
 	for _, at := range []time.Time{
-		renderEpoch, renderEpoch.Add(4 * time.Second), renderEpoch.Add(time.Hour),
+		renderEpoch.Add(2 * time.Second), renderEpoch.Add(4 * time.Second), renderEpoch.Add(time.Hour),
 	} {
 		body := mustRender(t, oneTrack(at, "v720"))
 		if !strings.Contains(body, "#EXT-X-TARGETDURATION:2\n") {

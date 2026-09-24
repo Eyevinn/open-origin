@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -152,8 +154,10 @@ type OriginOptions struct {
 
 	// Clock is the fallback for a request that states no view time. It is the
 	// node's clock rather than a package-level reading, so a test pins view time
-	// by scripting the same clock it pins production time with.
-	Clock timing.Clock
+	// by scripting the same clock it pins production time with. It is a
+	// Scheduler because a held manifest request (holdManifest) re-renders on
+	// its cadence, which a test drives by advancing the same clock.
+	Clock timing.Scheduler
 
 	// Window resolves a channel's advertised live window. Nil, or a nil answer,
 	// means defaultWindow — the origin answers for channels it holds no
@@ -193,10 +197,14 @@ type OriginOptions struct {
 type Origin struct {
 	store    api.SegmentStore
 	timeline ChannelTimeline
-	clk      timing.Clock
+	clk      timing.Scheduler
 	window   func(api.ChannelID) time.Duration
 	slate    func(api.ChannelID) SlateSource
 	logger   *slog.Logger
+	metrics  *monitor.Metrics
+
+	// held is how many manifest requests are being held right now (#338).
+	held atomic.Int64
 
 	// complained is when each channel's projection failure was last named, so
 	// a dead channel a player polls every target duration is one line a minute
@@ -252,6 +260,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		window:     o.Window,
 		slate:      o.Slate,
 		logger:     logger,
+		metrics:    o.Metrics,
 		complained: make(map[api.ChannelID]time.Time),
 	}
 
@@ -358,9 +367,26 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 		}
 
 		body, contentType, err := api.RenderManifest(input)
+		if errors.Is(err, api.ErrNothingListed) && !monitor.ViewTimePinned(r) {
+			body, contentType, err = o.holdManifest(r.Context(), protocol, input.Grid, err,
+				func() ([]byte, string, error) {
+					again, err := o.manifestInput(channel, protocol, track, o.clk.Now().UnixMilli())
+					if err != nil {
+						return nil, "", err
+					}
+					return api.RenderManifest(again)
+				})
+		}
 		if err != nil {
 			if errors.Is(err, api.ErrNoRenderer) {
 				writeText(w, http.StatusNotFound, "this build serves no "+string(protocol)+" manifest\n")
+				return
+			}
+			// The same "not yet" as ErrNoTimingLock above, a segment later: the
+			// Configuration is open but the document has nothing to list (#322),
+			// and a hold (#338) did not see that change.
+			if errors.Is(err, api.ErrNothingListed) {
+				writeText(w, http.StatusNotFound, "nothing is complete yet that this manifest could list\n")
 				return
 			}
 			writeText(w, http.StatusInternalServerError, "the manifest could not be rendered\n")
@@ -401,6 +427,99 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
+	}
+}
+
+// holdPoll is how often a held manifest request re-renders. There is no
+// notification to wake on: a segment completing moves the packaged-through
+// watermark (ChannelTimeline.PackagedThrough), which is read, not watched.
+const holdPoll = 100 * time.Millisecond
+
+// holdMargin is what a hold allows past a segment and a half, which together
+// make its bound (holdBound).
+const holdMargin = 500 * time.Millisecond
+
+// holdBound is how long a manifest request may be held: d for the first
+// segment to end on the grid — a Configuration can open at the very start of
+// one — then d/2, because a channel on slate completes a position on its sink's
+// deadline poll, twice a segment (internal/channel's deadlineCheckInterval), and
+// then holdMargin for packaging and publishing the watermark. On the #338 rig's
+// cold starts (d = 2 s, slate) the first segment was listed 1–828 ms after its
+// grid end, over 8 starts, so d alone plus half a second would have cut off a
+// request that arrived at a segment's start in 2 of them. 3.5 s at d = 2 s, and
+// 9.5 s at d = 6 s, which is still under hls.js 1.5's 10 s time-to-first-byte
+// on a media playlist and well under a CDN's origin timeout (CloudFront's
+// default is 30 s). A first segment later than that is a stall, not the
+// start-up window, and gets the nothing-listed 404.
+func holdBound(grid api.GridConfig) time.Duration {
+	segment := timing.SegmentDuration(grid)
+	return segment + segment/2 + holdMargin
+}
+
+// maxHolds bounds how many manifest requests one origin holds at once. A held
+// request costs no goroutine of its own — it is the one net/http already runs
+// for the connection — but it re-renders every holdPoll, so what grows with the
+// number held is render work: 6–31 µs a render on this package's fixture, so a
+// full cap is ~0.3 of a core for the second or two a start-up window lasts.
+// Past the cap a request gets the nothing-listed 404 at once, as it would with
+// no hold: the start-up failure for those clients, and a bounded cost for the
+// origin.
+const maxHolds = 1024
+
+// holdManifest holds a manifest request whose document has nothing to list yet
+// (api.ErrNothingListed) and re-renders it every holdPoll, answering as soon as
+// there is something to list (#338).
+//
+// The window it covers is the first segment of a channel's first Configuration,
+// and of a restart without segdir: ~1–2 s in which every document used to answer
+// either an empty document or a 404, and in which Safari's native engine,
+// hls.js and dash.js each failed and stayed failed when they loaded. None of
+// them retries a first 404 on the document it was pointed at usefully (Safari
+// not at all, hls.js not on the multivariant playlist, dash.js three times in
+// 1.5 s), and none can play a document with nothing in it. Holding the answer
+// is LL-HLS's blocking playlist reload applied to the one moment a document has
+// no segment at all, and it makes the first answer a client gets a playable one.
+//
+// It is bounded by holdBound, measured on the node's clock, and ends early when
+// the client goes away. It returns a rendered document, or else first — the
+// nothing-listed error it began with. Any other failure while it holds, such as
+// a Configuration closing under it, ends the hold with the answer the request
+// would have had at once.
+func (o *Origin) holdManifest(
+	ctx context.Context, protocol api.Protocol, grid api.GridConfig, first error,
+	render func() ([]byte, string, error),
+) ([]byte, string, error) {
+	outcome := "expired"
+	defer func() {
+		if o.metrics != nil {
+			o.metrics.ManifestHeld(protocol, outcome)
+		}
+	}()
+	if o.held.Add(1) > maxHolds {
+		o.held.Add(-1)
+		outcome = "refused"
+		return nil, "", first
+	}
+	defer o.held.Add(-1)
+
+	deadline := o.clk.Now().Add(holdBound(grid))
+	ticker := o.clk.NewTicker(holdPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			outcome = "cancelled"
+			return nil, "", first
+		case <-ticker.Ticks():
+		}
+		body, contentType, err := render()
+		if err == nil {
+			outcome = "listed"
+			return body, contentType, nil
+		}
+		if !errors.Is(err, api.ErrNothingListed) || !o.clk.Now().Before(deadline) {
+			return nil, "", first
+		}
 	}
 }
 

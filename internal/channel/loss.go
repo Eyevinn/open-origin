@@ -2,6 +2,7 @@ package channel
 
 import (
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/loss"
@@ -157,6 +158,12 @@ type fillerPolicy struct {
 	// through to internal/packager and fill.go's Conceal and is inert here. The
 	// empty string is "short", which is the schema's default.
 	GOPPolicy string
+
+	// Poll is how often the sink evaluates the detector, which is how far apart
+	// two tracks' releases have to be before a tick can land between them
+	// (#319, evaluate). Like Silence it is not the caller's to set: NewSink
+	// fills it in from its own deadline cadence.
+	Poll time.Duration
 }
 
 // fillReporter is the slice of monitoring this file writes, declared here rather
@@ -172,7 +179,8 @@ type fillReporter interface {
 // fill is one evaluation's verdict: which tracks the generator feeds, the
 // channel-level word for that, and whether the max-filler bound has gone.
 //
-// Tracks is the detector's own map and is read-only to its caller, on the same
+// Tracks is the detector's own map, or a copy of it while a release is held
+// back (see releasingBy), and is read-only to its caller, on the same
 // single-goroutine ownership rule presence states: the sink's consume loop is
 // the only thing that evaluates, so a copy per tick would be garbage produced to
 // defend against a caller that does not exist.
@@ -229,6 +237,11 @@ type lossDetector struct {
 	// dead is whether the max-filler bound has been exceeded, and stated so
 	// the report happens on a change rather than on every tick.
 	dead bool
+
+	// held is each track whose fill the machine released less than a poll ago
+	// while a sibling's release was due inside that poll, and when the poll
+	// ends. It is reported filled until then (see releasingBy).
+	held map[api.TrackID]time.Time
 }
 
 // newLossDetector builds the machine for one generation's declared tracks and
@@ -248,6 +261,7 @@ func newLossDetector(policy fillerPolicy, report fillReporter, log *slog.Logger,
 		policy: policy,
 		report: report,
 		log:    log,
+		held:   map[api.TrackID]time.Time{},
 	}
 }
 
@@ -284,17 +298,66 @@ func (d *lossDetector) coldStart() {
 func (d *lossDetector) evaluate(now time.Time, starved map[api.TrackID]bool) fill {
 	d.core.Advance(now)
 
+	for track := range d.core.Subjects() {
+		was := d.core.Verdict(track)
+		d.core.Decide(track, d.core.Down(track, starved[track]))
+		if was && !d.core.Verdict(track) {
+			d.held[track] = d.core.Edge().Add(d.policy.Poll)
+		}
+	}
+
+	verdicts := d.core.Verdicts()
+	for track, until := range d.held {
+		if !d.releasingBy(until) {
+			delete(d.held, track)
+		}
+	}
+	if len(d.held) > 0 {
+		verdicts = maps.Clone(verdicts)
+		for track := range d.held {
+			verdicts[track] = true
+		}
+	}
 	filled := 0
 	for track := range d.core.Subjects() {
-		d.core.Decide(track, d.core.Down(track, starved[track]))
-		if d.core.Verdict(track) {
+		if verdicts[track] {
 			filled++
 		}
 	}
 
 	state := fillState(len(d.core.Subjects()), filled)
 	d.bound(state)
-	return fill{Tracks: d.core.Verdicts(), State: state, Dead: d.dead}
+	return fill{Tracks: verdicts, State: state, Dead: d.dead}
+}
+
+// releasingBy is whether a track still filled has a run of real media the
+// machine will believe by until, and while one has, a track released less than
+// a poll ago is still reported filled (#319).
+//
+// A feed's tracks start their runs a few frames apart — a muxer interleaves by
+// decode time, so a joining feed's audio reaches the node behind the video it
+// presents with (#314) — and each track's window is measured from its own first
+// unit. The verdict is taken on the sink's poll, so a poll that landed between
+// the two windows closing released one track and kept the other, and the
+// channel read DEGRADED for that poll on a feed whose every track was carrying
+// real media: the live cold-start lane saw it on half its B-frame joins.
+// Neither track was on slate for it, because a flowing track is not written
+// (fill.go's fillTracks); only the word moved.
+//
+// So a release is reported up to one poll late when a sibling's follows inside
+// that poll, and the two land together. That spends nothing the hysteresis
+// promises: the window is a minimum, and the poll already rounds it up by as
+// much. It is one poll and never more, and the machine's own verdict is not
+// touched: a sibling whose run breaks, that is not flowing at all, or whose
+// window closes later than that, is a partial loss or a late track, and the
+// held release is reported the moment that is known.
+func (d *lossDetector) releasingBy(until time.Time) bool {
+	for track := range d.core.Subjects() {
+		if d.core.Verdict(track) && d.core.Sustained(track, until) {
+			return true
+		}
+	}
+	return false
 }
 
 // bound applies the max-filler duration to the channel-level state.

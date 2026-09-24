@@ -1,6 +1,7 @@
 package packager
 
 import (
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -165,30 +166,25 @@ func TestAReorderedSegmentsFragmentsDoNotOverlapInPresentation(t *testing.T) {
 	}
 }
 
-// TestAReorderedSegmentsTfdtIsItsFirstSamplesDecodeTime is the claim the oracle
-// settled, kept here so that changing it is a decision rather than an edit.
+// TestAReorderedSegmentsTfdtIsItsGridStart is TIME-3 as written, on the one kind of
+// stream where it takes a choice: a reordered segment's baseMediaDecodeTime is
+// d·N, its opening IDR decodes and presents at d·N with a composition offset of
+// zero, and the pictures reordered around it carry signed trun v1 offsets.
 //
-// A reordered segment's baseMediaDecodeTime is *below* its earliest presentation
-// time, by the leading composition offset — the IDR presents at d·N and decodes two
-// frame durations earlier. That looks wrong beside TIME-3's "tfdt is d·N", and the
-// tempting alternative is to declare the earliest presentation time instead and
-// normalise the composition offsets around zero, which signed trun v1 exists for
-// and which this packager already emits.
+// This reverses a decision this test used to record, and it is a decision rather
+// than an edit (user decision 2026-09-24, #304). The packager used to write the
+// first sample's decode time, d·N less the reorder depth, following GPAC's CMAF
+// writer, which on a B-frame capture writes tfdt 126000 with a +7200 leading
+// offset and states the 133200 it presents at in @presentationTimeOffset. Slate
+// is laid PTS == DTS from d·N, so on a B-frame feed every slate↔live seam
+// overlapped by the reorder depth: an SRT restart's fill (#297), a cold start
+// and a regenerated filler position (#304). TIME-3 says tfdt is d·N; moving live
+// onto that rule leaves no lead anywhere for slate to match.
 //
-// It was not adopted, and the reason is a measurement rather than a reading. GPAC's
-// own CMAF writer, run over a B-frame capture as `MP4Box -dash 2000 -rap
-// --cmaf=cmf2`, writes tfdt = 126000 with a leading composition offset of +7200 on
-// a stream whose first picture presents at 133200 — the decode time, positive
-// offsets, no edit list — and states 133200 in the manifest's
-// @presentationTimeOffset instead. internal/dash does the same thing by a different
-// route: S@t is d·N, which is the earliest presentation time, and the boxes and the
-// manifest therefore agree about when a segment is shown while disagreeing, exactly
-// as CMAF's own tools do, about what a decode time is.
-//
-// So what is asserted is the pair, because either number alone is satisfiable by a
-// bug: the earliest presentation time is on the grid, and the tfdt is that minus
-// the leading offset.
-func TestAReorderedSegmentsTfdtIsItsFirstSamplesDecodeTime(t *testing.T) {
+// What is asserted is the pair, because either number alone is satisfiable by a
+// bug: the tfdt is the grid's d·N, and it is also the earliest presentation time
+// in the segment, so the IDR's offset is zero and no picture presents before it.
+func TestAReorderedSegmentsTfdtIsItsGridStart(t *testing.T) {
 	written, first := packageBFrameFixture(t)
 	grid := fixtureGrid(t)
 	video, err := grid.Track(timing.VideoTimescale)
@@ -196,23 +192,34 @@ func TestAReorderedSegmentsTfdtIsItsFirstSamplesDecodeTime(t *testing.T) {
 		t.Fatalf("the video track's grid: %v", err)
 	}
 
-	reordered := 0
+	signed := 0
 	for seg := first; ; seg++ {
 		bytesWritten, complete := written.segment("v720", seg)
 		if !complete {
 			break
 		}
 		parsed := mustParseSegment(t, bytesWritten)
-		opening := parsed.Segments[0].Fragments[0]
+		fragments := parsed.Segments[0].Fragments
+		opening := fragments[0]
 		tfdt := int64(opening.Moof.Traf.Tfdt.BaseMediaDecodeTime())
 		leading := int64(opening.Moof.Traf.Trun.Samples[0].CompositionTimeOffset)
 
-		if got, want := tfdt+leading, video.PresentationStart(seg); got != want {
-			t.Errorf("segment %d presents first at tfdt %d + cto %d = %d, want the grid's d·N = %d",
-				seg, tfdt, leading, got, want)
+		if want := video.PresentationStart(seg); tfdt != want || leading != 0 {
+			t.Errorf("segment %d opens at tfdt %d with a composition offset of %d, want tfdt = d·N = %d"+
+				" and an offset of 0", seg, tfdt, leading, want)
 		}
-		if leading > 0 {
-			reordered++
+		earliest := tfdt
+		for _, fragment := range fragments {
+			if lo, _, _ := presentationSpan(fragment); lo < earliest {
+				earliest = lo
+			}
+			if trun := fragment.Moof.Traf.Trun; trun.Version != 1 {
+				t.Errorf("segment %d carries a version %d trun; a negative composition offset needs version 1",
+					seg, trun.Version)
+			}
+		}
+		if earliest != tfdt {
+			t.Errorf("segment %d presents first at %d, before its tfdt %d", seg, earliest, tfdt)
 		}
 
 		// A duration that is not one frame is what the DTS == 0 sentinel used to
@@ -220,19 +227,288 @@ func TestAReorderedSegmentsTfdtIsItsFirstSamplesDecodeTime(t *testing.T) {
 		// its presentation time as its decode time, so the next sample's genuine
 		// decode time measured as a negative step and every duration collapsed to
 		// the one-tick floor. Nothing about the segment's own arithmetic said so.
-		for _, fragment := range parsed.Segments[0].Fragments {
+		for _, fragment := range fragments {
 			for i, sample := range fragment.Moof.Traf.Trun.Samples {
 				if int64(sample.Dur) != video.SegmentDuration/50 {
 					t.Fatalf("segment %d sample %d lasts %d ticks, want one 25 fps frame of %d",
 						seg, i, sample.Dur, video.SegmentDuration/50)
 				}
+				if sample.CompositionTimeOffset < 0 {
+					signed++
+				}
 			}
 		}
 	}
-	if reordered == 0 {
-		t.Error("no packaged segment opens on a sample with a composition offset;" +
+	if signed == 0 {
+		t.Error("no packaged sample carries a negative composition offset;" +
 			" this test asserts nothing about a stream that does not reorder")
 	}
+}
+
+// TestALeadThatChangesAtABoundaryKeepsDecodeTimeMonotonic is what a lead that
+// changes between two positions does: slate handing over to a reordered feed, or
+// an encoder restarting with other settings. Each position here is its own
+// Interval with its own anchor, as a restart is, and the lead goes two frames →
+// none → two frames, so it both shrinks and grows.
+//
+// Every position's decode times are laid in its own frame, the one its IDR
+// decodes at d·N in, and the step into a position is measured in that position's
+// frame. A position's last sample therefore ends where the next one's IDR
+// decodes, whichever way the lead moved: no overlap when it shrinks, which is
+// where the previous position's tail would otherwise decode past d·N, and no gap
+// when it grows. Neither a Configuration boundary nor a clamp is needed.
+func TestALeadThatChangesAtABoundaryKeepsDecodeTimeMonotonic(t *testing.T) {
+	grid := fixtureGrid(t)
+	video, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatalf("the video track's grid: %v", err)
+	}
+	const frames = 50
+	leads := []int64{2, 0, 2, 2} // in frames; the last position only closes the one before it
+
+	written := newRecordingWriter()
+	media := mustPackager(t, written, nil)
+	for position, lead := range leads {
+		anchor := timing.Anchor{
+			PTS:       0,
+			Timescale: timing.MPEG2TSTimescale,
+			At:        packagerEpoch.Add(time.Duration(position) * 2 * time.Second),
+		}
+		for k, shown := range reorderedGOP(frames, lead) {
+			pts := int64(shown) * mpeg2TSFrameStep
+			dts := (int64(k) - lead) * mpeg2TSFrameStep
+			unit := timing.GridUnit{
+				Unit: api.MediaUnit{
+					TrackID:      "v720",
+					Payload:      payload(0x21, 64+k),
+					PTS:          pts,
+					DTS:          dts,
+					RandomAccess: k == 0,
+				},
+				Grid:    grid,
+				Anchor:  anchor,
+				Segment: video.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale)),
+			}
+			if err := media.Push(unit); err != nil {
+				t.Fatalf("Push position %d unit %d: %v", position, k, err)
+			}
+		}
+	}
+
+	var previousEnd uint64
+	for position := range leads[:len(leads)-1] {
+		seg := firstSegment + int64(position)
+		body, complete := written.segment("v720", seg)
+		if !complete {
+			t.Fatalf("video segment %d was never completed", seg)
+		}
+		samples := allSamples(t, body)
+		if want := uint64(video.PresentationStart(seg)); samples[0].DecodeTime != want ||
+			samples[0].CompositionTimeOffset != 0 {
+			t.Errorf("segment %d (lead %d frames) opens decoding at %d with offset %d, want d·N = %d and 0",
+				seg, leads[position], samples[0].DecodeTime, samples[0].CompositionTimeOffset, want)
+		}
+		if position > 0 && samples[0].DecodeTime != previousEnd {
+			t.Errorf("segment %d (lead %d frames) opens decoding at %d, but segment %d (lead %d frames) "+
+				"decodes to %d: a lead change left %d ticks between them",
+				seg, leads[position], samples[0].DecodeTime, seg-1, leads[position-1], previousEnd,
+				int64(samples[0].DecodeTime)-int64(previousEnd))
+		}
+		for i, sample := range samples {
+			if presents := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset); presents <
+				video.PresentationStart(seg) || presents >= video.PresentationStart(seg+1) {
+				t.Errorf("segment %d sample %d presents at %d, outside its position", seg, i, presents)
+			}
+		}
+		last := samples[len(samples)-1]
+		previousEnd = last.DecodeTime + uint64(last.Dur)
+		if len(samples) != frames || previousEnd != uint64(video.PresentationStart(seg+1)) {
+			t.Errorf("segment %d holds %d samples decoding to %d, want %d samples ending at d·(N+1) = %d",
+				seg, len(samples), previousEnd, frames, video.PresentationStart(seg+1))
+		}
+	}
+}
+
+// TestAnInheritedTimelinesDecodeTimesAreKeptVerbatim is the other anchor. A
+// CMAF-Ingest channel anchored on the encoder's own tfdt (InheritTimeline) has its
+// IDR decode at d·N already — the door refuses a video fragment that does not —
+// so its lead is zero and no decode time is shifted: every tfdt and sample decode
+// time is the encoder's.
+//
+// Its composition offsets are normalised to the IDR's instead (normOf): every
+// offset in a position is written the opening IDR's offset smaller, so the IDR
+// presents at d·N with offset 0 and the reordered pictures carry signed trun v1
+// offsets. That is the user decision of 2026-09-24 on #317, and it is TIME-3's
+// first picture at d·N. Kept verbatim, a positive IDR offset o presented every
+// position over [d·N + o, d·(N+1) + o), which the packager read as a head lost by
+// o (a SegmentConcealed row and an EXTINF short by o on every position), which
+// put every segment o after where the manifest starts it, and which overlapped a
+// slate position after it by o and left a gap of o before one.
+//
+// Two encoders. One follows TIME-3 itself: IDR offset zero, reordered pictures
+// negative, and nothing to normalise. The other gives its IDR a positive offset
+// of two frames, as a GPAC-style writer does; its tfdt stays d·N rather than
+// moving two frames off the grid, and its offsets come out as the first one's.
+//
+// Units are placed by decode time, as the stage places them on this anchor
+// (#317): that encoder's last pictures of a GOP present past d·(N+1), and placed
+// by presentation time they opened the next position as a lost head (loseHead).
+func TestAnInheritedTimelinesDecodeTimesAreKeptVerbatim(t *testing.T) {
+	for _, encoder := range []struct {
+		name      string
+		idrOffset int64 // in frames
+	}{
+		{"an IDR offset of zero", 0},
+		{"a positive IDR offset", 2},
+	} {
+		t.Run(encoder.name, func(t *testing.T) {
+			offsets := []int64{encoder.idrOffset, encoder.idrOffset, encoder.idrOffset}
+			video, written := packageInheritedGOPs(t, offsets)
+			order := reorderedGOP(inheritedFrames, 1)
+			for position := range int64(2) {
+				seg := firstSegment + position
+				body, complete := written.segment("v720", seg)
+				if !complete {
+					t.Fatalf("video segment %d was never completed", seg)
+				}
+				for k, sample := range allSamples(t, body) {
+					wantDTS := video.PresentationStart(seg) + int64(k)*videoFrameTicks
+					wantCTO := int64(order[k]-k) * videoFrameTicks
+					if int64(sample.DecodeTime) != wantDTS || int64(sample.CompositionTimeOffset) != wantCTO {
+						t.Errorf("segment %d sample %d decodes at %d with offset %d, want the encoder's "+
+							"decode time %d and its offset normalised to the IDR's, %d",
+							seg, k, sample.DecodeTime, sample.CompositionTimeOffset, wantDTS, wantCTO)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestAnInheritedIDROffsetThatChangesAtABoundaryKeepsBothTimelinesMonotonic is
+// #315's lead-change test on the other anchor: consecutive positions whose IDRs
+// carry different composition offsets (two frames, none, one, two), as an
+// encoder restarting with other settings produces. The offset is measured per
+// position, so each position presents over exactly [d·N, d·(N+1)) whatever its
+// neighbour's offset was: no picture is presented twice where the offset shrinks
+// and none is missing where it grows. Decode times are the encoder's, so they
+// meet at every boundary with no rule of this package's.
+func TestAnInheritedIDROffsetThatChangesAtABoundaryKeepsBothTimelinesMonotonic(t *testing.T) {
+	offsets := []int64{2, 0, 1, 2, 2} // in frames; the last position only closes the one before it
+	video, written := packageInheritedGOPs(t, offsets)
+
+	var decodeEnd, presentEnd int64
+	for position := range offsets[:len(offsets)-1] {
+		seg := firstSegment + int64(position)
+		body, complete := written.segment("v720", seg)
+		if !complete {
+			t.Fatalf("video segment %d was never completed", seg)
+		}
+		samples := allSamples(t, body)
+		start, end := video.PresentationStart(seg), video.PresentationStart(seg+1)
+		if len(samples) != inheritedFrames || int64(samples[0].DecodeTime) != start ||
+			samples[0].CompositionTimeOffset != 0 {
+			t.Errorf("segment %d (IDR offset %d frames) holds %d samples opening at %d with offset %d, "+
+				"want %d samples, tfdt d·N = %d and offset 0", seg, offsets[position], len(samples),
+				samples[0].DecodeTime, samples[0].CompositionTimeOffset, inheritedFrames, start)
+		}
+		earliest, latest := int64(math.MaxInt64), int64(math.MinInt64)
+		for _, sample := range samples {
+			presents := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset)
+			earliest, latest = min(earliest, presents), max(latest, presents+int64(sample.Dur))
+		}
+		if earliest != start || latest != end {
+			t.Errorf("segment %d (IDR offset %d frames) presents over [%d, %d), want [d·N, d·(N+1)) = [%d, %d)",
+				seg, offsets[position], earliest, latest, start, end)
+		}
+		if position > 0 && (int64(samples[0].DecodeTime) != decodeEnd || earliest != presentEnd) {
+			t.Errorf("segment %d (IDR offset %d frames) opens decoding at %d and presenting at %d, but "+
+				"segment %d (IDR offset %d frames) ends them at %d and %d", seg, offsets[position],
+				samples[0].DecodeTime, earliest, seg-1, offsets[position-1], decodeEnd, presentEnd)
+		}
+		last := samples[len(samples)-1]
+		decodeEnd, presentEnd = int64(last.DecodeTime)+int64(last.Dur), latest
+	}
+}
+
+// inheritedFrames is one 2 s GOP at 25 fps.
+const inheritedFrames = 50
+
+// packageInheritedGOPs packages one I P B B GOP per position on an inherited
+// timeline, each IDR decoding at d·N and presenting idrOffsets[position] frames
+// later, placed by decode time as the stage places units on that anchor.
+func packageInheritedGOPs(t *testing.T, idrOffsets []int64) (timing.TrackGrid, *recordingWriter) {
+	t.Helper()
+	grid := fixtureGrid(t)
+	video, err := grid.Track(timing.VideoTimescale)
+	if err != nil {
+		t.Fatalf("the video track's grid: %v", err)
+	}
+	d := int64(2 * timing.MPEG2TSTimescale)
+	order := reorderedGOP(inheritedFrames, 1)
+
+	written := newRecordingWriter()
+	media, err := New(Options{
+		Writer:            written,
+		Tracks:            []TrackSpec{videoSpec(), audioSpec()},
+		Clock:             frozenClock{at: packagerEpoch},
+		InheritedTimeline: true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var anchor timing.Anchor
+	for position, offset := range idrOffsets {
+		base := (firstSegment + int64(position)) * d
+		for k, shown := range order {
+			unit := api.MediaUnit{
+				TrackID:      "v720",
+				Payload:      payload(0x21, 64+k),
+				PTS:          base + (int64(shown)+offset)*mpeg2TSFrameStep,
+				DTS:          base + int64(k)*mpeg2TSFrameStep,
+				RandomAccess: k == 0,
+			}
+			if position == 0 && k == 0 {
+				if anchor, err = timing.InheritTimeline(grid, unit, timing.MPEG2TSTimescale); err != nil {
+					t.Fatalf("InheritTimeline: %v", err)
+				}
+			}
+			if err := media.Push(timing.GridUnit{
+				Unit:    unit,
+				Grid:    grid,
+				Anchor:  anchor,
+				Segment: video.Segment(anchor.GridTime(grid, unit.DTS, timing.VideoTimescale)),
+			}); err != nil {
+				t.Fatalf("Push position %d unit %d: %v", position, k, err)
+			}
+		}
+	}
+	return video, written
+}
+
+// videoFrameTicks is one 25 fps frame in the 240 kHz video timescale.
+const videoFrameTicks = timing.VideoTimescale / 25
+
+// reorderedGOP is the presentation index of each of a GOP's frames in decode
+// order. A lead of zero is PTS == DTS; any other lead is an I P B B pattern,
+// whose deepest reorder needs a decode delay of one frame and which is given the
+// lead asked for, as libx264 gives a stream of any reorder depth its has_b_frames.
+func reorderedGOP(frames int, lead int64) []int {
+	order := make([]int, 0, frames)
+	if lead == 0 {
+		for i := range frames {
+			order = append(order, i)
+		}
+		return order
+	}
+	order = append(order, 0)
+	for p := 3; p < frames; p += 3 {
+		order = append(order, p, p-2, p-1)
+	}
+	for i := len(order); i < frames; i++ {
+		order = append(order, i)
+	}
+	return order
 }
 
 // TestTheReorderRuleLeavesAudioAlone is the other half, and it is asserted rather

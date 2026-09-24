@@ -116,7 +116,7 @@ func TestTheUpdateCadenceShortensBeforeAHandoverItAlreadyKnowsAbout(t *testing.T
 // measured against.
 func TestASingleConfigurationChannelNeverShortensItsUpdateCadence(t *testing.T) {
 	want := `minimumUpdatePeriod="` + xsDuration(2*time.Second) + `"`
-	for _, offset := range []time.Duration{0, 2 * time.Second, 6 * time.Second, time.Minute} {
+	for _, offset := range []time.Duration{2 * time.Second, 6 * time.Second, time.Minute} {
 		if body := mustRender(t, input(renderEpoch.Add(offset))); !strings.Contains(body, want) {
 			t.Errorf("at +%s a one-Configuration document does not carry %s:\n%s", offset, want, body)
 		}

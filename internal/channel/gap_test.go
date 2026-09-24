@@ -128,9 +128,20 @@ func (g *gapModes) poll(t *testing.T, origin *output.Origin, run *starvedRun) {
 	t.Helper()
 
 	for _, track := range ladderTrackIDs() {
-		body := fetch(t, origin, "/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+
-			decimal(run.clock.Now().UnixMilli()))
-		for seg, gap := range advertisedGapModes(string(body)) {
+		request := httptest.NewRequest(http.MethodGet, "/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+
+			decimal(run.clock.Now().UnixMilli()), nil)
+		response := httptest.NewRecorder()
+		origin.ServeHTTP(response, request)
+		body := response.Body.String()
+		if response.Code == http.StatusNotFound && strings.Contains(body, "nothing is complete yet") {
+			// Before the first segment completes the playlist advertises nothing,
+			// as a 404 (#338).
+			continue
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s's playlist = %d: %s", track, response.Code, body)
+		}
+		for seg, gap := range advertisedGapModes(body) {
 			if g.modes[track] == nil {
 				g.modes[track] = map[int64][]bool{}
 			}

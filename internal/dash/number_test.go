@@ -129,8 +129,10 @@ func TestTheAdvertisedDepthIsTheWindowTheCallerAsked(t *testing.T) {
 	}
 
 	// Never zero: a depth of nothing is a manifest a player cannot seek in at all,
-	// and one segment is the floor a live edge always has.
-	in.Window = api.Window{From: at}
+	// and one segment is the floor a live edge always has. A window shorter than
+	// one segment still lists that segment; a window of nothing lists nothing,
+	// and is no document at all (#338).
+	in.Window = api.Window{From: at.Add(-time.Second)}
 	if body := mustRender(t, in); !strings.Contains(body, `timeShiftBufferDepth="PT2S"`) {
 		t.Errorf("a zero-length window did not floor at one segment:\n%s", body)
 	}

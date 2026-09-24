@@ -141,7 +141,7 @@ LIVE_PARALLEL ?= 4
 # The sender axis (#273): which senders `make live-senders` runs, how many times
 # its occasional-finding scenarios repeat each cell, where tsduck's generated
 # feeds live, and the six matrix scenarios it runs.
-LIVE_SENDERS ?= ffmpeg,gstreamer,tsduck
+LIVE_SENDERS ?= ffmpeg,gstreamer,tsduck,ffmpeg-bframes
 LIVE_SENDER_REPEATS ?= 10
 LIVE_SENDER_FEEDS ?= $(LIVE_REPORT_DIR)/sender-feeds
 LIVE_SENDERS_TIMEOUT_SECONDS ?= 14400
@@ -448,11 +448,12 @@ live: build
 		go test -tags live -count=1 -v -timeout $(LIVE_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN)
 
 ## live-senders: the transport matrix over every sender that can carry each
-## transport (#273) — ffmpeg, GStreamer and tsduck — with the loss and the
+## transport (#273) — ffmpeg, GStreamer, tsduck, and ffmpeg with the B-frame
+## encode tsduck's feed is generated with (#297) — with the loss and the
 ## encoder-restart scenarios repeated LIVE_SENDER_REPEATS times, because #271's
 ## seam overlap showed about one run in ten. Plain `live` runs the same matrix
-## with ffmpeg alone, once. A sender whose tool or a plugin it needs is absent
-## is skipped by name; a cell no sender can carry is skipped with the reason
+## with ffmpeg and ffmpeg-bframes, once. A sender whose tool or a plugin it
+## needs is absent is skipped by name; a cell no sender can carry is skipped with the reason
 ## (internal/live/senders_test.go). Every run appends each sender's version to
 ## $(LIVE_REPORT_DIR)/sender-versions.txt, and every report names its sender.
 ##

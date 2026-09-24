@@ -1,11 +1,21 @@
 package channel
 
 import (
+	"bytes"
+	"errors"
+	"io"
+	"math"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/dash-mpd/mpd"
+	"github.com/Eyevinn/mp4ff/mp4"
+
+	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timeline"
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -271,4 +281,250 @@ func runTrunkWith(
 		t.Fatalf("Drain: %v", err)
 	}
 	return trunkRun{sink: sink, segments: segments, events: events}, report
+}
+
+// TestAnInheritedReorderedChannelServesWhatItsManifestsSay is the second half of
+// #317, read through the origin the way a player reads it. The encoder is the one
+// the test below feeds — IDR decoding at d·N, presenting two frames later — and
+// its tfdt is wall-clock, as the door requires on this anchor. It is cut on a GOP
+// boundary, the channel fills with slate, and the encoder comes back continuing
+// its own timeline, so the ladder has a live → slate seam and a slate → live one.
+//
+// Kept verbatim, the offset made every live position present over
+// [d·N + 2f, d·(N+1) + 2f): the packager read each one as a head lost by two
+// frames and recorded a SegmentConcealed row, HLS listed it at 1.920, the MPD
+// started it two frames before its first picture, and each slate seam overlapped
+// or gapped by two frames. The offset is normalised to the IDR's (the packager's
+// normOf, the user decision of 2026-09-24), so every one of those agrees with the
+// grid: every stored position decodes and presents over exactly [d·N, d·(N+1)),
+// the DASH template starts it at the same instant, HLS lists it at 2.000, and no
+// video position is recorded concealed.
+func TestAnInheritedReorderedChannelServesWhatItsManifestsSay(t *testing.T) {
+	const (
+		cut  = 4 * time.Second // the arrival of position 2's IDR: positions 0 and 1 are whole
+		back = 10 * time.Second
+	)
+	units := ladderFixture(readFixtureFile(t, "testdata/units-bframes.fixture"))
+	wallclock := sinkEpoch.Unix() / 2 * inheritedD
+	var before []fixtureUnit
+	for i := range units {
+		units[i].pts += wallclock
+		units[i].dts += wallclock
+		if units[i].arrivalOffset < cut {
+			before = append(before, units[i])
+		}
+	}
+
+	run := startLadderWith(t, func(o *SinkOptions) {
+		filled(o)
+		o.InheritedTimeline = true
+		o.FrameRate = api.Rational{Num: 25, Den: 1}
+		o.AnchorSource = "cmaf-ingest-tfdt"
+	})
+	run.feed(before)
+	run.starve(cut)
+	run.say(api.SourceLost)
+	run.starve(back - cut - pollStep)
+	run.feed(afterOutage(units, back))
+	run.starve(fillHysteresis + 3*sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	origin, err := output.NewOrigin(output.OriginOptions{
+		Store:    run.segments,
+		Timeline: run.events,
+		Clock:    timing.NewScriptedClock(sinkEpoch),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	now := decimal(run.clock.Now().UnixMilli())
+	manifest, err := mpd.MPDFromBytes(fetch(t, origin, "/channels/ch-a/dash/manifest.mpd?nowMS="+now))
+	if err != nil {
+		t.Fatalf("parsing the MPD: %v", err)
+	}
+
+	for _, event := range run.written().timelineEvents(t) {
+		if concealed, is := event.(api.SegmentConcealed); is && concealed.Track != "a-main" {
+			t.Errorf("video position %d of %s is recorded concealed short by %v; it holds the whole GOP",
+				concealed.Position, concealed.Track, concealed.Shortfall)
+		}
+	}
+
+	d := ladderGrid().SegmentDuration
+	for _, track := range []api.TrackID{"v1080", "v720", "v540"} {
+		filled := run.states.filled[track]
+		stored := run.segments.SegmentNumbers(ladderRef(track))
+		var live, intoSlate, outOfSlate int
+		for _, seg := range stored {
+			if !slices.Contains(filled, seg) {
+				live++
+				intoSlate += boolCount(slices.Contains(filled, seg+1))
+				outOfSlate += boolCount(slices.Contains(filled, seg-1))
+			}
+		}
+		if live < 4 || intoSlate == 0 || outOfSlate == 0 {
+			t.Fatalf("track %s stored %v with %v filled: %d live positions, %d live → slate and %d "+
+				"slate → live seams, so this measures nothing", track, stored, filled, live, intoSlate, outOfSlate)
+		}
+
+		// The boxes: every position decodes and presents over exactly its own
+		// cell, which is also what makes every seam meet with no overlap and no
+		// gap.
+		for _, seg := range stored {
+			samples := storedSamples(t, run, track, seg)
+			earliest, latest := int64(math.MaxInt64), int64(math.MinInt64)
+			for _, sample := range samples {
+				presents := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset)
+				earliest, latest = min(earliest, presents), max(latest, presents+int64(sample.Dur))
+			}
+			last := samples[len(samples)-1]
+			decodes := [2]int64{int64(samples[0].DecodeTime), int64(last.DecodeTime) + int64(last.Dur)}
+			if want := [2]int64{seg * d, (seg + 1) * d}; decodes != want || [2]int64{earliest, latest} != want {
+				t.Errorf("track %s position %d (filled %t) decodes over %v and presents over [%d, %d), "+
+					"want both [d·N, d·(N+1)) = %v", track, seg, slices.Contains(filled, seg),
+					decodes, earliest, latest, want)
+			}
+
+			// The DASH template states that same instant: $Number$ seg starts at
+			// (seg − startNumber)·@duration in the Period, and a media time maps
+			// there by subtracting @presentationTimeOffset.
+			template := representationTemplate(t, manifest, track)
+			start := (seg - int64(*template.StartNumber)) * int64(*template.Duration)
+			if offset := int64(ptrValue(template.PresentationTimeOffset)); earliest-offset != start {
+				t.Errorf("track %s position %d presents from media time %d, which the MPD places %d ticks "+
+					"into its Period; the template starts $Number$ %d at %d", track, seg, earliest,
+					earliest-offset, seg, start)
+			}
+		}
+
+		// HLS: every stored position is listed as a whole segment. The feed's
+		// own end leaves positions nothing produced before the filler's timeout,
+		// and those are gaps, rightly.
+		listed := 0
+		for _, row := range listedPositions(string(fetch(t, origin,
+			"/channels/ch-a/hls/"+string(track)+".m3u8?nowMS="+now))) {
+			if !slices.Contains(stored, row.seg) {
+				continue
+			}
+			listed++
+			if row.gap || row.extinf != 2.0 {
+				t.Errorf("track %s position %d is listed at EXTINF %.3f (gap %t), want 2.000",
+					track, row.seg, row.extinf, row.gap)
+			}
+		}
+		if listed < live {
+			t.Errorf("track %s: the playlist lists %d of its %d stored positions", track, listed, len(stored))
+		}
+	}
+}
+
+// representationTemplate is the SegmentTemplate the MPD states for one track.
+func representationTemplate(t *testing.T, manifest *mpd.MPD, track api.TrackID) *mpd.SegmentTemplateType {
+	t.Helper()
+	for _, period := range manifest.Periods {
+		for _, set := range period.AdaptationSets {
+			for _, representation := range set.Representations {
+				if representation.Id == string(track) && representation.SegmentTemplate != nil {
+					return representation.SegmentTemplate
+				}
+			}
+		}
+	}
+	t.Fatalf("the MPD states no SegmentTemplate for %s", track)
+	return nil
+}
+
+func ptrValue(p *uint64) uint64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func boolCount(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// TestAnInheritedTimelineKeepsAReorderedEncodersWholeGOPInItsOwnPosition is #317.
+// A CMAF-Ingest encoder on this anchor that gives its IDR a positive composition
+// offset — tfdt is the IDR's decode time, d·N, and the IDR presents two frames
+// later — presents each GOP over [d·N + 2 frames, d·(N+1) + 2 frames). Placed by
+// presentation time, the GOP's last two pictures belong to position N+1 and open
+// it on a non-sync sample as a lost head, and no position after the first
+// completes.
+//
+// units-bframes.fixture is that encoder as it stands: libx264 -bf 3 at 25 fps
+// with a 50-frame GOP, every IDR decoding on a 2 s boundary (0, 180000 and 360000
+// of 90 kHz) and presenting 7200 ticks later. So every position must hold exactly
+// the encoder's fragment: its own 50 samples, decoding over [d·N, d·(N+1)) from
+// the encoder's own tfdt, with its IDR offset normalised to 0 (the packager's
+// normOf; TestAnInheritedReorderedChannelServesWhatItsManifestsSay is why).
+func TestAnInheritedTimelineKeepsAReorderedEncodersWholeGOPInItsOwnPosition(t *testing.T) {
+	units := readFixtureFile(t, "testdata/units-bframes.fixture")
+	const (
+		frames = 50
+		frame  = timing.VideoTimescale / 25
+		d      = frames * frame
+	)
+	var gops int64
+	for _, unit := range units {
+		if unit.track == "v720" && unit.randomAccess {
+			if unit.dts%inheritedD != 0 || unit.pts-unit.dts != 2*inheritedSourceTicks/25 {
+				t.Fatalf("the fixture's IDR at dts %d presents at %d; this test's premise is an IDR "+
+					"decoding on the grid with a positive offset of two frames", unit.dts, unit.pts)
+			}
+			gops++
+		}
+	}
+
+	run, _ := runInherited(t, units)
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: run.ConfigID(), Track: "v720"}
+	if numbers := run.segments.SegmentNumbers(ref); int64(len(numbers)) != gops {
+		t.Errorf("the video track stored positions %v, want one per GOP of the %d the encoder sent",
+			numbers, gops)
+	}
+	for position := range gops {
+		reader, size, err := run.segments.Read(ref, position)
+		if err != nil {
+			t.Errorf("position %d was never stored: %v", position, err)
+			continue
+		}
+		body := make([]byte, size)
+		if _, err := reader.ReadAt(body, 0); err != nil && !errors.Is(err, io.EOF) {
+			t.Fatalf("reading position %d: %v", position, err)
+		}
+		parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+		if err != nil || len(parsed.Segments) != 1 {
+			t.Fatalf("position %d does not parse as one segment: %v", position, err)
+		}
+		var samples []mp4.FullSample
+		for _, fragment := range parsed.Segments[0].Fragments {
+			got, err := fragment.GetFullSamples(nil)
+			if err != nil {
+				t.Fatalf("position %d: reading its samples: %v", position, err)
+			}
+			samples = append(samples, got...)
+		}
+		if len(samples) != frames {
+			t.Errorf("position %d holds %d samples, want the encoder's whole GOP of %d",
+				position, len(samples), frames)
+			continue
+		}
+		start := position * d
+		if int64(samples[0].DecodeTime) != start || samples[0].CompositionTimeOffset != 0 {
+			t.Errorf("position %d opens decoding at %d with offset %d, want the encoder's tfdt d·N = %d "+
+				"and the IDR offset normalised to 0", position, samples[0].DecodeTime,
+				samples[0].CompositionTimeOffset, start)
+		}
+		last := samples[len(samples)-1]
+		if end := int64(last.DecodeTime) + int64(last.Dur); end != start+d {
+			t.Errorf("position %d decodes to %d, want d·(N+1) = %d", position, end, start+d)
+		}
+	}
 }

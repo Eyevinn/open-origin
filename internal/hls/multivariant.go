@@ -79,6 +79,20 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	video, audio, iframes := renditions(in)
+
+	// The ladder is served once every rendition a player starts on lists a
+	// segment, and is api.ErrNothingListed until then (#338): a multivariant
+	// playlist that sends a client to a media playlist with nothing in it is a
+	// ladder it cannot start on, and the "not yet" — which the origin answers by
+	// holding the request — belongs on the document the client asks for first. The I-frame variants do not hold it,
+	// for the same reason internal/dash names no I-frame Representation: no
+	// player starts on one.
+	for _, ref := range slices.Concat(video, audio) {
+		if !lists(in, lock, ref.Track) {
+			return nil, "", fmt.Errorf("hls: %s has no segment to list yet: %w", ref.Track, api.ErrNothingListed)
+		}
+	}
+
 	group, err := audioGroupOf(in, audio)
 	if err != nil {
 		return nil, "", err

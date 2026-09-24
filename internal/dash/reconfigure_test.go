@@ -180,6 +180,47 @@ func TestTheSegmentTimelineRunsMeetAtTheHandover(t *testing.T) {
 	}
 }
 
+// TestATakeoverPeriodIsAppendedOnceItHasASegmentToList (#316). For the segment
+// after a handover the new Configuration has nothing complete, and its Period
+// used to render then with an empty `<SegmentTimeline>` on every
+// Representation. dash.js 4.7.4 reads S.length off each one when it prepares
+// the next Period, throws, and froze for good at a cold-started channel's join.
+//
+// Swept across the handover: no document lists an empty timeline, cfg-1 stays
+// throughout, and cfg-2 is appended once, at the instant its first segment
+// completes, and is not dropped again. The $Number$ document needs no S, so it
+// still announces cfg-2 at the handover.
+func TestATakeoverPeriodIsAppendedOnceItHasASegmentToList(t *testing.T) {
+	handoverAt := reconfigureEpoch.Add(30 * time.Second)
+
+	var appeared time.Time
+	for step := range 25 {
+		at := handoverAt.Add(time.Duration(step) * 250 * time.Millisecond)
+		body := mustRenderTimeline(t, reconfigured(at))
+
+		if strings.Contains(body, "<SegmentTimeline></SegmentTimeline>") {
+			t.Errorf("at %s a Representation lists no segment:\n%s", at, body)
+		}
+		if !strings.Contains(body, `<Period id="cfg-1"`) {
+			t.Errorf("at %s the older Period is gone:\n%s", at, body)
+		}
+		listed := strings.Contains(body, `<Period id="cfg-2"`)
+		switch {
+		case listed && appeared.IsZero():
+			appeared = at
+		case !listed && !appeared.IsZero():
+			t.Fatalf("cfg-2 was appended at %s and dropped again at %s:\n%s", appeared, at, body)
+		}
+	}
+	if want := handoverAt.Add(2 * time.Second); !appeared.Equal(want) {
+		t.Errorf("cfg-2 was appended at %s, want %s: when its first segment completes", appeared, want)
+	}
+
+	if number := mustRender(t, reconfigured(handoverAt)); !strings.Contains(number, `<Period id="cfg-2"`) {
+		t.Errorf("the $Number$ document does not announce cfg-2 at its handover:\n%s", number)
+	}
+}
+
 // TestAClosedPeriodStatesTheDeclarationRatherThanTheLiveLaddersMeasurement.
 // api.ManifestInput's MeasuredPeak and MeasuredAverage are keyed by track for
 // the Configuration the projection landed on, and a reconfiguration is exactly

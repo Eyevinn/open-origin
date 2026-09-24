@@ -30,6 +30,13 @@ import (
 // a channel to mark unhealthy.
 var ErrNoRenderer = errors.New("api: no manifest renderer is registered for this protocol")
 
+// ErrNothingListed reports that a renderer has no document to give, because its
+// Configuration is open but nothing in it is complete that the protocol could
+// list. It is a sentinel because the caller's response is categorical: the same
+// "not yet" a channel with no Configuration open gets, not a projection failure
+// (#322).
+var ErrNothingListed = errors.New("api: nothing is complete yet that this manifest could list")
+
 // Window is the span of channel time a manifest covers: the half-open interval
 // [From, To), plus whether its presentation times are rebased to its start.
 //

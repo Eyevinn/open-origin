@@ -301,6 +301,9 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	} {
 		middleware(served).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	}
+	// The origin's manifest-hold counter (#338) is a vector with no child until
+	// a request is held, for the same reason.
+	metrics.ManifestHeld(api.ProtocolHLS, "listed")
 
 	families, err := metrics.Registry().Gather()
 	if err != nil {

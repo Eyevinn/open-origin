@@ -52,20 +52,8 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 
 	spans := periods(in, lock, now)
 	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", lock.ConfigID), now, spans)
-
-	// The same Period sequence renderNumber builds, from the same projection, so
-	// the two documents cannot disagree about where a Configuration ends. What
-	// differs is how each says it: $Number$ leaves the extent to the next
-	// Period's @start, and here the S run is clipped to it, because an S run is
-	// an assertion and a template is arithmetic. The S run is the one thing this
-	// document adds to a Representation, so it is the addressing this renderer
-	// hands the shared derivation (see representation.go) — a closure, because
-	// an S run also depends on the document's own window, which segmentTemplate's
-	// flat @duration never needs.
-	buildTemplate := func(span periodSpan, trackTimescale int64, ref api.InitRef) (*mpd.SegmentTemplateType, error) {
-		return segmentTimelineTemplate(in, span, trackTimescale, ref, timelineWindow(in, span, now))
-	}
-	if err := renderPeriods(document, in, spans, buildTemplate); err != nil {
+	document.Periods, err = listedPeriods(in, lock, spans, now)
+	if err != nil {
 		return nil, "", err
 	}
 
@@ -74,6 +62,90 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("dash: encoding the timeline MPD for configuration %d: %w", lock.ConfigID, err)
 	}
 	return []byte(body), contentType, nil
+}
+
+// listedPeriods renders the Periods the SegmentTimeline document lists, and is
+// api.ErrNothingListed when there are none.
+//
+// The same Period sequence renderNumber builds, from the same projection, so
+// the two documents cannot disagree about where a Configuration ends. What
+// differs is how each says it: $Number$ leaves the extent to the next Period's
+// @start, and here the S run is clipped to it, because an S run is an assertion
+// and a template is arithmetic. The S run is the one thing this document adds
+// to a Representation, so it is the addressing this renderer hands the shared
+// derivation (see representation.go) — a closure, because an S run also
+// depends on the document's own window, which segmentTemplate's flat @duration
+// never needs.
+//
+// renderNumber asks it too, and serves its own document exactly when this one
+// lists a Period (#338). $Number$ has nothing to list, but it advertises by
+// time: a client handed it before the first segment completes derives a
+// segment that 404s, and dash.js 4.7.4 then froze with error 27 in 2 of 4
+// loads in that window. Asking the timeline is what makes both DASH documents
+// one "not yet".
+func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan, now time.Time) ([]*mpd.Period, error) {
+	buildTemplate := func(span periodSpan, trackTimescale int64, ref api.InitRef) (*mpd.SegmentTemplateType, error) {
+		return segmentTimelineTemplate(in, span, trackTimescale, ref, timelineWindow(in, span, now))
+	}
+	var document mpd.MPD
+	if err := renderPeriods(&document, in, spans, buildTemplate); err != nil {
+		return nil, err
+	}
+	listed := listing(document.Periods)
+	if len(listed) == 0 {
+		return nil, fmt.Errorf("dash: configuration %d has no segment to list yet: %w", lock.ConfigID, api.ErrNothingListed)
+	}
+	return listed, nil
+}
+
+// listing keeps the Periods whose every Representation lists a segment (#316).
+//
+// A Configuration that has just taken over has nothing complete for about one
+// segment, and rendering its Period then gives it `<SegmentTimeline>` with no S.
+// ISO/IEC 23009-1's schema is not settled on whether that is even valid (the
+// 1st–3rd and 6th editions require an S, the 4th and 5th do not), and a Period
+// with nothing to address is not one a client can play: dash.js 4.7.4 reads
+// S.length off every Representation of a Period it is about to play, throws,
+// and never finishes the switch. It froze at a cold-started channel's join that
+// way whenever its buffer reached the handover inside that segment.
+//
+// So the new Period is held back until it has a segment to list, and the
+// document ends on the one before, which is an ordinary live edge: the update
+// rules let a Period be appended, and its @start is the handover either way.
+// This does not drop a Period a client already saw: a track's run, once it
+// reaches the handover, empties again only when the window has passed the
+// handover, and by then inWindow has dropped the Period before it.
+//
+// When no Period is left there is no document to give: an MPD needs a Period,
+// and the one there is has nothing to address. That is a channel's first
+// Period before its first segment completes, and dash.js 4.7.4 loading then
+// fails the same way from the other end, reading a DVR range off the empty
+// timeline in _initializeForFirstStream (#322). renderTimeline answers it with
+// api.ErrNothingListed, on which the origin holds the request until there is a
+// segment to list, and past its bound answers the 404 a channel gets before its
+// first Configuration opens (#338).
+func listing(periods []*mpd.Period) []*mpd.Period {
+	kept := make([]*mpd.Period, 0, len(periods))
+	for _, period := range periods {
+		if listsEverywhere(period) {
+			kept = append(kept, period)
+		}
+	}
+	return kept
+}
+
+// listsEverywhere reports whether every Representation in the Period lists at
+// least one S.
+func listsEverywhere(period *mpd.Period) bool {
+	for _, set := range period.AdaptationSets {
+		for _, representation := range set.Representations {
+			template := representation.SegmentTemplate
+			if template == nil || template.SegmentTimeline == nil || len(template.SegmentTimeline.S) == 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // timelineWindow is the run of segment numbers a client may address in one

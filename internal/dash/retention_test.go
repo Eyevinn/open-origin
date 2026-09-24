@@ -1,10 +1,12 @@
 package dash
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -156,18 +158,25 @@ func TestADepthIsNeverWidenedByAFloorBelowTheWindow(t *testing.T) {
 	}
 }
 
-// TestADepthClampedToNothingIsStillOneSegment: a node that has just lost
-// everything states the floor the depth has always had rather than PT0S, which
-// is a buffer a client cannot seek within at all.
+// TestADepthClampedToNothingIsStillOneSegment: a node that holds only its
+// newest segment states the floor the depth has always had rather than PT0S,
+// which is a buffer a client cannot seek within at all. A node that has lost
+// everything lists nothing, and is no document (#338).
 func TestADepthClampedToNothingIsStillOneSegment(t *testing.T) {
 	at := renderEpoch.Add(time.Minute)
 	in := input(at)
 	in.Window = api.Window{From: at.Add(-40 * time.Second)}
-	in.RetainedFrom = map[api.TrackID]int64{"v720": firstDashSegment + 500, "a-main": firstDashSegment + 500}
+	newest := timing.SegmentAt(in.Grid, at) - 1
+	in.RetainedFrom = map[api.TrackID]int64{"v720": newest, "a-main": newest}
 
 	body := mustRender(t, in)
 	if want := `timeShiftBufferDepth="PT2S"`; !strings.Contains(body, want) {
 		t.Errorf("the MPD does not carry %s:\n%s", want, body)
+	}
+
+	in.RetainedFrom = map[api.TrackID]int64{"v720": firstDashSegment + 500, "a-main": firstDashSegment + 500}
+	if body, _, err := renderNumber(in); !errors.Is(err, api.ErrNothingListed) {
+		t.Errorf("a node that has lost everything: err = %v, want api.ErrNothingListed; body:\n%s", err, body)
 	}
 }
 

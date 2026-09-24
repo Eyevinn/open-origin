@@ -128,7 +128,9 @@ func TestAReanchorInsideTheFirstCellIsStampedNoEarlierThanItsConfiguration(t *te
 // TestAChannelThatReanchoredInsideItsFirstCellStillServesManifests is the same
 // log read through the origin: the request the walkthrough saw answer 500 for
 // four and a half minutes answers 200 — on both protocols, at an instant well
-// after the boundary and at one inside the cell.
+// after the boundary and at one inside the cell. This fixture writes no segment,
+// so each document answers the nothing-listed 404 (#338), and that is the
+// projection succeeding: the 500 was the projection refusing the log.
 func TestAChannelThatReanchoredInsideItsFirstCellStillServesManifests(t *testing.T) {
 	writer, events, segments := openInsideACell(t)
 	if err := writer.StartInterval(api.IntervalBoundary{
@@ -153,8 +155,9 @@ func TestAChannelThatReanchoredInsideItsFirstCellStillServesManifests(t *testing
 		nowMS := "?nowMS=" + strconv.FormatInt(at.UnixMilli(), 10)
 		for _, path := range []string{"/channels/ch-a/hls/index.m3u8", "/channels/ch-a/dash/manifest.mpd"} {
 			body, response := get(t, origin, path+nowMS)
-			if response.Code != http.StatusOK {
-				t.Errorf("GET %s at %s = %d:\n%s", path, at.UTC().Format(time.RFC3339), response.Code, body)
+			if response.Code != http.StatusNotFound || !strings.Contains(string(body), "nothing is complete yet") {
+				t.Errorf("GET %s at %s = %d, want the nothing-listed 404:\n%s",
+					path, at.UTC().Format(time.RFC3339), response.Code, body)
 			}
 		}
 	}

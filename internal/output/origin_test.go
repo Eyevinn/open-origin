@@ -178,6 +178,37 @@ func TestAChannelWithNoConfigurationHasNoManifest(t *testing.T) {
 	}
 }
 
+// TestEveryDocumentIs404UntilItHasASegmentToList: for up to one segment after a
+// channel's first Configuration opens, no document has anything a client can
+// play (#322, #338): an empty <SegmentTimeline> is what dash.js loads and never
+// recovers from, a $Number$ document then names a segment that 404s, and a live
+// HLS playlist with no segment is one Safari fails with MEDIA_ERR_DECODE. A
+// request that pins its view instant there is answered the nothing-listed 404
+// at once, since waiting cannot change its answer; one that reads the clock is
+// held instead (hold_test.go). From the first segment every document answers
+// 200 and lists it.
+func TestEveryDocumentIs404UntilItHasASegmentToList(t *testing.T) {
+	origin, _ := fixture(t)
+	before := millis(originEpoch.Add(time.Second))
+	after := millis(originEpoch.Add(2 * time.Second))
+
+	for path, lists := range map[string]string{
+		"/dash/timeline.mpd": "<S ", "/dash/manifest.mpd": "<SegmentTemplate",
+		"/hls/index.m3u8": "#EXT-X-STREAM-INF", "/hls/v720.m3u8": "#EXTINF", "/hls/a-main.m3u8": "#EXTINF",
+	} {
+		body, response := get(t, origin, "/channels/ch-a"+path+"?nowMS="+before)
+		if response.Code != http.StatusNotFound || !strings.Contains(string(body), "nothing is complete yet") {
+			t.Errorf("GET %s before the first segment completes = %d, want the nothing-listed 404:\n%s",
+				path, response.Code, body)
+		}
+		body, response = get(t, origin, "/channels/ch-a"+path+"?nowMS="+after)
+		if response.Code != http.StatusOK || !strings.Contains(string(body), lists) {
+			t.Errorf("GET %s once the first segment is complete = %d, want 200 carrying %q:\n%s",
+				path, response.Code, lists, body)
+		}
+	}
+}
+
 // TestAMalformedViewInstantIsRejected: ?nowMS exists so a manifest can be reproduced
 // exactly, and a typo that quietly rendered live time instead would make precisely
 // the tests it exists for flaky.

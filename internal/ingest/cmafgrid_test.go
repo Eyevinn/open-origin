@@ -1,7 +1,9 @@
 package ingest
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -379,5 +381,80 @@ func TestAWallClockDerivedTfdtIsAcceptedAndConvertsExactly(t *testing.T) {
 	}
 	if audio.inexact {
 		t.Error("the conversion left a residue on a value that divides exactly")
+	}
+}
+
+// TestAPositiveIDROffsetWithNoEditListIsNamedOnceOnTheInheritedAnchor is the
+// operator's half of #317's normalisation. On this anchor the packager lands
+// every IDR at its grid start by writing a position's offsets less its IDR's,
+// which is what an encoder whose elst displaces its video by that offset meant.
+// One with no elst meant its first picture later against its audio, and is
+// shown earlier by the offset: the door says so once, with the offset in ms,
+// and says nothing for an encoder with an elst, an IDR with no offset, or a
+// channel that does not normalise.
+func TestAPositiveIDROffsetWithNoEditListIsNamedOnceOnTheInheritedAnchor(t *testing.T) {
+	const warning = "its CMAF header carries no edit list"
+	for _, row := range []struct {
+		name      string
+		elst      int64 // the header's elst media_time; 0 is no edts at all
+		idrOffset uint32
+		inherited bool
+		warns     bool
+	}{
+		{"no edit list and a positive IDR offset", 0, 7200, true, true},
+		{"an edit list that displaces the offset", 7200, 7200, true, false},
+		{"no edit list and no IDR offset", 0, 0, true, false},
+		{"an arrival-anchored channel, which normalises nothing", 0, 7200, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			options := CompositeOptions{}
+			if row.inherited {
+				options.SegmentDuration, options.Timescale = 2*time.Second, timing.VideoTimescale
+			}
+			session := &cmafSession{
+				branch: &branch{
+					options: options,
+					log:     slog.New(slog.NewTextHandler(&logged, nil)),
+					said:    map[string]bool{},
+				},
+				tracks: map[api.TrackID]*cmafTrack{"v1080": {id: "v1080"}},
+				units:  make(chan api.MediaUnit, ingestUnitBuffer),
+				closed: make(chan struct{}),
+			}
+
+			init := testAVCInit(t, 90000)
+			if row.elst != 0 {
+				edts := &mp4.EdtsBox{}
+				edts.AddChild(&mp4.ElstBox{Entries: []mp4.ElstEntry{{MediaTime: row.elst, MediaRateInteger: 1}}})
+				init.Moov.Traks[0].AddChild(edts)
+			}
+			body := encodeInit(t, init)
+			arrival := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+			base := wallclockTfdt(arrival, testGridTicks)
+			for position := range uint64(3) {
+				samples := testVideoSamples(2, 3600)
+				samples[0].CompositionTimeOffset = int32(row.idrOffset)
+				body = append(body, testFragment(t, uint32(position+1), base+position*uint64(testGridTicks), samples, 48)...)
+			}
+			items, err := collect(body, defaultFragmentBudget)
+			if err != nil {
+				t.Fatalf("reading the test stream: %v", err)
+			}
+			for _, item := range items {
+				if err := session.deliver("v1080", item, arrival); err != nil {
+					t.Fatalf("delivering the test stream: %v", err)
+				}
+			}
+
+			lines := strings.Count(logged.String(), warning)
+			if want := map[bool]int{true: 1, false: 0}[row.warns]; lines != want {
+				t.Fatalf("the door warned %d times over a header and three fragments, want %d; logged:\n%s",
+					lines, want, logged.String())
+			}
+			if row.warns && !strings.Contains(logged.String(), "offsetMs=80") {
+				t.Errorf("the warning does not name the offset as 80 ms: %s", logged.String())
+			}
+		})
 	}
 }

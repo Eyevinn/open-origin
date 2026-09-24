@@ -138,6 +138,17 @@ type Options struct {
 	// slog.Default(): nothing under internal/ calls slog.Default -- the node has
 	// one logger and hands it down.
 	Logger *slog.Logger
+
+	// InheritedTimeline says the channel's anchor is the encoder's own tfdt
+	// (`anchorSource: "cmaf-ingest-tfdt"`, timing.InheritTimeline), so a
+	// position's opening IDR already decodes at d·N and what can put it off the
+	// grid is its presentation time instead. See normOf.
+	//
+	// It is the channel's declaration rather than a fact read off the anchor
+	// because a follower rebuilds its anchor from the published
+	// api.TimingAnchor, which does not say which constructor made it, and two
+	// nodes that normalised differently would not be byte-identical (HA-4).
+	InheritedTimeline bool
 }
 
 // Packager turns placed units into Conditioned CMAF and hands the bytes to the
@@ -161,8 +172,9 @@ type Packager struct {
 	// names its parent, and the unit names nothing else.
 	derived map[api.TrackID]*fragmenter
 
-	policy  Policy
-	conceal Concealer
+	policy    Policy
+	conceal   Concealer
+	inherited bool
 }
 
 // New builds the packager for one Configuration.
@@ -193,6 +205,7 @@ func New(o Options) (*Packager, error) {
 		tracks:    make(map[api.TrackID]*fragmenter, len(o.Tracks)),
 		policy:    o.GOPPolicy,
 		conceal:   o.Conceal,
+		inherited: o.InheritedTimeline,
 	}
 	for _, spec := range o.Tracks {
 		if _, duplicate := p.tracks[spec.ID]; duplicate {
@@ -401,6 +414,16 @@ type fragmenter struct {
 	wroteStyp  bool
 	tfdt       uint64
 
+	// lead is how much later than the source says the open position's samples
+	// are decoded: the span its opening sync sample decodes before d·N, so that
+	// sample decodes at d·N and the tfdt is d·N (TIME-3). See leadOf.
+	lead int64
+
+	// norm is how much earlier than the source says the open position's
+	// samples are presented: the opening sync sample's composition offset on an
+	// inherited timeline, so that sample presents at d·N too. See normOf.
+	norm int64
+
 	// frag is which fragment of the open segment is being accumulated, counted
 	// from zero and reset by openSegment. It is one half of the mfhd sequence
 	// number; the grid position is the other half, and neither half is a count
@@ -548,6 +571,14 @@ type fragmenter struct {
 	// because nothing here writes into a payload.
 	lastPayload []byte
 
+	// latestPayload is the sample the open segment presents last, and
+	// latestStart is when it is shown. It is lastPayload on a stream that does
+	// not reorder. On one that does, a tail cut mid-reorder decodes last a
+	// B-frame that is shown before the P-frame it follows, and a pad's picture
+	// order count has to continue the P-frame's (#340).
+	latestPayload []byte
+	latestStart   int64
+
 	// missingFrom is the start of the currently open (unclosed) missing span,
 	// or noSegment when the track is not currently missing anything. It stays
 	// fixed while consecutive positions keep missing their deadlines, which is
@@ -598,7 +629,18 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		return nil
 	}
 
-	dts := f.gridDecodeTime(gu)
+	// Every decode time is taken in the open position's own frame, the one its
+	// opening sync sample decodes at d·N in, and a unit that opens a position
+	// brings its own. The step to it is then measured in the position it opens,
+	// so a lead that changes at a boundary — slate to a reordered feed, or an
+	// encoder restarting with other settings — neither overlaps the positions
+	// nor leaves a gap between them: a position's last sample ends where the
+	// next one's first decodes.
+	lead, norm := f.lead, f.norm
+	if f.openSeg != gu.Segment {
+		lead, norm = f.leadOf(gu), f.normOf(gu)
+	}
+	dts := f.gridDecodeTime(gu) + lead
 
 	if f.chunkTicks == 0 {
 		f.chunkTicks = timing.TicksIn(gu.Grid.ChunkDuration(), f.spec.Timescale)
@@ -620,7 +662,8 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		return nil
 	}
 
-	if f.holding && dts < f.heldDTS && f.heldSeg == gu.Segment {
+	if f.holding && f.heldSeg == gu.Segment &&
+		(dts < f.heldDTS || dts == f.heldDTS && f.spec.Kind != paramsets.KindAudio) {
 		// A video unit decoding before the one already held is the IDR of an
 		// Interval that re-anchored into the open position (#271, and #253
 		// before it): ADR-0002 snaps the new anchor down to the cell containing
@@ -630,6 +673,15 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// sequential durations: measured on SRT as 74 frames under
 		// EXTINF:2.000, the new encoder's first 50 presented 0.96 s late and
 		// the last 0.92 s of them again by the next position.
+		//
+		// A video unit decoding *at* the held one's time is the same IDR
+		// (#323): the old run got no further into the position than its own
+		// IDR, so the new IDR, pinned to the same d·N, decodes exactly where the
+		// held one does. Appended, the new GOP lay one frame late behind the
+		// old IDR — 51 samples, the last presented again by the next position,
+		// measured on SRT with libx264 -bf 3. Two pictures cannot decode at one
+		// instant; an audio frame repeating a decode time is #84's anomalous
+		// step instead, and keeps its predecessor's duration.
 		//
 		// The cell is the closed Interval's — its chunks may already be out,
 		// and they cannot be un-written — so the new media for it is what goes.
@@ -673,7 +725,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	// discontinuity tag to fence it.
 	if f.holding {
 		open := f.openSeg
-		step, next := dts-f.heldDTS, f.gridPresentationTime(gu)
+		step, next := dts-f.heldDTS, f.gridPresentationTime(gu)-norm
 		if lostHead || f.lostFrames(step) {
 			step, next = 0, noNextUnit
 		}
@@ -765,6 +817,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 			f.abandon(gu.Segment, err)
 			return nil
 		}
+		f.lead, f.norm = lead, norm
 	}
 
 	// Under inband carriage the parameter sets ride in front of every sync
@@ -785,7 +838,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		Sample: mp4.Sample{
 			Flags:                 sampleFlags(gu.Unit),
 			Size:                  uint32(len(data)),
-			CompositionTimeOffset: int32(f.compositionOffset(gu)),
+			CompositionTimeOffset: int32(f.compositionOffset(gu) - lead - norm),
 		},
 		Data: slices.Clone(data),
 	}
@@ -1122,7 +1175,7 @@ func archiveRefused(err error) bool {
 func (f *fragmenter) abandon(seg int64, cause error) {
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
 	f.chunk, f.chunkEnd, f.held, f.holding = nil, 0, nil, false
-	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.concealed = 0, 0, 0, nil, nil
+	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.latestPayload, f.concealed = 0, 0, 0, nil, nil, nil
 	f.refusedSeg, f.damagedSeg = seg, noSegment
 
 	if report := f.reporter(); report != nil {
@@ -1177,6 +1230,78 @@ func (f *fragmenter) compositionOffset(gu timing.GridUnit) int64 {
 	return timing.Rescale(gu.Unit.PTS-gu.Unit.DTS, gu.Anchor.Timescale, f.spec.Timescale)
 }
 
+// leadOf is the lead of the position a unit opens: how far before d·N the sync
+// sample that opens it decodes. The position's decode times are laid that much
+// later, so the sample decodes at d·N, the tfdt is d·N, and the reordered
+// pictures after it carry signed trun v1 composition offsets (TIME-3).
+//
+// On an arrival anchor that is the IDR's own PTS − DTS, because SnapToGrid pins
+// the IDR's presentation time to d·N: two frames for libx264 at -bf 3, none for
+// a zero-latency encoder. On an inherited timeline it is none, because
+// InheritTimeline pins the fragment's decode time to d·N and those decode times
+// are the encoder's, verbatim; what an IDR offset leaves there is normOf's. It
+// is measured on every position rather than assumed from the SPS, and a reading
+// outside [0, d) is not a lead: it is what a sample that does not reorder
+// measures, or audio's first frame after d·N (TIME-4), or a unit that is not a
+// sync sample and so opens nothing (loseHead).
+func (f *fragmenter) leadOf(gu timing.GridUnit) int64 {
+	if !gu.Unit.RandomAccess {
+		return 0
+	}
+	trackGrid, err := gu.Grid.Track(f.spec.Timescale)
+	if err != nil {
+		return 0
+	}
+	lead := trackGrid.PresentationStart(gu.Segment) - f.gridDecodeTime(gu)
+	if lead < 0 || lead >= trackGrid.SegmentDuration {
+		return 0
+	}
+	return lead
+}
+
+// normOf is the other half of landing a position's first picture at d·N, for
+// the anchor leadOf leaves nothing to do on: on an inherited timeline the sync
+// sample that opens a position decodes at d·N already, so what can keep it off
+// the grid is its own composition offset. An encoder that reorders with a
+// positive IDR offset — a GPAC-style writer, whose constant edit list the door
+// does not carry — presents its GOP over [d·N + o, d·(N+1) + o). Every sample's
+// offset in the position is written o smaller, so the IDR presents at d·N with
+// offset 0, the pictures reordered around it carry signed trun v1 offsets, and
+// the position presents over exactly [d·N, d·(N+1)), which is what the manifest
+// states and what a slate position beside it presents over. Decode times are the
+// encoder's, verbatim.
+//
+// It is the user decision of 2026-09-24 on #317, and it is TIME-3 read the way
+// #304 read it for every other anchor: tfdt = d·N and the first picture at d·N.
+// Kept verbatim instead, every such position read as a head lost by o — a
+// SegmentConcealed row, an EXTINF short by o, a manifest o early — and a slate
+// seam overlapped or gapped by o.
+//
+// Video alone moves, and that is what the edit list it stands in for does: a
+// writer that gives its IDR offset o carries an elst of o on its video track
+// and none on audio, so this is its own A/V sync. An encoder with no elst meant
+// its first picture o later against its audio, and is shown o earlier.
+//
+// Measured per position, as leadOf is, so an offset that changes at a boundary
+// neither overlaps two positions' presentation nor opens a gap between them. It
+// is zero off an inherited timeline, and a reading outside [0, d) is not one:
+// audio and a non-reordering encoder measure zero, and a unit that is not a sync
+// sample opens nothing (loseHead).
+func (f *fragmenter) normOf(gu timing.GridUnit) int64 {
+	if !f.packager.inherited || !gu.Unit.RandomAccess {
+		return 0
+	}
+	trackGrid, err := gu.Grid.Track(f.spec.Timescale)
+	if err != nil {
+		return 0
+	}
+	norm := f.compositionOffset(gu)
+	if norm < 0 || norm >= trackGrid.SegmentDuration {
+		return 0
+	}
+	return norm
+}
+
 // noNextUnit is the nextPresentation a caller passes when no unit follows the
 // held sample: the Configuration is ending, or the deadline backstop is
 // completing a segment nothing else will close. It is the smallest int64 rather
@@ -1220,6 +1345,25 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 	if duration <= 0 {
 		duration = 1
 	}
+	// An unmeasured duration ends the position's media: every caller closes the
+	// position next. A tail cut mid-reorder decodes short of where it presents
+	// (#327). Cut after I, P4, B2 it decodes to three frames and presents to
+	// five; cut before a GOP's last B-frames it presents to the boundary and
+	// decodes one to three frames short of it. The lost pictures' slots are held
+	// on screen by the pictures before them, so the lag is decode time alone:
+	// the held sample decodes that much longer, the tail ends decoding where it
+	// ends presenting, and a policy's run starts on both timelines at once. The
+	// position then decodes to the boundary, where the next IDR decodes (TIME-3).
+	// Zero wherever nothing reorders.
+	lag, presented := int64(0), int64(0)
+	if !measured {
+		dts := int64(f.tfdt + f.chunkDuration())
+		presented = dts + int64(f.held.CompositionTimeOffset) + duration
+		if f.segSamples > 0 {
+			presented = max(presented, f.segEnd)
+		}
+		lag = max(presented-dts-duration, 0)
+	}
 	if measured && f.frameDuration == 0 {
 		// The first measurement is the cadence, and it stays the cadence. It is
 		// deliberately the same instant framesPer is frozen at, so that the
@@ -1245,7 +1389,7 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 	}
 
 	sample := *f.held
-	sample.Dur = uint32(duration)
+	sample.Dur = uint32(duration + lag)
 	f.held, f.holding = nil, false
 
 	if f.openSeg != f.heldSeg {
@@ -1256,7 +1400,13 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 			f.spec.ID, f.heldSeg, f.openSeg)
 	}
 
-	return f.addSample(sample, nextPresentation)
+	err := f.addSample(sample, nextPresentation)
+	if lag > 0 {
+		// addSample read the lag as screen time; GEN-8 measures a shortfall
+		// from where the tail actually stops presenting.
+		f.segEnd = presented
+	}
+	return err
 }
 
 // addSample places a finished sample in the open chunk, and is the only way one
@@ -1274,8 +1424,12 @@ func (f *fragmenter) addSample(sample mp4.FullSample, nextPresentation int64) er
 	if f.segSamples == 0 || end > f.segEnd {
 		f.segEnd = end
 	}
-	if start := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset); f.segSamples == 0 || start < f.segStart {
+	start := int64(sample.DecodeTime) + int64(sample.CompositionTimeOffset)
+	if f.segSamples == 0 || start < f.segStart {
 		f.segStart = start
+	}
+	if f.segSamples == 0 || start > f.latestStart {
+		f.latestStart, f.latestPayload = start, sample.Data
 	}
 	f.chunk = append(f.chunk, sample)
 	f.segSamples++
@@ -1311,16 +1465,12 @@ func (f *fragmenter) addSample(sample mp4.FullSample, nextPresentation int64) er
 // Two shapes were rejected. Cutting on presentation time rather than on a frame
 // count would make the boundary depend on which samples happened to arrive,
 // which is exactly the wall-clock dependence HA-4 forbids — two nodes must cut
-// the same chunks. Normalising the composition offsets so that a fragment's
-// tfdt is its earliest presentation time was rejected on the oracle's evidence
-// rather than on taste: GPAC's own CMAF writer (`--cmaf=cmf2`) puts the first
-// sample's *decode* time in tfdt and leaves the composition offsets positive,
-// exactly as this file does, and states the earliest presentation time in the
-// manifest's @presentationTimeOffset instead — which is what internal/dash
-// already does with S@t = d·N. The tfdt was never the defect. The chunk
-// boundary was, and GPAC's chunked output (`cdur=0.5`) has the same overlap in
-// milder form, so this is one place where being right costs a little more than
-// the oracle spends.
+// the same chunks. Normalising each fragment's composition offsets so that its
+// tfdt is its own earliest presentation time would move decode times fragment by
+// fragment, and the tfdt was never the defect here: GPAC's chunked output
+// (`cdur=0.5`) has the same overlap in milder form. The chunk boundary was, so
+// this is one place where being right costs a little more than the oracle
+// spends. (What a *segment's* tfdt is, is openSegment's: d·N, TIME-3.)
 //
 // The cost is that a chunk can run past its frame target — never past its
 // segment, because closeSegment flushes whatever is left — by however deep the
@@ -1349,8 +1499,9 @@ func (f *fragmenter) chunkDuration() uint64 {
 // decode time of the sample that opens it.
 //
 // For video that is the grid presentation start d·N exactly, which is what TIME-3
-// asks for — an IDR lands on every boundary, so the first sample's decode time *is*
-// d·N and there is nothing to choose between. For audio the two do not meet: a 2 s
+// asks for — an IDR lands on every boundary, and a reordered position's decode
+// times are laid its lead later (leadOf), so the IDR decodes where it presents and
+// the first sample's decode time *is* d·N. For audio the two do not meet: a 2 s
 // segment at 48 kHz is 93.75 AAC frames, and samples are assigned to segments by
 // their own time, so segment N's first frame decodes up to one frame — 1023 ticks,
 // 21 ms — after d·N. Declaring d·N flat would make the manifest's segment start and
@@ -1362,8 +1513,8 @@ func (f *fragmenter) chunkDuration() uint64 {
 //
 // The bound is checked on the presentation time and not on the decode time, because
 // presentation time is what assigned the unit to this segment in the first place
-// (ADR-0002) — and with reordering a sample's decode time legitimately precedes its
-// segment's start, which is what the composition offsets exist to express.
+// (ADR-0002) — and with reordering a sample's decode time legitimately differs from
+// its presentation time, which is what the composition offsets exist to express.
 //
 // The bound is one segment wide, not one sample duration. A first sample more than a
 // frame past the boundary means the segment is missing its opening frames, and what
@@ -1419,7 +1570,7 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	f.frag = 0
 	f.tfdt = uint64(firstDTS)
 	f.chunk, f.chunkEnd = nil, 0
-	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.concealed = 0, 0, 0, nil, nil
+	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.latestPayload, f.concealed = 0, 0, 0, nil, nil, nil
 	f.damagedSeg = noSegment
 
 	// An open missing span is deliberately *not* closed here. A unit reaching

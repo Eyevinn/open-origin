@@ -88,7 +88,8 @@ func main() {
 	oversizeBytes := flag.Int("oversize-bytes", 32<<20, "how large the oversize fragment's mdat is")
 	pace := flag.Bool("pace", true, "post each fragment at the rate its own decode times imply")
 	wallclock := flag.Bool("wallclock", false,
-		"count decode times from the Unix epoch, the way an encoder for the inherited anchor must")
+		"count decode times from the Unix epoch, the way an encoder for the inherited anchor must, "+
+			"and post each fragment when it ends on the wall clock")
 	restartTrack := flag.String("restart-track", "",
 		"end this track's session once, so it reconnects while the others keep posting")
 	restartAfter := flag.Duration("restart-after", 0,
@@ -133,6 +134,7 @@ func main() {
 					auth:          *auth,
 					loops:         *loops,
 					pace:          *pace,
+					live:          *wallclock,
 					from:          uint64(base) * uint64(track.Timescale),
 					oversizeAt:    0,
 					oversizeBytes: *oversizeBytes,
@@ -384,6 +386,14 @@ func oversizeFragment(body []byte, size int) ([]byte, error) {
 // of any 1, 2, 4 or 8 second grid. A channel with a six-second grid would need a
 // different alignment; this is a lane feeder and not an encoder, and the
 // scenarios it feeds are all on 2 s.
+//
+// **The floor puts the base up to eight seconds in the past, so the base is not
+// where posting starts** (see feeder.live). Posting fragment 0 at once made the
+// timeline trail the grid by however far into its bucket the poster started,
+// and past the packager's deadline backstop (d·(N+3)) that meant every audio
+// position was completed short before its media arrived — and a byte-identity
+// difference between two nodes whenever an arrival fell between their deadline
+// checks (#328).
 func wallclockBase() int64 {
 	const wallclockAlign = 8
 	return time.Now().Unix() / wallclockAlign * wallclockAlign
@@ -404,6 +414,15 @@ type feeder struct {
 	// encoder feeding the inherited anchor (see wallclockBase).
 	from uint64
 
+	// live is -wallclock's posting schedule: the feeder behaves as an encoder
+	// capturing the fixture in real time. It starts at the fragment being
+	// captured now (liveFrom) and posts each fragment at the instant its last
+	// sample ends on the wall clock (endOf), so its timeline trails the grid by
+	// one fragment and no more — and by the same amount at the thirtieth minute
+	// as at the first, because the schedule is absolute rather than a sleep per
+	// fragment whose overshoot accumulates (#328).
+	live bool
+
 	// restartAfter ends this track's session once, that long into the run, so
 	// that run reconnects it while every other track keeps posting on the
 	// connection it already has.
@@ -422,6 +441,41 @@ type feeder struct {
 	// restartAt is the instant each walks to before ending the session, set by
 	// run from restartAfter. Zero is a session that runs to its own end.
 	restartAt time.Time
+}
+
+// endOf is the wall-clock instant fragment index ends on this track's own
+// timeline: when an encoder capturing it live would have its last sample, and
+// so the earliest it could post it.
+func (f feeder) endOf(index int) (time.Time, error) {
+	count := len(f.track.Fragments)
+	original := f.track.Fragments[index%count]
+	at, err := decodeTime(original)
+	if err != nil {
+		return time.Time{}, err
+	}
+	span, err := fragmentDuration(original)
+	if err != nil {
+		return time.Time{}, err
+	}
+	ticks := f.from + uint64(index/count)*f.track.Duration + at + span
+	scale := uint64(f.track.Timescale)
+	return time.Unix(int64(ticks/scale), int64(ticks%scale*uint64(time.Second)/scale)), nil
+}
+
+// liveFrom is the fragment being captured at now: the first whose end has not
+// passed. The ones before it are the past of an encoder that was already
+// running, and posting them would put the timeline behind the grid by however
+// far into its eight-second bucket wallclockBase floored now.
+func (f feeder) liveFrom(now time.Time) (int, error) {
+	for index := 0; ; index++ {
+		end, err := f.endOf(index)
+		if err != nil {
+			return 0, err
+		}
+		if !end.Before(now) {
+			return index, nil
+		}
+	}
 }
 
 // errRestartScripted ends a session because -restart-after said to.
@@ -458,6 +512,12 @@ const retryDelay = time.Second
 // ever.
 func (f feeder) run() error {
 	from := 0
+	if f.live {
+		var err error
+		if from, err = f.liveFrom(time.Now()); err != nil {
+			return err
+		}
+	}
 	began := time.Now()
 	restarted := false
 	for attempt := range maxFeederAttempts {
@@ -602,13 +662,20 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 			}
 			continue
 		}
+		if f.live && f.pace {
+			end, err := f.endOf(index)
+			if err != nil {
+				return index, err
+			}
+			time.Sleep(time.Until(end))
+		}
 		if !f.restartAt.IsZero() && !time.Now().Before(f.restartAt) {
 			return index, errRestartScripted
 		}
 		if err := post(body); err != nil {
 			return index, fmt.Errorf("posting fragment %d: %w", index+1, err)
 		}
-		if f.pace {
+		if f.pace && !f.live {
 			span, err := fragmentDuration(original)
 			if err != nil {
 				return index, err

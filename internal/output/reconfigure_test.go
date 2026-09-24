@@ -106,7 +106,8 @@ func TestAReconfigurationIsTwoPeriodsAndBothAreFetchable(t *testing.T) {
 // it is the one an operator configured rather than one a fixture set.
 func TestAPeriodIsDroppedOnceItsPositionsLeaveTheWindow(t *testing.T) {
 	origin, written := fixture(t)
-	reconfigure(t, written, originEpoch.Add(6*time.Second), firstSegment+3, 3)
+	// Producing up to the view instant, so the newer Period lists a segment.
+	reconfigure(t, written, originEpoch.Add(6*time.Second), firstSegment+3, 60)
 
 	// Two minutes past the boundary, against the fixture's one-minute window.
 	at := originEpoch.Add(2 * time.Minute)
@@ -358,7 +359,9 @@ func TestEveryPositionStaysFetchableAsTheWindowSlidesPastTheBoundary(t *testing.
 	reconfigure(t, written, originEpoch.Add(14*time.Second), firstSegment+7, 24)
 
 	listedAt := map[int]int{}
-	for step := range 40 {
+	// From the first segment's completion: before it, nothing is listed and the
+	// playlist is the 404 TestEveryDocumentIs404UntilItHasASegmentToList states.
+	for step := 1; step < 40; step++ {
 		at := originEpoch.Add(time.Duration(step) * 2 * time.Second)
 		body, response := get(t, origin, "/channels/ch-a/hls/v720.m3u8?nowMS="+millis(at))
 		if response.Code != http.StatusOK {

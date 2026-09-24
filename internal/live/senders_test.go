@@ -30,17 +30,30 @@ import (
 // tsduck restart replays the file from its start the way an encoder that
 // restarts on its own first timestamps does.
 //
+// ffmpeg-bframes is ffmpeg with that file's encode — libx264 with B-frames,
+// has_b_frames=2 — in place of the zero-latency one (#297). ffmpeg's and
+// GStreamer's live encoders never reorder, so before it the only B-frame
+// content in the matrix was tsduck's, which reaches neither eRTMP nor
+// CMAF-Ingest; a reordered feed's positions decode ahead of d·N, and every
+// seam slate shares with them is where that shows.
+//
 // This file is the part of the axis that needs no node: which senders a run
 // asks for, and which cells are impossible and why. senders_live_test.go
 // starts them.
 
 // matrixSenders is every sender in scope, in the order a cell's subtests run.
 // OBS and GPAC are out of scope for now (#273).
-var matrixSenders = []string{"ffmpeg", "gstreamer", "tsduck"}
+var matrixSenders = []string{"ffmpeg", "gstreamer", "tsduck", bframeSender}
+
+// bframeSender is ffmpeg with a B-frame encode (senders_live_test.go).
+const bframeSender = "ffmpeg-bframes"
 
 // sendersVar is the environment variable that selects the senders a run
-// uses. Unset is ffmpeg alone, which is what plain `make live` runs and why
-// its arms are the ones it has always run; `make live-senders` sets all three.
+// uses. Unset is ffmpeg and ffmpeg-bframes, which is what plain `make live`
+// runs: the B-frame sender doubles the matrix's ffmpeg cells, measured at about
+// two minutes of a four-way parallel run (#297), and a seam only a reordered
+// feed shows is the kind of regression the default suite is for. `make
+// live-senders` sets all four.
 const sendersVar = "LIVE_SENDERS"
 
 // senderRepeatsVar is how many times the scenarios whose findings are
@@ -51,10 +64,10 @@ const sendersVar = "LIVE_SENDERS"
 const senderRepeatsVar = "LIVE_SENDER_REPEATS"
 
 // requestedSenders parses the sendersVar value: a comma-separated subset of
-// matrixSenders, empty meaning ffmpeg alone.
+// matrixSenders, empty meaning ffmpeg and ffmpeg-bframes.
 func requestedSenders(value string) ([]string, error) {
 	if strings.TrimSpace(value) == "" {
-		return []string{"ffmpeg"}, nil
+		return []string{"ffmpeg", bframeSender}, nil
 	}
 	var out []string
 	for _, name := range strings.Split(value, ",") {
@@ -127,12 +140,13 @@ func senderRepeats(value string) (int, error) {
 	return n, nil
 }
 
-// TestTheSenderAxisIsFfmpegAloneUnlessAskedAndRefusesAnUnknownSender pins the
-// one property plain `make live` depends on: an unset variable is ffmpeg
-// alone, so the default suite runs exactly the arms it ran before the axis.
-func TestTheSenderAxisIsFfmpegAloneUnlessAskedAndRefusesAnUnknownSender(t *testing.T) {
-	if got, err := requestedSenders(""); err != nil || !slices.Equal(got, []string{"ffmpeg"}) {
-		t.Fatalf("an unset %s gave %v (%v), want ffmpeg alone", sendersVar, got, err)
+// TestTheSenderAxisIsFfmpegUnlessAskedAndRefusesAnUnknownSender pins the one
+// property plain `make live` depends on: an unset variable is ffmpeg, with and
+// without B-frames (#297), so the default suite runs the arms it ran before the
+// axis and their B-frame twins.
+func TestTheSenderAxisIsFfmpegUnlessAskedAndRefusesAnUnknownSender(t *testing.T) {
+	if got, err := requestedSenders(""); err != nil || !slices.Equal(got, []string{"ffmpeg", bframeSender}) {
+		t.Fatalf("an unset %s gave %v (%v), want ffmpeg and %s", sendersVar, got, err, bframeSender)
 	}
 	if got, err := requestedSenders("tsduck, ffmpeg,tsduck"); err != nil || !slices.Equal(got, []string{"tsduck", "ffmpeg"}) {
 		t.Fatalf("got %v (%v), want tsduck and ffmpeg once each, in the order asked", got, err)
@@ -150,7 +164,8 @@ func TestTheSenderAxisIsFfmpegAloneUnlessAskedAndRefusesAnUnknownSender(t *testi
 
 // TestEveryImpossibleCellIsNamed is the grid the issue writes down, as the
 // table's own output: nine sender-transport pairs, twelve with RTP on the UDP
-// row, and every other pair refused with a reason.
+// row, and every other pair refused with a reason — plus ffmpeg-bframes on
+// every row ffmpeg carries.
 func TestEveryImpossibleCellIsNamed(t *testing.T) {
 	carried := map[string][]string{}
 	for _, transport := range matrixTransports {
@@ -164,11 +179,11 @@ func TestEveryImpossibleCellIsNamed(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"udp":         {"ffmpeg", "gstreamer", "tsduck"},
-		"rtp":         {"ffmpeg", "gstreamer", "tsduck"},
-		"srt":         {"ffmpeg", "gstreamer", "tsduck"},
-		"ertmp":       {"ffmpeg", "gstreamer"},
-		"cmaf-ingest": {"ffmpeg"},
+		"udp":         {"ffmpeg", "gstreamer", "tsduck", bframeSender},
+		"rtp":         {"ffmpeg", "gstreamer", "tsduck", bframeSender},
+		"srt":         {"ffmpeg", "gstreamer", "tsduck", bframeSender},
+		"ertmp":       {"ffmpeg", "gstreamer", bframeSender},
+		"cmaf-ingest": {"ffmpeg", bframeSender},
 	}
 	pairs := 0
 	for row, senders := range want {
@@ -177,8 +192,8 @@ func TestEveryImpossibleCellIsNamed(t *testing.T) {
 			t.Errorf("%s is carried by %v, want %v", row, carried[row], senders)
 		}
 	}
-	if pairs != 12 {
-		t.Fatalf("the grid has %d pairs, want 12", pairs)
+	if pairs != 17 {
+		t.Fatalf("the grid has %d pairs, want 17", pairs)
 	}
 	if reason := senderCannot("ffmpeg", cellShape{transport: "udp", placesTimeline: true}); reason != "" {
 		t.Fatalf("ffmpeg cannot place a timeline (%s), and the replay arms were written for it", reason)

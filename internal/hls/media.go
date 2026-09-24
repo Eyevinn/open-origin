@@ -78,19 +78,12 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", err
 	}
 
-	// A derived track states the exceptions recorded against its parent, never
-	// its own: it produces no SegmentsMissing spans and no concealment rows at
-	// all (internal/packager's fragmenter.recorder), because a position it holds
-	// nothing for is one its parent held nothing for, and the two documents
-	// disagreeing about which positions exist is a player scrubbing into a gap
-	// the video playlist says is fine.
-	parent := ref.Track
-	if declared, derived := iframe.ParentOf(ref.Track); derived {
-		parent = declared
-	}
-
+	parent := parentOf(ref.Track)
 	chain := configurations(in, lock, viewInstant(in))
 	runs, seq := mediaRuns(in, listable(chain, ref.Track), ref.Track, parent)
+	if len(runs) == 0 {
+		return nil, "", fmt.Errorf("hls: %s has no segment to list yet: %w", ref.Track, api.ErrNothingListed)
+	}
 
 	count := uint(0)
 	for _, run := range runs {
@@ -98,11 +91,16 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	// The window size is what the window holds, so the library's sliding-window
-	// path always runs and the playlist is a live one even when it is momentarily
-	// empty — a channel whose oldest Configuration opened this second has no
-	// complete segment yet, and that is a playlist a client reloads rather than
-	// an error.
-	playlist, err := m3u8.NewMediaPlaylist(max(count, 1), max(count, 1))
+	// path always runs and the playlist is a live one.
+	//
+	// It is never empty. A channel whose oldest Configuration opened this second
+	// has no complete segment yet, and a live playlist with EXT-X-MAP and no
+	// segment is one players do not reload: Safari's native engine fails it with
+	// MEDIA_ERR_DECODE and hls.js 1.5.20 raises levelEmptyError, fatal once it
+	// lasts ~1.5 s (#338). So that instant is api.ErrNothingListed, on which the
+	// origin holds the request until there is a segment to list, and answers 404
+	// past its bound (internal/output's holdManifest).
+	playlist, err := m3u8.NewMediaPlaylist(count, count)
 	if err != nil {
 		return nil, "", fmt.Errorf("hls: sizing %s's playlist to %d segments: %w", ref.Track, count, err)
 	}
@@ -131,16 +129,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// what the configID in its path guarantees (ADR-0004) — so a boundary is a new
 	// path, and EXT-X-MAP is the tag that says an init changes mid-playlist: it
 	// applies to the segments following it until the next one.
-	//
-	// With nothing listed at all there is no first segment to take it from, and
-	// the Configuration in force is the answer: it is the one a client that
-	// reloads into a populated playlist will be reading.
-	head := ref
-	headConfig := lock.ConfigID
-	if len(runs) > 0 {
-		head, headConfig = runs[0].init, runs[0].span.ConfigID
-	}
-	playlist.SetDefaultMap(initURI(headConfig, head), 0, 0)
+	playlist.SetDefaultMap(initURI(runs[0].span.ConfigID, runs[0].init), 0, 0)
 
 	breaks := discontinuities(in, chain)
 	playlist.DiscontinuitySeq = discontinuitySeq(breaks, seq)
@@ -238,6 +227,28 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	return []byte(playlist.String()), contentType, nil
 }
 
+// parentOf is the track whose rows judge track's positions: its own, or for a
+// derived track its parent's. A derived track states the exceptions recorded
+// against its parent, never its own: it produces no SegmentsMissing spans and
+// no concealment rows at all (internal/packager's fragmenter.recorder), because
+// a position it holds nothing for is one its parent held nothing for, and the
+// two documents disagreeing about which positions exist is a player scrubbing
+// into a gap the video playlist says is fine.
+func parentOf(track api.TrackID) api.TrackID {
+	if declared, derived := iframe.ParentOf(track); derived {
+		return declared
+	}
+	return track
+}
+
+// lists reports whether track's media playlist lists a segment at the view
+// instant, which is whether renderMedia has a document to give for it.
+func lists(in api.ManifestInput, lock api.TimingLock, track api.TrackID) bool {
+	chain := configurations(in, lock, viewInstant(in))
+	runs, _ := mediaRuns(in, listable(chain, track), track, parentOf(track))
+	return len(runs) > 0
+}
+
 // mediaRun is one Configuration's contribution to the playlist: the positions it
 // lists, which of them are gaps, which were completed short and by how much, and
 // the init the segments under it are parsed with.
@@ -290,9 +301,8 @@ type mediaRun struct {
 // Configuration leaves the window.
 //
 // The sequence number is the first position listed. With nothing listed at all
-// it is where the live Configuration's window would have begun, which is what a
-// client polling an empty playlist reads and what it will see the first real
-// segment numbered from.
+// there is no playlist to number (#338): mediaRuns returns no run, and
+// renderMedia answers api.ErrNothingListed.
 //
 // track and judged are the same name for every track an operator declared, and
 // differ for a derived one: what this document lists, is numbered from and is
@@ -309,7 +319,6 @@ func mediaRuns(
 	}
 
 	runs := make([]mediaRun, 0, len(spans))
-	empty := int64(0)
 	for _, config := range spans {
 		listed := timing.SegmentRun{First: 0, Last: timing.SegmentAt(config.Grid, edge) - 1}
 		if !in.Window.From.IsZero() {
@@ -338,9 +347,6 @@ func mediaRuns(
 			}
 			listed.Last = timing.PackagedThrough(in, track, listed, gaps)
 		}
-		if config.Current {
-			empty = listed.First
-		}
 		if listed.Count() == 0 {
 			// A Configuration whose positions have all left the window lists
 			// nothing, and a Configuration that lists nothing is not in a
@@ -359,7 +365,7 @@ func mediaRuns(
 	if len(runs) > 0 {
 		return runs, runs[0].listed.First
 	}
-	return nil, empty
+	return nil, 0
 }
 
 // discontinuities is the grid position of every point in the presentation at

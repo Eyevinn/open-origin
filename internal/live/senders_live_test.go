@@ -43,7 +43,7 @@ type senderStatus struct {
 	version string
 }
 
-var senderStatuses = map[string]*senderStatus{"ffmpeg": {}, "gstreamer": {}, "tsduck": {}}
+var senderStatuses = map[string]*senderStatus{"ffmpeg": {}, "gstreamer": {}, "tsduck": {}, bframeSender: {}}
 
 // probeSender finds out whether a sender can run on this machine and which
 // version it is, and writes the version into the run's report directory, so
@@ -60,6 +60,12 @@ func probeSender(name string) *senderStatus {
 		}
 		switch name {
 		case "ffmpeg":
+			s.version = first("ffmpeg", "-version")
+		case bframeSender:
+			if !ffmpegEncoders()[encoderX264] {
+				s.missing = "this ffmpeg has no libx264"
+				return
+			}
 			s.version = first("ffmpeg", "-version")
 		case "gstreamer":
 			if _, err := exec.LookPath("gst-launch-1.0"); err != nil {

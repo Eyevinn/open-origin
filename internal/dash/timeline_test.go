@@ -1,6 +1,7 @@
 package dash
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -232,17 +233,48 @@ func TestATrackWithNoWatermarkKeepsThePredictiveEdge(t *testing.T) {
 	}
 }
 
-// TestASegmentTimelineWithNothingCompleteYetIsAnEmptyTimelineNotAnError: a
-// Configuration that just opened has nothing to list, and that is a document a
-// client reloads rather than a failure — the same live-playlist posture
-// internal/hls's media renderer takes.
-func TestASegmentTimelineWithNothingCompleteYetIsAnEmptyTimelineNotAnError(t *testing.T) {
-	body := mustRenderTimeline(t, input(renderEpoch))
-	if strings.Contains(body, "<S ") {
-		t.Errorf("a Configuration with nothing complete yet listed a segment:\n%s", body)
-	}
-	if !strings.Contains(body, "<SegmentTimeline>") {
-		t.Errorf("the document does not carry a SegmentTimeline at all:\n%s", body)
+// TestAChannelsFirstPeriodIsNothingListedUntilItsFirstSegment: a channel's
+// first Configuration has nothing to list for up to one segment after it opens,
+// and there is no earlier Period to end the document on (#322). An empty
+// <SegmentTimeline> there is what dash.js 4.7.4 loads and never recovers from,
+// so the renderer gives no document at all — api.ErrNothingListed — until the
+// first segment is complete, and then the ordinary one.
+//
+// The $Number$ document answers the same way at the same instants (#338). It
+// needs no S, but it advertises by time: handed out before the first segment
+// completes, it names a segment that 404s, and dash.js 4.7.4 froze on it with
+// error 27.
+//
+// Swept across the first segment, 250 ms apart, so the answer has to change at
+// exactly the instant the segment completes and not a sample either side.
+func TestAChannelsFirstPeriodIsNothingListedUntilItsFirstSegment(t *testing.T) {
+	complete := renderEpoch.Add(2 * time.Second) // segment firstDashSegment ends here
+	for at := renderEpoch; !at.After(complete.Add(time.Second)); at = at.Add(250 * time.Millisecond) {
+		number, _, numberErr := renderNumber(input(at))
+		body, _, err := renderTimeline(input(at))
+		if at.Before(complete) {
+			if !errors.Is(err, api.ErrNothingListed) {
+				t.Errorf("at +%s, before the first segment completes: err = %v, want api.ErrNothingListed; body:\n%s",
+					at.Sub(renderEpoch), err, body)
+			}
+			if !errors.Is(numberErr, api.ErrNothingListed) {
+				t.Errorf("at +%s, before the first segment completes: $Number$ err = %v, want api.ErrNothingListed; body:\n%s",
+					at.Sub(renderEpoch), numberErr, number)
+			}
+			continue
+		}
+		if numberErr != nil {
+			t.Fatalf("at +%s, with the first segment complete: $Number$: %v", at.Sub(renderEpoch), numberErr)
+		}
+		if err != nil {
+			t.Fatalf("at +%s, with the first segment complete: %v", at.Sub(renderEpoch), err)
+		}
+		if strings.Contains(string(body), "<SegmentTimeline></SegmentTimeline>") {
+			t.Errorf("at +%s the document lists an empty SegmentTimeline:\n%s", at.Sub(renderEpoch), body)
+		}
+		if !strings.Contains(string(body), `t="`+decimalDash(dashSegmentTime(firstDashSegment))+`" d="480000"`) {
+			t.Errorf("at +%s the document does not list the first segment:\n%s", at.Sub(renderEpoch), body)
+		}
 	}
 }
 

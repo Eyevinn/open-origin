@@ -154,6 +154,16 @@ Now follow one *filled* position, because the second producer is the part M1's w
    boundary after the position the clock is in, where the fill takes over if it does. If the feed
    comes back and wins every position, `filler.closed` lands on the same boundary, so the span
    holds no position and nothing is regenerated or elided for it.
+   A feed that opens a Configuration reaches the sink a track at a time — a reordered feed's video
+   leads its audio by the reorder depth — so while any track of it is flowing and the clock is still
+   in the handover position, `joining` has the tick neither fill nor hold a span for the track still
+   on its way (#314). From the first tick past the handover, a track that never came is filled from
+   the handover.
+   The same lead reaches the release: each track's `hysteresis` window runs from its own first
+   unit, so the windows close a few frames apart and a tick between them read `DEGRADED` on a
+   healthy feed (#319). `loss.go`'s `evaluate` reports a released track filled for up to one more
+   poll while a sibling's window closes inside it, so the two releases land on one tick and the
+   channel goes `FILLER` → `LIVE`. A sibling later than that, or not flowing, is not waited for.
 
 `gopPolicy` is deliberately not on this path. `internal/packager/gop.go` decides at segment
 completion, on a live channel, that a *segment* fell short; the `Concealer` it calls is the sink's
@@ -1015,8 +1025,34 @@ every 100 ms from the instant the node was relaunched, three consecutive runs, o
 |---|---|
 | before | connection refused — the process is genuinely down, ~0.3–1 s |
 | 0–1 s | `404`, `no configuration is open for this channel at that instant` — the origin is up and answering |
-| 1–3 s | `200`, correct header, `EXT-X-MEDIA-SEQUENCE` at the recomputed live-edge number, **zero segments** |
+| 1–3 s | the Configuration is open and its first segment is not complete. A request that reads the clock is **held** until that segment completes and then answered `200` with it listed — every document: both media playlists, the multivariant playlist and both MPDs (#338, see below). A restart without `segdir` takes the same path; the node-restart lanes read the MPD in it and are answered by the hold. Before #338 this state was `200` with **zero segments**, and `dash/timeline.mpd` `404` (#322) |
 | 3 s+ | `200`, one segment, then two, then three — one per segment duration until the window is whole |
+
+**The third state is held, not served (#338).** A player that loads in it used to get a document
+with nothing in it, and none of the three reference players recovers from that: Safari's native
+engine fails the zero-segment playlist with `MEDIA_ERR_DECODE` (3/3; it requests no init or
+segment, and the same playlist served by hand fails the same way), hls.js 1.5.20 raises a fatal
+`levelEmptyError` when the empty state outlasts its reload (2/7), and dash.js 4.7.4 on the
+`$Number$` document asks for the first segment before it is complete and freezes on error 27 (2/4).
+Answering `404` there instead is no better: Safari gives up on a first `404` with
+`MEDIA_ERR_SRC_NOT_SUPPORTED` and hls.js does not retry one on the multivariant playlist (6/6
+fatal). So the origin holds the request instead, which is LL-HLS's blocking playlist reload
+applied to the one moment a document has no segment at all: `serveManifest` re-renders every
+100 ms (nothing notifies it; the packaged-through watermark is read, not watched) and answers as
+soon as the document lists something. On the #338 rig every player loaded in that window played:
+Safari 3/3, hls.js 7/7, dash.js 3/3 on `$Number$` and 4/4 on `timeline.mpd`; a request arriving at
+the open instant was held 1.1–1.9 s over eight cold starts.
+
+The hold is bounded at **1.5·`d` + 0.5 s** (3.5 s at `d` = 2 s). One `d` because a Configuration can
+open at the start of a segment; half a `d` more because a channel on slate completes a position on
+its sink's deadline poll, twice a segment, and the first segment was listed up to 828 ms after its
+grid end over eight cold starts; half a second for packaging. Past the bound a request gets the
+`404` `nothing is complete yet that this manifest could list`, as does a request that pins `?nowMS` (its instant cannot change by waiting),
+and one beyond the 1024 an origin holds at once. The bound matters twice downstream. A CDN in
+front holds its origin connection for the hold, so its origin read timeout must exceed the bound:
+CloudFront's default is 30 s. And a player's own first-byte timeout
+must too: hls.js 1.5's is 10 s on a media playlist, which the bound stays under up to `d` = 6 s.
+`fluxpackr_delivery_manifest_holds_total{outcome}` counts each hold by how it ended.
 
 The third run shifted every boundary by a second; nothing else varied. **With `segdir` configured
 and a declaration that did not change, the fourth state is different**: the first populated playlist
@@ -1240,6 +1276,104 @@ is what keeps "cannot do better" from becoming "does nothing at all".
 `TestAResolutionChangeKeepsBothProtocolsContinuous`
 (`internal/live/reconfiguration_live_test.go`), which failed 3 runs in 20 before the fix and 0 in 25
 after it.
+
+### 8.13 B-frames at the grid: which time d·N pins
+
+**A closed GOP is about references, not timestamps.** No picture in it references one outside it,
+and that is all. An encoder that reorders sends pictures in decode order and delays every
+presentation time by the same reorder delay, the IDR's included, so that nothing presents before it
+decodes. So a B-frame IDR's PTS is not its DTS. libx264 with B-pyramid declares a reorder depth of
+two (`has_b_frames=2`), and a GOP opens like this, in frames f:
+
+| decode order | I0 | P3 | B1 | B2 |
+|---|---|---|---|---|
+| DTS | 0 | 1f | 2f | 3f |
+| PTS | 2f | 5f | 3f | 4f |
+
+At 25 fps on the 240 kHz video timescale a frame is 9,600 ticks, so that IDR presents 19,200 ticks
+after it decodes.
+
+**What the grid pins depends on the anchor.** The arrival anchors (`SnapToGrid`: TS, SRT, RTP,
+eRTMP, and CMAF-Ingest on the default anchor) pin the anchoring IDR's **presentation** time to d·N.
+The `cmaf-ingest-tfdt` anchor (`InheritTimeline`) pins the fragment's **decode** time: the position
+is tfdt / d, and the door refuses a video fragment off the grid.
+
+**The rule since #315 is TIME-3 as written.** A live video position's `tfdt` is d·N, its opening
+IDR decodes and presents at d·N with composition offset 0, and the reordered pictures carry signed
+`trun` v1 offsets. The packager lays every decode time in the position later by the position's
+**lead** (`leadOf`, `internal/packager/fragment.go`): d·N minus the opening IDR's decode time. It is
+measured on each position and never assumed from the SPS, and a reading outside [0, d) is no lead.
+It is 0 for a zero-latency encoder and 2 frames for libx264 `-bf 3`. (This is not §8.4's pacing
+lead.) The manifests needed no change: `S@t`, `@presentationTimeOffset` and `EXTINF` come from the
+grid and already said d·N.
+
+The lead is d·N − DTS and not the IDR's PTS − DTS because of the tfdt anchor. The two agree on
+every arrival anchor. On the tfdt anchor the IDR already decodes at d·N, so the lead is 0 and the
+encoder's decode times stay verbatim, as TIME-3 requires of CMAF-Ingest. PTS − DTS would have moved
+a positive-offset encoder's `tfdt` two frames off the grid.
+
+**Why it changed.** The packager used to follow GPAC's CMAF writer: `tfdt` = the first sample's
+decode time, with positive offsets. Slate is laid PTS = DTS with `tfdt` = d·N. So every slate↔live
+seam on a B-frame feed overlapped by the reorder depth, two frames published twice: #297 at the SRT
+restart's seam, #304 at cold start and on regenerated slate. #303 first shifted slate's decode
+times by a measured lead, and was reverted: at cold start every slate position is laid before any
+media arrives, and the log records no lead for the regenerator, so slate cannot know a lead in
+time. Making slate follow live would have needed a declared reorder depth and a `pkg/api` field;
+the user chose live follows TIME-3 instead, which leaves no lead at any seam. Restoring the old
+convention brings every one of those seams back. `TestAReorderedSegmentsTfdtIsItsGridStart`
+(`internal/packager/reorder_test.go`) asserts the rule, and its comment records the reversal.
+
+**A lead that changes at a boundary needs no special case.** Each position is laid in its own frame,
+the one where its IDR decodes at d·N, so a full position decodes over exactly [d·N, d·(N+1)) and
+ends where the next IDR decodes, whether the lead grew or shrank. A restart that swaps a B-frame
+encoder for a zero-latency one needs no Configuration boundary and no clamp
+(`TestALeadThatChangesAtABoundaryKeepsDecodeTimeMonotonic`, leads 2 → 0 → 2 → 2).
+
+**The tfdt anchor (#317).** Units are placed by **decode** time (`placedBy`,
+`internal/timing/stage.go`), because a fragment decodes over its own position whatever offsets the
+encoder chose; placed by presentation time, a positive-offset encoder's last pictures opened the
+next position on a non-sync sample. Composition offsets are then **normalised** to the opening IDR's
+(`normOf`): every video offset in the position is written that much smaller, so the IDR presents at
+d·N and the output has the same shape as every other anchor. Decode times stay verbatim. Kept
+unnormalised, every position read as a head lost by the offset, with a `SegmentConcealed` row and an
+`EXTINF` 80 ms short at `-bf 3`. The switch is `packager.Options.InheritedTimeline`, from the
+declaration, because a follower's `api.TimingAnchor` does not say which constructor made it (HA-4).
+Only video moves, as the encoder's own `elst` would move it. An encoder with a positive IDR offset
+and no `elst` therefore has its video shown that much earlier against its audio. That was accepted,
+and the door logs it once per track (`undisplacedOffset`, `internal/ingest/cmafingest.go`).
+
+**The join (#314).** A muxer interleaves by decode time, so at a join a reordered feed's first video
+reaches the sink before its first audio. A tick in that window read the audio as dead air and opened
+a second filler span. `joining` (`internal/channel/fill.go`) holds while any track of the feed is
+flowing and the clock has not left the handover position: a lagging track is part of the join, not a
+new outage. The handover bounds the wait. A feed that came back without a track has it filled from
+the handover, from the first tick past it.
+
+**Pad after a cut mid-reorder (#340, #342).** Pad continues two counters of the tail, and in a
+stream that reorders they belong to two pictures. `frame_num` counts in decode order, so it
+continues the picture decoded last (`Concealment.Last`). The picture order count is the output
+order, so it continues the picture shown last (`Concealment.Latest`, which `addSample` keeps). After
+a cut at I, P4, B2 those are B2 and P4. Continuing B2's count put the first pad frame before P4 in
+the decoder's output and gave the second P4's own count. HEVC continues `Latest` alone.
+
+On AVC two more things follow (`slate.RepeatAVC`).
+- **`frame_num` continues `PrevRefFrameNum`**, the last *reference* picture's. A tail that ends on
+  a non-reference B already carries `PrevRefFrameNum + 1`, so the run starts on it rather than one
+  past it. One past would be a gap, and the SPS allows none.
+- **The first pad frame names its reference.** A P_Skip copies `RefPicList0[0]`, and the default
+  list is ordered by `frame_num`, so after I, P4, B2 it is B2. The pad held a picture two frames
+  older than the one on screen. The first frame's `ref_pic_list_modification` moves `Latest` to
+  index 0, which is the header libx264 itself gives the P-frame after such a mini-GOP. Every later
+  frame copies the one before it, the default. hi264 cannot write the modification, so
+  `pSkipReferencing` writes the header and keeps hi264's slice data. It refuses if its unmodified
+  slice is not hi264's byte for byte.
+
+The tests are `TestAPadAfterAReorderedTailOrdersAfterIt` and `TestAnAVCPadHoldsThePictureShownLast`
+(`internal/channel/padorder_test.go`); the second models the decoded picture buffer to find what
+each pad frame copies.
+
+The leads per transport, the run counts before and after, the player pass and the goldens that moved
+are in `docs/internal/bframe-grid-2026-09-24.md`. Still open: #328.
 
 ---
 

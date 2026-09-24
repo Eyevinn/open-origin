@@ -294,7 +294,7 @@ func (d *Detector[K]) Decide(subject K, down bool) {
 	if !down {
 		// Coming back needs a sustained run, not merely the absence of a gap.
 		// The gap closed on the first unit; the window is measured from there.
-		if start := d.since[subject]; start.IsZero() || d.edge.Before(start.Add(d.policy.Hysteresis)) {
+		if !d.Sustained(subject, d.edge) {
 			return
 		}
 	}
@@ -320,6 +320,17 @@ func (d *Detector[K]) Decide(subject K, down bool) {
 // write into (#79).
 func (d *Detector[K]) Flowing(subject K) bool {
 	return !d.since[subject].IsZero()
+}
+
+// Sustained is whether a subject's run of real media, if it lasts, will have
+// covered the hysteresis window by the instant given: false with no run in
+// progress. At the leading edge it is the recovery half of Decide; ahead of it,
+// it is what a caller asks to learn whether a subject still down will be
+// believed back by then (internal/channel's evaluate, #319). The debounce's
+// other half, Settled, is not in it.
+func (d *Detector[K]) Sustained(subject K, by time.Time) bool {
+	start := d.since[subject]
+	return !start.IsZero() && !by.Before(start.Add(d.policy.Hysteresis))
 }
 
 // Quiet is whether a subject has delivered nothing for the caller's liveness

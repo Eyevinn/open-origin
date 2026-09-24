@@ -121,12 +121,6 @@ type slateState struct {
 	// and the media for the position the clock is in has not arrived yet.
 	generated map[api.TrackID]int64
 
-	// lead is how far ahead of its position's start the ingest's media for each
-	// track decodes, measured on the sync sample that opened the last position
-	// it reached, and what a filled position's decode times are laid that far
-	// ahead by (see observeLead).
-	lead map[api.TrackID]int64
-
 	// fillable is the tracks the generator can fill under the open
 	// Configuration, asked once when it opens. api.SlateGenerator.Supports is
 	// answered from the codec and the parameter sets alone precisely so that
@@ -172,7 +166,6 @@ func newSlateState() slateState {
 		fills:     map[api.TrackID]*slateFill{},
 		produced:  map[api.TrackID]int64{},
 		generated: map[api.TrackID]int64{},
-		lead:      map[api.TrackID]int64{},
 		fillable:  map[api.TrackID]bool{},
 		covered:   map[api.TrackID]bool{},
 	}
@@ -232,10 +225,11 @@ func (s *Sink) fillLost(now time.Time) error {
 // feed wins every position, it closes on the boundary it opened on and holds
 // none.
 func (s *Sink) holdFillerSpan(now time.Time) error {
-	if s.slate.open || !s.awaitingFill() {
+	edge := timing.SegmentAt(s.current.grid.Config(), now)
+	if s.slate.open || !s.awaitingFill(edge) {
 		return nil
 	}
-	at := max(timing.SegmentAt(s.current.grid.Config(), now)+1, s.current.handover)
+	at := max(edge+1, s.current.handover)
 	if err := s.openFillerSpan(at); err != nil {
 		return err
 	}
@@ -252,10 +246,43 @@ func (s *Sink) holdFillerSpan(now time.Time) error {
 // The outage it is the tail of already has its span, and the one place this
 // arises without a fill is a Configuration the returning feed opened (a cold
 // start's join, an encoder back in a new format) — whose positions are all the
-// feed's, so a span there would be a second one for the same outage.
-func (s *Sink) awaitingFill() bool {
+// feed's, so a span there would be a second one for the same outage. Nor does
+// the track of that feed that has not arrived yet (see joining).
+func (s *Sink) awaitingFill(edge int64) bool {
 	for track, covered := range s.slate.covered {
-		if covered && s.slate.fillable[track] && !s.detector.flowing(track) {
+		if covered && s.slate.fillable[track] && !s.detector.flowing(track) && !s.joining(edge) {
+			return true
+		}
+	}
+	return false
+}
+
+// joining is whether the feed that opened this Configuration may still be
+// reaching the sink a track at a time (#314): a real run is in progress on some
+// track and the clock has not left the handover position. A track with nothing
+// arriving on it then is the half of that feed still on its way, and not dead
+// air.
+//
+// A muxer interleaves by decode time, so a reordered feed's first video leads
+// its first audio by up to the reorder depth, and the commit that video makes to
+// open the Configuration adds its own work on top. A tick inside that window
+// found audio covered by the fill the Configuration inherited and read it as
+// lost: it held a span on the handover that closed empty, or, with the clock
+// already in the handover position, filled audio there and dropped the encoder's
+// own audio for it as the fill's. Both are a second span for an outage the feed
+// ended when it arrived.
+//
+// The handover bounds the wait, because it is the one position that is the
+// feed's by construction. A feed that really came back without a track has it
+// filled from the first tick past the handover, and fillFrom starts that fill at
+// the handover, so the position is covered either way and only its producer
+// waited.
+func (s *Sink) joining(edge int64) bool {
+	if edge > s.current.handover {
+		return false
+	}
+	for _, track := range s.presentTracks() {
+		if s.detector.flowing(track.id) {
 			return true
 		}
 	}
@@ -303,7 +330,7 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 			delete(s.slate.fills, track.id)
 			continue
 		}
-		if s.detector.flowing(track.id) {
+		if s.detector.flowing(track.id) || s.joining(edge) {
 			// Real media is arriving on this track and the detector has not
 			// yet believed it — the hysteresis window. The fill stays open, so
 			// a feed that dies again inside the window resumes it without a
@@ -313,6 +340,9 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 			// first would own it (see push) and the returning feed would get
 			// nothing to write into until the window closed. What the feed
 			// skips is still covered, by fillToMeet, on the unit path (#79).
+			//
+			// Or it is a track of a feed that is joining, whose media for the
+			// handover position is on its way behind a sibling's (see joining).
 			continue
 		}
 		if err := s.fillTrack(track, edge); err != nil {
@@ -466,9 +496,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	if sibling, has := s.current.derived[units[0].TrackID]; has {
 		s.current.writer.MarkFiller(sibling, segment)
 	}
-	lead := s.slate.lead[units[0].TrackID]
 	for _, unit := range units {
-		unit.DTS -= lead
 		err := s.deliver(timing.GridUnit{
 			Unit:    unit,
 			Grid:    grid,
@@ -494,59 +522,6 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 		s.options.Report.SegmentFilled(units[0].TrackID, segment)
 	}
 	return nil
-}
-
-// observeLead records how far ahead of its position's start a unit that opens one
-// decodes, for deliverFilled to lay the slate the same distance ahead (#297).
-//
-// A filled position has to sit on the decode timeline of the live positions
-// beside it, and a reordered feed's is not the grid's. On an arrival-snapped
-// anchor the IDR's *presentation* time is pinned to d·N and the IDR decodes the
-// reorder depth earlier, so the position's tfdt is d·N less that lead, while the
-// generator lays its frames PTS == DTS from d·N. At every hand-over from slate to
-// such a feed the two decode timelines overlapped by the lead — two frames at
-// libx264's defaults, 19,200 ticks at 25 fps — on every SRT encoder restart the
-// sender matrix ran with B-frames, since a closed connection fills at once; and
-// at the hand-over the other way they left the same span unfilled. Shifting the
-// slate's decode times by the lead gives its samples that lead as a constant
-// composition offset, which is legal for pictures that are never reordered and
-// leaves every presentation time where the generator put it.
-//
-// Measured on the live media rather than read off the SPS's declared reorder,
-// because the lead is a fact about the anchor as much as the stream: an
-// inherited timeline (ING-14) pins the fragment's decode time to d·N, so a
-// CMAF-Ingest feed with B-frames has no lead however much its SPS says it
-// reorders. Only a sync sample opening a position is read — a stray IDR inside
-// one says nothing about where the position starts — and a reading outside
-// [0, d) is not a lead and counts as none, which is what every track that does
-// not reorder measures anyway.
-//
-// What this does not reach is a position regenerated on read (internal/output's
-// filler.go): the log records no lead, so that copy is still laid PTS == DTS and
-// differs from the one the fill published by exactly this offset on a reordered
-// feed. That is the seam as it was before #297, confined to catch-up reads past
-// the hot tier, and closing it needs the lead on the timeline.
-func (s *Sink) observeLead(placed timing.GridUnit) {
-	if !placed.Unit.RandomAccess {
-		return
-	}
-	for _, track := range s.presentTracks() {
-		if track.id != placed.Unit.TrackID {
-			continue
-		}
-		timescale := track.timescaleOn(placed.Grid)
-		trackGrid, err := placed.Grid.Track(timescale)
-		if err != nil {
-			return
-		}
-		lead := trackGrid.PresentationStart(placed.Segment) -
-			placed.Anchor.GridTime(placed.Grid, placed.Unit.DTS, timescale)
-		if lead < 0 || lead >= trackGrid.SegmentDuration {
-			lead = 0
-		}
-		s.slate.lead[track.id] = lead
-		return
-	}
 }
 
 // fillFrom is the position a track's slate takes over at: the one after the last
@@ -819,7 +794,7 @@ func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
 	var payloads [][]byte
 	switch sets.Codec {
 	case api.CodecAVC:
-		repeats, err := slate.RepeatAVC(sets, request.Last, count)
+		repeats, err := slate.RepeatAVC(sets, request.Last, request.Latest, count)
 		if err != nil {
 			// Categorical, per api.ErrUnsupportedCodec: an SPS this build
 			// cannot code a P_Skip against, or a last sample whose slice
@@ -832,7 +807,7 @@ func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
 		// The HEVC arm of the same statement. What it continues is a picture
 		// order count rather than a frame_num, which is internal/slate's
 		// business; what is here is only that the codec chooses the coder.
-		repeats, err := slate.RepeatHEVC(sets, request.Last, count)
+		repeats, err := slate.RepeatHEVC(sets, request.Latest, count)
 		if err != nil {
 			return nil
 		}

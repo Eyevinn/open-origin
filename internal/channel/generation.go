@@ -283,6 +283,9 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Conceal:   s,
 		Concealed: writer,
 		Logger:    s.channelLog(),
+		// The channel's declaration and not the anchor's, so a follower that
+		// rebuilt its anchor from the timeline normalises identically (#317).
+		InheritedTimeline: s.options.InheritedTimeline,
 	})
 	if err != nil {
 		// The writer already holds the channel's fence and has announced a

@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -94,23 +95,16 @@ func TestATrackWithNoFloorKeepsTheConfiguredWindow(t *testing.T) {
 	}
 }
 
-// TestAFloorPastTheLiveEdgeIsAnEmptyLivePlaylist: a node that has just lost
-// everything it held still answers with a playlist a client reloads, not with an
-// error and not with an EXT-X-ENDLIST. The target duration has to survive,
-// because a client derives its reload interval from it and a document with none
-// is one it polls without pause.
-func TestAFloorPastTheLiveEdgeIsAnEmptyLivePlaylist(t *testing.T) {
+// TestAFloorPastTheLiveEdgeIsNothingListed: a node that has just lost
+// everything it held has no segment to list, and that is the same "not yet" a
+// Configuration with no segment yet answers (#338) — api.ErrNothingListed, which
+// the origin holds and then answers 404 — rather than a live playlist with
+// no segment in it, which players do not reload, and never an EXT-X-ENDLIST.
+func TestAFloorPastTheLiveEdgeIsNothingListed(t *testing.T) {
 	in := oneTrack(viewInstant20s, "v720")
 	in.RetainedFrom = map[api.TrackID]int64{"v720": firstSegment + 500}
 
-	body := mustRender(t, in)
-	if strings.Contains(body, "#EXTINF:") {
-		t.Errorf("a floor past the live edge still listed a segment:\n%s", body)
-	}
-	if !strings.Contains(body, "#EXT-X-TARGETDURATION:2") {
-		t.Errorf("the empty playlist dropped its target duration:\n%s", body)
-	}
-	if strings.Contains(body, "#EXT-X-ENDLIST") {
-		t.Errorf("a live playlist with nothing to list ended itself:\n%s", body)
+	if body, _, err := api.RenderManifest(in); !errors.Is(err, api.ErrNothingListed) {
+		t.Errorf("a floor past the live edge: err = %v, want api.ErrNothingListed; body:\n%s", err, body)
 	}
 }

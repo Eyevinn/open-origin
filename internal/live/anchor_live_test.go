@@ -126,6 +126,11 @@ func runTwoNodeIdentity(t *testing.T, window time.Duration) {
 	// Unix epoch, so an encoder that counts from zero puts the channel's live
 	// edge in 1970 — measured on this lane's first run as `the deadline backstop
 	// did not catch up ... in 100000 checks` and a restart every eight seconds.
+	// It also posts each fragment when it ends on the wall clock, so the feed
+	// trails the grid by one fragment wherever in its eight-second bucket the
+	// poster started. Posting from the bucket's start put it up to eight seconds
+	// behind, past the deadline backstop, and each node then completed audio
+	// positions short on its own poll phase (#328).
 	left.startCMAFIngestFeed("-url", right.cmafIngestURL(), "-wallclock")
 
 	for name, node := range nodes {
@@ -322,9 +327,9 @@ func compareRound(
 			if leftDigest != rightDigest {
 				t.Fatalf("%s is NOT byte-identical: %d bytes digesting %s on the left and %d bytes "+
 					"digesting %s on the right, first difference at byte %d. One encoder fed both "+
-					"nodes, so a difference here is the packager and not the feed",
+					"nodes, so a difference here is the packager and not the feed\nleft:\n%s\nright:\n%s",
 					key, len(leftBytes), leftDigest, len(rightBytes), rightDigest,
-					firstDifference(leftBytes, rightBytes))
+					firstDifference(leftBytes, rightBytes), boxTree(leftBytes), boxTree(rightBytes))
 			}
 			compared[key] = leftDigest
 		}
@@ -515,6 +520,48 @@ func videoTfdt(t *testing.T, key segmentKey, body []byte) uint64 {
 		t.Fatalf("%s's first fragment carries no tfdt", key)
 	}
 	return fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime()
+}
+
+// boxTree is a segment's fragments as a mismatch report needs them (#328): per
+// moof, its sequence number, its tfdt, each trun's sample count and the first and
+// last sample's decode time, and the sum of the sample sizes. Two nodes that
+// packaged different samples into one position differ in these lines before they
+// differ anywhere else.
+func boxTree(body []byte) string {
+	parsed, err := mp4.DecodeFile(bytes.NewReader(body))
+	if err != nil {
+		return fmt.Sprintf("  (re-parsing %d bytes: %v)", len(body), err)
+	}
+	var lines []string
+	for _, segment := range parsed.Segments {
+		for i, fragment := range segment.Fragments {
+			if fragment.Moof == nil || fragment.Moof.Traf == nil || fragment.Moof.Traf.Tfdt == nil {
+				lines = append(lines, fmt.Sprintf("  moof %d: no traf/tfdt", i))
+				continue
+			}
+			traf := fragment.Moof.Traf
+			at := traf.Tfdt.BaseMediaDecodeTime()
+			line := fmt.Sprintf("  moof %d seq %d tfdt %d:", i, fragment.Moof.Mfhd.SequenceNumber, at)
+			for _, trun := range traf.Truns {
+				first, last, size := at, at, uint64(0)
+				for j, sample := range trun.Samples {
+					duration := sample.Dur
+					if duration == 0 && traf.Tfhd.HasDefaultSampleDuration() {
+						duration = traf.Tfhd.DefaultSampleDuration
+					}
+					if j == len(trun.Samples)-1 {
+						last = at
+					}
+					at += uint64(duration)
+					size += uint64(sample.Size)
+				}
+				line += fmt.Sprintf(" trun %d samples, decode %d..%d, %d bytes;",
+					trun.SampleCount(), first, last, size)
+			}
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // configIDOf reads the Configuration out of a segment URI, which is where every

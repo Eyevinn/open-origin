@@ -1540,7 +1540,7 @@ func announceUnserved(door output.IngestDoor, transport string, logger *slog.Log
 	return door
 }
 
-func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Clock,
+func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Scheduler,
 	configs *config.Store, slates *channel.Slates, metrics *monitor.Metrics,
 	logger *slog.Logger) (*output.Origin, error) {
 
