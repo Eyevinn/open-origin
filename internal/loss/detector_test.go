@@ -148,7 +148,7 @@ func TestSourceLostSatisfiesTheTimeoutOutrightAndAUnitClearsIt(t *testing.T) {
 	d := open(t, policy())
 
 	d.Observe(api.SourceEvent{Kind: api.SourceLost, At: at(10 * time.Millisecond)})
-	if !d.lost {
+	if len(d.lost) == 0 {
 		t.Fatal("the latch is clear after SourceLost")
 	}
 	for _, subject := range []string{"main", "backup"} {
@@ -158,8 +158,40 @@ func TestSourceLostSatisfiesTheTimeoutOutrightAndAUnitClearsIt(t *testing.T) {
 	}
 
 	d.Saw("main", at(20*time.Millisecond))
-	if d.lost {
+	if len(d.lost) != 0 {
 		t.Fatal("a real unit did not clear the latch")
+	}
+}
+
+// TestASourceLostNamingItsSubjectsLatchesOnlyThem is #349: a caller whose
+// subjects arrive over several sources names the ones a SourceLost speaks for,
+// and the latch, the broken runs and the clearing unit stay inside them. The
+// neighbour is not down, keeps its run of real media, and cannot clear a latch
+// it was never under.
+func TestASourceLostNamingItsSubjectsLatchesOnlyThem(t *testing.T) {
+	d := open(t, policy())
+	d.Saw("main", at(10*time.Millisecond))
+	d.Saw("backup", at(10*time.Millisecond))
+
+	d.Observe(api.SourceEvent{Kind: api.SourceLost, At: at(20 * time.Millisecond)}, "backup")
+	if !d.Down("backup", false) {
+		t.Fatal("the named subject is not down on its SourceLost")
+	}
+	if d.Down("main", false) {
+		t.Fatal("a SourceLost naming backup put main down")
+	}
+	if !d.Flowing("main") || d.Flowing("backup") {
+		t.Fatalf("flowing main=%t backup=%t, want the named subject's run broken and only it",
+			d.Flowing("main"), d.Flowing("backup"))
+	}
+
+	d.Saw("main", at(30*time.Millisecond))
+	if !d.Down("backup", false) {
+		t.Fatal("a unit on main cleared the latch its neighbour's source set")
+	}
+	d.Saw("backup", at(40*time.Millisecond))
+	if d.Down("backup", false) {
+		t.Fatal("a unit on the lost subject did not clear its own latch")
 	}
 }
 
@@ -198,7 +230,7 @@ func TestAHeartbeatIsTimePassingAndNotMediaArriving(t *testing.T) {
 	if !d.Edge().Equal(at(timeout)) {
 		t.Fatalf("edge = %v after heartbeats to %v", d.Edge(), at(timeout))
 	}
-	if d.lost {
+	if len(d.lost) != 0 {
 		t.Fatal("a heartbeat set the transport latch")
 	}
 	if !d.Down("main", true) {

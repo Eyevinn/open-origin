@@ -583,6 +583,10 @@ type stage struct {
 	// anchor means nothing. See breakAnchor.
 	trackAnchors map[api.TrackID]Anchor
 
+	// remapped is what the log was last told about each track's own map, so a
+	// timeline that keeps moving is not a line per re-map (noteRemap, #351).
+	remapped map[api.TrackID]*remapNote
+
 	// abandoned is lastPlaced as it stood when the most recent break replaced the
 	// anchor: per track, the last source timestamp the *closed* Interval placed.
 	// abandonedAnchor is the anchor that placed it. Together they are what tells
@@ -2595,13 +2599,54 @@ func (s *stage) reanchorTrack(ctx context.Context, track api.TrackID, out chan<-
 	delete(s.intervalDrift, track)
 	delete(s.skews, track)
 
-	s.note("timing: a track's own timeline moved and the channel's did not, so the track takes a "+
-		"map of its own onto the grid; the channel anchor, the grid and every other track are "+
-		"untouched",
-		"track", track,
-		"shift", ticksDuration(shift, trackGrid.Timescale).String())
+	s.noteRemap(track, first.ArrivalTS, ticksDuration(shift, trackGrid.Timescale))
 
 	return s.release(ctx, s.take(track), noBoundary, out)
+}
+
+// remapNoteEvery is how often reanchorTrack says so about one track (#351).
+//
+// One moved timeline is one line, said at once: a track re-maps once for an
+// encoder that restarted, and the next line is at least this far away. A
+// timeline that goes on moving is a line per interval, each counting the
+// re-maps it stands for, rather than a line per re-map — which was 12,147 lines
+// and 6 MB of log in three minutes on the player pass, from an audio-only
+// ffmpeg feed running 193 times faster than real time whose track re-mapped
+// every eight units. The interval is on the units' own arrival stamps, the
+// only clock this stage reads.
+const remapNoteEvery = 10 * time.Second
+
+// remapNote is what reanchorTrack last said about one track: the arrival of the
+// run the line was about, and the re-maps since then it has not said.
+type remapNote struct {
+	at     time.Time
+	remaps int
+	shift  time.Duration
+}
+
+// noteRemap says that a track took a map of its own, at most once per
+// remapNoteEvery for that track. A re-map inside the interval is counted and
+// its shift summed onto the next line, which says how many it stands for — so
+// the moves are never lost, only folded, and the last of a run that stopped
+// moving is said with the track's next re-map.
+func (s *stage) noteRemap(track api.TrackID, at time.Time, shift time.Duration) {
+	if s.remapped == nil {
+		s.remapped = map[api.TrackID]*remapNote{}
+	}
+	last, said := s.remapped[track]
+	if said && at.Sub(last.at) < remapNoteEvery {
+		last.remaps++
+		last.shift += shift
+		return
+	}
+	args := []any{"track", track, "shift", shift.String()}
+	if said && last.remaps > 0 {
+		args = append(args, "remapsSincePrevious", last.remaps, "shiftSincePrevious", last.shift.String())
+	}
+	s.note("timing: a track's own timeline moved and the channel's did not, so the track takes a "+
+		"map of its own onto the grid; the channel anchor, the grid and every other track are "+
+		"untouched", args...)
+	s.remapped[track] = &remapNote{at: at}
 }
 
 // settledDrift is the offset this Interval gives a track: how far behind its own

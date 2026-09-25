@@ -278,6 +278,39 @@ func TestAChannelsFirstPeriodIsNothingListedUntilItsFirstSegment(t *testing.T) {
 	}
 }
 
+// TestATimelineDepthCoversItsPresentationDelay: in a channel's first 2·d the
+// handover clamp holds the depth at one segment, under the four-second
+// @suggestedPresentationDelay. dash.js takes the shorter of the two as its live
+// delay for good, and a player loaded then froze its picture for 2.5–4 s (#350).
+// The S run lists only what exists, so the timeline document raises its depth
+// to the delay. The $Number$ document keeps its one-segment floor, because
+// there the depth is what bounds which positions a client computes as
+// available (#39). Past 2·d the two documents agree again.
+func TestATimelineDepthCoversItsPresentationDelay(t *testing.T) {
+	for _, c := range []struct {
+		age              time.Duration
+		timeline, number string
+	}{
+		{age: 2 * time.Second, timeline: "PT4S", number: "PT2S"},
+		{age: 3900 * time.Millisecond, timeline: "PT4S", number: "PT2S"},
+		{age: 4 * time.Second, timeline: "PT4S", number: "PT4S"},
+		{age: 11 * time.Second, timeline: "PT10S", number: "PT10S"},
+	} {
+		in := input(renderEpoch.Add(c.age))
+		tl := mustRenderTimeline(t, in)
+		number := mustRender(t, in)
+		if want := `timeShiftBufferDepth="` + c.timeline + `"`; !strings.Contains(tl, want) {
+			t.Errorf("at +%s the timeline document does not carry %s:\n%s", c.age, want, tl)
+		}
+		if want := `suggestedPresentationDelay="PT4S"`; !strings.Contains(tl, want) {
+			t.Errorf("at +%s the timeline document does not carry %s:\n%s", c.age, want, tl)
+		}
+		if want := `timeShiftBufferDepth="` + c.number + `"`; !strings.Contains(number, want) {
+			t.Errorf("at +%s the $Number$ document does not carry %s:\n%s", c.age, want, number)
+		}
+	}
+}
+
 // TestTheTimelineAndNumberDocumentsAgreeAboutEveryOtherAttribute: the two
 // documents describe one packaging, so nothing but the addressing may differ.
 // Exercise a ladder rather than one rendition so the shared derivation has to

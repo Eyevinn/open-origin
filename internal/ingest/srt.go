@@ -129,7 +129,8 @@ const (
 	// listener it is this comparison.
 	RefusedPeer = "peer"
 
-	// RefusedRepublish is a second connection for a route that already has one.
+	// RefusedRepublish is a second connection for a route that already has one,
+	// queued for its input or bound by it.
 	// SRT declares no republish policy of its own (#Address), so the answer is
 	// the conservative one MEDIA-2 defaults to: the incumbent keeps the input,
 	// because a stolen streamid must not be able to take a live channel off
@@ -994,10 +995,19 @@ type srtRegistration struct {
 
 	// arriving carries the connection to the branch waiting in
 	// acceptSRTListener. Buffered by one so the door never blocks on a branch
-	// that has not come back round its redial loop yet; a second connection
-	// while one is queued is a republish, and SRT's answer is to keep the
-	// incumbent.
+	// that has not come back round its redial loop yet — the input is between
+	// connections then, and the one waiting is the next one, not a republish.
 	arriving chan srtConnection
+
+	// live is the door's hold on the connection this route last handed over,
+	// and it is the whole of "is this input live" as the republish refusal
+	// sees it — ertmpRoute.held's job on the RTMP door. The slot cannot answer
+	// that: a running branch empties it the moment it binds, so a full slot
+	// was the *third* caller and the second was queued behind a live encoder
+	// to take the channel over when it dropped (#347). The hold is released
+	// when the session ends (srtReader.Close), so a live one is an incumbent,
+	// queued or bound. Guarded by the door's mutex.
+	live *Connection
 
 	// allow is the input's source allowlist, as peer addresses. Empty admits
 	// any peer.
@@ -1184,16 +1194,19 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 		return
 	}
 
+	d.mu.Lock()
+	registration.live = held
+	d.mu.Unlock()
 	select {
 	case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held,
 		header: d.options.ReadHeaderTimeout, read: d.options.ReadTimeout}:
 		d.log.Info("an srt connection was routed to an input",
 			"peer", peer, "route", route.String(), "encrypted", request.IsEncrypted())
 	default:
-		// A second connection while one is already queued for this input. SRT
-		// declares no republish policy, so the conservative default holds: the
-		// incumbent keeps the input, because a stolen streamid must not be able
-		// to take a live channel off air (MEDIA-2).
+		// A connection already queued for this input. lookup refuses while
+		// the queued one holds the route, so this is the non-blocking send's
+		// other arm rather than a path a caller is expected to reach — and it
+		// answers the same way: the incumbent keeps the input.
 		_ = conn.Close()
 		held.Close()
 		d.count(RefusedRepublish)
@@ -1234,6 +1247,14 @@ func (d *SRTDoor) lookup(route SRTRoute, peer string, encrypted bool) (*srtRegis
 		// compare: an unencrypted connection negotiated no keying material at
 		// all, so SetPassphrase would have nothing to apply.
 		return nil, RefusedEncryption, fmt.Errorf("%w: %s", errNotEncrypted, route)
+	}
+	if registration.live != nil && registration.live.open() {
+		// Last, so a peer the input would not have admitted anyway is refused
+		// for that and not reported as a contender. SRT declares no republish
+		// policy, so the conservative default holds: the incumbent keeps the
+		// input, because a stolen streamid must not be able to take a live
+		// channel off air (MEDIA-2) — nor wait behind it to take it over.
+		return nil, RefusedRepublish, fmt.Errorf("%w: %s", errAlreadyBound, route)
 	}
 	return registration, "", nil
 }

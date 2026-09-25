@@ -1,0 +1,60 @@
+// The slate signature in index.html's probe, against the calibration the
+// player pass measured (#331, #348). The page is a script tag, not a module,
+// so the three declarations are lifted out of the committed file itself:
+// a test of a copy would not notice the page drifting.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+const page = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+
+function lift(re) {
+  const m = page.match(re);
+  assert.ok(m, `index.html no longer declares ${re}`);
+  return m[0];
+}
+
+const isSlate = new Function(
+  [
+    lift(/^const SLATE_BARS = .*;$/m),
+    lift(/^const SLATE = .*;$/m),
+    lift(/^function isSlate\(columns\) \{\n[\s\S]*?\n\}$/m),
+    "return isSlate;",
+  ].join("\n"),
+)();
+
+// hls.js on the 640x360 slate, headless Chromium, 2026-09-24 (rig/inject.md).
+const measuredSlate = [[191, 191, 191], [192, 180, 1], [3, 172, 187], [0, 162, 25], [187, 42, 174], [206, 19, 11], [3, 11, 185]];
+
+test("the measured slate matches", () => {
+  assert.equal(isSlate(measuredSlate), true);
+});
+
+test("one column off still matches (6/7), two do not", () => {
+  const one = measuredSlate.map((c, i) => (i === 3 ? [128, 128, 128] : c));
+  assert.equal(isSlate(one), true);
+  const two = one.map((c, i) => (i === 5 ? [128, 128, 128] : c));
+  assert.equal(isSlate(two), false);
+});
+
+test("SMPTE 75 % bars match with any one column lost", () => {
+  const bars = [[191, 191, 191], [191, 191, 0], [0, 191, 191], [0, 191, 0], [191, 0, 191], [191, 0, 0], [0, 0, 191]];
+  for (let lost = 0; lost < 7; lost++) {
+    assert.equal(isSlate(bars.map((c, i) => (i === lost ? [128, 128, 128] : c))), true, `column ${lost} lost`);
+  }
+});
+
+test("the tolerance is ±50 inclusive", () => {
+  // One column already off, so the edge column decides.
+  const base = measuredSlate.map((c, i) => (i === 3 ? [128, 128, 128] : c));
+  const at = base.map((c, i) => (i === 4 ? [191, 50, 191] : c));
+  assert.equal(isSlate(at), true);
+  const past = base.map((c, i) => (i === 4 ? [191, 51, 191] : c));
+  assert.equal(isSlate(past), false);
+});
+
+test("100 % bars and no picture are not the slate", () => {
+  const full = [[255, 255, 255], [255, 255, 0], [0, 255, 255], [0, 255, 0], [255, 0, 255], [255, 0, 0], [0, 0, 255]];
+  assert.equal(isSlate(full), false);
+  assert.equal(isSlate(null), false);
+});

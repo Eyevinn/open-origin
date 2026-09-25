@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
@@ -694,7 +695,7 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 	if s.detector == nil {
 		return nil
 	}
-	s.detector.observe(event)
+	s.detector.observe(event, s.lostTracks(event)...)
 	if s.current == nil || event.Kind == api.SourceHeartbeat {
 		// Nothing to serve yet, or nothing to decide: the event moved the
 		// detector's leading edge and its latch, and the generation adopts both
@@ -705,6 +706,33 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 		return err
 	}
 	return s.publishState()
+}
+
+// lostTracks is the declared tracks a SourceLost speaks for: those of the input
+// whose socket closed (#349). On a channel fed by one input that is every
+// track, as it always was. On one fed by several it is not, and reading it as
+// every track was a whole-channel fill for one input's loss: the audio input of
+// a two-input channel went away, the video input's open position was padded
+// out with slate pictures while its video was still arriving, and the channel
+// said FILLER until the video's hysteresis ran out — where the schema promises
+// "video present with audio gone fills audio only, and the channel reports
+// DEGRADED rather than FILLER".
+//
+// Nil, which is every track, for any other event, and for an input that
+// declared none of them — a standby, whose tracks are its active's and whose
+// loss the arbiter answers (ING-13).
+func (s *Sink) lostTracks(event api.SourceEvent) []api.TrackID {
+	input, named := ingest.LostInput(event)
+	if !named {
+		return nil
+	}
+	var tracks []api.TrackID
+	for _, track := range s.options.Tracks {
+		if track.input == input {
+			tracks = append(tracks, track.id)
+		}
+	}
+	return tracks
 }
 
 // deadlineCheckInterval is how often the deadline backstop is polled: twice a

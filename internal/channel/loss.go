@@ -62,6 +62,13 @@ import (
 // channel in FILLER. The second is slower by the loss timeout, and that is the
 // only difference.
 //
+// "Every track" is every track of the input whose socket closed, and on a
+// channel fed by one input that is the same thing. On one fed by several it is
+// not: a SourceLost names its input (ingest.LostInput), and the sink latches
+// only that input's tracks, so the audio input of a video-plus-audio pair going
+// away fills audio and reports DEGRADED, exactly as the silence path does
+// (#349, sink.go's lostTracks).
+//
 // "Filled" there is this file's decision, and the decision is not yet the
 // channel's state. Everything below answers whether the channel should reach
 // for the generator; whether the generator takes the target is fill.go's to
@@ -270,7 +277,9 @@ func newLossDetector(policy fillerPolicy, report fillReporter, log *slog.Logger,
 // package's vocabulary.
 func (d *lossDetector) saw(track api.TrackID, at time.Time) { d.core.Saw(track, at) }
 
-func (d *lossDetector) observe(event api.SourceEvent) { d.core.Observe(event) }
+func (d *lossDetector) observe(event api.SourceEvent, tracks ...api.TrackID) {
+	d.core.Observe(event, tracks...)
+}
 
 // flowing is whether real media is arriving on a track right now — the
 // machine's Flowing, and fill.go's fillTracks is what defers to it.

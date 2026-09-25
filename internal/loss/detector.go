@@ -1,6 +1,7 @@
 package loss
 
 import (
+	"slices"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -124,10 +125,16 @@ type Detector[K comparable] struct {
 	// in.
 	changed map[K]time.Time
 
-	// lost is the transport's own verdict, latched. It is detector-wide because
-	// SourceEvents are: a source speaks for the contribution feed, not for one
-	// of the subjects behind it.
-	lost bool
+	// lost is the transport's own verdict, latched, per subject: each subject
+	// it holds was latched by the SourceLost numbered in its value, and losses
+	// counts them. A source speaks for the contribution feed and not for one
+	// of the subjects behind it, so a SourceLost latches every subject that
+	// feed carries and a unit on any one of them clears the lot — the numbering
+	// is what "the lot" is. Which subjects a feed carries is the caller's to
+	// say (Observe): every one of them for a channel fed by one input, and only
+	// the lost input's tracks on a channel fed by several (#349).
+	lost   map[K]int
+	losses int
 }
 
 // New builds the machine for one fixed subject set and decides nothing yet.
@@ -148,6 +155,7 @@ func New[K comparable](policy Policy, subjects []K, at time.Time) *Detector[K] {
 		since:     make(map[K]time.Time, len(subjects)),
 		broken:    make(map[K]time.Time, len(subjects)),
 		changed:   make(map[K]time.Time, len(subjects)),
+		lost:      make(map[K]int, len(subjects)),
 	}
 	for _, subject := range subjects {
 		d.declared[subject] = struct{}{}
@@ -188,10 +196,11 @@ func (d *Detector[K]) Declare(subject K, down bool) { d.down[subject] = down }
 // unit already buffered in the pipeline when an encoder exits dates from when
 // it arrived, not from when this loop got to it.
 //
-// A real unit also clears the transport latch. SourceLost said the socket was
-// gone and a unit says media is flowing, and of two contradicting facts the
-// later one wins — a latch nothing could clear would keep a reconnected caller
-// on filler forever if a reconnect event were ever missed.
+// A real unit also clears the transport latch its subject is under, for every
+// subject the same SourceLost latched. SourceLost said the socket was gone and
+// a unit says media is flowing on it, and of two contradicting facts the later
+// one wins — a latch nothing could clear would keep a reconnected caller on
+// filler forever if a reconnect event were ever missed.
 func (d *Detector[K]) Saw(subject K, at time.Time) {
 	if _, declared := d.declared[subject]; !declared {
 		return
@@ -210,7 +219,13 @@ func (d *Detector[K]) Saw(subject K, at time.Time) {
 	if d.since[subject].IsZero() && at.After(d.broken[subject]) {
 		d.since[subject] = at
 	}
-	d.lost = false
+	if loss, latched := d.lost[subject]; latched {
+		for other, by := range d.lost {
+			if by == loss {
+				delete(d.lost, other)
+			}
+		}
+	}
 }
 
 // Observe folds one api.SourceEvent in.
@@ -220,20 +235,35 @@ func (d *Detector[K]) Saw(subject K, at time.Time) {
 // coming back: the encoder behind it may still be dead, and a caller that went
 // live on the strength of a TCP handshake would be publishing empty segments.
 // What ends a loss is media, sustained, and nothing else.
-func (d *Detector[K]) Observe(event api.SourceEvent) {
+//
+// subjects are the ones the event speaks for, and none means every subject.
+// A caller whose subjects arrive over more than one source names the ones the
+// event's source carries, so one input's closed socket is not a verdict on a
+// neighbour still delivering (#349); a subject outside the declared set is
+// ignored, as Saw ignores it.
+func (d *Detector[K]) Observe(event api.SourceEvent, subjects ...K) {
 	d.Advance(event.At)
+	scope := make([]K, 0, len(d.declared))
+	for subject := range d.declared {
+		if len(subjects) == 0 || slices.Contains(subjects, subject) {
+			scope = append(scope, subject)
+		}
+	}
 	switch event.Kind {
 	case api.SourceLost:
-		d.lost = true
-		// Every run of real media in progress is over: the socket carrying it
-		// is gone, so no subject can be part-way to recovery.
-		for subject := range d.declared {
+		d.losses++
+		for _, subject := range scope {
+			d.lost[subject] = d.losses
+			// Every run of real media in progress is over: the socket carrying
+			// it is gone, so no subject it carried can be part-way to recovery.
 			if !d.since[subject].IsZero() {
 				d.since[subject], d.broken[subject] = time.Time{}, d.edge
 			}
 		}
 	case api.SourceConnected, api.SourceReconnected:
-		d.lost = false
+		for _, subject := range scope {
+			delete(d.lost, subject)
+		}
 	case api.SourceHeartbeat:
 		// The edge advance above is the whole effect, and it is the point: a
 		// heartbeat is proof that time is passing on a silent subject.
@@ -248,7 +278,7 @@ func (d *Detector[K]) Observe(event api.SourceEvent) {
 // here: this package never concludes a subject is in trouble that the caller
 // has not already said so about.
 func (d *Detector[K]) Down(subject K, starved bool) bool {
-	if d.lost {
+	if _, latched := d.lost[subject]; latched {
 		return true
 	}
 	if !starved || d.policy.LossTimeout <= 0 {

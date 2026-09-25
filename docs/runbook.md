@@ -418,6 +418,16 @@ only when the deadline backstop's re-arm admits a stepped-back unit — three ru
 input fault read A10 first and A8 second; a flat A7 while those climb is the layering doing its job,
 not corruption going uncounted.
 
+**One cause that is not corruption: a CMAF-Ingest encoder delivering too late for its own `tfdt`.**
+On `anchorSource: "cmaf-ingest-tfdt"` a position is the fragment's `tfdt` over `d`, so the encoder's
+delivery delay is not absorbed by the anchor. An encoder whose fragments arrive more than 2·`d` after
+their `tfdt` has every audio position closed short at the packager's deadline. The real frames for
+that position then arrive and are refused here. This counter climbs on the audio tracks for as long
+as the encoder runs, and every video position gets a `missing` row. The door names it once per input:
+`a cmaf-ingest fragment arrived further behind the wall clock than this channel's anchor allows`,
+with `lagMs` and `boundMs` (#346). The fix is on the encoder, either its clock or its lookahead;
+nothing on this node changes the bound.
+
 **Why 15 m.** Long enough that a single burst of corruption produces one alert rather than three.
 
 **What to do.** Look at the source. This and [A8](#a8-implausible-timestamps) are the same reading

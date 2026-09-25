@@ -53,9 +53,9 @@ type Redundancy struct {
 //
 // It holds one loss.Detector per leg rather than one over the group, and that
 // is a correctness matter rather than a shape preference. The detector's
-// transport latch is *detector-wide* by its own definition — "a source speaks
-// for the contribution feed, not for one of the subjects behind it" — and here
-// the subjects *are* the sources. One detector over both legs would let the
+// transport latch covers every subject unless the caller names the ones an event
+// speaks for — "a source speaks for the contribution feed, not for one of the
+// subjects behind it" — and here the subjects *are* the sources. One detector over both legs would let the
 // standby's socket closing latch the active down, and a real unit on either leg
 // clear the other's loss; a switch away from a healthy active because the spare
 // feed blinked is a switch nobody could account for afterwards. One detector

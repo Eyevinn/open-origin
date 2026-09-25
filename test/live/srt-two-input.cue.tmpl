@@ -1,0 +1,34 @@
+// Two SRT listener-mode inputs on the node's own SRT door, one carrying the
+// channel's video and the other its audio: the shape a contribution site sends
+// when picture and sound leave from two encoders (#349).
+//
+// It is srt.cue.tmpl's door and key split across two routes, and nothing else
+// is different: the filler thresholds are the schema's defaults, because what
+// the lane measures is which tracks a SourceLost fills, and that must not
+// depend on a timeout this document chose.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	srt: {
+		host: "127.0.0.1", port: @SRT_PORT@
+		passphraseRef: file: @SEGDIR@ + "/srt-passphrase"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	inputs: {
+		v: {
+			address: {transport: "srt", mode: "listener", streamid: "ladder/v", allowSources: ["127.0.0.1"]}
+			tracks: [{name: "v1080", kind: "video", bandwidth: 3000000}]
+		}
+		a: {
+			address: {transport: "srt", mode: "listener", streamid: "ladder/a", allowSources: ["127.0.0.1"]}
+			tracks: [{name: "a-main", kind: "audio", bandwidth: 128000}]
+		}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "20s"
+	startPolicy: "strict"
+}

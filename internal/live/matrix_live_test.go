@@ -1396,8 +1396,12 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 //	udp         the tap between the encoder and the input is cut and restored;
 //	            no door exists, so nothing is ever refused and nothing fills —
 //	            a 500 ms silence never reaches a 10 s timeout
-//	srt         the caller's connection is dropped and re-dialled under a live
-//	            encoder; every cut is reported, so every cut fills
+//	srt         the matrix sender is stopped, and a relay's connection is
+//	            dropped and re-dialled under a live encoder; every cut is
+//	            reported. The cycle is the branch's 1 s redial delay, so each
+//	            admitted re-dial is bound as the next cut lands and carries no
+//	            media: the channel fills when the sender stops and stays filled
+//	            through the flap, one span (measured 2026-09-25, #347)
 //	ertmp       the publisher is killed once and the flap is bare TCP dials,
 //	            because the limiter is asked after Accept and a connection is
 //	            the whole of what an attempt is here
@@ -1421,12 +1425,14 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 		// 2026-09-21 and named here so that any reason not in the list is a
 		// finding rather than noise:
 		//
-		//   srt          "republish" — a re-dial that arrives while the
-		//                previous session is still registered is refused as a
-		//                republish of a route already held, so a flap on this
-		//                door is refused two different ways depending on which
-		//                of the two clocks it lands between
 		//   cmaf-ingest  "path-unknown-channel" — the rebind window (#232)
+		//
+		// SRT listed "republish" here until #347, and every one of those was
+		// the relay's own dial accepted and closed behind the matrix sender it
+		// was never bound past. The door now lets a route go when the session
+		// holding it ends, and the relay re-dials half a second after closing
+		// its connection, so a republish here would mean the node took longer
+		// than that to read a shutdown: a finding, not the flap.
 		alsoRefuses []string
 		// recovers asks the arm to stay until the attempt window has cleared
 		// and the door admits a source again, which is the other half of the
@@ -1442,14 +1448,17 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 		// code and not of a transport, and measuring it once is enough to
 		// notice if it stops happening. The arm chosen is SRT's because its
 		// flapper re-dials under a live encoder, so the recovery it measures
-		// is the door admitting a source rather than a feeder restarting.
+		// is the door admitting a source rather than a feeder restarting. Until
+		// #347 the dial that "cleared" was accepted and closed behind the
+		// matrix sender like every other; since, it is bound (the node logs
+		// `bound the input` for it).
 		recovers bool
 		// framing is the UDP row's RTP arm; empty is TS.
 		framing string
 	}{
 		{"udp", "udp", defaultMatrixFeed(), false, true, nil, false, ""},
 		{"udp-rtp", "udp", defaultMatrixFeed(), false, true, nil, false, "rtp"},
-		{"srt", "srt", defaultMatrixFeed(), true, true, []string{"republish"}, true, ""},
+		{"srt", "srt", defaultMatrixFeed(), true, true, nil, true, ""},
 		{"ertmp", "ertmp", defaultMatrixFeed(), true, false, nil, false, ""},
 		{"cmaf-ingest", "cmaf-ingest", matrixFeed{size: "640x360", rate: 25, chunked: true},
 			true, false, []string{"path-unknown-channel"}, false, ""},
@@ -1610,9 +1619,7 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 	switch r.transport {
 	case "srt":
 		r.expectsWarning("an srt connection was refused",
-			"the flap crosses attemptsPerMinute, and a re-dial that arrives while the previous "+
-				"session is still registered is refused as a republish: two reasons, both the "+
-				"flap's own")
+			"the flap crosses attemptsPerMinute, which is half of what this scenario is about")
 	case "ertmp":
 		r.expectsWarning("the rtmp door refused a connection",
 			"the flap crosses attemptsPerMinute, which is half of what this scenario is about")
@@ -1661,6 +1668,22 @@ func (r *matrixRun) flapper(t *testing.T, survives bool) *matrixFlapper {
 			return nil
 		}
 	case "srt":
+		// The matrix sender goes first here too, though this encoder survives
+		// its connection: the door keeps an input's route for the connection
+		// holding it and refuses a second caller as a republish (#347), so a
+		// relay dialling beside a live sender is refused at its first connect.
+		// Until #347 that dial was parked behind the sender instead, and every
+		// run of this arm flapped a connection the node never bound while the
+		// channel stayed on the untouched sender — no loss, no fill, nothing
+		// measured. The relay dials once the branch has reported the sender's
+		// connection gone, which is the instant the door let the route go.
+		stopped := time.Now()
+		r.stopFeed()
+		r.WaitFor(15*time.Second, "the node to let the matrix sender's connection go",
+			func() (bool, string, error) {
+				_, gone := firstNodeLineAfter(t, r.Harness, "the input went away; rebinding", stopped)
+				return gone, "", nil
+			})
 		relay := newSRTFlapper(t, r.Harness)
 		relay.connect(t)
 		f.close = relay.close

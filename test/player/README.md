@@ -167,12 +167,40 @@ cannot disagree:
 await page.evaluate(() => window.fluxpackrHarness.snapshot());
 // { hls: { level, levelHeight, levels, auto, currentTime, playbackRate, bufferAhead,
 //          readyState, networkState, waiting, stalled, error, fatalErrors,
-//          fragmentRequests, lastFragmentRequestAt, seekable },
+//          fragmentRequests, lastFragmentRequestAt, seekable,
+//          framesPresented, frameHash, hashUnchangedFor, slate, audioLevel },
 //   dash: { quality, qualityHeight, qualities, auto, currentTime, playbackRate, bufferAhead,
 //           readyState, networkState, waiting, stalled, error, fatalErrors,
-//           fragmentRequests, lastFragmentRequestAt, seekable },
-//   at }
+//           fragmentRequests, lastFragmentRequestAt, seekable,
+//           framesPresented, frameHash, hashUnchangedFor, slate, audioLevel },
+//   at, visibilityState }
 ```
+
+The last five per-player fields are the player pass's probe (#275, #348), moved into the page so
+every `drive.mjs` sample records them. They see what the players' own counters cannot: in the pass,
+every encoder-restart verdict said `passed` while a 2–4 s NO INPUT slate was on screen. They are
+measurements only; nothing in `assertions.mjs` judges them.
+
+- `framesPresented` is `requestVideoFrameCallback`'s `metadata.presentedFrames`, the browser's own
+  count of frames put on screen. A count of callbacks would undercount, because Chrome coalesces
+  them (16–20 callbacks/s against 25/s decoded, 0 dropped). A picture that stops while
+  `currentTime` advances shows up here first.
+- `frameHash` is FNV-1a over the picture scaled to 64×36, refreshed each second, and
+  `hashUnchangedFor` is the seconds since it last changed. The slate's clock changes it every
+  second, so a frozen slate is also visible.
+- `slate` is true when the band at 2–18 % of the picture's height (above the NO INPUT overlay)
+  splits into seven column means that are each within ±50 of SMPTE 75 % bars (191/0) in at least 6 of
+  7 columns. That calibration was measured in #331. 100 % bars (GStreamer `pattern=smpte`) and
+  `testsrc2` read 0/7.
+- `audioLevel` is the RMS level in dBFS of the element's audio, tapped through `captureStream()`
+  into an `AnalyserNode` that feeds a zero-gain node, so the element stays muted and the page stays
+  silent. It is `null` until the audio track exists and while the `AudioContext` is suspended. A
+  hand-opened page without `--autoplay-policy=no-user-gesture-required` needs one click on the
+  page to resume it. Slate silence reads −120; the senders' 1 kHz sine reads −21.1. The first
+  reading after the tap can be −120 before any audio has flowed.
+
+`visibilityState` and a `visibility -> hidden` line in both logs mark a hidden page. Such a page
+goes on decoding without compositing, so its frame counts stop describing a screen.
 
 `fragmentRequests`/`lastFragmentRequestAt` exist to answer one question a stat line cannot: after
 calling `dash.seek()`, did the player actually ask the network for a segment, or did the harness
@@ -483,6 +511,8 @@ python3 -m unittest discover -s hack/player -p 'test_*.py'
 `assertions.mjs` holds every pass/fail decision `drive.mjs` makes, as pure functions over
 `window.fluxpackrHarness.snapshot()` shapes — no import from `playwright`, so
 `assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
+`index.test.mjs` takes the slate signature's declarations out of the committed `index.html` and
+checks them against the calibration measured in #331.
 The Node glob stays quoted so `node` expands it: `node --test <dir>`
 treats its argument as a module to run, not a directory to search.
 `test_drive_safari.py` proves `drive-safari.py`'s snapshot verdict logic,

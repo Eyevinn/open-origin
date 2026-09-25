@@ -52,6 +52,7 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 
 	spans := periods(in, lock, now)
 	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", lock.ConfigID), now, spans)
+	coverThePresentationDelay(document)
 	document.Periods, err = listedPeriods(in, lock, spans, now)
 	if err != nil {
 		return nil, "", err
@@ -62,6 +63,33 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("dash: encoding the timeline MPD for configuration %d: %w", lock.ConfigID, err)
 	}
 	return []byte(body), contentType, nil
+}
+
+// coverThePresentationDelay raises @timeShiftBufferDepth to
+// @suggestedPresentationDelay when it is shorter, which happens for the first
+// 2·d of a channel's life (and after a restart that mints), while the handover
+// clamp still holds it at one segment.
+//
+// A document whose suggested presentation point lies outside its own time-shift
+// buffer contradicts itself: a segment stays available for @timeShiftBufferDepth
+// after it ends, so a depth shorter than the delay no longer promises the segment
+// the delay tells a client to present. dash.js resolves the contradiction by
+// taking the shorter one as its live delay, once, at load (min(SPD, TSBD) in
+// PlaybackController.computeAndSetLiveDelay), and never revisits it. A player
+// loaded in that window therefore sits d behind the wall clock, which on a
+// SegmentTimeline that lists a segment only once it is complete is no lead at
+// all: its picture stops for 2.5–4 s until a DVR-window clamp seeks it forward,
+// and it goes on rebuffering at every segment boundary (#350).
+//
+// Only here, not in newDocument: an S run lists exactly the segments that exist,
+// so a deeper buffer here promises nothing about positions before the handover.
+// A $Number$ template has no such list. Its depth is the only thing that bounds
+// which positions a client computes as available, so the one-segment floor
+// stays there (#39).
+func coverThePresentationDelay(document *mpd.MPD) {
+	if *document.TimeShiftBufferDepth < *document.SuggestedPresentationDelay {
+		document.TimeShiftBufferDepth = mpd.Ptr(*document.SuggestedPresentationDelay)
+	}
 }
 
 // listedPeriods renders the Periods the SegmentTimeline document lists, and is

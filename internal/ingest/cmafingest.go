@@ -1502,6 +1502,32 @@ func (t *cmafTrack) undisplacedOffset(units []api.MediaUnit) time.Duration {
 	return 0
 }
 
+// behind is how far a fragment's tfdt trails the instant it arrived, and the
+// bound it is past, or zeros when it is within it (#346).
+//
+// On the inherited anchor a position is tfdt / d with no arrival residual, and
+// the packager's deadline backstop closes position N at d·(N+1) plus
+// timing.DeadlineGraceSegments·d on the wall clock. A fragment that arrives no
+// more than that grace after its tfdt is therefore in time for every position
+// its samples fall in; one past it can have missed the deadline of the
+// position it opens in. The arrival anchors absorb an encoder's delivery delay
+// in the anchor; this one cannot, so an encoder running further behind than
+// the grace loses the channel for as long as it runs. Behaviour is not changed
+// for it — the user's decision on #346 is to name it.
+func (t *cmafTrack) behind(units []api.MediaUnit, arrival time.Time) (lag, bound time.Duration) {
+	if t.grid == 0 || len(units) == 0 {
+		return 0, 0
+	}
+	now := arrival.Unix()*deliveredTimescale +
+		int64(arrival.Nanosecond())*deliveredTimescale/int64(time.Second)
+	ticks, limit := now-units[0].DTS, timing.DeadlineGraceSegments*t.grid
+	if ticks <= limit {
+		return 0, 0
+	}
+	return time.Duration(ticks * int64(time.Second) / deliveredTimescale),
+		time.Duration(limit * int64(time.Second) / deliveredTimescale)
+}
+
 // displacesMedia reports whether a track's edit list moves its presentation:
 // an entry whose media_time is positive. An empty edit, media_time -1, and an
 // identity one, media_time 0, move nothing.
@@ -2756,6 +2782,16 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 				"enable the encoder's edit list (elst) to keep its A/V sync",
 			"track", string(track),
 			"offsetMs", offset.Milliseconds())
+	}
+	if lag, bound := state.behind(units, arrival); lag > 0 {
+		s.branch.once("cmaf-tfdt-behind",
+			"a cmaf-ingest fragment arrived further behind the wall clock than this channel's anchor "+
+				"allows; its positions pass their deadline before its media arrives, so every audio "+
+				"position is closed short and its frames refused and every video position is reported "+
+				"missing — the encoder's clock or latency must be within the bound",
+			"track", string(track),
+			"lagMs", lag.Milliseconds(),
+			"boundMs", bound.Milliseconds())
 	}
 	for _, unit := range units {
 		select {

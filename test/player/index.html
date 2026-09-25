@@ -89,6 +89,12 @@ function logDecodedSize(video, log) {
   video.addEventListener('resize', () => log(`decoded size -> ${decoded(video)}`));
 }
 
+// A hidden page goes on decoding without compositing, so its frame counts and
+// hashes stop meaning what is on screen; the log names the moment (#348).
+function logVisibility(log) {
+  document.addEventListener('visibilitychange', () => log(`visibility -> ${document.visibilityState}`, document.hidden));
+}
+
 /* ---------- HLS ---------- */
 // window.fluxpackrHarness reads these two refs after the IIFE returns; a
 // player that never loaded (unsupported browser) leaves hlsState.unsupported
@@ -101,6 +107,7 @@ let hlsState = null;
   const stat = document.getElementById('stat-hls');
   const stalls = instrument(video, log);
   logDecodedSize(video, log);
+  logVisibility(log);
   // Counted separately from `stalls.error`: every ERROR is logged, but only a
   // fatal one means the player gave up, which is the fact a scenario asserts.
   const fatal = { count: 0 };
@@ -163,6 +170,7 @@ let dashState = null;
   const stat = document.getElementById('stat-dash');
   const stalls = instrument(video, log);
   logDecodedSize(video, log);
+  logVisibility(log);
   // dash.js's ERROR event carries no fatal flag the way hls.js's does;
   // PLAYBACK_ERROR is the video element actually giving up, so that is what
   // is counted as fatal here.
@@ -223,6 +231,117 @@ let dashState = null;
   dashState = { video, player, stalls, fatal, fragments };
 })();
 
+/* ---------- probe: what the players' own counters cannot see ----------
+ * Moved from the player pass's injected probe v2 (#275, #348) with its
+ * calibration unchanged. Measurements only: nothing in assertions.mjs judges
+ * these fields (AD-2).
+ */
+// SMPTE 75 % bars as the browser presents limited-range video (full-range RGB).
+// The band sits above the slate's NO INPUT overlay, which starts at ~22 % of
+// height; ±50 because magenta's G reads 42 against 0 (#331).
+const SLATE_BARS = [[191, 191, 191], [191, 191, 0], [0, 191, 191], [0, 191, 0], [191, 0, 191], [191, 0, 0], [0, 0, 191]];
+const SLATE = { band: [0.02, 0.18], tolerance: 50, match: 6 };
+const probeCanvas = Object.assign(document.createElement('canvas'), { width: 64, height: 36 });
+const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+// captureStream() taps the audio while the element stays muted; the zero-gain
+// sink pulls the analyser without making the page audible. Without a user
+// gesture the context may start suspended, and audioLevel stays null until a
+// click on the page resumes it.
+const audioCtx = window.AudioContext ? new AudioContext() : null;
+let audioSink = null;
+if (audioCtx) {
+  audioSink = audioCtx.createGain();
+  audioSink.gain.value = 0;
+  audioSink.connect(audioCtx.destination);
+  document.addEventListener('click', () => audioCtx.resume());
+}
+
+function probe(video) {
+  const p = { video, presented: 0, hash: null, hashSince: performance.now(), slate: false, stream: null, track: null, analyser: null, buf: null };
+  // presentedFrames is the browser's own count. Counting callbacks undercounts:
+  // Chrome coalesces them (16–20/s against 25/s decoded, 0 dropped).
+  if (video.requestVideoFrameCallback) {
+    const onFrame = (_now, md) => { p.presented = md.presentedFrames; video.requestVideoFrameCallback(onFrame); };
+    video.requestVideoFrameCallback(onFrame);
+  }
+  return p;
+}
+const probes = { hls: probe(document.getElementById('v-hls')), dash: probe(document.getElementById('v-dash')) };
+
+// FNV-1a over the 64x36 RGBA frame, plus the mean colour of seven equal
+// columns across the band.
+function look(video) {
+  if (!video.videoWidth) return null;
+  let d;
+  try {
+    probeCtx.drawImage(video, 0, 0, 64, 36);
+    d = probeCtx.getImageData(0, 0, 64, 36).data;
+  } catch (_) { return { hash: 'tainted', columns: null }; }
+  let h = 0x811c9dc5;
+  for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 16777619) >>> 0; }
+  const y0 = Math.floor(36 * SLATE.band[0]), y1 = Math.max(y0 + 1, Math.floor(36 * SLATE.band[1]));
+  const columns = [];
+  for (let c = 0; c < 7; c++) {
+    const x0 = Math.floor(c * 64 / 7) + 1, x1 = Math.floor((c + 1) * 64 / 7) - 1, s = [0, 0, 0];
+    let n = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const o = (y * 64 + x) * 4; s[0] += d[o]; s[1] += d[o + 1]; s[2] += d[o + 2]; n++;
+    }
+    columns.push(s.map(v => Math.round(v / n)));
+  }
+  return { hash: h.toString(16), columns };
+}
+
+function isSlate(columns) {
+  if (!columns) return false;
+  const matched = columns.filter((col, c) => col.every((v, k) => Math.abs(v - SLATE_BARS[c][k]) <= SLATE.tolerance));
+  return matched.length >= SLATE.match;
+}
+
+// Taps (or re-taps, after a source reset ends the track) the element's audio.
+function tapAudio(p) {
+  if (!audioCtx || !p.video.captureStream) return;
+  if (!p.stream) p.stream = p.video.captureStream();
+  const track = p.stream.getAudioTracks().find(t => t.readyState === 'live');
+  if (!track || track === p.track) return;
+  p.track = track;
+  p.analyser = audioCtx.createAnalyser();
+  p.analyser.fftSize = 2048;
+  p.buf = new Float32Array(p.analyser.fftSize);
+  audioCtx.createMediaStreamSource(new MediaStream([track])).connect(p.analyser);
+  p.analyser.connect(audioSink);
+}
+
+setInterval(() => {
+  for (const p of Object.values(probes)) {
+    const l = look(p.video);
+    const hash = l ? l.hash : null;
+    if (hash !== p.hash) { p.hash = hash; p.hashSince = performance.now(); }
+    p.slate = isSlate(l && l.columns);
+    tapAudio(p);
+  }
+}, 1000);
+
+function round1(x) { return Math.round(x * 10) / 10; }
+
+function probeFields(name) {
+  const p = probes[name];
+  let audioLevel = null;
+  if (p.analyser && audioCtx.state === 'running') {
+    p.analyser.getFloatTimeDomainData(p.buf);
+    let s = 0;
+    for (const v of p.buf) s += v * v;
+    audioLevel = round1(10 * Math.log10(s / p.buf.length + 1e-12));
+  }
+  return {
+    framesPresented: p.presented,
+    frameHash: p.hash,
+    hashUnchangedFor: round1((performance.now() - p.hashSince) / 1000),
+    slate: p.slate,
+    audioLevel,
+  };
+}
+
 /* ---------- window.fluxpackrHarness ----------
  * A structured surface next to the DOM stats above, not instead of them —
  * both read the same counters (`stalls`, `fatal`, `fragments`) so a driven
@@ -258,6 +377,7 @@ function hlsSnapshot() {
     fragmentRequests: fragments.count,
     lastFragmentRequestAt: fragments.lastAt,
     seekable: seekableRange(video),
+    ...probeFields('hls'),
   };
 }
 
@@ -292,6 +412,7 @@ function dashSnapshot() {
     fragmentRequests: fragments.count,
     lastFragmentRequestAt: fragments.lastAt,
     seekable: seekableRange(video),
+    ...probeFields('dash'),
   };
 }
 
@@ -302,7 +423,7 @@ function dashSnapshot() {
 // than the element's (possibly still-empty) `seekable` range.
 window.fluxpackrHarness = {
   snapshot() {
-    return { hls: hlsSnapshot(), dash: dashSnapshot(), at: performance.now() };
+    return { hls: hlsSnapshot(), dash: dashSnapshot(), at: performance.now(), visibilityState: document.visibilityState };
   },
   hls: {
     auto: () => { if (hlsState && hlsState.hls) hlsState.hls.nextLevel = -1; },

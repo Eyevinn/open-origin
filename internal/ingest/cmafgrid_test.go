@@ -458,3 +458,75 @@ func TestAPositiveIDROffsetWithNoEditListIsNamedOnceOnTheInheritedAnchor(t *test
 		})
 	}
 }
+
+// TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor is
+// #346. On this anchor a position is tfdt / d, so an encoder's delivery delay is
+// not absorbed by the anchor, and one that delivers more than the packager's
+// deadline grace (2·d) behind the wall clock loses every audio position to the
+// backstop. Behaviour is unchanged by decision; the door names it once per
+// input, with the lag and the bound, and says nothing for a feed at the bound or
+// for a channel on the arrival anchor, which absorbs the same delay.
+func TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor(t *testing.T) {
+	const warning = "further behind the wall clock than this channel's anchor allows"
+	for _, row := range []struct {
+		name      string
+		lag       time.Duration
+		inherited bool
+		warns     bool
+	}{
+		{"three segments behind", 6 * time.Second, true, true},
+		{"exactly at the grace", 4 * time.Second, true, false},
+		{"an arrival-anchored channel three segments behind", 6 * time.Second, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			options := CompositeOptions{}
+			if row.inherited {
+				options.SegmentDuration, options.Timescale = 2*time.Second, timing.VideoTimescale
+			}
+			session := &cmafSession{
+				branch: &branch{
+					options: options,
+					log:     slog.New(slog.NewTextHandler(&logged, nil)),
+					said:    map[string]bool{},
+				},
+				tracks: map[api.TrackID]*cmafTrack{"v1080": {id: "v1080"}},
+				units:  make(chan api.MediaUnit, ingestUnitBuffer),
+				closed: make(chan struct{}),
+			}
+
+			start := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+			base := wallclockTfdt(start, testGridTicks)
+			body := encodeInit(t, testAVCInit(t, 90000))
+			for position := range uint64(3) {
+				body = append(body, testFragment(t, uint32(position+1),
+					base+position*uint64(testGridTicks), testVideoSamples(2, 3600), 48)...)
+			}
+			items, err := collect(body, defaultFragmentBudget)
+			if err != nil {
+				t.Fatalf("reading the test stream: %v", err)
+			}
+			// Each fragment arrives row.lag after the instant its tfdt names,
+			// so the lag is the same on every one and only the first may say it.
+			tfdt := int64(base)
+			for _, item := range items {
+				arrival := arrivalFor(tfdt, deliveredTimescale).Add(row.lag)
+				if err := session.deliver("v1080", item, arrival); err != nil {
+					t.Fatalf("delivering the test stream: %v", err)
+				}
+				if item.Fragment != nil {
+					tfdt += testGridTicks
+				}
+			}
+
+			lines := strings.Count(logged.String(), warning)
+			if want := map[bool]int{true: 1, false: 0}[row.warns]; lines != want {
+				t.Fatalf("the door warned %d times over a header and three fragments, want %d; logged:\n%s",
+					lines, want, logged.String())
+			}
+			if row.warns && !strings.Contains(logged.String(), "lagMs=6000 boundMs=4000") {
+				t.Errorf("the warning does not name a 6000 ms lag against a 4000 ms bound: %s", logged.String())
+			}
+		})
+	}
+}

@@ -872,22 +872,25 @@ func TestAChannelStoppingRemovesItsRouteAndLeavesEveryOtherChannelConnected(t *t
 	waitForRefusal(t, rig.report, RefusedStopped)
 
 	// The staying channel's connection is untouched by its neighbour's
-	// teardown, and its route still admits a new one.
-	fresh, err := rig.dial("staying/hi", "")
-	if err != nil {
-		t.Fatalf("the staying channel's route was dropped with its neighbour's: %v", err)
+	// teardown: its route is still registered and still held by that
+	// connection, so a new caller for it is refused as a republish (#347) —
+	// and not as a stopped channel, which is what a dropped route would say.
+	if fresh, err := rig.dial("staying/hi", ""); err == nil {
+		_ = fresh.Close()
+		t.Fatal("a second caller on the staying channel's held route was admitted")
 	}
-	_ = fresh.Close()
+	waitForRefusal(t, rig.report, RefusedRepublish)
 }
 
 // TestASecondConnectionForOneRouteKeepsTheIncumbent: SRT declares no republish
 // policy of its own, so MEDIA-2's conservative default holds — a stolen streamid
 // must not be able to take a live channel off air.
 //
-// The route's single slot is left occupied deliberately: nothing reads the
-// registration's channel, which is the state an input with a live encoder is in
-// from the door's side. The second connection is then refused rather than
-// queued behind the first, and the door counts it.
+// Nothing reads the registration's channel here, so the first connection stays
+// queued in the route's single slot: an incumbent the branch has not come back
+// round to take yet. That is *not* the state of an input with a live encoder —
+// a running branch empties the slot when it binds, and
+// TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked is that state.
 func TestASecondConnectionForOneRouteKeepsTheIncumbent(t *testing.T) {
 	rig := newSRTRig(t, nil)
 	rig.register(t, "ladder/hi")
@@ -910,6 +913,74 @@ func TestASecondConnectionForOneRouteKeepsTheIncumbent(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	waitForRefusal(t, rig.report, RefusedRepublish)
+}
+
+// TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked is #347, in the
+// state a running node is in: the branch has taken the first connection off the
+// route's slot and bound it, so the slot is empty while the encoder is live.
+//
+// Until #347 the second caller then filled the slot and was admitted — its
+// handshake accepted, nothing read from it and nothing counted — and it took
+// the channel over the moment the incumbent dropped. Only a third caller met a
+// full slot and was refused. The second is the one refused now, and once the
+// incumbent's session ends the slot is back to what it is for: the next
+// connection, which the branch takes when it comes back round its redial loop.
+func TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked(t *testing.T) {
+	rig := newSRTRig(t, nil)
+	arriving := rig.register(t, "ladder/hi")
+
+	// The branch's side of acceptSRTListener: take what arrives, as a running
+	// branch does the instant it binds.
+	bound := make(chan srtConnection, 2)
+	go func() {
+		for {
+			select {
+			case <-t.Context().Done():
+				return
+			case taken := <-arriving:
+				bound <- taken
+			}
+		}
+	}()
+
+	first, err := rig.dial("ladder/hi", "")
+	if err != nil {
+		t.Fatalf("the first connection was refused: %v", err)
+	}
+	defer func() { _ = first.Close() }()
+	var incumbent srtConnection
+	select {
+	case incumbent = <-bound:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first connection never reached the input")
+	}
+
+	// The slot is empty now, which is the premise the old test could not
+	// reach. The second dial is refused at its handshake, not admitted and
+	// left waiting.
+	if second, err := rig.dial("ladder/hi", ""); err == nil {
+		_ = second.Close()
+		t.Fatal("a second caller on a bound input was admitted; it is parked behind the incumbent " +
+			"and takes the channel over when the incumbent drops (#347)")
+	}
+	if got := waitForRefusal(t, rig.report, RefusedRepublish); got != 1 {
+		t.Errorf("counted %d republish refusals for one second caller, want 1", got)
+	}
+
+	// The incumbent's session ends the way srtReader.Close ends it, and the
+	// route admits the next connection rather than refusing it as a contender.
+	_ = incumbent.conn.Close()
+	incumbent.held.Close()
+	next, err := rig.dial("ladder/hi", "")
+	if err != nil {
+		t.Fatalf("the input's connection ended and the next caller was still refused: %v", err)
+	}
+	defer func() { _ = next.Close() }()
+	select {
+	case <-bound:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next connection never reached the input")
+	}
 }
 
 // TestASRTInputDescribesItselfByItsStreamIDAndNeverBySrtColonSlashSlashZero is

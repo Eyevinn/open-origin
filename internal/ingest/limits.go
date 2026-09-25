@@ -316,6 +316,14 @@ func (c *Connection) Close() {
 	}
 }
 
+// open reports whether this hold has not been released yet: the connection it
+// accounts for is still somebody's.
+func (c *Connection) open() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed
+}
+
 // budget is a token bucket whose capacity is one second's worth of its rate.
 //
 // A bucket rather than a fixed window, because a fixed window admits twice the

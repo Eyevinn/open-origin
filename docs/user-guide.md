@@ -68,7 +68,11 @@ Inside that scope, the pipeline is real and verified.
     exported as `fluxpackr_ingest_srt_latency_seconds`. A caller whose peer rejects it logs the
     reason by name and counts it. The runbook's § 7 says how to read both. A listener input's
     `allowSources` is compared against the peer's address before the connection is admitted; a
-    caller accepts nothing, so the loader refuses `allowSources` on one. **The door ends a
+    caller accepts nothing, so the loader refuses `allowSources` on one. A second caller on a
+    `streamid` whose input already has a connection is refused and counted under
+    `reason="republish"`: SRT has no `republish` choice, so the incumbent keeps the input until its
+    connection ends, and an encoder restarted without closing its old connection is refused until
+    `idleTimeout` below ends that one. **The door ends a
     connection on three clocks.** `listeners.srt.idleTimeout` (`5s`, must be positive) is the
     protocol's peer-idle timeout, reset by *any* packet, keepalives included, so it ends a peer that
     froze or whose path went. `readHeaderTimeout` (`10s`) bounds the wait for an admitted
@@ -110,6 +114,14 @@ Inside that scope, the pipeline is real and verified.
     start, so an encoder that gives its IDR a positive composition offset (B-frames) without an
     edit list has its video shown that much earlier against its audio. The door logs one warning
     naming the offset in milliseconds; turn on the encoder's edit list (`elst`) to keep its A/V sync.
+    **The anchor also bounds how late the encoder may deliver: about 2·`d`.** The arrival anchors
+    absorb an encoder's delivery delay, and this one cannot, because the position *is* the `tfdt`.
+    The packager gives a position up 2·`d` after it ends, so an encoder whose fragments arrive more
+    than 2·`d` after their `tfdt` loses every audio position for as long as it runs. That encoder
+    has heavy lookahead or a clock a few seconds off. Each audio position is closed short at the
+    deadline, and its real frames are then refused (runbook A7). Every video position gets a
+    `missing` row. The door logs one warning per input naming the lag and the bound in
+    milliseconds, and the fix is on the encoder: its clock or its latency must come within the bound.
   All three doors are behind one shared limiter — connections per door, connection attempts per
   source per minute, bytes per second per connection — every bound off until you set it and every
   refusal counted. **A door counts every attempt, your own encoder's included, and refuses a source
@@ -447,7 +459,7 @@ argument for each default.
 | `chunkDuration` | `"500ms"` | the CMAF chunk target; each chunk is readable at the live edge as soon as it is appended. It may not exceed `segmentDuration` |
 | `window` | `"60s"` | how far back a player can seek — DASH's `timeShiftBufferDepth` and the HLS sliding window — and the size of the RAM ring |
 | `heartbeatInterval` | `"5s"` | how often each input reports it is alive, which is the cadence of `heartbeat_age_ms` in `/api/streams` and of `fluxpackr_channel_heartbeat_age_seconds` |
-| `anchorSource` | `"arrival-time"` | how the grid is anchored. `"cmaf-ingest-tfdt"` is the other value this build implements (section 2); `"temi"`, `"smpte-timecode"` and `"coordinated-external"` pass the schema and are refused at load as not implemented |
+| `anchorSource` | `"arrival-time"` | how the grid is anchored. `"cmaf-ingest-tfdt"` is the other value this build implements, and its encoder must deliver within about 2·`d` of each fragment's `tfdt` (section 2); `"temi"`, `"smpte-timecode"` and `"coordinated-external"` pass the schema and are refused at load as not implemented |
 | `inputs.<name>.tracks[].pid` | none | which of two streams of one kind on a transport-stream input a track is. Without it, such an input is reported as a mismatch rather than guessed at |
 | `node.role` | `"all-in-one"` | `"all-in-one"` and `"packager"` run channels and behave the same in this build. `"view"` and `"worker"` run none — every channel is refused `role_does_not_run_channels` — and `"worker"` behaves exactly as `"view"` does, because no off-real-time job exists yet |
 | `node.restart` | `base: "1s"`, `factor: 2`, `cap: "60s"`, `stableFor: "5m"`, `maxIn: 5`, `window: "10m"` | how a failed channel comes back: after `base`, multiplied by `factor` per attempt up to `cap`, with the count reset once it has run for `stableFor`. More than `maxIn` restarts inside `window` and it stops retrying and reports `failed` until a SIGHUP re-admits it (runbook A13, A14) |

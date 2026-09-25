@@ -608,6 +608,43 @@ func (b *branch) Close() error {
 	return nil
 }
 
+// InputLost is the error a branch's SourceLost carries: the session's own
+// failure, unchanged in its text and reachable through errors.Is and errors.As,
+// with the declared input it belongs to beside it.
+//
+// It exists because the composite merges every branch's events onto one
+// channel, and api.SourceEvent — frozen — has no field naming the input. A
+// channel fed by several inputs has to know which of them a closed socket
+// belonged to, or one input's loss is read as all of them (#349). Detail is not
+// that field: it is for logs and never for control flow.
+type InputLost struct {
+	// Input is the declared input's name, InputSpec.Name.
+	Input string
+
+	// Err is the session's own failure.
+	Err error
+}
+
+func (e *InputLost) Error() string {
+	if e.Err == nil {
+		return "ingest: input " + e.Input + " went away"
+	}
+	return e.Err.Error()
+}
+
+func (e *InputLost) Unwrap() error { return e.Err }
+
+// LostInput names the declared input a SourceLost from a composite source came
+// from. It reports false for any other event, and for a SourceLost some other
+// source emitted.
+func LostInput(event api.SourceEvent) (string, bool) {
+	var lost *InputLost
+	if event.Kind != api.SourceLost || !errors.As(event.Err, &lost) {
+		return "", false
+	}
+	return lost.Input, true
+}
+
 // run binds, reads, and rebinds until the context ends.
 //
 // A failure here never reaches internal/hub. A lost multicast group is a
@@ -642,7 +679,7 @@ func (b *branch) run(ctx context.Context) {
 			Kind:   api.SourceLost,
 			At:     b.options.Clock.Now(),
 			Detail: b.input.Address.String(),
-			Err:    err,
+			Err:    &InputLost{Input: b.input.Name, Err: err},
 		})
 		b.log.Warn("the input went away; rebinding", "error", err)
 
