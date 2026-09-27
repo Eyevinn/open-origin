@@ -149,14 +149,19 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 	time.Sleep(20 * time.Second)
 	before := ParseMetrics(mustScrape(t, r.Harness))
 
-	flap := r.flapper(t, false) // stops the feed; the flap is manifest POSTs
+	// The encoder goes, and the door's budget is spent by manifest POSTs,
+	// which are routed, counted and dropped: this lane wants the door
+	// exhausted, not a channel flapping.
+	r.stopFeed()
+	poster := newCMAFFlapper(r.Harness)
 	began := time.Now()
 	for range 16 {
-		_ = flap.cycle()
+		time.Sleep(500 * time.Millisecond)
+		_, _ = poster.post()
+		time.Sleep(500 * time.Millisecond)
 	}
 	t.Logf("the flap ran %s: %d attempts, %d admitted, %d refused",
-		time.Since(began), flap.attempts, flap.admitted, flap.refused)
-	flap.close()
+		time.Since(began), poster.attempts, poster.admitted, poster.refused)
 
 	// The encoder comes back into a door that is still refusing it, and the
 	// wait is a fixed span rather than a condition: which of the two tracks is

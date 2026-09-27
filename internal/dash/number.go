@@ -95,7 +95,8 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 // newDocument is the dynamic MPD's preamble, shared by both modes so the two
 // documents cannot disagree about the arithmetic every Period hangs off:
 // availabilityStartTime, the update cadence, the buffer depth and the UTC
-// timing source.
+// timing source. The SegmentTimeline document then adjusts two of them for
+// its own addressing: coverThePresentationDelay and refreshTwiceASegment.
 func newDocument(in api.ManifestInput, id string, now time.Time, spans []periodSpan) *mpd.MPD {
 	segment := timing.SegmentDuration(in.Grid)
 

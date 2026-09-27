@@ -18,13 +18,14 @@
 //     track and the fragment to it, which is also why two inputs whose paths are
 //     prefixes of one another is refused at load rather than raced at runtime.
 //
-// **The two credentials are file references and never values.** Write them
+// **The three credentials are file references and never values.** Write them
 // before starting the node: a secret reference is resolved once, at bind, so a
 // file that arrives later is a startup failure rather than a late success.
 //
 //	umask 077
 //	printf 'a-passphrase-of-at-least-ten-characters' > /tmp/fluxpackr-srt-passphrase
 //	printf 'a-stream-key' > /tmp/fluxpackr-rtmp-stream-key
+//	printf 'a-cmaf-ingest-token' > /tmp/fluxpackr-cmaf-ingest-token
 //
 // Then feed any one of them. SRT, as a caller dialling the door — note
 // `-f mpegts` before an `srt://` output, which ffmpeg cannot infer from a scheme
@@ -43,9 +44,10 @@
 //	  -c:a aac -b:a 128k -f flv "rtmp://127.0.0.1:5011/live/a-stream-key"
 //
 // CMAF-Ingest, as chunked POSTs of CMAF fragments — the one door whose feeder
-// this repository ships:
+// this repository ships, presenting the door's bearer token:
 //
 //	go run ./hack/cmafposter -url http://127.0.0.1:5012/live/cmaf-in \
+//	  -auth "Bearer $(cat /tmp/fluxpackr-cmaf-ingest-token)" \
 //	  -fixture ./hack/cmafposter/testdata -wallclock
 //
 // **A 29.97 fps publisher over Enhanced RTMP is worth knowing about before you
@@ -112,7 +114,11 @@ listeners: {
 		// leaves this door with no clock and the channel's lossTimeout as the
 		// only one.
 		sourceIdleTimeout: "8s"
-		auth: mode: "none"
+		// Every POST presents this token as "Authorization: Bearer ...";
+		// "basic" compares a "user:password" instead. "none" is refused at
+		// load on any bind but loopback, this one included: anyone who can
+		// reach an unguarded door can POST media into a channel (MON-10).
+		auth: {mode: "bearer", credentialRef: file: "/tmp/fluxpackr-cmaf-ingest-token"}
 		limits: {connections: 8, attemptsPerMinute: 60, bytesPerSecond: 12_500_000}
 	}
 }

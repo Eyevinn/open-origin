@@ -122,6 +122,14 @@ Inside that scope, the pipeline is real and verified.
     deadline, and its real frames are then refused (runbook A7). Every video position gets a
     `missing` row. The door logs one warning per input naming the lag and the bound in
     milliseconds, and the fix is on the encoder: its clock or its latency must come within the bound.
+    **The door's admission rule is `listeners.cmafIngest.auth`, in one of three modes.** `"bearer"`
+    compares each request's `Authorization: Bearer` token, and `"basic"` its `user:password`, with
+    the value `credentialRef` points at: `{env: "VARIABLE"}` or `{file: "/path/to/secret"}`, read
+    once when the door binds. A request without the credential is answered 401 and counted under
+    `reason="unauthorized"`. `"none"`, the default, admits every request, so the loader accepts it
+    only on a door whose `host` is a loopback address or `localhost`, the rule the control listener
+    starts under. An empty host binds every interface and any other name is not resolved, so a door
+    on either with `"none"` is refused at load, naming `listeners.cmafIngest.auth.mode`.
   All three doors are behind one shared limiter — connections per door, connection attempts per
   source per minute, bytes per second per connection — every bound off until you set it and every
   refusal counted. **A door counts every attempt, your own encoder's included, and refuses a source
@@ -237,6 +245,21 @@ Inside that scope, the pipeline is real and verified.
   marks the gap correctly throughout. hls.js cannot be held there — it drops the pin and leaves the
   dead rendition — so what hls.js does when it *cannot* leave is not something this build can
   measure. Both are player-side behaviours.
+- **A dash.js player that loads `manifest.mpd` in a channel's first ~2 s can start 2 s behind the
+  live edge instead of 4, and can then stall once for about 2 s.** In that window the document
+  advertises one segment of time-shift depth, because a deeper one would name positions from before
+  the channel existed (#39), and dash.js takes the shorter of that depth and the suggested
+  four-second delay as its live delay, once, at load. Measured on dash.js 4.7.4 in Chrome: 4 of 6
+  such early loads chose the 2 s delay and 2 of 6 stalled once; 5 of 5 later loads played at 4 s
+  with no stall (#360). `timeline.mpd` does not have this window: it raises its depth to the delay
+  (#359). Give dash.js `timeline.mpd` if a channel's first seconds matter to you.
+- `timeline.mpd` asks a player to re-read it **twice a segment** (`minimumUpdatePeriod` is `d`/2,
+  one second at `d` = 2 s), and `manifest.mpd` once a segment. The timeline document lists a
+  segment only once it is complete, so a player refreshing once a segment ran out of buffer at
+  segment boundaries, and dash.js in Chrome stalled for about 2 s in 2 of 7 sessions; at `d`/2 it
+  stalled in 0 of 7, with no underflow at all (#360). Budget for it at a CDN: one `timeline.mpd`
+  request per second per dash.js viewer at `d` = 2 s. Around a Configuration boundary both documents
+  announce `d`/4 for a few refreshes.
 - A ladder whose legs have different frame rates is served, but every variant *declares* the
   anchoring leg's rate.
 - Apple's stricter authoring-spec report (`hlsreport`) is down to findings that belong to the test
@@ -741,6 +764,11 @@ word follows from the counts:
 | `FILLER` | every declared track is being fed by the generator |
 
 `FILLER` outranks `DEGRADED` because it is the more specific true statement about the same channel.
+A track that is past its deadline stays missing until the packager completes a segment for it
+again. A unit arriving is not enough, because a unit is not always published: a link that flaps
+across a boundary IDR loses the head of each video position, and every unit of such a position is
+dropped. On a 500 ms UDP flap that is one `DEGRADED` for the run of lost positions. It used to be
+`DEGRADED` and `LIVE` by turns at every other poll, which also flipped `/readyz` (#372).
 Note that `DEGRADED` did not change meaning here: a filled track still counts as missing, because
 the fill is precisely the admission that its input is not producing. What is new is that `DEGRADED`
 now has two causes worth telling apart, and `fluxpackr_segments_filled_total` is what tells them
@@ -1493,6 +1521,16 @@ of transitions, closed no sooner than the window after the last return. Before #
 followed by silence satisfied the window while the input was still dead, and the run recorded two
 overlapping spans; before #72 a frame the demux held across the cut could end the fill within a
 tick of the restore.
+
+**Outcome, an encoder that keeps reconnecting.** On SRT, eRTMP and CMAF-Ingest a closed connection
+is reported at once, so the first cut fills without waiting for the loss timeout. After that, a
+source that reconnects every three to five seconds and delivers two seconds of media per connection
+never reaches the 5 s window: the channel stays on the one span the first cut opened, while each
+reconnect's media still reaches it. With `attemptsPerMinute: 8` (sixteen on CMAF-Ingest, which
+counts one request per track) the door admits eight connections a minute, the first connect
+included, refuses the rest, and admits the source again once the minute has passed. Measured in #362
+on all three doors. With the hysteresis forced to zero, the same flap produced fifteen transitions
+and seven or eight spans.
 
 **Tests.** Live: `TestAFlappingInputDoesNotFlapTheChannel` (`internal/live/filler_live_test.go`),
 which since #70 also fetches every short-concealed position still in the window and holds its media

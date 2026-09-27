@@ -138,7 +138,7 @@
         }
       ],
       "document": "internal/dash/testdata/TestAReconfigurationAppendsAPeriodRatherThanReplacingOne/timeline.mpd.golden",
-      "sha256": "35e42b8f8aee8283562760d920c12668bd92e401e4d096672b59477efe38f24b",
+      "sha256": "485b464867da6cd1354f76b2886c7eb234b8590dd918a082ecac85b468b439be",
       "verdict": "PASS"
     },
     {

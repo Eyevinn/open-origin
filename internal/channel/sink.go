@@ -1363,6 +1363,10 @@ func (s *Sink) deliver(placed timing.GridUnit, seenAt time.Time) error {
 	// Configuration describes has made it (see generation.wrote).
 	s.presence.saw(placed.Unit.TrackID, placed.Segment, seenAt)
 	s.tapPreview(placed, seenAt)
+	// After the push too: a position closes, and its pad is coded, while the
+	// first unit of the next one is pushed, so the sets that unit carries must
+	// not yet be in force for it.
+	s.current.hear(placed, s.observed.sets[placed.Unit.TrackID])
 	s.current.wrote[placed.Unit.TrackID] = true
 	if len(s.current.wrote) == s.current.tracks &&
 		(s.occupied == unoccupied || s.current.handover > s.occupied) {
@@ -1498,7 +1502,7 @@ func (s *Sink) reconfigureIfChanged(placed timing.GridUnit) bool {
 	track := placed.Unit.TrackID
 	incoming := *placed.Unit.ParamSets
 
-	if current, described := s.observed.sets[track]; described && describesTheSameInit(current, incoming) {
+	if current, described := s.observed.sets[track]; described && absorbs(current, incoming, placed.Unit.Payload) {
 		delete(s.unpackageable, track)
 		// Counted only when the records actually moved. Every sync sample of an
 		// avc3 feed restates its parameter sets and most encoders restate them on

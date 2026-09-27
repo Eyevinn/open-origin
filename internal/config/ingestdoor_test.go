@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -26,13 +27,15 @@ func TestADocumentThatDeclaresNoContributionDoorHasNone(t *testing.T) {
 // door definition, because defaults.cue cannot default a field inside a block
 // that may be absent. And the limiter's bounds default to zero, which means "no
 // limit" rather than "refuse everything" — declaring a door must not be a way to
-// break it.
+// break it. The one exception is the CMAF-Ingest door on every interface, which
+// also needs a credential (#364); TestAnUnguardedCMAFIngestDoorIsAdmittedOnlyOnLoopback
+// is that rule and its default.
 func TestADeclaredDoorNeedsAPortAndNothingElse(t *testing.T) {
 	cfg, err := Load(FromBytes("config.cue", []byte(`
 listeners: {
 	srt: port:        6000
 	rtmp: port:       1935
-	cmafIngest: port: 9000
+	cmafIngest: {port: 9000, auth: {mode: "bearer", credentialRef: env: "CMAF_TOKEN"}}
 }
 channels: {}
 `)))
@@ -67,8 +70,33 @@ channels: {}
 			}
 		})
 	}
-	if got := cfg.Listeners.CMAFIngest.Auth.Mode; got != IngestAuthNone {
-		t.Errorf("the cmafIngest door's auth mode = %q, want %q", got, IngestAuthNone)
+}
+
+// An unguarded CMAF-Ingest door is admitted exactly where an unguarded control
+// listener starts (#364, MON-10): "none" is a door on a closed network, and only
+// a loopback bind proves one. The hosts are internal/monitor/auth_test.go's own,
+// so the two doors cannot come to disagree about what loopback is — the empty
+// host binds every interface, and a name is not resolved.
+func TestAnUnguardedCMAFIngestDoorIsAdmittedOnlyOnLoopback(t *testing.T) {
+	load := func(host string) (*Config, error) {
+		return Load(FromBytes("config.cue", []byte(fmt.Sprintf(
+			"listeners: cmafIngest: {host: %q, port: 9000}\nchannels: {}\n", host))))
+	}
+	for _, host := range []string{"", "0.0.0.0", "10.1.2.3", "::", "example.internal"} {
+		if _, err := load(host); err == nil || !strings.Contains(err.Error(), "listeners.cmafIngest.auth.mode") {
+			t.Errorf("an unguarded door on host %q: err = %v, want a refusal naming "+
+				"listeners.cmafIngest.auth.mode", host, err)
+		}
+	}
+	for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
+		cfg, err := load(host)
+		if err != nil {
+			t.Errorf("an unguarded door on loopback host %q was refused: %v", host, err)
+			continue
+		}
+		if got := cfg.Listeners.CMAFIngest.Auth.Mode; got != IngestAuthNone {
+			t.Errorf("host %q: the door's auth mode = %q, want the default %q", host, got, IngestAuthNone)
+		}
 	}
 }
 
@@ -81,7 +109,7 @@ func TestEachDoorCarriesItsOwnBindAddress(t *testing.T) {
 listeners: {
 	srt: {host: "10.0.0.1", port: 6000}
 	rtmp: {host: "10.0.0.2", port: 1935}
-	cmafIngest: {host: "10.0.0.3", port: 9000}
+	cmafIngest: {host: "10.0.0.3", port: 9000, auth: {mode: "bearer", credentialRef: env: "CMAF_TOKEN"}}
 }
 channels: {}
 `)))
@@ -455,9 +483,9 @@ func TestTheCMAFIngestDoorsIdleBoundDefaultsAndAcceptsZero(t *testing.T) {
 		door  string
 		wants time.Duration
 	}{
-		{"unwritten", `cmafIngest: port: 9000`, 8 * time.Second},
-		{"written", `cmafIngest: {port: 9000, sourceIdleTimeout: "30s"}`, 30 * time.Second},
-		{"switched off", `cmafIngest: {port: 9000, sourceIdleTimeout: "0s"}`, 0},
+		{"unwritten", `cmafIngest: {host: "127.0.0.1", port: 9000}`, 8 * time.Second},
+		{"written", `cmafIngest: {host: "127.0.0.1", port: 9000, sourceIdleTimeout: "30s"}`, 30 * time.Second},
+		{"switched off", `cmafIngest: {host: "127.0.0.1", port: 9000, sourceIdleTimeout: "0s"}`, 0},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			cfg, err := Load(FromBytes("config.cue",
@@ -476,7 +504,7 @@ func TestTheCMAFIngestDoorsIdleBoundDefaultsAndAcceptsZero(t *testing.T) {
 // on every read and report every healthy encoder gone at once.
 func TestANegativeCMAFIngestIdleBoundIsRefused(t *testing.T) {
 	_, err := Load(FromBytes("config.cue", []byte(
-		"listeners: cmafIngest: {port: 9000, sourceIdleTimeout: \"-5s\"}\nchannels: {}\n")))
+		"listeners: cmafIngest: {host: \"127.0.0.1\", port: 9000, sourceIdleTimeout: \"-5s\"}\nchannels: {}\n")))
 	if err == nil {
 		t.Fatal("a negative sourceIdleTimeout was accepted")
 	}

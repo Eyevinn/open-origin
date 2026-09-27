@@ -693,7 +693,9 @@ nothing, which the state alone cannot see. Alert on it directly rather than fold
 players on it, so the cost of a crossing is paid by the audience. The machine's own flap guard
 already bounds transitions — M2's flap criterion is at most six for a 500 ms input toggle over 30 s,
 and the measured results were 0 transitions on a healthy input and 2 on a filling one — so at the
-node level, half an hour should contain zero or one crossing. Five
+node level, half an hour should contain zero or one crossing. Those counts are of `FILLER`. A flap
+that loses a video position's head costs one `DEGRADED`, which *is* a crossing here: 0 or 1 per
+12 s UDP flap, measured over 20 runs (#372). Before #372 it was 0–4, with `LIVE` in between. Five
 is well past anything the guard explains.
 
 **What to do.** Find the channel whose production is intermittent. A node with one channel inherits
@@ -1032,6 +1034,10 @@ max_over_time(fluxpackr_channel_anchor_nondeterministic{source="cmaf-ingest-tfdt
 
 No `for:`, **ticket**. (The number is the next free one; the rules are not renumbered, because every
 `runbook_url` in `deploy/alerts.yaml` and every link in this file is an anchor built from it.)
+
+**This rule cannot fire in this build**, and it is listed in
+[section 8](#8-conditions-that-cannot-fire-in-this-build) with the reason. The rule and this section
+stay because they are what a 1 will mean on the day an anchor source that can fall back ships.
 
 **What a 1 here is.** The label is what the channel *declared* and the value is what this build is
 *running on*, so a 1 under `cmaf-ingest-tfdt` is the one reading of this series that is a fault: a
@@ -1449,8 +1455,8 @@ the same log line.
 
 ### Conditions the origin cannot observe
 
-Not every complaint that reaches you has a series behind it. One is worth writing down, because it
-arrives as a viewer report and as nothing else.
+Not every complaint that reaches you has a series behind it. Two are worth writing down, because
+they arrive as viewer reports and as nothing else.
 
 **Black for some viewers, fine for others, nothing in the origin's logs.** Every series is green,
 the channel is producing on the grid, the segments are being fetched — and a subset of viewers has
@@ -1471,6 +1477,13 @@ channel — and route between the two client-side on the `(dynamic-range: high)`
 the answer, and `docs/developer-guide.md` §8.3 for the measurement. There is nothing to change on this node: it signalled the
 colour it was fed, and it signalled it correctly.
 
+**A DASH viewer stalls once, for about 2 s, in the first half-minute of a channel.** Ask which
+document the player loads and when. A dash.js that loaded `manifest.mpd` within about 2 s of the
+channel's first manifest can have chosen a 2 s live delay instead of 4 s, and can stall once (2 of 6
+early loads, #360). It is a start-up window, not a fault, and no series moves. There is nothing to
+change on this node either: the one-segment depth in that window is deliberate (#39). A player that
+must not stall at a channel's start should load `timeline.mpd`. See `docs/user-guide.md` section 2.
+
 ---
 
 ## 8. Conditions that cannot fire in this build
@@ -1489,6 +1502,7 @@ expressible, whichever milestone that commit belongs to.
 | **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-4) |
 | **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; the ABR ladder is pre-encoded and packaged, never generated here. TRANS-2 — the ffmpeg subprocess an AV1 channel would have filled from — was deferred past M3 with AV1 slate itself (R-2). | **M9** (TRANS-1/2) |
 | **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes, and M3 did not change that: OPS-2's supervisor existed to run the ffmpeg fallback for AV1 slate, and both were deferred past M3 when `hiav1` was still unpublished on 2026-09-09 (`docs/internal/reuse-risks.md` R-2). | **deferred past M3** (OPS-2) |
+| **Declared deterministic anchor not in force** ([A25](#a25-anchor-not-deterministic)) | Cannot fire. The rule and the series exist, but no path produces a 1 under `source="cmaf-ingest-tfdt"`. The value is the boolean the anchoring stage's bypass is switched by, and the label is the word that boolean was translated from, so the two can only disagree if a stage on the bypass anchors from an arrival. None does. Its only anchor is a fragment's own `tfdt` over `d`. The arrival snap is reached through the rate lock and the re-anchor, and on this anchor the first is never called and the second never judged. A feed that never offers an on-grid fragment is held, never snapped, until the channel fails. That holds on every transport, on a standby input and across restarts, and a cold start on slate pins the grid's own identity map, which has no arrival in it either. `TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero` fails if that changes (#365). | the first anchor source that can fall back to arrival at run time: ADR-0002's `temi`, `smpte-timecode` or `coordinated-external`, each refused by the loader today |
 
 **Two rows have left, and each was deleted by the commit that made it false** rather than edited to
 point at the new rule: certificate renewal when MON-8 landed TLS on both listeners, now

@@ -311,6 +311,36 @@ func TestATimelineDepthCoversItsPresentationDelay(t *testing.T) {
 	}
 }
 
+// TestATimelineRefreshesTwiceASegment: the timeline document lists a segment
+// only once it is complete, so at the suggested 2·d a player has d of slack
+// to refresh and fetch in. At a refresh of d, dash.js's refresh drifted across
+// the grid and ran out of lead at segment boundaries, and Chrome's audio
+// renderer turned the fourth such underflow into a ~2 s stall (#360). The
+// timeline document announces d/2 at every age of the channel, and keeps the
+// shorter announcement around a handover. The $Number$ document keeps d.
+func TestATimelineRefreshesTwiceASegment(t *testing.T) {
+	for _, c := range []struct {
+		name             string
+		in               api.ManifestInput
+		timeline, number string
+	}{
+		{"one segment old", input(renderEpoch.Add(2 * time.Second)), "PT1S", "PT2S"},
+		{"inside the first 2·d", input(renderEpoch.Add(3900 * time.Millisecond)), "PT1S", "PT2S"},
+		{"past the first 2·d", input(renderEpoch.Add(11 * time.Second)), "PT1S", "PT2S"},
+		{"a minute old", input(renderEpoch.Add(time.Minute)), "PT1S", "PT2S"},
+		{"a day old", input(renderEpoch.Add(24 * time.Hour)), "PT1S", "PT2S"},
+		{"at a handover", reconfigured(reconfigureEpoch.Add(30 * time.Second)), "PT0.5S", "PT0.5S"},
+		{"clear of a handover", reconfigured(reconfigureEpoch.Add(40 * time.Second)), "PT1S", "PT2S"},
+	} {
+		if got := updatePeriodOf(t, mustRenderTimeline(t, c.in)); got != c.timeline {
+			t.Errorf("%s: the timeline document announces minimumUpdatePeriod=%q, want %q", c.name, got, c.timeline)
+		}
+		if got := updatePeriodOf(t, mustRender(t, c.in)); got != c.number {
+			t.Errorf("%s: the $Number$ document announces minimumUpdatePeriod=%q, want %q", c.name, got, c.number)
+		}
+	}
+}
+
 // TestTheTimelineAndNumberDocumentsAgreeAboutEveryOtherAttribute: the two
 // documents describe one packaging, so nothing but the addressing may differ.
 // Exercise a ladder rather than one rendition so the shared derivation has to

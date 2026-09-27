@@ -2,7 +2,7 @@
 // matches at a "/" boundary, so the two are two publishing points and a
 // fragment for one can never reach the other; the loader matches the same way
 // (#290).
-listeners: cmafIngest: port: 9000
+listeners: cmafIngest: {host: "127.0.0.1", port: 9000}
 channels: news: inputs: {
 	one: {
 		address: {transport: "cmaf-ingest", path: "/live/ch1"}

@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.cmafIngest.auth.mode: is "none" but the door binds 0.0.0.0:9000, which is not loopback, so anyone who can reach it can POST media into a channel: set mode to "bearer" or "basic" with a credentialRef, or bind this door on 127.0.0.1 (MON-10)

@@ -260,6 +260,21 @@ type presence struct {
 	// missed is the later packager verdict. It remains separate from stalled so
 	// operational liveness does not alter when media is completed short or when a
 	// SegmentsMissing span opens.
+	//
+	// It is withdrawn by a completed segment and not by an arriving unit, and
+	// that is #372. A unit the packager accepts is not a unit it publishes: a
+	// position whose head was lost has nothing decodable to open on, so under
+	// gopPolicy "short" and "pad" every unit of it is dropped inside Push without
+	// an error (the fragmenter's damagedSeg). A UDP link cut 500 ms in every
+	// second, with the boundary IDR landing in the closed half, loses the head of
+	// every video position that way: the track published nothing for the whole
+	// flap, the backstop gave up on each position in turn, and each verdict was
+	// withdrawn tens of milliseconds later by a unit of the next position that
+	// was about to be dropped too — DEGRADED at every other poll and LIVE
+	// between, on a track sitting behind one open SegmentsMissing span. A
+	// completed segment is the one close the backstop's own verdict can be
+	// answered by, for the reason it is the only close of a missing span (see
+	// the packager's closeSegment).
 	missed map[api.TrackID]bool
 
 	// state is the last published channel state, for the same reason.
@@ -354,11 +369,18 @@ func (p *presence) saw(track api.TrackID, seg int64, at time.Time) {
 	if previous := p.lastSeen[track]; !at.IsZero() && (previous.IsZero() || at.After(previous)) {
 		p.lastSeen[track] = at
 	}
-	// Whatever the backstop concluded about this track, a unit arriving has
-	// outlived it. This is the whole of the absolute clause's recovery, and it
-	// is deliberately the same event that drives the relative one.
+	// A unit arriving outlives the silence verdict. This is the whole of the
+	// absolute clause's recovery, and it is deliberately the same event that
+	// drives the relative one. It does not outlive the backstop's verdict: that
+	// one waits for a segment the packager completes (see missed and produced).
 	p.delivered[track] = true
 	delete(p.stalled, track)
+	p.publish(p.reassess())
+}
+
+// produced records that the packager completed a segment for a track, which is
+// what withdraws the backstop's verdict on it, and reassesses.
+func (p *presence) produced(track api.TrackID) {
 	delete(p.missed, track)
 	p.publish(p.reassess())
 }
@@ -425,7 +447,9 @@ func (p *presence) fill(filled map[api.TrackID]bool) {
 // evidence missingLag asks for, measured against the grid instead of against a
 // neighbour. Nothing here is per-position either: the backstop keeps discovering
 // that the next position is overdue too, for as long as the track stays dead, and
-// all of that is this one unchanged flag.
+// all of that is this one unchanged flag — until the packager completes a
+// segment for the track, which is the one thing that says it is publishing again
+// (#372: units kept arriving while every position was dropped).
 //
 // A track the Configuration does not declare cannot invent one, because reassess
 // reads the declared set and never this map's keys.
@@ -523,7 +547,8 @@ func (p *presence) publish(state api.ChannelState) {
 // forwards to the node's reporter unchanged; SegmentMissed additionally tells the
 // presence tracker, because a fired deadline is the only evidence in this tree
 // that a track stopped producing when there is no neighbour still producing to
-// compare it against.
+// compare it against — and SegmentProduced tells it the track is publishing
+// again, which is the only answer to that verdict (see missed).
 //
 // A tee rather than a fourth method on the tracker's own monitor.Reporter, and
 // rather than a set of tracks returned from CheckDeadlines: the packager already
@@ -544,6 +569,7 @@ func (w stallWatch) SegmentProduced(track api.TrackID, seg int64, at time.Time) 
 	if w.report != nil {
 		w.report.SegmentProduced(track, seg, at)
 	}
+	w.to.produced(track)
 }
 
 func (w stallWatch) SegmentRefused(track api.TrackID, seg int64, cause error) {

@@ -778,6 +778,11 @@ func (s *Sink) spliced(request packager.Concealment) []api.MediaUnit {
 // than a count). An AAC frame is independently decodable and carries no counter,
 // so the last one repeated is the honest "the same sound again" and needs no
 // encoder at all.
+//
+// The frames are coded against the parameter sets the decoder has in force,
+// which on AVC are the last ones the stream carried in band rather than the
+// Configuration's own: an absorbed epoch changes the first and not the second
+// (#371).
 func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
 	if len(request.Last) == 0 || request.Step <= 0 {
 		return nil
@@ -785,6 +790,9 @@ func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
 	sets, stated := s.observed.sets[request.Track]
 	if !stated {
 		return nil
+	}
+	if s.current != nil {
+		sets = s.current.inForce(request.Track, sets)
 	}
 	count := int((request.To - request.From + request.Step - 1) / request.Step)
 	if count <= 0 {

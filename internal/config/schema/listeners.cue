@@ -520,8 +520,10 @@ package schema
 // Interface 1 names bearer and basic, and this declares both rather than
 // picking: an encoder that can only do basic is common enough that refusing it
 // would mean refusing the feature. "none" is here for the same reason it is on
-// the control listener — a door on a closed network — and the loader treats it
-// the same way, as something defensible only where the bind address makes it so.
+// the control listener — a door on a closed network — and it is admitted on the
+// same condition: the loader refuses it unless this door's host is a loopback
+// address or "localhost". The empty host binds every interface, and any other
+// name is not resolved, so neither proves a closed network (#364, MON-10).
 #IngestAuth: {
 	// mode is "none", "bearer" or "basic".
 	mode: *"none" | "bearer" | "basic"

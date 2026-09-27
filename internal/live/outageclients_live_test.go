@@ -126,7 +126,7 @@ var srtLossLogInstant = regexp.MustCompile(`^time=(\S+) `)
 // after `since`, and whether it ever did.
 //
 // The `since` bound is not decoration. Every lane here cuts more than once —
-// the flap does it sixteen times, the wedged lane's recovery does it again —
+// the flap does it a dozen times, the wedged lane's recovery does it again —
 // and a search from the top of the log would answer with the first cut's line
 // for every later measurement, which is a green assertion about the wrong
 // instant.

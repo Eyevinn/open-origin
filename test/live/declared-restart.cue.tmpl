@@ -1,0 +1,39 @@
+// Runtime media scratch: @SEGDIR@
+//
+// A declared AVC channel on air on slate before its first packet, then an
+// encoder restart (#371). It pairs with
+// TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead.
+//
+// The declaration is the one #360's rig ran and every value in it is chosen so
+// that libx264's parameter sets are *absorbed* rather than adopted: 640x360 at
+// 25 fps is Baseline level 3.0 for both hi264 and `-preset ultrafast`, and
+// neither writes a colour description, so the two sets describe the same init
+// and the channel keeps the declared generator's init after the encoder joins.
+// That is the whole scenario. The two SPSs still code a slice header
+// differently — pic_order_cnt_type 0 with a 4-bit lsb against libx264's type 2
+// — so a pad coded against the init's SPS rather than the one the stream
+// carries does not parse, and before #371 both players died on it.
+//
+// One mono AAC track, matching the harness's sine, so the audio half is
+// absorbed with no boundary of its own (#77).
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: ladder: {
+	frameRate: "25"
+	inputs: {
+		hi: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [
+				{name: "v720", kind: "video", codec: "avc", resolution: "640x360", bandwidth: 1800000},
+				{name: "a-main", kind: "audio", codec: "aac", channels: 1, bandwidth: 128000},
+			]
+		}
+	}
+	segmentDuration: "2s"
+	chunkDuration: "500ms"
+	window: "60s"
+}

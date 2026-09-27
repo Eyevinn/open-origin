@@ -185,30 +185,22 @@ type rtpPlacement struct {
 	sequence uint16
 }
 
-// startSender starts r.sender on r's transport and waits until it says it is
-// sending: ffmpeg's -progress, GStreamer's pipeline reaching PLAYING, and the
-// first PCR tsduck's pcrextract reports after pacing.
-func (r *matrixRun) startSender(feed matrixFeed) {
+// launchSender starts r.sender on r's transport and returns at once, naming
+// what startFeed waits for before it calls the sender sending: ffmpeg's
+// -progress, GStreamer's pipeline reaching PLAYING, and the first PCR tsduck's
+// pcrextract reports after pacing.
+func (r *matrixRun) launchSender(feed matrixFeed) (what, marker string) {
 	r.t.Helper()
 	switch r.sender {
 	case "gstreamer":
 		r.feed = startProcess(r.t, "gstreamer "+r.wire(), "gst-launch-1.0", r.gstreamerArgs(feed)...)
-		r.WaitFor(40*time.Second, r.wire()+" pipeline playing", func() (bool, string, error) {
-			log := processText(r.feed)
-			return strings.Contains(log, "Setting pipeline to PLAYING"), log, nil
-		})
+		return r.wire() + " pipeline playing", "Setting pipeline to PLAYING"
 	case "tsduck":
 		r.feed = startProcess(r.t, "tsduck "+r.wire(), "tsp", r.tsduckArgs(feed)...)
-		r.WaitFor(40*time.Second, r.wire()+" tsduck pacing", func() (bool, string, error) {
-			log := processText(r.feed)
-			return strings.Contains(log, "pcrextract:"), log, nil
-		})
+		return r.wire() + " tsduck pacing", "pcrextract:"
 	default:
 		r.feed = startProcess(r.t, "ffmpeg "+r.transport, "ffmpeg", r.feedArgs(feed)...)
-		r.WaitFor(40*time.Second, r.transport+" feed progress", func() (bool, string, error) {
-			log := processText(r.feed)
-			return strings.Contains(log, "frame="), log, nil
-		})
+		return r.transport + " feed progress", "frame="
 	}
 }
 

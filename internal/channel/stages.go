@@ -226,7 +226,9 @@ func Stages(o Options) hub.Stages {
 		// SupportedAnchorSources) — and the metric ADR-0002 asks for reports what
 		// the channel *declared* beside what the build is running on, which is why
 		// the word and the translated fact above stay separate. A channel whose
-		// two disagreed would be exactly what that series exists to say.
+		// two disagreed would be exactly what that series exists to say. Neither
+		// source this build accepts can make them disagree, which is why A25 is
+		// listed in docs/runbook.md section 8.
 		anchorSource := stage.Config.AnchorSource
 
 		sink := NewSink(SinkOptions{

@@ -922,6 +922,20 @@ func checkIngestDoors(l ListenersConfig) []FieldError {
 					"resolved and never compared: set mode to %q or %q, or drop the reference",
 					IngestAuthNone, ingestAuthBearer, ingestAuthBasic),
 			})
+
+		// And the control listener's third rule, on the same Loopback, so the
+		// two doors cannot disagree about which binds make "none" defensible
+		// (#364, MON-10). The control listener states it at startup because a
+		// flag can move that address after the document was written; nothing
+		// moves this one, so the address validated here is the one bound.
+		case auth.Mode == IngestAuthNone && !door.Loopback():
+			out = append(out, FieldError{
+				Path: "listeners.cmafIngest.auth.mode",
+				Msg: fmt.Sprintf("is %q but the door binds %s, which is not loopback, so anyone who "+
+					"can reach it can POST media into a channel: set mode to %q or %q with a "+
+					"credentialRef, or bind this door on 127.0.0.1 (MON-10)",
+					IngestAuthNone, door.Address(), ingestAuthBearer, ingestAuthBasic),
+			})
 		}
 	}
 	return out

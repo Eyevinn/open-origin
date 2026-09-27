@@ -214,3 +214,59 @@ func TestTheChannelStateSurvivesAClockThatNeverAdvances(t *testing.T) {
 		t.Fatalf("reaching FILLER moved the clock to %s", probe.clock.Now())
 	}
 }
+
+// TestAMissedDeadlineIsAnsweredByACompletedSegmentAndNotByAUnit is #372. A UDP
+// link cut for 500 ms in every second, with the boundary IDR landing in the
+// closed half, loses the head of every video position: the packager drops every
+// unit of such a position inside Push, without an error, so units keep reaching
+// presence.saw while nothing of the track is published. The backstop then gives
+// up on each position in turn. Withdrawn by the next arriving unit, each of
+// those verdicts lasted until the next unit arrived, a few milliseconds later,
+// and the channel read DEGRADED at every other poll and LIVE between, three to
+// five times over twelve seconds of flap on a track behind one open
+// SegmentsMissing span.
+//
+// Driven through stallWatch, the tee the packager actually reports to, so what
+// is asserted is the pairing of the two packager facts and not a method call
+// the sink never makes.
+func TestAMissedDeadlineIsAnsweredByACompletedSegmentAndNotByAUnit(t *testing.T) {
+	probe := newFillProbe(t)
+	watch := stallWatch{to: probe.presence}
+
+	// Four positions of the flap. Both tracks keep delivering on the sink's
+	// cadence and audio completes its positions; every video position is lost
+	// at its head, so the backstop gives up on one video position per segment
+	// and video completes nothing.
+	for position := range 4 {
+		for range 2 {
+			probe.clock.Advance(pollStep)
+			probe.saw("v1", "a1")
+			probe.presence.checkStarvation(probe.clock.Now(), sinkSegment-pollStep)
+		}
+		watch.SegmentProduced("a1", probe.seg-1, probe.clock.Now())
+		watch.SegmentMissed("v1", probe.seg-2)
+		// The next unit of the next dropped position.
+		probe.saw("v1", "a1")
+		if state := probe.presence.State(); state != monitor.ChannelDegraded {
+			t.Fatalf("position %d: state = %q on a video track the backstop gave up on, whose "+
+				"units are still arriving and none of them published; want DEGRADED", position, state)
+		}
+	}
+
+	// The link stops flapping and the packager completes a video position.
+	watch.SegmentProduced("v1", probe.seg, probe.clock.Now())
+	if state := probe.presence.State(); state != monitor.ChannelLive {
+		t.Fatalf("state = %q once the video track completed a segment again, want LIVE", state)
+	}
+
+	degraded := 0
+	for _, state := range probe.report.states {
+		if state == monitor.ChannelDegraded {
+			degraded++
+		}
+	}
+	if degraded != 1 {
+		t.Fatalf("the channel reported DEGRADED %d times over one run of missed video positions "+
+			"(%v), want once", degraded, probe.report.states)
+	}
+}

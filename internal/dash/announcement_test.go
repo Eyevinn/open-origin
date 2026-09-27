@@ -139,9 +139,12 @@ func TestTheAnnouncedCadenceIsAGolden(t *testing.T) {
 
 // TestBothAddressingModesAnnounceTheSameCadence. newDocument is shared by the
 // two modes exactly so the arithmetic every Period hangs off cannot disagree,
-// and the update cadence is now part of that arithmetic.
+// and the update cadence is now part of that arithmetic. The handover's
+// announcement is the same in both; away from one, the timeline document
+// refreshes at d/2 and the $Number$ one at d (#360,
+// TestATimelineRefreshesTwiceASegment).
 func TestBothAddressingModesAnnounceTheSameCadence(t *testing.T) {
-	for _, offset := range []time.Duration{30 * time.Second, 40 * time.Second} {
+	for _, offset := range []time.Duration{30 * time.Second, 34 * time.Second} {
 		in := reconfigured(reconfigureEpoch.Add(offset))
 		number := mustRender(t, in)
 		timeline, _, err := renderTimeline(in)

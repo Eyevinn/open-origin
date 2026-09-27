@@ -4,9 +4,7 @@ package live
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -20,70 +18,10 @@ import (
 // matrix: a flap needs a way to reconnect, and what that *is* differs per
 // transport, but nothing above this line should have to know which.
 
-// rtmpFlapper is the flapping lane's client: one TCP connection to the door,
-// classified and closed.
-//
-// It is deliberately not an RTMP publisher. The door asks its limiter in
-// `serve`, immediately after `Accept` and before gortmplib reads a byte
-// (internal/ingest/ertmp.go), so a connection is the whole of what an attempt
-// is on this transport — and a client that only connects is therefore both the
-// cheapest flap that exercises the bound and the most faithful one, since a
-// hostile reconnect loop has no reason to finish a handshake either.
-type rtmpFlapper struct {
-	address                     string
-	attempts, admitted, refused int
-}
-
-// newRTMPFlapper waits for the door to name the address it bound, the way every
-// other feeder on this door does.
-func newRTMPFlapper(t *testing.T, h *Harness) *rtmpFlapper {
-	t.Helper()
-	h.WaitFor(15*time.Second, "the node's rtmp door to name the address it bound",
-		func() (bool, string, error) {
-			log := processText(h.node)
-			return strings.Contains(log, fmt.Sprintf("rtmp=127.0.0.1:%d", h.ports.RTMP)), log, nil
-		})
-	return &rtmpFlapper{address: fmt.Sprintf("127.0.0.1:%d", h.ports.RTMP)}
-}
-
-// rtmpRefusalProbe is how long an admitted connection has to stay open to be
-// called admitted.
-//
-// The classification cannot be the dial, because a refused connection is one
-// the door accepted and then closed: the kernel completed the three-way
-// handshake before the accept loop asked the limiter, so `net.Dial` succeeds
-// either way. What separates them is the next moment — a refused connection is
-// closed at once and reads EOF, and an admitted one sits in gortmplib's
-// handshake waiting for a C0 this client will never send. 300 ms is three
-// orders of magnitude over a loopback close and two under the door's own 15 s
-// handshake deadline.
-const rtmpRefusalProbe = 300 * time.Millisecond
-
-// dial makes one attempt and reports what the door did with it.
-func (f *rtmpFlapper) dial() error {
-	f.attempts++
-	conn, err := net.DialTimeout("tcp", f.address, 2*time.Second)
-	if err != nil {
-		f.refused++
-		return fmt.Errorf("dialling the rtmp door: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.SetReadDeadline(time.Now().Add(rtmpRefusalProbe)); err != nil {
-		return fmt.Errorf("setting the classification deadline: %w", err)
-	}
-	var probe [1]byte
-	_, err = conn.Read(probe[:])
-	var timeout net.Error
-	if errors.As(err, &timeout) && timeout.Timeout() {
-		f.admitted++
-		return nil
-	}
-	f.refused++
-	return fmt.Errorf("the door closed this connection without a handshake: %v", err)
-}
-
-// cmafFlapper is the flapping lane's client: one HTTP POST to the publishing
-// point's manifest, which is routed, counted and dropped.
+// cmafFlapper spends a CMAF-Ingest door's attempt budget: one HTTP POST to
+// the publishing point's manifest, which is routed, counted and dropped. It
+// was the flap scenario's CMAF-Ingest client until #362 made that flap the
+// poster itself reconnecting; #233's lane still uses it to exhaust the door.
 //
 // It uses one http.Client with keep-alives left on, which is the shape a real
 // encoder has (§5.2 item 19 asks for a persistent connection) and is also the

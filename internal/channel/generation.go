@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"time"
+
+	"github.com/Eyevinn/mp4ff/avc"
 
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/output"
@@ -141,6 +144,95 @@ type generation struct {
 	// marking an audio track's non-existent sibling would grow a set by one
 	// entry per filled position for the life of the Configuration.
 	derived map[api.TrackID]api.TrackID
+
+	// inband is, per AVC track, the parameter sets a decoder of this
+	// Configuration's stream has in force in the latest position: the init's,
+	// replaced by whatever sets a position's opening sample carried in band
+	// (internal/demux leaves AVC sets in the sample where the encoder put them,
+	// and a slate IDR carries its own). An absorbed epoch reaches no init and
+	// no observed record, by design (reconfigureIfChanged), so this is the
+	// only place that knows a declared channel's decoder is running on
+	// libx264's SPS rather than the generator's — and a pad is coded against
+	// the SPS the decoder has, or its slice headers do not parse (#371).
+	// Scoped to the generation because a new init is a new starting point for
+	// every decoder.
+	inband map[api.TrackID]heardSets
+}
+
+// heardSets is what inband holds for one track: the latest position a sample
+// opened, and the sets in force from it on — no records until a sample carried
+// any.
+type heardSets struct {
+	segment int64
+	sets    api.ParamSets
+}
+
+// hear records the parameter sets an AVC sample carries in band when it opens a
+// position, over the ones in force before it: a sample restating only its PPS
+// keeps the SPS in force, which is how a decoder applies them.
+//
+// Only the opening sample, because a later one in the same position that
+// carries sets is not one the packager writes. It is an encoder restarting into
+// the cell its predecessor's tail is still open in, whose whole run there is
+// dropped (#271), or the IDR after a hole, which is dropped with the rest of the
+// position (ADR-0008). Both are exactly the cut a pad then covers, so recording
+// their sets would code the pad against a picture's sets the stream never
+// carried. The case this does not follow is an encoder changing its
+// slice-shaping sets at an extra IDR inside a position without restarting,
+// which none has been seen to do.
+//
+// HEVC needs no such record: internal/demux strips the sets out of every HEVC
+// sample (es/hevc.go), so its decoder only ever has the init's.
+func (g *generation) hear(placed timing.GridUnit, stated api.ParamSets) {
+	track := placed.Unit.TrackID
+	heard, opened := g.inband[track]
+	if stated.Codec != api.CodecAVC || opened && placed.Segment <= heard.segment {
+		return
+	}
+	heard.segment = placed.Segment
+	if sps, pps := inbandAVC(placed.Unit.Payload); len(sps) > 0 || len(pps) > 0 {
+		heldSPS, heldPPS, _ := paramsets.SplitAVC(g.inForce(track, stated).Records)
+		if len(sps) == 0 {
+			sps = heldSPS
+		}
+		if len(pps) == 0 {
+			pps = heldPPS
+		}
+		heard.sets = api.ParamSets{Codec: api.CodecAVC, Records: slices.Concat(sps, pps)}
+	}
+	g.inband[track] = heard
+}
+
+// inForce is the parameter sets a decoder of this track has in force: the last
+// ones a position opened on, or the init's.
+func (g *generation) inForce(track api.TrackID, stated api.ParamSets) api.ParamSets {
+	if heard := g.inband[track]; len(heard.sets.Records) > 0 {
+		return heard.sets
+	}
+	return stated
+}
+
+// inbandAVC is the SPS and PPS NAL units a length-prefixed AVC sample carries
+// ahead of its first slice, copied so that the record outlives the sample.
+func inbandAVC(sample []byte) (sps, pps [][]byte) {
+	for offset := 0; offset+4 <= len(sample); {
+		size := int(binary.BigEndian.Uint32(sample[offset:]))
+		offset += 4
+		if size <= 0 || size > len(sample)-offset {
+			return sps, pps
+		}
+		nalu := sample[offset : offset+size]
+		offset += size
+		switch naluType := avc.GetNaluType(nalu[0]); {
+		case naluType == avc.NALU_SPS:
+			sps = append(sps, bytes.Clone(nalu))
+		case naluType == avc.NALU_PPS:
+			pps = append(pps, bytes.Clone(nalu))
+		case avc.IsVideoNaluType(naluType):
+			return sps, pps
+		}
+	}
+	return sps, pps
 }
 
 // unoccupied is the handover floor of a Configuration with nothing in front of
@@ -301,11 +393,17 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		// series claiming a channel's numbering is reproducible before any
 		// numbering has happened would be a claim about nothing.
 		// The declared word and what this build is running on, which is the
-		// pair the series exists to compare: InheritedTimeline is the same
-		// boolean the anchoring stage's bypass is switched by, so a channel
-		// that declared the deterministic anchor and did not get it reads 1
-		// under its own vocabulary rather than reading 0 and looking correct
-		// (m3-contribution AD-6, docs/runbook.md A25).
+		// pair the series exists to compare (m3-contribution AD-6).
+		// InheritedTimeline is the same boolean the anchoring stage's bypass is
+		// switched by, so the value is what the stage does and not a second
+		// reading of the document. In this build the pair cannot disagree.
+		// Both are translated from the one declared word (stages.go's
+		// inheritedTimeline), and a stage on the bypass has no arrival anchor
+		// to fall back to: it anchors on a fragment's own tfdt over d, or it
+		// holds, never snapping, until the channel fails. So a declared
+		// cmaf-ingest-tfdt channel always reads 0 here and A25 cannot fire
+		// (docs/runbook.md section 8). The test that pins this is
+		// TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero.
 		s.options.Report.Anchored(s.options.AnchorSource, s.options.InheritedTimeline)
 	}
 
@@ -330,6 +428,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		// Configuration's handover floor where the log projected it.
 		tracks:  len(declaredNames(specs)),
 		derived: derivedTracks(specs),
+		inband:  map[api.TrackID]heardSets{},
 	}
 
 	// Which of this Configuration's tracks the generator can stand in for, asked
@@ -1087,7 +1186,12 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 			track = parent
 		}
 		stated, known := observed.sets[track]
-		if !known || !describesTheSameInit(ref.ParamSets, stated) {
+		// sameSliceShape as well, because this is also where a Configuration
+		// reconfigureIfChanged adopted for its slice shape alone takes its
+		// ConfigID (#373): resuming the one it left would store the encoder's
+		// init over the declared one. No sample is at hand here, so a resume
+		// requires the shape whatever the carriage.
+		if !known || !describesTheSameInit(ref.ParamSets, stated) || !sameSliceShape(ref.ParamSets, stated) {
 			return false
 		}
 	}
@@ -1304,6 +1408,125 @@ func describesTheSameInit(a, b api.ParamSets) bool {
 		return sameParamSets(a, b)
 	}
 	return first == second
+}
+
+// absorbs is reconfigureIfChanged's question: can the epoch the unit states
+// join the Configuration whose track stated current, with no boundary?
+//
+// Describing the same init is not enough on its own (#373). An absorbed epoch
+// reaches no init, by design, so a decoder parses the encoder's slices against
+// whatever sets it has in force. When the sample opening the epoch carries the
+// encoder's own SPS and PPS in band, as a transport stream's IDR does, those are
+// the sets in force and any slice shape decodes: #371's declared channel over
+// UDP. When it does not, as over eRTMP (the sets ride in the FLV sequence
+// header) or CMAF-Ingest with avc1 (they ride in the avcC), the decoder keeps
+// the init's sets, and an epoch that shapes its slices differently decodes
+// against an SPS it was not coded for: measured on a declared 640x360 channel
+// joined by libx264 -preset ultrafast, 10 of 10 positions decoded 2-4 of their
+// 50 frames (evidence in ~/Workspace/fluxpackr-evidence/2026-09-26-373-absorbed-epoch/).
+//
+// So such an epoch is absorbed only if it shapes its slices the way the
+// Configuration's own sets do (sameSliceShape), and otherwise it is adopted:
+// one Configuration boundary, and an init that holds the encoder's sets. The
+// carriage policy is not the question: under inband carriage the packager
+// prepends the Configuration's sets, not the encoder's, so an avc3 channel fed
+// over eRTMP broke identically. What decides it is the sample.
+func absorbs(current, incoming api.ParamSets, sample []byte) bool {
+	if !describesTheSameInit(current, incoming) {
+		return false
+	}
+	return carriesItsOwnSets(incoming, sample) || sameSliceShape(current, incoming)
+}
+
+// carriesItsOwnSets is whether an AVC sample carries an SPS and a PPS in band
+// ahead of its first slice. An HEVC sample never does here: internal/demux
+// strips the sets out of every one (es/hevc.go).
+func carriesItsOwnSets(sets api.ParamSets, sample []byte) bool {
+	if sets.Codec != api.CodecAVC {
+		return false
+	}
+	sps, pps := inbandAVC(sample)
+	return len(sps) > 0 && len(pps) > 0
+}
+
+// sameSliceShape is whether two epochs' sets code the same slices: every SPS
+// field a slice header or a decoded picture depends on beyond what initFields
+// already compares, and the PPS whole, since nothing in a PPS is anything else.
+// What it leaves out is the VUI, which is where a bitrate-only change lands
+// (bit_rate_value_minus1 in the HRD parameters), so that change stays absorbed
+// under any carriage: the #161 pair differs there alone.
+//
+// AVC only. HEVC is left comparing as it did before (#377): no
+// encoder has been seen whose HEVC epoch describes a declared generator's init.
+//
+// Records no reader can parse fall back to the byte comparison, for
+// describesTheSameInit's reason.
+func sameSliceShape(a, b api.ParamSets) bool {
+	if a.Codec != api.CodecAVC || b.Codec != api.CodecAVC {
+		return true
+	}
+	first, firstErr := sliceShapeOf(a)
+	second, secondErr := sliceShapeOf(b)
+	if firstErr != nil || secondErr != nil {
+		return sameParamSets(a, b)
+	}
+	return first == second
+}
+
+// sliceShape is sameSliceShape's comparable reading of one AVC epoch. The two
+// list-valued SPS fields are rendered to strings so that the struct stays
+// comparable, for initFields' reason.
+type sliceShape struct {
+	spsID                     uint32
+	separateColourPlane       bool
+	transformBypass           bool
+	scalingMatrix             string
+	log2MaxFrameNumMinus4     uint
+	picOrderCntType           uint
+	log2MaxPicOrderCntLsbM4   uint
+	deltaPicOrderAlwaysZero   bool
+	offsetForNonRefPic        uint
+	offsetForTopToBottomField uint
+	picOrderCntCycle          string
+	numRefFrames              uint
+	gapsInFrameNumAllowed     bool
+	frameMbsOnly              bool
+	mbAdaptiveFrameField      bool
+	direct8x8Inference        bool
+	pps                       string
+}
+
+func sliceShapeOf(sets api.ParamSets) (sliceShape, error) {
+	sps, pps, err := paramsets.SplitAVC(sets.Records)
+	if err != nil {
+		return sliceShape{}, err
+	}
+	if len(sps) == 0 || len(pps) == 0 {
+		return sliceShape{}, fmt.Errorf("channel: an AVC epoch with %d SPS and %d PPS", len(sps), len(pps))
+	}
+	parsed, err := avc.ParseSPSNALUnit(sps[0], false)
+	if err != nil {
+		return sliceShape{}, err
+	}
+	return sliceShape{
+		spsID:                     parsed.ParameterID,
+		separateColourPlane:       parsed.SeparateColourPlaneFlag,
+		transformBypass:           parsed.QPPrimeYZeroTransformBypassFlag,
+		scalingMatrix:             fmt.Sprint(parsed.SeqScalingMatrixPresentFlag, parsed.SeqScalingLists),
+		log2MaxFrameNumMinus4:     parsed.Log2MaxFrameNumMinus4,
+		picOrderCntType:           parsed.PicOrderCntType,
+		log2MaxPicOrderCntLsbM4:   parsed.Log2MaxPicOrderCntLsbMinus4,
+		deltaPicOrderAlwaysZero:   parsed.DeltaPicOrderAlwaysZeroFlag,
+		offsetForNonRefPic:        parsed.OffsetForNonRefPic,
+		offsetForTopToBottomField: parsed.OffsetForTopToBottomField,
+		picOrderCntCycle:          fmt.Sprint(parsed.RefFramesInPicOrderCntCycle),
+		numRefFrames:              parsed.NumRefFrames,
+		gapsInFrameNumAllowed:     parsed.GapsInFrameNumValueAllowedFlag,
+		frameMbsOnly:              parsed.FrameMbsOnlyFlag,
+		mbAdaptiveFrameField:      parsed.MbAdaptiveFrameFieldFlag,
+		direct8x8Inference:        parsed.Direct8x8InferenceFlag,
+		pps:                       string(bytes.Join(pps, nil)),
+	}, nil
 }
 
 // initFields is everything about a track's parameter sets that reaches its init

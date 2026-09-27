@@ -53,6 +53,7 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 	spans := periods(in, lock, now)
 	document := newDocument(in, fmt.Sprintf("cfg-%d-timeline", lock.ConfigID), now, spans)
 	coverThePresentationDelay(document)
+	refreshTwiceASegment(document, timing.SegmentDuration(in.Grid))
 	document.Periods, err = listedPeriods(in, lock, spans, now)
 	if err != nil {
 		return nil, "", err
@@ -89,6 +90,31 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 func coverThePresentationDelay(document *mpd.MPD) {
 	if *document.TimeShiftBufferDepth < *document.SuggestedPresentationDelay {
 		document.TimeShiftBufferDepth = mpd.Ptr(*document.SuggestedPresentationDelay)
+	}
+}
+
+// refreshTwiceASegment caps @minimumUpdatePeriod at d/2. The shorter
+// announcement around a handover (updatePeriod) is kept, since it is shorter
+// still.
+//
+// This document lists a segment only once it is complete, so a player at the
+// suggested 2·d behind the live edge has d of slack. It spends that slack
+// waiting for its next refresh and then fetching the segment. dash.js 4.7.4
+// refreshes every MUP plus its own fetch and parse time, 2.02–2.03 s at
+// d = 2 s. Its refresh phase therefore drifts across the grid, and while it
+// sits just after the instant a segment is listed, the lead runs out at every
+// boundary. Chrome's audio renderer doubles its resume threshold on each such
+// underflow (200 ms up to its 3 s cap), until it waits for a whole segment:
+// a ~2 s stall, 2 of 7 dash.js sessions on the #360 rig. At d/2 the wait for
+// the listing is at most half a segment and the same rig stalled 0 of 7
+// times. The cost is one more MPD request per segment per dash.js viewer.
+//
+// Only here, not in newDocument: a $Number$ client computes availability from
+// the clock and needs no refresh to learn that a segment exists, so
+// manifest.mpd keeps d.
+func refreshTwiceASegment(document *mpd.MPD, segment time.Duration) {
+	if half := mpd.Duration(segment / 2); *document.MinimumUpdatePeriod > half {
+		document.MinimumUpdatePeriod = mpd.Ptr(half)
 	}
 }
 

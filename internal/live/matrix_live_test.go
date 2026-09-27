@@ -4,6 +4,7 @@ package live
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -163,20 +164,28 @@ func coldStartMatrixFeed() matrixFeed { return matrixFeed{size: "1280x720", rate
 func (r *matrixRun) startFeed(feed matrixFeed) time.Time {
 	r.t.Helper()
 	r.waitForDoor()
+	what, marker := r.launchFeed(feed)
+	r.WaitFor(60*time.Second, what, func() (bool, string, error) {
+		log := processText(r.feed)
+		return strings.Contains(log, marker), log, nil
+	})
+	return time.Now()
+}
+
+// launchFeed starts the arm's encoder and returns at once, naming what it
+// says once it is sending. The flap scenario's reconnecting arms start it this
+// way, because a door refusing the encoder is one of the things they are there
+// to see, and a refused encoder never says it is sending.
+func (r *matrixRun) launchFeed(feed matrixFeed) (what, marker string) {
+	r.t.Helper()
 	if r.transport == "cmaf-ingest" && feed.chunked {
 		r.feed = startProcess(r.t, "cmafposter", "go",
 			"run", filepath.Join("..", "..", "hack", "cmafposter"),
 			"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.ports.CMAFIngest, matrixIngestPath),
 			"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"))
-		r.WaitFor(60*time.Second, "the poster to read its fixture and start posting",
-			func() (bool, string, error) {
-				log := processText(r.feed)
-				return strings.Contains(log, "tracks from"), log, nil
-			})
-		return time.Now()
+		return "the poster to read its fixture and start posting", "tracks from"
 	}
-	r.startSender(feed)
-	return time.Now()
+	return r.launchSender(feed)
 }
 
 // waitForDoor waits for the node's own line naming the address its door took,
@@ -1390,24 +1399,44 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 // healthy timeline. On eRTMP and CMAF-Ingest the encoder *is* the connection —
 // a publisher that reconnects has republished its sequence headers, and a
 // poster that reconnects has started a new request — so the honest flap there
-// is a client reconnecting into the door, which is also exactly what the
-// attempt bound is about. The rows say which shape each transport got:
+// is the encoder itself reconnecting into the door, which is also exactly what
+// the attempt bound is about. The rows say which shape each transport got:
 //
 //	udp         the tap between the encoder and the input is cut and restored;
 //	            no door exists, so nothing is ever refused and nothing fills —
 //	            a 500 ms silence never reaches a 10 s timeout
-//	srt         the matrix sender is stopped, and a relay's connection is
-//	            dropped and re-dialled under a live encoder; every cut is
-//	            reported. The cycle is the branch's 1 s redial delay, so each
-//	            admitted re-dial is bound as the next cut lands and carries no
-//	            media: the channel fills when the sender stops and stays filled
-//	            through the flap, one span (measured 2026-09-25, #347)
-//	ertmp       the publisher is killed once and the flap is bare TCP dials,
-//	            because the limiter is asked after Accept and a connection is
-//	            the whole of what an attempt is here
-//	cmaf-ingest the poster is killed once and the flap is manifest POSTs, which
-//	            are routed, counted and dropped — so every refusal the arm
-//	            provokes is the bound's and can be nothing else
+//	srt         the matrix sender is stopped, a relay replaying a capture
+//	            takes the channel back to LIVE, and the relay's connection is
+//	            then dropped and re-dialled under its running replay
+//	ertmp       the publisher itself is stopped and started again each cycle
+//	cmaf-ingest the poster itself is stopped and started again each cycle
+//
+// **Each admitted reconnect carries media, and the channel is producing when
+// the flap starts (#362).** A cycle is a 500 ms cut, the reconnect, the wait
+// for the node to bind it, and flapHeld of media on the bound connection. The
+// wait is the part that matters: a door takes an admitted connection from
+// half a second (SRT, CMAF-Ingest: the branch's 1 s redial delay after the
+// cut) to two and a half seconds (eRTMP, measured 2026-09-25) to bind, and
+// until #362 every door arm cut on a fixed clock that landed within
+// milliseconds of the bind or before it. No admitted connection on any of the
+// three doors ever delivered a unit: SRT's relay was bound for 0–9 ms per
+// cycle, eRTMP's flap was bare TCP dials and CMAF-Ingest's was manifest POSTs,
+// and all three channels sat on FILLER from the encoder's stop to the end, so
+// "does not flap the channel" held for a channel that had nothing to flap.
+//
+// Two seconds of media on a bound connection is shorter than the 5 s
+// filler.hysteresis, so a recovery never survives the window and the channel
+// stays on the span the first cut opened: [LIVE FILLER] on eRTMP and
+// CMAF-Ingest, [LIVE FILLER … LIVE FILLER] on SRT, whose relay first ends the
+// span the matrix sender's stop opened (the dots are the Configuration changes
+// the relay's capture brings and, sometimes, a DEGRADED while its second track
+// catches up — neither is a transition into or out of FILLER). That is one
+// transition, or three on SRT, against the milestone's allowance of six. A
+// channel without the debounce ends the fill on the first units of every
+// admitted reconnect and opens it again at the next cut: with the channel's
+// hysteresis forced to zero every door arm recorded eight transitions into
+// FILLER, seven out and seven or eight spans, and failed here (#362,
+// measured 2026-09-25).
 func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -1421,11 +1450,13 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 		// is a path flapping rather than a client reconnecting.
 		survives bool
 		// alsoRefuses are the reasons *besides* the bound that a reconnect
-		// loop legitimately provokes on this transport, measured on
-		// 2026-09-21 and named here so that any reason not in the list is a
-		// finding rather than noise:
-		//
-		//   cmaf-ingest  "path-unknown-channel" — the rebind window (#232)
+		// loop legitimately provokes on this transport, named here so that
+		// any reason not in the list is a finding rather than noise. It is
+		// empty on every row. CMAF-Ingest listed "path-unknown-channel" until
+		// #362, from manifest POSTs landing in the rebind window (#232); the
+		// flap there is now the poster reconnecting, and the branch's redial
+		// takes its POSTs, so nothing else has been refused (measured
+		// 2026-09-25).
 		//
 		// SRT listed "republish" here until #347, and every one of those was
 		// the relay's own dial accepted and closed behind the matrix sender it
@@ -1461,17 +1492,37 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 		{"srt", "srt", defaultMatrixFeed(), true, true, nil, true, ""},
 		{"ertmp", "ertmp", defaultMatrixFeed(), true, false, nil, false, ""},
 		{"cmaf-ingest", "cmaf-ingest", matrixFeed{size: "640x360", rate: 25, chunked: true},
-			true, false, []string{"path-unknown-channel"}, false, ""},
+			true, false, nil, false, ""},
 	} {
 		runCell(t, arm.name, cellShape{transport: arm.transport, framing: arm.framing}, arm.feed.chunked, 1, func(t *testing.T, sender string) {
 			attempts := 0
 			if arm.bound {
-				// Eight, and the number is arithmetic: the flap reconnects
-				// once a second over a window that is a fixed minute
-				// (internal/ingest/limits.go), so a budget of eight is spent
-				// about eight seconds in and leaves the rest of the flap on
-				// the refusing side where it can be read.
+				// Eight reconnects a minute, and the number is arithmetic.
+				// The table holds each *admitted* attempt for a minute
+				// (internal/ingest/limits.go), and the first is the matrix
+				// sender's connect at t0. SRT's relay dials once to bring the
+				// channel back, so the budget admits six flap cycles; eRTMP's
+				// and CMAF-Ingest's encoder was the first, so it admits seven.
+				// An admitted cycle is 3 s on SRT and CMAF-Ingest and 5 s on
+				// eRTMP (500 ms cut, the bind, flapHeld) and a refused one is
+				// 2.5 s, so the budget is spent 20–40 s into the flap and its
+				// last five or six cycles are refused. Measured (2026-09-25),
+				// the flap ends about t0+35 s on CMAF-Ingest, t0+45 s on SRT
+				// (whose relay's return and the hysteresis window come first)
+				// and t0+50–55 s on eRTMP: before the matrix sender's attempt
+				// leaves the window at t0+60 s, so nothing in the flap is
+				// admitted by the window clearing, and SRT's recovery below
+				// waits it out — about fifteen seconds. A run slow enough to
+				// push eRTMP past t0+60 s has its last cycle admitted again,
+				// which none of the assertions below mind.
+				//
+				// CMAF-Ingest counts a request, and a chunked poster's
+				// reconnect is one POST per track, two here — so eight
+				// reconnects is sixteen attempts.
 				attempts = 8
+				if arm.transport == "cmaf-ingest" {
+					attempts = 16
+				}
 			}
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				AttemptsPerMinute: attempts}, sender)
@@ -1483,10 +1534,10 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
 			restartsBefore, _, _, _ := r.metric(restartKey)
 
-			flap := r.flapper(t, arm.survives)
+			flap := r.flapper(t, arm.feed)
 			began := time.Now()
 			var firstRefusal time.Time
-			const cycles = 16
+			const cycles = 12
 			for cycle := range cycles {
 				if err := flap.cycle(); err != nil && firstRefusal.IsZero() {
 					firstRefusal = time.Now()
@@ -1557,6 +1608,40 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 					"connectionless transport a silence that short is never a loss",
 					arm.name, matrixLossTimeout, len(spans))
 			}
+			// Nor does the state word flap with the link (#372). A cut that
+			// swallows a boundary IDR loses the head of that video position,
+			// which the packager then publishes nothing for, so the track
+			// really is past its deadline and DEGRADED is the true word. What
+			// is not true is LIVE in between: before #372 the backstop's
+			// verdict was withdrawn by the next arriving unit, which the
+			// packager dropped too, and the channel read DEGRADED and LIVE by
+			// turns at every other poll, 3–5 times over the flap (measured
+			// 2026-09-26). A run of missed positions is now one DEGRADED,
+			// ended by a completed segment.
+			if !arm.bound {
+				degraded := 0
+				for _, state := range states {
+					if state == "DEGRADED" {
+						degraded++
+					}
+				}
+				if degraded > udpFlapDegradedAllowance {
+					t.Errorf("%s: a 500 ms flap took the channel into DEGRADED %d times, past "+
+						"the allowance of %d: the state word is flapping with the link (%v)",
+						arm.name, degraded, udpFlapDegradedAllowance, states)
+				}
+				// And the one DEGRADED ends: the link is whole again, so the
+				// next boundary IDR opens a position the packager completes.
+				// That takes the rest of a GOP and a position, so 10 s is five
+				// positions of margin.
+				returned := time.Now()
+				if err := waitForLiveNonFatal(r.Harness, 10*time.Second, r.tracks()...); err != nil {
+					t.Errorf("%s: the flap ended and the channel did not return to LIVE: %v", arm.name, err)
+				} else {
+					t.Logf("%s: the channel was LIVE again %s after the flap ended",
+						arm.name, time.Since(returned).Round(time.Millisecond))
+				}
+			}
 			if restarts := ParseMetrics(body)[restartKey]; restarts != restartsBefore {
 				t.Fatalf("%s: the channel restarted %v times over the flap (was %v): a refused or "+
 					"flapping source is an outage, not a channel fault",
@@ -1589,6 +1674,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 				"transport": arm.transport, "arm": arm.name, "bound": attempts,
 				"attempts": flap.attempts, "admitted": flap.admitted, "refused": flap.refused,
 				"fillerSpans": len(spans), "transitionsIn": into, "transitionsOut": outOf,
+				"states":               states,
 				"attemptWindowCleared": cleared.String(),
 			})
 			t.Logf("%s: %d attempts, %d refused, %d span(s), no restart; evidence in %s",
@@ -1623,16 +1709,14 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 	case "ertmp":
 		r.expectsWarning("the rtmp door refused a connection",
 			"the flap crosses attemptsPerMinute, which is half of what this scenario is about")
-		r.expectsWarning("an rtmp handshake did not complete",
-			"a flapping dial is closed as soon as it has been classified, so the handshake "+
-				"gortmplib was waiting for never arrives")
 	case "cmaf-ingest":
 		r.expectsWarning("a cmaf-ingest request was refused",
-			"the flap crosses attemptsPerMinute, and the rebind window's 404 (#232) lands here too")
+			"the flap crosses attemptsPerMinute, and #233's lane spends it with manifest POSTs, "+
+				"which the rebind window (#232) can refuse too")
 	}
 	if r.transport != "udp" {
 		r.expectsCounterToMove("fluxpackr_dropped_units_total",
-			"the encoder is taken away before a reconnect flap begins, and the session ends "+
+			"the encoder is taken away, by the flap or before it, and the session ends "+
 				"wherever the stream was")
 	}
 }
@@ -1647,12 +1731,12 @@ type matrixFlapper struct {
 
 // flapper builds the flap mechanism this transport allows.
 //
-// `survives` picks between the two shapes: a path that can be cut under a
-// living encoder (UDP's tap, SRT's connection) and a client that has to
-// reconnect because it *is* the connection (eRTMP, CMAF-Ingest). The second
-// shape kills the encoder first, so that what follows is a reconnect loop and
-// nothing else — which is what the bound is there for.
-func (r *matrixRun) flapper(t *testing.T, survives bool) *matrixFlapper {
+// On the three doors a cycle is the same four steps whatever reconnects: cut,
+// flapDown, reconnect, and — when the door admitted it — wait for the node to
+// bind the connection and leave it flapHeld of media. The wait is what makes
+// the flap carry anything (see the scenario's doc), and an admitted reconnect
+// the node never binds fails the arm rather than passing as a quiet cycle.
+func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 	t.Helper()
 	const half = 500 * time.Millisecond
 	f := &matrixFlapper{close: func() {}}
@@ -1672,11 +1756,8 @@ func (r *matrixRun) flapper(t *testing.T, survives bool) *matrixFlapper {
 		// its connection: the door keeps an input's route for the connection
 		// holding it and refuses a second caller as a republish (#347), so a
 		// relay dialling beside a live sender is refused at its first connect.
-		// Until #347 that dial was parked behind the sender instead, and every
-		// run of this arm flapped a connection the node never bound while the
-		// channel stayed on the untouched sender — no loss, no fill, nothing
-		// measured. The relay dials once the branch has reported the sender's
-		// connection gone, which is the instant the door let the route go.
+		// The relay dials once the branch has reported the sender's connection
+		// gone, which is the instant the door let the route go.
 		stopped := time.Now()
 		r.stopFeed()
 		r.WaitFor(15*time.Second, "the node to let the matrix sender's connection go",
@@ -1687,45 +1768,85 @@ func (r *matrixRun) flapper(t *testing.T, survives bool) *matrixFlapper {
 		relay := newSRTFlapper(t, r.Harness)
 		relay.connect(t)
 		f.close = relay.close
+
+		// The relay takes the channel back to LIVE and holds it there past the
+		// hysteresis window before the first cut, so the flap begins under a
+		// channel producing the relay's media rather than one still inside
+		// the window its own return opened — a cut there is held off by the
+		// debounce in the other direction, and the channel reports DEGRADED
+		// and LIVE by turns until the window runs out (measured 2026-09-25).
+		waitForLive(t, r.Harness, r.tracks()...)
+		time.Sleep(flapWindow)
+
 		f.cycle = func() error {
 			relay.disconnect()
-			time.Sleep(half)
+			time.Sleep(flapDown)
+			dialled := time.Now()
 			err := relay.dial()
-			time.Sleep(half)
 			f.attempts, f.admitted, f.refused = relay.attempts, relay.admitted, relay.refused
-			return err
-		}
-	case "ertmp":
-		// The publisher goes first: on this door the encoder is the
-		// connection, so a reconnect loop is what a flap looks like and the
-		// publisher cannot be both.
-		r.stopFeed()
-		dialler := newRTMPFlapper(t, r.Harness)
-		f.cycle = func() error {
-			time.Sleep(half)
-			err := dialler.dial()
-			time.Sleep(half)
-			f.attempts, f.admitted, f.refused = dialler.attempts, dialler.admitted, dialler.refused
-			return err
-		}
-	default:
-		r.stopFeed()
-		poster := newCMAFFlapper(r.Harness)
-		f.cycle = func() error {
-			time.Sleep(half)
-			status, err := poster.post()
-			time.Sleep(half)
-			f.attempts, f.admitted, f.refused = poster.attempts, poster.admitted, poster.refused
 			if err != nil {
+				time.Sleep(flapHeld)
 				return err
 			}
-			if status == 429 {
-				return fmt.Errorf("the door answered %d", status)
+			r.holdBoundReconnect(t, dialled, "")
+			return nil
+		}
+	default:
+		// eRTMP and CMAF-Ingest: the encoder is the connection, so the cycle
+		// stops it and starts it again. It is started without waiting for it
+		// to say it is sending, because a refused one never does.
+		f.cycle = func() error {
+			r.stopFeed()
+			time.Sleep(flapDown)
+			dialled := time.Now()
+			r.launchFeed(feed)
+			f.attempts++
+			if r.holdBoundReconnect(t, dialled, "refused 127.0.0.1 on attempts") {
+				f.refused++
+				return errors.New("the door refused the reconnect under its attempt bound")
 			}
+			f.admitted++
 			return nil
 		}
 	}
 	return f
+}
+
+// flapDown, flapHeld and flapWindow are the door arms' cycle. flapHeld is two
+// seconds because that is a whole segment of media on this grid, which is the
+// most a reconnect can carry and still stay well inside the 5 s
+// filler.hysteresis — the default, which the scenario does not set — that
+// flapWindow is.
+// udpFlapDegradedAllowance is how many times the UDP arms' flap may take the
+// channel into DEGRADED: one run of video positions whose head was lost, and a
+// second when the cut's phase drifts across a boundary and lets one position
+// complete in between.
+const udpFlapDegradedAllowance = 2
+
+const (
+	flapDown   = 500 * time.Millisecond
+	flapHeld   = 2 * time.Second
+	flapWindow = 5 * time.Second
+)
+
+// holdBoundReconnect waits for the node to bind a reconnect made at `since`
+// and then leaves it flapHeld of media, or, when refusal is not empty and the
+// node logs it first, reports the reconnect refused and waits flapHeld anyway
+// so a refused cycle keeps the flap's pace.
+func (r *matrixRun) holdBoundReconnect(t *testing.T, since time.Time, refusal string) (refused bool) {
+	t.Helper()
+	r.WaitFor(10*time.Second, "the node to bind or refuse the flap's reconnect",
+		func() (bool, string, error) {
+			if refusal != "" {
+				if _, refused = firstNodeLineAfter(t, r.Harness, refusal, since); refused {
+					return true, "", nil
+				}
+			}
+			_, bound := firstNodeLineAfter(t, r.Harness, "bound the input", since)
+			return bound, "", nil
+		})
+	time.Sleep(flapHeld)
+	return refused
 }
 
 // TestAColdStartedChannelServesSlateAndAdoptsItsEncoderOnEveryTransport is the
