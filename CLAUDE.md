@@ -6,13 +6,17 @@
 
 Read `CONTEXT.md` and `REQUIREMENTS.md` before making changes.
 
+@AGENTS.md
+
 ## Testing
 
 Always run checks before committing:
 
 - `make test` — unit tests
 - `make check` — the per-commit gate: `build test lint vet-tags api-deps api-freeze
-  silence-check conventions conformance-verdict-check tsfeed-check alerts-test` (Makefile:204)
+  silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check
+  alerts-test` (Makefile:204). `doc-refs` needs the network and both remotes
+- `python3 hack/prbody/prbody.py body.md` — run on a PR body before `gh pr create`
 - `make live` — **not in `check`**, and the only thing that runs the live suite. A green
   `check` has hidden a red `live` twice in this repository's history: for nine tasks once,
   and again in epic #238, where one of thirty-one applied simplifications was a behavioural

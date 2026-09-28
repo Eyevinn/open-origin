@@ -196,12 +196,12 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check alerts-test handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags drift-soak conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
-## the convention greps, the conformance-verdict tests and the alert-rule tests —
-## the one command CI runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions conformance-verdict-check tsfeed-check alerts-test
+## the convention greps, the doc-reference check, the PR-body and
+## conformance-verdict tests and the alert-rule tests — the one command CI runs
+check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -246,8 +246,11 @@ cover:
 ## github.com/abema/go-mp4 is never imported, five third-party libraries are
 ## imported only by the packages that wrap them, and the two credential comparisons
 ## — the control plane's in internal/monitor/auth.go and the contribution
-## stream key's in internal/ingest/ertmp.go — stay constant-time (MON-10, SEC-1).
-## Each is a grep; the property is the contract.
+## stream key's in internal/ingest/ertmp.go — stay constant-time (MON-10, SEC-1),
+## and docs/architecture.md's build-unit table has a row for every package under
+## internal/ and no row for one that is gone (#399: the doc restated a list and
+## the list moved; PR #402 made it point at the source, and this holds the one
+## list it still has to keep). Each is a grep; the property is the contract.
 ##
 ## The go-mp4 rule is here and not in api-deps because api-deps cannot see it.
 ## api-deps reads `go list -deps ./pkg/api` and nothing else, and go-mp4 is not
@@ -443,7 +446,37 @@ conventions:
 		echo "these IDs are declared in REQUIREMENTS.md and appear in no .go or .cue file (#260)."; \
 		echo "Add them to its 'Requirement IDs with no code anchor' block, one line per family:"; \
 		echo "$$unlisted"; fail=1; }; \
+	pkgs=$$(for d in internal/*/; do ls "$$d"*.go >/dev/null 2>&1 && basename "$$d"; done | sort); \
+	units=$$(grep -E '^\| `internal/' docs/architecture.md | cut -d'|' -f2 | grep -oE '`[^`]+`' \
+		| tr -d '`' | sed 's|^internal/||' | sort -u); \
+	unrowed=$$(printf '%s\n' "$$pkgs" | grep -vxF "$$units" | grep -v '^$$' || true); \
+	[ -z "$$unrowed" ] || { \
+		echo "docs/architecture.md's build-unit table (Code organisation) has no row for these packages under internal/."; \
+		echo "Add one saying what each implements and depends on:"; \
+		echo "$$unrowed"; fail=1; }; \
+	gone=$$(printf '%s\n' "$$units" | grep -vxF "$$pkgs" | grep -v '^$$' || true); \
+	[ -z "$$gone" ] || { \
+		echo "docs/architecture.md's build-unit table names packages internal/ no longer has; strike their rows:"; \
+		echo "$$gone"; fail=1; }; \
 	exit $$fail
+
+## doc-refs: every commit, branch and tag a tracked Markdown file cites is
+## reachable from a ref on origin or upstream, and a record's dead one is named in
+## docs/internal/README.md's dead-reference table (hack/docrefs/docrefs.py says
+## why each half). The one target here that needs the network: it fetches both
+## remotes' branch, tag and pull-request heads into a namespace of its own and
+## deletes it after. Skipped, saying so, from a `git archive` copy and under
+## GitHub Actions, whose shallow checkout resolves nothing and which cannot read
+## the private upstream.
+doc-refs:
+	python3 -m unittest discover -s hack/docrefs -p 'test_*.py'
+	python3 hack/docrefs/docrefs.py
+
+## prbody-check: the PR-body script's tests, against PR #211's body as it merged
+## and two current ones. The script itself runs on a body before `gh pr create`
+## (hack/prbody/prbody.py says how); a PR does not exist when `check` runs.
+prbody-check:
+	python3 -m unittest discover -s hack/prbody -p 'test_*.py'
 
 ## conformance-verdict-check: the fail-closed Apple and DASH-IF report parsers'
 ## stdlib tests, plus the gate that every committed MPD golden has a recorded

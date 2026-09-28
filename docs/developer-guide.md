@@ -307,16 +307,22 @@ against a feature list.
 ## 4. The gates, and what to run when
 
 `make check` is the only build path — CI runs it and holds no knowledge you don't have locally. It
-is hermetic: build, `go test ./...`, `go vet` + pinned `golangci-lint`, the two `pkg/api` gates,
-`internal/slate`'s silence-frame check (`silence-check`), the convention greps (`conventions`),
-the Python verdict-parser and tsfeed tests, and the alert-rule evaluation (`alerts-test`: promtool,
-built once per user from the Prometheus module the Makefile pins). Everything else is an explicit
-lane. The decision table:
+is hermetic but for one target: build, `go test ./...`, `go vet` + pinned `golangci-lint`, the two
+`pkg/api` gates, `internal/slate`'s silence-frame check (`silence-check`), the convention greps
+(`conventions`, which include a row in `docs/architecture.md`'s build-unit table for every package
+under `internal/`), the Python PR-body, verdict-parser and tsfeed tests, and the alert-rule
+evaluation (`alerts-test`: promtool, built once per user from the Prometheus module the Makefile
+pins). The exception is `doc-refs`, which fetches both remotes' refs to prove that every commit,
+branch and tag a Markdown file cites is still served by one; from a `git archive` copy and under
+GitHub Actions it says it skipped. Everything else is an explicit lane. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
 | anything at all | `make check` | CI, identically |
 | `pkg/api` | `make generate` then `make check` | `api-freeze` (stale table), `api-deps` (imports) |
+| added or removed a package under `internal/` | a row in `docs/architecture.md`'s build-unit table, then `make check` | `conventions` |
+| a doc that cites a commit, branch or tag | `make doc-refs`; a record's dead reference gets a row in `docs/internal/README.md`'s dead-reference table, never an edit to the record | `doc-refs`, in `make check`, in a checkout and not in CI |
+| a pull request's body | `python3 hack/prbody/prbody.py body.md` before `gh pr create --body-file body.md` | nothing yet: a PR does not exist when `make check` runs, and CI is off until the Actions quota resets |
 | a golden's expected bytes | `make golden PKG=./internal/<pkg> RUN=<Test>`, review the diff | the golden diff in `make check` |
 | box/fragment layout in `packager` | `make oracle-check` (needs Docker) | oracle drift vs GPAC + Shaka — nightly, or a reviewer |
 | the committed captures' derivation (`internal/channel/gen.go`) | `make fixtures` + `make fixtures-check` (needs ffmpeg) | `fixtures-check`, manual cadence |
@@ -1491,8 +1497,11 @@ rule's `runbook_url` annotation points at a heading, and `internal/monitor/alert
 - **`REQUIREMENTS.md`** takes a paragraph only when it changes what is in scope or at what priority.
   Note that `make conventions` gates its `BEGIN UNBUILT` block against the tree in both directions
   (#260), so citing a requirement ID in a new `.go` or `.cue` file is a documentation change too.
-- **`CLAUDE.md`** takes nothing. It is 23 lines of pointers, read in full every session, and its
-  value is that length.
+- **`CLAUDE.md`** takes nothing. It is about thirty lines of pointers, read in full every session,
+  and its value is that length. It imports `AGENTS.md`.
+- **`AGENTS.md`** takes a paragraph only when it is an operating rule an agent has tripped in the
+  last month and no other document states: one sentence and the harvest row that argues for it.
+  A rule that needs an argument goes here in the guide, and `AGENTS.md` points at it.
 
 ### 9.6 Adding a document
 

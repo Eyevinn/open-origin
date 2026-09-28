@@ -12,7 +12,7 @@ there and not here has not been built.
 
 ## Scope
 
-- Mode: update. The previous pass read the tree at `1d94ffa` (2026-09-15); this pass reads it at
+- Mode: update. The previous pass read the tree at `1095a35` (2026-09-15); this pass reads it at
   `75247a6` (2026-09-22), which is the commit that first tracked this file. 385 paths changed
   between them.
 - Tailoring: one binary, one team, but the system's substance is runtime behaviour (per-channel
