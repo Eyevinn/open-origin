@@ -85,10 +85,13 @@ Inside that scope, the pipeline is real and verified.
     ms alternately, so the grid rate is fitted over a window rather than read off two steps. An
     input may leave out its own `streamKeyRef` when `listeners.rtmp.streamKeyRef` sets one key for
     the whole door; an input with neither is refused at load. AV1 and VP9 are refused by name at
-    this door. **E-AC-3 cannot arrive here at all**: the RTMP library this build uses carries AC-3
-    and no E-AC-3, so contribute E-AC-3 over SRT, UDP, RTP or CMAF-Ingest. **One video and one audio
-    stream per publish**: Enhanced RTMP multitrack is not built, and a publish offering a second
-    stream of either kind is dropped and counted under `reason="tracks"`. A second publisher with
+    this door, as `unsupported-codec`: at connect when the publisher lists its codecs in
+    `fourCcList`, and otherwise on air once its sequence headers arrive — ffmpeg publishing over
+    flv declares none, so its publish is refused on air. **E-AC-3 cannot arrive here at all**: the
+    RTMP library this build uses carries AC-3 and no E-AC-3, so contribute E-AC-3 over SRT, UDP, RTP
+    or CMAF-Ingest. **One video and one audio stream per publish**: Enhanced RTMP multitrack is not
+    built, and a publish offering a second stream of either kind is dropped and counted under
+    `reason="tracks"`. A second publisher with
     the same key is refused by default (`republish: "refuse"` on the input), so a stolen key cannot
     take a live channel off air; `republish: "replace"` hands the channel to the newcomer, for
     switching encoders by hand. A publisher that stops sending without disconnecting — an encoder
@@ -227,7 +230,9 @@ Inside that scope, the pipeline is real and verified.
   either set or did not, and no tagged hi264 release builds one — `GeneratePicTimingSEI` is on
   untagged `main` only. On an AVC channel the `No input HH:MM:SS` overlay is still the only clock.
 - **No AV1 or VP9 ingest.** Both are refused by name at the eRTMP door rather than admitted into a
-  pipeline that cannot package them — the same 2026-09-09 decision that deferred AV1 slate.
+  pipeline that cannot package them, by the same 2026-09-09 decision that deferred AV1 slate: at
+  connect for a publisher that declares them in `fourCcList`, and on air at its sequence headers for
+  one that declares nothing, as ffmpeg over flv does.
 - **No SMPTE 2022-1/-7 FEC and no hot/hot hitless merge** (ING-7). Input redundancy is
   hot/**standby** only: the standby is connected and metered, and a failover is a switch rather than
   a merge of two streams into one. No DRM/encryption (M4). No ad insertion (SCTE-35

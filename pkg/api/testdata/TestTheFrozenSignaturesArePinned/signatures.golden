@@ -1,0 +1,268 @@
+type IngestSource interface
+	Start(context.Context) (<-chan MediaUnit, error)
+	Events() <-chan SourceEvent
+	Describe() SourceInfo
+	Close() error
+
+type SourceEventKind string
+
+type SourceEvent struct
+	Kind SourceEventKind
+	At time.Time
+	Detail string
+	Err error
+
+type SourceInfo struct
+	Transport string
+	Endpoint string
+	Tracks []TrackID
+	TimelineInherited bool
+
+type Window struct
+	From time.Time
+	To time.Time
+	RebaseToZero bool
+
+type ManifestInput struct
+	Grid GridConfig
+	Inits map[TrackID]InitRef
+	Events []TimelineEvent
+	PackagedThrough map[TrackID]int64
+	RetainedFrom map[TrackID]int64
+	MeasuredPeak map[TrackID]int
+	MeasuredAverage map[TrackID]int
+	Window Window
+	Protocol Protocol
+	NowMS int64
+
+type RendererFunc func(ManifestInput) ([]byte, string, error)
+
+type ChannelID string
+
+type ConfigID uint64
+
+type TrackID string
+
+type TrackRef struct
+	Channel ChannelID
+	ConfigID ConfigID
+	Track TrackID
+
+type CodecID string
+
+type ParamSets struct
+	Codec CodecID `json:"codec"`
+	Records [][]byte `json:"records"`
+
+type MediaUnit struct
+	TrackID TrackID
+	Payload []byte
+	PTS int64
+	DTS int64
+	ArrivalTS time.Time
+	RandomAccess bool
+	Discontinuity bool
+	ParamSets *ParamSets
+
+type Protocol string
+
+type IntervalBoundary struct
+	IntervalID IntervalID
+	Anchor TimingAnchor
+	Reason IntervalReason
+	At time.Time
+
+type OutputWriter interface
+	WriteInit(TrackID, int, []byte) error
+	BeginSegment(TrackID, int64) (SegmentWriter, error)
+	StartInterval(IntervalBoundary) error
+	RemoveSegment(TrackID, int64) error
+	Manifest(Protocol, int64) ([]byte, string, error)
+	Close() error
+
+type SegmentWriter interface
+	Append([]byte) error
+	Complete() error
+
+type SlateTarget struct
+	Track TrackID
+	Timescale int64
+	Grid GridConfig
+	ParamSets ParamSets
+
+type SlateSpan struct
+	FirstSegment int64
+	Segments int64
+	Elapsed time.Duration
+
+type SlateGenerator interface
+	Supports(SlateTarget) bool
+	Generate(SlateTarget, SlateSpan) ([]MediaUnit, error)
+
+type Term uint64
+
+type WriteScope struct
+	Channel ChannelID
+	ConfigID ConfigID
+	Term Term
+
+type SegmentStore interface
+	OpenWrite(context.Context, WriteScope) (SegmentWriteSession, error)
+	Read(TrackRef, int64) (io.ReaderAt, int64, error)
+	ReadInit(TrackRef, int) ([]byte, error)
+	RetainedFrom(ChannelID, ConfigID) map[TrackID]int64
+
+type SegmentWriteSession interface
+	PutInit(TrackID, int, []byte) error
+	AppendChunk(TrackID, int64, []byte) error
+	CompleteSegment(TrackID, int64) error
+	RemoveSegment(TrackID, int64) error
+	Close() error
+
+type IntervalID uint64
+
+type ProgrammeID string
+
+type ChannelState string
+
+type IntervalReason string
+
+type ConcealPolicy string
+
+type Rational struct
+	Num int64 `json:"num"`
+	Den int64 `json:"den"`
+
+type GridConfig struct
+	SegmentDuration int64 `json:"segmentDuration"`
+	Timescale int64 `json:"timescale"`
+	FrameRate Rational `json:"frameRate"`
+	AvailabilityStart time.Time `json:"availabilityStart"`
+
+type InitRef struct
+	Track TrackID `json:"track"`
+	Version int `json:"version"`
+	ParamSets ParamSets `json:"paramSets"`
+	Bandwidth int `json:"bandwidth,omitempty"`
+	Language string `json:"language,omitempty"`
+
+type ClassificationPolicy struct
+	DriftTolerance time.Duration `json:"driftTolerance"`
+	Debounce int `json:"debounce"`
+	InbandParamSets bool `json:"inbandParamSets,omitempty"`
+
+type TimingAnchor struct
+	PTS int64 `json:"pts"`
+	At time.Time `json:"at"`
+
+type EventType string
+
+type EventKind string
+
+type TimelineEvent interface
+	Type() EventType
+	At() time.Time
+	isTimelineEvent()
+
+type ConfigurationOpened struct
+	ConfigID ConfigID `json:"configID"`
+	Grid GridConfig `json:"grid"`
+	Tracks []TrackID `json:"tracks"`
+	Inits []InitRef `json:"inits"`
+	Classification ClassificationPolicy `json:"classification"`
+	Opened time.Time `json:"opened"`
+	func (ConfigurationOpened) At() time.Time
+	func (ConfigurationOpened) Type() EventType
+	func (ConfigurationOpened) isTimelineEvent()
+
+type IntervalOpened struct
+	ConfigID ConfigID `json:"configID"`
+	IntervalID IntervalID `json:"intervalID"`
+	Anchor TimingAnchor `json:"anchor"`
+	Opened time.Time `json:"opened"`
+	func (IntervalOpened) At() time.Time
+	func (IntervalOpened) Type() EventType
+	func (IntervalOpened) isTimelineEvent()
+
+type IntervalClosed struct
+	ConfigID ConfigID `json:"configID"`
+	IntervalID IntervalID `json:"intervalID"`
+	Reason IntervalReason `json:"reason"`
+	Closed time.Time `json:"closed"`
+	func (IntervalClosed) At() time.Time
+	func (IntervalClosed) Type() EventType
+	func (IntervalClosed) isTimelineEvent()
+
+type FillerOpened struct
+	ConfigID ConfigID `json:"configID"`
+	From time.Time `json:"from"`
+	func (FillerOpened) At() time.Time
+	func (FillerOpened) Type() EventType
+	func (FillerOpened) isTimelineEvent()
+
+type FillerClosed struct
+	ConfigID ConfigID `json:"configID"`
+	To time.Time `json:"to"`
+	func (FillerClosed) At() time.Time
+	func (FillerClosed) Type() EventType
+	func (FillerClosed) isTimelineEvent()
+
+type ProgrammeEntry struct
+	ProgrammeID ProgrammeID `json:"programmeID"`
+	From time.Time `json:"from"`
+	To time.Time `json:"to"`
+	Title string `json:"title"`
+	func (ProgrammeEntry) At() time.Time
+	func (ProgrammeEntry) Type() EventType
+	func (ProgrammeEntry) isTimelineEvent()
+
+type StateChange struct
+	ChannelID ChannelID `json:"channelID"`
+	State ChannelState `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	Changed time.Time `json:"changed"`
+	func (StateChange) At() time.Time
+	func (StateChange) Type() EventType
+	func (StateChange) isTimelineEvent()
+
+type SegmentsMissing struct
+	ConfigID ConfigID `json:"configID"`
+	Track TrackID `json:"track"`
+	From int64 `json:"from"`
+	To int64 `json:"to"`
+	Detected time.Time `json:"detected"`
+	func (SegmentsMissing) At() time.Time
+	func (SegmentsMissing) Type() EventType
+	func (SegmentsMissing) isTimelineEvent()
+
+type SegmentConcealed struct
+	ConfigID ConfigID `json:"configID"`
+	Track TrackID `json:"track"`
+	Position int64 `json:"position"`
+	Policy ConcealPolicy `json:"policy"`
+	Shortfall time.Duration `json:"shortfall"`
+	Concealed time.Time `json:"concealed"`
+	func (SegmentConcealed) At() time.Time
+	func (SegmentConcealed) Type() EventType
+	func (SegmentConcealed) isTimelineEvent()
+
+type Timeline interface
+	OpenAppend(context.Context, WriteScope) (TimelineAppender, error)
+	PublishPackaged(WriteScope, TrackID, int64) error
+	PublishBitrate(WriteScope, TrackID, int, int) error
+
+type TimelineAppender interface
+	Append(TimelineEvent) error
+	Close() error
+
+type TimingLock struct
+	ConfigID ConfigID
+	Grid GridConfig
+	Tracks []TrackID
+	Inits []InitRef
+	Classification ClassificationPolicy
+	IntervalID IntervalID
+	Anchor TimingAnchor
+	At time.Time
+	func (TimingLock) HasInterval() bool
+

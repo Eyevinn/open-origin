@@ -233,9 +233,11 @@ func (g *Generator) prepare(target api.SlateTarget) (backend, error) {
 		// release (GEN-9, docs/internal/reuse-risks.md); AC-4 is detect-and-alarm
 		// this milestone by decision rather than by omission, with no encoder on
 		// any build host and no capture obtainable to hold a backend to. Either
-		// one is a new arm above and no change anywhere else, and a deployment
-		// that needs one before then falls back to the subprocess backend
-		// (TRANS-2), which is also a new arm above.
+		// one is a new arm above and no change anywhere else. Nothing stands in
+		// for either meanwhile: the ffmpeg subprocess backend (TRANS-2) that was
+		// to be the fallback was deferred past M3 with AV1 slate, so it is not
+		// built (docs/runbook.md, "Transcode subprocess crash-loop"), and a
+		// track in either codec is not filled.
 		//
 		// What does *not* reach here is a stream one of the arms above knows the
 		// codec of and cannot fill: an interlaced ladder, a picture whose

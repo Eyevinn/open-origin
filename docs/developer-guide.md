@@ -307,14 +307,15 @@ against a feature list.
 ## 4. The gates, and what to run when
 
 `make check` is the only build path — CI runs it and holds no knowledge you don't have locally. It
-is hermetic but for one target: build, `go test ./...`, `go vet` + pinned `golangci-lint`, the two
-`pkg/api` gates, `internal/slate`'s silence-frame check (`silence-check`), the convention greps
-(`conventions`, which include a row in `docs/architecture.md`'s build-unit table for every package
-under `internal/`), the Python PR-body, verdict-parser and tsfeed tests, and the alert-rule
-evaluation (`alerts-test`: promtool, built once per user from the Prometheus module the Makefile
-pins). The exception is `doc-refs`, which fetches both remotes' refs to prove that every commit,
-branch and tag a Markdown file cites is still served by one; from a `git archive` copy and under
-GitHub Actions it says it skipped. Everything else is an explicit lane. The decision table:
+is hermetic but for one target and one first run: build, `go test ./...`, `go vet` + pinned
+`golangci-lint`, the two `pkg/api` gates, `internal/slate`'s silence-frame check (`silence-check`),
+the convention greps (`conventions`, which include a row in `docs/architecture.md`'s build-unit
+table for every package under `internal/`), the Python PR-body, verdict-parser and tsfeed tests,
+and the alert-rule evaluation (`alerts-test`: promtool, built once per user from the Prometheus
+module the Makefile pins, which that first build downloads). The exception is `doc-refs`, which
+fetches both remotes' refs to prove that every commit, branch and tag a Markdown file cites is still
+served by one; from a `git archive` copy and under GitHub Actions it says it skipped. Everything
+else is an explicit lane. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
@@ -484,13 +485,15 @@ defects. Before committing a fixture, answer six questions:
   loses frames *inside* a position, so a hole that ran from one position into the next had no
   fixture at all, and the packager stretched a picture across it to the grid boundary.
 
-An adversarial property a fixture proves gets a `// Fixture claim: <id>.` marker on the proving
-test (`# Fixture claim:` in Python) — fifteen in the tree today, enumerated by
-`grep -rn 'Fixture claim:'`. The claim-to-capture-to-incident table is
-`docs/internal/ffmpeg-references.md`'s fixture diversity matrix, and the gate holds the two against
-each other in both directions: a marker with no row is a claim nobody reviews, a row with no marker
-is a claim nobody proves, and a row naming a test that no longer exists is a claim whose owner was
-renamed out from under it.
+An adversarial property a fixture proves gets a `// Fixture claim: <id>.` marker on the proving test
+(`# Fixture claim:` in Python), enumerated by `grep -rn 'Fixture claim:'`. The
+claim-to-capture-to-incident table is `docs/internal/ffmpeg-references.md`'s fixture diversity
+matrix, and the gate holds the two against each other in both directions: a marker with no row is a
+claim nobody reviews, a row with no marker is a claim nobody proves, and a row naming a test that no
+longer exists is a claim whose owner was renamed out from under it. A third check,
+`TestEveryCommittedCaptureCarriesAFixtureClaim`, holds each committed `testdata/*.ts` capture to a
+row that names it, so a capture cannot land without its claim; the baseline
+`internal/channel/testdata/capture.ts` is exempt, having no shape of its own (#428).
 
 **Assert the kind, not the configuration** (*review*). A scenario that matches on a configured
 value measures nothing the day the value's default moves, and reads its own silence as its finding

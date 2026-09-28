@@ -14,6 +14,7 @@ import (
 
 	"cuelang.org/go/cue/cuecontext"
 	cueyaml "cuelang.org/go/encoding/yaml"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
@@ -206,7 +207,7 @@ func resolveFamily(name string, exported map[string]bool) string {
 	return name
 }
 
-// exportedMetricNames builds the registry the control listener would build and
+// exportedFamilies builds the registry the control listener would build and
 // drives the whole reporting surface, so that a series which is absent until its
 // first occurrence — freshness, filled, refused, evictions, packs — is present
 // here. That absence rule is deliberate in collectors.go and it means an empty
@@ -224,7 +225,7 @@ func resolveFamily(name string, exported map[string]bool) string {
 // failure one surface over. A method added next month is driven by the same loop
 // as the ones already here, and one whose argument this helper cannot make is a
 // hard failure rather than a silent omission.
-func exportedMetricNames(t *testing.T) map[string]bool {
+func exportedFamilies(t *testing.T) []*dto.MetricFamily {
 	t.Helper()
 
 	clock := timing.NewScriptedClock(healthEpoch)
@@ -309,16 +310,22 @@ func exportedMetricNames(t *testing.T) map[string]bool {
 	if err != nil {
 		t.Fatalf("gathering the registry: %v", err)
 	}
+	return families
+}
+
+// exportedMetricNames is the name of every family exportedFamilies gathers.
+func exportedMetricNames(t *testing.T) map[string]bool {
+	t.Helper()
 
 	names := map[string]bool{}
-	for _, family := range families {
+	for _, family := range exportedFamilies(t) {
 		names[family.GetName()] = true
 	}
 	return names
 }
 
 // assertEveryCollectorIsRegistered fails if *Metrics exposes a registration
-// method that exportedMetricNames above does not call. It reads the method set
+// method that exportedFamilies above does not call. It reads the method set
 // off the type, so the thing being checked is the helper and not this list.
 func assertEveryCollectorIsRegistered(t *testing.T, metrics *Metrics, called ...string) {
 	t.Helper()
@@ -332,7 +339,7 @@ func assertEveryCollectorIsRegistered(t *testing.T, metrics *Metrics, called ...
 		// Registry is the accessor and not a registration; it is the one
 		// exported name on this type that the prefix catches by accident.
 		if name := typ.Method(i).Name; strings.HasPrefix(name, "Register") && name != "Registry" && !set[name] {
-			t.Errorf("%s registers a collector and exportedMetricNames does not call it, so every "+
+			t.Errorf("%s registers a collector and exportedFamilies does not call it, so every "+
 				"family it exports is invisible to both directions of this file (#67, #255).\n"+
 				"Call it there and name it here.", name)
 		}

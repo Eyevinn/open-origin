@@ -449,6 +449,17 @@ three-hour run is clean on every gate but the window. Decided in the Makefile's
 
 #### Where the build departs from an NFR
 
+**NFR-5.** The m3-node-at-scale PRD holds the soak sampler to this
+requirement: certificate expiry, the graceful-stop bound "and the soak sampler
+read injected clocks where they live in-process". The sampler does not live in
+the process. It is `hack/tsfeed/sample.py`, a Python script that scrapes the
+node's `/metrics` from outside, and it times its run and every row with the OS
+monotonic clock (`time.monotonic()`, `hack/tsfeed/sample.py:71,85`). Nothing
+injects that clock, so a soak's `t` column is the host's time and a test cannot
+script it. Decided in `sample.py`. This note is gap 7 of the M3 re-grade's
+triage (`docs/internal/audit/requirements-m3-regrade-2026-09-28.md` section 8,
+2026-09-28), which recorded the deviation and left the sampler as it is.
+
 **NFR-10.** The requirement asks for volatile APIs wrapped behind internal
 adapters. mp4ff is pinned and version-locked by go.mod rather than vendored, and
 it is not behind one adapter: seven internal packages import it directly —
@@ -458,6 +469,31 @@ it is not behind one adapter: seven internal packages import it directly —
 boundary, so each importer is its own adapter and an mp4ff bump reaches no
 exported signature. Stated in `docs/developer-guide.md` section 1 (the
 `internal/packager` and `internal/paramsets` entries).
+
+#### Where the build departs from an M3 PRD clause with no ID
+
+Two clauses in the M3 PRDs' non-functional lists name no requirement ID, so no
+row above is where a reader looks for them. The notes take the same shape: what
+the clause says, what is built, and where that is decided. The clause is left
+as written. Both come from the same triage as the NFR-5 note.
+
+**m3-node-at-scale, "Conventions".** The clause says a red `make conventions`
+still hides later targets, "so the #65 gate is a separate check that names its
+file". The gate is not a separate check. Its constant-time rules, on
+`ertmpDoor.routeForKey` in `internal/ingest/ertmp.go` and on `Auth.Verify` in
+`internal/monitor/auth.go`, are part of the `conventions` target
+(`Makefile:420-447`). Each rule names its file when it fails. But `make check`
+stops at the first red target, so a red target before `conventions` means
+these rules never run. Decided in the Makefile's `conventions` target.
+
+**m3-codecs-hdr, "Gate coverage".** The clause says `make check` stays
+hermetic. Two of its targets use the network. `doc-refs` fetches both remotes'
+refs to prove that every commit, branch and tag a Markdown file cites is still
+served, and says it skipped in a `git archive` copy and under GitHub Actions.
+`alerts-test` builds promtool once per user from the pinned Prometheus module,
+and that first build downloads the module. Stated for a contributor in
+`docs/developer-guide.md` section 4 (lines 294-303). Decided in the Makefile's
+`doc-refs` and `alerts-test` targets.
 
 ---
 
@@ -690,6 +726,6 @@ OUT-5, OUT-9
 PKG-8
 SUB-1, SUB-2, SUB-3, SUB-4, SUB-5, SUB-6, SUB-8
 TIME-7
-TRANS-3, TRANS-4
+TRANS-1, TRANS-3, TRANS-4
 ```
 <!-- END UNBUILT -->

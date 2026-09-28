@@ -59,17 +59,15 @@
 // snapshot, because interface-freeze.md is regenerated from these very
 // comments and a renamed type moves both sides of that comparison together.
 //
-// A provisional type carries:
+// The marker does not hold the shape by itself, so the shape is pinned too:
+// every frozen type's fields with their types, its interface methods and the
+// methods declared on it are compared with
+// testdata/TestTheFrozenSignaturesArePinned/signatures.golden, and a deliberate
+// change regenerates that file in the same commit (`make golden PKG=./pkg/api
+// RUN=TestTheFrozenSignaturesArePinned`).
 //
-//	Stability: provisional
-//
-//	Refactor budget: TRANS milestone — the byte/raw-frame boundary for
-//	subprocess backends is unresolved until a real backend exists (TRANS-1).
-//
-// Provisional means visible, compilable, and honestly marked: downstream code
-// may reference it, and changing it later is planned work rather than a broken
-// promise. The "Refactor budget:" paragraph must name the milestone that will
-// settle it.
+// Frozen is the only value. A type whose shape is still moving does not belong
+// in pkg/api, and freeze_test.go refuses any other marker.
 //
 // Governed by: NFR-11, NFR-10, MEDIA-1, ING-8, OUT-4, ARC-1, ARC-3; ADR-0001,
 // ADR-0004.

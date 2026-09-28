@@ -29,9 +29,11 @@ grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 > is an anchor a second node fed the same bytes reproduces exactly. All three are node-level
 > **doors** rather than per-channel ports, and all three are behind one shared limiter with three
 > bounds an operator sets. The two that carry a declared codec refuse one they cannot package at the
-> door rather than mid-channel: AV1 and VP9 by name over Enhanced RTMP, an init segment with no
-> packageable track over CMAF-Ingest. SRT carries a transport stream, so its codecs are the demux's
-> business and not the door's.
+> door, before a track is bound: an init segment with no packageable track over CMAF-Ingest, and
+> AV1 and VP9 by name over Enhanced RTMP — at connect when the publisher lists its codecs in
+> `fourCcList`, and otherwise on air once its sequence headers arrive, which is where an ffmpeg
+> publish over flv, declaring none, is refused. SRT carries a transport stream, so its codecs are
+> the demux's business and not the door's.
 > Beside them: hot/standby input redundancy on any transport, a frame rate fitted over a window
 > rather than read off two steps (which is what a 29.97 fps millisecond-timestamped publisher needs),
 > a clock-skew correction with a drift alarm argued from its own slope, HDR signalling, and
@@ -256,8 +258,9 @@ handshake to refuse and no connection to hold.
 
 **ABR without transcoding.** N pre-encoded renditions of one piece of content — optionally arriving as
 *separate* input streams — are packaged into one coherent ladder. Cross-rendition GOP/IDR/timestamp
-alignment is *verified* at ingest and alarmed on mismatch. Transcoding exists only as an optional,
-supervised subprocess plugin, never as the path to ABR.
+alignment is *verified* at ingest and alarmed on mismatch. No transcoder is built: the ladder is
+packaged, never generated here. An optional, supervised subprocess transcoder (TRANS-1/2) is
+Milestone 9's, and nothing in this build runs one.
 
 **Unified DASH + HLS from one segment set**, including LL-DASH and LL-HLS parts, multi-audio and
 multi-language, HDR/colour signaling, tiled-JPEG thumbnails and trick-play, teletext and DVB-sub

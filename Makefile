@@ -283,6 +283,14 @@ cover:
 ## purpose, in which case the list below and the PRD's sentence move with it
 ## (#368; the M3 close-out audit, gap 11).
 ##
+## The colour-box rule is that rule one file narrower, because mp4ff is not in
+## it: m3-codecs-hdr FR-7 says the colr, mdcv and clli boxes are written only in
+## internal/packager/init.go. It refuses a non-test file anywhere else naming
+## mp4.ColrBox, mp4.MdcvBox, mp4.ClliBox, CreateMdcvBox or CreateClliBox, read
+## with comments stripped so a comment citing the rule is not a use. Tests are
+## exempt for the reason above: they read the boxes back to assert them, and the
+## clause is about where the product writes them (#428).
+##
 ## The credential rules are here because their property is the one kind a test
 ## cannot see. Swapping subtle.ConstantTimeCompare for bytes.Equal over the same
 ## two digests leaves every test in this repository green — constant time is a
@@ -401,6 +409,14 @@ conventions:
 			echo "Reach it through that package instead; if the boundary moved on purpose, move it in this rule, in the same commit:"; \
 			echo "$$stray"; fail=1; }; \
 	done; \
+	colourboxes='mp4\.(ColrBox|MdcvBox|ClliBox)|Create(Mdcv|Clli)Box'; \
+	colourstray=$$(grep -rlE --include='*.go' --exclude='*_test.go' $(NOT_REPOSITORY_CONTENT) "$$colourboxes" . \
+		| sed 's|^\./||' | grep -vx 'internal/packager/init.go' \
+		| while read -r f; do sed 's|//.*||' "$$f" | grep -nE "$$colourboxes" | sed "s|^|$$f:|"; done || true); \
+	[ -z "$$colourstray" ] || { \
+		echo "mp4ff's colour boxes are written only in internal/packager/init.go (m3-codecs-hdr FR-7, NFR-10's mux boundary)."; \
+		echo "Build them there from the integers internal/paramsets reads; these non-test lines name them elsewhere:"; \
+		echo "$$colourstray"; fail=1; }; \
 	keyguard=internal/ingest/ertmp.go; \
 	keycode=$$(sed 's|//.*||' $$keyguard); \
 	keyfn=$$(printf '%s\n' "$$keycode" | awk '/^func \(d \*ertmpDoor\) routeForKey\(/,/^}/'); \
