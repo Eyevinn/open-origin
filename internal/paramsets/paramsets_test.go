@@ -496,6 +496,45 @@ var (
 	testBT709PPS = []byte{0x68, 0xCE, 0x0F, 0xC8}
 )
 
+// The two sets above share an accident with every other colour this tree had
+// described: primaries equal to matrix (9/16/9, 1/1/1). A reader that put
+// matrix_coeffs where colour_primaries belongs returns the same Colour for both,
+// and a mutation probe that did exactly that on the HEVC arm passed every test
+// (C3, #366). The HDR set is limited range as well, so the HEVC arm's range was
+// never read true either (C2).
+//
+// These two are the committed captures #366 added to break both accidents,
+// copied out of the demuxed epochs of internal/demux/testdata's
+// capture-avc-bt601-matrix.ts and capture-hevc-full-range.ts (the commands are
+// in docs/internal/ffmpeg-references.md, "The two colour captures"):
+//
+//	testAVCBT601MatrixSPS  x264  1 / 1 / 6   limited
+//	testHEVCFullRangeSPS   x265  1 / 13 / 6  full
+//
+// The HEVC one names three different numbers, so a transposition of any two of
+// them is a different Colour; the AVC one gives that reader's arm its first
+// primaries that are not its matrix.
+var (
+	testAVCBT601MatrixSPS = []byte{
+		0x67, 0x64, 0x00, 0x1E, 0xAC, 0xB4, 0x05, 0x01, 0x7F, 0xCB, 0x80, 0xB5,
+		0x01, 0x01, 0x06, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x0C,
+		0x83, 0xC5, 0x8B, 0xA8,
+	}
+	testAVCBT601MatrixPPS = []byte{0x68, 0xEF, 0x3C, 0xB0}
+
+	testHEVCFullRangeVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x3F, 0x95, 0x94, 0x09,
+	}
+	testHEVCFullRangeSPS = []byte{
+		0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x3F, 0xA0, 0x05, 0x02, 0x01, 0x71, 0xF2,
+		0xE5, 0x95, 0x95, 0x29, 0x30, 0xBC, 0x05, 0xB8, 0x08, 0x68, 0x30, 0x20,
+		0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+	}
+	testHEVCFullRangePPS = []byte{0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89}
+)
+
 func hevcHDRSets() api.ParamSets {
 	return api.ParamSets{
 		Codec:   api.CodecHEVC,
@@ -573,6 +612,39 @@ func TestTheColourReaderReadsWhatTwoRealEncodersDescribed(t *testing.T) {
 	}
 	if want := (Colour{Primaries: 1, Transfer: 1, Matrix: 1, FullRange: true, Present: true}); rec709 != want {
 		t.Errorf("the BT.709 set reads as %+v, want %+v", rec709, want)
+	}
+}
+
+// TestTheColourReaderKeepsEachCodePointInItsOwnFieldOnBothCodecs is #366's
+// unit half: each arm of VideoColour against a stream whose primaries are not
+// its matrix, and the HEVC arm against a stream that is full range. Probes C2
+// and C3 survived every test until these two sets existed, because no stream
+// before them could tell the right field from its neighbour.
+func TestTheColourReaderKeepsEachCodePointInItsOwnFieldOnBothCodecs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sets api.ParamSets
+		want Colour
+	}{
+		// colorprim=bt709:transfer=bt709:colormatrix=smpte170m, no range asked.
+		"x264 1/1/6 limited": {
+			sets: api.ParamSets{Codec: api.CodecAVC,
+				Records: [][]byte{testAVCBT601MatrixSPS, testAVCBT601MatrixPPS}},
+			want: Colour{Primaries: 1, Transfer: 1, Matrix: 6, Present: true},
+		},
+		// colorprim=bt709:transfer=iec61966-2-1:colormatrix=smpte170m:range=full.
+		"x265 1/13/6 full": {
+			sets: api.ParamSets{Codec: api.CodecHEVC,
+				Records: [][]byte{testHEVCFullRangeVPS, testHEVCFullRangeSPS, testHEVCFullRangePPS}},
+			want: Colour{Primaries: 1, Transfer: 13, Matrix: 6, FullRange: true, Present: true},
+		},
+	} {
+		got, err := VideoColour(tc.sets)
+		if err != nil {
+			t.Fatalf("%s: reading the colour: %v", name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s reads as %+v, want %+v", name, got, tc.want)
+		}
 	}
 }
 

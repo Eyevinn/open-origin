@@ -2,9 +2,11 @@ package output
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -18,7 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caddyserver/certmagic"
+
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 )
 
 // MON-8 (b), asserted against a certificate authority this test makes itself.
@@ -110,6 +115,100 @@ func TestAStaticListenerRefusesAClientThatOffersOnlyTLS11(t *testing.T) {
 	}
 }
 
+// cipherPolicy is MON-8's "cipher policy" half, and the policy is Go's default
+// suites (docs/runbook.md section 10): no listener sets CipherSuites. What a
+// default can quietly unmake is what is pinned, as TLS 1.2 ClientHellos that
+// each offer one suite. The accepted row is the control: without it, a refusal
+// could be a certificate that serves no TLS 1.2 at all. The certificate is RSA,
+// because an ECDSA one refuses an RSA key exchange whatever the policy says.
+var cipherPolicy = []struct {
+	suite    uint16
+	accepted bool
+}{
+	{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, true},
+	{tls.TLS_RSA_WITH_AES_128_GCM_SHA256, false},     // RSA key exchange, out of the defaults since Go 1.22
+	{tls.TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA, false}, // 3DES, out since Go 1.23
+}
+
+// TestAStaticListenerRefusesAClientThatOffersOnlyAnRSAKeyExchange is the
+// policy against a bound static listener.
+func TestAStaticListenerRefusesAClientThatOffersOnlyAnRSAKeyExchange(t *testing.T) {
+	termination, roots := staticTerminationFor(t, rsaKey(t))
+
+	cfg := loopback(t)
+	cfg.Public.TLS = termination
+	listeners := startWith(t, cfg)
+
+	requireCipherPolicy(t, roots, "", func(client *tls.Config) error {
+		conn, err := tls.Dial("tcp", listeners.PublicAddr(), client)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	})
+}
+
+// TestAnACMEListenerHoldsTheSameCipherPolicy: acmeTLSConfig starts from
+// certmagic's *tls.Config rather than from one this package writes, so the
+// policy holds there only while certmagic sets no CipherSuites either. The
+// certificate is seeded into certmagic's cache, as in
+// TestEveryHandshakeRecordsTheExpiryOfTheCertificateItServed, so the handshake
+// runs certmagic's GetCertificate and no directory is needed.
+func TestAnACMEListenerHoldsTheSameCipherPolicy(t *testing.T) {
+	termination, roots := staticTerminationFor(t, rsaKey(t))
+	pair, err := tls.LoadX509KeyPair(termination.Cert, termination.KeyRef.File)
+	if err != nil {
+		t.Fatalf("loading the generated pair: %v", err)
+	}
+	cache := certmagic.NewCache(certmagic.CacheOptions{
+		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return certmagic.NewDefault(), nil },
+	})
+	t.Cleanup(cache.Stop)
+	magic := certmagic.New(cache, certmagic.Config{Storage: &certmagic.FileStorage{Path: t.TempDir()}})
+	if _, err := magic.CacheUnmanagedTLSCertificate(context.Background(), pair, nil); err != nil {
+		t.Fatalf("seeding certmagic's cache: %v", err)
+	}
+	server := acmeTLSConfig("public", magic, monitor.NewMetrics().RegisterTLS())
+
+	requireCipherPolicy(t, roots, "localhost", func(client *tls.Config) error {
+		serverSide, clientSide := net.Pipe()
+		defer func() { _ = clientSide.Close() }()
+		go func() {
+			_ = tls.Server(serverSide, server).Handshake()
+			_ = serverSide.Close()
+		}()
+		return tls.Client(clientSide, client).Handshake()
+	})
+}
+
+// requireCipherPolicy runs every row of cipherPolicy through handshake. A
+// refusal has to be a "remote error", for the TLS 1.1 test's reason: a client
+// that refused locally would pass while proving nothing about the server.
+func requireCipherPolicy(t *testing.T, roots *x509.CertPool, serverName string,
+	handshake func(*tls.Config) error) {
+	t.Helper()
+
+	for _, row := range cipherPolicy {
+		name := tls.CipherSuiteName(row.suite)
+		err := handshake(&tls.Config{
+			RootCAs:      roots,
+			ServerName:   serverName,
+			MinVersion:   tls.VersionTLS12,
+			MaxVersion:   tls.VersionTLS12,
+			CipherSuites: []uint16{row.suite},
+		})
+		switch {
+		case row.accepted && err != nil:
+			t.Errorf("a TLS 1.2 client offering only %s was refused (%v); the control row must handshake", name, err)
+		case !row.accepted && err == nil:
+			t.Errorf("a TLS 1.2 client offering only %s completed a handshake; Go's defaults exclude it, "+
+				"so the listener set CipherSuites or a GODEBUG (tlsrsakex, tls3des) put it back", name)
+		case !row.accepted && !strings.Contains(err.Error(), "remote error"):
+			t.Errorf("the %s handshake failed with %v, which is not a refusal by the server", name, err)
+		}
+	}
+}
+
 // TestAStaticListenerTakesItsKeyFromEitherBranchOfASecretRef is why keyRef is
 // the whole #SecretRef and not the {file: ...} branch alone. The schema's reason
 // is that narrowing it prints the key an operator pasted (see the
@@ -172,6 +271,30 @@ func TestAnUnreadableCertificateFailsTheBindAndHoldsNoPort(t *testing.T) {
 func staticTermination(t *testing.T) (*config.TLSConfig, *x509.CertPool) {
 	t.Helper()
 
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating the leaf key: %v", err)
+	}
+	return staticTerminationFor(t, leafKey)
+}
+
+// rsaKey is a leaf key for the tests that need an RSA certificate.
+func rsaKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating an RSA key: %v", err)
+	}
+	return key
+}
+
+// staticTerminationFor is staticTermination with the leaf key chosen by the
+// caller; the CA stays ECDSA, because what a handshake negotiates depends on
+// the leaf alone.
+func staticTerminationFor(t *testing.T, leafKey crypto.Signer) (*config.TLSConfig, *x509.CertPool) {
+	t.Helper()
+
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generating the CA key: %v", err)
@@ -194,10 +317,6 @@ func staticTermination(t *testing.T) (*config.TLSConfig, *x509.CertPool) {
 		t.Fatalf("parsing the CA certificate: %v", err)
 	}
 
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generating the leaf key: %v", err)
-	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "127.0.0.1"},
@@ -207,7 +326,7 @@ func staticTermination(t *testing.T) (*config.TLSConfig, *x509.CertPool) {
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     []string{"localhost"},
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-	}, ca, &leafKey.PublicKey, caKey)
+	}, ca, leafKey.Public(), caKey)
 	if err != nil {
 		t.Fatalf("signing the leaf certificate: %v", err)
 	}

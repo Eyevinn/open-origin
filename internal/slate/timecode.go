@@ -115,10 +115,16 @@ func newTimecodeClock(rate api.Rational, framesPerSegment int64) (timecodeClock,
 // convincing one.
 //
 // What this is not: a wall-clock time of day. The epoch is the grid's own
-// origin — the Configuration's availabilityStartTime — so a channel that started
-// at 09:00 reads 00:00:00:00 on its first frame, and two nodes filling the same
-// position agree without having to agree about a clock (HA-4). A probe that
-// wants the time of day adds the origin the manifest already states.
+// origin — the Configuration's availabilityStartTime, which every Configuration
+// sets to the Unix epoch (timing.Epoch) — so at a whole-number rate the label
+// happens to read UTC, and a channel that started at 09:00 UTC reads about
+// 09:00:00:00 on its first frame. At the ×1001 rates it does not, because the
+// labels are counted at the rounded rate: drop-frame gains about 86 ms a day on
+// UTC, which since 1970 puts it about half an hour ahead, and 24000/1001 loses
+// about 86 s a day and is hours adrift. What the origin buys is that two nodes
+// filling the same position agree without having to agree about a clock (HA-4).
+// A probe that wants the time of day computes it from the position and the
+// origin the manifest already states, not from these labels.
 func timecodeFor(clock timecodeClock, position, frameIndex int64) h265.TimeCode {
 	hours, minutes, seconds, frames, dropped := timecode.Components(
 		position*clock.framesPerSegment+frameIndex, clock.rate, clock.dropFrame)

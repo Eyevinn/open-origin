@@ -211,6 +211,8 @@ func TestAFilledDolbyTrackBuildsTheLiveInit(t *testing.T) {
 // Dolby frames, so a segment holds 62 or 63 of them depending on where the span
 // starts, and a generator on its own lattice would show up here as a tfdt off by
 // 1536 and a sample count off by one.
+//
+// Fixture claim: dolby-fill.
 func TestAFilledDolbySegmentIsIndistinguishableFromALiveOne(t *testing.T) {
 	const (
 		firstSegment = 812345
@@ -454,6 +456,18 @@ func TestADolbyTrackSlateCannotFillIsRefusedByName(t *testing.T) {
 		"5.1 E-AC-3 at 448 kbps": {
 			sets: api.ParamSets{Codec: api.CodecEAC3, Records: [][]byte{dec3(t, 0, 7, 1, 16, 448)}},
 			says: []string{"data_rate 448 kbps", "eac3-silence-5.1-384k.ec3"},
+		},
+		// lfeon is the one field the two cases above leave equal to a committed
+		// row, and it is a channel: the 5.1 frame under a 5.0 init is six
+		// channels where the init describes five (probe C5 of the M3 close-out
+		// audit). The AC-3 row is the same field on the other record.
+		"5.0 E-AC-3 at 384 kbps, which carries no LFE channel": {
+			sets: api.ParamSets{Codec: api.CodecEAC3, Records: [][]byte{dec3(t, 0, 7, 0, 16, 384)}},
+			says: []string{"lfeon 0", "eac3-silence-5.1-384k.ec3"},
+		},
+		"2.1 AC-3 at 192 kbps, which carries an LFE channel": {
+			sets: api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{dac3(t, 0, 2, 1, 8, 10)}},
+			says: []string{"lfeon 1", "ac3-silence-2.0-192k.ac3"},
 		},
 		"a timescale that is not the sampling rate": {
 			timescale: timing.VideoTimescale,

@@ -416,6 +416,11 @@ const (
 	// Nothing here separates "no parameter set" from "a parameter set out of
 	// bounds", because the label is the class of refusal and the log line is
 	// where the detail goes — the reader's own words travel into it unwrapped.
+	//
+	// An avcC or hvcC declaring NAL unit lengths other than 4 bytes is this
+	// reason too (#408, refuseNALLengthSize): a conformant decoder configuration
+	// this build cannot package, fixed on the encoder with the codec left alone.
+	// It was fragment-malformed until then, by way of mp4ff's decoder.
 	RefusedInitUnpackageable = "init-unpackageable"
 
 	// RefusedUnsupportedCodec is a codec this build does not package, at any
@@ -1148,7 +1153,128 @@ func decodeScannedBox(at uint64, header mp4.BoxHeader, from io.Reader) (mp4.Box,
 			return nil, err
 		}
 	}
+	if header.Name == "moov" {
+		if err := refuseNALLengthSize(payload); err != nil {
+			return nil, err
+		}
+	}
 	return mp4.DecodeBoxBody(at, header, bytes.NewReader(payload))
+}
+
+// nalLengthOffsets are the two video decoder configuration records and the byte
+// each keeps lengthSizeMinusOne in, as its low two bits (ISO/IEC 14496-15
+// §5.3.2.1.2 for avcC, §8.3.2.1.2 for hvcC).
+var nalLengthOffsets = map[string]int{"avcC": 4, "hvcC": 21}
+
+// nalSampleEntries are the sample entries whose child is an avcC or an hvcC.
+var nalSampleEntries = map[string]bool{"avc1": true, "avc3": true, "hvc1": true, "hev1": true}
+
+const (
+	// stsdPreamble is stsd's version, flags and entry_count, before its first
+	// sample entry (ISO/IEC 14496-12 §8.5.2).
+	stsdPreamble = 8
+	// visualSampleEntryFields is a VisualSampleEntry's fixed fields before its
+	// child boxes: SampleEntry's 8 bytes and VisualSampleEntry's 70
+	// (ISO/IEC 14496-12 §12.1.3).
+	visualSampleEntryFields = 78
+)
+
+// refuseNALLengthSize refuses a CMAF header whose avcC or hvcC declares a NAL
+// unit length other than 4 bytes (#408).
+//
+// Every sample this door accepts is passed through as it arrives, and the
+// packager declares lengthSizeMinusOne 3 on every init it writes
+// (internal/packager's nalLengthPrefix) — so a header declaring 1 or 2 bytes,
+// which ISO/IEC 14496-15 allows, would have its samples served under a 4-byte
+// declaration and not one of them would decode.
+//
+// **It reads the byte itself and runs before mp4ff sees the moov.** mp4ff
+// v0.56.0 refuses both records with ErrLengthSize while decoding, which reached
+// the operator as fragment-malformed — a conformant header blamed as a broken
+// one, and a guarantee that was a library's side effect: an mp4ff that learned
+// to accept other sizes would have turned this refusal into mis-framed output
+// with nothing here noticing.
+//
+// **It walks the tree and does not search the bytes**, unlike the denial in
+// decodeScannedBox, because the two mistakes cost opposite things. A denial's
+// false positive is a named refusal of a box no encoder sends; this check's
+// would be a conformant 4-byte encoder refused for carrying the four bytes
+// "avcC" in a udta string or a free box, which is an outage. So the byte is read
+// only where a record lives — moov/trak/mdia/minf/stbl/stsd, a visual sample
+// entry, its avcC or hvcC child — by declared sizes. What a walk can miss is a
+// tree that does not tile, which mp4ff then decodes on its own terms: a header
+// no encoder writes, and not the case this exists for.
+func refuseNALLengthSize(moov []byte) error {
+	return withinBoxes(moov, []string{"trak", "mdia", "minf", "stbl", "stsd"}, func(stsd []byte) error {
+		if len(stsd) < stsdPreamble {
+			return nil
+		}
+		return eachChildBox(stsd[stsdPreamble:], func(entry string, body []byte) error {
+			if !nalSampleEntries[entry] || len(body) < visualSampleEntryFields {
+				return nil
+			}
+			return eachChildBox(body[visualSampleEntryFields:], func(name string, record []byte) error {
+				offset, isRecord := nalLengthOffsets[name]
+				if !isRecord || len(record) <= offset || record[0] != 1 {
+					// Not a record, or one too short or of a version mp4ff
+					// refuses on its own grounds.
+					return nil
+				}
+				length := int(record[offset]&0x03) + 1
+				if length == 4 {
+					return nil
+				}
+				standing := "the header is conformant"
+				if length == 3 {
+					standing = "a size ISO/IEC 14496-15 does not allow"
+				}
+				return refuse(RefusedInitUnpackageable,
+					"the CMAF header's %s declares %d-byte NAL unit lengths (lengthSizeMinusOne %d): "+
+						"%s, but this receiver accepts 4-byte NAL unit lengths only; configure the "+
+						"encoder to write 4-byte lengths (lengthSizeMinusOne 3)",
+					name, length, length-1, standing)
+			})
+		})
+	})
+}
+
+// withinBoxes calls visit with the payload of every box reached from body along
+// path, one box type per level.
+func withinBoxes(body []byte, path []string, visit func([]byte) error) error {
+	if len(path) == 0 {
+		return visit(body)
+	}
+	return eachChildBox(body, func(name string, payload []byte) error {
+		if name != path[0] {
+			return nil
+		}
+		return withinBoxes(payload, path[1:], visit)
+	})
+}
+
+// eachChildBox calls visit with each box laid end to end in body, by declared
+// size, and stops at the first one that does not fit.
+func eachChildBox(body []byte, visit func(name string, payload []byte) error) error {
+	for len(body) >= 8 {
+		size, header := uint64(binary.BigEndian.Uint32(body)), uint64(8)
+		switch size {
+		case 0: // to the end of the enclosing box
+			size = uint64(len(body))
+		case 1: // a 64-bit largesize follows the type
+			if len(body) < 16 {
+				return nil
+			}
+			size, header = binary.BigEndian.Uint64(body[8:16]), 16
+		}
+		if size < header || size > uint64(len(body)) {
+			return nil
+		}
+		if err := visit(string(body[4:8]), body[header:size]); err != nil {
+			return err
+		}
+		body = body[size:]
+	}
+	return nil
 }
 
 // ingestItem is one complete unit of work read off a POST: a CMAF header, or a
@@ -1435,6 +1561,11 @@ type cmafTrack struct {
 	// unit is the first sample of the first fragment after the header.
 	sets      *api.ParamSets
 	announced bool
+
+	// hdr is the HDR SEI this track's samples carried, which a CMAF header
+	// does not hold (hdrsei.go). What a unit announces is sets joined with
+	// it, and sets alone is what a header is compared against.
+	hdr hdrSEI
 
 	// label is the group label of §6.3 item 12, empty when the header carried
 	// none.
@@ -1994,9 +2125,14 @@ func (t *cmafTrack) units(
 			ArrivalTS:    arrival,
 			RandomAccess: !mp4.DecodeSampleFlags(samples[i].Flags).SampleIsNonSync,
 		}
-		if !t.announced && i == 0 {
+		// The HDR SEI rides in the samples and not in the header (hdrsei.go),
+		// so it is read here: it joins the epoch the header opened before that
+		// epoch is announced, and a change to it later announces a new one on
+		// the unit that carried it, as the transport stream path does.
+		changed := t.video && t.hdr.observe(t.sets.Codec, lengthPrefixedNALs(unit.Payload))
+		if !t.announced && i == 0 || changed {
 			// The one unit that opens the epoch.
-			unit.ParamSets = t.sets
+			unit.ParamSets = t.hdr.epoch(t.sets)
 			t.announced = true
 		}
 		*out = append(*out, unit)

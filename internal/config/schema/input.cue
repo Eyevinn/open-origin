@@ -53,12 +53,14 @@ package schema
 // datagram is a decision made on adversarial input (ING-12), and the operator
 // already knows which one they configured.
 //
-// **The whole vocabulary is here and this build implements a subset of it.** SRT,
-// Enhanced RTMP and CMAF-Ingest are declarable today and refused at load, by
-// name, until a reader for each is registered — the same rule the anchor-source
-// hierarchy has followed since M1, and what makes those tasks Go-only. The
-// refusal names the transports that do work, so an operator who declared one
-// too early is told what to write instead (checkTransports).
+// **Every transport here has a reader in this build.** SRT, Enhanced RTMP and
+// CMAF-Ingest were declarable before theirs existed and were refused at load, by
+// name, until each registered one — the same rule the anchor-source hierarchy
+// has followed since M1, and what made those tasks Go-only. All five register a
+// constructor now (each transport's own file in internal/ingest), so
+// checkTransports refuses none of them; it is still the rule a transport added
+// to this disjunction before its reader lands is held to, and its refusal names
+// the transports that do work.
 #Address: {
 	// A transport-stream feed over plain UDP or RTP, unicast or multicast
 	// (ING-1, ING-2, ING-3). These two share every field, which is why they

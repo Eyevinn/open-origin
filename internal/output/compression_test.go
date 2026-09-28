@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -36,11 +37,14 @@ func manifestPaths() map[string]string {
 }
 
 // segmentPaths is an init and a media segment: the two objects that must stay
-// plain however the request is framed.
+// plain however the request is framed. The media segment is asked for at both
+// of its addresses, because dash/timeline.mpd's $Time$ template sends a player
+// to the second one and it is served by a handler of its own.
 func segmentPaths() map[string]string {
 	return map[string]string{
-		"init":  "/channels/ch-a/1/v720/init-1.mp4",
-		"media": "/channels/ch-a/1/v720/" + decimal(firstSegment) + ".m4s",
+		"init":          "/channels/ch-a/1/v720/init-1.mp4",
+		"media":         "/channels/ch-a/1/v720/" + decimal(firstSegment) + ".m4s",
+		"media by time": "/channels/ch-a/1/v720/time/" + decimal(firstSegment*2*timing.VideoTimescale) + ".m4s",
 	}
 }
 
@@ -110,6 +114,15 @@ func TestAManifestNotOfferedGzipIsPlain(t *testing.T) {
 				if got := response.Header().Get("Content-Encoding"); got != "" {
 					t.Errorf("Accept-Encoding: %q was answered Content-Encoding: %q", offered, got)
 				}
+				// The plain answer varies by the header as much as the
+				// compressed one does. A cache told nothing would store this
+				// body for the URL and then hand the next client, which did
+				// offer gzip, a plain body it could have had compressed — or,
+				// the other way round, keep a compressed one for a client
+				// that cannot read it.
+				if got, want := response.Header().Get("Vary"), "Accept-Encoding"; got != want {
+					t.Errorf("Accept-Encoding: %q was answered Vary: %q, want %q", offered, got, want)
+				}
 				if len(body) == 0 || body[0] == 0x1f {
 					t.Errorf("Accept-Encoding: %q was answered %d bytes beginning %x",
 						offered, len(body), body[:min(2, len(body))])
@@ -133,6 +146,7 @@ func TestASegmentOfferedGzipIsNeverCompressed(t *testing.T) {
 	}
 	stored["init"] = init
 	stored["media"] = []byte("first-segment-bytes")
+	stored["media by time"] = stored["media"]
 
 	for name, path := range segmentPaths() {
 		t.Run(name, func(t *testing.T) {

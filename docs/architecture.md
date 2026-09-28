@@ -360,8 +360,8 @@ stream), `Eyevinn/mp4ff`, `hi264`, `hi265` (fMP4 and slate encoding), `Eyevinn/d
 `caddyserver/certmagic` (ACME, `go.mod:38`), `datarhei/gosrt` (SRT).
 
 Build and verification: `make build` produces one static binary with `CGO_ENABLED=0` (`Makefile`);
-`make check` runs build, test, lint, tag vetting, api dependency and freeze checks, silence
-fixtures, conventions and conformance verdicts (`Makefile` `check:`); CI runs only `make check`
+`make check` is the per-commit gate — `Makefile` `check:` is the list, and
+`docs/developer-guide.md` § 4 says what each target guards; CI runs only `make check`
 (`.github/workflows/ci.yml:38`); nightly adds race, fuzz, external box oracles and DASH-IF
 validation (`.github/workflows/nightly.yml`).
 

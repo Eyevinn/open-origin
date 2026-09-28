@@ -1,0 +1,48 @@
+// Runtime media scratch: @SEGDIR@
+//
+// The colour lane (#366): two channels, each fed one committed capture that
+// describes its colour, so that what a node *serves* — the init's colr, mdcv
+// and clli, HLS VIDEO-RANGE and the DASH CICP triplet — is read against what
+// the encoder wrote. internal/live/colour_live_test.go is the lane.
+//
+// Two channels and not one, because neither capture can carry the whole claim
+// alone. capture-hevc-hdr10.ts is the only stream with HDR metadata and a PQ
+// transfer, and it is 9/16/9 — primaries equal to matrix — so a node that wrote
+// its matrix where its primaries belong would serve it correctly by accident.
+// capture-hevc-full-range.ts is 1/13/6 at full range, which is the stream on
+// which that mistake, and a lost range flag, are visible.
+//
+// Video only, because both captures are: a declared audio track would never
+// arrive and the channel would never be whole.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: {
+	hdr10: {
+		inputs: hi: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_HI_PORT@}
+			tracks: [
+				{name: "v720", kind: "video", bandwidth: 1200000},
+			]
+		}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "20s"
+		startPolicy:     "strict"
+	}
+	fullrange: {
+		inputs: hi: {
+			address: {transport: "udp", host: "127.0.0.1", port: @INPUT_MID_PORT@}
+			tracks: [
+				{name: "v360", kind: "video", bandwidth: 500000},
+			]
+		}
+		segmentDuration: "2s"
+		chunkDuration:   "500ms"
+		window:          "20s"
+		startPolicy:     "strict"
+	}
+}

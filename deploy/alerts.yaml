@@ -6,18 +6,41 @@
 # lives in one place and the prose that justifies it lives in another, joined by
 # an anchor a test resolves.
 #
-# Two things this file is checked for, by internal/monitor/alerts_test.go, on
-# every `make check`:
+# Three things this file is checked for on every `make check`, the first two by
+# internal/monitor/alerts_test.go:
 #
 #   - every fluxpackr_* identifier in every expression exists in a freshly built
 #     registry, so renaming a series breaks the build instead of quietly
 #     disarming an alarm;
 #   - every rule carries a runbook_url whose fragment is a real heading in
-#     docs/runbook.md.
+#     docs/runbook.md;
+#   - the rules compute what their cases in deploy/alerts_test.yaml say, which
+#     `make alerts-test` evaluates with promtool.
 #
 # Assumptions the `for:` durations are written against: a 15 s scrape interval,
 # a 1 m evaluation interval, and the schema's default 2 s grid. Section 1 of the
 # runbook says what to change when a deployment differs.
+#
+# "More than N" is written >= N+1 (#403). increase() scales the rise it
+# counted inside its window up to the window's edges and never down, so
+# exactly N events read as a little over N, and `> N` fired on them.
+#
+# The new-series arm (#391, #397, #404). A6, A7, A8, A11, A19, A21, A22 and
+# A26 read counters the node exports only from their first increment (for
+# A21, a code's child is created by the first request answered with it), so a
+# counter first appears at 1 and increase() reads that as no increase at all.
+# Each of those rules therefore carries a second reading of the same counter:
+#
+#   x > 0
+#   and count_over_time(x[w]) < on (instance, job) group_left sum_over_time(up[w])
+#
+# over the rule's own window w: the counter's current value, on a series the
+# window saw fewer times than it saw the node answer a scrape. A node that
+# answered without the series had not counted anything yet (a fresh start, or
+# a restart the counter has come back from), so everything the series holds
+# was counted inside the window. A failed scrape, or a Prometheus that was not
+# scraping, costs `up` the same sample it costs the series, and does not make
+# an old series look new. Section 1 of the runbook argues it.
 
 groups:
   # ---------------------------------------------------------------- recording
@@ -124,20 +147,58 @@ groups:
   - name: fluxpackr-holes
     rules:
       - alert: FluxpackrUnfillableDeadlineMisses
-        expr: increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+        expr: >-
+          increase(fluxpackr_segments_missed_deadline_total[10m]) >= 2
+          or
+          fluxpackr_segments_missed_deadline_total >= 2
+          and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+            < on (instance, job) group_left sum_over_time(up[10m])
+          or
+          (
+            (
+              increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+              or
+              fluxpackr_segments_missed_deadline_total
+              and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+                < on (instance, job) group_left sum_over_time(up[10m])
+            )
+            unless
+            (
+              (
+                increase(fluxpackr_segments_filled_total[10m]) > 0
+                or
+                fluxpackr_segments_filled_total
+                and count_over_time(fluxpackr_segments_filled_total[10m])
+                  < on (instance, job) group_left sum_over_time(up[10m])
+              )
+              unless increase(fluxpackr_segments_filled_total[1m] offset 10m) > 0
+            )
+          )
+        for: 1m
         labels:
           severity: ticket
         annotations:
           summary: "{{ $labels.channel }}/{{ $labels.track }} has positions the filler could not cover"
           description: >-
-            Since GEN-4 this counter is only the set the fill could not reach.
-            Every unit of it is a position advertised EXT-X-GAP that answers 404.
-            Read the runbook before acting: on an AVC/AAC channel at the derived
-            loss timeout this counter is flat through a total input loss.
+            Since GEN-4 this counter is the set the fill could not reach, plus
+            one position per track per outage: the one the loss landed in, which
+            holds real media, is completed short and is not marked. The rule
+            forgives that one miss on a track whose fill began inside the same
+            ten minutes, and nothing else, so a firing is a position the fill did
+            not cover (ordinarily advertised EXT-X-GAP and answering 404) or a
+            miss with no outage beside it. Both counters are also read from
+            their first appearance, so the first miss after a node starts or
+            restarts is judged the same way (#391). Read the runbook before
+            acting: on a channel that cannot be filled this is the outage alarm.
           runbook_url: "docs/runbook.md#a6-unfillable-deadline-misses"
 
       - alert: FluxpackrSpansRefused
-        expr: increase(fluxpackr_segments_refused_total[15m]) > 0
+        expr: >-
+          increase(fluxpackr_segments_refused_total[15m]) > 0
+          or
+          fluxpackr_segments_refused_total > 0
+          and count_over_time(fluxpackr_segments_refused_total[15m])
+            < on (instance, job) group_left sum_over_time(up[15m])
         labels:
           severity: ticket
         annotations:
@@ -146,10 +207,17 @@ groups:
             The input opened a span contradicting what the storage key already
             held. Corruption upstream, not a fault here; the channel dropped the
             span and kept running, so this counter is the only evidence.
+            The counter is absent until its first increment, and the rule
+            reads that first one too (#391).
           runbook_url: "docs/runbook.md#a7-spans-the-archive-refused"
 
       - alert: FluxpackrImplausibleTimestamps
-        expr: increase(fluxpackr_pts_implausible_total[15m]) > 10
+        expr: >-
+          increase(fluxpackr_pts_implausible_total[15m]) >= 11
+          or
+          fluxpackr_pts_implausible_total >= 11
+          and count_over_time(fluxpackr_pts_implausible_total[15m])
+            < on (instance, job) group_left sum_over_time(up[15m])
         labels:
           severity: ticket
         annotations:
@@ -158,10 +226,17 @@ groups:
             The plausibility clamp refused these units. A handful is the clamp
             doing its job on corrupt packets; a run of them is a ladder leg whose
             encoder restarted alone.
+            The counter is absent until its first increment, and the rule
+            reads that first one too (#391).
           runbook_url: "docs/runbook.md#a8-implausible-timestamps"
 
       - alert: FluxpackrUnanchorableMedia
-        expr: increase(fluxpackr_units_unanchorable_total[5m]) > 0
+        expr: >-
+          increase(fluxpackr_units_unanchorable_total[5m]) > 0
+          or
+          fluxpackr_units_unanchorable_total > 0
+          and count_over_time(fluxpackr_units_unanchorable_total[5m])
+            < on (instance, job) group_left sum_over_time(up[5m])
         labels:
           severity: ticket
         annotations:
@@ -173,6 +248,8 @@ groups:
             track that is one ladder leg restarting alone, which ADR-0012 refuses
             by design; on an audio track it is a defect here. The smallest
             reading is a whole evidence buffer.
+            The counter is absent until its first increment, and the rule
+            reads that first one too (#391).
           runbook_url: "docs/runbook.md#a26-media-this-node-could-not-anchor"
 
   # ------------------------------------------------------------------- edges
@@ -208,7 +285,12 @@ groups:
   - name: fluxpackr-storage
     rules:
       - alert: FluxpackrSpillRefusingPacks
-        expr: increase(fluxpackr_spill_packs_refused_total[30m]) > 0
+        expr: >-
+          increase(fluxpackr_spill_packs_refused_total[30m]) > 0
+          or
+          fluxpackr_spill_packs_refused_total > 0
+          and count_over_time(fluxpackr_spill_packs_refused_total[30m])
+            < on (instance, job) group_left sum_over_time(up[30m])
         labels:
           severity: ticket
         annotations:
@@ -217,6 +299,8 @@ groups:
             The quota is full or the write failed. Liveness is unaffected and the
             RAM ring keeps serving the hot tail; what is being lost is how far
             back a viewer can seek.
+            The counter is absent until its first increment, and the rule
+            reads that first one too (#391).
           runbook_url: "docs/runbook.md#a11-spill-tier-refusing-packs"
 
       - alert: FluxpackrTimeShiftDepthShort
@@ -267,10 +351,12 @@ groups:
           summary: "{{ $labels.instance }} has crossed the readiness boundary five times in half an hour"
           description: >-
             Each crossing moves the node in or out of the load balancer's pool
-            and drains the players on it. This is the shadow of /readyz under the
-            default node policy, which reads LIVE only: a node all-on-filler with
-            dead inputs is not ready (MON-14). On nodes configured with
-            readiness.policy freshness, drop the state term instead.
+            and drains the players on it; a dip out of LIVE shorter than a
+            minute is deliberately not a crossing (#405). This is the shadow of
+            /readyz under the default node policy, which reads LIVE only: a node
+            all-on-filler with dead inputs is not ready (MON-14). On nodes
+            configured with readiness.policy freshness, drop the state term
+            instead.
           runbook_url: "docs/runbook.md#a15-readiness-flapping"
 
   # ---------------------------------------------------------------- capacity
@@ -334,7 +420,7 @@ groups:
           runbook_url: "docs/runbook.md#a17-audio-video-drift"
 
       - alert: FluxpackrReanchorChurn
-        expr: increase(fluxpackr_reanchors_total[1h]) > 6
+        expr: increase(fluxpackr_reanchors_total[1h]) >= 7
         labels:
           severity: ticket
         annotations:
@@ -360,7 +446,12 @@ groups:
           runbook_url: "docs/runbook.md#a25-anchor-not-deterministic"
 
       - alert: FluxpackrFormatChurn
-        expr: increase(fluxpackr_format_changes_total[1h]) > 3
+        expr: >-
+          increase(fluxpackr_format_changes_total[1h]) >= 4
+          or
+          fluxpackr_format_changes_total >= 4
+          and count_over_time(fluxpackr_format_changes_total[1h])
+            < on (instance, job) group_left sum_over_time(up[1h])
         labels:
           severity: ticket
         annotations:
@@ -368,6 +459,8 @@ groups:
           description: >-
             The rendition's identity is unstable. Each change risks a new
             Configuration, which is a new grid and a new storage namespace.
+            The counter is absent until its first increment, and the rule
+            reads that first one too (#397).
           runbook_url: "docs/runbook.md#a19-format-churn"
 
   # ---------------------------------------------------------------- delivery
@@ -391,7 +484,14 @@ groups:
           runbook_url: "docs/runbook.md#a20-delivery-server-errors"
 
       - alert: FluxpackrControlServerErrors
-        expr: sum by (instance) (rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])) > 0
+        expr: >-
+          sum by (instance) (
+            rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m]) > 0
+            or
+            fluxpackr_control_requests_total{code=~"5..", code!="503"} > 0
+            and count_over_time(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])
+              < on (instance, job) group_left sum_over_time(up[15m])
+          ) > 0
         labels:
           severity: ticket
         annotations:
@@ -399,11 +499,18 @@ groups:
           description: >-
             503 is excluded deliberately: /readyz answers 503 by design while a
             node is draining or holding readiness down, so a rule that included
-            it would fire on every deploy.
+            it would fire on every deploy. A code's child is absent until the
+            first request answered with it, and the rule reads that first 500
+            too (#404).
           runbook_url: "docs/runbook.md#a21-control-listener-errors"
 
       - alert: FluxpackrPreviewDecoderPanicked
-        expr: increase(fluxpackr_preview_failures_total{reason="panic"}[1h]) > 0
+        expr: >-
+          increase(fluxpackr_preview_failures_total{reason="panic"}[1h]) > 0
+          or
+          fluxpackr_preview_failures_total{reason="panic"} > 0
+          and count_over_time(fluxpackr_preview_failures_total{reason="panic"}[1h])
+            < on (instance, job) group_left sum_over_time(up[1h])
         labels:
           severity: ticket
         annotations:
@@ -414,7 +521,9 @@ groups:
             costs one preview and never the node. It is nonetheless the one
             preview failure reason that describes this build rather than the
             stream, and it is not self-clearing — the same defect is reachable
-            from the wire until someone fixes it.
+            from the wire until someone fixes it. The panic child is absent
+            until the process's first panic, and the rule reads that first one
+            too (#397).
           runbook_url: "docs/runbook.md#a22-thumbnail-decoder-panic"
 
   # --------------------------------------------------------------------- tls

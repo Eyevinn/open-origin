@@ -999,6 +999,12 @@ type ertmpProducer struct {
 	// repeat of the ones already announced opens nothing (ADR-0004).
 	videoEpoch, audioEpoch *api.ParamSets
 
+	// videoSets is the video parameter sets in force without the HDR records,
+	// which is what a sequence header restates, and hdr is the HDR SEI the
+	// access units carried (hdrsei.go). videoEpoch is always the two joined.
+	videoSets *api.ParamSets
+	hdr       hdrSEI
+
 	// queue is what the callbacks appended since the last Produce.
 	queue []api.MediaUnit
 
@@ -1141,7 +1147,7 @@ func (p *ertmpProducer) bind(tracks []*gortmplib.Track) error {
 			if err != nil {
 				return p.refuseSequenceHeader("avc1", "AVC", true, err)
 			}
-			p.pendingVideo, p.videoEpoch = sets, sets
+			p.openVideo(sets)
 		case *codecs.H265:
 			if second, err := p.claim(&video, track, "hvc1"); second {
 				return err
@@ -1151,7 +1157,7 @@ func (p *ertmpProducer) bind(tracks []*gortmplib.Track) error {
 			if err != nil {
 				return p.refuseSequenceHeader("hvc1", "HEVC", true, err)
 			}
-			p.pendingVideo, p.videoEpoch = sets, sets
+			p.openVideo(sets)
 		case *codecs.MPEG4Audio:
 			if second, err := p.claim(&audio, track, "mp4a"); second {
 				return err
@@ -1356,17 +1362,24 @@ func (p *ertmpProducer) Close() error {
 // The Enhanced RTMP path announces the same change in a message of its own,
 // which gortmplib's Reader.Read drops; onSequenceStart below is where that one
 // arrives, and it opens the epoch on the same terms.
+//
+// The HDR SEI is read here too, because an access unit is the only place it
+// travels (hdrsei.go). The epoch bind minted off the sequence header is only
+// pending until the first coded picture, and an HDR publisher's first coded
+// picture is the IRAP that carries the SEI. So the SEI joins that epoch before
+// it is stamped: the channel sees one epoch with the HDR records in it, not one
+// without them and a second with them.
 func (p *ertmpProducer) onVideo(pts, dts time.Duration, au [][]byte) {
 	unit, coded := ertmpVideoUnit(p.videoCodec, p.video, pts, dts, au)
-	if sets, err := ertmpSequenceHeader(p.videoCodec, au); err == nil && sets != nil {
-		if !sameParamSets(sets, p.videoEpoch) {
-			p.pendingVideo, p.videoEpoch = sets, sets
-		}
-	} else if err != nil {
+	sets, err := ertmpSequenceHeader(p.videoCodec, au)
+	if err != nil {
 		p.branch.report.Dropped(p.branch.options.Edge, 1)
 		p.branch.once("ertmp-paramsets",
 			"a sequence header on this publish could not be read and the epoch it would have opened is ignored",
 			"error", err)
+	}
+	if p.hdr.observe(p.videoCodec, au) || sets != nil {
+		p.openVideo(sets)
 	}
 	if !coded {
 		return
@@ -1395,8 +1408,23 @@ func (p *ertmpProducer) onSequenceStart(tag *message.VideoExSequenceStart) {
 			"error", err)
 		return
 	}
-	if !sameParamSets(sets, p.videoEpoch) {
-		p.pendingVideo, p.videoEpoch = sets, sets
+	p.openVideo(sets)
+}
+
+// openVideo makes an epoch pending unless it is the one in force: sets, or the
+// parameter sets in force when sets is nil, joined with the HDR records in
+// force. The comparison is made after the join. So a sequence header that
+// restates the sets in force opens nothing, although it carries no SEI, and
+// neither does an IRAP whose SEI the epoch already has.
+func (p *ertmpProducer) openVideo(sets *api.ParamSets) {
+	if sets != nil {
+		p.videoSets = sets
+	}
+	if p.videoSets == nil {
+		return
+	}
+	if next := p.hdr.epoch(p.videoSets); !sameParamSets(next, p.videoEpoch) {
+		p.pendingVideo, p.videoEpoch = next, next
 	}
 }
 

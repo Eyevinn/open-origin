@@ -50,6 +50,12 @@ func testVideoTrack(t *testing.T, grid int64) *cmafTrack {
 	return track
 }
 
+// TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives is
+// m3-contribution FR-8's refusal on an inherited timeline: a fragment whose
+// boundary sits one frame past a grid position is refused by name, dropped
+// whole, and the next on-grid fragment is still taken.
+//
+// Fixture claim: off-grid-fragment.
 func TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives(t *testing.T) {
 	track := testVideoTrack(t, testGridTicks)
 	arrival := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)

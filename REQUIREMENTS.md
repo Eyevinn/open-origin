@@ -89,8 +89,11 @@ audio set gated on what the library demuxes and PKG packages. The build binds
 one video and one audio track per publish: a second track of a kind is refused
 as `tracks`, and of a multitrack sequence start only track 0 is read. Video is
 AVC or HEVC and audio is AAC or AC-3. AV1, VP9, Opus and FLAC are refused by
-name as `unsupported-codec`, at the connect-time FourCC list and again on air;
-E-AC-3 cannot arrive, because gortmplib v1.0.2 has no codec for it. Decided in
+name as `unsupported-codec` on air, at the track gate. Only a publisher that
+declares its FourCCs in the connect command's `fourCcList` is refused earlier,
+at connect: ffmpeg 9.0.1 publishing over flv declares none, so its publishes are
+refused on air. E-AC-3 cannot arrive, because gortmplib v1.0.2 has no codec for
+it. Decided in
 `refusedFourCCs` and `ertmpProducer.bind` (`internal/ingest/ertmp.go`), under
 the 2026-09-09 M3 decision recorded in
 `docs/internal/m3-contribution-verification.md` ("Deviations from
@@ -203,6 +206,22 @@ either. Decided in the `anchorSource` default
 | TIME-9 | P0 | **Segment/chunk duration policy** (separate from GOP): define target **segment duration**, target **chunk/LL-part duration** (≤333 ms part target, PKG-9), and their relation to GOP length; define behavior when **GOP does not evenly divide** the wall-clock segment (split / pad / re-anchor). GPAC's strict segment-vs-chunk separation is the design reference. | new (GPAC lesson) |
 | TIME-10 | P0 | **Production clock model**: grid anchoring and `prft`/ProducerReferenceTime use the **wall clock** (host assumed **NTP-synced**; document the assumption and the failure mode if not); durations/timeouts use **monotonic** time. Tests inject the clock via `?nowMS` (formalize the wall-vs-monotonic split). | new (formalizes NFR-5) |
 
+#### Where the build departs from a TIME row
+
+The same rule as the ING notes above: a note says what the row says, what is
+built, and where that is decided, and the row is left as written.
+
+**TIME-3.** The row has CMAF-Ingest timing inherited verbatim, a constant elst
+included. On the inherited anchor (`anchorSource: "cmaf-ingest-tfdt"`) the
+output `tfdt` is the input's, which is `d·N`, but the rest is not carried
+through: since #317 units are placed by decode time, the composition offsets
+are normalised so each video segment's first picture is presented at its grid
+start, and the input's edit list is read and not written into the output init.
+An encoder whose IDR has a positive offset and no edit list is shown that much
+earlier against its audio, with one WARN per track. Decided on 2026-09-24 in
+`docs/internal/bframe-grid-2026-09-24.md` (decisions 2 and 3), and stated for an
+operator in `docs/user-guide.md` section 2.
+
 ### Packaging — CMAF/fMP4, DASH, HLS (PKG)
 
 | ID | Pri | Requirement | Maps to |
@@ -211,7 +230,7 @@ either. Decided in the `anchorSource` default
 | PKG-2 | P0 | **Chunked CMAF media segments**: styp + **one moof+mdat per chunk** (never one big moof/segment); per-sample dur/size/flags/cto. | mp4ff `MediaSegment`/`CreateFragment`/`AddFullSample` |
 | PKG-3 | P0 | **Unified output**: emit DASH MPD and HLS multivariant over the **same** CMAF files; identical fixed GOP and timescale across both; the three views (DASH/HLS/MoQ) share one byte buffer in the segment store (OUT-2), never copies. **Cross-protocol track-set (ADR-0006):** HLS keeps a **constant rendition set** — track/ladder variation across configurations is absorbed by a stable **rendition superset** with slot-filling (empty subtitle track / copied audio / missing video bitrate → alias next-lower rendition); DASH multi-period expresses the true set per Period. | mp4ff + dash-mpd + hls-m3u8 |
 | PKG-4 | P0 | **DASH dynamic MPD**: `SegmentTemplate $Number$` (P0); `SegmentTimeline $Time$`/`$Number$` (P1); periodic publish, `MinimumUpdatePeriod`, `Profiles` incl. cmaf. A **missing segment** is omitted/gapped in `SegmentTimeline` — the client 404s and falls back to another rendition (ADR-0012). | **dash-mpd** `NewMPD(DYNAMIC_TYPE)`/`SegmentTemplate` |
-| PKG-5 | P0 | **HLS**: MediaPlaylist (sliding window) + MasterPlaylist; `EXT-X-MAP` (CMAF init), `EXT-X-PROGRAM-DATE-TIME`, version auto-calc; audio/subtitle `EXT-X-MEDIA` renditions; **`EXT-X-GAP`** to signal a missing segment so the client falls back to another rendition (ADR-0012) — since GEN-4 the positions it marks are the same set `segments_missed_deadline_total` counts (MON-11), so an outage the filler covered produces neither a marker nor a miss. | **hls-m3u8** `NewMediaPlaylist`/`SetMap` |
+| PKG-5 | P0 | **HLS**: MediaPlaylist (sliding window) + MasterPlaylist; `EXT-X-MAP` (CMAF init), `EXT-X-PROGRAM-DATE-TIME`, version auto-calc; audio/subtitle `EXT-X-MEDIA` renditions; **`EXT-X-GAP`** to signal a missing segment so the client falls back to another rendition (ADR-0012) — since GEN-4 the positions it marks are the set `segments_missed_deadline_total` counts less one per track per outage: the position the loss landed in holds real media, and the backstop completes it short and counts it without marking it (MON-11). So an outage the filler covered produces no marker and one miss per track. | **hls-m3u8** `NewMediaPlaylist`/`SetMap` |
 | PKG-6 | P0 | **GOP/IDR alignment across all renditions and across A/V** — including across **separate input streams** (multi-input ABR, ADR-0012): same media-sequence ↔ same wall-clock instant in every variant. At ingest, **verify cross-rendition/cross-input GOP/IDR/timestamp alignment** for pre-encoded ladders (PKG-7) and **alarm/reject on mismatch** (no re-timing — no transcode). | new (encoder/ingest contract) |
 | PKG-7 | P0 | **Multi-rendition ABR channel (no transcode)**: package N pre-encoded renditions of one piece of content into **one DASH AdaptationSet** and **one HLS `EXT-X-STREAM-INF` ladder** with `BANDWIDTH`/`AVERAGE-BANDWIDTH`/`CODECS`/`RESOLUTION`/`FRAME-RATE`/`VIDEO-RANGE` (full `av01.…` codec strings for AV1 via mp4ff `av1.CodecString`). ABR is core MVP, not a transcoding extension (TRANS-4 only adds *transcode-generated* ladders). | mp4ff `CreateMultiTrackFragment`; dash-mpd/hls-m3u8 |
 | PKG-8 | P1 | **Multi-audio / multi-language**: multiple audio tracks per channel with DASH AdaptationSet `@lang` + `Role` (main/alternate/commentary/dub/description) and HLS `EXT-X-MEDIA TYPE=AUDIO` with `GROUP-ID`/`DEFAULT`/`AUTOSELECT`/`CHANNELS`/`CHARACTERISTICS`; audio-description and dialogue-enhancement signaling. | dash-mpd; hls-m3u8 EXT-X-MEDIA |
@@ -287,6 +306,21 @@ either. Decided in the `anchorSource` default
 | GEN-8 | P1 | **Partial/corrupt-GOP policy** (demux→packager, distinct from full loss): on irrecoverable loss within an otherwise-live segment (missing reference frame, partial GOP, PTS gap), the packager MUST take a defined action — short segment / pad-with-last-frame / splice to filler mid-segment — never emit a corrupt segment and never block the grid. At a **truncation boundary** (ADR-0008) the trailing partial segment is **emitted short or dropped** (policy). **Filler may sit at a Configuration boundary** (old-config slate during a reconfiguration interruption), not only between same-config intervals (GEN-7). | new |
 | GEN-9 | P2 | **hiav1 AV1 slate/filler** (ADR-0014) for AV1 channels: flat-colour intra key frames — SMPTE 75% bars, solid colour, grids, and readable "No input HH:MM:SS" text/clock via an 8×8-granularity partition quadtree, reusing hi264's `pkg/yuv` glyphs. Fastest of the three generators (~0.8 ms vs ~9 ms hi264 / ~35 ms hi265 for a 1280×720 timecode frame). **Seamless switchover (GEN-4) holds** — slate and live share one init when the `av1C` **numeric** fields match (profile 0, 8-bit, 4:2:0, same resolution), because each slate temporal unit carries its own inband sequence header. **Three constraints:** (a) **no inter frames** — hiav1 has no `P_Skip` analogue, so a filler span is all key frames at ~0.6 Mbit/s @720p50 (~30× the AVC IDR+P_Skip cost; accepted — the framerate cannot be lowered as mitigation since it belongs to the Configuration (TIME-1), and upstream `show_existing_frame` is the fix); (b) **8-bit 4:2:0 only** — a 10-bit HDR AV1 channel cannot share an init with 8-bit slate, so its filler comes from the ffmpeg-subprocess backend (TRANS-2) or holds the last frame; (c) **unreleased** — hiav1 has no tagged release, so pin by pseudo-version behind `SlateGenerator` (NFR-10) and keep this P2 until a tag exists. | **hiav1** `pkg/encode` (`SolidColorKeyFrame`/`FlatGridKeyFrame`/`FlatCellsKeyFrame`/`GrayKeyFrame`) + mp4ff `SetAV1Descriptor` |
 
+#### Where the build departs from a GEN row
+
+**GEN-6.** The row asks for a frame-accurate monitoring timecode on generated
+frames, and the M3 codecs epic read that as the frame's grid wall-clock. What
+is built is HEVC only — the Time Code SEI, payload type 136, on every generated
+HEVC picture — and its value is a frame count from the Configuration's
+`availabilityStartTime`, which is the Unix epoch, labelled at the rounded rate.
+At a whole-number frame rate that is the UTC time of day. At the ×1001 rates it
+is not: 30000/1001 and 60000/1001 count drop-frame and gain about 86 ms a day on
+UTC, and 24000/1001 and 48000/1001 count without drops and lose about 86 s a
+day. Both figures are hi265's label arithmetic worked forward, not a
+measurement. AVC slate carries no timecode and AV1 has no slate (GEN-9).
+Decided in `timecodeFor` (`internal/slate/timecode.go`) and stated for an
+operator in `docs/user-guide.md` section 6.8.
+
 ### Output / Delivery (OUT)
 
 | ID | Pri | Requirement | Maps to |
@@ -357,7 +391,7 @@ CDN; exactly one node (the leader) writes the shared archive.
 | MON-8 | P1 | **TLS modes** (pick per deployment, not "TLS everywhere"): (a) **terminated-TLS / plaintext-behind-LB** for CDN-fronted origins (common, often correct), (b) **static `-cert/-key`**, (c) **ACME/Let's Encrypt** via certmagic for directly-internet-facing origins. ACME mode must define HTTP-01 vs DNS-01, cert persistence across restarts/replicas, and LE rate-limit handling. Minimum TLS version / cipher policy defined. | livesim2 certmagic |
 | MON-9 | P1 | **Multi-channel hub**: concurrent channels with per-channel isolation/failure domains; **atomic, CUE-validated, transactional hot config reload** — validate the full resulting config → commit-or-rollback (MON-7/OPS-5/ADR-0011); Control API. | dash24_7 hub; MediaMTX control API |
 | MON-10 | P1 | **Auth on UI/control/ingest** (raised from P2): UI and Control API require auth; ingest endpoints authenticated; DRM key-delivery hardening. | new |
-| MON-11 | P0 | **Packager-health SLI metrics** (independent of HTTP request metrics): `segment_freshness_seconds` **per track** (now − last-published-segment-end) **[primary liveness SLI]**; **missing-segment / missing-track** counters (ADR-0012); `channel_state` enum gauge `{LIVE, FILLER, DEGRADED, STOPPED}` + time-in-state; `segments_filled_total` **per track**; `segments_missed_deadline_total` — **the positions the deadline backstop gave up on**, which since GEN-4 is only the set the filler could not cover: an unfillable codec, a refused generator, or a position older than the fill's backfill bound. It moves by one per track through an ordinary whole-channel input loss on a fillable channel — the position the loss landed in, which holds real media and is completed short by the backstop — and is otherwise flat, because the fill writes every later position before the backstop can reach it — **so the ordinary case is watched on `segments_filled_total` climbing per track, beside `channel_state` = FILLER and `filler_max_duration_exceeded` (GEN-7); a rule that alerts on missed deadlines alone sees no outage at all on an AVC/AAC channel** (MON-15); `segment_production_rate` vs expected; `ring_fill` / `eviction` / `time_shift_depth` gauges (OUT-2); `ingest_clock_skew_seconds` (PTS/PCR-vs-walltime, ties to TIME-5/TIME-8); per-edge `queue_depth` + `dropped_units_total` (NFR-3/ING-11); A/V drift / re-anchor counters; goroutine-count-per-channel / leak indicator. Request histograms alone show "green" while a channel is silently dead on filler — these prevent that. | new |
+| MON-11 | P0 | **Packager-health SLI metrics** (independent of HTTP request metrics): `segment_freshness_seconds` **per track** (now − last-published-segment-end) **[primary liveness SLI]**; **missing-segment / missing-track** counters (ADR-0012); `channel_state` enum gauge `{LIVE, FILLER, DEGRADED, STOPPED}` + time-in-state; `segments_filled_total` **per track**; `segments_missed_deadline_total` — **the positions the deadline backstop gave up on**, which since GEN-4 is only the set the filler could not cover: an unfillable codec, a refused generator, or a position older than the fill's backfill bound. It moves by one per track through an ordinary whole-channel input loss on a fillable channel — the position the loss landed in, which holds real media and is completed short by the backstop — and is otherwise flat, because the fill writes every later position before the backstop can reach it — **so the ordinary case is watched on `segments_filled_total` climbing per track, beside `channel_state` = FILLER and `filler_max_duration_exceeded` (GEN-7); a rule that alerts on missed deadlines alone sees only the position an outage landed in on an AVC/AAC channel, so a ten-second outage and a ten-hour one read the same** (MON-15); `segment_production_rate` vs expected; `ring_fill` / `eviction` / `time_shift_depth` gauges (OUT-2); `ingest_clock_skew_seconds` (PTS/PCR-vs-walltime, ties to TIME-5/TIME-8); per-edge `queue_depth` + `dropped_units_total` (NFR-3/ING-11); A/V drift / re-anchor counters; goroutine-count-per-channel / leak indicator. Request histograms alone show "green" while a channel is silently dead on filler — these prevent that. | new |
 | MON-12 | P1 | **Metric cardinality control**: cap label cardinality; **no high-cardinality labels** (session ID / UPID / client IP) on counters; documented metric/label naming contract. Channel IDs (operator free-text) bounded/validated. | new |
 | MON-13 | P1 | **Tracing / request-ID propagation** across the control plane and external-call boundaries (ad server AD-7, OCR subprocess SUB-6, CPIX/EZDRM DRM-4) — a correlation ID / OpenTelemetry span so per-session ad/DRM failures are debuggable in prod. | new |
 | MON-14 | P1 | **Readiness vs liveness**: `/readyz` reflects **actual on-grid segment production** (node has ≥1 channel producing), separate from `/healthz`. Per-channel health in `/api/streams` suitable for LB steering. A node all-on-filler with dead inputs must not report ready. | new |
@@ -375,6 +409,16 @@ CDN; exactly one node (the leader) writes the shared archive.
 | OPS-5 | P1 | **Config safety**: hot reload (MON-9) is **atomic, CUE-validated, and transactional** — the full resulting config is validated (cuelang) then **committed-or-rolled-back**, so invalid config is rejected and the running config retained (a typo cannot take down running channels); **secrets referenced indirectly** (env / file-ref / secret-manager), never literal (consistent with DRM-10 "keys never on disk"); **source-of-truth reconciliation resolved (ADR-0011): the CUE-validated document is authoritative and UI/Control-API mutations are transactions against it** (file for single-node, Postgres for HA). | new |
 | OPS-6 | P2 | **Deployment image**: minimal/distroless multi-arch (amd64+arm64) image, **non-root**, read-only rootfs; documented Dockerfile + Helm/compose example; image-scan gate. | new |
 | OPS-7 | P2 | **Disk-quota & spill behavior**: `-segdir` spill (OUT-2) and any local caches enforce a quota with eviction; defined behavior on **ENOSPC** (stop spilling / drop to memory-only / alarm) — never crash. Defined behavior for OUT-5 push-target failure. **Pack-flush durability (ADR-0009):** a pack is durable in the shared archive only once flushed, so the **crash-loss window** = pack granularity; bound it via per-track-class granularity + multipart upload, with HA follower-backfill (HA-6) as the multi-node backstop (single-node has none). | new |
+
+#### Where the build departs from an OPS row
+
+**OPS-3.** The row asks for a multi-day soak. `make scale-soak` defaults to
+three hours (`SCALE_SOAK_SECONDS=10800`), by the user's decision of
+2026-09-12, and a multi-day run is `make scale-soak SCALE_SOAK_SECONDS=259200`;
+none is recorded. The requirement is not amended: the gap is carried, and the
+three-hour run is clean on every gate but the window. Decided in the Makefile's
+`SCALE_SOAK_SECONDS` comment; the run is criterion 7 of
+`docs/internal/m3-node-at-scale-verification.md`.
 
 ### Transcoding Plugin Interface (TRANS) — extension
 
@@ -402,6 +446,18 @@ CDN; exactly one node (the leader) writes the shared archive.
 - **NFR-11 (Interface-freeze discipline)** P1: `OutputWriter` (OUT-4), `IngestSource`+`MediaUnit` (ING-8/MEDIA-1/2), and `SegmentStore`+`Timeline` (ARC-1/ARC-3) are designed in M0/M1 against the **full** downstream requirement set (LL, multi-period, multi-track, removal, events, archive tiers, timeline regenerability) — OR explicitly marked provisional with a budgeted refactor. M0's "freeze + golden-test harness" must not calcify a happy-path interface that M5/M6/M7 then break.
 - **NFR-12 (Privacy/retention)** P1: Ad session/beacon data (AD-5/AD-7) and access logs define retention + PII handling (GDPR; EU context). Session identifiers are NOT emitted as Prometheus labels (MON-12).
 - **NFR-13 (Graceful drain / zero-downtime deploy)** P0: On SIGTERM, **fail readiness** (MON-14), stop accepting new sessions, **continue serving in-window segments and complete in-flight LL chunks** for a configurable drain deadline before exit — so rolling deploys don't break live players. Bare exit-on-SIGTERM is insufficient.
+
+#### Where the build departs from an NFR
+
+**NFR-10.** The requirement asks for volatile APIs wrapped behind internal
+adapters. mp4ff is pinned and version-locked by go.mod rather than vendored, and
+it is not behind one adapter: seven internal packages import it directly —
+`packager` for the mux half, `paramsets` for the parse half, and `demux/es`,
+`ingest` (the CMAF-Ingest and Enhanced RTMP doors), `slate`, `preview` and
+`channel`. The rule that holds is narrower: no mp4ff type crosses a package
+boundary, so each importer is its own adapter and an mp4ff bump reaches no
+exported signature. Stated in `docs/developer-guide.md` section 1 (the
+`internal/packager` and `internal/paramsets` entries).
 
 ---
 

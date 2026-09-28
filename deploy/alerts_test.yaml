@@ -1,0 +1,1216 @@
+# promtool rule tests for deploy/alerts.yaml, run by `make alerts-test` in
+# `make check` (#394). internal/monitor/alerts_test.go checks that the rules
+# name real series and real runbook sections; this file checks what they
+# compute, which is the half a name check cannot see.
+#
+# Written against the rules file's own assumptions: a 15 s scrape and a 1 m
+# evaluation interval. One sample is 15 s, so sample 120 is t = 30m.
+#
+# A silent expectation is an alert_rule_test with no alerts. A firing one reads
+# the ALERTS series the evaluation writes, so it checks the labels and the
+# alert state without restating the description.
+#
+# Every case is named after its rule's ID in docs/runbook.md, and earns its
+# place by turning red against a plausible wrong spelling of the rule; the PR
+# that added it names the mutation.
+#
+# Every case carries `up`, because A6, A7, A8, A11, A19, A21, A22 and A26 read
+# it (#391, #397, #404): their counters are absent until their first
+# increment, so each rule has an arm that counts a series as new while its
+# window holds a successful scrape (up == 1) that did not carry it. A case
+# without `up` would leave that arm silent and test the rule as it was before.
+# The #391 cases and every later one label the node as a real scrape does,
+# instance="n1" and job="fluxpackr", which is what that arm matches on.
+#
+# The four #391, #397 and #404 cases for each rule are the same four shapes: the
+# first event after the node has been scraped without it; an ordinary event on
+# a series that already existed; a node restart after which the counter comes
+# back; and a node that stopped answering scrapes for two minutes without
+# restarting, whose counters must not read as new when it answers again.
+#
+# The A2, A4, A15, A20, A21 and SLI cases (#398) are for rules whose
+# correctness is arithmetic rather than naming: a vector match, an aggregation's
+# label set, a subquery's step, a label exclusion, a comparison's bool.
+#
+# ------------------------------------------------------------------------ A6
+# FluxpackrUnfillableDeadlineMisses (#386, PR #393; #391). Two counters,
+# labelled as the node labels them:
+#   fluxpackr_segments_missed_deadline_total{channel, track}
+#   fluxpackr_segments_filled_total{channel, track}
+# In cases 1 to 7 both already exist when the case opens (an earlier outage put
+# them there). Cases 8 to 12 are the ones where they do not.
+
+rule_files:
+  - alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. An ordinary outage: the input goes at 30m, each track's landed position
+  #    is counted once, and the fill starts and runs for two minutes. A6 silent.
+  - name: "A6 1 ordinary outage: one step per track beside the fill's start"
+    interval: 15s
+    input_series:
+      - series: 'up'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+        values: '1x119 2x80'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+        values: '1x119 2x80'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+        values: '40x119 47+7x7 96x72'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="a"}'
+        values: '40x119 47+7x7 96x72'
+    alert_rule_test:
+      - {eval_time: 31m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 32m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 35m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 39m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+
+  # 2. A second miss in the same outage: track v is counted again at 31m while
+  #    the fill runs. A6 fires on v, and stays silent on a, which stepped once.
+  - name: "A6 2 a second miss inside the same outage"
+    interval: 15s
+    input_series:
+      - series: 'up'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+        values: '1x119 2x3 3x76'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+        values: '1x119 2x80'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+        values: '40x119 47+7x7 96x72'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="a"}'
+        values: '40x119 47+7x7 96x72'
+    promql_expr_test:
+      - eval_time: 33m
+        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+            value: 1
+
+  # 3. A miss with no outage beside it: v's fill counter is flat, and a has
+  #    never been filled at all. A6 fires on both.
+  - name: "A6 3 a miss with no outage"
+    interval: 15s
+    input_series:
+      - series: 'up'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+        values: '1x119 2x80'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+        values: '1x119 2x80'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+        values: '40x200'
+    promql_expr_test:
+      - eval_time: 32m
+        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+            value: 1
+          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="a",severity="ticket"}'
+            value: 1
+
+  # 4. A lone miss deep inside a long outage: the input goes at 10m and the
+  #    fill runs to the end; one more miss at 30m, twenty minutes in. The fill
+  #    is running but did not begin in this window, so nothing forgives it.
+  - name: "A6 4 a lone miss twenty minutes into an outage"
+    interval: 15s
+    input_series:
+      - series: 'up'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+        values: '1x39 2x79 3x80'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+        values: '40x39 43+3x160'
+    alert_rule_test:
+      - {eval_time: 12m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 25m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 32m
+        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+            value: 1
+
+  # 5. The step scraped before the fill: the backstop counts the landed position
+  #    in the scrape at 30m and the fill's first position lands in the next one.
+  #    For the evaluation at 30m the step has nothing beside it yet. A6 silent.
+  - name: "A6 5 the landed step one scrape ahead of the fill"
+    interval: 15s
+    input_series:
+      - series: 'up'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+        values: '1x119 2x80'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+        values: '40x120 47+7x7 96x71'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 31m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 32m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+
+  # 6. The limit, stated rather than hidden: two ordinary outages on one track
+  #    five minutes apart read as two misses in one window, and A6 fires.
+  - name: "A6 6 two outages inside ten minutes fire (a stated limit)"
+    interval: 15s
+    input_series:
+      - series: 'up'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+        values: '1x119 2x19 3x60'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+        values: '40x119 47+7x7 96x11 103+7x7 152x52'
+    alert_rule_test:
+      - {eval_time: 34m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 37m
+        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+            value: 1
+
+  # 7. Where that limit ends: both tracks go down at 10m and are filled until
+  #    20m. v goes down again at 28m, eight minutes after its fill ended, and
+  #    fires until the earlier fill leaves the minute before the window (31m);
+  #    a goes down again at 33m, thirteen minutes after, and is forgiven.
+  - name: "A6 7 a second outage eight and thirteen minutes after the first fill ended"
+    interval: 15s
+    input_series:
+      - series: 'up'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="v"}'
+        values: '1x39 2x71 3x88'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="v"}'
+        values: '40x39 43+3x40 163x30 170+7x7 219x80'
+      - series: 'fluxpackr_segments_missed_deadline_total{channel="ch",track="a"}'
+        values: '1x39 2x91 3x68'
+      - series: 'fluxpackr_segments_filled_total{channel="ch",track="a"}'
+        values: '40x39 43+3x40 163x50 170+7x7 219x60'
+    alert_rule_test:
+      - {eval_time: 12m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 35m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 30m
+        expr: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        exp_samples:
+          - labels: 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+            value: 1
+
+  # 8. The first miss after the node has been scraped without the counter: it
+  #    appears at 1 at 20m, with no fill beside it. increase() reads a series
+  #    that appears at 1 as no increase at all, so before #391 this was silent.
+  - name: "A6 8 the first miss after start, with no fill, fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 1x120'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 21m
+        expr: &a6q 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing"}'
+        exp_samples:
+          - labels: &a6n1 'ALERTS{alertname="FluxpackrUnfillableDeadlineMisses",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+            value: 1
+      - eval_time: 29m
+        expr: *a6q
+        exp_samples: [{labels: *a6n1, value: 1}]
+
+  # 9. The same first miss, in the outage it landed in: the fill began with it
+  #    and was short enough to write all its positions between two scrapes, so
+  #    the fill's own counter appears at 3 and never moves. Forgiven, as the
+  #    landed step of any outage is (case 1). Only the fill counter's first
+  #    appearance can say so, because increase() reads it as flat.
+  - name: "A6 9 the first miss after start, in a fill that began with it, is forgiven"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 1x120'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 3x120'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 21m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 25m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+
+  # 10. Two misses on a fresh counter inside one fill: 1 at 20m, 2 at 21m.
+  #     increase() sees one step, the fill forgives one, and so before #391 the
+  #     second miss was silent.
+  - name: "A6 10 two misses on a fresh counter inside one fill fire"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 1x3 2x116'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 3+4x8 35x111'
+    promql_expr_test:
+      - {eval_time: 22m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
+      - {eval_time: 29m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
+
+  # 11. A node restart. The counter stood at 3; the scrape at 20m15s fails, and
+  #     the restarted node exports no counter until its first miss, at 23m15s,
+  #     with no fill. increase() sees the reset only while the pre-restart
+  #     samples are in its window, until 30m; the new-series arm carries it from
+  #     there, so the alert fires once, from 25m to 32m, with no gap at 30m to
+  #     resolve and fire again in. Before #391 it resolved at 30m.
+  - name: "A6 11 a restart: the first miss after it fires once, across the handoff"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0 1x119'
+      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '3x80 stale _x11 1x108'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '40x80 stale'
+    alert_rule_test:
+      - {eval_time: 34m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 25m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
+      - {eval_time: 29m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
+      - {eval_time: 30m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
+      - {eval_time: 31m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
+      - {eval_time: 32m, expr: *a6q, exp_samples: [{labels: *a6n1, value: 1}]}
+
+  # 12. A node that stops answering scrapes for two minutes without restarting:
+  #     up is 0 from 20m15s to 22m, and its counters come back at their old
+  #     values. A counter missing from a failed scrape is not a new counter.
+  - name: "A6 12 a node unreachable for two minutes: its counters do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0x7 1x112'
+      - series: 'fluxpackr_segments_missed_deadline_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '3x80 stale _x7 3x112'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '40x80 stale _x7 40x112'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 22m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 25m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 31m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 32m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+      - {eval_time: 33m, alertname: FluxpackrUnfillableDeadlineMisses, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A7
+  # FluxpackrSpansRefused, over fluxpackr_segments_refused_total{channel, track}.
+
+  # 1. The first refused span after the node has been scraped without the
+  #    counter: it appears at 1 at 20m.
+  - name: "A7 1 the first refused span after start fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 1x120'
+    alert_rule_test:
+      - {eval_time: 35m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 20m
+        expr: &a7q 'ALERTS{alertname="FluxpackrSpansRefused",alertstate="firing"}'
+        exp_samples:
+          - labels: &a7n1 'ALERTS{alertname="FluxpackrSpansRefused",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+            value: 1
+      - {eval_time: 34m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
+
+  # 2. An ordinary refusal on a counter that already existed, 2 to 3 at 20m15s:
+  #    it fires for the fifteen minutes the step is in the window, as before.
+  - name: "A7 2 an ordinary refusal fires for its window and clears"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '2x80 3x120'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 35m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 21m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
+      - {eval_time: 34m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
+
+  # 3. A restart after which the counter comes back at its old value: it stood
+  #    at 1, the scrape at 20m15s fails, and the restarted node's first refusal,
+  #    at 23m15s, puts it back at 1. increase() reads 1 and then 1 as no change,
+  #    so before #391 this never fired: the reappearance is a reset increase()
+  #    counts only when the counter comes back lower than it was.
+  - name: "A7 3 a restart: a counter back at its old value still fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0 1x119'
+      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '1x80 stale _x11 1x108'
+    alert_rule_test:
+      - {eval_time: 39m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 24m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
+      - {eval_time: 30m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
+      - {eval_time: 35m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
+      - {eval_time: 37m, expr: *a7q, exp_samples: [{labels: *a7n1, value: 1}]}
+
+  # 4. A node unreachable for two minutes, up 0 from 20m15s to 22m, its counter
+  #    back at its old value: nothing fires, then or when the gap reaches the
+  #    far edge of the window.
+  - name: "A7 4 a node unreachable for two minutes: its counters do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0x7 1x112'
+      - series: 'fluxpackr_segments_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '2x80 stale _x7 2x112'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 23m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 36m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+      - {eval_time: 37m, alertname: FluxpackrSpansRefused, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A8
+  # FluxpackrImplausibleTimestamps, over fluxpackr_pts_implausible_total, which
+  # fires above 10 in fifteen minutes: at 11, spelled >= 11 (#403).
+
+  # 1. A first run of implausible units: v's counter appears at 14 and a's at 3.
+  #    v fires; a is under the threshold on its first reading as on any other.
+  - name: "A8 1 a first run after start fires above the threshold, and only above it"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 14x120'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '_x80 3x120'
+    alert_rule_test:
+      - {eval_time: 35m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 20m
+        expr: &a8q 'ALERTS{alertname="FluxpackrImplausibleTimestamps",alertstate="firing"}'
+        exp_samples:
+          - labels: &a8n1 'ALERTS{alertname="FluxpackrImplausibleTimestamps",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+            value: 1
+      - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
+
+  # 2. Ordinary runs on counters that already existed: v climbs by 14 at 20m15s
+  #    and fires; a climbs by 5 and does not.
+  - name: "A8 2 an ordinary run fires above the threshold, and only above it"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '20x80 34x120'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '20x80 25x120'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 35m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 21m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
+      - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
+
+  # 3. A restart after which the counter comes back lower, 20 and then 14 at
+  #    23m15s. increase() counts the reset while the pre-restart samples are in
+  #    its window, until 35m, and the new-series arm carries it from there with
+  #    no gap to resolve and fire again in. Before #391 it resolved at 35m.
+  - name: "A8 3 a restart: the run after it fires once, across the handoff"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0 1x119'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '20x80 stale _x11 14x108'
+    alert_rule_test:
+      - {eval_time: 39m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 24m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
+      - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
+      - {eval_time: 35m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
+      - {eval_time: 37m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}]}
+
+  # 4. A node unreachable for two minutes, its counter back at its old value.
+  - name: "A8 4 a node unreachable for two minutes: its counters do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0x7 1x112'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '20x80 stale _x7 20x112'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 23m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 36m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 37m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+
+  # 5. The threshold's boundary (#403). On counters that already existed, ch's
+  #    v climbs by 11 at 20m15s and fires, and a climbs by exactly 10 and does
+  #    not; increase() reads those ten as 10.17, which `> 10` fired on. On
+  #    counters that are new, ch2's v appears at 11 at 20m and fires through
+  #    the arm, and a appears at exactly 10 and does not.
+  - name: "A8 5 exactly ten is silent and eleven fires, on an old counter and on a new one"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '20x80 31x120'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '20x80 30x120'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch2",track="v"}'
+        values: '_x80 11x120'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch2",track="a"}'
+        values: '_x80 10x120'
+    alert_rule_test:
+      - {eval_time: 35m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 20m
+        expr: *a8q
+        exp_samples:
+          - labels: &a8n2 'ALERTS{alertname="FluxpackrImplausibleTimestamps",alertstate="firing",instance="n1",job="fluxpackr",channel="ch2",track="v",severity="ticket"}'
+            value: 1
+      - {eval_time: 21m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}, {labels: *a8n2, value: 1}]}
+      - {eval_time: 34m, expr: *a8q, exp_samples: [{labels: *a8n1, value: 1}, {labels: *a8n2, value: 1}]}
+
+  # 6. Exactly ten, seen by a Prometheus that has scraped the node for only
+  #    ninety seconds: up and the counter have no samples before 18m30s, and
+  #    the counter steps from 20 to 30 at 18m45s. increase() extrapolates half
+  #    a scrape interval towards a window start its samples do not reach, so at
+  #    20m it reads the ten as 10.83. That is under 11 and over 10.5, which is
+  #    why the threshold is spelled >= 11 and not > 10.5 (#403). The arm is
+  #    silent: every scrape in the window carried the counter.
+  - name: "A8 6 exactly ten seen by a Prometheus scraping for ninety seconds is silent"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '_x74 1x125'
+      - series: 'fluxpackr_pts_implausible_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x74 20 30x124'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 21m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+      - {eval_time: 30m, alertname: FluxpackrImplausibleTimestamps, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A11
+  # FluxpackrSpillRefusingPacks, over fluxpackr_spill_packs_refused_total, with
+  # a thirty-minute window.
+
+  # 1. The first refused pack after the node has been scraped without the
+  #    counter: it appears at 1 at 40m.
+  - name: "A11 1 the first refused pack after start fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x400'
+      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x160 1x240'
+    alert_rule_test:
+      - {eval_time: 70m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 40m
+        expr: &a11q 'ALERTS{alertname="FluxpackrSpillRefusingPacks",alertstate="firing"}'
+        exp_samples:
+          - labels: &a11n1 'ALERTS{alertname="FluxpackrSpillRefusingPacks",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+            value: 1
+      - {eval_time: 69m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
+
+  # 2. An ordinary refusal on a counter that already existed, 2 to 3 at 40m15s.
+  - name: "A11 2 an ordinary refusal fires for its window and clears"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x400'
+      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '2x160 3x240'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 70m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 41m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
+      - {eval_time: 69m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
+
+  # 3. A restart after which the counter comes back at its old value, 1 and
+  #    then 1 again at 23m15s: invisible to increase(), as in A7 3.
+  - name: "A11 3 a restart: a counter back at its old value still fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0 1x319'
+      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '1x80 stale _x11 1x308'
+    alert_rule_test:
+      - {eval_time: 54m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 24m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
+      - {eval_time: 45m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
+      - {eval_time: 50m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
+      - {eval_time: 52m, expr: *a11q, exp_samples: [{labels: *a11n1, value: 1}]}
+
+  # 4. A node unreachable for two minutes, its counter back at its old value.
+  - name: "A11 4 a node unreachable for two minutes: its counters do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0x7 1x312'
+      - series: 'fluxpackr_spill_packs_refused_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '2x80 stale _x7 2x312'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 23m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 51m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+      - {eval_time: 52m, alertname: FluxpackrSpillRefusingPacks, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A26
+  # FluxpackrUnanchorableMedia, over fluxpackr_units_unanchorable_total, with a
+  # five-minute window. Its smallest reading is a whole evidence buffer, 256.
+
+  # 1. The first refusal after the node has been scraped without the counter:
+  #    it appears at 256 at 20m.
+  - name: "A26 1 the first refusal after start fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x80 256x120'
+    alert_rule_test:
+      - {eval_time: 25m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 20m
+        expr: &a26q 'ALERTS{alertname="FluxpackrUnanchorableMedia",alertstate="firing"}'
+        exp_samples:
+          - labels: &a26n1 'ALERTS{alertname="FluxpackrUnanchorableMedia",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+            value: 1
+      - {eval_time: 24m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
+
+  # 2. An ordinary refusal on a counter that already existed, 256 to 512 at
+  #    20m15s.
+  - name: "A26 2 an ordinary refusal fires for its window and clears"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '256x80 512x120'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 25m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 21m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
+      - {eval_time: 24m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
+
+  # 3. A restart after which the counter comes back at its old value, 256 and
+  #    then 256 again at 23m15s: invisible to increase(), as in A7 3.
+  - name: "A26 3 a restart: a counter back at its old value still fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0 1x119'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '256x80 stale _x11 256x108'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 24m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
+      - {eval_time: 25m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
+      - {eval_time: 26m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
+      - {eval_time: 27m, expr: *a26q, exp_samples: [{labels: *a26n1, value: 1}]}
+
+  # 4. A node unreachable for two minutes, its counter back at its old value.
+  - name: "A26 4 a node unreachable for two minutes: its counters do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0x7 1x112'
+      - series: 'fluxpackr_units_unanchorable_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '256x80 stale _x7 256x112'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 23m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 26m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+      - {eval_time: 27m, alertname: FluxpackrUnanchorableMedia, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A18
+  # FluxpackrReanchorChurn, over fluxpackr_reanchors_total{channel}, which fires
+  # above 6 in an hour: at 7, spelled >= 7 (#403). The counter is exported from
+  # 0 for every channel, so it has no first-increment arm.
+
+  # 1. The threshold's boundary. ch re-anchors seven times at 70m15s and fires
+  #    for the hour the step is in the window; ch2 re-anchors exactly six times
+  #    and does not. increase() reads those six as 6.03, which `> 6` fired on.
+  - name: "A18 1 exactly six re-anchors in an hour are silent and seven fire"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '2x280 9x320'
+      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch2"}'
+        values: '2x280 8x320'
+    alert_rule_test:
+      - {eval_time: 70m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+      - {eval_time: 130m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 71m
+        expr: &a18q 'ALERTS{alertname="FluxpackrReanchorChurn",alertstate="firing"}'
+        exp_samples:
+          - labels: &a18n1 'ALERTS{alertname="FluxpackrReanchorChurn",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",severity="ticket"}'
+            value: 1
+      - {eval_time: 100m, expr: *a18q, exp_samples: [{labels: *a18n1, value: 1}]}
+      - {eval_time: 129m, expr: *a18q, exp_samples: [{labels: *a18n1, value: 1}]}
+
+  # 2. Exactly six, seen by a Prometheus that has scraped the node for only a
+  #    minute: nothing before 69m, and a step from 2 to 8 at 69m15s. At 70m
+  #    increase() reads it as 6.75, under 7 and over 6.5 (see A8 6).
+  - name: "A18 2 exactly six seen by a Prometheus scraping for a minute is silent"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '_x276 1x323'
+      - series: 'fluxpackr_reanchors_total{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '_x276 2 8x322'
+    alert_rule_test:
+      - {eval_time: 70m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+      - {eval_time: 71m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+      - {eval_time: 100m, alertname: FluxpackrReanchorChurn, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A19
+  # FluxpackrFormatChurn, over fluxpackr_format_changes_total{channel, track},
+  # which fires above 3 in an hour (#397): at 4, spelled >= 4 (#403). The
+  # window is an hour, so these cases run for 150 minutes and their events are
+  # at 70m.
+
+  # 1. A first burst of changes: v's counter appears at 4 and a's at 3. v fires
+  #    for the hour the scrapes without it are in the window; a is under the
+  #    threshold on its first reading as on any other.
+  - name: "A19 1 a first burst after start fires above the threshold, and only above it"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x280 4x320'
+      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '_x280 3x320'
+    alert_rule_test:
+      - {eval_time: 130m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 70m
+        expr: &a19q 'ALERTS{alertname="FluxpackrFormatChurn",alertstate="firing"}'
+        exp_samples:
+          - labels: &a19n1 'ALERTS{alertname="FluxpackrFormatChurn",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",track="v",severity="ticket"}'
+            value: 1
+      - {eval_time: 129m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
+
+  # 2. Ordinary churn on counters that already existed: v changes four more
+  #    times at 70m15s and fires; a changes exactly three times and does not.
+  #    increase() reads those three as 3.01, which `> 3` fired on (#403).
+  - name: "A19 2 ordinary churn fires above the threshold, and only above it"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '5x280 9x320'
+      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '5x280 8x320'
+    alert_rule_test:
+      - {eval_time: 70m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 130m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 71m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
+      - {eval_time: 129m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
+
+  # 3. A restart after which the counter comes back lower, 6 and then 4 at
+  #    73m15s. increase() counts the reset while the pre-restart samples are in
+  #    its window, until 130m, and the new-series arm carries it from there
+  #    with no gap to resolve and fire again in. Before #397 it resolved at 130m.
+  - name: "A19 3 a restart: the churn after it fires once, across the handoff"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x280 0 1x319'
+      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '6x280 stale _x11 4x308'
+    alert_rule_test:
+      - {eval_time: 134m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 74m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
+      - {eval_time: 129m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
+      - {eval_time: 130m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
+      - {eval_time: 132m, expr: *a19q, exp_samples: [{labels: *a19n1, value: 1}]}
+
+  # 4. A node unreachable for two minutes, up 0 from 70m15s to 72m, its counter
+  #    back at its old value, which is over the threshold: nothing fires, then
+  #    or when the gap reaches the far edge of the window.
+  - name: "A19 4 a node unreachable for two minutes: its counters do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x280 0x7 1x312'
+      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '6x280 stale _x7 6x312'
+    alert_rule_test:
+      - {eval_time: 71m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 73m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 131m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 132m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+
+  # 5. Exactly three, seen by a Prometheus that has scraped the node for only
+  #    thirty seconds: nothing before 70m30s, and a step from 5 to 8 at
+  #    70m45s. At 71m increase() reads it as 3.75, under 4 and over 3.5 (see
+  #    A8 6). The arm is silent: every scrape in the window carried the counter.
+  - name: "A19 5 exactly three seen by a Prometheus scraping for thirty seconds is silent"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '_x282 1x317'
+      - series: 'fluxpackr_format_changes_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '_x282 5 8x316'
+    alert_rule_test:
+      - {eval_time: 71m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 72m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+      - {eval_time: 100m, alertname: FluxpackrFormatChurn, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A22
+  # FluxpackrPreviewDecoderPanicked, over fluxpackr_preview_failures_total's
+  # panic child, with an hour's window (#397). The vector's only label is
+  # reason; the other reasons are here to show the rule reads panic alone.
+
+  # 1. The first panic after the node has been scraped without the child: it
+  #    appears at 1 at 70m. A decode child appearing beside it is not a panic.
+  - name: "A22 1 the first panic after start fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+        values: '_x280 1x320'
+      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="decode"}'
+        values: '_x280 5x320'
+    alert_rule_test:
+      - {eval_time: 130m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 70m
+        expr: &a22q 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing"}'
+        exp_samples:
+          - labels: &a22n1 'ALERTS{alertname="FluxpackrPreviewDecoderPanicked",alertstate="firing",instance="n1",job="fluxpackr",reason="panic",severity="ticket"}'
+            value: 1
+      - {eval_time: 129m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
+
+  # 2. An ordinary panic on a child that already existed, 1 to 2 at 70m15s,
+  #    beside decode failures climbing on theirs.
+  - name: "A22 2 an ordinary panic fires for its window and clears"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x600'
+      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+        values: '1x280 2x320'
+      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="decode"}'
+        values: '3x280 9x320'
+    alert_rule_test:
+      - {eval_time: 70m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 130m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 71m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
+      - {eval_time: 129m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
+
+  # 3. A restart after which the child comes back at its old value, 1 and then
+  #    1 again at 73m15s: invisible to increase(), as in A7 3.
+  - name: "A22 3 a restart: a child back at its old value still fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x280 0 1x319'
+      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+        values: '1x280 stale _x11 1x308'
+    alert_rule_test:
+      - {eval_time: 134m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 74m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
+      - {eval_time: 100m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
+      - {eval_time: 130m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
+      - {eval_time: 132m, expr: *a22q, exp_samples: [{labels: *a22n1, value: 1}]}
+
+  # 4. A node unreachable for two minutes, its child back at its old value.
+  - name: "A22 4 a node unreachable for two minutes: its counters do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x280 0x7 1x312'
+      - series: 'fluxpackr_preview_failures_total{instance="n1",job="fluxpackr",reason="panic"}'
+        values: '1x280 stale _x7 1x312'
+    alert_rule_test:
+      - {eval_time: 71m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 73m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 131m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+      - {eval_time: 132m, alertname: FluxpackrPreviewDecoderPanicked, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A2
+  # FluxpackrRenditionOnFiller (#398), for: 10m. The fill counter already
+  # exists (an earlier outage put it there); from 10m15s it climbs one a scrape
+  # on the tracks being filled, so its rate is above zero from 11m and the
+  # alert fires at 21m.
+
+  # 1. One rendition on filler while the channel is not: v fires, per rendition
+  #    and with no node labels, because the sum is by channel and track.
+  - name: "A2 1 one rendition on filler fires for that rendition"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '10x40 11+1x159'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '10x200'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+        values: '0x200'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="DEGRADED"}'
+        values: '0x40 1x159'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 21m
+        expr: &a2q 'ALERTS{alertname="FluxpackrRenditionOnFiller",alertstate="firing"}'
+        exp_samples:
+          - labels: &a2v 'ALERTS{alertname="FluxpackrRenditionOnFiller",alertstate="firing",channel="ch",track="v",severity="ticket"}'
+            value: 1
+      - {eval_time: 40m, expr: *a2q, exp_samples: [{labels: *a2v, value: 1}]}
+
+  # 2. The whole channel on filler: both tracks climb and the channel state is
+  #    FILLER. A1 is the statement for this, so A2 is silent on every rendition.
+  - name: "A2 2 a wholly-filled channel does not fire per rendition"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '10x40 11+1x159'
+      - series: 'fluxpackr_segments_filled_total{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '10x40 11+1x159'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+        values: '0x40 1x159'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
+      - {eval_time: 30m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
+      - {eval_time: 40m, alertname: FluxpackrRenditionOnFiller, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A4
+  # FluxpackrChannelOnFillerWithNoDeadline (#398). The FILLER state time climbs
+  # fifteen seconds a scrape from 0, so it passes 3600 after 60m.
+
+  # 1. An hour on filler with no deadline configured: fires after the hour.
+  - name: "A4 1 an hour on filler with no deadline fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x300'
+      - series: 'fluxpackr_channel_state_time_seconds{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+        values: '0+15x300'
+      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '0x300'
+    alert_rule_test:
+      - {eval_time: 60m, alertname: FluxpackrChannelOnFillerWithNoDeadline, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 61m
+        expr: &a4q 'ALERTS{alertname="FluxpackrChannelOnFillerWithNoDeadline",alertstate="firing"}'
+        exp_samples:
+          - labels: &a4ch 'ALERTS{alertname="FluxpackrChannelOnFillerWithNoDeadline",alertstate="firing",instance="n1",job="fluxpackr",channel="ch",state="FILLER",severity="page"}'
+            value: 1
+      - {eval_time: 70m, expr: *a4q, exp_samples: [{labels: *a4ch, value: 1}]}
+
+  # 2. The same hour on a channel whose own deadline has been exceeded since
+  #    10m: A3 is firing for it, so A4 is silent.
+  - name: "A4 2 an hour on filler past a configured deadline leaves it to A3"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x300'
+      - series: 'fluxpackr_channel_state_time_seconds{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+        values: '0+15x300'
+      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '0x40 1x260'
+    alert_rule_test:
+      - {eval_time: 61m, alertname: FluxpackrChannelOnFillerWithNoDeadline, exp_alerts: []}
+      - {eval_time: 70m, alertname: FluxpackrChannelOnFillerWithNoDeadline, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A15
+  # FluxpackrReadinessFlapping (#398), over a thirty-minute subquery at a
+  # one-minute step. In cases 1 and 2 each state holds for four scrapes, a
+  # minute, so a one-minute step sees every crossing. A dip shorter than a
+  # minute that falls between two minute marks is not a crossing (#405): case 3.
+
+  # 1. Node n1 crosses five times, at 11m to 15m, and fires from 15m until the
+  #    first crossing leaves the window at 40m. Node n2 crosses four times and
+  #    never fires.
+  - name: "A15 1 five crossings in half an hour fire and four do not"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'up{instance="n2",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="LIVE"}'
+        values: '1x40 0x3 1x3 0x3 1x3 0x155'
+      - series: 'fluxpackr_channel_state{instance="n2",job="fluxpackr",channel="ch",state="LIVE"}'
+        values: '1x40 0x3 1x3 0x3 1x159'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 40m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 15m
+        expr: &a15q 'ALERTS{alertname="FluxpackrReadinessFlapping",alertstate="firing"}'
+        exp_samples:
+          - labels: &a15n1 'ALERTS{alertname="FluxpackrReadinessFlapping",alertstate="firing",instance="n1",severity="ticket"}'
+            value: 1
+      - {eval_time: 39m, expr: *a15q, exp_samples: [{labels: *a15n1, value: 1}]}
+
+  # 2. One channel flapping five times on a node whose other channel stays
+  #    LIVE: the node never leaves the pool, so nothing fires.
+  - name: "A15 2 a flapping channel beside a live one is not a flapping node"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch-a",state="LIVE"}'
+        values: '1x200'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch-b",state="LIVE"}'
+        values: '1x40 0x3 1x3 0x3 1x3 0x155'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 39m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+
+  # 3. A dip out of LIVE shorter than a minute is not a crossing (#405). n1
+  #    crosses four times at 11m to 14m, as in case 1, and then leaves LIVE for
+  #    two scrapes, 15m15s and 15m30s, between the minute marks at 15m and 16m.
+  #    At the one-minute step that is four crossings, which does not fire; at
+  #    the scrape interval it would be six.
+  - name: "A15 3 a thirty-second dip between two minute marks is not a crossing"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="LIVE"}'
+        values: '1x40 0x3 1x3 0x3 1x7 0x1 1x137'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 16m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 30m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+      - {eval_time: 40m, alertname: FluxpackrReadinessFlapping, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A20
+  # FluxpackrDeliveryServerErrors (#398), for: 10m. Every counter climbs from
+  # 0, so the ratio exists from 1m and the alert fires from 11m. It has no
+  # first-increment arm: a child's first scrape is lost to a ten-minute ratio
+  # as noise (#404, and the runbook's A20).
+
+  # 1. n1 fails 3 media requests in 100 and fires. n2 fails 5 in 1000 and does
+  #    not, although its manifests alone fail 5 in 100 and its media answer 404
+  #    one time in nine: the ratio is of all the node's requests, and a 404 is
+  #    not a server error.
+  - name: "A20 1 a node over 1% server errors fires, and one under does not"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'up{instance="n2",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+        values: '0+97x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="hls",code="500"}'
+        values: '0+3x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="manifest",protocol="hls",code="200"}'
+        values: '0+95x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="manifest",protocol="hls",code="500"}'
+        values: '0+5x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+        values: '0+800x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="404"}'
+        values: '0+100x200'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 11m
+        expr: &a20q 'ALERTS{alertname="FluxpackrDeliveryServerErrors",alertstate="firing"}'
+        exp_samples:
+          - labels: &a20n1 'ALERTS{alertname="FluxpackrDeliveryServerErrors",alertstate="firing",instance="n1",severity="page"}'
+            value: 1
+      - {eval_time: 30m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
+
+  # ----------------------------------------------------------------------- A21
+  # FluxpackrControlServerErrors (#398), over fluxpackr_control_requests_total
+  # {code}, with a fifteen-minute window. Each code's child is created by the
+  # first request answered with it, so the rule carries the first-increment
+  # arm inside its sum (#404). Case 2 is the ordinary shape; 3 to 5 are the
+  # other three.
+
+  # 1. A draining node: /readyz answers 503 on every probe. Nothing fires.
+  - name: "A21 1 a node answering 503 while it drains does not fire"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+        values: '0+4x200'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="503"}'
+        values: '0+2x200'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 20m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 30m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+
+  # 2. One 500, 1 to 2 at 20m15s, beside the same 503s: it fires, per node,
+  #    for the fifteen minutes the step is in the window. The 500 child already
+  #    existed, so the arm must not read it as new before the step.
+  - name: "A21 2 a 500 beside the 503s fires for its window and clears"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+        values: '0+4x200'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="503"}'
+        values: '0+2x200'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+        values: '1x80 2x120'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 35m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 21m
+        expr: &a21q 'ALERTS{alertname="FluxpackrControlServerErrors",alertstate="firing"}'
+        exp_samples:
+          - labels: &a21n1 'ALERTS{alertname="FluxpackrControlServerErrors",alertstate="firing",instance="n1",severity="ticket"}'
+            value: 1
+      - {eval_time: 34m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+
+  # 3. The first 500 of the process: the child appears at 1 at 20m and never
+  #    moves, so rate() reads nothing, and before #404 this never fired. The
+  #    503 child is also new, at 10m, and is still excluded.
+  - name: "A21 3 the first 500 after start fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+        values: '0+4x200'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="503"}'
+        values: '_x40 1+2x160'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+        values: '_x80 1x120'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 19m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 35m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 20m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+      - {eval_time: 21m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+      - {eval_time: 34m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+
+  # 4. A restart after which the 500 child comes back at its old value: it
+  #    stood at 1, the scrape at 20m15s fails, and the restarted node's first
+  #    500, at 23m15s, puts it back at 1. rate() reads 1 and then 1 as no
+  #    change, so before #404 this never fired.
+  - name: "A21 4 a restart: a 500 child back at its old value still fires"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0 1x119'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+        values: '0+4x80 stale 0+4x118'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+        values: '1x80 stale _x11 1x108'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 39m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+    promql_expr_test:
+      - {eval_time: 24m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+      - {eval_time: 30m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+      - {eval_time: 35m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+      - {eval_time: 37m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
+
+  # 5. A node unreachable for two minutes, up 0 from 20m15s to 22m, its 500
+  #    child back at its old value: nothing fires, then or when the gap reaches
+  #    the far edge of the window.
+  - name: "A21 5 a node unreachable for two minutes: its children do not read as new"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x80 0x7 1x112'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="200"}'
+        values: '0+4x80 stale _x7 324+4x112'
+      - series: 'fluxpackr_control_requests_total{instance="n1",job="fluxpackr",code="500"}'
+        values: '2x80 stale _x7 2x112'
+    alert_rule_test:
+      - {eval_time: 21m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 23m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 36m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+      - {eval_time: 37m, alertname: FluxpackrControlServerErrors, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- SLI
+  # The two recording rules in fluxpackr-sli (#398), over freshness gauges.
+  # Every track reads 1 s except for three scrapes, 10m15s to 10m45s, when ch's
+  # v reads 12.5, ch2's v reads exactly 12, and ch3's v reads 11.5. The spike
+  # is in a five-minute window from 11m to 15m.
+
+  # 1. The worst freshness over five minutes, per track, as the node labels it.
+  - name: "SLI 1 the late-seconds rule is each track's worst freshness in five minutes"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '1x40 12.5x2 1x157'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '1x200'
+    promql_expr_test:
+      - eval_time: 15m
+        expr: 'channel_track:fluxpackr_segment_late_seconds:max5m'
+        exp_samples:
+          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="v"}', value: 12.5}
+          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="a"}', value: 1}
+      - eval_time: 16m
+        expr: 'channel_track:fluxpackr_segment_late_seconds:max5m'
+        exp_samples:
+          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="v"}', value: 1}
+          - {labels: 'channel_track:fluxpackr_segment_late_seconds:max5m{instance="n1",job="fluxpackr",channel="ch",track="a"}', value: 1}
+
+  # 2. Availability per channel: 0 while any track's worst freshness in five
+  #    minutes is 12 s or more, and 1 otherwise. ch is unavailable although its
+  #    a track is fine; ch2 at exactly 12 is unavailable, because the SLO says
+  #    under 12 s; ch3 at 11.5 stays available.
+  - name: "SLI 2 availability is 1 per channel only while every track is under 12 s"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '1x40 12.5x2 1x157'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '1x200'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch2",track="v"}'
+        values: '1x40 12x2 1x157'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch3",track="v"}'
+        values: '1x40 11.5x2 1x157'
+    promql_expr_test:
+      - eval_time: 10m
+        expr: &sliq 'channel:fluxpackr_available:min5m'
+        exp_samples: &sliup
+          - {labels: 'channel:fluxpackr_available:min5m{channel="ch"}', value: 1}
+          - {labels: 'channel:fluxpackr_available:min5m{channel="ch2"}', value: 1}
+          - {labels: 'channel:fluxpackr_available:min5m{channel="ch3"}', value: 1}
+      - eval_time: 11m
+        expr: *sliq
+        exp_samples: &slidown
+          - {labels: 'channel:fluxpackr_available:min5m{channel="ch"}', value: 0}
+          - {labels: 'channel:fluxpackr_available:min5m{channel="ch2"}', value: 0}
+          - {labels: 'channel:fluxpackr_available:min5m{channel="ch3"}', value: 1}
+      - {eval_time: 15m, expr: *sliq, exp_samples: *slidown}
+      - {eval_time: 16m, expr: *sliq, exp_samples: *sliup}

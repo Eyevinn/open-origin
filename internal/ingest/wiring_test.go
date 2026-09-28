@@ -158,6 +158,11 @@ var deliberatelyZero = map[string]string{
 		"announcement open an epoch rather than being read as an in-band repeat of itself " +
 		"(ADR-0004).",
 	"ertmpProducer.audioEpoch": "videoEpoch's footing exactly.",
+	"ertmpProducer.videoSets": "videoEpoch's footing: nil until bind reads the sequence header, " +
+		"which is the first place the publisher's parameter sets exist.",
+	"ertmpProducer.hdr": "an hdrSEI's zero value is \"no HDR SEI seen\", which is true until an " +
+		"access unit carries one; a producer built with records in it would put HDR metadata into " +
+		"an epoch its encoder never described (#381).",
 	"ertmpProducer.queue": "nil is an empty queue, which is what a producer that has had no " +
 		"callback fire has. Produce takes what the callbacks appended since the last call.",
 

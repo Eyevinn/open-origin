@@ -114,6 +114,13 @@ func runRepublish(t *testing.T) (trunkRun, *countingReanchors) {
 	t.Helper()
 
 	const restartAt = 100
+	return runRepublishOf(t, restartAt, restartUnits(sinkEpoch, restartAt, nil))
+}
+
+// runRepublishOf is runRepublish over any stream whose second publisher's clock
+// starts again from zero at frame restartAt.
+func runRepublishOf(t *testing.T, restartAt int, units []api.MediaUnit) (trunkRun, *countingReanchors) {
+	t.Helper()
 
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
@@ -126,7 +133,6 @@ func runRepublish(t *testing.T) (trunkRun, *countingReanchors) {
 	options.Report = report
 	sink := NewSink(options)
 
-	units := restartUnits(sinkEpoch, restartAt, nil)
 	sourceEvents := republishEventsAt(sinkEpoch, restartAt)
 	handoverPTS := int64(restartAt) * reconfVideoStep
 
@@ -166,6 +172,14 @@ func runRepublish(t *testing.T) (trunkRun, *countingReanchors) {
 // criterion, all five halves of it, measured with the events delivered.
 func TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent(t *testing.T) {
 	run, report := runRepublish(t)
+	assertAReplaceRepublishReAnchors(t, run, report)
+}
+
+// assertAReplaceRepublishReAnchors is #157's five halves, read off one drained
+// republish.
+func assertAReplaceRepublishReAnchors(t *testing.T, run trunkRun, report *countingReanchors) {
+	t.Helper()
+
 	logged := run.timelineEvents(t)
 
 	opened := map[api.IntervalID]api.IntervalOpened{}

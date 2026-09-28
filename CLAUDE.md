@@ -12,11 +12,11 @@ Always run checks before committing:
 
 - `make test` — unit tests
 - `make check` — the per-commit gate: `build test lint vet-tags api-deps api-freeze
-  silence-check conventions conformance-verdict-check tsfeed-check` (Makefile:195)
+  silence-check conventions conformance-verdict-check tsfeed-check alerts-test` (Makefile:204)
 - `make live` — **not in `check`**, and the only thing that runs the live suite. A green
   `check` has hidden a red `live` twice in this repository's history: for nine tasks once,
   and again in epic #238, where one of thirty-one applied simplifications was a behavioural
-  regression that every one of the ten targets above passed over. Run it before closing a
+  regression that every one of the ten targets `check` then ran passed over. Run it before closing a
   piece of work that touched the media path.
 
 ## Code Style

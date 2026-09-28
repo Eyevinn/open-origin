@@ -293,6 +293,8 @@ func (r *countingReport) ProgrammeObserved(bool, string, time.Time, time.Duratio
 // window, delivers what it has, and says so in its statistics; the reader turns
 // that into a gap on the ingest-demux edge and **returns to reading**, which is
 // the half a stalled reader would fail.
+//
+// Fixture claim: srt-packet-dropped-mid-position.
 func TestATooLatePacketIsACountedGapAndNeverAStall(t *testing.T) {
 	t.Parallel()
 

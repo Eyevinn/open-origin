@@ -196,12 +196,12 @@ PKG ?= ./...
 RUN ?=
 GO_TEST_RUN = $(if $(RUN),-run '$(RUN)',)
 
-.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags drift-soak conventions conformance-verdict-check tsfeed-check alerts-test handover-facts lint api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
 ## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
-## the convention greps, and the conformance-verdict tests — the one command CI
-## runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions conformance-verdict-check tsfeed-check
+## the convention greps, the conformance-verdict tests and the alert-rule tests —
+## the one command CI runs
+check: build test lint vet-tags api-deps api-freeze silence-check conventions conformance-verdict-check tsfeed-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -243,7 +243,8 @@ cover:
 ## internal/hls and three goldens (CONTEXT.md: since the timeline says
 ## `programme`, the spelling is the only thing separating the schedule entry from
 ## the multiplex), pkg/api's two requirement-ID allowlist copies agree,
-## github.com/abema/go-mp4 is never imported, and the two credential comparisons
+## github.com/abema/go-mp4 is never imported, five third-party libraries are
+## imported only by the packages that wrap them, and the two credential comparisons
 ## — the control plane's in internal/monitor/auth.go and the contribution
 ## stream key's in internal/ingest/ertmp.go — stay constant-time (MON-10, SEC-1).
 ## Each is a grep; the property is the contract.
@@ -263,6 +264,21 @@ cover:
 ## appears. It greps *.go under NOT_REPOSITORY_CONTENT and excludes go.mod and
 ## go.sum by reading only Go files, which is what lets the require it names in
 ## go.mod coexist with the refusal.
+##
+## The confinement rule is the same shape one step wider, and it is here for the
+## same reason: api-deps sees only what pkg/api reaches, so nothing noticed a
+## library leaving the package that wraps it. The three M3 PRDs each state one
+## boundary as their NFR-10, and this rule is those three sentences as a grep:
+## certmagic is imported only by internal/output (m3-node-at-scale), gosrt,
+## gortmplib and mediacommon only by internal/ingest (m3-contribution), and hi265
+## only by internal/slate and internal/preview (m3-codecs-hdr). "Only by" means
+## the package's own directory: a sub-package is another package and is refused.
+## Test files are exempt, because a door's tests dial it with the library's own
+## client and the slate's tests decode what it wrote with hi265's own decoder, so
+## the rule reads non-test Go files only. A file it lists is either a call that
+## belongs behind the wrapping package's API, or a boundary that has moved on
+## purpose, in which case the list below and the PRD's sentence move with it
+## (#368; the M3 close-out audit, gap 11).
 ##
 ## The credential rules are here because their property is the one kind a test
 ## cannot see. Swapping subtle.ConstantTimeCompare for bytes.Equal over the same
@@ -371,6 +387,17 @@ conventions:
 		echo "github.com/abema/go-mp4 is a forbidden import; this tree's MP4 library is Eyevinn/mp4ff."; \
 		echo "It is a transitive require of gortmplib and api-deps cannot see it, which is why this is a rule:"; \
 		echo "$$gomp4"; fail=1; }; \
+	for rule in 'caddyserver/certmagic=internal/output' 'datarhei/gosrt=internal/ingest' \
+		'bluenviron/gortmplib=internal/ingest' 'bluenviron/mediacommon=internal/ingest' \
+		'Eyevinn/hi265=internal/slate internal/preview'; do \
+		module=github.com/$${rule%%=*}; allowed=$${rule#*=}; \
+		stray=$$(grep -rlF --include='*.go' --exclude='*_test.go' $(NOT_REPOSITORY_CONTENT) "\"$$module" . \
+			| sed 's|^\./||' | grep -vxE "($$(printf '%s' "$$allowed" | tr ' ' '|'))/[^/]+" || true); \
+		[ -z "$$stray" ] || { \
+			echo "$$module may be imported only by $$allowed (the M3 PRDs' NFR-10), and these non-test files import it."; \
+			echo "Reach it through that package instead; if the boundary moved on purpose, move it in this rule, in the same commit:"; \
+			echo "$$stray"; fail=1; }; \
+	done; \
 	keyguard=internal/ingest/ertmp.go; \
 	keycode=$$(sed 's|//.*||' $$keyguard); \
 	keyfn=$$(printf '%s\n' "$$keycode" | awk '/^func \(d \*ertmpDoor\) routeForKey\(/,/^}/'); \
@@ -428,6 +455,48 @@ conformance-verdict-check:
 ## tsfeed-check: duration scaling and RTP framing/loss/reorder state, stdlib only.
 tsfeed-check:
 	python3 -m unittest discover -s hack/tsfeed -p 'test_*.py'
+
+## alerts-test: evaluate deploy/alerts.yaml against the cases in
+## deploy/alerts_test.yaml with promtool (#394). internal/monitor/alerts_test.go
+## checks that every rule names a real series and a real runbook section, and
+## evaluates nothing, so a rule whose arithmetic is wrong — `> 1` where
+## increase() extrapolates one step to 1.03, a dropped `offset`, a missing
+## `for:` — passes every other target here. This is the one that reads the
+## numbers. It is last in `check` so that it hides nothing, and its failure is
+## promtool's own list of the cases that broke.
+##
+## promtool is built from the pinned Prometheus module and reused, and nothing
+## enters this repository's go.mod. Not `go run .../cmd/promtool@version`: every
+## Prometheus 3.x go.mod carries `exclude` directives, and v0.315.0 a `replace`,
+## which the Go command refuses for pkg@version. So the downloaded module is
+## built as its own main module, its dependencies verified against its own
+## go.sum and the checksum database. GOWORK=off because it ships a go.work
+## naming nested modules its zip does not carry; -mod=readonly so that a
+## GOFLAGS=-mod=mod cannot try to write the read-only module cache. Not Docker
+## and not a downloaded release binary: either would put a second tool beside
+## the Go toolchain between a clean clone and a green `check`.
+##
+## The binary lives once per user, outside the repository, in GOPATH's first
+## entry beside the module cache and named by its version, because agent
+## worktrees come and go and each would otherwise pay the build again: 394 s on
+## 2026-09-28 with nothing cached, most of it fetching about 250 modules. There
+## rather than beside GOCACHE, which is often pointed at a throwaway directory;
+## and neither `go clean -cache` nor `go clean -modcache` removes it. Delete it
+## to force a rebuild. It is built under a temporary name and renamed into
+## place, so two worktrees running `check` at once never execute half a binary.
+## Moving PROMTOOL_VERSION moves the path, so a bump builds afresh.
+PROMTOOL_VERSION = v0.315.0
+PROMTOOL = $(firstword $(subst :, ,$(shell go env GOPATH)))/pkg/fluxpackr-tools/promtool-$(PROMTOOL_VERSION)
+
+alerts-test:
+	@test -x $(PROMTOOL) || { \
+		echo "alerts-test: building promtool $(PROMTOOL_VERSION) into $(PROMTOOL), once per user"; \
+		go mod download github.com/prometheus/prometheus@$(PROMTOOL_VERSION) && \
+		dir=$$(go list -m -f '{{.Dir}}' github.com/prometheus/prometheus@$(PROMTOOL_VERSION)) && \
+		mkdir -p $(dir $(PROMTOOL)) && \
+		GOWORK=off go -C "$$dir" build -mod=readonly -o $(PROMTOOL).$$$$ ./cmd/promtool && \
+		mv -f $(PROMTOOL).$$$$ $(PROMTOOL); }
+	$(PROMTOOL) test rules deploy/alerts_test.yaml
 
 ## handover-facts: print the reproducible state after both verification gates.
 handover-facts: check oracle-check

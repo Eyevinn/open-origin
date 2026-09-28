@@ -1,0 +1,34 @@
+// Runtime media scratch: @SEGDIR@
+//
+// The colour lane's eRTMP arm (#381): colour.cue.tmpl's hdr10 channel behind
+// the Enhanced RTMP door rather than UDP, so that what the node serves is read
+// against capture-hevc-hdr10.ts when the capture arrives as FLV.
+//
+// Over this door the parameter sets arrive in the sequence header's hvcC, and
+// the mastering-display and content-light-level SEI ride in the access units,
+// on every IRAP (measured on ffmpeg 9.0.1's FLV muxer with -c copy). The door is
+// rtmp.cue.tmpl's: the app is the routing key, and the stream key is a
+// #SecretRef the harness writes (OPS-5). Video only, because the capture is.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	rtmp: {host: "127.0.0.1", port: @RTMP_PORT@}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: hdr10: {
+	inputs: hi: {
+		address: {
+			transport:    "ertmp"
+			app:          "ladder"
+			streamKeyRef: file: @SEGDIR@ + "/rtmp-stream-key"
+		}
+		tracks: [
+			{name: "v720", kind: "video", bandwidth: 1200000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "20s"
+	startPolicy:     "strict"
+}

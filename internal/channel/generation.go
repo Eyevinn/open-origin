@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/mp4ff/avc"
+	"github.com/Eyevinn/mp4ff/hevc"
 
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
 	"github.com/Eyevinn/fluxpackr/internal/output"
@@ -1439,8 +1440,14 @@ func absorbs(current, incoming api.ParamSets, sample []byte) bool {
 }
 
 // carriesItsOwnSets is whether an AVC sample carries an SPS and a PPS in band
-// ahead of its first slice. An HEVC sample never does here: internal/demux
-// strips the sets out of every one (es/hevc.go).
+// ahead of its first slice. It is not asked of HEVC (#377). Over a transport
+// stream an HEVC sample never carries them, because internal/demux strips the
+// sets out of every one (es/hevc.go), so the exception would never apply there,
+// and that is the carriage AVC keeps it for: every declared AVC channel's
+// transport-stream join would otherwise be a boundary. Over eRTMP an encoder
+// that repeats its headers does leave them in its IRAP samples (libx265
+// repeat-headers=1, measured), and such a restart is adopted anyway: one
+// boundary it did not need, against a rule with a second reader of samples.
 func carriesItsOwnSets(sets api.ParamSets, sample []byte) bool {
 	if sets.Codec != api.CodecAVC {
 		return false
@@ -1456,17 +1463,26 @@ func carriesItsOwnSets(sets api.ParamSets, sample []byte) bool {
 // (bit_rate_value_minus1 in the HRD parameters), so that change stays absorbed
 // under any carriage: the #161 pair differs there alone.
 //
-// AVC only. HEVC is left comparing as it did before (#377): no
-// encoder has been seen whose HEVC epoch describes a declared generator's init.
+// HEVC is hevcSliceShapeOf's reading, for the same reason (#377).
 //
 // Records no reader can parse fall back to the byte comparison, for
 // describesTheSameInit's reason.
 func sameSliceShape(a, b api.ParamSets) bool {
-	if a.Codec != api.CodecAVC || b.Codec != api.CodecAVC {
+	if a.Codec != b.Codec {
 		return true
 	}
-	first, firstErr := sliceShapeOf(a)
-	second, secondErr := sliceShapeOf(b)
+	var first, second any
+	var firstErr, secondErr error
+	switch a.Codec {
+	case api.CodecAVC:
+		first, firstErr = sliceShapeOf(a)
+		second, secondErr = sliceShapeOf(b)
+	case api.CodecHEVC:
+		first, firstErr = hevcSliceShapeOf(a)
+		second, secondErr = hevcSliceShapeOf(b)
+	default:
+		return true
+	}
 	if firstErr != nil || secondErr != nil {
 		return sameParamSets(a, b)
 	}
@@ -1526,6 +1542,105 @@ func sliceShapeOf(sets api.ParamSets) (sliceShape, error) {
 		mbAdaptiveFrameField:      parsed.MbAdaptiveFrameFieldFlag,
 		direct8x8Inference:        parsed.Direct8x8InferenceFlag,
 		pps:                       string(bytes.Join(pps, nil)),
+	}, nil
+}
+
+// hevcSliceShape is sameSliceShape's comparable reading of one HEVC epoch
+// (#377), and HEVC needs it more than AVC does: internal/demux strips the VPS,
+// SPS and PPS out of every HEVC sample on every transport (es/hevc.go), so an
+// absorbed HEVC epoch is always decoded against the Configuration's sets.
+// Measured with libx265 restarted mid-channel with one option changed, which
+// leaves the codec string, size, sampling and colour alone: sao=1,
+// log2-max-poc-lsb=4 and slices=2 broke every position after the restart with
+// ffmpeg errors on UDP, SRT, eRTMP and CMAF-Ingest alike, and ctu=64 decoded
+// every frame to the wrong picture with no error at all
+// (~/Workspace/fluxpackr-evidence/2026-09-28-377-hevc-absorbed/).
+//
+// The SPS fields are the ones a slice segment header (ISO/IEC 23008-2 7.3.6.1)
+// or the slice data under it (7.3.8) is parsed or reconstructed with, beyond
+// what initFields already holds (profile, tier, level, cropped size, sampling):
+//
+//   - spsID, which the PPS names;
+//   - separate_colour_plane_flag: colour_plane_id in the slice header;
+//   - the coded size and the two coding block sizes: PicSizeInCtbsY, which
+//     sizes slice_segment_address, and the coding quadtree itself;
+//   - the transform block sizes and depths: the transform tree;
+//   - log2_max_pic_order_cnt_lsb_minus4: slice_pic_order_cnt_lsb's width;
+//   - the sub-layer ordering info: the DPB a decoder sizes and bumps from;
+//   - the scaling list flags, and the SPS bytes whole when it carries list
+//     data, because mp4ff reads past the lists without keeping them;
+//   - amp_enabled_flag: part_mode's binarization;
+//   - sample_adaptive_offset_enabled_flag: slice_sao_luma_flag and
+//     slice_sao_chroma_flag, and sao() in every CTU;
+//   - the PCM fields: pcm_flag and the width of every PCM sample;
+//   - the short-term RPSs: short_term_ref_pic_set_idx's width, and the sets a
+//     slice's own RPS is predicted from;
+//   - the long-term reference fields: the slice header's long-term block;
+//   - sps_temporal_mvp_enabled_flag: slice_temporal_mvp_enabled_flag;
+//   - strong_intra_smoothing_enabled_flag: intra reconstruction;
+//   - the range, multilayer, 3D and SCC extensions: residual coding flags.
+//
+// It leaves out the VPS, which no slice reads; the conformance window, which
+// crops the output and codes nothing; and the VUI, where a bitrate-only change
+// lands (the HRD parameters) and which initFields reads for colour. The PPS is
+// compared whole, as AVC's is: every field in it is read by the slice segment
+// header or by the slice data, and nothing in it is a bitrate.
+type hevcSliceShape struct {
+	spsID                   byte
+	separateColourPlane     bool
+	codedWidth, codedHeight uint32
+	codingBlocks            [2]byte
+	transformBlocks         [4]byte
+	log2MaxPicOrderCntLsbM4 byte
+	subLayerOrdering        string
+	scalingList             string
+	amp                     bool
+	sampleAdaptiveOffset    bool
+	pcm                     string
+	shortTermRefPicSets     string
+	longTermRefPics         string
+	temporalMVP             bool
+	strongIntraSmoothing    bool
+	extensions              string
+	pps                     string
+}
+
+func hevcSliceShapeOf(sets api.ParamSets) (hevcSliceShape, error) {
+	_, sps, pps, err := paramsets.SplitHEVC(sets.Records)
+	if err != nil {
+		return hevcSliceShape{}, err
+	}
+	parsed, err := hevc.ParseSPSNALUnit(sps[0])
+	if err != nil {
+		return hevcSliceShape{}, err
+	}
+	scalingList := fmt.Sprint(parsed.ScalingListEnabledFlag, parsed.ScalingListDataPresentFlag)
+	if parsed.ScalingListDataPresentFlag {
+		scalingList += string(sps[0])
+	}
+	return hevcSliceShape{
+		spsID:               parsed.SpsID,
+		separateColourPlane: parsed.SeparateColourPlaneFlag,
+		codedWidth:          parsed.PicWidthInLumaSamples,
+		codedHeight:         parsed.PicHeightInLumaSamples,
+		codingBlocks:        [2]byte{parsed.Log2MinLumaCodingBlockSizeMinus3, parsed.Log2DiffMaxMinLumaCodingBlockSize},
+		transformBlocks: [4]byte{parsed.Log2MinLumaTransformBlockSizeMinus2, parsed.Log2DiffMaxMinLumaTransformBlockSize,
+			parsed.MaxTransformHierarchyDepthInter, parsed.MaxTransformHierarchyDepthIntra},
+		log2MaxPicOrderCntLsbM4: parsed.Log2MaxPicOrderCntLsbMinus4,
+		subLayerOrdering:        fmt.Sprint(parsed.SubLayeringOrderingInfos),
+		scalingList:             scalingList,
+		amp:                     parsed.AmpEnabledFlag,
+		sampleAdaptiveOffset:    parsed.SampleAdaptiveOffsetEnabledFlag,
+		pcm: fmt.Sprint(parsed.PCMEnabledFlag, parsed.PcmSampleBitDepthLumaMinus1, parsed.PcmSampleBitDepthChromaMinus1,
+			parsed.Log2MinPcmLumaCodingBlockSize, parsed.Log2DiffMaxMinPcmLumaCodingBlockSize, parsed.PcmLoopFilterDisabledFlag),
+		shortTermRefPicSets:  fmt.Sprint(parsed.NumShortTermRefPicSets, parsed.ShortTermRefPicSets),
+		longTermRefPics:      fmt.Sprint(parsed.LongTermRefPicsPresentFlag, parsed.NumLongTermRefPics, parsed.LongTermRefPicSets),
+		temporalMVP:          parsed.SpsTemporalMvpEnabledFlag,
+		strongIntraSmoothing: parsed.StrongIntraSmoothingEnabledFlag,
+		// fmt renders a pointer to a struct as &{…}, its fields and not its address.
+		extensions: fmt.Sprintf("%+v %+v %+v %+v", parsed.RangeExtension, parsed.MultilayerExtension,
+			parsed.D3Extension, parsed.SccExtension),
+		pps: string(bytes.Join(pps, nil)),
 	}, nil
 }
 

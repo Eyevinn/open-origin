@@ -1,0 +1,34 @@
+// Runtime media scratch: @SEGDIR@
+//
+// The colour lane's CMAF-Ingest arm (#381): colour.cue.tmpl's hdr10 channel
+// behind the CMAF-Ingest door, fed by ffmpeg's dash muxer replaying
+// capture-hevc-hdr10.ts with -c copy and an hvc1 sample entry.
+//
+// ffmpeg's CMAF header for that capture carries hvcC, colr and pasp and no mdcv
+// or clli, and its samples carry the mastering-display and content-light-level
+// SEI in band on every IRAP (measured on ffmpeg 9.0.1). The track name is the
+// one ffmpeg's dash muxer posts under (stream$RepresentationID$), and the
+// door's auth is cmaf-ingest.cue.tmpl's. Video only, because the capture is.
+listeners: {
+	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
+	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
+	cmafIngest: {
+		host: "127.0.0.1"
+		port: @CMAF_INGEST_PORT@
+		auth: mode: "none"
+	}
+}
+logging: {handler: "text", level: "info", utc: true}
+node: role: "all-in-one"
+channels: hdr10: {
+	inputs: contribution: {
+		address: {transport: "cmaf-ingest", path: "/live/ladder"}
+		tracks: [
+			{name: "stream0", kind: "video", bandwidth: 1200000},
+		]
+	}
+	segmentDuration: "2s"
+	chunkDuration:   "500ms"
+	window:          "20s"
+	startPolicy:     "strict"
+}

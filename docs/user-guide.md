@@ -122,6 +122,15 @@ Inside that scope, the pipeline is real and verified.
     deadline, and its real frames are then refused (runbook A7). Every video position gets a
     `missing` row. The door logs one warning per input naming the lag and the bound in
     milliseconds, and the fix is on the encoder: its clock or its latency must come within the bound.
+    **A track label (`labl`) is read and logged, never applied.** The track's `name` in your document
+    is in every segment URL and store key, so a label off the wire cannot rename it, and no manifest
+    carries the label either.
+    **Video samples must carry 4-byte NAL unit lengths** (`lengthSizeMinusOne` 3 in the `avcC` or
+    `hvcC`), which is what every encoder measured here writes: ffmpeg, GPAC and cmafposter. The door
+    passes samples through as they arrive and the packager declares 4-byte lengths, so a CMAF header
+    declaring 1 or 2 bytes — conformant to ISO/IEC 14496-15, but not packageable here — is refused
+    with a 415 under `reason="init-unpackageable"`, and the log line names the box and the size.
+    The fix is on the encoder: set it to write 4-byte NAL unit lengths.
     **The door's admission rule is `listeners.cmafIngest.auth`, in one of three modes.** `"bearer"`
     compares each request's `Authorization: Bearer` token, and `"basic"` its `user:password`, with
     the value `credentialRef` points at: `{env: "VARIABLE"}` or `{file: "/path/to/secret"}`, read
@@ -144,7 +153,9 @@ Inside that scope, the pipeline is real and verified.
   being served on that publishing point itself (#250). Size the bound above what your own
   encoders do when they are having a bad day; a source that is being refused stays refused until its
   oldest admitted attempt is a minute old. `examples/contribution-doors.cue` is the three of them
-  side by side.
+  side by side. **An SRT input in `mode: "caller"` is outside the limiter**: the node dials that
+  connection rather than admitting it at the door, so no connection count and no byte bound applies
+  to it.
   **A UDP or RTP input has no door, so it has no limiter either**, and on a unicast address it has
   no source filter: `allowSources` and `interface` are the two arguments of a multicast join, and
   the loader refuses both on a unicast `host`. Anyone who can reach a unicast port can feed it, so
@@ -539,6 +550,16 @@ do not enter into it — a BT.2020 stream on a BT.709 transfer is a wide-gamut S
 `SDR` here. A missing CICP triplet in the MPD is not "this content is Rec. 709"; read it as "the
 encoder did not say".
 
+**`mdcv` and `clli` come from the in-band SEI, on every transport.** The mastering-display (SEI 137)
+and content-light-level (SEI 144) messages are read out of the access units, where an HDR10 encoder
+puts them on every IRAP: over a transport stream, and since #381 over Enhanced RTMP and CMAF-Ingest
+too, where they are not in the decoder configuration the door otherwise reads. Two other places an
+encoder may describe them are not read. An Enhanced RTMP v2 `colorInfo` metadata packet's `hdrMdcv`
+and `hdrCll` are dropped before the door sees them, and an `mdcv` or `clli` box in a CMAF-Ingest
+encoder's own init is not copied. An encoder that described HDR only there gets an init with `colr`
+and no `mdcv` or `clli`, and nothing reports it. No encoder measured here does: ffmpeg writes the
+SEI in band and sends `colorInfo` with the colour triplet alone (#389).
+
 **One colour volume per channel is the assumption.** A ladder mixing a PQ rendition with an SDR one
 is not a supported configuration, is not tested, and is refused by name with both track names in the
 message — one AdaptationSet carries one set of descriptors and there is no honest way to write two.
@@ -882,6 +903,17 @@ decoder takes its sets from the samples and is never handed a stale pair, which 
 the resilient-contribution path — and why `out-of-band` remains the encrypted/FairPlay/Safari one
 (PKG-1).
 
+Agreeing fields are necessary for an absorption and not sufficient: the two epochs must also code
+their slices the same way, because an absorbed epoch's frames are decoded against sets the player
+already holds. An AVC encoder is held to that only where its samples carry no SPS and PPS of their
+own — over eRTMP, or CMAF-Ingest with `avc1` (#373). An HEVC encoder is held to it on every
+transport, because the demux strips the sets out of every HEVC sample a transport stream carries
+(#377). So libx265 restarted with `sao=1`, a different `log2-max-poc-lsb`, `ctu` or `slices` is a
+Configuration boundary even though its codec string, size and colour are unchanged, and a restart
+at another VBV bitrate is still absorbed. Before this, those restarts were absorbed: the `sao=1`
+one broke every position after it on all four transports, and the `ctu=64` one decoded every
+frame to the wrong picture without a single decoder error.
+
 **An HEVC cold start carries one more condition, and it costs something after the join.**
 `examples/cold-start-hevc.cue` is the same channel with `codec: "hevc"` on the video track.
 Everything above holds, and three things differ:
@@ -962,9 +994,11 @@ whole position with slate, while `short` and `pad` have no picture to hold and p
 it, so it is recorded missing, marked `EXT-X-GAP` and answered 404. Under no policy does a published
 segment start on a non-sync frame.
 
-`pad` and `splice` are AVC and AAC only: an HEVC channel that configures either one gets `short`, as
-does any position a generator cannot cover. Holding back a segment that contains real media over a
-*concealment* failure would trade a short segment for no segment at all.
+`pad` covers AVC, HEVC and AAC, and `splice` covers every track the slate generator fills — those
+three and the Dolby shapes section 6.8 lists. HEVC needs an encoder that left weighted prediction off
+under either one, for section 6.5's reason (#111). Any position neither can cover gets `short`,
+Dolby under `pad` included. Holding back a segment that contains real media over a *concealment*
+failure would trade a short segment for no segment at all.
 
 **What the timeline says.** Every position that falls short of its boundary is appended as a
 `segment.concealed` row carrying `{configID, track, position, policy, shortfall}` — its own event
@@ -981,8 +1015,9 @@ non-sync frame.
 
 ### 6.8 Scope: what is filled and what is not
 
-- **Filled:** AVC video, AAC audio at mono or stereo, and AC-3 / E-AC-3 audio — the Dolby pair only
-  at the exact shapes a silence frame is committed for:
+- **Filled:** AVC video; HEVC video from an encoder that left weighted prediction off (section 6.5);
+  AAC audio at mono or stereo; and AC-3 / E-AC-3 audio — the Dolby pair only at the exact shapes a
+  silence frame is committed for:
 
   | Codec | Rate | Channels | Encoder generation | Bit rate the record states | Committed frame |
   |---|---|---|---|---|---|
@@ -1013,13 +1048,17 @@ non-sync frame.
 - **Timecode: HEVC slate carries one in the bitstream, AVC slate does not.** Every generated HEVC
   picture opens with a Time Code SEI carrying the frame's position on the grid, so a monitoring probe
   reads a frame-accurate timecode off a filled position instead of reading the burnt-in clock —
-  `ffprobe -show_entries frame_tags=timecode` is enough to see it. The clock counts from the
-  Configuration's own `availabilityStartTime` rather than from a time of day, and it is drop-frame at
-  30000/1001 and 60000/1001, so two nodes filling the same position agree without agreeing about a
-  wall clock. AVC carries no such message and cannot be made to; on an AVC channel the
-  `No input HH:MM:SS` overlay is the only clock. Point a probe at an HEVC channel with that in mind:
-  once a real encoder has joined, the slate is flat grey with no overlay at all, and the SEI is the
-  only clock such a picture carries.
+  `ffprobe -show_entries frame_tags=timecode` is enough to see it. The clock is a frame count from
+  the Configuration's `availabilityStartTime`, and it is drop-frame at 30000/1001 and 60000/1001, so
+  two nodes filling the same position agree without agreeing about a wall clock. That origin is the
+  Unix epoch, so at a whole-number frame rate the timecode reads the UTC time of day. At the ×1001
+  rates it does not, and do not read it as one: drop-frame labels gain about 86 ms a day on UTC,
+  which since 1970 puts them about half an hour ahead, and 24000/1001 and 48000/1001 are counted
+  without drops and lose about 86 seconds a day. Those figures are hi265's label arithmetic worked
+  forward, not a measurement. AVC carries no such message and cannot be made to; on an AVC channel
+  the `No input HH:MM:SS` overlay is the only clock. Point a probe at an HEVC channel with that in
+  mind: once a real encoder has joined, the slate is flat grey with no overlay at all, and the SEI is
+  the only clock such a picture carries.
 
 `docs/developer-guide.md` §8.7 has why a Dolby record has to match exactly, why AVC cannot carry the
 message, and how to add a committed shape. The verification behind all of it — GPAC over every
@@ -1833,6 +1872,12 @@ track, one UDP input, fourteen units — reaches both gates at the same channel.
 channels reaches the budget first, which is the point. Watch `fluxpackr_node_units_used` against
 `fluxpackr_node_units_budget` — the budget gauge is read from the live configuration at scrape time,
 so it follows a SIGHUP — and the runbook argues when to raise which gate.
+
+**How long a node has been shown to run.** `make scale-soak` runs twenty channels for three hours by
+default, not the multi-day window OPS-3 asks for: a decision of 2026-09-12, and the requirement is
+carried as not met rather than redefined. `make scale-soak SCALE_SOAK_SECONDS=259200` is the 72-hour
+run, and none is recorded. The three-hour run is clean — goroutines and file descriptors flat, RSS
+within 0.15% across its second half (`docs/internal/m3-node-at-scale-verification.md`, criterion 7).
 
 The metrics to alert on, in order of usefulness:
 

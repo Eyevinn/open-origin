@@ -1,0 +1,91 @@
+package ingest
+
+import (
+	"bytes"
+	"encoding/binary"
+	"slices"
+
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
+)
+
+// hdrSEI is the HDR half of a video epoch on the two doors whose parameter
+// sets arrive out of band: eRTMP and CMAF-Ingest (#381).
+//
+// On a transport stream an IRAP carries the parameter sets and the
+// mastering-display (SEI 137) and content-light-level (SEI 144) messages
+// together, and internal/demux/es lifts both into the epoch in one reading.
+// These two doors read their parameter sets from a decoder configuration, the
+// FLV sequence header's or the CMAF header's, and the SEI is not in it. ffmpeg
+// -c copy of an x265 HDR10 stream sends the two messages only inside the
+// access units, on every IRAP, and writes no mdcv or clli into its CMAF header
+// (measured on 9.0.1). A door that read only the configuration therefore
+// minted an epoch with no HDR records. Its init then had no mdcv or clli,
+// although the encoder had described both.
+//
+// So each door keeps what the demuxer keeps: the two records last seen,
+// carried forward over access units that restate neither, and appended after
+// every parameter set, 137 then 144. That is the order internal/demux/es fixes,
+// so an encoder's epoch is the same value whichever door it came in by. The
+// records are paramsets.HDRSEIIn's, which is the transport stream path's own
+// reader; nothing here is shared with internal/demux (AD-2).
+type hdrSEI struct{ mastering, light []byte }
+
+// observe reads the two messages one access unit's NAL units carry, and
+// reports whether either differs from the one in force. The last of each wins
+// within the unit, as it does for a decoder and for the demuxer.
+func (h *hdrSEI) observe(codec api.CodecID, nalus [][]byte) bool {
+	var mastering, light []byte
+	for _, nalu := range nalus {
+		nextMastering, nextLight := paramsets.HDRSEIIn(codec, nalu)
+		if nextMastering != nil {
+			mastering = nextMastering
+		}
+		if nextLight != nil {
+			light = nextLight
+		}
+	}
+	changed := false
+	if mastering != nil && !bytes.Equal(mastering, h.mastering) {
+		h.mastering, changed = mastering, true
+	}
+	if light != nil && !bytes.Equal(light, h.light) {
+		h.light, changed = light, true
+	}
+	return changed
+}
+
+// epoch is sets with the HDR records in force after them, or sets itself when
+// none has been seen, so a stream with no HDR SEI keeps exactly the epoch it
+// had before this existed.
+func (h *hdrSEI) epoch(sets *api.ParamSets) *api.ParamSets {
+	if sets == nil || h.mastering == nil && h.light == nil {
+		return sets
+	}
+	records := slices.Clone(sets.Records)
+	if h.mastering != nil {
+		records = append(records, h.mastering)
+	}
+	if h.light != nil {
+		records = append(records, h.light)
+	}
+	return &api.ParamSets{Codec: sets.Codec, Records: records}
+}
+
+// lengthPrefixedNALs splits a sample into its NAL units, read with the
+// four-byte lengths every sample in this pipeline is framed with (an hvcC or
+// avcC with lengthSizeMinusOne=3, internal/packager's nalLengthPrefix). A
+// length that runs past the sample ends the walk: the sample goes on to the
+// packager unchanged, and this reading only looks for SEI in it.
+func lengthPrefixedNALs(sample []byte) [][]byte {
+	var nalus [][]byte
+	for len(sample) >= 4 {
+		size := binary.BigEndian.Uint32(sample)
+		if uint64(size) > uint64(len(sample)-4) {
+			break
+		}
+		nalus = append(nalus, sample[4:4+size])
+		sample = sample[4+size:]
+	}
+	return nalus
+}

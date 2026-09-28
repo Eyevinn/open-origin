@@ -266,6 +266,32 @@ func TestNewAuthRefusesANonLoopbackBindWithNoToken(t *testing.T) {
 	}
 }
 
+// TestNewAuthRefusesANonLoopbackBindWithTLSAndNoToken is m3-node-at-scale's
+// "TLS never makes the token optional". TLS says who the server is and keeps
+// the bytes private; it says nothing about who the caller is, so a
+// TLS-terminated control plane with no token is an open control plane with a
+// certificate on it. NewAuth never reads the tls block, and that is the rule —
+// the loader leaves this refusal to NewAuth (checkListeners in
+// internal/config/load.go), so nothing else would catch a guard that learned
+// to trust TLS.
+func TestNewAuthRefusesANonLoopbackBindWithTLSAndNoToken(t *testing.T) {
+	for _, termination := range []*config.TLSConfig{
+		{Mode: config.TLSModeStatic, Cert: "/etc/fluxpackr/control.pem",
+			KeyRef: &config.SecretRef{File: "/etc/fluxpackr/control.key"}},
+		{Mode: config.TLSModeACME, Domains: []string{"control.example"}, Storage: "/var/lib/fluxpackr/acme"},
+	} {
+		for _, auth := range []*config.AuthConfig{nil, {Mode: "none"}} {
+			cfg := config.ListenerConfig{Host: "0.0.0.0", Port: 8443, Auth: auth, TLS: termination}
+			if _, err := NewAuth(cfg, discardLogger()); err == nil {
+				t.Errorf("NewAuth on 0.0.0.0 with tls mode %q and auth %+v succeeded; TLS must not stand in for the token",
+					termination.Mode, auth)
+			} else if !strings.Contains(err.Error(), "tokenRef") {
+				t.Errorf("NewAuth with tls mode %q says %q, which does not name the missing token", termination.Mode, err)
+			}
+		}
+	}
+}
+
 // TestNewAuthAllowsLoopbackWithNoTokenAndSaysSo: the audience of 127.0.0.1 is
 // already the host, so making a developer configure a token to run the binary
 // buys nothing — but it is still a fact worth a line in the log.

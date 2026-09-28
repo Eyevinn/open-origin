@@ -35,9 +35,11 @@ flowchart LR
 
 Follow one video frame:
 
-1. **`internal/ingest`** owns the wire. `udp.go` and `rtp.go` implement `api.IngestSource`;
-   `composite.go` merges N inputs (a ladder's legs) into one stream; `reorder.go` is the jitter
-   window. Every byte is treated as hostile — bounds-checked, rate-limited, fuzzed.
+1. **`internal/ingest`** owns the wire. `composite.go`'s `branch` is the `api.IngestSource` for all
+   five transports, around the producer each one's own file registers — `udp.go`, `rtp.go`,
+   `srt.go`, `ertmp.go`, `cmafingest.go` (`seam.go` is the seam); `composite.go` also merges N inputs
+   (a ladder's legs) into one stream; `reorder.go` is the jitter window. Every byte is treated as
+   hostile — bounds-checked, rate-limited, fuzzed.
 2. **`internal/demux`** owns what the bytes mean: PAT/PMT (`psi/`), PES reassembly (`pes/`),
    access-unit and parameter-set parsing (`es/`). It also *detects* discontinuities — detection
    lives here, the *response* lives downstream.
@@ -58,8 +60,9 @@ Follow one video frame:
    decides which tracks the ingest has stopped feeding, the second puts generated units into the
    same `deliver` call an ingested one takes, so nothing downstream of here learns that filler
    exists. The media itself comes from **`internal/slate`**, which owns the `api.SlateGenerator`
-   seam's in-process backends — AVC video and AAC silence, both pure functions of the Configuration
-   and the span, which is what lets a filler span be regenerated on read instead of archived.
+   seam's in-process backends — AVC and HEVC video, AAC and Dolby silence, all pure functions of
+   the Configuration and the span, which is what lets a filler span be regenerated on read instead
+   of archived.
    `stages.go` also holds the node's `Slates` table, one generator per channel, which the
    composition root hands to both the channel stage and the origin so that a regenerated read uses
    the very instance the channel filled with (#15).
@@ -305,8 +308,10 @@ against a feature list.
 
 `make check` is the only build path — CI runs it and holds no knowledge you don't have locally. It
 is hermetic: build, `go test ./...`, `go vet` + pinned `golangci-lint`, the two `pkg/api` gates,
-`internal/slate`'s silence-frame check (`silence-check`), the convention greps (`conventions`), and
-the Python verdict-parser and tsfeed tests. Everything else is an explicit lane. The decision table:
+`internal/slate`'s silence-frame check (`silence-check`), the convention greps (`conventions`),
+the Python verdict-parser and tsfeed tests, and the alert-rule evaluation (`alerts-test`: promtool,
+built once per user from the Prometheus module the Makefile pins). Everything else is an explicit
+lane. The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
@@ -828,7 +833,11 @@ channel count. So an encoder that re-emits its sets with a different bitrate in 
 absorbed, and the out-of-band adoption lane measured it — two libx264 encodes at 800 and 1100 kbit/s,
 identical in size, rate, GOP, profile and level, SPSs of 37 and 39 bytes diverging inside the VUI's
 `nal_hrd_parameters`, spliced at a PAT boundary: `format_changes_total` moves at the ingest edge and
-nothing downstream does, over 383 samples of both documents.
+nothing downstream does, over 383 samples of both documents. Agreeing fields are not enough on
+their own: `absorbs` also requires `sameSliceShape`, every SPS field a slice is parsed or
+reconstructed with and the PPS whole, for AVC when the opening sample carries no sets of its own
+(#373) and for HEVC always, since the demux strips an HEVC sample's sets on every transport
+stream (#377). The VUI is left out, which is where a bitrate lands.
 
 The cold-start join is still a boundary, and the reason is the one thing a field comparison cannot
 absorb: slate is coded AVC **Baseline** and x264 defaults to **High**, which is a difference in

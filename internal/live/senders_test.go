@@ -90,6 +90,42 @@ type cellShape struct {
 	// where the first run ended (#269's replay arms), which only a sender whose
 	// timeline the rig can move is able to do.
 	placesTimeline bool
+
+	// replaysCapture is a cell whose sender sends a committed capture's own
+	// coded bytes instead of encoding colour bars: the colour lane (#366),
+	// whose subject is what one particular encoder wrote into its VUI and SEI.
+	replaysCapture bool
+
+	// hevc is a cell whose video is HEVC, which on eRTMP is a different wire
+	// form from AVC's: the Enhanced RTMP FourCC path rather than legacy FLV.
+	hevc bool
+}
+
+// tsfeedSender is hack/tsfeed, this suite's own paced feeder. It is not on the
+// axis, because it encodes nothing and so has no cell of its own in the
+// transport matrix; a replay cell runs it as well as every sender that is, on
+// cmafposter's precedent (forEachSender).
+const tsfeedSender = "tsfeed"
+
+// replaySenders is who a replay cell runs with: every sender on the axis, or
+// the subset sendersVar names, and tsfeed.
+//
+// Every sender and not plain `make live`'s ffmpeg pair, and that is the axis's
+// own rule applied to a cost it does not have here. The pair exists because an
+// encoding sender doubles a matrix of cells; a replay encodes nothing, and
+// `make live-senders` runs the transport matrix alone, so a replay lane that
+// waited for the variable would never meet GStreamer or tsduck in any target.
+// A sender that is not installed is still a skip that names what is missing.
+func replaySenders(value string) ([]string, error) {
+	senders := slices.Clone(matrixSenders)
+	if strings.TrimSpace(value) != "" {
+		requested, err := requestedSenders(value)
+		if err != nil {
+			return nil, err
+		}
+		senders = requested
+	}
+	return append(senders, tsfeedSender), nil
 }
 
 // senderCannot is the table of impossible cells: why sender cannot carry a
@@ -98,10 +134,28 @@ type cellShape struct {
 // scenarios it deserves.
 func senderCannot(sender string, cell cellShape) string {
 	switch sender {
+	case bframeSender:
+		if cell.replaysCapture {
+			// Not a limit of the tool: ffmpeg-bframes replays a file exactly as
+			// ffmpeg does. What it adds is its encode, and a replay has none,
+			// so its cell would be ffmpeg's cell run twice under two names.
+			return "ffmpeg-bframes differs from ffmpeg only in its encode, and a replayed capture is not encoded: the cell is ffmpeg's"
+		}
+	case tsfeedSender:
+		// Not on the axis, so the grid never asks; a replay cell does.
+		if cell.transport != "udp" {
+			return "hack/tsfeed sends transport stream datagrams over UDP, raw or behind RTP, and nothing else"
+		}
 	case "gstreamer":
 		switch {
 		case cell.transport == "cmaf-ingest":
 			return "GStreamer has no DASH-IF CMAF-Ingest client"
+		case cell.transport == "ertmp" && cell.hevc:
+			// Measured on 1.28.4 (#273, and again for #381 on the HDR
+			// capture): eflvmux takes video/x-h265 and writes tags whose first
+			// byte is 0x18, with no extended-header bit, no FourCC and no
+			// hvcC, which ffprobe reads as H.263.
+			return "GStreamer's HEVC over FLV is not Enhanced RTMP: eflvmux writes no extended header, FourCC or hvcC"
 		case cell.placesTimeline:
 			// Measured on 1.28.4: mpegtsmux begins every run at PTS 3600 s, and
 			// neither the sources' timestamp-offset nor the muxer's
@@ -197,5 +251,36 @@ func TestEveryImpossibleCellIsNamed(t *testing.T) {
 	}
 	if reason := senderCannot("ffmpeg", cellShape{transport: "udp", placesTimeline: true}); reason != "" {
 		t.Fatalf("ffmpeg cannot place a timeline (%s), and the replay arms were written for it", reason)
+	}
+}
+
+// TestAReplayCellRunsEverySenderThatCanSendAFile is the colour lane's rows of
+// the grid (#366, #381): an HEVC capture replayed over UDP is carried by every
+// sender on the axis and by tsfeed, whatever plain `make live` runs elsewhere;
+// over eRTMP and CMAF-Ingest by ffmpeg alone, which is #273's two accepted
+// limits; and every sender left out of a row is named with its reason.
+func TestAReplayCellRunsEverySenderThatCanSendAFile(t *testing.T) {
+	all, err := replaySenders("")
+	if err != nil || !slices.Equal(all, []string{"ffmpeg", "gstreamer", "tsduck", bframeSender, tsfeedSender}) {
+		t.Fatalf("an unset %s gave %v (%v), want every sender on the axis and tsfeed", sendersVar, all, err)
+	}
+	if narrowed, err := replaySenders("tsduck"); err != nil || !slices.Equal(narrowed, []string{"tsduck", tsfeedSender}) {
+		t.Fatalf("got %v (%v), want the named sender and tsfeed", narrowed, err)
+	}
+	if _, err := replaySenders("obs"); err == nil {
+		t.Fatal("an unknown sender was accepted for a replay cell")
+	}
+	for transport, carriers := range map[string][]string{
+		"udp":         {"ffmpeg", "gstreamer", "tsduck", tsfeedSender},
+		"ertmp":       {"ffmpeg"},
+		"cmaf-ingest": {"ffmpeg"},
+	} {
+		replay := cellShape{transport: transport, framing: "ts", replaysCapture: true, hevc: true}
+		for _, sender := range all {
+			reason := senderCannot(sender, replay)
+			if (reason == "") != slices.Contains(carriers, sender) {
+				t.Errorf("%s on a %s replay cell: reason %q; the row is carried by %v", sender, transport, reason, carriers)
+			}
+		}
 	}
 }

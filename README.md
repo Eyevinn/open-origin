@@ -377,8 +377,9 @@ the supervised ffmpeg subprocess that was to stand in for it (TRANS-2/OPS-2) was
 an AV1 channel today is `DEGRADED` during an outage rather than filled by any path. See
 [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md) R-2.)
 
-So: **one static binary, no cgo in the core**, permissive licenses throughout (cgo paths for SRT,
-GStreamer and Tesseract stay behind build tags). Shaka Packager, GPAC and ffmpeg are used in exactly
+So: **one static binary, no cgo in the core**, permissive licenses throughout (SRT is pure Go as
+well, on `datarhei/gosrt`, with no cgo path; GStreamer and Tesseract would need cgo, are not built,
+and would stay behind build tags). Shaka Packager, GPAC and ffmpeg are used in exactly
 three roles — reference designs, CI conformance oracles, and optional supervised plugin backends —
 never as core runtime dependencies.
 
@@ -395,7 +396,7 @@ and a single supervised multi-channel operational shell.
 | ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
 | ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) |
 | ✅ | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, partial-GOP policy, hardened thumbnails, read-only UI behind auth, readiness, alerting and runbook, graceful drain — validated per [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md); Clear Key (DRM-5) and OUT-10/OUT-11 carried forward |
-| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md), the node-at-scale epic (cost-priced admission, config editing over a transaction, TLS on the control listener) per [`docs/internal/m3-node-at-scale-verification.md`](docs/internal/m3-node-at-scale-verification.md), and the contribution epic (the three doors, hot/standby redundancy, the fitted frame rate, the clock-skew correction) per [`docs/internal/m3-contribution-verification.md`](docs/internal/m3-contribution-verification.md) |
+| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md), the node-at-scale epic (cost-priced admission, config editing over a transaction, TLS on every listener but the SRT door) per [`docs/internal/m3-node-at-scale-verification.md`](docs/internal/m3-node-at-scale-verification.md), and the contribution epic (the three doors, hot/standby redundancy, the fitted frame rate, the clock-skew correction) per [`docs/internal/m3-contribution-verification.md`](docs/internal/m3-contribution-verification.md) |
 | | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
 | | **HA** — Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
 | | **M5–M7** — Ads, subtitles, LL, FAST | SGAI for DASH+HLS, teletext/DVB-sub/CTA-608, LL-DASH/LL-HLS, FAST virtual channels |

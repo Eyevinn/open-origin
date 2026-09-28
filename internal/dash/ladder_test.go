@@ -319,6 +319,45 @@ func TestTheColourDescriptorsAreOnTheVideoSetAndBothDocumentsCarryThem(t *testin
 	}
 }
 
+// TestEachCICPDescriptorCarriesItsOwnCodePoint is #366's DASH half, and the
+// reason it exists is that the test above cannot tell the three descriptors
+// apart. Its stream is 9/16/9, so writing the matrix into ColourPrimaries
+// writes 9 where 9 belongs, and a mutation probe that did exactly that at
+// representation.go passed every test in the tree (C4). Every colour-described
+// set here before these two had primaries equal to matrix.
+//
+// Both documents, for the test above's reason, and both codecs, because the
+// descriptors are one reading of paramsets.Colour whatever wrote the VUI.
+func TestEachCICPDescriptorCarriesItsOwnCodePoint(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sets                        api.ParamSets
+		primaries, transfer, matrix string
+	}{
+		"x264 1/1/6":             {sets: bt601MatrixParamSets, primaries: "1", transfer: "1", matrix: "6"},
+		"x265 1/13/6 full range": {sets: fullRangeParamSets, primaries: "1", transfer: "13", matrix: "6"},
+	} {
+		in := input(renderEpoch.Add(6 * time.Second))
+		in.Inits["v720"] = api.InitRef{Track: "v720", Version: 1, ParamSets: tc.sets}
+		for _, protocol := range []api.Protocol{api.ProtocolDASH, ProtocolTimeline} {
+			in.Protocol = protocol
+			raw, _, err := api.RenderManifest(in)
+			if err != nil {
+				t.Fatalf("%s: rendering %s: %v", name, protocol, err)
+			}
+			body := string(raw)
+			for _, want := range []string{
+				`<SupplementalProperty schemeIdUri="urn:mpeg:mpegB:cicp:ColourPrimaries" value="` + tc.primaries + `">`,
+				`<SupplementalProperty schemeIdUri="urn:mpeg:mpegB:cicp:TransferCharacteristics" value="` + tc.transfer + `">`,
+				`<SupplementalProperty schemeIdUri="urn:mpeg:mpegB:cicp:MatrixCoefficients" value="` + tc.matrix + `">`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s: %s does not carry\n  %s\nin\n%s", name, protocol, want, body)
+				}
+			}
+		}
+	}
+}
+
 // TestAnAdaptationSetWhoseStreamDescribedNoColourCarriesNoDescriptor is the
 // asymmetry with HLS, asserted so that nobody "fixes" it into symmetry.
 //
@@ -491,6 +530,44 @@ var (
 				0x02, 0x00, 0x00, 0x03, 0x00, 0x32, 0x10,
 			},
 			{0x44, 0x01, 0xC1, 0x72, 0xB4, 0x62, 0x40},
+		},
+	}
+)
+
+// bt601MatrixParamSets and fullRangeParamSets are the demuxed epochs of
+// internal/demux/testdata's capture-avc-bt601-matrix.ts and
+// capture-hevc-full-range.ts, the two captures #366 added so that some stream
+// in this tree has primaries that are not its matrix (commands in
+// docs/internal/ffmpeg-references.md, "The two colour captures"):
+//
+//	bt601MatrixParamSets  640x360  x264  1 / 1 / 6, limited
+//	fullRangeParamSets    640x360  x265  1 / 13 / 6, full range
+var (
+	bt601MatrixParamSets = api.ParamSets{
+		Codec: api.CodecAVC,
+		Records: [][]byte{
+			{
+				0x67, 0x64, 0x00, 0x1E, 0xAC, 0xB4, 0x05, 0x01, 0x7F, 0xCB, 0x80, 0xB5,
+				0x01, 0x01, 0x06, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x0C,
+				0x83, 0xC5, 0x8B, 0xA8,
+			},
+			{0x68, 0xEF, 0x3C, 0xB0},
+		},
+	}
+	fullRangeParamSets = api.ParamSets{
+		Codec: api.CodecHEVC,
+		Records: [][]byte{
+			{
+				0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+				0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x3F, 0x95, 0x94, 0x09,
+			},
+			{
+				0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+				0x03, 0x00, 0x00, 0x03, 0x00, 0x3F, 0xA0, 0x05, 0x02, 0x01, 0x71, 0xF2,
+				0xE5, 0x95, 0x95, 0x29, 0x30, 0xBC, 0x05, 0xB8, 0x08, 0x68, 0x30, 0x20,
+				0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+			},
+			{0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89},
 		},
 	}
 )

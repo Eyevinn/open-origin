@@ -7,7 +7,9 @@ pointing at its section here, and `internal/monitor/alerts_test.go` fails `make 
 three things stops being true: an expression names a series no collector exports, a rule loses its
 annotation, or an annotation points at a heading that no longer exists. That is deliberate. A rule
 whose expression names a renamed series does not fail and does not warn — it evaluates to an empty
-vector forever, which is indistinguishable from health.
+vector forever, which is indistinguishable from health. What the rules compute is checked beside
+that: `make alerts-test`, also in `make check`, evaluates them with promtool against the cases in
+`deploy/alerts_test.yaml` (section [12](#12-deploying-the-rules)).
 
 This document is about the packager-health SLIs (MON-11), not about HTTP request metrics. Request
 histograms stay green while a channel is silently dead; that is the whole reason MON-11 exists, and
@@ -17,7 +19,7 @@ it is why almost nothing below is a request rate.
 
 ## 1. Read this before you write a threshold
 
-Three facts change what these series mean. Two of them will produce a rule that is silently wrong.
+Four facts change what these series mean. Three of them will produce a rule that is silently wrong.
 
 ### The missed-deadline trap
 
@@ -32,13 +34,17 @@ accident — so the position is written before the backstop can give up on it.
 
 The consequence is stark, and it is the single most important sentence in this document:
 
-> **A rule that alerts on `fluxpackr_segments_missed_deadline_total` alone sees no outage at all on
-> an AVC/AAC channel.** The counter stays flat straight through a total input loss, because every
-> position the input did not deliver was filled with slate.
+> **A rule that alerts on `fluxpackr_segments_missed_deadline_total` alone sees the first position
+> of an outage on an AVC/AAC channel and nothing after it.** The counter moves by one per track when
+> the input goes — the position the loss landed in holds real media, and the deadline backstop
+> completes it short — and then stays flat for as long as the loss lasts, because every later
+> position the input did not deliver is filled with slate. A ten-second outage and a ten-hour one
+> read the same.
 
 This was measured, not deduced. M2's verification record has it at three runs of three, and it turned
 an M1 regression test red on the way (`docs/internal/m2-verification.md`, "PKG-5's missed-deadline SLI
-no longer moves on an ordinary outage").
+no longer moves on an ordinary outage"); the input-loss verification of 2026-09-15 saw the
+one-per-track step in seven outages of seven at the schema's defaults.
 
 The ordinary outage is watched on three series together:
 
@@ -53,8 +59,9 @@ fluxpackr_channel_state{state="FILLER"} == 1
 fluxpackr_filler_max_duration_exceeded == 1
 ```
 
-The missed-deadline counter keeps a job of its own — it is now a *defect* signal rather than an
-outage signal, and section [A6](#a6-unfillable-deadline-misses) says what it means when it moves.
+The missed-deadline counter keeps a job of its own — past that one step it is a *defect* signal
+rather than an outage signal, and section [A6](#a6-unfillable-deadline-misses) says what it means
+when it moves.
 Two entirely legitimate reasons for it to move are listed there, so read that section before filing
 an issue against a channel that has it.
 
@@ -81,6 +88,62 @@ channel is holding readiness down. It is the only route on the control listener 
 A control-plane error rule written as `code=~"5.."` therefore fires on every rolling deploy. The
 rule in [A21](#a21-control-listener-errors) excludes 503 explicitly and says so in its own
 annotation.
+
+### The first-increment trap
+
+Most of this node's per-track counters are **absent until their first increment**: a healthy
+track must not grow a zero series that buries the one track that is losing spans
+(`internal/monitor/reporter.go`). So such a counter first appears at 1, and `increase(x[w])`, which
+counts differences between samples inside the window, reads a series that appears at 1 and stays
+there as no increase at all. The first event of each kind per track in a process's life is
+invisible to a rule written as `increase(x[w]) > 0`, and so is the first one after a restart
+whenever the counter comes back no lower than it was: a reset is only an increase to `increase()`
+when the value falls (#391).
+
+The same holds for a request counter whose children are created by their first request: the
+control listener's `fluxpackr_control_requests_total{code}` has no `500` child until the first
+request answered 500 (`observe`, `internal/monitor/prometheus.go`), so the first 500 of a process
+appears at 1 (#404).
+
+[A6](#a6-unfillable-deadline-misses), [A7](#a7-spans-the-archive-refused),
+[A8](#a8-implausible-timestamps), [A11](#a11-spill-tier-refusing-packs),
+[A19](#a19-format-churn), [A21](#a21-control-listener-errors), [A22](#a22-thumbnail-decoder-panic)
+and [A26](#a26-media-this-node-could-not-anchor) each carry a second reading of their counter for
+this, over the rule's own window `w` (#391, #397, #404):
+
+```promql
+x > 0
+and count_over_time(x[w]) < on (instance, job) group_left sum_over_time(up[w])
+```
+
+The counter's own value, on a series the window saw fewer times than it saw the node answer a
+scrape. A node that answered without the series had not counted anything yet, so everything the
+series holds now was counted inside the window, and its value is the window's count. Why this and
+not the obvious `x unless x offset w`:
+
+- **A failed scrape is not a new series.** A scrape the node did not answer drops the series and
+  writes a staleness marker, so `x offset w` finds nothing for one scrape interval, ten minutes on,
+  and every track whose counter was ever non-zero reads as new. `up` is 0 on that scrape, so
+  `sum_over_time(up[w])` loses the same sample `count_over_time(x[w])` does. A Prometheus that was
+  not scraping at all writes neither.
+- **A restart hands over without a gap.** After a restart the pre-restart samples are still in the
+  window, and `increase()` counts the reset only until they leave it. The instant `x offset w`
+  crosses the restart one staleness marker later than the window's range does, so an evaluation in
+  that one scrape interval sees neither reading and the alert resolves and fires again. The
+  restarted node's scrapes that did not carry the series are in the window from the start, so this
+  arm is already true when the pre-restart samples leave.
+
+What it does not see, stated rather than hidden: a first event that is in **every** successful
+scrape of the window, which means one that landed before the node's first scrape after it started.
+That needs a start and an event inside one scrape interval; after a restart it still fires through
+`increase()` whenever the counter comes back lower than it was. The arm matches on `instance` and `job`, which a scrape target always
+carries; a deployment that drops or rewrites either on the node's series and not on `up` disarms it
+without an error.
+
+The arm reads the counter's own value, an integer, and not an extrapolated one, so where a rule's
+threshold is "more than N" its arm and its `increase()` reading are both spelled `>= N+1` (A8's
+section says why the `increase()` reading must be, #403). [A20](#a20-delivery-server-errors) has the
+same absent-until-first children and deliberately no arm: its section says why.
 
 ### What the numbers below assume
 
@@ -315,17 +378,91 @@ exactly what A1 means on an AVC channel.
 ### A6 unfillable deadline misses
 
 ```promql
-increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+increase(fluxpackr_segments_missed_deadline_total[10m]) >= 2
+or
+fluxpackr_segments_missed_deadline_total >= 2
+and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+  < on (instance, job) group_left sum_over_time(up[10m])
+or
+(
+  (
+    increase(fluxpackr_segments_missed_deadline_total[10m]) > 0
+    or
+    fluxpackr_segments_missed_deadline_total
+    and count_over_time(fluxpackr_segments_missed_deadline_total[10m])
+      < on (instance, job) group_left sum_over_time(up[10m])
+  )
+  unless
+  (
+    (
+      increase(fluxpackr_segments_filled_total[10m]) > 0
+      or
+      fluxpackr_segments_filled_total
+      and count_over_time(fluxpackr_segments_filled_total[10m])
+        < on (instance, job) group_left sum_over_time(up[10m])
+    )
+    unless increase(fluxpackr_segments_filled_total[1m] offset 10m) > 0
+  )
+)
 ```
 
-No `for:`, **ticket**.
+`for: 1m`, **ticket**.
 
-**Why zero tolerance.** Read section [1](#the-missed-deadline-trap) first if you have not. Since
-GEN-4 every unit of this counter is a position the fill could not cover, which means a position
-advertised `EXT-X-GAP` in HLS and absent from the DASH timeline, answering 404 to any player that
-asks for it anyway. On an AVC/AAC channel at the derived loss timeout the counter is flat *by
-construction* — so a threshold above zero would be a threshold on a counter that is meant never to
-move, and the right threshold on such a counter is zero.
+**Why one miss is forgiven, and only one.** Read section [1](#the-missed-deadline-trap) first if you
+have not. Since GEN-4 every unit of this counter but one per outage is a position the fill could not
+cover, which means a position advertised `EXT-X-GAP` in HLS and absent from the DASH timeline,
+answering 404 to any player that asks for it anyway. The exception is the position an outage lands
+in: it holds real media, the backstop completes it short and counts it, and nothing marks it. It
+comes once per track per outage, whole or partial, within a segment of the fill's first position on
+that track. Until #386 this rule tolerated nothing, so it opened a ticket on every ordinary outage.
+
+So the rule forgives exactly that: one miss on a track whose fill *began* inside the same ten
+minutes. `increase(fluxpackr_segments_filled_total[10m]) > 0` says the generator wrote for the track
+in the window, and the `offset 10m` clause says it was not already writing in the minute before the
+window opened. That clause is what ties the forgiveness to the transit rather than to the whole
+fill. The minute is four scrapes at 15 s; a deployment that scrapes less often than every 30 s must
+widen it.
+
+**Why that cannot hide a second miss.** Three readings fire, and between them they cover every miss
+but the landed one:
+
+- *Two misses on a track inside one window*, whatever the fill is doing. `increase()` extrapolates
+  to the window's edges but never reads below the number of steps it saw, so one step reads a little
+  above 1 (1.03 over a full window at a 15 s scrape) and two read at least 2. That is why the line
+  is `>= 2` and not `> 1`: `> 1` fires on every ordinary outage, which is the false positive this
+  rule was changed to end. A second miss in the same outage is this reading for as long as the
+  landed one is in the window.
+- *One miss with no fill beside it*: a flap shorter than the loss timeout, a hole on a live
+  channel, every miss on a channel nothing can fill.
+- *One miss beside a fill that did not begin in the window*: twenty minutes into an hour's outage,
+  or a few minutes after one ended. A fill that is already running is not a transit, so the miss
+  beside it is not a landed position.
+
+A fill that begins in the window has its own landed step beside it, so a stray miss in that window
+makes two and fires on the first reading. The one slack is the window's opening edge: when the
+landed step and the fill's first position fall either side of it, a stray miss can stand beside the
+fill alone for one evaluation, and it stays in the window for ten.
+
+**What it does not forgive.** A track that goes down again within about ten minutes of its last fill
+ending fires: either both landed steps are in the window, or the earlier fill was still running when
+the window opened. That is a false positive the rule accepts rather than a hole it hides: telling a
+second landed step from a stray miss would need a count of transits per track in the window, and
+no series this node exports gives one.
+
+**The first miss after a start or a restart.** Both counters are absent until their first
+increment, so each is read twice: as `increase()`, and from its first appearance by the arm
+section [1](#the-first-increment-trap) argues, whose value is the window's count. Everything above
+then holds as written with "the count" for `increase()`: two misses on a fresh counter fire, one
+fires unless the fill began beside it, and a fill whose counter first appeared inside the window
+began there, which is what forgives the landed step of the first outage a node has. That last one
+matters because such a fill is often short enough to write all its positions between two scrapes,
+and its counter then appears once and never moves, which `increase()` reads as no fill at all.
+Until #391 the first miss on a track was invisible to this rule and to the one it replaced.
+
+**Why 1 m.** The landed step and the fill's first position are within a segment of each other, but
+nothing makes one scrape see both. When a scrape falls between them with the step first, the step
+is visible for one evaluation before the fill that forgives it. One minute is the next evaluation,
+and every miss this rule exists for stays in its window for ten.
 
 **Why a ticket and not a page.** A hole is honestly marked and never unmarked; a player skips it or
 falls back to another rendition. It is a quality defect, not an outage. It becomes a page when it
@@ -367,23 +504,33 @@ arrives together with A5 on a channel whose codec has no generator.
 2. **`filler.lossTimeout` was written down above 2·`d`.** The deadline backstop rules a position
    missing once the clock is two positions past it, and the fill will not write below what the
    backstop has already judged. A longer timeout hands the positions in between to the backstop
-   first. The count is arithmetic, not luck: exactly `(lossTimeout − 2·d)/d + 2` positions per track
-   per outage — five per track at `lossTimeout: "10s"` on a 2 s grid, measured and asserted in
-   `TestAGapIsNeverTakenBackAtAnyLossTimeout`. If your channel has a written-down timeout, expect a
-   fixed burst per outage and size the rule's tolerance to it, or return the timeout to its derived
+   first: about `(lossTimeout − 2·d)/d` more per track per outage beside the landed one. The
+   series' own help text gives three to four per track per outage in all at `lossTimeout: "10s"` on
+   a 2 s grid. `TestAGapIsNeverTakenBackAtAnyLossTimeout` logs how many positions it saw marked there
+   and does not assert the number. If your channel has a written-down timeout, expect a burst per
+   outage and raise the rule's `2` to one more than the burst, or return the timeout to its derived
    default.
 
-**What to do otherwise.** A non-zero reading on an AVC/AAC channel at the derived timeout is a
-defect. Capture the channel, the track, and the ten-minute window, and file it — the guarantee it
-falsifies is that a fillable channel produces no holes.
+**What to do otherwise.** On an AVC/AAC channel at the derived timeout, and outside the two outages
+close together above, a firing is a defect: a second miss in one outage, or a miss with no transit
+beside it.
+Capture the channel, the track, and the ten-minute window, and file it — the guarantee it falsifies
+is that a fillable channel produces no holes.
 
 ### A7 spans the archive refused
 
 ```promql
 increase(fluxpackr_segments_refused_total[15m]) > 0
+or
+fluxpackr_segments_refused_total > 0
+and count_over_time(fluxpackr_segments_refused_total[15m])
+  < on (instance, job) group_left sum_over_time(up[15m])
 ```
 
 No `for:`, **ticket**.
+
+The second reading is the counter's first appearance, which `increase()` cannot see: section
+[1](#the-first-increment-trap) argues it (#391).
 
 **Why zero tolerance.** The archive refused a span because the unit that opened it contradicted what
 the storage key already held — a regressed segment number, or a rewrite of completed bytes with
@@ -437,10 +584,17 @@ to take the span it opened.
 ### A8 implausible timestamps
 
 ```promql
-increase(fluxpackr_pts_implausible_total[15m]) > 10
+increase(fluxpackr_pts_implausible_total[15m]) >= 11
+or
+fluxpackr_pts_implausible_total >= 11
+and count_over_time(fluxpackr_pts_implausible_total[15m])
+  < on (instance, job) group_left sum_over_time(up[15m])
 ```
 
 No `for:`, **ticket**.
+
+The second reading is the counter's first appearance, which `increase()` cannot see: section
+[1](#the-first-increment-trap) argues it (#391).
 
 **Why 10 and not 0**, when A7 next to it is zero-tolerance. The plausibility clamp is a hostile-input
 guard and it is *supposed* to fire on corrupt packets — refusing one unit and letting the channel
@@ -448,7 +602,26 @@ run is the clamp working, not the channel failing. What is not ordinary is a *ru
 run is what the counter shows: when the timing stage refuses a corroborated run it counts every unit
 in it, so a real event — one ladder leg whose encoder restarted alone, its units mapping onto grid
 positions this Configuration has already written — is tens of units, not one. Ten in fifteen minutes
-sits above the single-packet noise floor and below anything that could be called a run.
+sits above the single-packet noise floor and below anything that could be called a run, and the rule
+fires on more than ten: on the eleventh.
+
+**Why "more than ten" is spelled `>= 11` (#403).** `increase()` takes the rise between the samples
+inside its window and scales it out to the window's edges: its range is open at the start, so the
+first sample is up to a scrape interval inside it, and the rise is multiplied by the span to the
+edges over the span the samples cover (`extrapolatedRate`, `promql/functions.go` in the pinned
+Prometheus). That factor is never below 1. So exactly ten units read as a little over ten — 10.17
+on a 15 s scrape — and `> 10` fired on them, while eleven always read 11 or more. At `>= 11` a
+counter the window saw for most of its length reads ten as at most 10.34 (the two gaps at the ends,
+30 s in 15 m), and stays silent. Why not `> 10.5`, halfway between: it guards a downward error
+`increase()` cannot make and gives up half the upward room. Where the room is used is a Prometheus
+whose samples cover only the end of the window, one that has just restarted or a new replica: it
+extrapolates half a scrape interval towards a window start its samples do not reach, so exactly
+ten seen in its first ninety seconds read 10.83, which `> 10.5` fires on and `>= 11` does not
+(`deploy/alerts_test.yaml` A8 6). A stated limit: while a Prometheus has under about four minutes
+of a node's samples, exactly ten can still read 11 or more and fire (11.02 with 3 m 44 s of samples,
+evaluated 14 s after the last scrape), and `> 10.5` would fire on ten for twice as long, to 7 m 14 s.
+[A18](#a18-re-anchor-churn) and [A19](#a19-format-churn) are spelled the same way; their limits are
+about two minutes and one.
 
 **What it is not: damage on the wire.** As for [A7](#a7-spans-the-archive-refused): a packet the
 demuxer cannot read never reaches the timing stage, so a lost sync byte, a torn datagram or a damaged
@@ -536,9 +709,16 @@ than publishing a zero. Section [7](#7-watched-but-not-alarmed) has why none of 
 
 ```promql
 increase(fluxpackr_spill_packs_refused_total[30m]) > 0
+or
+fluxpackr_spill_packs_refused_total > 0
+and count_over_time(fluxpackr_spill_packs_refused_total[30m])
+  < on (instance, job) group_left sum_over_time(up[30m])
 ```
 
 No `for:`, **ticket**.
+
+The second reading is the counter's first appearance, which `increase()` cannot see: section
+[1](#the-first-increment-trap) argues it (#391).
 
 **Why this series and not `fluxpackr_partition_evictions_total`.** Read section
 [1](#the-eviction-trap). Evictions climb continuously and harmlessly on any node with a spill tier;
@@ -697,6 +877,16 @@ node level, half an hour should contain zero or one crossing. Those counts are o
 that loses a video position's head costs one `DEGRADED`, which *is* a crossing here: 0 or 1 per
 12 s UDP flap, measured over 20 runs (#372). Before #372 it was 0–4, with `LIVE` in between. Five
 is well past anything the guard explains.
+
+**Why a dip shorter than a minute is not a crossing (#405).** The subquery reads the state once a
+minute, at the minute marks, so a dip out of `LIVE` that begins and ends between two marks is not
+seen, and that is the intent rather than an accident of the step. What a crossing costs is the
+balancer taking the node out of its pool, and a balancer does that only after several failed probes
+in a row — a Kubernetes readiness probe, at its defaults, after three failures ten seconds apart — so
+a dip of under a minute is one the balancer's own probe will likely miss. `deploy/alerts_test.yaml`
+A15 3 pins it: four minute-long crossings and one 30 s dip between two marks stay silent, and at
+`[30m:15s]` the same series is six crossings and fires. A dip that spans a mark is counted however
+short it is, so a sub-minute dip is sometimes counted, never always.
 
 **What to do.** Find the channel whose production is intermittent. A node with one channel inherits
 that channel's stability directly, which is worth knowing before concluding the node is at fault.
@@ -976,7 +1166,7 @@ one, and changing it is a legitimate outcome.
 ### A18 re-anchor churn
 
 ```promql
-increase(fluxpackr_reanchors_total[1h]) > 6
+increase(fluxpackr_reanchors_total[1h]) >= 7
 ```
 
 No `for:`, **ticket**.
@@ -984,7 +1174,10 @@ No `for:`, **ticket**.
 **Why 6 an hour.** A re-anchor is an Interval boundary — a timestamp discontinuity the anchor could
 not absorb — and every one of them is a discontinuity that every player has to absorb, plus a
 timeline event, plus a new Interval row. One an hour is a fact of life on a contribution path. Seven
-is a path that is restarting, and the audience is paying for each one.
+is a path that is restarting, and the audience is paying for each one. "More than six" is spelled
+`>= 7` for the reason [A8](#a8-implausible-timestamps) gives (#403): exactly six re-anchors in an
+hour read as 6.03 through `increase()`, and `> 6` fired on them. The counter is exported from 0 for
+every channel, so it needs no first-increment arm.
 
 **The five things that are one.** `IntervalAnchorBroken` is the closing reason for all of them, and
 M3 added two to the three the reason was written around:
@@ -1011,10 +1204,22 @@ they are periodic, and — for the two operator-driven causes — whether a `Sou
 ### A19 format churn
 
 ```promql
-increase(fluxpackr_format_changes_total[1h]) > 3
+increase(fluxpackr_format_changes_total[1h]) >= 4
+or
+fluxpackr_format_changes_total >= 4
+and count_over_time(fluxpackr_format_changes_total[1h])
+  < on (instance, job) group_left sum_over_time(up[1h])
 ```
 
 No `for:`, **ticket**.
+
+The second reading is the counter's first appearance, which `increase()` cannot see: section
+[1](#the-first-increment-trap) argues it (#397). `channel.formatChanges` writes a track's counter at
+its first change, so before this arm a track whose counter first appeared at 4 read as no churn at
+all. Both readings are spelled `>= 4`, for the reason [A8](#a8-implausible-timestamps) gives (#403):
+`increase()` reads exactly three changes as 3.01, which `> 3` fired on. The arm reads the counter's
+own integer value, where `> 3` and `>= 4` are one test, and a fresh counter at 3 is under it; the
+two are spelled alike so that they cannot come apart by one again.
 
 **Why 3 an hour.** A parameter-set change after a track's opening epoch is an encoder reconfiguring
 mid-stream. A reconnect's restated opening epoch is explicitly *not* counted, so every unit of this
@@ -1089,9 +1294,16 @@ and a ticket. The two door refusals that go with the anchor are the companion ev
 
 ```promql
 increase(fluxpackr_units_unanchorable_total[5m]) > 0
+or
+fluxpackr_units_unanchorable_total > 0
+and count_over_time(fluxpackr_units_unanchorable_total[5m])
+  < on (instance, job) group_left sum_over_time(up[5m])
 ```
 
 No `for:`, **ticket**.
+
+The second reading is the counter's first appearance, which `increase()` cannot see: section
+[1](#the-first-increment-trap) argues it (#391).
 
 **What it says, and why it is not [A8](#a8-implausible-timestamps).** The anchoring stage held a run
 of units, ADR-0008 corroborated them — their steps agree with each other, frame after frame, which is
@@ -1150,16 +1362,37 @@ marking is honest and is never withdrawn — so a 404 rate on media is a measure
 timeline is holed, not of how broken the origin is. [A6](#a6-unfillable-deadline-misses) is the rule
 for that, measured at the source rather than inferred from the audience.
 
+**Why it has no first-increment arm (#404).** `fluxpackr_delivery_requests_total{kind, protocol, code}`
+creates each child on the first request answered with it, as [A21](#a21-control-listener-errors)'s
+counter does, so `rate()` loses the requests in each child's first scrape. Here that is noise. The
+rule is a ratio held for ten minutes: an origin failing one request in a hundred keeps counting into
+its `5xx` child after the first scrape, and the denominator's children lose their first scrape the
+same way. A first 500 alone is not what this rule pages on; on the control listener it is, which is
+why A21 carries the arm and this rule does not.
+
 **What to do.** Look at the node, not upstream. Check the logs for the failing route class; the
 `kind` label (`manifest` / `init` / `media`) narrows it immediately.
 
 ### A21 control listener errors
 
 ```promql
-sum by (instance) (rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])) > 0
+sum by (instance) (
+  rate(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m]) > 0
+  or
+  fluxpackr_control_requests_total{code=~"5..", code!="503"} > 0
+  and count_over_time(fluxpackr_control_requests_total{code=~"5..", code!="503"}[15m])
+    < on (instance, job) group_left sum_over_time(up[15m])
+) > 0
 ```
 
 No `for:`, **ticket**.
+
+The second reading is a code's first appearance, which `rate()` cannot see: each `code` child is
+created by the first request answered with it, so the first 500 of a process appears at 1 and reads
+as no rate at all (#404). Section [1](#the-first-increment-trap) argues the arm; here it is written
+inside the sum, and the `rate()` beside it is filtered to `> 0`, because a child that exists with a
+rate of 0 would otherwise stand for itself in the `or` and hide the arm's reading of it. The
+collector keeps its absent-until-first design, and a single 500 is the case this rule is for (below).
 
 **Why 503 is excluded.** Read section [1](#the-503-trap). `/readyz` answers 503 by design while
 draining and while a channel is holding readiness down; a rule that included it would fire on every
@@ -1200,9 +1433,18 @@ preview route; [A22](#a22-thumbnail-decoder-panic) is the specific one.
 
 ```promql
 increase(fluxpackr_preview_failures_total{reason="panic"}[1h]) > 0
+or
+fluxpackr_preview_failures_total{reason="panic"} > 0
+and count_over_time(fluxpackr_preview_failures_total{reason="panic"}[1h])
+  < on (instance, job) group_left sum_over_time(up[1h])
 ```
 
 No `for:`, **ticket**.
+
+The second reading is the counter's first appearance, which `increase()` cannot see: section
+[1](#the-first-increment-trap) argues it (#397). The `panic` child is created by the first panic
+(`internal/preview/decoder.go`), so before this arm the first panic in a process's life, which is
+the one this rule exists for, read as no panic; a second may never come.
 
 **Why a contained panic still deserves a ticket.** It is contained — MON-4's decode runs on its own
 goroutine behind a capacity-1 permit, the `recover` is on that goroutine, and a panic becomes a
@@ -1345,7 +1587,7 @@ that emits it** — so the reason is what happened and the `transport` label is 
 | reason | what arrived | what the operator changes |
 |---|---|---|
 | `unsupported-codec` | a codec this build does not package at all: `av01`, `vp09`, `Opus`, `fLaC` by name in an eRTMP publisher's connect list, any of those plus `.mp3`, `g711` and `lpcm` on air as an eRTMP track, a CMAF header whose sample entry is for something other than `avc1`/`hvc1`/`mp4a`/`ac-3`/`ec-3`, or an elementary stream in an MPEG-TS feed this build has no parser for — MPEG-2 video, MPEG-1/2 audio, AV1, AC-4 | the **codec** their encoder produces |
-| `init-unpackageable` | a codec this build *does* package, whose sequence header or CMAF header it cannot turn into an init segment — one carrying no parameter set at all, or one whose values `internal/paramsets` refuses: an audio layout outside mono and stereo, HE-AAC, a sampling frequency an `mp4a` sample entry cannot hold, a coded size or codec string it will not answer for | the encoder's **parameters** — audio layout, resolution, profile — with the codec left alone |
+| `init-unpackageable` | a codec this build *does* package, whose sequence header or CMAF header it cannot turn into an init segment — one carrying no parameter set at all, or one whose values `internal/paramsets` refuses: an audio layout outside mono and stereo, HE-AAC, a sampling frequency an `mp4a` sample entry cannot hold, a coded size or codec string it will not answer for. On CMAF-Ingest it is also a conformant `avcC` or `hvcC` that declares 1- or 2-byte NAL unit lengths: this build packages 4-byte lengths only, and the WARN line names the box and the size (it was `fragment-malformed` before #408) | the encoder's **parameters** — audio layout, resolution, profile, NAL unit length size (4 bytes) — with the codec left alone |
 
 Both are answered 415 on CMAF-Ingest and drop the publish on eRTMP. The label is the class and the
 WARN line beside it carries what the label deliberately does not: the FourCC, the gate that caught it
@@ -1716,7 +1958,7 @@ that gives them one port. `/metrics`, `/healthz`, `/readyz` and `/api/*` are mou
 nowhere else, enforced by handing each server its own handler and asserted by a negative test. The
 public listener on `:8081` serves players and nothing else.
 
-**The control listener has bearer authentication** as of MON-10 (issue #29, landing in this epic).
+**The control listener has bearer authentication** as of MON-10 (#29).
 
 **A bearer token is a machine credential, and that decides how the UI is reached.** `Bearer` is not
 a scheme any browser prompts for — only `Basic` and `Digest` are — and this node has no login page,
@@ -1762,7 +2004,11 @@ wrong token alike, because a 401 that varies with what was presented is an oracl
 **It terminates TLS, and which of three ways is a per-listener choice** (MON-8). The public origin
 and the control listener each take a `tls` block of their own, and neither inherits the other's —
 an origin terminating at a CDN while the control listener terminates its own is a normal deployment
-rather than an exception.
+rather than an exception. The Enhanced RTMP and CMAF-Ingest doors take one on the same terms. The SRT
+door is the one listener that does not: it is UDP, its encryption is the passphrase its handshake
+negotiates, and a `tls` block on it is refused at load. It is also bound apart from the other four,
+by the node's startup code rather than beside them, and before them, so a node that cannot take its
+SRT port fails its start before anything else is serving.
 
 | `tls` | What the node does | What it is for |
 |---|---|---|
@@ -1772,14 +2018,28 @@ rather than an exception.
 
 **TLS does not make the token optional.** SEC-1's credential is about who may call the control
 plane and the handshake is about who may read the wire; a listener that terminates its own
-certificate and has no `tokenRef` is still an unauthenticated control plane, and the loader still
-refuses one on a non-loopback address. Nothing above changes the two ways the UI is reached.
+certificate and has no `tokenRef` is still an unauthenticated control plane, and the node still
+refuses to start with one on a non-loopback address — at startup and not in the loader, because a
+bind address is a property of the socket about to be opened rather than of the document. Nothing
+above changes the two ways the UI is reached.
 
 **Minimum version is TLS 1.2, and HTTP/2 is negotiated rather than lost.** The one `*tls.Config`
 that wraps the socket is also the one `http.Server` is given, and it lists `h2` — `http.Server`
 configures HTTP/2 for a *nil* TLS configuration and, for a non-nil one, only when `h2` is in
 `NextProtos`, so a listener built without that line would handshake, serve, and silently speak
 HTTP/1.1 to every client that asked for h2.
+
+**The cipher policy is Go's defaults, and that is a decision rather than an omission** (#367). No
+listener sets `CipherSuites`, `static` and `acme` alike — certmagic's configuration sets none either —
+so a node offers the default suites of the Go toolchain it was built with, which go.mod's `go` line
+floors at 1.26. Those defaults move with each Go release, and that is the point of taking them. At Go
+1.26 there is no RSA key exchange and no 3DES: TLS 1.2 keeps the ECDHE suites with AES-GCM,
+ChaCha20-Poly1305 and AES-CBC-SHA, and TLS 1.3's three suites are not configurable at all. Two
+settings would put the excluded suites back without a code change: `GODEBUG=tlsrsakex=1` or
+`tls3des=1` in the node's environment, or a `godebug` line in go.mod. go.mod carries none, and no
+source file carries a `//go:debug` directive, so check the environment your supervisor hands the
+process. A handshake test pins the policy on both kinds of listener: a TLS 1.2 client offering only
+an RSA key exchange, or only 3DES, is refused, and one offering ECDHE is served.
 
 **`email` is not optional either, and the reason is not the obvious one.** It is the address the CA
 warns about expiry at, which is this alarm's out-of-band half — but it is *refused* rather than
@@ -1990,10 +2250,15 @@ latency.
 promtool check rules deploy/alerts.yaml     # syntax and PromQL, offline
 ```
 
-`make check` runs the name-check tests in `internal/monitor/alerts_test.go`, which are about names
-rather than syntax; `promtool` is the complement and is deliberately not in the gate, because
-requiring a Prometheus binary for `make check` would put a tool nobody in this tree otherwise needs
-between a clean clone and a green build.
+`make check` runs two gates over this file. The name-check tests in
+`internal/monitor/alerts_test.go` are about names: every series a rule reads is exported, and every
+rule reaches its section here. `make alerts-test` is about arithmetic: it runs
+`promtool test rules deploy/alerts_test.yaml`, which evaluates the rules over synthetic series and
+fails when a rule fires where a case says it must not, or stays silent where a case says it must
+fire (#394). A change to a rule's expression, threshold or `for:` owes a case there that goes red
+without it. The promtool it runs is built from the Prometheus module the Makefile pins, once per
+user rather than per clone, so the gate still needs nothing beside the Go toolchain; the Makefile's
+comment on the target says where the binary lives and why.
 
 Point Prometheus at the control listener, and remember that the scrape carries the bearer token:
 
@@ -2008,7 +2273,9 @@ scrape_configs:
 ```
 
 The `job_name` matters to exactly one rule: [A0](#a0-node-not-scraped) matches `up{job="fluxpackr"}`.
-Change it and change that rule.
+Change it and change that rule. Eight more read `up` without naming the job, matching it to the
+node's series on `instance` and `job` (section [1](#the-first-increment-trap)), so a relabelling
+must leave those two labels the same on both.
 
 
 ---
@@ -2067,6 +2334,9 @@ Phase 2 is only longer than a segment duration when a channel cannot reach a bou
 input has died is concluded by the deadline backstop instead, up to three segment durations after the
 position began, and a channel in that state may still be stopping when `drainTimeout` expires. That
 is the overrun below, with `phase=channels` — and it is bounded, because the deadline still cancels.
+**`drainTimeout` is the only bound the stop has.** There is no graceful-stop duration of its own
+beside it — nothing caps phase 2 at a segment and some slack — so the backstop and the drain deadline
+are the two things that end a channel that cannot reach its boundary.
 
 **Size `drainTimeout` against that**, not against the old behaviour: a deadline shorter than a
 segment duration simply gets the old one back — the position is cancelled mid-write and concluded
