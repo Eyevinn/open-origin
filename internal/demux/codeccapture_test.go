@@ -43,7 +43,7 @@ import (
 //     sets).
 //   - Which property is live-only? None here: codec identity, paramset records,
 //     frame cadence and sample bytes are all offline facts. The live lanes own
-//     player behavior over these codecs (docs/internal/m1-verification.md).
+//     player behavior over these codecs (docs/internal/archive/m1-verification.md).
 //   - Which external observer could disagree with our parser? ffmpeg and ffprobe:
 //     the captures are ffmpeg's own encodes, and the literal expectations below
 //     (unit counts, IRAP cadence, dimensions, profile/level, channel layouts,
@@ -55,7 +55,7 @@ import (
 //     init as it reads off the source: bt2020 / smpte2084 / bt2020nc at tv
 //     range, with the mastering display and content light level as stream-level
 //     side data rather than per-frame SEI, which is the whole point of carrying
-//     them in the init (docs/internal/m3-codecs-hdr-verification.md, #104).
+//     them in the init (docs/internal/archive/m3-codecs-hdr-verification.md, #104).
 //   - What named regression will land with a live-found defect? The same rule as
 //     everywhere: a capture or mutator expressing the enabling property, in the
 //     same commit as the fix, registered in internal/fixture-claims.txt.
@@ -425,7 +425,7 @@ func TestTheHDR10CaptureCarriesTenBitColourAndTheHDRSEIOnEveryIRAP(t *testing.T)
 	// them without decoding a frame. The values are x265's command line
 	// verbatim, and ffprobe reads the same nine numbers off the packaged init
 	// as it reads off the source transport stream — recorded in
-	// docs/internal/m3-codecs-hdr-verification.md under #104, because it is an
+	// docs/internal/archive/m3-codecs-hdr-verification.md under #104, because it is an
 	// external tool and this suite is hermetic.
 	colr, mdcv, clli := initColourBoxes(t, *sets)
 	if colr == nil || colr.ColorType != "nclx" ||

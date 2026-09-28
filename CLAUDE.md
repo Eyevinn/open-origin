@@ -29,5 +29,5 @@ Go. Follow existing patterns in the codebase; `make lint` must pass.
 
 ## GitHub
 
-`origin` is the fork `Wkkkkk/fluxpackr`; `upstream` is `Eyevinn/fluxpackr`.
+`origin` is the fork; `upstream` is `Eyevinn/fluxpackr`.
 `gh` is pinned to the fork via `gh repo set-default` — keep issue/PR operations there.

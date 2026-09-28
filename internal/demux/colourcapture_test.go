@@ -21,7 +21,7 @@ import (
 // And every HEVC capture was **limited range**, so forcing the HEVC
 // video_full_range_flag to false passed too. The M3 close-out audit showed all
 // three with mutation probes (C2, C3, C4 in
-// docs/internal/audit/requirements-m3-closeout-2026-09-26.md). The two sources
+// docs/internal/archive/audit/requirements-m3-closeout-2026-09-26.md). The two sources
 // such a mistake mislabels are ordinary: an HD encode tagged with the SD matrix,
 // and anything that came from a JPEG-shaped pipeline — a webcam, a screen
 // recorder — which is full range with the BT.601 matrix.

@@ -271,7 +271,7 @@ func gradeMacOSPlayerSoak(report []byte) (macosVerdict, string) {
 	// `complete` is drive.mjs's own arithmetic over the same two numbers it
 	// reports here, so re-deriving it is the cheap half of the same
 	// reconciliation the attempt counts get below. It also closes the gap that
-	// matters to the ledger: docs/internal/m1-verification.md names this grader as
+	// matters to the ledger: docs/internal/archive/m1-verification.md names this grader as
 	// what pays a row headed `make macos-soak MACOS_SOAK_SECONDS=7200`, while
 	// msvTimeoutFromEnv accepts any positive MSV_TIMEOUT -- so without this, a
 	// sixty-second run yields the same passed verdict and the same green lane

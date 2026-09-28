@@ -26,7 +26,7 @@ import (
 // samples carry none, so a decoder has only the init's sets, and libx264's
 // frames on a declared hi264 channel were decoded against a pic_order_cnt_type
 // they were not coded for: 10 of 10 served positions decoded 2 to 4 of their 50
-// frames (~/Workspace/fluxpackr-evidence/2026-09-26-373-absorbed-epoch/).
+// frames (measured for #373).
 
 // TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices is the
 // verdict, read where it is reached and counted.

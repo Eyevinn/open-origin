@@ -123,7 +123,7 @@ never repeat: A → B → A mints 3.
 This is #40's rejected option 1 — a small durable record beside `segdir` — accepted at one tenth its
 original scope. It is one event, not a log, and it decides one question: which namespace this run
 continues in. It stops short of the other thing that option could have been, **rebuilding the
-advertised window from disk**, which stays rejected (OUT-8, user guide §9.3, issue #39): both
+advertised window from disk**, which stays rejected (OUT-8, user guide §8, issue #39): both
 manifests still restart at the live edge, and the surviving packs are fetchable without being
 listed. What changes for a client is that they are now *decodable* by one that arrives after the
 restart, because the init the resumed namespace advertises is the init they were written against.

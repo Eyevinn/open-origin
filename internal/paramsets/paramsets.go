@@ -482,7 +482,7 @@ type Sampling struct {
 // cosmetic even though every field it returns sits before the VUI. It is the
 // trap m3-codecs-hdr paid for: avc.ParseSPSNALUnit with false stops reading the
 // VUI after the aspect ratio and reports every field it never read as absent
-// rather than as an error (#104, docs/internal/m3-codecs-hdr-verification.md).
+// rather than as an error (#104, docs/internal/archive/m3-codecs-hdr-verification.md).
 // A reader in this file that passes false is a reader whose next field will be
 // silently wrong, and there is no signal when it happens — so the two readers
 // that still pass false are the two that predate the finding, and nothing new

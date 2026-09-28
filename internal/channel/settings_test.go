@@ -25,7 +25,7 @@ import (
 // point: the tests that existed built a trackSpec or a SinkOptions by hand, or
 // ran at the default, so a copy site in stages.go could be replaced by the
 // default or by a constant with every test green (the config coverage audit,
-// docs/internal/audit/config-schema-2026-09-23.md).
+// docs/internal/archive/audit/config-schema-2026-09-23.md).
 
 // declaredDocument is a cold-start channel, so it goes on air with nothing
 // feeding it, with every setting below moved off its default: chunkDuration

@@ -224,7 +224,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 // The lane above is HEVC, from the codecs epic. The shape an operator actually
 // copies is AVC — `examples/cold-start.cue`, the user guide's scenario 14 — and
 // until these two arms it had been verified exactly once, by a person driving a
-// node by hand in M2 (`docs/internal/m2-verification.md`, "Phase 1 — the cold
+// node by hand in M2 (`docs/internal/archive/m2-verification.md`, "Phase 1 — the cold
 // start on a real node"), plus unit tests over the decision
 // (`internal/channel/coldstart_test.go`). Nothing in `make live` started an AVC
 // channel on slate with no feed and then had an encoder join it.
@@ -236,7 +236,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 // closes its branch and **withdraws its route from the door**: every later
 // publish on that key is refused for as long as the node runs (#168,
 // `docs/runbook.md`). §6.5 of the user guide offers cold start as the answer to
-// that, and `docs/internal/scenario-walkthrough-record.md`'s SRT section warns
+// that, and `docs/internal/archive/scenario-walkthrough-record.md`'s SRT section warns
 // a person running the seven scenarios to delete or feed the unfed channels for
 // the same reason. So the SRT arm holds the channel through the deadline with
 // nothing connected, proves the route is still there, and only then dials.

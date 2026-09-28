@@ -151,7 +151,7 @@ func TestAnOutOfBandAnnouncementOverERTMPOpensExactlyOneBoundaryAndRetiresOneWin
 	// 4401c172b46240, which is x265's at defaults, and it sets
 	// weighted_pred_flag — so hi265 v0.5.0 can code no P-skip against it and
 	// this channel is DEGRADED on input loss rather than filled
-	// (docs/internal/m3-codecs-hdr-verification.md, hevc_live_test.go's
+	// (docs/internal/archive/m3-codecs-hdr-verification.md, hevc_live_test.go's
 	// assertTheFeedIsFillable). Nothing this lane measures is about filler, and
 	// swapping the captures for a doctored PPS would trade a real capture for a
 	// property the lane does not read.

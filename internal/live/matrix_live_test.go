@@ -436,8 +436,8 @@ func matrixOutageArms() []matrixArm {
 	}
 }
 
-// TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport is the cookbook's
-// "input loss and recovery" (§7), measured on all four transports at once.
+// TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport is the user guide's
+// "input loss and recovery" (section 3, by hand), measured on all four transports at once.
 //
 // **The claim, one sentence for every arm:** a channel whose source goes away
 // fills without restarting, and serves real media again when it comes back,
@@ -626,7 +626,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 }
 
 // TestAWedgedSourceIsEndedByWhicheverClockIsShortestOnEveryTransport is the
-// cookbook's "a written-down loss timeout" (§7), and it is the scenario where
+// user guide's "a written-down loss timeout" (§6.1), and it is the scenario where
 // the four transports differ most.
 //
 // A killed source is reported on three of them and so never reaches the
@@ -881,7 +881,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 }
 
 // TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel is the
-// cookbook's "encoder restart" (§7), on every transport.
+// user guide's "encoder restart" (section 3, by hand), on every transport.
 //
 // **The claim:** an encoder that stops and starts again costs the channel one
 // outage and no restart, and the channel serves its media again on the other
@@ -1176,8 +1176,8 @@ func lastOutTime(t *testing.T, log string) time.Duration {
 	return time.Duration(micros) * time.Microsecond
 }
 
-// TestANodeRestartRepublishesTheSameGridOnEveryTransport is the cookbook's
-// "packager restart" (§7), which until now had been measured over UDP alone —
+// TestANodeRestartRepublishesTheSameGridOnEveryTransport is the user guide's
+// "packager restart" (section 3, by hand), which until now had been measured over UDP alone —
 // and UDP is the transport where it asks the least.
 //
 // **The claim:** a node that is stopped and started again republishes the same
@@ -1385,7 +1385,7 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 }
 
 // TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor is the
-// cookbook's "a flapping input" (§7) and the door bound that answers it, on
+// user guide's "a flapping input" (§6.1) and the door bound that answers it, on
 // every transport.
 //
 // **The claims, one sentence each for all four:** a source whose path to the
@@ -1850,7 +1850,7 @@ func (r *matrixRun) holdBoundReconnect(t *testing.T, since time.Time, refusal st
 }
 
 // TestAColdStartedChannelServesSlateAndAdoptsItsEncoderOnEveryTransport is the
-// cookbook's "cold start with no feed" (§7) and #168's counter-case, on every
+// user guide's "cold start with no feed" (§6.5) and #168's counter-case, on every
 // transport at once.
 //
 // **The claim:** a channel that declares its format goes on air on slate

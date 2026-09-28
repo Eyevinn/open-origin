@@ -16,8 +16,8 @@ import (
 // 640x360, from the live suite's own command (-preset ultrafast -tune
 // zerolatency -g 50, min-keyint=50:scenecut=0:open-gop=0:repeat-headers=1:
 // weightp=0), with one option added to each: every one of them describes the
-// same init as the plain encode, hvc1.1.6.L63.90, and the evidence of what an
-// absorbed one decodes to is in ~/Workspace/fluxpackr-evidence/2026-09-28-377-hevc-absorbed/.
+// same init as the plain encode, hvc1.1.6.L63.90, and what an absorbed one
+// decodes to was measured for #377.
 var (
 	x265VPS = mustHex("40010c01ffff01600000030090000003000003003fba0240")
 	x265SPS = mustHex("42010101600000030090000003000003003fa005020171f2e5ba4a4c2f016808000003000800000300c840")

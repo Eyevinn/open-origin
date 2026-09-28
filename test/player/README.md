@@ -90,7 +90,7 @@ reconfiguration verdict reads them for the same reason (below).
 
 **After a packager restart, hard-reload the page before the next scenario.** The origin comes back
 with an empty live playlist for a moment, hls.js and dash.js both treat that as fatal and never
-retry (#115 — reproduced, unchanged by decision; user guide §9.3), so both MSE players on this page
+retry (#115 — reproduced, unchanged by decision; user guide §8), so both MSE players on this page
 are dead until reloaded. Safari's native engine on `native.html` recovers on its own.
 
 `serve.py --verbose` prefixes every proxied request with a UTC timestamp to the millisecond, the

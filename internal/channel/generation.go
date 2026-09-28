@@ -1377,7 +1377,7 @@ func sameParamSets(a, b api.ParamSets) bool {
 //
 //   - The frame rate, which is init-defining and is read from the **grid**
 //     rather than from the SPS. "The frame rate the patch was trying to state
-//     was never read from there" (docs/internal/m3-codecs-hdr-verification.md):
+//     was never read from there" (docs/internal/archive/m3-codecs-hdr-verification.md):
 //     an SPS's num_units_in_tick/time_scale pair is optional, frequently wrong,
 //     and behind a VUI flag nothing in this tree consults. Both callers already
 //     compare the grid ahead of this function — Sink.matches on its first line,
@@ -1424,7 +1424,7 @@ func describesTheSameInit(a, b api.ParamSets) bool {
 // the init's sets, and an epoch that shapes its slices differently decodes
 // against an SPS it was not coded for: measured on a declared 640x360 channel
 // joined by libx264 -preset ultrafast, 10 of 10 positions decoded 2-4 of their
-// 50 frames (evidence in ~/Workspace/fluxpackr-evidence/2026-09-26-373-absorbed-epoch/).
+// 50 frames (measured for #373).
 //
 // So such an epoch is absorbed only if it shapes its slices the way the
 // Configuration's own sets do (sameSliceShape), and otherwise it is adopted:
@@ -1554,7 +1554,7 @@ func sliceShapeOf(sets api.ParamSets) (sliceShape, error) {
 // log2-max-poc-lsb=4 and slices=2 broke every position after the restart with
 // ffmpeg errors on UDP, SRT, eRTMP and CMAF-Ingest alike, and ctu=64 decoded
 // every frame to the wrong picture with no error at all
-// (~/Workspace/fluxpackr-evidence/2026-09-28-377-hevc-absorbed/).
+// (measured for #377).
 //
 // The SPS fields are the ones a slice segment header (ISO/IEC 23008-2 7.3.6.1)
 // or the slice data under it (7.3.8) is parsed or reconstructed with, beyond

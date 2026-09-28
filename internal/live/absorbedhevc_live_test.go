@@ -25,7 +25,7 @@ import (
 // coded with it 1. Measured before the fix on every transport and every sender
 // below: `absorbed` = 1, one Configuration, and every position of the second
 // encode broken, 6 to 9 of 16 or 17 served positions a cell
-// (~/Workspace/fluxpackr-evidence/2026-09-28-377-hevc-absorbed/).
+// (measured for #377).
 //
 // Now such a restart is adopted: one Configuration boundary, and an init with
 // the encoder's own sets. A bitrate-only restart, whose sets differ in the

@@ -3,73 +3,6 @@
 **A pure-Go live origin packager that conditions contribution feeds *once* — onto a wall-clock
 grid — and serves DASH, HLS and (later) MoQ from the same bytes.**
 
-> **Status: Milestone 3 — more ways in, and the node carries many channels.**
-> M1's pipe underneath: an MPEG-TS feed goes in — over UDP unicast, UDP multicast or RTP in M1, and
-> over SRT, Enhanced RTMP v2 or DASH-IF CMAF-Ingest since M3 — and standards-clean DASH and HLS come
-> out of one shared segment set — pre-encoded ABR ladders with no transcode, encoder restarts and resolution
-> changes survived mid-stream by real players, a DVR window that spills to disk and survives
-> `SIGKILL`, fuzzed hostile-input demux, and packager-level SLIs — validated against GPAC, Apple's
-> `mediastreamvalidator`, hls.js, dash.js and Safari, and a two-hour soak.
->
-> **M2 adds the always-on channel:** a real input-loss detector (loss timeout, hysteresis, per-track
-> partial loss, max-filler), seamless live↔filler switchover on the same grid under one shared init
-> segment, cold start on slate for a channel that declares its format, a partial-GOP policy applied at
-> every segment completion, and filler that is never archived and is regenerated on read — **AVC video
-> plus AAC silence only**. HEVC slate and Dolby silence arrived in M3; AV1 slate was deferred past
-> it (`docs/internal/reuse-risks.md` R-2). **And it makes the node legible:** `/readyz`
-> that follows the channels' state, a bearer-guarded control listener that refuses to bind wide
-> without a token, an operator page with a hardened preview decoder, service and programme
-> information from SDT/EIT, a tested alert-rules file with the runbook that argues every threshold, a
-> restart that reproduces the grid, and a graceful drain.
->
-> **M3 adds the ways in.** SRT in both directions (listener and caller, routed by `streamid`, its
-> passphrase the admission rule the protocol actually has), Enhanced RTMP v2 (routed by app and
-> stream key, with a republish policy that defaults to keeping the incumbent), and DASH-IF
-> CMAF-Ingest Interface 1 — the one transport that carries its own timeline, so `cmaf-ingest-tfdt`
-> is an anchor a second node fed the same bytes reproduces exactly. All three are node-level
-> **doors** rather than per-channel ports, and all three are behind one shared limiter with three
-> bounds an operator sets. The two that carry a declared codec refuse one they cannot package at the
-> door, before a track is bound: an init segment with no packageable track over CMAF-Ingest, and
-> AV1 and VP9 by name over Enhanced RTMP — at connect when the publisher lists its codecs in
-> `fourCcList`, and otherwise on air once its sequence headers arrive, which is where an ffmpeg
-> publish over flv, declaring none, is refused. SRT carries a transport stream, so its codecs are
-> the demux's business and not the door's.
-> Beside them: hot/standby input redundancy on any transport, a frame rate fitted over a window
-> rather than read off two steps (which is what a 29.97 fps millisecond-timestamped publisher needs),
-> a clock-skew correction with a drift alarm argued from its own slope, HDR signalling, and
-> cost-priced admission for a node carrying many channels.
->
-> Verified twice over. The two epic records —
-> [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and
-> [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md) —
-> hold every success criterion with its verdict: GPAC over all three GOP policies,
-> `mediastreamvalidator` clean over live→filler→live transits and over a channel that has only ever
-> served slate, the gates green at each epic tip. The seven always-on scenarios were then run **by
-> hand**, with a person watching hls.js, dash.js and Safari, which found the defects the green suite
-> could not see (#70–#73, #75) and the two the closing pass then read out of its own logs (#79,
-> #27); all are fixed. The one row still open in the record is the automated browser lane, where
-> hls.js froze on 2 of 9 live→filler→live transits before #70 and has not been re-measured since.
-> **Listed on the M2 roadmap line and not shipped:** Clear Key (DRM-5), deferred to M4 to land
-> beside CPIX and cbcs. Config editing in the operator page — MON-3's second half — was on that
-> list too and landed in M3, over MON-9's transaction (#143, #144). The HLS
-> authoring-spec items OUT-10 (`EXT-X-INDEPENDENT-SEGMENTS`, `LANGUAGE`) and OUT-11 (negotiated gzip
-> on manifests) were owed from M2 and landed in M3, as #87 and #88. What M2 leaves open is on the M3
-> milestone.
-> Not yet built: AV1 slate (deferred past M3 — `hiav1` is still unpublished, re-verified 2026-09-09),
-> AV1 and VP9 *ingest* (refused by name at the eRTMP door, for the same reason), SMPTE 2022-1/-7 FEC
-> and hot/hot hitless merge (ING-7), DRM (M4), ads, subtitles, low latency, FAST, multi-node HA, MoQ. **HEVC slate arrived in M3, and every generated HEVC picture carries a
-> Time Code SEI** stating its grid position, so a monitoring probe reads a frame-accurate timecode
-> off a filled position rather than off the burnt-in clock (GEN-6). **AVC slate carries no
-> picture-timing SEI**: H.264 keeps the clock in `pic_timing` behind a VUI flag the live encoder
-> either promised or did not — and a filled segment shares the encoder's own parameter sets, so the
-> promise cannot be added here — while no tagged hi264 release builds the message either.
-> [`docs/user-guide.md`](docs/user-guide.md) states the exact scope, including the known rough edges.
->
-> The design that governs it: [`REQUIREMENTS.md`](REQUIREMENTS.md) (the specification),
-> [`CONTEXT.md`](CONTEXT.md) (the ubiquitous language),
-> [`docs/system-architecture.md`](docs/system-architecture.md) (the architecture study) and 14 accepted
-> ADRs ([`docs/adr/`](docs/adr/)). The full document map is [at the end of this page](#the-documents).
-
 ---
 
 ## Quickstart
@@ -142,9 +75,8 @@ of them are loaded by the test suite so a schema change that breaks one breaks t
 | [`view-node.cue`](examples/view-node.cue) | a `view`-role node that admits no channels (ADR-0013) |
 | [`ha-profile.cue`](examples/ha-profile.cue) | the HA profile: accepted, inert, and warned about (HA-1) |
 
-[`docs/user-guide.md`](docs/user-guide.md) is the long form: configuration, watching the stream in a
-real browser, and the eight-scenario cookbook (ABR, restarts, resolution change, DVR seek, input
-loss, corruption, multicast) with what each scenario should look like by hand.
+[`docs/user-guide.md`](docs/user-guide.md) is the long form: configuration, the always-on channel,
+watching the stream in a real browser, what to try by hand, and what a restart costs.
 
 ## The idea
 
@@ -397,9 +329,9 @@ and a single supervised multi-channel operational shell.
 | | Milestone | Delivers |
 |---|---|---|
 | ✅ | **M0** — Skeleton & contracts | interfaces designed against the *full* downstream set, not happy-path frozen |
-| ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/m1-verification.md`](docs/internal/m1-verification.md) |
-| ✅ | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, partial-GOP policy, hardened thumbnails, read-only UI behind auth, readiness, alerting and runbook, graceful drain — validated per [`docs/internal/m2-verification.md`](docs/internal/m2-verification.md) and [`docs/internal/m2-operability-verification.md`](docs/internal/m2-operability-verification.md); Clear Key (DRM-5) and OUT-10/OUT-11 carried forward |
-| | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/m3-codecs-hdr-verification.md`](docs/internal/m3-codecs-hdr-verification.md), the node-at-scale epic (cost-priced admission, config editing over a transaction, TLS on every listener but the SRT door) per [`docs/internal/m3-node-at-scale-verification.md`](docs/internal/m3-node-at-scale-verification.md), and the contribution epic (the three doors, hot/standby redundancy, the fitted frame rate, the clock-skew correction) per [`docs/internal/m3-contribution-verification.md`](docs/internal/m3-contribution-verification.md) |
+| ✅ | **M1** — End-to-end pipe | UDP/RTP TS → conformant unified DASH+HLS on the grid, pre-encoded ABR ladder, anchor/re-anchor, fuzzed demux, SLIs — validated per [`docs/internal/archive/m1-verification.md`](docs/internal/archive/m1-verification.md) |
+| ✅ | **M2** — Resilience & operability | seamless live↔filler, input-loss detection, partial-GOP policy, hardened thumbnails, read-only UI behind auth, readiness, alerting and runbook, graceful drain — validated per [`docs/internal/archive/m2-verification.md`](docs/internal/archive/m2-verification.md) and [`docs/internal/archive/m2-operability-verification.md`](docs/internal/archive/m2-operability-verification.md); Clear Key (DRM-5) and OUT-10/OUT-11 carried forward |
+| ✅ | **M3** — More ingest & HDR | SRT, eRTMP, CMAF-Ingest, input redundancy, HEVC slate (AV1 deferred past M3, R-2), HDR signaling, multi-channel hub — the codecs/HDR epic is validated per [`docs/internal/archive/m3-codecs-hdr-verification.md`](docs/internal/archive/m3-codecs-hdr-verification.md), the node-at-scale epic (cost-priced admission, config editing over a transaction, TLS on every listener but the SRT door) per [`docs/internal/archive/m3-node-at-scale-verification.md`](docs/internal/archive/m3-node-at-scale-verification.md), and the contribution epic (the three doors, hot/standby redundancy, the fitted frame rate, the clock-skew correction) per [`docs/internal/archive/m3-contribution-verification.md`](docs/internal/archive/m3-contribution-verification.md) |
 | | **M4** — DRM | cbcs+cenc via CPIX, fail-closed as a *gating* requirement, deterministic IVs, transcryption round-trip in CI |
 | | **HA** — Multi-node | leader/follower, Timing lock, failover backfill, **byte-identity release gate** |
 | | **M5–M7** — Ads, subtitles, LL, FAST | SGAI for DASH+HLS, teletext/DVB-sub/CTA-608, LL-DASH/LL-HLS, FAST virtual channels |
@@ -416,18 +348,9 @@ run it, the [developer guide](docs/developer-guide.md) to change it, and the
 specification, and [ADR-0001](docs/adr/0001-architecture-b-target.md) and
 [ADR-0004](docs/adr/0004-channel-intervals.md) for the two decisions everything else hangs off.
 
-**The index is [`docs/document-map.md`](docs/document-map.md)**: every document the repository owns,
-with the question it answers, the question it **refuses**, and its audience. Placing a new paragraph
-is the same map read backwards, and that rule is
-[developer guide § 9](docs/developer-guide.md#9-which-document-takes-this-paragraph).
-
-The map replaces the four tables this section used to carry, rather than sitting beside them. Those
-tables were a table of contents, and a table of contents cannot tell a reader that their question
-belongs in a different document — which is the thing that sends people grepping. Being a second copy
-of every description, they also drifted: they named 21 of the 44 documents and 5 of the 13
-verification records while reading as a complete list, and quoted "~200 requirements" against the 171
-IDs `REQUIREMENTS.md` declares (#260 measured them). One list, maintained where the rule that fills
-it lives.
+**The index is [`docs/README.md`](docs/README.md)**: every document the repository owns, with the
+question it answers, the question it **refuses**, and its audience — and the rule for placing a new
+paragraph, which is the same map read backwards.
 
 ---
 

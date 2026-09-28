@@ -10,7 +10,7 @@ GEN-9), MON-4, NFR-9/10; refines ADR-0004, amends ADR-0010
 > leans on for the AV1 gaps — TRANS-2, with OPS-2's supervisor — was deferred with it. An AV1
 > channel is therefore detected, named and alarmed, and filled by no path. The decision, its
 > reasoning and the probes are in `docs/internal/reuse-risks.md` R-2; the epic that would have
-> carried it is recorded in `docs/internal/m3-codecs-hdr-verification.md`.
+> carried it is recorded in `docs/internal/archive/m3-codecs-hdr-verification.md`.
 
 AV1 already appeared in the requirements as an *ingest* codec (ING-5 eRTMP multitrack) and as an HDR
 correctness path (DEMUX-13), but there was no decision on packaging it, and no AV1 counterpart to the

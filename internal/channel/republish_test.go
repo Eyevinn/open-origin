@@ -53,7 +53,7 @@ import (
 // timestamps closes the interval 14 ms after the re-accept with
 // reason="anchor-broken", re-anchors once, and continues — one Interval, through
 // this same place → reanchor path, with no event consumer involved. Its row is
-// in docs/internal/m3-contribution-verification.md under #156 (archive
+// in docs/internal/archive/m3-contribution-verification.md under #156 (archive
 // `c78d3ec`/`76192fa`).
 //
 // # What the event still buys, and why it is not an IntervalReason

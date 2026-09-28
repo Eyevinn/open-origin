@@ -28,5 +28,5 @@ The channel name comes from the config, and the lane has to be told the same
 one: examples/single-track.cue declares `demo`, examples/abr-ladder.cue
 declares `ladder`. Pass a matching CHANNEL= if you started the other.
 
-hack/player/README.md's "Running it" and docs/internal/m1-verification.md are the
+hack/player/README.md's "Running it" and docs/internal/archive/m1-verification.md are the
 longer form.

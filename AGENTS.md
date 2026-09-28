@@ -2,7 +2,7 @@
 
 The rules an agent in a worktree must know that no gate enforces and no other document states.
 `CLAUDE.md` imports this file. A rule the tree already holds is pointed at, not restated. Each rule
-cites its row in `docs/internal/audit/context-harvest-2026-09-28.md`, which carries the evidence and
+cites its row in `docs/internal/archive/audit/context-harvest-2026-09-28.md`, which carries the evidence and
 the trip that put it here.
 
 ## Before you start
@@ -41,7 +41,7 @@ Other agents and sessions often share this clone and this machine. Most of these
     show red, restore, show green, and put both runs in the PR body. (harvest 12; #383, #362)
 13. An issue's stated cause, fact or measurement is a premise. Check it with one read or one sum
     before writing the fix, and make "did it hold" your first report. (harvest 13;
-    `docs/internal/retrospective-wrong-premise-2026-09-28.md`)
+    `docs/internal/archive/retrospective-wrong-premise-2026-09-28.md`)
 14. Before blaming the node, read the rig's own output: the sender's pacing, the fixture's feed
     order, the player's buffer. (harvest 14; #351)
 15. Before trusting a red SRT row, check `ffmpeg -protocols | grep -w srt`. (harvest 15;
@@ -58,16 +58,16 @@ Other agents and sessions often share this clone and this machine. Most of these
 
 - The gate for what you touched, and the live-suite traps: `docs/developer-guide.md` §4.
 - Test conventions, fixture claims, "assert the kind, not the configuration": §6.
-- Which document takes a new paragraph: §9. A record under `docs/internal` is never edited:
-  `docs/internal/README.md`, held by `make doc-refs`.
+- Which document takes a new paragraph: `docs/README.md` §3. A record under `docs/internal` is never
+  edited: `docs/internal/README.md`, held by `make doc-refs`.
 - A PR body is checked before `gh pr create`: `python3 hack/prbody/prbody.py body.md`.
 - Every live scenario is swept at teardown for counters and WARN lines: `internal/live/quiet_live_test.go`.
 
 ## Grading words
 
-A verification claim takes one of seven words, defined in `docs/internal/m1-verification.md`
+A verification claim takes one of seven words, defined in `docs/internal/archive/m1-verification.md`
 ("Verdict vocabulary"): `passed`, `measured-not-passed`, `blocked-not-failed`,
 `inconclusive-harness`, `owed`, `withdrawn`, `closed-regression-guarded`. A coverage audit grades a
 clause L (asserted live), U (asserted unit), RD (refused, documented), RU (refused, undocumented)
-or UT (untested), as each record under `docs/internal/audit/` states in its header. Two records use
+or UT (untested), as each record under `docs/internal/archive/audit/` states in its header. Two records use
 VERIFIED / PARTIAL / REFUTED instead; the records index says so, and new work uses the seven.

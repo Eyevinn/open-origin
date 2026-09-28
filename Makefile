@@ -7,7 +7,7 @@
 # conformance verdict unit tests deliberately have no Python package dependencies.
 #
 # The reasons behind the less obvious defaults below live in
-# docs/internal/m1-verification.md, "Makefile defaults, and why".
+# docs/internal/archive/m1-verification.md, "Makefile defaults, and why".
 
 FUZZTIME ?= 1m
 
@@ -296,7 +296,7 @@ cover:
 ## two digests leaves every test in this repository green — constant time is a
 ## timing property, and Go's testing cannot observe a nanosecond on a loaded
 ## machine (#65; the mutation register in
-## docs/internal/m2-operability-verification.md has the round it survived). So
+## docs/internal/archive/m2-operability-verification.md has the round it survived). So
 ## the guard is a gate instead of a test. It reads named files rather than the
 ## tree, so NOT_REPOSITORY_CONTENT does not apply to it; the cost is that the
 ## guard travels with each file's name, which is why the last check per file is
@@ -1053,7 +1053,7 @@ fuzz:
 
 ## conformance: Apple's mediastreamvalidator over a channel that is already
 ## serving — the HLS half of the milestone gate. Status and open findings live
-## in docs/internal/m1-verification.md; tool versions in docs/developer-guide.md.
+## in docs/internal/archive/m1-verification.md; tool versions in docs/developer-guide.md.
 ##
 ##	make conformance ORIGIN=http://127.0.0.1:8091 CHANNEL=ladder MSV_TIMEOUT=7200
 ##

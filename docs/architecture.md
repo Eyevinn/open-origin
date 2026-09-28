@@ -117,7 +117,7 @@ If `filler.maxDuration` is set and elapses, the channel is declared dead (A3,
    sessions would spend the node's whole deadline; a door therefore never returns
    `ErrDrainDeadline` (`internal/output/listeners.go:645-652`).
 5. The process exits. On restart it recomputes the grid position from the wall clock and continues
-   the numbering (`docs/user-guide.md` §9).
+   the numbering (`docs/user-guide.md` §8).
 6. With `node.segdir` configured, the disk tier is reclaimed at startup and the DVR window resumes;
    without it, the window refills from the live edge (`cmd/fluxpackr/serve.go:943` `reclaimSegDir`,
    `internal/store/reclaim.go`).
@@ -601,7 +601,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   All three are built and each registers its own constructor (`internal/ingest/registry.go`).
 - **Existing document overlap.** The previous pass asked that a reader be told which document
   answers "what runs today". Both documents now say so in their opening paragraph, and
-  `docs/document-map.md` records the division.
+  `docs/README.md` records the division.
 
 ## Handoffs
 

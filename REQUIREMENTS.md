@@ -96,7 +96,7 @@ refused on air. E-AC-3 cannot arrive, because gortmplib v1.0.2 has no codec for
 it. Decided in
 `refusedFourCCs` and `ertmpProducer.bind` (`internal/ingest/ertmp.go`), under
 the 2026-09-09 M3 decision recorded in
-`docs/internal/m3-contribution-verification.md` ("Deviations from
+`docs/internal/archive/m3-contribution-verification.md` ("Deviations from
 `REQUIREMENTS.md`"). That decision is where the row's codec question is settled.
 
 **ING-6.** The row asks for a per-source jitter buffer with bounded latency. The
@@ -150,7 +150,7 @@ only: `role` is `active` or `standby`, and neither hot/hot nor the SMPTE 2022-7
 merge (ING-7) is built. Decided in `arbiter.reassess`
 (`internal/ingest/redundancy.go`) and `Detector.Down`
 (`internal/loss/detector.go`); the hot/standby scope is recorded in
-`docs/internal/m3-contribution-verification.md` ("What this epic leaves open").
+`docs/internal/archive/m3-contribution-verification.md` ("What this epic leaves open").
 
 **ING-14.** The row has `tfdt` inherited verbatim and no IDR-alignment work. The
 build inherits the anchor only on a channel that declares `anchorSource:
@@ -219,7 +219,7 @@ are normalised so each video segment's first picture is presented at its grid
 start, and the input's edit list is read and not written into the output init.
 An encoder whose IDR has a positive offset and no edit list is shown that much
 earlier against its audio, with one WARN per track. Decided on 2026-09-24 in
-`docs/internal/bframe-grid-2026-09-24.md` (decisions 2 and 3), and stated for an
+`docs/internal/archive/bframe-grid-2026-09-24.md` (decisions 2 and 3), and stated for an
 operator in `docs/user-guide.md` section 2.
 
 ### Packaging — CMAF/fMP4, DASH, HLS (PKG)
@@ -418,7 +418,7 @@ three hours (`SCALE_SOAK_SECONDS=10800`), by the user's decision of
 none is recorded. The requirement is not amended: the gap is carried, and the
 three-hour run is clean on every gate but the window. Decided in the Makefile's
 `SCALE_SOAK_SECONDS` comment; the run is criterion 7 of
-`docs/internal/m3-node-at-scale-verification.md`.
+`docs/internal/archive/m3-node-at-scale-verification.md`.
 
 ### Transcoding Plugin Interface (TRANS) — extension
 
@@ -442,7 +442,7 @@ three-hour run is clean on every gate but the window. Decided in the Makefile's
 - **NFR-7 (Deployment)** P0: Single static pure-Go binary (no cgo in core; SRT-cgo, go-gst, gosseract strictly behind build tags); version stamping via ldflags; container-friendly (OPS-6); graceful shutdown (NFR-13). **One binary, roles selected by config** (`packager` | `view` | `worker`, or all-in-one for single-node; ADR-0013).
 - **NFR-8 (Go toolchain)** P0: Target a **specific pinned minor (current floor: Go 1.26, dash24_7 is 1.26.3)** with a toolchain-directive policy, not an open-ended `>=` — pre-1.0 deps (NFR-10) frequently bump their `go` directive and can silently raise the floor; pin for reproducible builds. (Per-library version/date assertions throughout are point-in-time and MUST be re-verified at coding time.)
 - **NFR-9 (Licensing)** P0: Core deps MIT/BSD/Apache-2.0 (mp4ff MIT, dash-mpd MIT, hls-m3u8 BSD-3, gosrt MIT, hi264/hi265/hiav1 MIT, go-astits/gortmplib/mediacommon MIT, **Comcast/gots MIT** — verified 2026-08-14 against the LICENSE file, README, and pkg.go.dev; this document previously said Apache-2.0 — x/net BSD, scte35-go Apache-2.0, cuelang.org/go Apache-2.0). **Comcast/gots' module path is `github.com/Comcast/gots/v3`** since v3.0.0 (2026-05-26); import the `/v3` path, not the unversioned one. **Do not embed GPAC** (LGPL-2.1 **with a Motion Spell commercial dual-license**) or a GPL/nonfree ffmpeg. Precise risks to avoid: (a) cgo/static-linking GPAC; (b) shipping or auto-pulling a GPL+nonfree+libfdk-aac (**non-redistributable**) ffmpeg in any image. **libsrt is MPL-2.0** (file-level copyleft with source-availability obligations for modified files) — relevant because srtgo (cgo, build-tag, ING-4) links it; state it explicitly. **gosseract** is MIT but links Tesseract/Leptonica (Apache-2.0/BSD) and pulls cgo + the Tesseract C lib — flag like go-gst. go-gst + gst-plugins-rs (MPL-2.0) only behind a build tag.
-- **NFR-10 (API stability)** P1: Pin mp4ff/gortmplib (both warn pre-1.0/unstable); vendor or version-lock; wrap volatile APIs behind internal adapters. **mp4ff floor is v0.56.0** since 2026-09-09, raised by adopting hi265 v0.5.0, whose own `go.mod` requires it (AV1 `av01`/`av1C` + protect-ranges in v0.54.0; AV1 metadata OBUs, AV1 CTA-608 and the breaking `sei.CEA608*`→`sei.CTA608*` rename in v0.55.0 — ADR-0014; four unbounded-allocation fixes in malformed AVC and HEVC parameter sets, and the `hevc.ParseSliceHeader` absent-field inferences, in v0.56.0). The bump was taken as an event of its own rather than inside GEN-2: every one of the 69 golden fixtures was rewritten from the new floor's output and came back byte-identical, and the oracle and fixture lanes were green — `docs/internal/m3-codecs-hdr-verification.md`. **hiav1 still has no tagged release**: pin by pseudo-version and keep it behind `SlateGenerator` so an upstream API change cannot reach the packager. **A local checkout is not evidence of a version** (verified 2026-08-14): the working copies these requirements were written against lag the floors they assert — mp4ff v0.52.0 locally against the v0.55.0 floor (so no `av1` bitstream package, no `GetAV1ProtectRanges`, no `SetAV1Descriptor`, no `ivf`, and `sei.CEA608*` not yet renamed), moqlivemock v0.3.0 against the v0.13.0 that MOQ-4's claims actually come from, and hi264 v0.9.0 against v0.10.0. Resolve every version claim against the public tag, never against `~/Workspace`.
+- **NFR-10 (API stability)** P1: Pin mp4ff/gortmplib (both warn pre-1.0/unstable); vendor or version-lock; wrap volatile APIs behind internal adapters. **mp4ff floor is v0.56.0** since 2026-09-09, raised by adopting hi265 v0.5.0, whose own `go.mod` requires it (AV1 `av01`/`av1C` + protect-ranges in v0.54.0; AV1 metadata OBUs, AV1 CTA-608 and the breaking `sei.CEA608*`→`sei.CTA608*` rename in v0.55.0 — ADR-0014; four unbounded-allocation fixes in malformed AVC and HEVC parameter sets, and the `hevc.ParseSliceHeader` absent-field inferences, in v0.56.0). The bump was taken as an event of its own rather than inside GEN-2: every one of the 69 golden fixtures was rewritten from the new floor's output and came back byte-identical, and the oracle and fixture lanes were green — `docs/internal/archive/m3-codecs-hdr-verification.md`. **hiav1 still has no tagged release**: pin by pseudo-version and keep it behind `SlateGenerator` so an upstream API change cannot reach the packager. **A local checkout is not evidence of a version** (verified 2026-08-14): the working copies these requirements were written against lag the floors they assert — mp4ff v0.52.0 locally against the v0.55.0 floor (so no `av1` bitstream package, no `GetAV1ProtectRanges`, no `SetAV1Descriptor`, no `ivf`, and `sei.CEA608*` not yet renamed), moqlivemock v0.3.0 against the v0.13.0 that MOQ-4's claims actually come from, and hi264 v0.9.0 against v0.10.0. Resolve every version claim against the public tag, never against a local checkout.
 - **NFR-11 (Interface-freeze discipline)** P1: `OutputWriter` (OUT-4), `IngestSource`+`MediaUnit` (ING-8/MEDIA-1/2), and `SegmentStore`+`Timeline` (ARC-1/ARC-3) are designed in M0/M1 against the **full** downstream requirement set (LL, multi-period, multi-track, removal, events, archive tiers, timeline regenerability) — OR explicitly marked provisional with a budgeted refactor. M0's "freeze + golden-test harness" must not calcify a happy-path interface that M5/M6/M7 then break.
 - **NFR-12 (Privacy/retention)** P1: Ad session/beacon data (AD-5/AD-7) and access logs define retention + PII handling (GDPR; EU context). Session identifiers are NOT emitted as Prometheus labels (MON-12).
 - **NFR-13 (Graceful drain / zero-downtime deploy)** P0: On SIGTERM, **fail readiness** (MON-14), stop accepting new sessions, **continue serving in-window segments and complete in-flight LL chunks** for a configurable drain deadline before exit — so rolling deploys don't break live players. Bare exit-on-SIGTERM is insufficient.
@@ -457,7 +457,7 @@ node's `/metrics` from outside, and it times its run and every row with the OS
 monotonic clock (`time.monotonic()`, `hack/tsfeed/sample.py:71,85`). Nothing
 injects that clock, so a soak's `t` column is the host's time and a test cannot
 script it. Decided in `sample.py`. This note is gap 7 of the M3 re-grade's
-triage (`docs/internal/audit/requirements-m3-regrade-2026-09-28.md` section 8,
+triage (`docs/internal/archive/audit/requirements-m3-regrade-2026-09-28.md` section 8,
 2026-09-28), which recorded the deviation and left the sampler as it is.
 
 **NFR-10.** The requirement asks for volatile APIs wrapped behind internal
@@ -492,7 +492,7 @@ refs to prove that every commit, branch and tag a Markdown file cites is still
 served, and says it skipped in a `git archive` copy and under GitHub Actions.
 `alerts-test` builds promtool once per user from the pinned Prometheus module,
 and that first build downloads the module. Stated for a contributor in
-`docs/developer-guide.md` section 4 (lines 294-303). Decided in the Makefile's
+`docs/developer-guide.md` section 4, its opening paragraph. Decided in the Makefile's
 `doc-refs` and `alerts-test` targets.
 
 ---

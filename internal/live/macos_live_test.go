@@ -1183,7 +1183,7 @@ func renderMacOSReportMarkdown(kind, sha, tree string, at time.Time, msvTimeoutS
 	}
 
 	b.WriteString("Raw JSON/HTML/log evidence for every step above is alongside this file (report.json plus per-step logs).\n")
-	b.WriteString("A scheduled run never edits docs/internal/m1-verification.md; reviewed evidence updates that canonical record separately.\n")
+	b.WriteString("A scheduled run never edits docs/internal/archive/m1-verification.md; reviewed evidence updates that canonical record separately.\n")
 	return b.String()
 }
 

@@ -80,7 +80,7 @@ const (
 	// linear in the channel count on this machine — the fifty-channel point
 	// sits above the line through the twenty-channel point and a positive
 	// intercept — so maxUnits sized from a twenty-channel measurement will be
-	// optimistic at fifty. See docs/internal/m3-node-at-scale-verification.md.
+	// optimistic at fifty. See docs/internal/archive/m3-node-at-scale-verification.md.
 
 	// weightChannelBase is what a channel costs before any track or input: the
 	// supervisor and its restart bookkeeping, the timeline and store

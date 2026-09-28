@@ -402,7 +402,7 @@ func TestTheHEVCAppearanceDegradesBeforeTheCapability(t *testing.T) {
 // Eight-bit only, and the reason is worth stating: hi265's decoder is 8-bit
 // 4:2:0 by design, so the ten-bit half of this claim cannot be checked in
 // process. It was checked against ffmpeg's decoder instead and the run is
-// recorded in docs/internal/m3-codecs-hdr-verification.md — fifty frames from
+// recorded in docs/internal/archive/m3-codecs-hdr-verification.md — fifty frames from
 // the ten-bit fixture above, zero decode errors, every sample of every frame
 // exactly 512.
 func TestTheDegradedHEVCPictureIsFlatMidGrey(t *testing.T) {

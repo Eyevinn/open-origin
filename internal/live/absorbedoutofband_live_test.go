@@ -21,7 +21,7 @@ import (
 // frames coded with type 2. Measured before the fix: `absorbed` = 1, one
 // Configuration, and every one of the encoder's positions decoded 2 to 4 of its
 // 50 frames with #371's signatures — 10 of 10 over eRTMP and 12 of 12 over
-// CMAF-Ingest (~/Workspace/fluxpackr-evidence/2026-09-26-373-absorbed-epoch/).
+// CMAF-Ingest (measured for #373).
 //
 // Now such a join is adopted: one Configuration boundary, and an init holding
 // the encoder's own sets. What this lane reads is the served bytes of the

@@ -61,7 +61,7 @@ const acmeObtainTimeout = 2 * time.Minute
 // bridge was the alternative and it is worse twice over: it puts zap into this
 // package's imports to re-encode fields nobody reads programmatically, and the
 // thing an alarm reads is fluxpackr_tls_renewal_failures_total either way. See
-// docs/internal/m3-node-at-scale-verification.md.
+// docs/internal/archive/m3-node-at-scale-verification.md.
 // ctx is the caller's deadline for the whole exchange, capped by
 // acmeObtainTimeout. It is a parameter rather than a constant because certmagic
 // retries a failed obtain on a backoff measured in minutes and then hours, so
