@@ -380,6 +380,7 @@ run it, and the [developer guide](docs/developer-guide.md) to change it — then
 | [`docs/adr/`](docs/adr/) | 14 accepted decisions — target architecture, anchoring & active/active, HA, Configurations/Intervals, at-rest keys, FAST, recordings, discontinuities, storage tiers, thumbnails, config management, multi-input, topology, AV1 |
 | [`docs/landscape.md`](docs/landscape.md) | build-vs-reuse: Shaka, GPAC, ffmpeg, GStreamer, MediaMTX, the Eyevinn stack |
 | [`docs/internal/reuse-risks.md`](docs/internal/reuse-risks.md) | the cited sources that cannot be obtained, what each costs, and what would close it (`hi265` closed on 2026-08-25; `dash24_7`'s M2 rows closed on 2026-09-02 by having been built) |
+| [`docs/internal/efp-ingest-study.md`](docs/internal/efp-ingest-study.md) | a study, not a decision: what Eyevinn/strom's EFP egress puts on the wire, which fluxpackr seams already fit it, and the two questions strom has to answer before an M3 EFP input is costed |
 
 **Contracts — generated, never hand-edited**
 
