@@ -164,7 +164,8 @@ type SegmentWriteSession interface {
 	PutInit(track TrackID, version int, data []byte) error
 
 	// AppendChunk appends to a segment, which becomes readable as it grows
-	// (OUT-7). The first chunk for a segment number opens it.
+	// (OUT-7). The first chunk for a segment number opens it. The tier copies
+	// chunk rather than keeping it, so the caller may reuse its buffer.
 	AppendChunk(track TrackID, seg int64, chunk []byte) error
 
 	// CompleteSegment says the segment is whole: the tier coalesces the chunks

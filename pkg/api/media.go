@@ -142,6 +142,13 @@ type MediaUnit struct {
 	TrackID TrackID
 
 	// Payload is the access unit or PES payload, unparsed.
+	//
+	// It is handed over with the unit: once the unit is sent, its producer
+	// neither writes into these bytes nor reuses their storage, and whoever
+	// receives the unit only reads them. That is what lets the packager put a
+	// payload into a fragment as it is rather than copying it, and the bytes may
+	// be shared — a SlateGenerator returns the same payload for every repeat of
+	// a frame.
 	Payload []byte
 
 	// PTS and DTS are the source's own presentation and decode timestamps, in

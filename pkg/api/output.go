@@ -134,6 +134,9 @@ type OutputWriter interface {
 // the low-latency publication unit).
 type SegmentWriter interface {
 	// Append adds a chunk, which becomes readable immediately (OUT-7).
+	//
+	// The writer does not keep chunk once Append returns, so the caller may
+	// encode the next chunk into the same buffer.
 	Append(chunk []byte) error
 
 	// Complete says the segment is whole. Appending after it is a replay, and is
