@@ -379,9 +379,17 @@ func preamble(out *strings.Builder, pkg pkgDoc) {
 		"dependency.\n\n" +
 		"Every type here is **frozen** — designed against the full downstream load rather than\n" +
 		"against the happy path, and `pkg/api/freeze_test.go` fails the build if one does not\n" +
-		"declare it. A breaking change is a milestone failure, countable straight from the git\n" +
-		"history of `pkg/api`. Every frozen type names the requirements its shape was tested\n" +
-		"against, and that list is the evidence: it is reproduced in full further down.\n\n")
+		"declare it. Every frozen type names the requirements its shape was tested against, and\n" +
+		"that list is the evidence: it is reproduced in full further down.\n\n" +
+		"What the freeze protects is the shape rather than the spelling. NFR-11 (P1) asks that\n" +
+		"these contracts be designed against the full downstream set, so the milestone failure it\n" +
+		"names is a frozen type that stops covering the load its trace cites — not an identifier\n" +
+		"that changed. While nothing outside this repository compiles against `pkg/api`, a rename\n" +
+		"is a compile error in the same build and costs nothing further; when an external adapter\n" +
+		"exists it stops being one, and a gate that diffs the frozen set against a committed\n" +
+		"snapshot is worth having from that day. **This document is not that gate**: it is\n" +
+		"regenerated from the doc comments, so a renamed type moves both sides of the comparison\n" +
+		"`make api-freeze` performs, and the check stays green.\n\n")
 
 	fmt.Fprintf(out, "**%d frozen", frozenCount)
 	if undeclared > 0 {

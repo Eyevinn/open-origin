@@ -37,8 +37,27 @@
 // The "Designed against:" paragraph must name at least one requirement ID —
 // ADR references alone do not satisfy it, because the point is to record which
 // downstream *load* the shape was tested against, not which decision produced
-// it. A breaking change to a frozen type is a milestone failure, countable
-// straight from the git history of this package.
+// it.
+//
+// What "frozen" protects is the shape, not the spelling. NFR-11's fear is a
+// happy-path interface calcified in M0 that M5 through M7 are then forced to
+// break, so the discipline it asks for is designing against the full
+// downstream load — not never touching a declaration again. The milestone
+// failure it names is a frozen type that stops covering the load its trace
+// cites: a field that no longer expresses what a downstream milestone needs, a
+// shape a later consumer has to work around. That is a failure whatever it
+// does to the identifier, and a rename is not one whatever it does to git.
+//
+// While this repository is private and nothing outside it compiles against
+// pkg/api, a rename costs a compile error the build reports in the run that
+// introduced it, and a reviewer's attention, and nothing else. That changes
+// the day pkg/api has a consumer outside this repository — which is what the
+// stdlib-only promise above exists to invite. From then on a rename breaks a
+// build this repository cannot see or fix, and the freeze becomes a
+// compatibility promise rather than a design discipline. The gate that catches
+// one is worth writing then: it has to diff the frozen set against a committed
+// snapshot, because interface-freeze.md is regenerated from these very
+// comments and a renamed type moves both sides of that comparison together.
 //
 // A provisional type carries:
 //

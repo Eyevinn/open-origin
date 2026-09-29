@@ -191,9 +191,19 @@ against, and it is governed by three enforced rules:
   that doesn't declare, and `docs/internal/interface-freeze.md` is *generated* from these comments
   (`make generate`; `make api-freeze` fails when stale). Types for later milestones are added in
   the milestone that has a consumer — the surface holds nothing speculative.
-- **Frozen means frozen for breaking changes only.** Adding a field to a frozen struct is allowed
-  (M1 added five); renaming or retyping is a milestone failure, countable from git history. New
-  *types* have a per-milestone budget — M1's budget was one, and it used exactly one
+- **Frozen protects the shape, not the spelling.** Adding a field to a frozen struct is allowed
+  (M1 added five). The milestone failure NFR-11 (P1) names is a frozen type that stops covering
+  the downstream load its trace cites — a shape a later milestone has to work around — and that is
+  a failure whatever it does to the identifier. A rename is not one: while this repo is private
+  and nothing outside it compiles against `pkg/api`, renaming a frozen type costs a compile error
+  in the same build and a line in the review, and M2 spent exactly that on `ProgramEntry` →
+  `ProgrammeEntry` (#53). Retyping is the case to argue on its merits, because it can change what
+  a shape *means* without the compiler saying so. **When `pkg/api` gets a consumer outside this
+  repository, this rule tightens to the literal one** — a rename then breaks a build we cannot see
+  — and the gate for it does not exist yet: `make api-freeze` regenerates
+  `docs/internal/interface-freeze.md` from the doc comments, so a rename moves both sides of its
+  comparison and it stays green. Catching one needs a committed snapshot of the frozen set.
+- **New frozen types have a per-milestone budget** — M1's was one, and it used exactly one
   (`SegmentsMissing`). If your change wants a new frozen type, that is a milestone-plan
   conversation first, not a PR.
 
@@ -202,8 +212,13 @@ and expect the review to ask which requirement the shape was designed against.
 
 M2 added five: `SlateGenerator`, `SlateTarget`, `SlateSpan`, `ConcealPolicy` and `SegmentConcealed`,
 plus the `ErrUnsupportedCodec` sentinel — 50 frozen types now, each designed against a `GEN`
-requirement and frozen at birth, with no existing type's shape changed, which is why `api-freeze`
-stayed green for the whole epic. Two of them enforce a shape worth knowing. `SlateGenerator` returns
+requirement and frozen at birth. It also renamed two — `ProgramEntry` and `ProgramID` became
+`ProgrammeEntry` and `ProgrammeID`, on the wire as well as in Go (#53), so the JSON discriminators
+`program`/`program.entry` and the `programID` field went with them. No frozen type's *shape*
+changed. `api-freeze` stayed green for the whole epic, but that is not evidence either way — see
+the rule above for why it cannot see a rename.
+
+Two of the new five enforce a shape worth knowing. `SlateGenerator` returns
 `[]MediaUnit`, not segments: filler enters the pipeline where live media does, so numbering, `tfdt`,
 init sharing, chunking, spill and both manifest views are inherited rather than re-implemented, and
 the rejected alternative — a generator of finished segments — would have doubled every conformance
