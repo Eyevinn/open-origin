@@ -62,6 +62,9 @@ type elementary interface {
 	// Parse splits one PES payload into access units, reporting a parameter-set
 	// epoch when the sets the bitstream carries change. The epoch also rides on
 	// the unit that opened it, which is api.MediaUnit's own rule.
+	//
+	// frame.Payload is the assembler's buffer and is reused once Parse returns
+	// (pes.Frame), so the units and the parameter sets are built from copies.
 	Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, error)
 }
 

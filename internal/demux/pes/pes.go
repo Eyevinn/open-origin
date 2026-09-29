@@ -63,20 +63,29 @@ type Frame struct {
 	Discontinuity bool
 
 	// Payload is the PES packet's data — the header and its optional fields
-	// removed. It is this package's own memory and the caller may keep it.
+	// removed. It is the assembler's buffer, not a copy, and it is valid until
+	// the assembler closes its next frame: a caller that keeps any of it copies
+	// it. The parsers in internal/demux/es all do, since each builds its access
+	// units into memory of their own.
 	Payload []byte
 }
 
 // Assembler reassembles the PES packets on one PID.
 //
-// It holds at most one frame's worth of bytes. That is the bound: a frame is
+// It assembles at most one frame's worth of bytes. That is the bound: a frame is
 // closed by the next payload-unit start, so the only way to grow the buffer is to
 // send payload without ever starting a new packet — which is precisely the input
 // MaxPESFrame refuses.
+//
+// It keeps two buffers and swaps them when a frame closes: the closed frame's
+// payload stays in one while the next frame is assembled in the other. That is
+// what lets a frame be handed out without copying it, at the cost of a frame's
+// lifetime ending at the next close.
 type Assembler struct {
 	max int
 
 	buf     []byte
+	spare   []byte
 	open    bool
 	discont bool
 }
@@ -203,7 +212,8 @@ func (a *Assembler) close() (Frame, bool, error) {
 		// having to special-case an empty access unit.
 		return Frame{}, false, nil
 	}
-	// header.Data aliases the buffer this assembler is about to reuse.
-	frame.Payload = append([]byte(nil), frame.Payload...)
+	// header.Data aliases buf, so buf goes with the frame and the next frame
+	// is assembled in the spare.
+	a.buf, a.spare = a.spare[:0], buf
 	return frame, true, nil
 }

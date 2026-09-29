@@ -27,8 +27,8 @@ import (
 // Reference reading, Apple M4 Pro / Go 1.26 / mp4ff v0.59.0, for 6 s of 720p AVC
 // with AAC (capture.ts, 0.87 MB of payload in 30 chunks) and 6 s of HEVC:
 //
-//	BenchmarkDemuxCapture       2.13 MB/op   3418 allocs/op
-//	BenchmarkDemuxHEVCCapture   1.52 MB/op   2341 allocs/op
+//	BenchmarkDemuxCapture       1.24 MB/op   3270 allocs/op
+//	BenchmarkDemuxHEVCCapture   0.92 MB/op   1907 allocs/op
 //	BenchmarkPackageCapture     0.17 MB/op    652 allocs/op
 
 func BenchmarkDemuxCapture(b *testing.B) {

@@ -86,8 +86,14 @@ func (p *HEVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 		vps, sps, pps    [][]byte
 		mastering, light []byte
 		irap             bool
-		payload          []byte
+		size             int
 	)
+	// Sized once, as the AVC path does, rather than grown NAL by NAL. It is an
+	// upper bound: the parameter sets are counted and then left out.
+	for _, nalu := range nalus {
+		size += lengthPrefix + len(nalu)
+	}
+	payload := make([]byte, 0, size)
 	for _, nalu := range nalus {
 		switch naluType := nalu[0] >> 1 & 0x3F; {
 		case naluType == hevcNALVPS:
@@ -195,6 +201,8 @@ func (p *HEVC) epoch(vps, sps, pps [][]byte, mastering, light []byte) (*api.Para
 		}
 	}
 
+	// Copied for the AVC epoch's reason: the sets are views into the frame.
+	next.vps, next.sps, next.pps = cloneRecords(next.vps), cloneRecords(next.sps), cloneRecords(next.pps)
 	p.vps, p.sps, p.pps, p.announced = next.vps, next.sps, next.pps, true
 	p.mastering, p.light = next.mastering, next.light
 

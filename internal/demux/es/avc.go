@@ -215,6 +215,9 @@ func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets,
 		}
 	}
 
+	// The sets are views into the frame, whose buffer the assembler reuses, and
+	// they are kept for the next comparison and handed out in the ParamSets.
+	next.sps, next.pps = cloneRecords(next.sps), cloneRecords(next.pps)
 	p.sps, p.pps, p.announced = next.sps, next.pps, true
 	p.mastering, p.light = next.mastering, next.light
 
@@ -280,6 +283,16 @@ func hdrRecords(records [][]byte, mastering, light []byte) [][]byte {
 		records = append(records, light)
 	}
 	return records
+}
+
+// cloneRecords copies parameter-set records out of the frame they were split
+// from. It runs once per epoch, not once per access unit.
+func cloneRecords(records [][]byte) [][]byte {
+	out := make([][]byte, len(records))
+	for i, record := range records {
+		out[i] = bytes.Clone(record)
+	}
+	return out
 }
 
 // splitAnnexB splits a byte-stream-format access unit into its NAL units.
