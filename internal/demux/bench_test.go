@@ -29,7 +29,7 @@ import (
 //
 //	BenchmarkDemuxCapture       2.13 MB/op   3418 allocs/op
 //	BenchmarkDemuxHEVCCapture   1.52 MB/op   2341 allocs/op
-//	BenchmarkPackageCapture     5.09 MB/op   1968 allocs/op
+//	BenchmarkPackageCapture     0.17 MB/op    652 allocs/op
 
 func BenchmarkDemuxCapture(b *testing.B) {
 	benchmarkDemux(b, capturePath, TrackBinding{ID: videoTrack, Kind: KindVideo},

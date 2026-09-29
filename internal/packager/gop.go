@@ -2,7 +2,6 @@ package packager
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/Eyevinn/mp4ff/mp4"
@@ -381,7 +380,9 @@ func (f *fragmenter) conceal() error {
 				Size:  uint32(len(unit.Payload)),
 				Dur:   uint32(step),
 			},
-			Data: slices.Clone(unit.Payload),
+			// Not copied, for push's reason: a concealing frame is read-only,
+			// and a generator hands the same bytes back for every repeat.
+			Data: unit.Payload,
 		}
 		if err := f.addSample(sample, noNextUnit); err != nil {
 			return err

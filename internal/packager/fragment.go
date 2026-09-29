@@ -1,7 +1,6 @@
 package packager
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/Eyevinn/fluxpackr/internal/paramsets"
@@ -495,7 +495,7 @@ type fragmenter struct {
 	// the step to the next sample's decode time, so exactly one sample is always
 	// outstanding — and holding it is what makes the durations exact instead of a
 	// nominal rate applied to every frame.
-	held    *mp4.FullSample
+	held    mp4.FullSample
 	heldSeg int64
 	heldDTS int64
 	holding bool
@@ -647,6 +647,10 @@ type fragmenter struct {
 	// order count has to continue the P-frame's (#340).
 	latestPayload []byte
 	latestStart   int64
+
+	// encoded is the buffer every chunk of the track is encoded into (see
+	// flushChunk). It grows to the largest chunk and is then reused.
+	encoded []byte
 
 	// missingFrom is the start of the currently open (unclosed) missing span,
 	// or noSegment when the track is not currently missing anything. It stays
@@ -905,7 +909,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	// startsWithSAP is the property that makes the sync sample the right one.
 	//
 	// Empty under out-of-band carriage, so this is the one expression the two
-	// carriages share and the clone below is byte-for-byte what it always was.
+	// carriages share, and the sample below holds the unit's own payload.
 	data := gu.Unit.Payload
 	if len(f.inbandSets) > 0 && gu.Unit.RandomAccess {
 		data = slices.Concat(f.inbandSets, gu.Unit.Payload)
@@ -916,9 +920,12 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 			Size:                  uint32(len(data)),
 			CompositionTimeOffset: int32(f.compositionOffset(gu) - lead - norm),
 		},
-		Data: slices.Clone(data),
+		// The payload itself, not a copy: a sent payload is read-only
+		// (api.MediaUnit.Payload), and it becomes one of the mdat's data parts
+		// as it is (flushChunk).
+		Data: data,
 	}
-	f.held, f.heldSeg, f.heldDTS, f.holding = &sample, gu.Segment, dts, true
+	f.held, f.heldSeg, f.heldDTS, f.holding = sample, gu.Segment, dts, true
 	f.heldFilled = gu.Segment == f.filledSeg
 	return nil
 }
@@ -926,7 +933,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 // close flushes the outstanding sample on its nominal duration and completes the
 // open segment.
 func (f *fragmenter) close() error {
-	if f.holding && f.held != nil {
+	if f.holding {
 		open := f.openSeg
 		if err := f.emitHeld(0, noNextUnit); err != nil {
 			if !archiveRefused(err) {
@@ -1211,7 +1218,7 @@ func (f *fragmenter) completeOverdue(target int64) (bool, error) {
 	if target != f.openSeg {
 		return false, nil
 	}
-	if f.holding && f.held != nil {
+	if f.holding {
 		if err := f.emitHeld(0, noNextUnit); err != nil {
 			if !archiveRefused(err) {
 				return false, err
@@ -1273,7 +1280,8 @@ func archiveRefused(err error) bool {
 // and nothing after it is.
 func (f *fragmenter) abandon(seg int64, cause error) {
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
-	f.chunk, f.chunkEnd, f.held, f.holding = nil, 0, nil, false
+	f.resetChunk()
+	f.held, f.holding = mp4.FullSample{}, false
 	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.latestPayload, f.concealed = 0, 0, 0, nil, nil, nil
 	f.refusedSeg, f.damagedSeg = seg, noSegment
 
@@ -1487,9 +1495,9 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 		f.chunksPer = (f.segTicks + chunk - 1) / chunk
 	}
 
-	sample := *f.held
+	sample := f.held
 	sample.Dur = uint32(duration + lag)
-	f.held, f.holding = nil, false
+	f.held, f.holding = mp4.FullSample{}, false
 
 	if f.openSeg != f.heldSeg {
 		// The held sample belongs to a segment that is no longer open, which can
@@ -1668,7 +1676,7 @@ func (f *fragmenter) openSegment(gu timing.GridUnit, firstDTS int64) error {
 	f.segTicks = trackGrid.SegmentDuration
 	f.frag = 0
 	f.tfdt = uint64(firstDTS)
-	f.chunk, f.chunkEnd = nil, 0
+	f.resetChunk()
 	f.segEnd, f.segStart, f.segSamples, f.lastPayload, f.latestPayload, f.concealed = 0, 0, 0, nil, nil, nil
 	f.damagedSeg = noSegment
 
@@ -1772,7 +1780,7 @@ func (f *fragmenter) closeSegment() error {
 	}
 
 	f.writer, f.openSeg, f.wroteStyp = nil, noSegment, false
-	f.chunk, f.chunkEnd = nil, 0
+	f.resetChunk()
 	// The segment-level maxima are deliberately not cleared here: openSegment
 	// clears them and is the only way a sample ever reaches a segment, so a
 	// second clear on this path is one a reader has to reason about twice and
@@ -1791,11 +1799,11 @@ func (f *fragmenter) flushChunk() error {
 	if err != nil {
 		return fmt.Errorf("packager: creating a fragment for %s: %w", f.spec.ID, err)
 	}
-	for _, sample := range f.chunk {
-		fragment.AddFullSample(sample)
-	}
+	// The payloads become the mdat's data parts as they are rather than being
+	// copied into it. The chunk holds them until the fragment is encoded below.
+	fragment.AddFullSamples(f.chunk)
 
-	var out bytes.Buffer
+	var styp *mp4.StypBox
 	if !f.wroteStyp {
 		// styp opens the segment, once. A styp per chunk would make every chunk
 		// look like a segment to a parser that resynchronizes on one.
@@ -1808,24 +1816,48 @@ func (f *fragmenter) flushChunk() error {
 		// what makes it a CMAF segment starting with a CMAF fragment and chunk.
 		// lmsg is never set, since a live track has no last segment.
 		first := mp4.MediaSegment{Fragments: []*mp4.Fragment{fragment}}
-		if err := first.GenerateStyp(mp4.StypOptions{CMAF: true}).Encode(&out); err != nil {
+		styp = first.GenerateStyp(mp4.StypOptions{CMAF: true})
+	}
+
+	// The chunk is encoded in one pass into a buffer sized for it first. A
+	// writer does not keep what it is appended (api.SegmentWriter.Append), so
+	// the same buffer serves every chunk of the track.
+	size := fragment.Size()
+	if styp != nil {
+		size += styp.Size()
+	}
+	f.encoded = slices.Grow(f.encoded[:0], int(size))[:size]
+	sw := bits.NewFixedSliceWriterFromSlice(f.encoded)
+	if styp != nil {
+		if err := styp.EncodeSW(sw); err != nil {
 			return fmt.Errorf("packager: encoding styp for %s: %w", f.spec.ID, err)
 		}
 		f.wroteStyp = true
 	}
-	if err := fragment.Encode(&out); err != nil {
+	if err := fragment.EncodeSW(sw); err != nil {
+		return fmt.Errorf("packager: encoding a fragment for %s: %w", f.spec.ID, err)
+	}
+	if err := sw.AccError(); err != nil {
 		return fmt.Errorf("packager: encoding a fragment for %s: %w", f.spec.ID, err)
 	}
 
-	if err := f.writer.Append(out.Bytes()); err != nil {
+	if err := f.writer.Append(sw.Bytes()); err != nil {
 		return fmt.Errorf("packager: appending a chunk of segment %d of %s: %w",
 			f.openSeg, f.spec.ID, err)
 	}
 
 	f.tfdt += f.chunkDuration()
 	f.frag++
-	f.chunk, f.chunkEnd = nil, 0
+	f.resetChunk()
 	return nil
+}
+
+// resetChunk empties the open chunk and keeps its storage for the next one. The
+// samples are cleared first, so that a slot nothing reads does not keep the
+// payload it referenced alive.
+func (f *fragmenter) resetChunk() {
+	clear(f.chunk)
+	f.chunk, f.chunkEnd = f.chunk[:0], 0
 }
 
 // sequenceNumber is the mfhd sequence_number of the fragment about to be
