@@ -54,8 +54,8 @@ const spillWindow = 40 * time.Second
 const spillQuota = 530
 
 // countingReporter is store.Reporter, hand-written, recording only the one
-// series an assertion here reads. All six methods are implemented because the
-// interface has six: a test that cares about one still has to satisfy it, which
+// series an assertion here reads. All eight methods are implemented because the
+// interface has eight: a test that cares about one still has to satisfy it, which
 // is the compile-time drift check Decision 6 buys.
 type countingReporter struct {
 	mu      sync.Mutex
@@ -67,6 +67,8 @@ func (r *countingReporter) Resident(api.TrackRef, int)                  {}
 func (r *countingReporter) TimeShiftDepth(api.ChannelID, time.Duration) {}
 func (r *countingReporter) SpillResident(api.TrackRef, int64)           {}
 func (r *countingReporter) PackWritten(api.TrackRef, int64, int64)      {}
+func (r *countingReporter) SpillReadFailed(api.TrackRef)                {}
+func (r *countingReporter) Released(api.TrackRef)                       {}
 
 func (r *countingReporter) PackRefused(_ api.TrackRef, partition int64) {
 	r.mu.Lock()

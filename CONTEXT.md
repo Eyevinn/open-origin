@@ -1,7 +1,8 @@
 # fluxpackr — Domain Language
 
 The canonical ubiquitous language for fluxpackr. Glossary only — no implementation detail. Term IDs
-like `TIME-1` refer to `REQUIREMENTS.md`; architecture rationale lives in `docs/adr/`.
+like `TIME-1` refer to `REQUIREMENTS.md`; architecture rationale lives in `docs/adr/`. The timeline
+and contribution terms are drawn in `docs/diagrams/domain-diagrams.html`.
 
 ## Language
 
@@ -39,6 +40,25 @@ interval has a monotonically increasing `intervalID`, a start-time, and, once en
 carries the anchor and KID and is timeline metadata, *not* part of the storage key. An interval may
 contain filler spans if the encoder stays alive through a brief input gap.
 _Avoid_: "period" (a DASH rendering of a configuration), "session", "segment"
+
+**Handover**:
+The grid position at which a Configuration's numbering takes over from the one before it — its
+earliest Interval's timing anchor. It is where the new Configuration's content starts and where the
+previous one's stops, and it is a position on the *new* Configuration's grid; compared with the
+previous Configuration's own positions it must first be restated on that grid. A handover is not an
+end: the previous Configuration stays in the window as a **retired Configuration**. A re-anchor
+inside one Configuration is a new Interval, not a handover.
+_Avoid_: "takeover" (in prose), "switchover" (that is the live-to-slate fill, GEN-4), "cut-over",
+"end" of a Configuration
+
+**Retired Configuration**:
+A Configuration a later one has handed over from, still within the window: its segments and init
+remain in the store and may still be listed, bounded at the handover restated on its *own* grid.
+DASH keeps it as a Period for one window; HLS keeps it one window only when its `d` equals its
+successor's and drops it at the handover otherwise, because an HLS media sequence number is a grid
+position and one playlist cannot list two grids. It leaves the store one window after the handover.
+_Avoid_: "old" / "previous" / "expired" configuration, "stale" (the store's word for a namespace it
+sweeps)
 
 **Filler span**:
 A span of a channel served by the generator rather than by an ingest — typically the outage between
@@ -145,3 +165,19 @@ applied transactionally (validate → commit-or-rollback). Distinct from a media
 (`configID`): a Channel config is control-plane and human-authored; a Configuration is runtime and
 derived from the stream.
 _Avoid_: "configuration" unqualified (ambiguous with `configID`), "profile", "settings"
+
+**Restart-only field**:
+A field of the node's configuration document that the node reads only when it binds or starts —
+most of `listeners`, `logging` and `node`. A transaction or a reload validates and keeps it, applies
+the rest of the document, and names it under `takes_effect_on_restart` instead of applying it; it
+applies at the next start.
+_Avoid_: "static setting", "immutable field" (it can be changed; it applies at the next start)
+
+**Door**:
+A node-level contribution socket a connection arrives on — the SRT, Enhanced RTMP or CMAF-Ingest
+listener, plus its admission limits — shared by every channel on the node. An **input** is what one
+channel declares; a connection is routed through a door to an input by a key it presents (an SRT
+`streamid`, an eRTMP `app` plus stream key, a CMAF-Ingest path prefix). UDP and RTP inputs have no
+door — each binds its own socket — and an SRT input in caller mode binds nothing.
+_Avoid_: "listener" when you mean a door (the delivery origin and the control plane are listeners
+too), "ingest endpoint", "port", "input" for the socket

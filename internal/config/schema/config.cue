@@ -62,7 +62,10 @@ import "time"
 // validation, so the effective-config rendering can show an operator where a
 // secret comes from without the process ever having to redact its value — and
 // the loader's message for that failure never echoes the offending value, which
-// is by construction the credential the operator has just pasted.
+// is by construction the credential the operator has just pasted. Nor does its
+// message for a value that fails a branch's pattern, {env: "s3cr3t"} or
+// {file: "s3cr3t"}: that is the same paste one level down, and the loader names
+// the rule instead (#507).
 //
 // Both branches are constrained, not merely typed, because a reference the node
 // cannot resolve is a startup failure and the cheapest place to catch it is

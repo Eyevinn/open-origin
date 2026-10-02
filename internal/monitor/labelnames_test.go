@@ -23,7 +23,6 @@ import (
 var allowedLabelNames = []string{
 	"channel",   // bounded and validated channel IDs (MON-12)
 	"code",      // HTTP status code
-	"direction", // a drift correction's drop or pad (TIME-5)
 	"edge",      // a pipeline edge: ingest-demux or demux-trunk (NFR-3)
 	"input",     // one of a channel's configured inputs
 	"kind",      // manifest, init or media (MON-2)

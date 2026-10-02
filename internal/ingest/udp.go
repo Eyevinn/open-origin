@@ -110,17 +110,17 @@ type Address struct {
 // No branch of it can render a credential, because Address does not carry one.
 func (a Address) String() string {
 	switch a.Transport {
-	case "srt":
+	case TransportSRT:
 		if a.Mode == "listener" {
 			// The streamid is the whole of what routes a connection here, and
 			// it is not a secret: the passphrase is, and it is a #SecretRef the
 			// composition root resolves.
 			return a.Transport + "://" + a.StreamID
 		}
-	case "ertmp":
+	case TransportERTMP:
 		// The app and never the stream key (OPS-5).
 		return a.Transport + "://" + a.App
-	case "cmaf-ingest":
+	case TransportCMAFIngest:
 		return a.Transport + "://" + a.Path
 	}
 	return a.Transport + "://" + net.JoinHostPort(a.Host, strconv.Itoa(a.Port))

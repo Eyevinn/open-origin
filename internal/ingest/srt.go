@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -290,6 +291,12 @@ func parseStreamID(raw string) (SRTRoute, error) {
 	}
 	return SRTRoute{Channel: channel, Input: input}, nil
 }
+
+// ParseStreamID is parseStreamID for internal/config, which refuses at load a
+// listener-mode input whose streamid does not route to that input (#505). The
+// loader and acceptSRTListener must read a streamid the same way, so the loader
+// calls this parser rather than restating it.
+func ParseStreamID(raw string) (SRTRoute, error) { return parseStreamID(raw) }
 
 // srtReader is ING-4's producer: whole SRT messages of transport-stream payload,
 // with the arrival meter that belongs to whoever is reading them.
@@ -1361,11 +1368,22 @@ func (d *SRTDoor) register(
 			// stopped channel for exactly as long as it takes to reconnect.
 			return held.arriving, nil
 		}
-		// Two inputs on one route. checkTrackNames refuses two inputs on one
-		// track name for the same shape of reason; this one the loader cannot
-		// see, because the route is derived from the channel's name and a
-		// second channel of the same name is not a document.
-		return nil, fmt.Errorf("ingest: the srt route %s is already registered", route)
+		if held.owner.Err() == nil {
+			// Two inputs on one route. checkTrackNames refuses two inputs on one
+			// track name for the same shape of reason; this one the loader
+			// cannot see, because the route is derived from the channel's name
+			// and a second channel of the same name is not a document.
+			return nil, fmt.Errorf("ingest: the srt route %s is already registered", route)
+		}
+		// An owner that has ended is a restarted channel's predecessor on its
+		// way out: the hub cancels the old run before starting the next, but
+		// the deregistration below is a context.AfterFunc on a goroutine
+		// nothing waits for, so the new branch can arrive first. Refusing it
+		// would cost a spurious SourceLost and a redial a second later, with
+		// the encoder's connection drained in between. The predecessor can
+		// never use the entry again, so the new branch takes it; its late
+		// deregistration then finds itself no longer current and drains only
+		// its own queue (#495, the eRTMP door's #452).
 	}
 	registration := &srtRegistration{owner: ctx, arriving: make(chan srtConnection, 1), allow: allow}
 	d.routes[route] = registration
@@ -1463,14 +1481,46 @@ func rejectionFor(reason string) srt.RejectionReason {
 // it reconnected. An entry may be written with or without a port, so an operator
 // who wrote "10.0.0.4:9000" is matched on the address half of it rather than
 // silently never matched.
+//
+// It compares parsed addresses and not strings (#513): "2001:DB8::1" and the
+// "[2001:db8::1]:5000" a peer arrives as are one address, and so are
+// "::ffff:10.0.0.1" and "10.0.0.1". An entry that does not parse matches
+// nothing, and the loader refuses one before it could get here.
 func allowsPeer(allow []string, peer string) bool {
-	host := peerHost(peer)
+	addr, err := PeerAddr(peer)
+	if err != nil {
+		return false
+	}
 	for _, entry := range allow {
-		if peerHost(entry) == host {
+		if want, err := PeerAddr(entry); err == nil && want == addr {
 			return true
 		}
 	}
 	return false
+}
+
+// PeerAddr is the address an SRT allowSources entry or a peer names: an exact
+// IP address, with an optional port dropped, IPv6 bracketed or not, and
+// IPv4-in-IPv6 unmapped so the two spellings of one IPv4 peer are one value.
+// Anything else — a CIDR prefix, a host name — is an error: the allowlist names
+// exact addresses and resolves nothing (#513).
+//
+// Exported because internal/config refuses an entry this does not parse, and
+// the loader and the accept path must read an entry the same way.
+func PeerAddr(entry string) (netip.Addr, error) {
+	host := entry
+	if h, _, err := net.SplitHostPort(entry); err == nil {
+		host = h
+	} else if inner, bracketed := strings.CutPrefix(entry, "["); bracketed {
+		if h, closed := strings.CutSuffix(inner, "]"); closed {
+			host = h
+		}
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return addr.Unmap(), nil
 }
 
 // peerHost is the address half of a peer, with the ephemeral port dropped.

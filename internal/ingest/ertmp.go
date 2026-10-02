@@ -273,17 +273,18 @@ type ertmpRoute struct {
 // removal — so a branch that redials a hundred times leaves one registration on
 // the pipeline context rather than a hundred.
 //
-// The entry is reused only by the context that registered it, which is the SRT
-// door's rule (register in srt.go), plus one takeover SRT does not make. A
-// restarted channel's branch arrives with a new context, and it can arrive
-// before its predecessor's withdraw has run: the hub cancels the old run before
-// starting the next, but a context.AfterFunc runs on a goroutine of its own that
-// nothing waits for. SRT refuses every other owner, so a restart that wins that
-// race is refused, reports a loss and redials a second later. Here an entry
-// whose owner has ended is a predecessor on its way out that can never use it
-// again, so the new branch takes the table entry and is waiting at once; the
-// predecessor's withdraw then finds itself no longer current and hangs up only
-// its own publishers (#452). An entry whose owner is still live is two branches
+// The rule is the SRT door's (register in srt.go), and both doors keep it in
+// three clauses: the context that registered the entry reuses it, an entry
+// whose owner has ended is taken over, and an entry whose owner is still live
+// is refused. The takeover is for a restarted channel's branch, which arrives
+// with a new context and can arrive before its predecessor's withdraw has run:
+// the hub cancels the old run before starting the next, but a
+// context.AfterFunc runs on a goroutine of its own that nothing waits for. A
+// predecessor whose context has ended can never use the entry again, so the
+// new branch takes it and is waiting at once, rather than being refused,
+// reporting a loss and redialling a second later; the predecessor's withdraw
+// then finds itself no longer current and hangs up only its own publishers
+// (#452 here, #495 on SRT). An entry whose owner is still live is two branches
 // on one routing pair, which no document produces, and it is refused as SRT
 // refuses it: taking it would starve the incumbent silently.
 func (r *ertmpRouter) await(ctx context.Context, b *branch) (*ertmpRoute, error) {
@@ -567,7 +568,7 @@ func (b *ertmpBudget) Read(p []byte) (int, error) {
 }
 
 // Write is the socket's, uncounted. The bound is on what the peer delivers
-// (limits.go calls it "bytes per second per connection, before the demux"), and
+// (limits.go calls it "bytes per second per source, before the demux"), and
 // the only thing written here is the door's own half of the handshake and the
 // status messages it answers with — charging a peer for the bytes this node
 // chose to send it would make a rejected publish cost the publisher its budget.
@@ -808,8 +809,13 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	}
 	if !server.Publish {
 		d.refuse(RefusedPlay)
+		// The app and never the stream name (OPS-5): an encoder pointed at this
+		// door in play mode with its publish URL presents its stream key as the
+		// name, so the path's last element is a credential until proved not.
+		// A path with no app half logs an empty app, not the path.
+		app, _, _ := splitPublishPath(server.URL.Path)
 		d.log.Warn("the rtmp door refused a play; this is a contribution door and it serves nothing",
-			"peer", peer, "url", server.URL.Path)
+			"peer", peer, "app", app)
 		_ = server.RejectAction()
 		return
 	}
@@ -1418,6 +1424,9 @@ func (p *ertmpProducer) onVideo(pts, dts time.Duration, au [][]byte) {
 			"a sequence header on this publish could not be read and the epoch it would have opened is ignored",
 			"error", err)
 	}
+	// A new non-HDR SPS ends the HDR SEI in force before this unit's own SEI
+	// is read, so what the unit carries still joins the epoch (#557).
+	p.hdr.renew(sets, p.videoSets)
 	if p.hdr.observe(p.videoCodec, au) || sets != nil {
 		p.openVideo(sets)
 	}
@@ -1448,6 +1457,7 @@ func (p *ertmpProducer) onSequenceStart(tag *message.VideoExSequenceStart) {
 			"error", err)
 		return
 	}
+	p.hdr.renew(sets, p.videoSets)
 	p.openVideo(sets)
 }
 

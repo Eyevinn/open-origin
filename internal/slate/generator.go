@@ -89,13 +89,24 @@ func (o Options) log() *slog.Logger {
 	return o.Logger
 }
 
-// maxBackends bounds the frame cache. A channel fills one track of one
-// Configuration at a time, so the working set is one entry and a handful covers
-// a reconfiguration and a shared generator; past that the whole map is dropped
-// rather than walked. The cache is a convenience and never a correctness
-// requirement — losing it costs one re-encode, which is why the crudest possible
-// eviction is the right one here.
-const maxBackends = 8
+// maxBackends bounds the frame cache, and an overflow evicts the entry used
+// least recently rather than the whole map (#569).
+//
+// The working set is a channel's fill targets, not one entry: one generator
+// serves the whole channel (internal/channel's Slates), a whole-input outage
+// fills every rendition at once, and the origin regenerates past filler —
+// I-frame tracks included — through the same instance. That is the declared
+// tracks plus one derived I-frame track per video rendition, 2V+A, and twice
+// that while a reconfiguration's retired Configuration is still regenerated
+// beside the live one. 64 holds 4V+2A for a 12-rung ladder with 8 audio tracks.
+// Eight held a 4-rung ladder with one audio track and nothing more, and the
+// whole-map clear made every call of a cycling working set larger than the
+// bound a miss: a re-parse and a re-encoded P-skip run per track per segment.
+//
+// The cache is a convenience and never a correctness requirement — a miss
+// costs one prepare — so the eviction scan is linear over at most 64 entries,
+// paid only on a miss, which already costs a prepare.
+const maxBackends = 64
 
 // backend is one prepared codec's answer for one Configuration. It is an
 // interface with a single unexported method because the dispatch below is the
@@ -123,12 +134,24 @@ type Generator struct {
 	opts Options
 
 	mu       sync.Mutex
-	backends map[string]backend
+	backends map[string]*cached
+	// uses is the cache's clock: it advances on every lookup, and an entry's
+	// used is the reading at its last one.
+	uses uint64
+	// prepares counts the backends prepared, which is what the cache saves;
+	// the tests read it.
+	prepares int
+}
+
+// cached is one prepared backend and when the cache last handed it out.
+type cached struct {
+	backend backend
+	used    uint64
 }
 
 // New returns a generator that renders o's appearance.
 func New(o Options) *Generator {
-	return &Generator{opts: o, backends: map[string]backend{}}
+	return &Generator{opts: o, backends: map[string]*cached{}}
 }
 
 // Supports implements api.SlateGenerator.
@@ -182,19 +205,28 @@ func (g *Generator) backendFor(target api.SlateTarget) (backend, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if prepared, ok := g.backends[key]; ok {
-		return prepared, nil
+	g.uses++
+	if hit, ok := g.backends[key]; ok {
+		hit.used = g.uses
+		return hit.backend, nil
 	}
 
+	g.prepares++
 	prepared, err := g.prepare(target)
 	if err != nil {
 		return nil, err
 	}
 
 	if len(g.backends) >= maxBackends {
-		clear(g.backends)
+		oldest := ""
+		for candidate, entry := range g.backends {
+			if oldest == "" || entry.used < g.backends[oldest].used {
+				oldest = candidate
+			}
+		}
+		delete(g.backends, oldest)
 	}
-	g.backends[key] = prepared
+	g.backends[key] = &cached{backend: prepared, used: g.uses}
 	return prepared, nil
 }
 

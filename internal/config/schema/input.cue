@@ -84,6 +84,8 @@ package schema
 
 	// allowSources is an optional SSM or ACL allowlist. Anyone on the segment can
 	// inject into a multicast group, so a source that can be named should be.
+	// Each entry is a source-specific join, so it is an exact address with no
+	// port, and the loader refuses any other (checkAddresses, #513).
 	allowSources?: [...string]
 } | {
 	// SRT (ING-4). The only transport with two directions, which is why mode is
@@ -126,8 +128,15 @@ package schema
 	}
 
 	// streamid is the routing key a listener-mode connection presents, and the
-	// one a caller sends. It is free text on the wire and it is matched exactly:
-	// a prefix match would let one input claim another's feed.
+	// one a caller sends. It is matched exactly: a prefix match would let one
+	// input claim another's feed.
+	//
+	// On a listener input it must be this input's own <channel>/<input>, bare
+	// or as the resource of SRT's access-control form ("#!::r=<channel>/<input>"),
+	// because the door routes a connection by the route its streamid parses to
+	// and the input registers its own. The loader refuses any other value and
+	// names the one expected (checkRouting, #505). A caller's streamid is what
+	// the peer it dials expects, so it stays free text.
 	streamid?: string
 
 	// passphraseRef is this input's own pre-shared key, for a caller dialling a
@@ -148,6 +157,12 @@ package schema
 	// accept path, before a connection is admitted and before a payload byte
 	// is read. It therefore filters exactly what it says on any host, which is
 	// why the loader's multicast rule does not run for this transport.
+	//
+	// Its entries are exact addresses; no prefixes. Each is an IP address,
+	// with or without a port and IPv6 bracketed or not, and the accept path
+	// compares it parsed with the peer's, so two spellings of one address
+	// match (#513). A CIDR prefix or a host name would match no peer at all,
+	// so the loader refuses one by entry (checkRouting).
 	//
 	// It belongs to listener mode alone. A caller has one peer, the one it
 	// dials, so an allowlist on a caller would be a list of addresses nothing

@@ -8,7 +8,9 @@
 #
 # A silent expectation is an alert_rule_test with no alerts. A firing one reads
 # the ALERTS series the evaluation writes, so it checks the labels and the
-# alert state without restating the description.
+# alert state without restating the description. The #512 cases, A20's second
+# and every case after the SLI ones, restate it on purpose: they pin the page
+# an operator receives, annotations and all.
 #
 # Every case is named after its rule's ID in docs/runbook.md, and earns its
 # place by turning red against a plausible wrong spelling of the rule; the PR
@@ -1044,6 +1046,40 @@ tests:
             value: 1
       - {eval_time: 30m, expr: *a20q, exp_samples: [{labels: *a20n1, value: 1}]}
 
+  # 2. (#512) What the page says, and the edge of the ratio. n1 fails 2 in 100
+  #    and pages with the rule's labels and annotations from 11m; a 503 is a
+  #    server error here, unlike A21. n2 fails 9 in 1000, just inside 1%, and
+  #    does not fire.
+  - name: "A20 2 the page's labels and annotations, and 0.9% stays quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'up{instance="n2",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="media",protocol="dash",code="200"}'
+        values: '0+98x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n1",job="fluxpackr",kind="init",protocol="dash",code="503"}'
+        values: '0+2x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="200"}'
+        values: '0+991x200'
+      - series: 'fluxpackr_delivery_requests_total{instance="n2",job="fluxpackr",kind="media",protocol="hls",code="502"}'
+        values: '0+9x200'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: []}
+      - eval_time: 11m
+        alertname: FluxpackrDeliveryServerErrors
+        exp_alerts: &a20page
+          - exp_labels: {instance: n1, severity: page}
+            exp_annotations:
+              summary: "n1 is failing more than one delivery request in a hundred"
+              description: >-
+                A 5xx on the public listener is the origin failing a player. Note
+                that a 404 on a media segment is not necessarily a fault: a marked
+                gap answers 404 by design.
+              runbook_url: "docs/runbook.md#a20-delivery-server-errors"
+      - {eval_time: 30m, alertname: FluxpackrDeliveryServerErrors, exp_alerts: *a20page}
+
   # ----------------------------------------------------------------------- A21
   # FluxpackrControlServerErrors (#398), over fluxpackr_control_requests_total
   # {code}, with a fifteen-minute window. Each code's child is created by the
@@ -1214,3 +1250,673 @@ tests:
           - {labels: 'channel:fluxpackr_available:min5m{channel="ch3"}', value: 1}
       - {eval_time: 15m, expr: *sliq, exp_samples: *slidown}
       - {eval_time: 16m, expr: *sliq, exp_samples: *sliup}
+
+  # ===================================================================== #512
+  # The fifteen rules that had no case (#512): A0, A1, A3, A5, A9, A10, A12,
+  # A13, A14, both A16 rules, A17, A23, A24 and A25. Each has one case that
+  # fires and one that stays quiet just inside its threshold. The firing ones
+  # are alert_rule_test and not a read of ALERTS, because what they pin is the
+  # page an operator receives: every label the rule carries through, its
+  # severity, and the three annotations exactly, restated from alerts.yaml. A
+  # firing case also asserts that the evaluation before the rule's `for:`
+  # elapses is silent, so a changed duration is red too. Where the comparison
+  # is strict the quiet case sits on the threshold itself (a `> 12` is fed
+  # exactly 12), which is the reading an off-by-one spelling gets wrong.
+
+  # ------------------------------------------------------------------------ A0
+  # FluxpackrNodeDown, for: 2m, page.
+
+  # 1. n1 stops answering at 10m: pending at 10m and 11m, paging from 12m.
+  - name: "A0 1 a node that stops answering for two minutes pages"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x39 0x80'
+      - series: 'up{instance="n2",job="fluxpackr"}'
+        values: '1x120'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: FluxpackrNodeDown, exp_alerts: []}
+      - eval_time: 12m
+        alertname: FluxpackrNodeDown
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, severity: page}
+            exp_annotations:
+              summary: "fluxpackr node n1 has not answered a scrape for two minutes"
+              description: >-
+                Every other rule in this file is a statement about a series this node
+                exports. A node that stops exporting fires none of them, so this is
+                the rule that makes silence loud.
+              runbook_url: "docs/runbook.md#a0-node-not-scraped"
+
+  # 2. n1 misses seven scrapes, 1m45s, and answers again; a target of another
+  #    job stays down throughout. Neither fires.
+  - name: "A0 2 seven missed scrapes, and another job's target, stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x39 0x6 1x73'
+      - series: 'up{instance="x1",job="other"}'
+        values: '0x120'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: FluxpackrNodeDown, exp_alerts: []}
+      - {eval_time: 12m, alertname: FluxpackrNodeDown, exp_alerts: []}
+      - {eval_time: 20m, alertname: FluxpackrNodeDown, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A1
+  # FluxpackrChannelWhollyOnFiller, for: 2m, page.
+
+  # 1. ch goes to FILLER at 10m and stays: paging from 12m.
+  - name: "A1 1 two minutes wholly on filler pages"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+        values: '0x39 1x80'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="LIVE"}'
+        values: '1x39 0x80'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
+      - eval_time: 12m
+        alertname: FluxpackrChannelWhollyOnFiller
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, state: FILLER, severity: page}
+            exp_annotations:
+              summary: "ch has been publishing slate for two minutes"
+              description: >-
+                The channel is behaving correctly and the audience is seeing slate.
+                The fault is upstream. Do not restart the origin: it is producing,
+                and a restart drops the DVR window.
+              runbook_url: "docs/runbook.md#a1-channel-wholly-on-filler"
+
+  # 2. ch is on FILLER for 1m45s and comes back LIVE; ch2 is LIVE throughout.
+  - name: "A1 2 a filler span under two minutes, and a live channel, stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch",state="FILLER"}'
+        values: '0x39 1x6 0x73'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch2",state="FILLER"}'
+        values: '0x120'
+      - series: 'fluxpackr_channel_state{instance="n1",job="fluxpackr",channel="ch2",state="LIVE"}'
+        values: '1x120'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
+      - {eval_time: 12m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
+      - {eval_time: 20m, alertname: FluxpackrChannelWhollyOnFiller, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A3
+  # FluxpackrChannelDeclaredDead, no for:, page. The gauge is a boolean, so the
+  # reading just inside it is 0.
+
+  # 1. ch outruns its max-filler duration at 10m: paging at 10m, not a tick
+  #    later.
+  - name: "A3 1 a channel past its max-filler duration pages on the tick"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '0x39 1x80'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: FluxpackrChannelDeclaredDead, exp_alerts: []}
+      - eval_time: 10m
+        alertname: FluxpackrChannelDeclaredDead
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: page}
+            exp_annotations:
+              summary: "ch has outrun its configured max-filler duration"
+              description: >-
+                The operator asked to be told when correct behaviour had gone on long
+                enough to be a dead channel, and it has. Slate does not stop.
+              runbook_url: "docs/runbook.md#a3-channel-declared-dead"
+
+  # 2. A channel on filler that has not reached its deadline reads 0.
+  - name: "A3 2 a channel inside its deadline stays quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_filler_max_duration_exceeded{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '0x120'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrChannelDeclaredDead, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrChannelDeclaredDead, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A5
+  # FluxpackrTrackNotProducing, > 12 for: 1m, page.
+
+  # 1. v's freshness reads 12.5 from 10m: pending at 10m, paging from 11m.
+  - name: "A5 1 a track over six segment durations for a minute pages"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '1x39 12.5x80'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
+      - eval_time: 11m
+        alertname: FluxpackrTrackNotProducing
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: page}
+            exp_annotations:
+              summary: "ch/v has published nothing for six segment durations"
+              description: >-
+                On a fillable channel the generator writes the position whether or not
+                the input is there, so freshness climbing means the packager stopped,
+                not the encoder. This is the rule that fires when filler itself is
+                broken.
+              runbook_url: "docs/runbook.md#a5-a-track-stopped-producing"
+
+  # 2. v reads exactly 12 for twenty minutes; a reads 13 for three scrapes,
+  #    under the minute, and falls back.
+  - name: "A5 2 exactly 12 s, and 13 s for under a minute, stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '1x39 12x80'
+      - series: 'fluxpackr_segment_freshness_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '1x39 13x2 1x78'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
+      - {eval_time: 11m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrTrackNotProducing, exp_alerts: []}
+
+  # ------------------------------------------------------------------------ A9
+  # FluxpackrTrunkDroppedUnits, increase over 15m > 0, no for:, page. The node
+  # exports every edge from 0 (collectors.go, "Every declared edge, always"),
+  # so this rule needs no first-increment arm.
+
+  # 1. One unit dropped below the merge at 10m: paging at 10m, still at 24m,
+  #    and resolved at 25m, when the step has left the fifteen-minute window.
+  - name: "A9 1 one unit dropped below the merge pages for fifteen minutes"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="demux-trunk"}'
+        values: '0x39 1x80'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
+      - eval_time: 10m
+        alertname: FluxpackrTrunkDroppedUnits
+        exp_alerts: &a9page
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, edge: demux-trunk, severity: page}
+            exp_annotations:
+              summary: "ch dropped units below the demux merge"
+              description: >-
+                NFR-3 forbids dropping on this edge. Any non-zero reading is a defect
+                in this node, not a network fault, and belongs in an issue.
+              runbook_url: "docs/runbook.md#a9-units-dropped-below-the-merge"
+      - {eval_time: 24m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: *a9page}
+      - {eval_time: 25m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
+
+  # 2. The trunk edge stays at 0 while the ingest edge, which drops by design,
+  #    loses a unit a second.
+  - name: "A9 2 a flat trunk beside a lossy ingest edge stays quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="demux-trunk"}'
+        values: '0x120'
+      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="ingest-demux"}'
+        values: '0+15x120'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrTrunkDroppedUnits, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A10
+  # FluxpackrIngestLossSustained, rate over 5m > 3 for: 15m, ticket. The
+  # counter has been counting since before the case opens, and the loss starts
+  # at 10m.
+
+  # 1. Four units a second from 10m. rate() crosses 3 four minutes into the
+  #    loss (4·240/285 against 3), so the alert is pending from 14m and
+  #    tickets from 29m.
+  - name: "A10 1 four units a second for fifteen minutes tickets"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="ingest-demux"}'
+        values: '5000x39 5000+60x160'
+    alert_rule_test:
+      - {eval_time: 28m, alertname: FluxpackrIngestLossSustained, exp_alerts: []}
+      - eval_time: 29m
+        alertname: FluxpackrIngestLossSustained
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, edge: ingest-demux, severity: ticket}
+            exp_annotations:
+              summary: "ch is losing more than three units a second on the wire"
+              description: >-
+                This edge drops by design, so a non-zero count is normal. A sustained
+                rate is a contribution path that has stopped being good enough to
+                carry the channel. This is the one threshold in the runbook that is
+                anchored to an assumed bitrate rather than to a measurement, and on a
+                plain-UDP input it is close to blind; retune it per deployment.
+              runbook_url: "docs/runbook.md#a10-sustained-ingest-loss"
+
+  # 2. 44 units a scrape, 2.93 a second, for forty minutes on the ingest edge;
+  #    and a trunk edge losing four a second, which is A9's and not this rule's.
+  - name: "A10 2 just under three a second, and the trunk edge, stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x200'
+      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="ingest-demux"}'
+        values: '5000x39 5000+44x160'
+      - series: 'fluxpackr_dropped_units_total{instance="n1",job="fluxpackr",channel="ch",edge="demux-trunk"}'
+        values: '0+60x200'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: FluxpackrIngestLossSustained, exp_alerts: []}
+      - {eval_time: 49m, alertname: FluxpackrIngestLossSustained, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A12
+  # FluxpackrTimeShiftDepthShort, < 60 for: 15m, ticket.
+
+  # 1. ch keeps to 58 s from the start: ticketing from 15m.
+  - name: "A12 1 a window under a minute for fifteen minutes tickets"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_time_shift_depth_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '58x120'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: FluxpackrTimeShiftDepthShort, exp_alerts: []}
+      - eval_time: 15m
+        alertname: FluxpackrTimeShiftDepthShort
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: ticket}
+            exp_annotations:
+              summary: "ch is keeping to a live window shorter than a minute"
+              description: >-
+                This is the janitor's retention arithmetic, not what the tiers still
+                hold: it is at least the configured window by construction, so a
+                reading below 60 means the configured window itself is. Bytes lost
+                from a tier show on the pack-refusal counter instead, and the depth
+                the manifests advertise is clamped separately.
+              runbook_url: "docs/runbook.md#a12-time-shift-depth-below-the-window"
+
+  # 2. ch keeps to exactly the schema's default minute.
+  - name: "A12 2 exactly 60 s stays quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_time_shift_depth_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '60x120'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: FluxpackrTimeShiftDepthShort, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrTimeShiftDepthShort, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A13
+  # FluxpackrChannelRestartStorm, increase over 10m >= 3, no for:, ticket. The
+  # counter exists from admission at 0.
+
+  # 1. ch restarts at 10m, 12m and 14m: ticketing at 14m, not at 13m, and
+  #    resolved at 20m, when the first restart has left the ten-minute window.
+  - name: "A13 1 three restarts inside ten minutes ticket"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_restarts_total{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '0x39 1x7 2x7 3x64'
+    alert_rule_test:
+      - {eval_time: 13m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+      - eval_time: 14m
+        alertname: FluxpackrChannelRestartStorm
+        exp_alerts: &a13ticket
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: ticket}
+            exp_annotations:
+              summary: "ch has restarted three times inside its storm window"
+              description: >-
+                Two more and the supervisor gives up for good. This is the warning
+                that arrives while the channel is still retrying.
+              runbook_url: "docs/runbook.md#a13-restart-storm"
+      - {eval_time: 19m, alertname: FluxpackrChannelRestartStorm, exp_alerts: *a13ticket}
+      - {eval_time: 20m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+
+  # 2. ch-two restarts twice in two minutes. ch-spread restarts three times,
+  #    at 10m, 15m and 20m30s, ten and a half minutes: no ten-minute window
+  #    holds all three.
+  - name: "A13 2 two restarts, and three spread past the window, stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_restarts_total{instance="n1",job="fluxpackr",channel="ch-two"}'
+        values: '0x39 1x7 2x72'
+      - series: 'fluxpackr_channel_restarts_total{instance="n1",job="fluxpackr",channel="ch-spread"}'
+        values: '0x39 1x19 2x21 3x38'
+    alert_rule_test:
+      - {eval_time: 12m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 20m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 21m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+      - {eval_time: 25m, alertname: FluxpackrChannelRestartStorm, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A14
+  # FluxpackrChannelFailed, no for:, page. Every lifecycle value has a series
+  # (collectors.go), and only the current one reads 1.
+
+  # 1. ch reaches failed at 10m: paging at 10m.
+  - name: "A14 1 a channel that has given up pages on the tick"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="restarting"}'
+        values: '1x39 0x80'
+      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="failed"}'
+        values: '0x39 1x80'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: FluxpackrChannelFailed, exp_alerts: []}
+      - eval_time: 10m
+        alertname: FluxpackrChannelFailed
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, lifecycle: failed, severity: page}
+            exp_annotations:
+              summary: "ch has stopped retrying and is off air"
+              description: >-
+                Terminal. The channel exceeded its restart-storm limit and will not
+                come back on its own; recovery is a SIGHUP reapply.
+              runbook_url: "docs/runbook.md#a14-channel-given-up"
+
+  # 2. A running channel and a deliberately stopped one: failed reads 0 on
+  #    both.
+  - name: "A14 2 running and stopped channels stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="running"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch",lifecycle="failed"}'
+        values: '0x120'
+      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch2",lifecycle="stopped"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_lifecycle{instance="n1",job="fluxpackr",channel="ch2",lifecycle="failed"}'
+        values: '0x120'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrChannelFailed, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrChannelFailed, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A16
+  # FluxpackrIngestClockSkew (> 5 for: 10m, ticket) and
+  # FluxpackrIngestClockSkewNearClamp (> 30 for: 2m, page), both over the
+  # absolute value, and both answering to the one runbook section.
+
+  # 1. v runs 6 s behind wall clock from the start: ticketing from 10m, and
+  #    no page. Negative on purpose, because the rule is over abs().
+  - name: "A16 1 six seconds of skew for ten minutes tickets"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '-6x120'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: FluxpackrIngestClockSkew, exp_alerts: []}
+      - eval_time: 10m
+        alertname: FluxpackrIngestClockSkew
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: ticket}
+            exp_annotations:
+              summary: "ch/v is more than five seconds off wall clock"
+              description: >-
+                PTS-derived grid time against arrival time. Ordinary encoder
+                buffering, mux jitter and NTP-class skew stay under a couple of
+                seconds; this is past that and heading for the clamp.
+              runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
+      - {eval_time: 10m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+
+  # 2. v runs 31 s ahead from the start and a 31 s behind: both page from 2m.
+  - name: "A16 2 thirty-one seconds either way for two minutes pages"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '31x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '-31x120'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+      - eval_time: 2m
+        alertname: FluxpackrIngestClockSkewNearClamp
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: page}
+            exp_annotations:
+              summary: "ch/v is halfway to having its units refused"
+              description: >-
+                The plausibility clamp refuses a unit at 60 s. This is the last point
+                at which an operator can act before content starts being dropped.
+              runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: a, severity: page}
+            exp_annotations:
+              summary: "ch/a is halfway to having its units refused"
+              description: >-
+                The plausibility clamp refuses a unit at 60 s. This is the last point
+                at which an operator can act before content starts being dropped.
+              runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
+
+  # 3. Exactly 5 s either way holds the ticket off on ch, and exactly 30 s
+  #    either way holds the page off on ch2. ch2 does ticket, being 30 s off;
+  #    the ALERTS read is of ch alone.
+  - name: "A16 3 exactly 5 s and exactly 30 s, either way, stay quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '5x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '-5x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch2",track="v"}'
+        values: '30x120'
+      - series: 'fluxpackr_ingest_clock_skew_seconds{instance="n1",job="fluxpackr",channel="ch2",track="a"}'
+        values: '-30x120'
+    alert_rule_test:
+      - {eval_time: 5m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 29m
+        expr: 'ALERTS{alertname="FluxpackrIngestClockSkew",channel="ch"}'
+        exp_samples: []
+
+  # ----------------------------------------------------------------------- A17
+  # FluxpackrAVDriftHigh, > 0.1 for: 10m, ticket.
+
+  # 1. ch's two anchoring skews are 120 ms apart from the start: ticketing
+  #    from 10m.
+  - name: "A17 1 120 ms of drift for ten minutes tickets"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_av_drift_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '0.12x120'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: FluxpackrAVDriftHigh, exp_alerts: []}
+      - eval_time: 10m
+        alertname: FluxpackrAVDriftHigh
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, severity: ticket}
+            exp_annotations:
+              summary: "ch has 100 ms between its audio and video anchoring skews"
+              description: >-
+                A coarse instrument for a lipsync question. It says the two reference
+                tracks disagree about when they arrived, which is where a lipsync
+                fault would start; confirming one needs a player.
+              runbook_url: "docs/runbook.md#a17-audio-video-drift"
+
+  # 2. Exactly 100 ms.
+  - name: "A17 2 exactly 100 ms stays quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_av_drift_seconds{instance="n1",job="fluxpackr",channel="ch"}'
+        values: '0.1x120'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FluxpackrAVDriftHigh, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrAVDriftHigh, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A23
+  # FluxpackrNodeNearlyOutOfUnits, used / budget > 0.95 for: 15m, ticket. Both
+  # series carry no labels of their own, so the alert's are the scrape's.
+
+  # 1. 666 of 700 units, 95.1%, from the start: ticketing from 15m.
+  - name: "A23 1 a node over 95% of its budget for fifteen minutes tickets"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_node_units_used{instance="n1",job="fluxpackr"}'
+        values: '666x120'
+      - series: 'fluxpackr_node_units_budget{instance="n1",job="fluxpackr"}'
+        values: '700x120'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: FluxpackrNodeNearlyOutOfUnits, exp_alerts: []}
+      - eval_time: 15m
+        alertname: FluxpackrNodeNearlyOutOfUnits
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, severity: ticket}
+            exp_annotations:
+              summary: "n1 has less than a twentieth of its unit budget left"
+              description: >-
+                Admission prices a channel rather than counting it (OPS-1), and this
+                node is nearly out of budget: the next channel added, or the next
+                ladder grown a rung, is refused over_budget and stays visible in
+                /api/streams as rejected rather than running. Nothing is wrong yet —
+                this is the warning that arrives before the refusal, which is the
+                whole reason it is a ticket and not a page.
+              runbook_url: "docs/runbook.md#a23-node-nearly-out-of-units"
+
+  # 2. 665 of 700 is 95% exactly: the division and the literal round to the
+  #    same double.
+  - name: "A23 2 exactly 95% stays quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_node_units_used{instance="n1",job="fluxpackr"}'
+        values: '665x120'
+      - series: 'fluxpackr_node_units_budget{instance="n1",job="fluxpackr"}'
+        values: '700x120'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: FluxpackrNodeNearlyOutOfUnits, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrNodeNearlyOutOfUnits, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A24
+  # FluxpackrCertificateCloseToExpiry, expiry - time() < 7 days for: 1h, page.
+  # promtool's time() is the evaluation's offset from 0, so an expiry of
+  # 604800 + s is a certificate that reaches seven days at s. One-minute
+  # samples, because the fuse is an hour.
+
+  # 1. The delivery certificate reaches seven days at 30m: pending from 31m,
+  #    paging from 91m.
+  - name: "A24 1 a certificate under seven days for an hour pages"
+    interval: 1m
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x150'
+      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="delivery"}'
+        values: '606600x150'
+    alert_rule_test:
+      - {eval_time: 90m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
+      - eval_time: 91m
+        alertname: FluxpackrCertificateCloseToExpiry
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, listener: delivery, severity: page}
+            exp_annotations:
+              summary: "n1's delivery certificate expires in under seven days"
+              description: >-
+                certmagic renews at a third of the lifetime remaining, so a 90-day
+                certificate this close to expiry is one whose renewal has been
+                failing for three weeks. Read
+                fluxpackr_tls_renewal_failures_total{listener} first: non-zero means
+                the CA is refusing, zero means nothing is asking. Lower the
+                threshold for certificates shorter than about three weeks.
+              runbook_url: "docs/runbook.md#a24-certificate-close-to-expiry"
+
+  # 2. The delivery certificate reaches exactly seven days at 150m, the end of
+  #    the case. The control certificate reaches seven days at 30m and is
+  #    renewed at 90m, having been under the line for less than the hour.
+  - name: "A24 2 seven days exactly, and a renewal inside the hour, stay quiet"
+    interval: 1m
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x150'
+      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="delivery"}'
+        values: '613800x150'
+      - series: 'fluxpackr_tls_certificate_expiry_seconds{instance="n1",job="fluxpackr",listener="control"}'
+        values: '606600x89 8382600x60'
+    alert_rule_test:
+      - {eval_time: 90m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
+      - {eval_time: 91m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
+      - {eval_time: 150m, alertname: FluxpackrCertificateCloseToExpiry, exp_alerts: []}
+
+  # ----------------------------------------------------------------------- A25
+  # FluxpackrAnchorNotDeterministic, max over 5m > 0 under
+  # source="cmaf-ingest-tfdt", no for:, ticket. The runbook's section 8 says
+  # this rule cannot fire in this build: the node emits the series only once a
+  # generation opens, reads constantly 1 under arrival-time by construction,
+  # and constantly 0 under cmaf-ingest-tfdt, because no path produces a 1
+  # there (collectors.go). Case 1 is every one of those shapes at once, and the
+  # rule is quiet on all of them.
+
+  # 1. ch on the default anchor (1 under arrival-time), ch2 on the
+  #    deterministic one (0 under cmaf-ingest-tfdt), and ch3, whose generation
+  #    opens at 10m: absent, then 0.
+  - name: "A25 1 every series this build can emit is quiet"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch",source="arrival-time"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch2",source="cmaf-ingest-tfdt"}'
+        values: '0x120'
+      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch3",source="cmaf-ingest-tfdt"}'
+        values: '_x39 0x80'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
+      - {eval_time: 10m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
+      - {eval_time: 29m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
+
+  # 2. The reading the rule is kept for, which no path in this build produces:
+  #    a 1 under cmaf-ingest-tfdt for one scrape at 10m. It tickets at once,
+  #    and the five-minute max holds it to 14m; at 15m the scrape has left the
+  #    window. This case is what makes case 1's silence the rule's and not a
+  #    misspelt matcher's.
+  - name: "A25 2 a 1 under the deterministic source would ticket for five minutes"
+    interval: 15s
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x120'
+      - series: 'fluxpackr_channel_anchor_nondeterministic{instance="n1",job="fluxpackr",channel="ch",source="cmaf-ingest-tfdt"}'
+        values: '0x39 1 0x80'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}
+      - eval_time: 10m
+        alertname: FluxpackrAnchorNotDeterministic
+        exp_alerts: &a25ticket
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, source: cmaf-ingest-tfdt, severity: ticket}
+            exp_annotations:
+              summary: "ch declared the deterministic anchor and is not running on it"
+              description: >-
+                The label is what the channel declared and the value is what this
+                build is doing: a 1 here means the channel is numbering segments
+                from an IDR's arrival instead of from the encoder's own tfdt, so two
+                nodes serving it can differ by one segment for the life of the
+                anchor and nothing built on byte-identity holds.
+              runbook_url: "docs/runbook.md#a25-anchor-not-deterministic"
+      - {eval_time: 14m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: *a25ticket}
+      - {eval_time: 15m, alertname: FluxpackrAnchorNotDeterministic, exp_alerts: []}

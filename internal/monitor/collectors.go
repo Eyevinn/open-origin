@@ -168,7 +168,6 @@ type healthCollector struct {
 	clockSkew     *prometheus.Desc
 	clockSkewPPM  *prometheus.Desc
 	skewRestarts  *prometheus.Desc
-	driftFixed    *prometheus.Desc
 	avDrift       *prometheus.Desc
 	ingestJitter  *prometheus.Desc
 	inputActive   *prometheus.Desc
@@ -187,6 +186,7 @@ type healthCollector struct {
 	spillResident  *prometheus.Desc
 	packs          *prometheus.Desc
 	packsRefused   *prometheus.Desc
+	spillReadFails *prometheus.Desc
 }
 
 func newHealthCollector(health *Health) *healthCollector {
@@ -292,11 +292,6 @@ func newHealthCollector(health *Health) *healthCollector {
 			"Times the track's clock-skew estimator threw away its filter and its open slope window and started again from the current reading, for a reason that was not a re-anchor: a repeated or backwards decode timestamp on a track that already had an estimate in progress. It matters because the window that follows a restart is a biased first window, and the bias is not small \u2014 on a deterministic clock-free fixture a zero-skew feed reads +20.87 ppm in its first published window, and a feed carrying a realistic 74 ms access-unit sawtooth is biased +19 ppm where every later window is clean to \u00b10.3 ppm. A track restarting often enough therefore never leaves that regime, and fluxpackr_ingest_clock_skew_ppm beside it reads a drift that is not there. A re-anchor restarts every track's estimator too and is deliberately not counted here: it drops the estimator with the anchor those readings were measured under, so there is nothing left to throw away, and fluxpackr_reanchors_total already counts it once for the channel. This climbing while that stays flat is the reading to act on \u2014 treat a published ppm within a window of an increment as provisional. What rate a real feed produces is the open question this series exists to answer, so there is deliberately no threshold and no alert rule: internal/timing's restart lane trips the counter with a backwards decode timestamp and proves the mechanism, and no live lane in this tree has been observed incrementing it. docs/runbook.md section 7 records that and what would have to be measured before a rule is written. Absent until the track's first restart.",
 			[]string{"channel", "track"}, nil,
 		),
-		driftFixed: prometheus.NewDesc(
-			"fluxpackr_drift_corrections_total",
-			"Frames the timing stage removed from or added to the track's content to absorb accumulated clock drift, per direction (TIME-5, ADR-0008's constant-frame-rate response). direction is closed at two values: \"drop\" is one frame removed because the source clock is fast, \"pad\" is one frame added because it is slow. One correction is owed per frame of drift, so the count is the run's elapsed time times fluxpackr_ingest_clock_skew_ppm beside it times the frame rate — a count climbing faster than that is not drift. Count it over the span past the first 17408 units of the track (696 s at 25 fps) and not over the whole run: no correction can be taken until the stage's filter and its slope window are both in, and the drift accumulated before that is deliberately never paid for. It climbing at all is normal on a free-running encoder and costs no boundary: fluxpackr_reanchors_total stays flat, no position is concealed, and fluxpackr_segments_refused_total and fluxpackr_pts_implausible_total stay flat with it. Absent until the track's first correction.",
-			[]string{"channel", "track", "direction"}, nil,
-		),
 		avDrift: prometheus.NewDesc(
 			"fluxpackr_av_drift_seconds",
 			"Absolute difference between the latest signed PTS-grid-minus-arrival skew of the reference audio and video tracks.",
@@ -370,6 +365,11 @@ func newHealthCollector(health *Health) *healthCollector {
 		packsRefused: prometheus.NewDesc(
 			"fluxpackr_spill_packs_refused_total",
 			"Packs the disk spill tier did not write for the track — the quota was full, or the write failed. The channel keeps packaging and the RAM ring keeps serving its hot tail, so this is the series that says seekable depth is being lost. Absent until the first refusal.",
+			[]string{"channel", "track"}, nil,
+		),
+		spillReadFails: prometheus.NewDesc(
+			"fluxpackr_spill_read_failures_total",
+			"Reads of the disk spill tier for the track that failed for a reason other than a miss — a committed pack that does not read back, or one the volume would not open (internal/store/spill.go, ErrPackCorrupt). The viewer is answered 404 as for an evicted position (ADR-0012), so this is the series that tells a failing volume from eviction; the node logs one WARN naming each such pack. Absent until the first failure.",
 			[]string{"channel", "track"}, nil,
 		),
 		timeShiftDepth: prometheus.NewDesc(
@@ -519,12 +519,6 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 					float64(count), name, string(track), string(outcome))
 			}
 		}
-		for track, directions := range channel.driftCorrections {
-			for direction, count := range directions {
-				out <- prometheus.MustNewConstMetric(c.driftFixed, prometheus.CounterValue,
-					float64(count), name, string(track), string(direction))
-			}
-		}
 		if channel.hasAVDrift {
 			out <- prometheus.MustNewConstMetric(c.avDrift, prometheus.GaugeValue, channel.avDrift.Seconds(), name)
 		}
@@ -580,6 +574,10 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		for track, count := range channel.packsRefused {
 			out <- prometheus.MustNewConstMetric(
 				c.packsRefused, prometheus.CounterValue, float64(count), name, string(track))
+		}
+		for track, count := range channel.spillReadFailures {
+			out <- prometheus.MustNewConstMetric(
+				c.spillReadFails, prometheus.CounterValue, float64(count), name, string(track))
 		}
 		// Absent rather than zero until the janitor has actually run for this
 		// channel: a depth of 0 would read as "no time-shift at all", which is

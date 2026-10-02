@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -320,5 +324,224 @@ func TestAnOverrunBehindAnOverrunIsStillReported(t *testing.T) {
 			t.Errorf("the overrun does not mention %s, so a phase that also ran out of time was "+
 				"dropped rather than merely unnamed\n%s", listener, logged)
 		}
+	}
+}
+
+// drainChannel is the channel the drain-and-transaction tests below run and
+// edit, beside a deadline of their own.
+const drainChannel = `
+listeners: drainTimeout: "%s"
+channels: b: {heartbeatInterval: "1h", window: "60s"}
+`
+
+// bindForDrain gives a reapplyNode the two listeners its drain shuts down, on
+// ports the kernel picks. The control listener serves the node's own control
+// plane, though these tests call it directly.
+func bindForDrain(t *testing.T, node *reapplyNode) {
+	t.Helper()
+	listeners, err := output.Bind(output.BindOptions{
+		Listeners: drainOnly(t, time.Second).Listeners, Control: node.control, Public: http.NewServeMux(),
+	})
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- listeners.Serve() }()
+	node.supervision.listeners, node.supervision.served = listeners, served
+}
+
+// TestADrainStopsTheChannelsAfterATransactionInFlight is #573's second guard.
+// The drain stopped the channels without the transaction lock, so a PUT that
+// was reconciling when SIGTERM landed went on after the stop and started its
+// channels again, past the drain and with nothing left to stop them. Under the
+// lock the PUT finishes first, and the drain then stops what it installed: the
+// channel ends stopped, at the hash the PUT gave it.
+func TestADrainStopsTheChannelsAfterATransactionInFlight(t *testing.T) {
+	paused, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
+	var held atomic.Bool
+	node := newReapplyNode(t, reapplyRig{
+		document: reapplyDocument + fmt.Sprintf(drainChannel, "5s"),
+		trace: func(event hub.TraceEvent) {
+			if event.Kind == "reconcile" && held.CompareAndSwap(false, true) {
+				close(paused)
+				<-release
+			}
+		},
+	})
+	bindForDrain(t, node)
+
+	request := node.request(t, http.MethodPut, "/api/config/channels/b",
+		`{heartbeatInterval: "1h", window: "60s", segmentDuration: "4s"}`)
+	response := httptest.NewRecorder()
+	committed := make(chan struct{})
+	go func() {
+		defer close(committed)
+		node.control.ServeHTTP(response, request)
+	}()
+	select {
+	case <-paused:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the transaction never reached its reconcile:\n%s", node.log)
+	}
+
+	drained := make(chan error, 1)
+	go func() { drained <- node.supervision.drain() }()
+	select {
+	case err := <-drained:
+		finish()
+		t.Fatalf("the drain finished (%v) while a transaction was still reconciling: it stopped the "+
+			"channels without waiting for the transaction lock (#573)", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+	finish()
+	<-committed
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Errorf("drain: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the drain never finished after the transaction did:\n%s", node.log)
+	}
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("the transaction in flight when the drain began = %d, want %d: %s",
+			response.Code, http.StatusOK, response.Body)
+	}
+	cfg, _ := node.configs.Current()
+	want := cfg.Channels["b"].Hash()
+	var found bool
+	for _, state := range node.channels.Snapshot() {
+		if state.ID != "b" {
+			continue
+		}
+		found = true
+		if state.Lifecycle != hub.LifecycleStopped || state.ConfigHash != want {
+			t.Errorf("after the drain, b is %s at %s; want stopped at %s, the hash the transaction "+
+				"installed before the drain stopped it", state.Lifecycle, state.ConfigHash, want)
+		}
+	}
+	if !found {
+		t.Errorf("after the drain the hub has no channel b: the transaction's reconcile ran after the "+
+			"channels stopped, rather than before (#573)\n%s", node.log)
+	}
+}
+
+// hangingStages is a channel whose stop hangs: its sink ends on hang and on
+// nothing else, so a stop waits for its whole deadline. It is the reapply #577 is
+// about, whose stop of the old pipeline does not end inside drainTimeout.
+func hangingStages(hang <-chan struct{}) hub.Stages {
+	return func(o hub.StageOptions) (hub.Source, hub.Sink) {
+		source, _ := idleStages(o)
+		sink := func(context.Context, <-chan api.MediaUnit, <-chan api.SourceEvent) error {
+			<-hang
+			return nil
+		}
+		return source, sink
+	}
+}
+
+// TestASIGTERMDuringAReapplyFailsReadinessAtOnceAndDrainsInsideOneDeadline is
+// #577. The signal loop ran a SIGHUP's reapply inline, so a SIGTERM that arrived
+// while the reapply's reconcile waited on a stop that hangs sat in the signal
+// channel: the node answered ready until the reconcile's own drainTimeout ran
+// out, and only then began a drain that spent another. drainTimeout is one
+// deadline from the signal: readiness fails at once, and the loop returns inside
+// it.
+func TestASIGTERMDuringAReapplyFailsReadinessAtOnceAndDrainsInsideOneDeadline(t *testing.T) {
+	const deadline = time.Second
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	reconciling := make(chan struct{})
+	var once atomic.Bool
+	node := newReapplyNode(t, reapplyRig{
+		document: reapplyDocument + fmt.Sprintf(drainChannel, deadline),
+		stages:   hangingStages(hang),
+		trace: func(event hub.TraceEvent) {
+			if event.Kind == "reconcile" && once.CompareAndSwap(false, true) {
+				close(reconciling)
+			}
+		},
+	})
+	bindForDrain(t, node)
+
+	edited := strings.Replace(string(node.file(t)), `channels: b: {heartbeatInterval: "1h", window: "60s"}`,
+		`channels: b: {heartbeatInterval: "1h", window: "60s", segmentDuration: "4s"}`, 1)
+	if err := os.WriteFile(node.path, []byte(edited), 0o600); err != nil {
+		t.Fatalf("editing channel b: %v", err)
+	}
+	signals := make(chan os.Signal, 1)
+	looped := make(chan error, 1)
+	go func() { looped <- node.supervision.loop(signals) }()
+	signals <- syscall.SIGHUP
+	select {
+	case <-reconciling:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the reapply never reached its reconcile:\n%s", node.log)
+	}
+	// Inside the reconcile's stop of the old b, which hangs until its deadline.
+	time.Sleep(deadline / 3)
+
+	signalled := time.Now()
+	signals <- syscall.SIGTERM
+	var readyz string
+	for time.Since(signalled) < deadline {
+		answer := httptest.NewRecorder()
+		node.control.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if readyz = fmt.Sprintf("%d %q", answer.Code, answer.Body); answer.Code == http.StatusServiceUnavailable &&
+			strings.HasPrefix(answer.Body.String(), "draining") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	failed := time.Since(signalled)
+	t.Logf("/readyz answered %s %s after SIGTERM", readyz, failed)
+	if failed > deadline/5 {
+		t.Errorf("/readyz answered %s only %s after SIGTERM: readiness fails at the signal, not after the "+
+			"reapply in flight (#577, NFR-13)", readyz, failed)
+	}
+
+	select {
+	case <-looped:
+	case <-time.After(5 * deadline):
+		t.Fatalf("the signal loop had not returned %s after SIGTERM:\n%s", 5*deadline, node.log)
+	}
+	elapsed := time.Since(signalled)
+	t.Logf("the signal loop returned %s after SIGTERM, against drainTimeout %s", elapsed, deadline)
+	if elapsed > deadline+deadline*2/5 {
+		t.Errorf("the signal loop returned %s after SIGTERM, past drainTimeout %s: the reapply in flight "+
+			"and the drain share one deadline from the signal (#577)", elapsed, deadline)
+	}
+}
+
+// TestAReconcileNeverRunsPastTheShutdownDeadline is #577's other half, at the
+// deadline itself: a reconcile in flight at the signal is cut at the shutdown
+// deadline, and one that begins after it carries that deadline rather than a
+// fresh drainTimeout. The wait for the transaction lock, which the drain makes
+// before it stops the channels (#573), is bounded by exactly that.
+func TestAReconcileNeverRunsPastTheShutdownDeadline(t *testing.T) {
+	shutdown := newShutdownDeadline()
+	inFlight, releaseInFlight := shutdown.bound(t.Context(), time.Hour)
+	defer releaseInFlight()
+
+	drain, cancel := shutdown.begin(100 * time.Millisecond)
+	defer cancel()
+	at, _ := drain.Deadline()
+
+	later, releaseLater := shutdown.bound(t.Context(), time.Hour)
+	defer releaseLater()
+	if got, _ := later.Deadline(); !got.Equal(at) {
+		t.Errorf("a reconcile begun after the signal has deadline %s, want the shutdown deadline %s",
+			got.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	select {
+	case <-inFlight.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a reconcile in flight at the signal kept its own hour-long deadline past the shutdown one")
+	}
+	if early := time.Until(at); early > 0 {
+		t.Errorf("the reconcile in flight was cut %s before the shutdown deadline", early)
 	}
 }

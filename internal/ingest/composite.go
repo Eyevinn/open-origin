@@ -617,11 +617,9 @@ func (b *branch) Close() error {
 // failure, unchanged in its text and reachable through errors.Is and errors.As,
 // with the declared input it belongs to beside it.
 //
-// It exists because the composite merges every branch's events onto one
-// channel, and api.SourceEvent — frozen — has no field naming the input. A
-// channel fed by several inputs has to know which of them a closed socket
-// belonged to, or one input's loss is read as all of them (#349). Detail is not
-// that field: it is for logs and never for control flow.
+// It is for logs. Which input a closed socket belonged to is the event's Input
+// field, which LostInput reads (#349, #510): an IngestSource outside this
+// package can set a field, and it could never construct this type.
 type InputLost struct {
 	// Input is the declared input's name, InputSpec.Name.
 	Input string
@@ -639,15 +637,14 @@ func (e *InputLost) Error() string {
 
 func (e *InputLost) Unwrap() error { return e.Err }
 
-// LostInput names the declared input a SourceLost from a composite source came
-// from. It reports false for any other event, and for a SourceLost some other
-// source emitted.
+// LostInput names the declared input a SourceLost came from, which is its
+// Input field. It reports false for any other event, and for a SourceLost that
+// names no input — a loss of the whole source.
 func LostInput(event api.SourceEvent) (string, bool) {
-	var lost *InputLost
-	if event.Kind != api.SourceLost || !errors.As(event.Err, &lost) {
+	if event.Kind != api.SourceLost || event.Input == "" {
 		return "", false
 	}
-	return lost.Input, true
+	return event.Input, true
 }
 
 // run binds, reads, and rebinds until the context ends.
@@ -684,6 +681,7 @@ func (b *branch) run(ctx context.Context) {
 			Kind:   api.SourceLost,
 			At:     b.options.Clock.Now(),
 			Detail: b.input.Address.String(),
+			Input:  b.input.Name,
 			Err:    &InputLost{Input: b.input.Name, Err: err},
 		})
 		b.log.Warn("the input went away; rebinding", "error", err)
@@ -753,7 +751,9 @@ func (b *branch) session(ctx context.Context) error {
 		kind = api.SourceReconnected
 	}
 	b.bound = true
-	b.emit(api.SourceEvent{Kind: kind, At: b.options.Clock.Now(), Detail: b.input.Address.String()})
+	b.emit(api.SourceEvent{
+		Kind: kind, At: b.options.Clock.Now(), Detail: b.input.Address.String(), Input: b.input.Name,
+	})
 	b.log.Info("bound the input")
 
 	return b.produce(ctx, open)
@@ -1041,13 +1041,35 @@ func forwardLeg(
 	ctx context.Context, l leg, out chan<- api.MediaUnit, to report, edge string, waiting *atomic.Int64,
 	decide *arbiter,
 ) {
+	// withheld is the parameter-set epoch each track last announced in a unit
+	// the arbiter discarded. A demuxer announces an epoch once, on the unit
+	// where it begins, so a standby's description of its own tracks is
+	// discarded with that unit, and the channel would never hear it: a channel
+	// that came up on its standby (#554's cold start) could not open a
+	// Configuration, and one that switched mid-stream would go on describing
+	// the standby's media with the active's sets. The first unit forwarded per
+	// track carries it instead, the way the timing stage carries the epoch of a
+	// unit it drops; a restated epoch the channel already holds is absorbed.
+	var withheld map[api.TrackID]*api.ParamSets
 	for unit := range l.units {
 		// The one place a standby's units can be dropped, and the only thing
 		// its role changes: the branch above is bound, demuxed and metered
 		// exactly like the active's, so a switch is a decision and not a
 		// connection setup. Nothing is counted — see merge's doc comment.
 		if decide != nil && !decide.saw(l.name, unit.ArrivalTS) {
+			if unit.ParamSets != nil {
+				if withheld == nil {
+					withheld = map[api.TrackID]*api.ParamSets{}
+				}
+				withheld[unit.TrackID] = unit.ParamSets
+			}
 			continue
+		}
+		if sets, held := withheld[unit.TrackID]; held {
+			if unit.ParamSets == nil {
+				unit.ParamSets = sets
+			}
+			delete(withheld, unit.TrackID)
 		}
 		if edge != "" {
 			to.QueueDepth(edge, int(waiting.Add(1)))

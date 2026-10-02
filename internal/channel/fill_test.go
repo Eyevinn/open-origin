@@ -287,6 +287,37 @@ func TestTheFillerSpanIsBracketedOnTheTimeline(t *testing.T) {
 		t.Errorf("filler.closed names position %d, want the boundary after the last filled one, %d",
 			got, last+1)
 	}
+
+	// And every filled track is named, once, by the row whose From is no later
+	// than its first filled position — the opening row, or the row a track
+	// joining the open span wrote where it joined (#566). On this fixture audio
+	// is declared lost a tick after video, so a-main joins one position late,
+	// which is the ordinary shape of a whole loss and not a corner of it.
+	named := map[api.TrackID]time.Time{}
+	for _, row := range append(opened, fillerJoins(t, run)...) {
+		if len(row.Tracks) == 0 {
+			t.Errorf("a filler.opened row at %s names no track; a row this build writes names what it fills", row.From)
+		}
+		for _, track := range row.Tracks {
+			if _, twice := named[track]; twice {
+				t.Errorf("%s is named by two filler.opened rows of one span", track)
+			}
+			named[track] = row.From
+		}
+	}
+	for _, track := range ladderTrackIDs() {
+		positions := run.states.filled[track]
+		at, ok := named[track]
+		switch {
+		case len(positions) == 0:
+			continue
+		case !ok:
+			t.Errorf("%s was filled at %v and no filler.opened row names it", track, positions)
+		case timing.SegmentAt(grid, at) > positions[0]:
+			t.Errorf("%s was filled from position %d and named only from position %d", track,
+				positions[0], timing.SegmentAt(grid, at))
+		}
+	}
 }
 
 // TestAFillThatGeneratesNothingStillBracketsASpan is #279, on the shape the #271
@@ -1154,21 +1185,43 @@ func decodeTime(t *testing.T, body []byte) uint64 {
 	return parsed.Segments[0].Fragments[0].Moof.Traf.Tfdt.BaseMediaDecodeTime()
 }
 
-// fillerSpans is the run's filler rows, in order.
+// fillerSpans is the run's filler spans, in order: the row that opened each and
+// the row that closed it. A FillerOpened written while its Configuration's span
+// is already open is a track joining that span (#566), not a span of its own,
+// and fillerJoins returns those.
 func fillerSpans(t *testing.T, run *starvedRun) ([]api.FillerOpened, []api.FillerClosed) {
 	t.Helper()
+	opened, _, closed := fillerRows(t, run)
+	return opened, closed
+}
 
-	var opened []api.FillerOpened
-	var closed []api.FillerClosed
+// fillerJoins is the run's join rows: each FillerOpened written while a span of
+// its Configuration was open.
+func fillerJoins(t *testing.T, run *starvedRun) []api.FillerOpened {
+	t.Helper()
+	_, joins, _ := fillerRows(t, run)
+	return joins
+}
+
+func fillerRows(t *testing.T, run *starvedRun) (opened, joins []api.FillerOpened, closed []api.FillerClosed) {
+	t.Helper()
+
+	open := map[api.ConfigID]bool{}
 	for _, event := range channelEvents(t, run.events) {
 		switch e := event.(type) {
 		case api.FillerOpened:
+			if open[e.ConfigID] {
+				joins = append(joins, e)
+				continue
+			}
+			open[e.ConfigID] = true
 			opened = append(opened, e)
 		case api.FillerClosed:
+			open[e.ConfigID] = false
 			closed = append(closed, e)
 		}
 	}
-	return opened, closed
+	return opened, joins, closed
 }
 
 // configurations is the run's ConfigurationOpened rows, in order.

@@ -1,3 +1,2 @@
 invalid configuration:
-  listeners.control.auth.tokenRef.file: field not allowed
-  listeners.control.auth.tokenRef.file: invalid value "secrets/control-token" (out of bound =~"^/")
+  listeners.control.auth.tokenRef.file: is not an absolute path: must start with "/" (the value is not shown: a #SecretRef names where a secret is, and a value that fails this is often the secret itself, OPS-5)

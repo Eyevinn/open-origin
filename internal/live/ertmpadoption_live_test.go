@@ -197,7 +197,7 @@ func TestAnOutOfBandAnnouncementOverERTMPOpensExactlyOneBoundaryAndRetiresOneWin
 		sampleEntry:       "hvc1",
 	}
 	assertAdoptionReading(t, h, "rtmp-adoption", want, evidence)
-	assertSampleEntry(t, h, "rtmp-adoption", want)
+	assertSampleEntry(t, h, "rtmp-adoption", want, evidence)
 
 	// **The proof that this lane measured the out-of-band path.** The publisher
 	// counts every parameter set it was ever asked to put inside an access

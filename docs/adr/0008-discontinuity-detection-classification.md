@@ -2,6 +2,10 @@
 
 **Status:** accepted — feeds ADR-0004; refines DEMUX-10, TIME-3/5/8, GEN-8
 
+> **Note, 2026-10-02.** This ADR is appended to, not rewritten. Its "drift is absorbed (drop/pad,
+> TIME-5)" under *Frame-rate specifics* names a mechanism the tree no longer has; the addendum at the
+> end says what replaced it (#560).
+
 The interval/configuration machinery needs a detector that classifies raw input anomalies into exactly
 one response.
 
@@ -60,3 +64,23 @@ concealed tail. This is deterministic (same input → same change point on every
 - **Detection must be deterministic** for byte-identical HA — both nodes must classify and place
   boundaries identically. Classification runs off the shared input, and the thresholds (drift
   tolerance, debounce N) are config **published in the Timing lock** (ADR-0002/0003) so followers match.
+
+## Addendum (2026-10-02): drift inside the band is not absorbed in content — #560
+
+**Status:** accepted. Implements issue #560 (decided 2026-10-01); supersedes the words "drift is
+absorbed (drop/pad, TIME-5)" under *Frame-rate specifics* and nothing else above.
+
+The classification tree stands: a small timestamp-step fluctuation is still concealed as constant
+frame-rate with no boundary, and a discrepancy too large to treat that way is still a re-anchor. What
+changed is how the first branch is carried out. Inside ±1000 ppm the encoder's clock is let lead or
+lag: nothing is dropped and nothing is padded for drift, the grid does not move, and the skew is
+reported on `fluxpackr_ingest_clock_skew_seconds` and `_ppm` (runbook A16). Past ±1000 ppm the
+clock is re-anchored periodically, as #169 decided.
+
+The drop/pad correction was removed because it bought nothing and cost content. Positions come from
+presentation time through the anchor, so a dropped or padded frame moved no position and no drift
+reading. A dropped frame was a two-frame decode step at which the packager truncated the rest of its
+position, and a padded frame ran a position past `d`. Keeping the correction was the alternative:
+on a feed 50 ppm fast at 25 fps it cut a video and an audio position short about every 800 s, a jump
+a viewer sees and hears, and moved no position and no drift reading in return. TIME-5 in
+`REQUIREMENTS.md` states the current rule.

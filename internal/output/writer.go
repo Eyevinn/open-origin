@@ -77,6 +77,11 @@ type WriterOptions struct {
 	// Grid is the Configuration's wall-clock grid, as observed from the stream.
 	Grid api.GridConfig
 
+	// ChunkDuration is the chunk cadence this run packages at, stated on the
+	// ConfigurationOpened row it records so a filler position is regenerated on
+	// read at the cadence it was served at live (#499).
+	ChunkDuration time.Duration
+
 	// Tracks and Inits describe the track set. Inits carry the bytes as well as
 	// the reference, because the writer stores them before it announces them: a
 	// ConfigurationOpened naming an init a client cannot fetch would be a manifest
@@ -342,6 +347,7 @@ func (w *Writer) open(o WriterOptions) error {
 		Inits:          refs,
 		Classification: o.Classification,
 		Opened:         at,
+		ChunkDuration:  o.ChunkDuration,
 	}
 
 	opening := []api.TimelineEvent{
@@ -549,10 +555,17 @@ func (w *Writer) PublishState(state api.ChannelState) error {
 // Configuration: a reconfiguration that interrupts a fill closes the span here
 // and the next Configuration opens its own, so no row ever spans two grids.
 //
+// Opening, tracks names the tracks the generator takes over, which is what
+// bounds a read's regeneration to them (#566). A call made while the span is
+// already open is a track joining it, and is recorded the same way: a further
+// FillerOpened naming the joining tracks, which a reader adds to the open span
+// without moving its start (api.FillerOpened's Tracks says so). Closing names
+// none, because the span closes for every track at once.
+//
 // It is not part of api.OutputWriter, for the reason PublishState is not: which
 // producer is on air is a channel-level fact rather than a protocol-shape
 // decision, and nothing on the read side has to know it to render a manifest.
-func (w *Writer) PublishFiller(filling bool, at time.Time) error {
+func (w *Writer) PublishFiller(filling bool, at time.Time, tracks ...api.TrackID) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -560,7 +573,7 @@ func (w *Writer) PublishFiller(filling bool, at time.Time) error {
 		return nil
 	}
 	if filling {
-		return w.record(api.FillerOpened{ConfigID: w.configID, From: at})
+		return w.record(api.FillerOpened{ConfigID: w.configID, From: at, Tracks: tracks})
 	}
 	return w.record(api.FillerClosed{ConfigID: w.configID, To: at})
 }

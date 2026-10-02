@@ -370,11 +370,13 @@ func segmentTemplate(
 	if span.start < 0 || span.start > math.MaxUint32 {
 		// @startNumber is an xs:unsignedInt, so the spec itself caps the
 		// handover a $Number$ document can state. On an epoch-anchored grid the
-		// position is the age of the epoch over d — 32 bits runs out below
-		// roughly a quarter-second d, and only once a second Configuration
-		// exists, since the first hands over at zero. Refusing by name beats
-		// emitting a wrapped number, which would address a client at bytes
-		// 4294967296 positions away.
+		// position is the age of the epoch over d, and only a second
+		// Configuration reaches it, since the first hands over at zero. 2³² of
+		// them is about 0.42 s of d against the epoch's age in 2026, 0.5 s in
+		// 2038 and 1 s in 2106 — so the loader refuses a segmentDuration below
+		// 1 s (#567) and this is the floor under that refusal. Refusing by name
+		// beats emitting a wrapped number, which would address a client at
+		// bytes 4294967296 positions away.
 		return nil, fmt.Errorf(
 			"dash: configuration %d hands over at grid position %d, which @startNumber cannot state in 32 bits",
 			span.ConfigID, span.start)

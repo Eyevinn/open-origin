@@ -442,6 +442,26 @@ func VideoColour(sets api.ParamSets) (Colour, error) {
 	}
 }
 
+// transferPQ and transferHLG are the two transfer_characteristics code points
+// (ISO/IEC 23091-2 Table 3) that make a stream HDR: SMPTE ST 2084 and ARIB
+// STD-B67.
+const (
+	transferPQ  = 16
+	transferHLG = 18
+)
+
+// HDRTransfer reports whether a video epoch's sequence parameter set names PQ
+// or HLG in its VUI. It is the one definition of "this SPS is HDR" that every
+// ingest path consults when a new SPS arrives with no SEI 137 or 144 beside it:
+// an SPS that names any other transfer, or states none (Present false), has
+// withdrawn the mastering display and content light level the previous epoch
+// carried, and those records do not carry forward into an SDR init (#557). An
+// SPS the colour reader refuses is not HDR either.
+func HDRTransfer(sets api.ParamSets) bool {
+	colour, err := VideoColour(sets)
+	return err == nil && colour.Present && (colour.Transfer == transferPQ || colour.Transfer == transferHLG)
+}
+
 // Sampling is what a video track's sequence parameter set says about its sample
 // grid: the chroma format and the luma and chroma bit depths.
 //
@@ -984,22 +1004,28 @@ const maxHRDCpbCount = 31
 // The bound is the shape eachSEIMessage already uses for the one other place
 // this file reads a bitstream mp4ff would read unboundedly: walk the bits here,
 // in the wrap, and refuse by name before mp4ff is asked. This function reads the
-// exact fields avc.ParseSPSNALUnit reads, in the same order, on mp4ff's own
-// bits.EBSPReader — so it reaches cpb_cnt_minus1 at the same bit offset mp4ff
-// would, or it does not reach it at all. Two consequences make it safe:
+// exact fields avc.ParseSPSNALUnit reads, in the same order and at the same
+// widths, on mp4ff's own bits.EBSPReader, through the whole of the NAL HRD and
+// into the VCL one — so it reaches each cpb_cnt_minus1 at the same bit offset
+// mp4ff would, or it does not reach it at all. FuzzParamSets holds the half
+// that matters for #171: every AVC SPS this walk lets through, mp4ff parses
+// with both counts inside the bound. Two consequences make it safe:
 //
-//   - It never refuses a record mp4ff would have parsed. If the walk hits a
-//     read error before the HRD count, so does mp4ff, at the same offset, and
-//     the ordinary EOF refusal stands — cheaply, because mp4ff's cheap fields
-//     are the ones before the HRD loop. It returns nil (proceed) on every path
-//     that does not positively read an out-of-spec count.
+//   - It refuses nothing but an out-of-spec count. If the walk hits a read
+//     error before an HRD count, so does mp4ff, at the same offset, and the
+//     ordinary EOF refusal stands — cheaply, because mp4ff's cheap fields are
+//     the ones before the HRD loop. It returns nil (proceed) on every path that
+//     does not positively read a count above 31, which no conforming encoder
+//     writes; TestTheHRDBoundRefusesNothingAValidStreamCarries holds it over
+//     x264's --nal-hrd shapes, including a bit_rate_scale of 8 whose top bit an
+//     earlier walk read as the VCL flag (#552).
 //
 //   - Its own loops are bounded. The scaling lists are 8 or 12 fixed-size
 //     lists; the poc-cycle count mp4ff itself bounds at 255 (and returns an
 //     error past it, before the VUI), so a record with a larger one errors in
 //     the real parse before the HRD is reached and this walk need not out-guard
-//     it. The only Exp-Golomb value this function reads into a loop bound is
-//     cpb_cnt_minus1, and that is exactly the one it refuses.
+//     it. The only Exp-Golomb values this function reads into a loop bound are
+//     the two cpb_cnt_minus1, and each is refused above 31 before its loop.
 func refuseUnboundedHRD(sps []byte) error {
 	r := bits.NewEBSPReader(bytes.NewReader(sps))
 
@@ -1013,7 +1039,11 @@ func refuseUnboundedHRD(sps []byte) error {
 
 	switch profile {
 	case 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135:
-		chromaFormatIDC := r.ReadExpGolomb()
+		// byte(), as mp4ff stores it: compared as the raw value, a
+		// chroma_format_idc of 259 is 3 to mp4ff and not to this walk, and the
+		// one bit and four lists between them put the two readers at different
+		// offsets by the time they reach the HRD.
+		chromaFormatIDC := byte(r.ReadExpGolomb())
 		if chromaFormatIDC == 3 {
 			r.ReadFlag() // separate_colour_plane_flag
 		}
@@ -1102,24 +1132,33 @@ func refuseUnboundedHRD(sps []byte) error {
 	}
 
 	// nal_hrd_parameters_present_flag, then vcl_hrd — either carries the loop.
+	// The NAL block is walked to its end before the VCL flag is read, because
+	// the flag is the bit after the whole of hrd_parameters, not after its
+	// count (#552).
 	if r.ReadFlag() {
-		if err := refuseHRDCount(r); err != nil {
+		if err := walkHRD(r); err != nil {
 			return err
 		}
 	}
 	if r.ReadFlag() {
-		if err := refuseHRDCount(r); err != nil {
+		if err := walkHRD(r); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// refuseHRDCount reads cpb_cnt_minus1 — the field the loop is sized by — and
-// refuses when it is out of spec. A read that errored before reaching it leaves
-// AccError set and cpb_cnt_minus1 zero, which is the "defer to the real parse"
-// path: mp4ff hits the same EOF at the same offset and never enters the loop.
-func refuseHRDCount(r *bits.EBSPReader) error {
+// walkHRD reads one hrd_parameters() (ISO/IEC 14496-10 E.1.2), in
+// avc.parseHrdParameters' order: cpb_cnt_minus1, bit_rate_scale and
+// cpb_size_scale, one bit_rate_value_minus1, cpb_size_value_minus1 and
+// cbr_flag per CPB, then the four 5-bit delay lengths. It refuses an
+// out-of-spec cpb_cnt_minus1 before the per-CPB loop, so that loop is bounded
+// by maxHRDCpbCount rather than by the bitstream.
+//
+// A read that errored before the count leaves AccError set and the count zero,
+// which is the "defer to the real parse" path: mp4ff hits the same EOF at the
+// same offset and its loop runs once.
+func walkHRD(r *bits.EBSPReader) error {
 	count := r.ReadExpGolomb()
 	if r.AccError() != nil {
 		return nil
@@ -1129,6 +1168,17 @@ func refuseHRDCount(r *bits.EBSPReader) error {
 			"paramsets: the SPS declares cpb_cnt_minus1 = %d, above the %d that ISO/IEC 14496-10 "+
 				"E.2.2 permits; refusing before the HRD parse it would make unbounded", count, maxHRDCpbCount)
 	}
+	r.Read(4) // bit_rate_scale
+	r.Read(4) // cpb_size_scale
+	for i := uint(0); i <= count; i++ {
+		r.ReadExpGolomb() // bit_rate_value_minus1
+		r.ReadExpGolomb() // cpb_size_value_minus1
+		r.ReadFlag()      // cbr_flag
+	}
+	r.Read(5) // initial_cpb_removal_delay_length_minus1
+	r.Read(5) // cpb_removal_delay_length_minus1
+	r.Read(5) // dpb_output_delay_length_minus1
+	r.Read(5) // time_offset_length
 	return nil
 }
 

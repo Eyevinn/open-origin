@@ -1,0 +1,2 @@
+invalid configuration:
+  listeners.srt.passphraseRef: is absent but the door binds 0.0.0.0:6000, which is not loopback, so anyone who can reach it can publish unencrypted into a channel through channels.news.inputs.open: set a passphraseRef here, give each of those inputs a passphraseRef of its own, or bind this door on 127.0.0.1 (MON-10)

@@ -428,6 +428,77 @@ func TestAChangedMasteringDisplayOpensANewConfiguration(t *testing.T) {
 	}
 }
 
+// hdrHEVCVPS and hdrHEVCSPS are internal/demux/testdata/capture-hevc-hdr10.ts's
+// (internal/paramsets' testHEVCHDRVPS and testHEVCHDRSPS): x265 Main 10 at
+// 9/16/9, its colour description starting at bit 253. Its PPS is hevcPPS's
+// bytes.
+var (
+	hdrHEVCVPS = []byte{
+		0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+		0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0x95, 0x98, 0x09,
+	}
+	hdrHEVCSPS = []byte{
+		0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
+		0x03, 0x00, 0x00, 0x03, 0x00, 0x5D, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13,
+		0x65, 0x95, 0x9A, 0x49, 0x32, 0xBC, 0x05, 0xA8, 0x48, 0x80, 0x48, 0x20,
+		0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x21,
+	}
+)
+
+// TestANewHEVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is #557's HEVC half,
+// on the rule the AVC test states: an HDR10 epoch from the capture's own sets,
+// then a new SPS and no SEI. The carried records go when the new SPS names
+// neither PQ nor HLG, stay when it names either, and a record the access unit
+// carries itself is kept.
+func TestANewHEVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords(t *testing.T) {
+	carried := [][]byte{seiNALU(hevcSEIHeader, mastering137), seiNALU(hevcSEIHeader, light144)}
+	colour := func(primaries, transfer, matrix byte) []byte {
+		return recolour(hdrHEVCSPS, 253, primaries, transfer, matrix)
+	}
+	for name, tc := range map[string]struct {
+		next     []byte
+		transfer uint16
+		sei      [][]byte
+		want     [][]byte
+	}{
+		"SDR, transfer 1":                 {next: colour(1, 1, 1), transfer: 1, want: nil},
+		"an SPS that states no colour":    {next: hevcSPS, transfer: 2, want: nil},
+		"PQ at P3 primaries, transfer 16": {next: colour(12, 16, 9), transfer: 16, want: carried},
+		"HLG, transfer 18":                {next: colour(9, 18, 9), transfer: 18, want: carried},
+		"SDR with its own content light": {next: colour(1, 1, 1), transfer: 1,
+			sei: [][]byte{light144}, want: carried[1:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertTransfer(t, api.ParamSets{Codec: api.CodecHEVC, Records: [][]byte{hdrHEVCVPS, hdrHEVCSPS, hevcPPS}}, 16)
+			assertTransfer(t, api.ParamSets{Codec: api.CodecHEVC, Records: [][]byte{hdrHEVCVPS, tc.next, hevcPPS}}, tc.transfer)
+			parser := NewHEVC(1 << 20)
+			var units []api.MediaUnit
+			first, err := parser.Parse(videoFrame(annexB(hevcAUD, hdrHEVCVPS, hdrHEVCSPS, hevcPPS,
+				seiNALU(hevcSEIHeader, mastering137, light144), hevcIDR)), &units)
+			if err != nil || first == nil || len(first.Records) != 5 {
+				t.Fatalf("the HDR10 access unit opened %+v (%v), want its three sets and two HDR records", first, err)
+			}
+			nalus := [][]byte{hevcAUD, hdrHEVCVPS, tc.next, hevcPPS}
+			if tc.sei != nil {
+				nalus = append(nalus, seiNALU(hevcSEIHeader, tc.sei...))
+			}
+			second, err := parser.Parse(videoFrame(annexB(append(nalus, hevcIDR)...)), &units)
+			if err != nil || second == nil {
+				t.Fatalf("the new SPS opened %+v (%v), want a new epoch", second, err)
+			}
+			got := second.Records[3:]
+			if len(got) != len(tc.want) {
+				t.Fatalf("the new epoch holds %d HDR records, want %d", len(got), len(tc.want))
+			}
+			for i := range tc.want {
+				if !bytes.Equal(got[i], tc.want[i]) {
+					t.Errorf("HDR record %d is\n %x\nwant\n %x", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 // TestAnHDRMessageIsCarriedForwardLikeAParameterSet: x265 writes the two
 // messages on key frames only, so the twenty-four access units between them
 // carry none — and an epoch that read that as a withdrawal would drop the mdcv

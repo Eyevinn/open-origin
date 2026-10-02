@@ -258,9 +258,22 @@ func (d *Document) Render() ([]byte, error) {
 // The replacement is FromBytes(name, rendered) in everything but the moment of
 // rendering, which stays lazy so that Sources keeps this package's rule that
 // constructing a Source cannot fail and every failure arrives from Load.
-func (d *Document) Sources() []Source {
+func (d *Document) Sources() []Source { return d.chain(d.Render) }
+
+// SourcesFor is Sources with the writable slot replaced by candidate instead of
+// the rendered document: the chain a whole-document replacement is validated
+// through, for the dry run that must neither stage into this document nor wait
+// on the transaction that does (POST /api/config/validate, #497). It reads only
+// what OpenDocument fixed, so it is safe to call beside a transaction staging
+// into this document.
+func (d *Document) SourcesFor(candidate []byte) []Source {
+	return d.chain(func() ([]byte, error) { return candidate, nil })
+}
+
+// chain is the caller's precedence chain with the writable slot read by read.
+func (d *Document) chain(read func() ([]byte, error)) []Source {
 	out := slices.Clone(d.sources)
-	out[d.index] = Source{name: d.name, read: d.Render, file: true, writable: true}
+	out[d.index] = Source{name: d.name, read: read, file: true, writable: true}
 	return out
 }
 

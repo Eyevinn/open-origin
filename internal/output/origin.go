@@ -321,6 +321,17 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		})
 	})
 
+	// An unmatched path and a wrong method are origin errors like any other, so
+	// they go out through writeText and carry its no-store (#571). Every route
+	// above is registered by both, so GET and HEAD are the whole Allow list.
+	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		writeText(w, http.StatusNotFound, "no such resource\n")
+	})
+	router.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeText(w, http.StatusMethodNotAllowed, "the origin answers GET and HEAD only\n")
+	})
+
 	origin.handler = router
 	return origin, nil
 }
@@ -816,15 +827,27 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The grid comes from the same projection every manifest is rendered from,
-	// so a time-addressed request answers against the same Configuration a
-	// client just read the timeline out of.
+	// The events come from the same projection every manifest is rendered
+	// from, so a time-addressed request answers against the same log a client
+	// just read the timeline out of.
 	in, err := o.manifestInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
 	if err != nil {
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
 	}
+	// The d is the one the path's own Configuration recorded, not the one in
+	// force now. A segmentDuration change mints a Configuration on a live node,
+	// and timeline.mpd keeps the retired one's Period for a window with its S@t
+	// on that Configuration's own grid (#533). The path names that
+	// Configuration, so its row is the grid the client's $Time$ was computed
+	// on (#564), and dividing by the live d would turn every address in the
+	// retired Period into a 404 that a re-read MPD only repeats. The
+	// Configuration in force has the same d either way; the projection's grid
+	// is the floor for a row that states none, as in timing.ConfigChain.
 	d := in.Grid.SegmentDuration
+	if grid, _, opened := configurationOf(in.Events, ref); opened && grid.SegmentDuration > 0 {
+		d = grid.SegmentDuration
+	}
 	if d <= 0 {
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
@@ -833,14 +856,6 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 		// A time that is not a segment boundary names no segment. Rounding it
 		// would serve a client bytes for an instant it did not ask for, which
 		// is worse than telling it the address was wrong.
-		//
-		// This is also what keeps the d above from being the wrong one. The
-		// grid comes from the Configuration in force now, and the path names a
-		// Configuration that could in principle be an earlier one with a
-		// different segmentDuration — but an address built against one d is
-		// almost never a multiple of another, so a stale client gets a 404 and
-		// re-reads the MPD its minimumUpdatePeriod already has it polling,
-		// rather than bytes for the wrong instant.
 		writeText(w, http.StatusNotFound, "no segment starts at that time\n")
 		return
 	}
@@ -887,7 +902,11 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 			return
 		}
 		// A segment that was never written and one that has been evicted past the
-		// window are the same answer to a client: 404, fall back (ADR-0012).
+		// window are the same answer to a client: 404, fall back (ADR-0012). So
+		// is one whose spill pack does not read back, which a client can do
+		// nothing else with either; the store has already counted that read and
+		// named the pack once (store.Memory.Read, #570), so it is not a miss to
+		// the operator.
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
 	}
@@ -950,8 +969,15 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 
 // writeText is the origin's one plain-text response path, for the answers that are
 // not media.
+//
+// Every one of them is an error, and every error the origin gives is transient:
+// a segment not yet complete, a manifest with nothing to list yet, a
+// Configuration not opened yet. So none may be stored (#571): a CDN applying
+// its own negative-caching default would go on serving the error to every
+// viewer behind it after the resource exists.
 func writeText(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
 }

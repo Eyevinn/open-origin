@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Eyevinn/mp4ff/avc"
+
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -65,6 +67,19 @@ func FuzzParamSets(f *testing.F) {
 		// this splitter skips rather than the sets it wants.
 		{string(api.CodecAVC), nil, nil, nil},
 		{string(api.CodecAVC), []byte{0x06, 0x89}, []byte{0x06, 0x8a}, nil},
+		// #552's HRD shapes: x264 --nal-hrd at a bit_rate_scale of 0 and of 8,
+		// a NAL and a VCL HRD both in spec, and a VCL HRD declaring 1000 CPBs
+		// behind a NAL one, plain and behind a chroma_format_idc mp4ff reads
+		// as 3. They are what the property below is held over, so a walk that
+		// lost its place in the VUI is red here before a fuzzer finds it.
+		{string(api.CodecAVC), craftHRDSPS(1, &avcHRD{bitRateValueMinus1: 62499, cpbSizeValueMinus1: 249999}, nil), testPPS, nil},
+		{string(api.CodecAVC), craftHRDSPS(1, &avcHRD{bitRateScale: 8, cpbSizeScale: 1, bitRateValueMinus1: 124, cpbSizeValueMinus1: 46874}, nil), testPPS, nil},
+		{string(api.CodecAVC), craftHRDSPS(1, &avcHRD{bitRateScale: 8, cpbSizeScale: 1, bitRateValueMinus1: 124, cpbSizeValueMinus1: 46874},
+			&avcHRD{cpbCntMinus1: 1, bitRateScale: 10, cpbSizeScale: 2, bitRateValueMinus1: 30, cpbSizeValueMinus1: 93749}), testPPS, nil},
+		{string(api.CodecAVC), craftHRDSPS(1, &avcHRD{bitRateValueMinus1: 62499, cpbSizeValueMinus1: 249999},
+			&avcHRD{cpbCntMinus1: 1000, bitRateValueMinus1: 1, cpbSizeValueMinus1: 1}), testPPS, nil},
+		{string(api.CodecAVC), craftHRDSPS(259, &avcHRD{bitRateValueMinus1: 62499, cpbSizeValueMinus1: 249999},
+			&avcHRD{cpbCntMinus1: 1000, bitRateValueMinus1: 1, cpbSizeValueMinus1: 1}), testPPS, nil},
 		// A codec identity this package refuses by name.
 		{string(api.CodecAV1), testSPS, nil, nil},
 		{"", testSPS, testPPS, nil},
@@ -115,6 +130,21 @@ func FuzzParamSets(f *testing.F) {
 			}
 		}
 		_, _ = VideoColour(sets)
+		// The #171 bound, held against mp4ff rather than against itself: an
+		// SPS the HRD walk lets through is one mp4ff parses with both counts
+		// inside the bound. A walk that reads a different bit than mp4ff for
+		// any field before an HRD count is what fails this (#552).
+		if sps, _, err := SplitAVC(records); err == nil && refuseUnboundedHRD(sps[0]) == nil {
+			if parsed, _ := avc.ParseSPSNALUnit(sps[0], true); parsed != nil && parsed.VUI != nil {
+				for _, hrd := range []*avc.HrdParameters{parsed.VUI.NalHrdParameters, parsed.VUI.VclHrdParameters} {
+					if hrd != nil && hrd.CpbCountMinus1 > maxHRDCpbCount {
+						t.Fatalf("the HRD bound let through an SPS mp4ff reads cpb_cnt_minus1 = %d in; "+
+							"the walk and mp4ff disagree on where the count is (#171, #552)", hrd.CpbCountMinus1)
+					}
+				}
+			}
+		}
+		_ = HDRTransfer(sets)
 		// VideoSampling beside it, and named rather than folded into the list
 		// below: it is the reader #161-A added for the init-defining comparison
 		// (chroma format and the two bit depths), so it is reached from every

@@ -79,12 +79,6 @@ type Reporter interface {
 	// out of it (#194).
 	SkewWindowRestarted(track api.TrackID)
 
-	// DriftCorrected reports one drift correction applied to a track's content:
-	// a frame dropped because its source clock is fast, or one padded because it
-	// is slow (TIME-5). The direction vocabulary is closed at those two values
-	// (MON-12).
-	DriftCorrected(track api.TrackID, direction DriftDirection)
-
 	// AVDrift reports the absolute distance between the latest audio and video
 	// presentation instants placed by this stage.
 	AVDrift(drift time.Duration)
@@ -131,20 +125,6 @@ type GridUnit struct {
 	// its own. A reader consuming this must judge each track's cadence rather than
 	// the first one it sees.
 	GOP int64
-
-	// Pad asks the packager for one more sample of this track, continuing the
-	// payload the open position last received, ahead of this unit's own sample.
-	//
-	// It is TIME-5's slow-clock correction and it is set by the stage rather
-	// than decided by the packager, because the slope that decides it is the
-	// stage's: a packager sees one position's samples and a clock skew is a
-	// fact about a run. What the packager holds is the *content* — gop.go
-	// already continues fragmenter.lastPayload for a GEN-8 shortfall, and this
-	// is one frame of the same policy rather than a second writer path.
-	//
-	// False on every other unit, and false on every unit of an unpaced stage:
-	// see observeDrift.
-	Pad bool
 
 	// Boundary is whether this unit opens a discontinuity boundary. It is set on
 	// the first unit released from an evidence buffer whose run ADR-0008 judged a
@@ -538,6 +518,12 @@ type stage struct {
 	// resumed is, per track, the decode timestamp and arrival of the last unit
 	// StageOptions.Resumed said began a session after a lost one (#471), so a
 	// run it opened is told from a run any other flag opened. See holdingTorn.
+	//
+	// A copy and not a lookup, because the ingest keeps only each track's
+	// latest stamp: a second rebind during a held run would overwrite it and
+	// release that run on the anchor it failed (#501). It is never pruned: one
+	// entry per declared track, overwritten in place, and a stale one matches
+	// no later run's head, whose DTS and arrival differ.
 	resumed map[api.TrackID]resumedUnit
 
 	// skews is the clock-skew slope, one per track: TIME-5's rate of change,
@@ -818,6 +804,13 @@ func (s *stage) placing() bool { return s.built && s.anchored }
 // stranded and refuse. The channel anchor is still what breakAnchor replaces
 // and what an Interval boundary publishes, because those are channel-level acts
 // and an override is not one.
+//
+// One reading takes s.anchor and is not a placement: observeSkew's drift, whose
+// only output is a slope. It may, because an override differs from the channel
+// anchor by a constant and reanchorTrack drops the track's skew state as it
+// installs one, so every window is measured under a single map and the offset
+// cancels out of each difference. A change that keeps skew state across a
+// track re-map has to move observeSkew onto anchorFor first.
 func (s *stage) anchorFor(track api.TrackID) Anchor {
 	if anchor, overridden := s.trackAnchors[track]; overridden {
 		return anchor
@@ -1487,10 +1480,10 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 // A measured slope past the correctable band substitutes for the step as well,
 // and that is the one case where the drift half stands alone (#169). A steady
 // clock skew never moves the step at any magnitude — what is skewed is when the
-// datagrams arrive and not what the timestamps say — so past the band where the
-// drop/pad correction works, the two halves together can never both fire and the
-// drift merely grows: measured on a +1 % lane as 4.76 s of skew in eight
-// minutes with nothing corrected, nothing re-anchored and nothing refused, on
+// datagrams arrive and not what the timestamps say — so past maxCorrectablePPM
+// the two halves together can never both fire and the drift merely grows:
+// measured on a +1 % lane as 4.76 s of skew in eight minutes with nothing
+// re-anchored and nothing refused, on
 // its way to place's 60 s plausibility clamp an hour and a half out. What
 // substitutes is deliberately the *slope* and not the drift itself, because the
 // estimator is the only thing that tells a clock which is measurably broken from
@@ -1613,9 +1606,12 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// a hole, it would shorten that cadence — at 1001 ppm from roughly fifty
 	// minutes to seventeen, for a feed doing nothing worse than what #169 measured
 	// it doing. So where the slope has named the reason the full margin stands, and
-	// where nothing has, it does not. Inside the band neither applies: the drop/pad
-	// correction holds that drift near one frame and the step arm above returns
-	// before the margin is consulted at all.
+	// where nothing has, it does not. Inside the band neither applies, and not
+	// because anything holds that drift down: nothing does, since no content is
+	// added or removed for it (#560), and a ±1000 ppm clock walks the reading
+	// away from zero at its own rate. It is that the step arm above returns
+	// before the margin is consulted at all, a steady skew's steps being exactly
+	// one frame duration.
 	drift, judgeable := s.drift(unit, trackGrid)
 	if !judgeable {
 		return false
@@ -1785,16 +1781,16 @@ func (s *stage) drift(unit api.MediaUnit, trackGrid TrackGrid) (int64, bool) {
 // exactly that: over 139 s of a 655 s window one feed read −488 ppm against a
 // realised −503, and another read +217 against a realised +511. Publishing
 // that would put a number an operator cannot act on into the series A16 reads,
-// and would hand observeDrift a sign it cannot trust. So the series is absent
-// until the first window closes — 11 minutes at 25 fps — and then refreshes
-// once per window, which is the cadence a reading whose subject "drifts
-// steadily" deserves. Nothing is deferred by it: at 50 ppm the first frame of
-// drift does not accrue for 800 s.
+// and would hand clockPastCorrection a magnitude it cannot trust. So the series
+// is absent until the first window closes — 11 minutes at 25 fps — and then
+// refreshes once per window, which is the cadence a reading whose subject
+// "drifts steadily" deserves.
 const maxSkewSteps = 16384
 
 // driftSmoothing is the time constant, in units, of the low-pass filter the
-// drop/pad correction reads its drift through. It is the number measured on the
-// first one-hour lane, and the lane is why it exists at all.
+// slope reads its drift through (see maxSkewSteps). It is the number measured on
+// the first one-hour lane, for the drop/pad correction that read the same filter
+// until #560 removed it, and the lane is why it exists at all.
 //
 // A unit's ArrivalTS is the instant internal/ingest read the *last datagram* of
 // that access unit off the socket, and an access unit is not a fixed number of
@@ -1853,74 +1849,15 @@ type skew struct {
 	ppm     float64
 	havePPM bool
 
-	// step is this track's inter-frame step in source ticks, locked at the
-	// first positive one observed. It is the quantum a correction is worth: one
-	// frame for video, one 1024-sample AAC frame for audio, which is why it is
-	// the track's own measured step and not the grid's frame duration.
-	//
-	// Locked rather than tracked, and that is fragment.go's frameDuration
-	// lesson rather than a new rule (#84): a step *shorter* than a frame,
-	// allowed to redefine the quantum, makes every nominal step after it look
-	// like an accumulated frame of drift. It leaves the same one narrow
-	// exposure that field leaves — the first measured step is trusted.
-	step int64
-
 	// smoothed is the drift, in source ticks, low-pass filtered over
 	// driftSmoothing units, and filtered counts how many readings it holds.
-	// It is what the correction reads; the unfiltered per-unit reading is noise
-	// of nearly two frames on a variable-size-frame feed, which is a measured
-	// fact and not an estimate — see driftSmoothing.
+	// It is what the slope is differenced from; the unfiltered per-unit reading
+	// is noise of nearly two frames on a variable-size-frame feed, which is a
+	// measured fact and not an estimate — see driftSmoothing.
 	smoothed  float64
 	smoothing bool
 	filtered  int
-
-	// base is the signed drift, in source ticks, this track carried under the
-	// anchor in force before any of it was drift; and based says it has been
-	// taken.
-	//
-	// The correction is measured from it and not from zero, because ADR-0002
-	// snaps an anchor *down* to a grid boundary and every unit of the Interval
-	// inherits up to a whole d of that offset uniformly, by design. Measured
-	// absolutely, a healthy channel would owe fifty corrections the moment it
-	// opened. It is retaken after a re-anchor, where the offset is new.
-	//
-	// Taken from the *filter* once it holds a mean, and not from the first raw
-	// reading, which is the second thing the lanes found. A mux delivers a
-	// non-anchoring track in bursts, so its raw drift is a sawtooth whose
-	// amplitude is the burst — and the difference between a sawtooth's mean and
-	// one sample of it is a constant offset of up to half that amplitude.
-	// Against a quantum of one frame that offset is corrections: the
-	// three-minute lane's audio took nine where the arithmetic owed four.
-	base  int64
-	based bool
-
-	// corrected is the media this track has already had removed (positive) or
-	// added (negative) to pay for accumulated drift, in source ticks. A
-	// correction changes the content and not the timestamps, so nothing in the
-	// drift reading itself moves when one is applied: this is what keeps the
-	// stage from correcting the same frame of drift forever.
-	corrected int64
-
-	// segment is the grid position of the last unit this track placed. A pad
-	// continues a payload the packager only holds inside the open position, so
-	// a pad is deferred across a position boundary rather than asked for where
-	// there is nothing to continue.
-	segment   int64
-	segmented bool
 }
-
-// DriftDirection is which way a drift correction moved a track's content. The
-// vocabulary is closed at two values and is the label set of
-// fluxpackr_drift_corrections_total (MON-12).
-type DriftDirection string
-
-const (
-	// DriftDropped is one frame removed because the source clock is fast.
-	DriftDropped DriftDirection = "drop"
-
-	// DriftPadded is one frame added because the source clock is slow.
-	DriftPadded DriftDirection = "pad"
-)
 
 // observeSkew updates one track's drift estimate and publishes its slope.
 //
@@ -1961,17 +1898,15 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 	}
 
 	// On *decode* timestamps, and this is the invariant, not a detail. The drift
-	// a correction is measured from has to be evenly spaced, and presentation
+	// a slope is differenced from has to be evenly spaced, and presentation
 	// time is not: on any stream with B-frames the presentation clock runs ahead
 	// of the decode clock by a varying number of frames, so a PTS-derived drift
 	// swings by the reorder depth — four frame durations at libx264's defaults —
-	// frame after frame. Against a quantum of one frame that is four
-	// corrections' worth of swing, in both directions, on a feed whose clock is
-	// exactly right. The anchor maps presentation time, so applying it to DTS
-	// gives a reading offset by the reorder delay; the offset is constant and
-	// cancels against every difference taken from it.
-	// TestAReorderedFeedWithNoSkewIsNotCorrected pins it, and it is the same
-	// invariant observeRate's list names three closed defects for.
+	// frame after frame, and a window's two endpoints land wherever in that
+	// swing they happen to. The anchor maps presentation time, so applying it to
+	// DTS gives a reading offset by the reorder delay; the offset is constant and
+	// cancels against every difference taken from it. It is the same invariant
+	// observeRate's list names three closed defects for.
 	decodeTime := s.anchor.GridTime(s.grid, unit.DTS, trackGrid.Timescale)
 	drift := Rescale(decodeTime-s.grid.TicksSince(unit.ArrivalTS, trackGrid.Timescale),
 		trackGrid.Timescale, s.options.SourceTimescale)
@@ -2004,9 +1939,6 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 		sk.smoothed, sk.smoothing, sk.filtered = float64(drift), true, 0
 		sk.windowed = false
 		return
-	}
-	if sk.step == 0 {
-		sk.step = step
 	}
 	if !sk.smoothing {
 		sk.smoothed, sk.smoothing, sk.filtered = float64(drift), true, 0
@@ -2056,23 +1988,30 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 }
 
 // maxCorrectablePPM is how far out a source clock may be and still be a clock
-// this stage corrects for rather than a feed doing something else.
+// this stage lets lead or lag the grid, rather than one it re-anchors.
 //
 // It is the other half of A16's rule — "a drifting clock drifts steadily and a
 // momentary excursion is not drift" — applied to the slope rather than to one
-// reading, and without it the correction has no way to tell a drifting encoder
-// from a capture replayed at socket speed: both are media running ahead of
-// arrival, and the replay is *meant* to be (PaceToArrival says so, and
+// reading, and without it the stage has no way to tell a drifting encoder from a
+// capture replayed at socket speed: both are media running ahead of arrival, and
+// the replay is *meant* to be (PaceToArrival says so, and
 // TestABurstDeliveredFeedIsNotADiscontinuity pins it). A replay at 100× real
 // time reads 99 000 000 ppm; a post-stall catch-up reads in the hundreds of
 // thousands; a free-running encoder clock reads in the tens.
 //
-// A thousand is where the mechanism itself stops working, which is why it is
-// the bound rather than a tidier number. One correction pays for one frame of
-// drift, so the rate a correction can absorb is one frame per frame: at
-// 1000 ppm a 25 fps feed owes a frame every forty seconds and pays it easily,
-// and an order of magnitude past that the drift outruns the frames available to
-// pay with.
+// Inside the band nothing is done about the drift at all, and that is TIME-5's
+// rule rather than an omission (#560). A clock that is merely fast or slow must
+// never move the grid (TIME-1) and must never cost content either: positions
+// come from PTS through the anchor, so dropping or padding a frame moves no
+// position and no reading — it only cut a position short or ran one past d, a
+// SegmentConcealed row and a visible jump every quarter-hour at 50 ppm. So the
+// encoder's clock leads or lags at its own rate, and the seconds gauge walks
+// away from zero at that rate, which is what A16's 5 s rule reports.
+//
+// The name is the bound's history: a thousand is where the drop/pad correction
+// this stage once applied stopped being able to pay one frame per frame, and it
+// stays the bound because the margin the escalation below uses was measured
+// against it (#169).
 //
 // What happens past this bound is a re-anchor, and it is anomalous that takes
 // it: past here the slope stands in for the step, and the accumulated-drift half
@@ -2083,13 +2022,13 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 // steady clock skew never satisfies the step half at any magnitude — the steps
 // stay exactly one frame duration, because what is skewed is when the datagrams
 // arrive and not what the timestamps say. What it left out is what that costs. A
-// feed past this bound is corrected by nothing, held by nothing and refused by
-// nothing while its drift grows without any bound at all, so the escalation is
-// place's 60 s plausibility clamp — an hour and a half away at +1 %, and the
-// first thing the channel does about a clock that was measurably broken inside
-// the first ten minutes is start refusing its segments. Measured: an eight-minute
-// +1 % lane realised +10 000.76 ppm and reached 4.760 s of skew with 0
-// re-anchors, 0 corrections and 0 refusals (#169).
+// feed past this bound is held by nothing and refused by nothing while its drift
+// grows without any bound at all, so the escalation is place's 60 s plausibility
+// clamp — an hour and a half away at +1 %, and the first thing the channel does
+// about a clock that was measurably broken inside the first ten minutes is start
+// refusing its segments. Measured: an eight-minute +1 % lane realised
+// +10 000.76 ppm and reached 4.760 s of skew with 0 re-anchors and 0 refusals
+// (#169).
 //
 // TIME-8 is not what forbade the change, and reading it as if it did is where
 // the earlier argument went wrong. TIME-8 forbids *rewriting timestamps*; a
@@ -2097,12 +2036,11 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 // timeline onto the grid and says so with a discontinuity, which is exactly the
 // response ADR-0008 gives a run whose timeline no longer fits the anchor in
 // force. What the step half protects is ordinary feeds, and it still holds them:
-// nothing changes for a clock inside this band, which is every feed the drop/pad
-// correction can pay for.
+// nothing changes for a clock inside this band.
 const maxCorrectablePPM = 1000
 
 // clockPastCorrection reports whether the estimator says this input's clock is
-// further out than the drop/pad correction can pay for.
+// further out than maxCorrectablePPM.
 //
 // It is the one reading that lets anomalous judge accumulated drift with no step
 // to go with it, so what it must not do is answer yes for a feed whose drift has
@@ -2115,24 +2053,24 @@ const maxCorrectablePPM = 1000
 // that separates them — which is this bound's original job, applied here to the
 // second consumer rather than duplicated for it.
 //
-// It is the *anchoring* track's slope, for observeDrift's reason: a source clock
-// is one clock per input, and a multiplexed audio track's arrival stamps are the
-// mux's interleaving rather than a reading of that clock at all (see
+// It is the *anchoring* track's slope: a source clock is one clock per input —
+// observeRate's own invariant list says the Configuration's timing facts
+// describe one named stream — and a multiplexed audio track's arrival stamps are
+// the mux's interleaving rather than a reading of that clock at all (see
 // observeSkew, which measured 11 000 to 38 000 ppm on audio whose clock was
 // 50 ppm out).
 //
-// And it is measured only on a stage that paces to arrival, which is the same
-// gate observeDrift opens with: drift is measured against arrival, so on an
-// unpaced stage — a replay, every golden in this tree — the slope is the
-// delivery's speed and not a clock at all.
+// And it is measured only on a stage that paces to arrival: drift is measured
+// against arrival, so on an unpaced stage — a replay, every golden in this
+// tree — the slope is the delivery's speed and not a clock at all.
 //
 // What it costs is how late the first verdict is. A slope is published only when
 // a window closes (maxSkewSteps), and breakAnchor drops the estimator with the
 // anchor it was measured under, so the first re-anchor cannot come before
-// DriftCorrectionWarmUp units — 696 s at 25 fps — and neither can each one after
-// it. That is the cadence, not a delay to be tuned away: at +1 % it bounds the
-// drift at ~7 s and a hold of a few frames every eleven minutes, against a clamp
-// at 60 s and a channel that never recovers on its own.
+// SlopeWarmUp units — 696 s at 25 fps — and neither can each one after it. That
+// is the cadence, not a delay to be tuned away: at +1 % it bounds the drift at
+// ~7 s and a hold of a few frames every eleven minutes, against a clamp at 60 s
+// and a channel that never recovers on its own.
 func (s *stage) clockPastCorrection() bool {
 	if !s.options.PaceToArrival {
 		return false
@@ -2142,157 +2080,16 @@ func (s *stage) clockPastCorrection() bool {
 		(slope.ppm > maxCorrectablePPM || slope.ppm < -maxCorrectablePPM)
 }
 
-// DriftCorrectionWarmUp is how many of a track's units pass before a drift
-// correction can be taken at all: the low-pass filter the residual is read
-// through takes driftSmoothing units to hold a mean, and the slope window that
-// gates the decision takes maxSkewSteps more to close.
+// SlopeWarmUp is how many of a track's units pass before its first clock-skew
+// slope is published: the low-pass filter the slope is differenced from takes
+// driftSmoothing units to hold a mean, and the window takes maxSkewSteps more
+// to close. It is therefore also #169's cadence — no re-anchor for a clock past
+// maxCorrectablePPM can come sooner, nor sooner after the last one.
 //
 // Exported for DefaultMaxHeld's reason — it is a bound a caller can only reach
 // by knowing the number, and the callers that have to are the lanes, which
-// compute the corrections a run owes and can only do that over the span in
-// which one could have been taken.
-//
-// What it costs is that the drift accumulated before the first slope arrives is
-// never paid for: a one-off of 0.035 s at 50 ppm, which is under one frame at
-// every broadcast rate and therefore under the quantum a correction is worth.
-// The alternative is worse and was measured on a fixture: baselining as soon as
-// the filter warms leaves eight frames of residual owed the instant the slope
-// arrives, and the correction pays one per unit — eight pictures removed inside
-// a third of a second, which is a visible glitch where the drift itself is
-// invisible.
-const DriftCorrectionWarmUp = driftSmoothing + maxSkewSteps
-
-// observeDrift decides whether this unit pays for accumulated drift, and with
-// which correction (TIME-5).
-//
-// The rule is ADR-0008's: "small timestamp-step fluctuations" are constant
-// frame rate with the drift absorbed, so a clock that is merely fast or slow
-// must never move the grid (TIME-1) and must never be concealed as a hole
-// either. What it costs instead is one frame of content per frame of
-// accumulated drift: dropped when the source clock is fast and the media has
-// run ahead, padded when it is slow and the media has fallen behind.
-//
-// The repository's normative statement of that rule is ADR-0008 and not a
-// DASH-IF clause, and the comment says so on purpose. What this repository
-// *pins* of DASH-IF is the Conformance validator — v2.4.1, source archive
-// SHA-256 e59116c1…abc90 (docs/developer-guide.md's coordinate table) — a tool
-// and not the Interoperability Guidelines' text, so there is no pinned copy
-// here to quote a restricted-timing-model clause number out of. ADR-0008's own
-// sentence, which internal/packager already cites at gop.go's lostFrames and
-// fragment.go's frameDuration, is what this implements: "Small fluctuations →
-// constant frame-rate — the locked rate holds (TIME-3); drift is absorbed
-// (drop/pad, TIME-5). No boundary." (docs/adr/0008-discontinuity-detection-classification.md:26-27).
-//
-// What bounds it, in the order the code applies it.
-//
-// It applies only on a stage that paces to arrival. drift is measured against
-// *arrival*, and a capture replayed at socket speed is ahead of the clock by
-// design (PaceToArrival says exactly that), so on an unpaced stage the slope is
-// the replay's speed rather than a clock skew — correcting for it would rewrite
-// every golden in this tree, which m3-contribution AD-7 forbids outright.
-//
-// A drop is never taken on a *video* random-access point or on a
-// boundary-carrying unit. A segment can only start on a random-access point,
-// and every later frame of a GOP references its opening picture, so those are
-// the two units whose removal costs more than the frame it saves. An audio sync
-// sample is a different thing under the same flag — an AAC frame decodes on its
-// own — and reading the flag without that distinction made audio's correction
-// pad-only, which is the wrong direction every time on a fast clock (measured:
-// seven pads on a 50 ppm fast feed). The correction waits for the next unit
-// instead; at tens of ppm the next unit is a frame away and the accumulated
-// drift is unchanged by the wait.
-//
-// A pad is never asked for across a position boundary. The frame a pad
-// continues is fragmenter.lastPayload, which the packager holds only for the
-// position it is filling, so a pad landing on a position's first unit would
-// have nothing to continue. It waits for the next unit too.
-//
-// What it reads is observeSkew's output and not the raw clocks: the smoothed
-// drift, and the anchoring track's slope. Both of those readings have their own
-// comment there, and the reasons they are what they are were all measured on a
-// lane rather than reasoned about.
-//
-// The correction's direction must agree with the slope's sign, which is A16's
-// rule ("a drifting clock drifts steadily") applied to the decision rather than
-// to the gauge. A clock that is fast owes drops and never pads, so a residual
-// that has wandered the other way is noise however far it went — and this is
-// what makes the count monotone rather than a chatter of both directions around
-// the quantum.
-//
-// The residual is the drift *since the anchor* minus what has already been paid
-// for. Both halves matter: the anchor's own snap offset is a constant every
-// unit of the Interval carries (see skew.base), and a correction changes
-// content rather than timestamps, so nothing in the drift reading moves when
-// one is applied and an uncounted correction would be taken again forever.
-func (s *stage) observeDrift(unit api.MediaUnit, segment int64, boundary bool) DriftDirection {
-	sk, tracked := s.skews[unit.TrackID]
-	if !tracked || !s.options.PaceToArrival || unit.ArrivalTS.IsZero() || sk.step <= 0 {
-		return ""
-	}
-
-	// The slope is the *anchoring* track's, whichever track this unit is on.
-	// A source clock is one clock per input — observeRate's own invariant list
-	// says the Configuration's timing facts describe one named stream — and the
-	// anchoring video track is where this stage already reads it. It is also
-	// the only track whose window is a reading of that clock at all: a
-	// multiplexed audio track's arrival stamps are the mux's interleaving (see
-	// observeSkew).
-	slope, measured := s.skews[s.anchorTrack]
-	if !measured || !slope.havePPM || s.clockPastCorrection() {
-		// Not a drifting clock: no slope measured yet, or one whose magnitude
-		// says this feed is being replayed or catching up rather than running
-		// fast. The baseline is left alone so that a feed which settles is
-		// measured from where it settled.
-		return ""
-	}
-
-	if !sk.based {
-		if !sk.smoothing || sk.filtered < driftSmoothing {
-			// The filter is still a sample and not a mean. What the wait costs
-			// is the drift of one time constant — 2 ms at 50 ppm, half a frame
-			// at the bound — against the corrections a sawtooth's offset would
-			// otherwise owe immediately.
-			sk.segment, sk.segmented = segment, true
-			return ""
-		}
-		// Taken here, *after* the slope gate above and not as soon as the
-		// filter warms, which is DriftCorrectionWarmUp's second half: a
-		// baseline set before the slope exists leaves every frame of drift
-		// since then owed the instant it does, and the correction pays one per
-		// unit. See DriftCorrectionWarmUp for what that looked like.
-		sk.base, sk.based = int64(sk.smoothed), true
-		sk.segment, sk.segmented = segment, true
-		return ""
-	}
-
-	// A drop may not take a *video* random-access point, because every later
-	// frame of a GOP references its opening picture and a segment can only
-	// start on one. An audio sync sample is a different thing under the same
-	// flag: an AAC frame decodes on its own, which is what makes audio's own
-	// correction symmetric. Without this distinction audio was pad-only, and a
-	// pad-only correction on a fast clock is wrong in direction every time —
-	// measured as seven pads on a 50 ppm fast feed.
-	video := s.options.Tracks[unit.TrackID].Video
-	droppable := !boundary && (!video || !unit.RandomAccess)
-
-	corrected := DriftDirection("")
-	switch residual := int64(sk.smoothed) - sk.base - sk.corrected; {
-	case residual >= sk.step && slope.ppm > 0 && droppable:
-		sk.corrected += sk.step
-		corrected = DriftDropped
-	case residual <= -sk.step && slope.ppm < 0 && sk.segmented && sk.segment == segment:
-		sk.corrected -= sk.step
-		corrected = DriftPadded
-	}
-
-	if corrected != DriftDropped {
-		sk.segment, sk.segmented = segment, true
-	}
-	if corrected != "" && s.options.Report != nil {
-		s.options.Report.DriftCorrected(unit.TrackID, corrected)
-	}
-	return corrected
-}
+// count the re-anchors a run can have taken and can only do that per window.
+const SlopeWarmUp = driftSmoothing + maxSkewSteps
 
 // placedOn records that a unit reached the output: the timeline its track now
 // continues from, and — for a video track — that this track was still placing
@@ -2449,13 +2246,18 @@ func (s *stage) lockedRate() lockedRate {
 // convenience: this track is receiving timestamps that do not agree with when
 // they arrived, which is exactly what a leg whose encoder restarted alone is
 // doing.
+//
+// Every unit goes through drop, Reporter or not, because a refusal is one of
+// the places the stage declines a unit and drop is where a declined unit's
+// parameter sets are kept for the track's next emitted one (#562). A restart
+// is exactly when a run carries a new epoch, and an out-of-band door states
+// it once per publish or session, so a refusal that discarded it would leave
+// the leg, once something releases it, packaged under the old encode's init.
 func (s *stage) refuse(run []api.MediaUnit) {
-	if s.options.Report == nil {
-		return
-	}
 	for _, unit := range run {
+		s.drop(unit)
 		trackGrid, known := s.tracks[unit.TrackID]
-		if !known {
+		if !known || s.options.Report == nil {
 			continue
 		}
 		gridTime := s.anchorFor(unit.TrackID).GridTime(s.grid, unit.PTS, trackGrid.Timescale)
@@ -2862,10 +2664,10 @@ func (s *stage) breakAnchor(
 	s.trackAnchors, s.intervalDrift = nil, nil
 	s.haveReferenceVideo, s.haveReferenceAudio = false, false
 
-	// And every track's clock-skew estimate, for the same reason: a window and a
-	// correction baseline are measured against the anchor they were taken under,
-	// and the snap offset the new anchor carries is a different constant. Kept,
-	// they would read the change of anchor as a frame of drift to pay for.
+	// And every track's clock-skew estimate, for the same reason: a window and
+	// its filter are measured against the anchor they were taken under, and the
+	// snap offset the new anchor carries is a different constant. Kept, they
+	// would read the change of anchor as a step of drift in the next slope.
 	s.skews = nil
 
 	// And the media the pacer was still holding for the old anchor goes with it.
@@ -2993,14 +2795,6 @@ func (s *stage) place(
 	}
 
 	s.observeSkew(unit, trackGrid)
-	correction := s.observeDrift(unit, segment, opens != noBoundary)
-	if correction == DriftDropped {
-		// The frame this track's fast source clock has run one frame ahead by.
-		// Through drop rather than off the end of the function: whatever epoch
-		// it carried is the encoder's and goes on to the next unit of the track.
-		s.drop(unit)
-		return false, true
-	}
 
 	placed := GridUnit{
 		Unit:         s.carry(unit),
@@ -3008,7 +2802,6 @@ func (s *stage) place(
 		Anchor:       anchor,
 		Segment:      segment,
 		GOP:          s.gopOf(unit.TrackID),
-		Pad:          correction == DriftPadded,
 		Boundary:     opens != noBoundary,
 		Reconfigures: opens == reconfigureBoundary,
 	}

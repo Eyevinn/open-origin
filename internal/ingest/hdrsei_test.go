@@ -236,7 +236,7 @@ func TestAnERTMPPublishLiftsItsHDRSEIIntoTheEpochsItOpens(t *testing.T) {
 			rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
 				{ID: videoTrack, Kind: demux.KindVideo},
 			})
-			go func() { _ = publishHDRCapture(t, rig.listener.Addr(), feed.units, vps, sps, pps) }()
+			go func() { _ = publishHDRCapture(t, rig.listener.Addr(), feed.units, vps, sps, pps, nil, false) }()
 
 			open, err := rig.open(t.Context())
 			if err != nil {
@@ -254,8 +254,13 @@ func TestAnERTMPPublishLiftsItsHDRSEIIntoTheEpochsItOpens(t *testing.T) {
 }
 
 // publishHDRCapture publishes access units as hvc1, in milliseconds from the
-// first one's decode time.
-func publishHDRCapture(t *testing.T, addr net.Addr, units []api.MediaUnit, vps, sps, pps []byte) error {
+// first one's decode time. A non-nil switched is the SPS restated in band from
+// unit 60 on, and the one the sequence header re-announced there carries; with
+// inBandOnly there is no re-announcement, which is how ffmpeg's RTMP muxer
+// sends a change (developer-guide §6, "A feeder must be able to produce the
+// change the lane names").
+func publishHDRCapture(t *testing.T, addr net.Addr, units []api.MediaUnit, vps, sps, pps, switched []byte,
+	inBandOnly bool) error {
 	t.Helper()
 	target, err := url.Parse("rtmp://" + addr.String() + "/live#the-key")
 	if err != nil {
@@ -281,9 +286,15 @@ func publishHDRCapture(t *testing.T, addr net.Addr, units []api.MediaUnit, vps, 
 			// The same sequence header again, as an encoder sends on a
 			// reconnect or a bitrate step: a second Writer over the same
 			// connection is one more VideoExSequenceStart (ertmpfloor_test.go).
-			writer = &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{track}}
-			if err := writer.Initialize(); err != nil {
-				return err
+			if switched != nil {
+				sps = switched
+			}
+			if !inBandOnly {
+				track = &gortmplib.Track{Codec: &codecs.H265{VPS: vps, SPS: sps, PPS: pps}}
+				writer = &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{track}}
+				if err := writer.Initialize(); err != nil {
+					return err
+				}
 			}
 		}
 		if err := writer.WriteH265(track, at(unit.PTS), at(unit.DTS), withSets(t, unit, vps, sps, pps)); err != nil {
@@ -304,7 +315,25 @@ func publishHDRCapture(t *testing.T, addr net.Addr, units []api.MediaUnit, vps, 
 // records.
 func TestACMAFIngestTrackLiftsItsHDRSEIIntoTheEpochsItOpens(t *testing.T) {
 	units, vps, sps, pps := hdrCapture(t)
-	header := func() []byte {
+	for name, each := range hdrFeeds(t, units) {
+		feedUnits := each.units
+		t.Run(name, func(t *testing.T) {
+			got := feed(t, &cmafTrack{id: videoTrack}, cmafHDRBody(t, feedUnits, vps, sps, pps, nil), epoch)
+			if len(got) != len(feedUnits) {
+				t.Fatalf("the track delivered %d units of %d", len(got), len(feedUnits))
+			}
+			assertTheTransportStreamsEpochs(t, "the CMAF-Ingest door", got,
+				transportStreamEpochs(t, feedUnits, vps, sps, pps), each.epochs)
+		})
+	}
+}
+
+// cmafHDRBody is what ffmpeg's dash muxer posts for units: an hvc1 header
+// holding the three sets, one fragment per sample, and the header again before
+// unit 60 — holding switched in place of sps when switched is non-nil.
+func cmafHDRBody(t *testing.T, units []api.MediaUnit, vps, sps, pps, switched []byte) []byte {
+	t.Helper()
+	header := func(sps []byte) []byte {
 		init := mp4.CreateEmptyInit()
 		trak := init.AddEmptyTrack(90000, "video", "und")
 		if err := trak.SetHEVCDescriptor("hvc1", [][]byte{vps}, [][]byte{sps}, [][]byte{pps}, nil, true); err != nil {
@@ -312,44 +341,166 @@ func TestACMAFIngestTrackLiftsItsHDRSEIIntoTheEpochsItOpens(t *testing.T) {
 		}
 		return encodeInit(t, init)
 	}
-	for name, each := range hdrFeeds(t, units) {
-		feedUnits := each.units
-		t.Run(name, func(t *testing.T) {
-			body := header()
-			base := feedUnits[0].DTS
-			for i, unit := range feedUnits {
-				if i == 60 {
-					body = append(body, header()...)
-				}
-				fragment, err := mp4.CreateFragment(uint32(i+1), 1)
-				if err != nil {
-					t.Fatal(err)
-				}
-				flags := nonSyncSample
-				if unit.RandomAccess {
-					flags = syncSample
-				}
-				fragment.AddFullSample(mp4.FullSample{
-					Sample: mp4.Sample{
-						Flags: flags, Dur: 3600, Size: uint32(len(unit.Payload)),
-						CompositionTimeOffset: int32(unit.PTS - unit.DTS),
-					},
-					DecodeTime: uint64(unit.DTS - base),
-					Data:       unit.Payload,
-				})
-				var out bytes.Buffer
-				if err := fragment.Encode(&out); err != nil {
-					t.Fatal(err)
-				}
-				body = append(body, out.Bytes()...)
+	body := header(sps)
+	base := units[0].DTS
+	for i, unit := range units {
+		if i == 60 {
+			if switched != nil {
+				sps = switched
 			}
+			body = append(body, header(sps)...)
+		}
+		fragment, err := mp4.CreateFragment(uint32(i+1), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		flags := nonSyncSample
+		if unit.RandomAccess {
+			flags = syncSample
+		}
+		fragment.AddFullSample(mp4.FullSample{
+			Sample: mp4.Sample{
+				Flags: flags, Dur: 3600, Size: uint32(len(unit.Payload)),
+				CompositionTimeOffset: int32(unit.PTS - unit.DTS),
+			},
+			DecodeTime: uint64(unit.DTS - base),
+			Data:       unit.Payload,
+		})
+		var out bytes.Buffer
+		if err := fragment.Encode(&out); err != nil {
+			t.Fatal(err)
+		}
+		body = append(body, out.Bytes()...)
+	}
+	return body
+}
 
-			got := feed(t, &cmafTrack{id: videoTrack}, body, epoch)
-			if len(got) != len(feedUnits) {
-				t.Fatalf("the track delivered %d units of %d", len(got), len(feedUnits))
+// #557: an encoder that switches its transfer mid-publish. The capture runs as
+// x265 wrote it to unit 60; there the door is handed a new decoder
+// configuration whose SPS is the capture's own with its colour description
+// rewritten, and from there on the access units carry no SEI 137 or 144 —
+// which is what an HDR10 encoder switched to SDR sends. The user's decision of
+// 2026-10-01: the carried records end when the new SPS names neither PQ nor
+// HLG, and carry forward when it names either.
+var hdrSwitches = []struct {
+	name                        string
+	primaries, transfer, matrix byte
+	carried                     bool
+}{
+	{"to SDR, transfer 1", 1, 1, 1, false},
+	{"to PQ at P3 primaries, transfer 16", 12, 16, 9, true},
+	{"to HLG, transfer 18", 9, 18, 9, true},
+}
+
+// recolouredSPS is the capture's SPS with the colour description at bit 253 —
+// colour_primaries, transfer_characteristics and matrix_coeffs, back to back —
+// rewritten and nothing else (internal/demux/es's recolour, which says how the
+// offset was found). The transfer is re-read here as the fixture guard.
+func recolouredSPS(t *testing.T, vps, sps, pps []byte, primaries, transfer, matrix byte) []byte {
+	t.Helper()
+	out := slices.Clone(sps)
+	colour := uint32(primaries)<<16 | uint32(transfer)<<8 | uint32(matrix)
+	for i := range 24 {
+		bit, pos := byte(colour>>(23-i))&1, 253+i
+		out[pos/8] = out[pos/8]&^(0x80>>(pos%8)) | bit<<(7-pos%8)
+	}
+	got, err := paramsets.VideoColour(api.ParamSets{Codec: api.CodecHEVC, Records: [][]byte{vps, out, pps}})
+	if err != nil || got.Transfer != uint16(transfer) || got.Primaries != uint16(primaries) {
+		t.Fatalf("the recoloured SPS reads as %+v (%v), want %d/%d/%d", got, err, primaries, transfer, matrix)
+	}
+	return out
+}
+
+// withoutHDRSEI is units with every NAL unit that carries SEI 137 or 144
+// dropped from unit from on.
+func withoutHDRSEI(t *testing.T, units []api.MediaUnit, from int) []api.MediaUnit {
+	t.Helper()
+	out := slices.Clone(units)
+	for i := from; i < len(out); i++ {
+		var payload []byte
+		for _, nalu := range splitSample(t, out[i].Payload) {
+			if mastering, light := paramsets.HDRSEIIn(api.CodecHEVC, nalu); mastering != nil || light != nil {
+				continue
 			}
-			assertTheTransportStreamsEpochs(t, "the CMAF-Ingest door", got,
-				transportStreamEpochs(t, feedUnits, vps, sps, pps), each.epochs)
+			payload = binary.BigEndian.AppendUint32(payload, uint32(len(nalu)))
+			payload = append(payload, nalu...)
+		}
+		out[i].Payload = payload
+	}
+	return out
+}
+
+// assertTheSwitch is the claim both doors are held to: one HDR10 epoch at unit
+// 0, then one more at unit at on the switched SPS, holding the HDR records
+// exactly when the switch is to PQ or HLG.
+func assertTheSwitch(t *testing.T, door string, got []api.MediaUnit, at int, switched []byte, carried bool) {
+	t.Helper()
+	opened := openedEpochs(got)
+	if len(opened) != 2 || opened[0].unit != 0 || opened[1].unit != at {
+		t.Fatalf("%s opened %v, want the HDR10 epoch at unit 0 and the switched one at unit %d", door, opened, at)
+	}
+	_, sps, _, err := paramsets.SplitHEVC(opened[1].sets.Records)
+	if err != nil || len(sps) != 1 || !bytes.Equal(sps[0], switched) {
+		t.Fatalf("%s's epoch at unit %d is not on the switched SPS (%v)", door, at, err)
+	}
+	hdr, err := paramsets.HDRMetadata(*opened[1].sets)
+	if err != nil {
+		t.Fatalf("%s's switched epoch's HDR records do not read: %v", door, err)
+	}
+	if has := hdr != nil && hdr.Mastering != nil && hdr.LightLevel != nil; has != carried {
+		t.Errorf("%s's switched epoch is %v, want the mdcv and clli carried = %t; an SDR init that "+
+			"keeps them is tone-mapped as HDR10 by a display that honours them", door, opened[1], carried)
+	}
+}
+
+// TestAnERTMPPublishThatLeavesHDRWithdrawsTheHDRRecords drives the
+// switch through the door's two ways of hearing of a new SPS: a mid-publish
+// VideoExSequenceStart at unit 60 (onSequenceStart), and the in-band sets on
+// the next IRAP, unit 100, with no re-announcement (onVideo), which is the one
+// ffmpeg's RTMP muxer gives.
+func TestAnERTMPPublishThatLeavesHDRWithdrawsTheHDRRecords(t *testing.T) {
+	units, vps, sps, pps := hdrCapture(t)
+	stripped := withoutHDRSEI(t, units, 60)
+	for _, carriage := range []struct {
+		name       string
+		inBandOnly bool
+		at         int
+	}{
+		{"by a sequence header", false, 60},
+		{"in band only", true, 100},
+	} {
+		for _, each := range hdrSwitches {
+			t.Run(carriage.name+"/"+each.name, func(t *testing.T) {
+				switched := recolouredSPS(t, vps, sps, pps, each.primaries, each.transfer, each.matrix)
+				rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
+					{ID: videoTrack, Kind: demux.KindVideo},
+				})
+				go func() {
+					_ = publishHDRCapture(t, rig.listener.Addr(), stripped, vps, sps, pps, switched, carriage.inBandOnly)
+				}()
+
+				open, err := rig.open(t.Context())
+				if err != nil {
+					t.Fatalf("awaiting the publish: %v", err)
+				}
+				defer func() { _ = open.close() }()
+				assertTheSwitch(t, "the eRTMP door", drainERTMP(t, open, 110)[:110], carriage.at, switched, each.carried)
+			})
+		}
+	}
+}
+
+// TestACMAFHeaderThatLeavesHDRWithdrawsTheHDRRecords is the same switch over
+// the other door, by a second CMAF header before unit 60. Before the fix a new
+// header reset the track's sets and not its HDR records (cmafTrack.header).
+func TestACMAFHeaderThatLeavesHDRWithdrawsTheHDRRecords(t *testing.T) {
+	units, vps, sps, pps := hdrCapture(t)
+	stripped := withoutHDRSEI(t, units, 60)
+	for _, each := range hdrSwitches {
+		t.Run(each.name, func(t *testing.T) {
+			switched := recolouredSPS(t, vps, sps, pps, each.primaries, each.transfer, each.matrix)
+			got := feed(t, &cmafTrack{id: videoTrack}, cmafHDRBody(t, stripped, vps, sps, pps, switched), epoch)
+			assertTheSwitch(t, "the CMAF-Ingest door", got, 60, switched, each.carried)
 		})
 	}
 }

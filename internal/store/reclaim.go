@@ -262,7 +262,7 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 
 	// The channels whose committed media may stay, by the directory name
 	// packPath wrote it under. Configured *and* evictable, which is the same
-	// gridFor gate Put and Get already stand behind rather than a second,
+	// evictable gate gridFor puts Put and Get behind rather than a second,
 	// looser reading of "configured": a channel with no window or no d is one
 	// this tier declines to spill for and declines to read back, so keeping its
 	// packs would keep bytes against the quota that Get answers ErrNotFound for
@@ -271,7 +271,7 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 	// reason — nothing will run to claim them.
 	live := make(map[string]struct{}, len(configured))
 	for _, id := range configured {
-		if _, spilling := s.gridFor(id); !spilling {
+		if !s.retention(id).evictable() {
 			continue
 		}
 		live[pathComponent(string(id))] = struct{}{}

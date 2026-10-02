@@ -687,6 +687,19 @@ func TestAPeerTheAllowlistDoesNotNameIsRefusedInAccept(t *testing.T) {
 		{[]string{"10.0.0.4:9000"}, "10.0.0.4:51234", true},
 		{[]string{"10.0.0.4"}, "10.0.0.5:51234", false},
 		{[]string{"10.0.0.4", "10.0.0.5"}, "10.0.0.5:1", true},
+		// Parsed, not compared as strings (#513): one address written two
+		// ways is one address, and an IPv4 peer is the same peer spelt
+		// IPv4-in-IPv6 on either side.
+		{[]string{"2001:DB8::1"}, "[2001:db8::1]:5000", true},
+		{[]string{"[2001:db8::1]"}, "[2001:db8::1]:5000", true},
+		{[]string{"[2001:db8::1]:9000"}, "[2001:db8::1]:5000", true},
+		{[]string{"::ffff:10.0.0.1"}, "10.0.0.1:5000", true},
+		{[]string{"10.0.0.1"}, "[::ffff:10.0.0.1]:5000", true},
+		{[]string{"2001:db8::1"}, "[2001:db8::2]:5000", false},
+		// Exact addresses only: the loader refuses these, and here they match
+		// nothing rather than a prefix's worth of peers.
+		{[]string{"10.0.0.0/24"}, "10.0.0.4:5000", false},
+		{[]string{"localhost"}, "127.0.0.1:5000", false},
 	} {
 		if got := allowsPeer(each.allow, each.peer); got != each.want {
 			t.Errorf("allowsPeer(%v, %q) = %v, want %v", each.allow, each.peer, got, each.want)

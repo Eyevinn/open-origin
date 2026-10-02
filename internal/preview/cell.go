@@ -17,7 +17,9 @@ import (
 // is never decoded again" needs an identity for an access unit, and comparing
 // payloads would mean hashing a hundred kilobytes on every request to answer a
 // question a counter answers exactly. It is per cell and starts at one, so zero
-// is "no decode has ever been attempted here" rather than a real access unit.
+// is "no decode has ever been attempted here" rather than a real access unit —
+// or, for a cell built after a channel was forgotten, one past the highest Seq
+// the table's forgotten cells reached (Cells.Forget says why).
 //
 // Everything in it is owned by the cell. The bytes are cloned on the way in
 // because the cell outlives the unit that carried them by up to a cadence period,
@@ -102,6 +104,13 @@ func cloneRecords(records [][]byte) [][]byte {
 type Cells struct {
 	mu    sync.RWMutex
 	cells map[api.ChannelID]*Cell
+
+	// floor is the highest Seq any forgotten cell had reached, and every cell
+	// built afterwards counts on from it. The decoder remembers the Seq it last
+	// tried per channel id, so a channel removed and re-added must not hand it
+	// a Seq it has seen: it would serve the removed channel's picture for the
+	// new channel's first IDR (#572).
+	floor uint64
 }
 
 // NewCells returns an empty table.
@@ -123,8 +132,26 @@ func (c *Cells) For(channel api.ChannelID) *Cell {
 		return cell
 	}
 	cell := &Cell{}
+	cell.seq.Store(c.floor)
 	c.cells[channel] = cell
 	return cell
+}
+
+// Forget drops a channel's cell, so a channel the hub removed serves no picture
+// and one re-added under the same id serves none until its own first IDR. It is
+// the composition root's call, for each channel a reapply takes down without
+// rebuilding (hub.Options.Forget, #572); a restart keeps its cell, as Latest
+// says. A sink still holding the old cell writes into a cell nothing reads.
+func (c *Cells) Forget(channel api.ChannelID) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cell, known := c.cells[channel]; known {
+		c.floor = max(c.floor, cell.seq.Load())
+		delete(c.cells, channel)
+	}
 }
 
 // Latest is the reader's call: the channel's newest access unit, or nil when the

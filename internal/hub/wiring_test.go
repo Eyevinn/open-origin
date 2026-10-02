@@ -53,6 +53,8 @@ var deliberatelyZero = map[string]string{
 	"Hub.order": "a nil slice is \"no channel has been admitted\", and order is the admission " +
 		"order itself — installChannel appends to it. A hub built with an order would name " +
 		"channels the map beside it does not hold, which is what /api/streams iterates.",
+	"Hub.closed": "false is \"Stop has not run\", which a hub that has not started has not. Stop " +
+		"sets it, under mu, and nothing clears it (#573).",
 
 	// --- Channel (channel.go) ------------------------------------------------
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
+	"github.com/Eyevinn/fluxpackr/internal/paramsets"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -597,6 +598,101 @@ var (
 	avcSEIHeader  = []byte{0x06}
 	hevcSEIHeader = []byte{0x4E, 0x01}
 )
+
+// recolour returns sps with its colour description — colour_primaries,
+// transfer_characteristics and matrix_coeffs, three u(8) fields back to back
+// from bit offset at — rewritten, and nothing else: an encoder that switched
+// its transfer and kept every other field. The offsets the callers pass were
+// found by searching each SPS for its own triple and checked by re-reading it
+// through internal/paramsets (dimensions, sampling and range unchanged); the
+// tests re-assert the transfer they rely on.
+func recolour(sps []byte, at int, primaries, transfer, matrix byte) []byte {
+	out := append([]byte{}, sps...)
+	colour := uint32(primaries)<<16 | uint32(transfer)<<8 | uint32(matrix)
+	for i := range 24 {
+		bit, pos := byte(colour>>(23-i))&1, at+i
+		out[pos/8] = out[pos/8]&^(0x80>>(pos%8)) | bit<<(7-pos%8)
+	}
+	return out
+}
+
+// bt709AVCSPS and its PPS are x264's BT.709 full-range pair, internal/paramsets'
+// testBT709SPS under the command its comment records. Its colour description
+// starts at bit 77.
+var (
+	bt709AVCSPS = []byte{
+		0x67, 0x42, 0xC0, 0x0D, 0xDA, 0x05, 0x07, 0xEC, 0x05, 0xB8, 0x08, 0x08,
+		0x0A, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x64, 0x1E,
+		0x28, 0x55, 0x40,
+	}
+	bt709AVCPPS = []byte{0x68, 0xCE, 0x0F, 0xC8}
+)
+
+func colourAVCSPS(primaries, transfer, matrix byte) []byte {
+	return recolour(bt709AVCSPS, 77, primaries, transfer, matrix)
+}
+
+// assertTransfer is the fixture guard: the SPS a row is about names the
+// transfer the row says it does.
+func assertTransfer(t *testing.T, sets api.ParamSets, want uint16) {
+	t.Helper()
+	colour, err := paramsets.VideoColour(sets)
+	if err != nil || colour.Transfer != want {
+		t.Fatalf("the fixture SPS reads as %+v (%v), want transfer %d", colour, err, want)
+	}
+}
+
+// TestANewAVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is #557's AVC half, the
+// user's decision of 2026-10-01: an HDR10 epoch, then a new SPS and no SEI. The
+// carried mdcv and clli are dropped when the new SPS names neither PQ nor HLG,
+// and kept when it names either. Before the fix every row carried them, so an
+// HDR10-to-SDR switch wrote the old mastering display into the SDR init.
+func TestANewAVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords(t *testing.T) {
+	pq := colourAVCSPS(9, 16, 9)
+	carried := [][]byte{seiNALU(avcSEIHeader, mastering137), seiNALU(avcSEIHeader, light144)}
+	for name, tc := range map[string]struct {
+		next     []byte   // the new SPS
+		transfer uint16   // what it names, guarded
+		sei      [][]byte // what the new access unit itself carries
+		want     [][]byte // the HDR records the new epoch holds
+	}{
+		"SDR, transfer 1":                 {next: colourAVCSPS(1, 1, 1), transfer: 1, want: nil},
+		"an SPS that states no colour":    {next: sps, transfer: 2, want: nil},
+		"PQ at P3 primaries, transfer 16": {next: colourAVCSPS(12, 16, 9), transfer: 16, want: carried},
+		"HLG, transfer 18":                {next: colourAVCSPS(9, 18, 9), transfer: 18, want: carried},
+		"SDR with its own content light": {next: colourAVCSPS(1, 1, 1), transfer: 1,
+			sei: [][]byte{light144}, want: carried[1:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertTransfer(t, api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{pq, bt709AVCPPS}}, 16)
+			assertTransfer(t, api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{tc.next, bt709AVCPPS}}, tc.transfer)
+			parser := NewAVC(1 << 20)
+			var units []api.MediaUnit
+			first, err := parser.Parse(videoFrame(annexB(aud, pq, bt709AVCPPS,
+				seiNALU(avcSEIHeader, mastering137, light144), idr)), &units)
+			if err != nil || first == nil || len(first.Records) != 4 {
+				t.Fatalf("the HDR10 access unit opened %+v (%v), want its two sets and two HDR records", first, err)
+			}
+			nalus := [][]byte{aud, tc.next, bt709AVCPPS}
+			if tc.sei != nil {
+				nalus = append(nalus, seiNALU(avcSEIHeader, tc.sei...))
+			}
+			second, err := parser.Parse(videoFrame(annexB(append(nalus, idr)...)), &units)
+			if err != nil || second == nil {
+				t.Fatalf("the new SPS opened %+v (%v), want a new epoch", second, err)
+			}
+			got := second.Records[2:]
+			if len(got) != len(tc.want) {
+				t.Fatalf("the new epoch holds %d HDR records, want %d", len(got), len(tc.want))
+			}
+			for i := range tc.want {
+				if !bytes.Equal(got[i], tc.want[i]) {
+					t.Errorf("HDR record %d is\n %x\nwant\n %x", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
 
 func TestTheAVCHDRSEIBecomesRecordsAndStillTravelsInTheSample(t *testing.T) {
 	parser := NewAVC(1 << 20)

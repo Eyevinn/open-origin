@@ -102,6 +102,9 @@ var ErrRecordCorrupt = errors.New("store: the resumption record does not decode"
 // is fixed at construction and this writes one file beside the layout, so there
 // is nothing here that s.mu — which owns this tier's books — protects.
 func (s *Spill) RecordConfiguration(channel api.ChannelID, opened api.ConfigurationOpened) error {
+	// The grid first and whatever the volume does next: the packs this
+	// Configuration cuts are cut on it, write or no write of the record.
+	s.grids.record(channel, opened)
 	eventType, payload, err := api.MarshalEvent(opened)
 	if err != nil {
 		return fmt.Errorf("store: encoding %s's resumption record: %w", channel, err)

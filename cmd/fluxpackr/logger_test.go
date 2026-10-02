@@ -35,7 +35,7 @@ func TestTheLoggingBlockShapesTheNodesLogger(t *testing.T) {
 						t.Fatalf("loading %s: %v", document, err)
 					}
 					var out bytes.Buffer
-					logger := newLogger(cfg.Logging, &out)
+					logger, _ := newLogger(cfg.Logging, &out)
 
 					for _, name := range levels {
 						var l slog.Level

@@ -661,7 +661,6 @@ type recordingReporter struct {
 	clockSkew    map[api.TrackID]time.Duration
 	skewPPM      map[api.TrackID]float64
 	skewRestarts map[api.TrackID]int
-	corrections  map[api.TrackID]map[DriftDirection]int
 	avDrift      time.Duration
 
 	// skewSeries is every value the seconds gauge took, in order, where
@@ -714,16 +713,6 @@ func (r *recordingReporter) SkewWindowRestarted(track api.TrackID) {
 		r.skewRestarts = map[api.TrackID]int{}
 	}
 	r.skewRestarts[track]++
-}
-
-func (r *recordingReporter) DriftCorrected(track api.TrackID, direction DriftDirection) {
-	if r.corrections == nil {
-		r.corrections = map[api.TrackID]map[DriftDirection]int{}
-	}
-	if r.corrections[track] == nil {
-		r.corrections[track] = map[DriftDirection]int{}
-	}
-	r.corrections[track][direction]++
 }
 
 func (r *recordingReporter) AVDrift(drift time.Duration) { r.avDrift = drift }

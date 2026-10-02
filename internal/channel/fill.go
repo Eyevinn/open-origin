@@ -2,6 +2,7 @@ package channel
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/packager"
@@ -102,8 +103,8 @@ import (
 
 // slateState is everything GEN-4 keeps between ticks.
 type slateState struct {
-	// fills is the open fill per track: where its slate resumes and where it
-	// began. Absent means the track is on its ingest.
+	// fills is the open fill per track: where its slate resumes. Absent means
+	// the track is on its ingest.
 	fills map[api.TrackID]*slateFill
 
 	// produced is the highest grid position the *ingest* reached for each
@@ -146,19 +147,20 @@ type slateState struct {
 	// instant FillerClosed names.
 	open    bool
 	through int64
+
+	// from is the position the open span began at, which every track's
+	// overlay clock counts from (#563): the same instant FillerOpened names
+	// and a read regenerates the span from, so a late-starting track's live
+	// slate and its regenerated slate are one picture. named is the tracks the
+	// open span's rows have put on the generator (#566).
+	from  int64
+	named map[api.TrackID]bool
 }
 
 // slateFill is one track's open fill.
 type slateFill struct {
 	// next is the grid position its slate resumes at.
 	next int64
-
-	// first is the position it started at, which is what the overlay clock
-	// counts from. The clock is therefore a function of two grid positions and
-	// of nothing else — no clock reading enters it — which is what lets the
-	// same span be regenerated on read (AD-3, ARC-3) and what makes two nodes
-	// filling one position produce the same bytes (HA-4).
-	first int64
 }
 
 func newSlateState() slateState {
@@ -168,6 +170,7 @@ func newSlateState() slateState {
 		generated: map[api.TrackID]int64{},
 		fillable:  map[api.TrackID]bool{},
 		covered:   map[api.TrackID]bool{},
+		named:     map[api.TrackID]bool{},
 	}
 }
 
@@ -230,7 +233,7 @@ func (s *Sink) holdFillerSpan(now time.Time) error {
 		return nil
 	}
 	at := max(edge+1, s.current.handover)
-	if err := s.openFillerSpan(at); err != nil {
+	if err := s.openFillerSpan(at, s.awaitingTracks("")); err != nil {
 		return err
 	}
 	s.slate.through = at
@@ -372,7 +375,7 @@ func (s *Sink) fillTrack(track trackSpec, edge int64) error {
 	open, filling := s.slate.fills[track.id]
 	if !filling {
 		from := s.fillFrom(track.id, edge)
-		open = &slateFill{next: from, first: from}
+		open = &slateFill{next: from}
 		s.slate.fills[track.id] = open
 	}
 	return s.fillOpen(track, open, edge)
@@ -433,7 +436,7 @@ func (s *Sink) fillOpen(track trackSpec, open *slateFill, edge int64) error {
 		units, err := s.options.Slate.Generate(target, api.SlateSpan{
 			FirstSegment: open.next,
 			Segments:     1,
-			Elapsed:      s.elapsed(open.first, open.next),
+			Elapsed:      s.elapsed(open.next),
 		})
 		if err != nil {
 			// Categorical, per api.ErrUnsupportedCodec's contract: nothing
@@ -473,7 +476,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 		return nil
 	}
 
-	if err := s.openFillerSpan(segment); err != nil {
+	if err := s.openFillerSpan(segment, s.awaitingTracks(units[0].TrackID)); err != nil {
 		return err
 	}
 	// Before the first byte reaches the store, because by the time the packager
@@ -600,11 +603,47 @@ func (s *Sink) fillBacklog() int64 {
 }
 
 // elapsed is what the overlay clock reads at a position: the wall-clock span
-// between the position the fill started at and this one, taken off the grid
+// between the position the filler span began at and this one, taken off the grid
 // rather than off any clock (AD-3).
-func (s *Sink) elapsed(first, at int64) time.Duration {
+//
+// The span's start and not the track's own fill start, for every track (#563).
+// A read regenerates a position from FillerOpened's From (internal/output's
+// filler.go), and a track whose fill started a position or more after the span
+// opened — one input of several going after another (#349) — would otherwise
+// burn a different clock into the same URL live than on read, which ARC-3's
+// byte identity rules out. It is also what an operator reads off the overlay:
+// how long the channel has been on slate. The clock is a function of two grid
+// positions and nothing else, which is what makes two nodes filling one
+// position produce the same bytes (HA-4).
+//
+// A span not yet open is opened at this position by the delivery that follows,
+// so it reads zero; so does a position under the span's start, which a track
+// that was behind the others can fill and no read regenerates.
+func (s *Sink) elapsed(at int64) time.Duration {
+	if !s.slate.open || at <= s.slate.from {
+		return 0
+	}
 	grid := s.current.grid.Config()
-	return timing.InstantOfSegment(grid, at).Sub(timing.InstantOfSegment(grid, first))
+	return timing.InstantOfSegment(grid, at).Sub(timing.InstantOfSegment(grid, s.slate.from))
+}
+
+// awaitingTracks is the tracks a filler row names: track, the one about to be
+// filled, and every other track the generator stands in for with nothing
+// arriving on it — awaitingFill's set. A track still flowing in its hysteresis
+// tail is not dead air and is left out, so a read does not regenerate its
+// positions as slate. Sorted, so two nodes write the same row (HA-4).
+func (s *Sink) awaitingTracks(track api.TrackID) []api.TrackID {
+	var tracks []api.TrackID
+	if track != "" {
+		tracks = append(tracks, track)
+	}
+	for id, covered := range s.slate.covered {
+		if covered && id != track && s.slate.fillable[id] && !s.detector.flowing(id) {
+			tracks = append(tracks, id)
+		}
+	}
+	slices.Sort(tracks)
+	return tracks
 }
 
 // slateTarget is one track's Configuration as api.SlateTarget states it: the
@@ -661,20 +700,36 @@ func (s *Sink) adoptFills() {
 }
 
 // openFillerSpan records the span beginning, once, at the first position the
-// generator actually filled, or where holdFillerSpan expects it to.
+// generator actually filled, or where holdFillerSpan expects it to, naming the
+// tracks it fills.
 //
 // At the position and not at the tick that decided it: FillerOpened's instant is
 // a grid boundary, so a view service replaying the log knows which positions to
 // regenerate rather than which millisecond a poll ran at (ARC-3).
-func (s *Sink) openFillerSpan(segment int64) error {
-	if s.slate.open {
+//
+// On an open span it records a track joining it — partial loss becoming whole
+// loss — as a further row naming only the tracks no row has named yet, at the
+// position they joined at (#566). The span's start does not move: the reader
+// adds those tracks to the span the first row opened, and the overlay clock
+// keeps counting from it (elapsed).
+func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
+	if !s.slate.open {
+		clear(s.slate.named)
+	}
+	joined := slices.DeleteFunc(tracks, func(track api.TrackID) bool { return s.slate.named[track] })
+	if s.slate.open && len(joined) == 0 {
 		return nil
 	}
-	err := s.current.writer.PublishFiller(true, timing.InstantOfSegment(s.current.grid.Config(), segment))
+	err := s.current.writer.PublishFiller(true, timing.InstantOfSegment(s.current.grid.Config(), segment), joined...)
 	if err != nil {
 		return err
 	}
-	s.slate.open = true
+	if !s.slate.open {
+		s.slate.open, s.slate.from = true, segment
+	}
+	for _, track := range joined {
+		s.slate.named[track] = true
+	}
 	return nil
 }
 

@@ -4,6 +4,8 @@ package live
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -264,5 +266,80 @@ func TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing(t *testing.T) {
 	// nothing about a body).
 	if log := processText(h.node); strings.Contains(log, "credential") {
 		t.Fatalf("the node's log mentions a credential on a door in mode none:\n%s", log)
+	}
+}
+
+// TestASegmentPostOverTheFragmentBudgetIsPackaged is #553 on a real socket:
+// §6.2 item 3's one POST per segment, the segment sent as three CMAF chunks
+// each padded to over 6 MiB, so every POST declares a Content-Length past the
+// 16 MiB per-fragment budget while every fragment in it is inside the budget.
+// The door used to refuse each such POST on its declared length before a body
+// byte, and the channel never went live. The padding is mdat bytes no sample
+// references, so what is packaged is the fixture.
+func TestASegmentPostOverTheFragmentBudgetIsPackaged(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "cmaf-ingest")
+
+	const refusalKey = `fluxpackr_ingest_refusals_total{reason="fragment-too-large",transport="cmaf-ingest"}`
+	h.startCMAFIngestFeed("-shape", "per-fragment", "-per-post", "3", "-pad-bytes", fmt.Sprint(6<<20))
+
+	segmentPost := regexp.MustCompile(`track stream0: a POST of 3 fragments and (\d+) bytes was answered 200`)
+	h.WaitFor(30*time.Second, "the poster to name a segment POST over the budget answered 200",
+		func() (bool, string, error) {
+			log := processText(h.feed)
+			match := segmentPost.FindStringSubmatch(log)
+			if match == nil {
+				return false, log, nil
+			}
+			size, err := strconv.Atoi(match[1])
+			if err != nil || size <= 16<<20 {
+				return false, log, fmt.Errorf("the segment POST was %s bytes, not over 16 MiB", match[1])
+			}
+			return true, match[0], nil
+		})
+	waitForLive(t, h, "stream0", "stream1")
+
+	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="stream0"}`
+	produced, _, _, _ := h.metric(producedKey)
+	h.WaitFor(40*time.Second, "the channel to keep packaging the segment POSTs",
+		func() (bool, string, error) {
+			got, _, _, err := h.metric(producedKey)
+			return got > produced, fmt.Sprintf("produced=%.0f->%.0f", produced, got), err
+		})
+	if refused, _, _, _ := h.metric(refusalKey); refused != 0 {
+		t.Errorf("%s = %.0f, want 0: no fragment the poster sent was over the budget", refusalKey, refused)
+	}
+}
+
+// TestAnInheritedChannelFedAtANon90kVideoTimescaleIsPackaged is #551 on a real
+// socket: the inherited anchor fed with the fixture's 25 fps video counted at
+// mdhd 12800, the timescale ffmpeg's mp4 muxer writes for it. The door's grid
+// was computed in that timescale and checked against 90 kHz ticks, so seven of
+// every eight on-grid fragments were refused off-grid and the channel never
+// had video. Every fragment here is on the grid, so none may be refused.
+func TestAnInheritedChannelFedAtANon90kVideoTimescaleIsPackaged(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "cmaf-ingest-anchored")
+
+	const refusalKey = `fluxpackr_ingest_refusals_total{reason="off-grid",transport="cmaf-ingest"}`
+	h.startCMAFIngestFeed("-wallclock", "-video-timescale", "12800")
+	h.WaitFor(10*time.Second, "the poster to retime the video track to 12800",
+		func() (bool, string, error) {
+			log := processText(h.feed)
+			return strings.Contains(log, "track stream0 retimed from mdhd timescale 90000 to 12800"), log, nil
+		})
+
+	waitForLiveChannel(t, h, identityChannel, identityTracks...)
+	assertAnchorIsDeterministic(t, "the", h)
+
+	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="stream0"}`
+	produced, _, _, _ := h.metric(producedKey)
+	h.WaitFor(40*time.Second, "the channel to keep packaging video",
+		func() (bool, string, error) {
+			got, _, _, err := h.metric(producedKey)
+			return got > produced+2, fmt.Sprintf("produced=%.0f->%.0f", produced, got), err
+		})
+	if refused, _, _, _ := h.metric(refusalKey); refused != 0 {
+		t.Errorf("%s = %.0f, want 0: every fragment the poster sent is on the grid", refusalKey, refused)
 	}
 }

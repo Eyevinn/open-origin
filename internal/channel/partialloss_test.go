@@ -45,6 +45,7 @@ func TestOneInputsSourceLostFillsOnlyThatInputsTracks(t *testing.T) {
 		Kind:   api.SourceLost,
 		At:     run.clock.Now(),
 		Detail: "srt://ladder/a",
+		Input:  "a",
 		Err:    &ingest.InputLost{Input: "a", Err: io.EOF},
 	}
 	var video []fixtureUnit

@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -365,9 +367,9 @@ const (
 
 	// RefusedFragmentTooLarge is a fragment over the per-fragment byte budget,
 	// however it got there: an mdat bigger than the whole budget, boxes that
-	// together outgrow what the budget has left, or a declared Content-Length
-	// over it. This is AD-9's bound, and it is one reason across all three
-	// shapes because it is the one an operator can act on — the fragment this
+	// together outgrow what the budget has left, or bytes read past it. A
+	// request's declared Content-Length is not one of them (#553). This is
+	// AD-9's bound, and it is one reason across all three shapes because it is the one an operator can act on — the fragment this
 	// encoder is sending is bigger than this door accepts.
 	RefusedFragmentTooLarge = "fragment-too-large"
 
@@ -541,6 +543,11 @@ type ingestRoute struct {
 	// session is what a POST on this route delivers into. It is nil only in a
 	// test of the path decision, which needs no session to reach a refusal.
 	session *cmafSession
+
+	// owner is the context of the branch that attached the route. Once it has
+	// ended, the route belongs to a stopped channel whose session has not
+	// detached yet, and attach lets a successor take it (#556).
+	owner context.Context
 }
 
 // normaliseIngestPath is the one spelling of a path this door compares.
@@ -1021,6 +1028,7 @@ const maxSamplesPerFragment = 4096
 // second or more of it.
 type budgetReader struct {
 	from      io.Reader
+	budget    int64 // the per-fragment budget in force, which the refusal names
 	remaining int64
 	deliver   func(int) error
 
@@ -1044,7 +1052,7 @@ type budgetReader struct {
 func (r *budgetReader) Read(p []byte) (int, error) {
 	if r.remaining <= 0 {
 		return 0, refuse(RefusedFragmentTooLarge,
-			"the fragment in progress reached the %d-byte budget", defaultFragmentBudget)
+			"the fragment in progress reached the %d-byte budget", r.budget)
 	}
 	if int64(len(p)) > r.remaining {
 		p = p[:r.remaining]
@@ -1058,7 +1066,11 @@ func (r *budgetReader) Read(p []byte) (int, error) {
 	if n > 0 && r.deliver != nil {
 		if refused := r.deliver(n); refused != nil {
 			// The limiter has already counted this one under its own reason.
-			return n, &errIngestRefused{reason: RefusedBytes, detail: refused.Error(), counted: true}
+			// Zero bytes and not n: io.ReadFull, which mp4ff reads a header
+			// with, drops an error that comes back with a full buffer, so a
+			// refused read that filled it handed its bytes to the parser and
+			// was counted again at every read after it (#492).
+			return 0, &errIngestRefused{reason: RefusedBytes, detail: refused.Error(), counted: true}
 		}
 	}
 	return n, err
@@ -1322,7 +1334,7 @@ type ingestItem struct {
 func readIngestBoxes(
 	body io.Reader, budget int64, deliver func(int) error, onItem func(ingestItem) error,
 ) error {
-	reader := &budgetReader{from: body, remaining: budget, deliver: deliver}
+	reader := &budgetReader{from: body, budget: budget, remaining: budget, deliver: deliver}
 
 	var (
 		moof *mp4.MoofBox
@@ -1450,14 +1462,23 @@ const deliveredTimescale = timing.MPEG2TSTimescale
 // produces (the position there is tfdt / d, so only a tfdt counted from the
 // grid's own origin puts a channel at the live edge), and that is ~1.6e14 ticks
 // at 90 kHz today. The one-line value × to form overflows an int64 at 48 kHz
-// audio inside the next decade and at 240000 immediately. Splitting keeps every
-// intermediate far inside an int64 and is exactly as exact: the remainder is
-// below `from` by construction, so the residue test is the same test.
+// audio inside the next decade and at 240000 immediately. Splitting is exactly
+// as exact: the remainder is below `from` by construction, so the residue test
+// is the same test, and remainder × to stays below 2^32 × to.
+//
+// **What splitting does not bound is quotient × to** (#555), which grows with
+// to/from: a value at maxIngestTicks from a 25 Hz track is 2^52 × 3600 ticks of
+// 90 kHz, past an int64. A result that cannot be held is therefore returned as
+// math.MaxInt64 and inexact rather than wrapped negative, and the caller's
+// bound on the converted value (maxIngestTicks) refuses it.
 func rescaleTicks(value, from, to int64) (int64, bool) {
 	if from == to {
 		return value, true
 	}
 	quotient, remainder := value/from, value%from
+	if quotient > (math.MaxInt64-to)/to {
+		return math.MaxInt64, false
+	}
 	scaled := remainder * to
 	return quotient*to + scaled/from, scaled%from == 0
 }
@@ -1532,8 +1553,14 @@ func (t *cmafTrack) wallclock(base int64, arrival time.Time) error {
 // the Unix epoch, so an encoder that puts a channel at the live edge counts from
 // that origin too and is at 2^47 ticks today — refused outright by the old
 // bound. The second half is now rescaleTicks' own business, which divides before
-// it multiplies, so this bound is about what a decode time can *mean* rather
-// than about what an intermediate product can hold.
+// it multiplies and saturates a product it cannot hold, so this bound is about
+// what a decode time can *mean* rather than about what an intermediate product
+// can hold.
+//
+// It is a count of *delivered* ticks, 90 kHz, and it is applied to the tfdt
+// after conversion (#555). Applied to the encoder's own number it held only for
+// a timescale near 90000: from a 25 Hz track a tfdt inside 2^52 converts to
+// 3600 times that, and the conversion wrapped an int64 negative.
 const maxIngestTicks = int64(1) << 52
 
 // cmafTrack is one track's state across the POSTs that carry it: what its CMAF
@@ -1937,6 +1964,10 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 	if t.sets != nil && sameParamSets(t.sets, sets) {
 		return false, labl, nil
 	}
+	// The HDR SEI in force ends here when the new SPS is not HDR (#557); the
+	// first sample after this header is observed after it, so its own SEI
+	// still joins the epoch.
+	t.hdr.renew(sets, t.sets)
 	t.sets, t.announced = sets, false
 	return true, labl, nil
 }
@@ -2016,11 +2047,16 @@ func (t *cmafTrack) units(
 		// a nil dereference one call down.
 		return 0, refuse(RefusedFragmentMalformed, "a fragment carries no tfdt or no tfhd")
 	}
+	// The bound is on the delivered value and not on the encoder's (#555): a
+	// raw tfdt inside 2^52 of a 25 Hz track is 3600 times that in 90 kHz.
 	base := int64(fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime())
-	if base > maxIngestTicks || base < 0 {
+	if delivered, _ := rescaleTicks(base, t.timescale, deliveredTimescale); base < 0 ||
+		delivered > maxIngestTicks {
 		return 0, refuse(RefusedFragmentMalformed,
-			"a fragment declares a baseMediaDecodeTime of %d, past the %d this receiver counts to",
-			fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime(), maxIngestTicks)
+			"a fragment declares a baseMediaDecodeTime of %d at timescale %d, past the %d "+
+				"ticks of %d Hz this receiver counts to",
+			fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime(), t.timescale, maxIngestTicks,
+			deliveredTimescale)
 	}
 
 	// **The first fragment of a session, on a channel that inherits its
@@ -2408,7 +2444,17 @@ func (d *CMAFIngestDoor) Close() error {
 // loader's, holding for whatever reaches attach whether or not a document check
 // ran first. It refuses at bind rather than letting a fragment reach either of
 // two inputs.
-func (d *CMAFIngestDoor) attach(b *branch, prefix string) (*cmafSession, error) {
+//
+// A route whose owner's context has ended is the one exception, and it is the
+// SRT door's #495 rule on this door (#556). The hub cancels a channel whose
+// drain overran and starts its successor without waiting, while the old
+// session detaches on its own branch's goroutine, so a restarted channel's
+// branch can arrive first. The predecessor can never deliver again, so its
+// route is dropped and the successor takes the prefix. detach matches on the
+// session, so the predecessor's late Close then finds no route of its own and
+// leaves the successor's in place, with no rebinding mark. A route whose owner
+// is still running stays refused.
+func (d *CMAFIngestDoor) attach(ctx context.Context, b *branch, prefix string) (*cmafSession, error) {
 	tracks := make(map[string]api.TrackID, len(b.input.Tracks))
 	for _, track := range b.input.Tracks {
 		tracks[string(track.ID)] = track.ID
@@ -2430,14 +2476,20 @@ func (d *CMAFIngestDoor) attach(b *branch, prefix string) (*cmafSession, error) 
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for i := range d.routes {
-		held := d.routes[i].Prefix
-		if held == prefix || strings.HasPrefix(prefix, held+"/") || strings.HasPrefix(held, prefix+"/") {
+	overlaps := func(held string) bool {
+		return held == prefix || strings.HasPrefix(prefix, held+"/") || strings.HasPrefix(held, prefix+"/")
+	}
+	ended := func(route ingestRoute) bool { return route.owner != nil && route.owner.Err() != nil }
+	for _, route := range d.routes {
+		if overlaps(route.Prefix) && !ended(route) {
 			return nil, fmt.Errorf("ingest: input %s posts to %q and channel %s's input %s already "+
 				"holds %q, which is a prefix of it: a fragment could reach either",
-				b.input.Name, prefix, d.routes[i].Channel, d.routes[i].Input, held)
+				b.input.Name, prefix, route.Channel, route.Input, route.Prefix)
 		}
 	}
+	d.routes = slices.DeleteFunc(d.routes, func(route ingestRoute) bool {
+		return overlaps(route.Prefix) && ended(route)
+	})
 	// The publishing point is served again, so it is no longer rebinding, and
 	// every request holding for it is released. Both happen under d.mu and the
 	// route is appended before it is dropped, so a released waiter that goes
@@ -2454,6 +2506,7 @@ func (d *CMAFIngestDoor) attach(b *branch, prefix string) (*cmafSession, error) 
 		Input:     b.input.Name,
 		Tracks:    tracks,
 		session:   session,
+		owner:     ctx,
 	})
 	return session, nil
 }
@@ -2871,20 +2924,26 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 		// **The channel's grid reaches the track here, and until #173 nothing
 		// took it off CompositeOptions at all** — so every inherited-timeline
 		// rule in this file read a zero and did nothing in production, while
-		// their unit tests set the field by hand and passed. d depends on the
-		// track's own delivered timescale, so this is the first moment it can
-		// be computed: the header is where the timescale is learnt.
+		// their unit tests set the field by hand and passed.
+		//
+		// **d is in the delivered timescale and never in the track's own**
+		// (#551). Every rule that reads it — the off-grid boundary, the
+		// wall-clock bound, the deadline grace — reads it against a tfdt or a
+		// DTS already converted into deliveredTimescale, so a grid in the
+		// encoder's mdhd timescale agreed with them only when that timescale
+		// was 90000: at 12800 it refused on-grid fragments, and at 1000 it took
+		// one half a segment off the grid.
 		//
 		// gridTicks errors rather than rounding, and CompositeOptions.validate
 		// has already refused such a channel at construction, so the error is
 		// unreachable from a started channel — refused by name rather than
 		// ignored, because an unreachable branch that silently accepted would
 		// be a door enforcing a rounded grid.
-		grid, err := s.branch.options.gridTicks(state.timescale)
+		grid, err := s.branch.options.gridTicks(deliveredTimescale)
 		if err != nil {
 			return refuse(RefusedFragmentMalformed,
 				"this channel's segment duration is not a whole number of the %d ticks this "+
-					"track delivers in: %v", state.timescale, err)
+					"door delivers in: %v", deliveredTimescale, err)
 		}
 		state.grid = grid
 		if opened {
@@ -2990,11 +3049,12 @@ var errIngestSessionClosed = errors.New("ingest: the cmaf-ingest session is clos
 //     #250 from the attempt bound either.
 //  4. **The path.** Refused before the body is read, by name, with its own
 //     status.
-//  5. **A declared Content-Length against the budget**, which is a claim and is
-//     checked as one, and then
-//  6. **the body, through the bounded reader**, which is what actually holds.
+//  5. **The body, through the bounded reader**, which is what actually holds.
+//     A declared Content-Length is not compared with the budget, because the
+//     budget is per fragment and a request may carry a whole segment of them
+//     (#553).
 //
-// Nothing between 1 and 5 reads the body. Go's server drains a small unread
+// Nothing between 1 and 4 reads the body. Go's server drains a small unread
 // body to keep the connection reusable and closes the connection otherwise, and
 // every refusal here sets Connection: close so the decision is the door's
 // rather than a heuristic's.
@@ -3110,14 +3170,32 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if d.budget > 0 && r.ContentLength > d.budget {
-		// The declared length is the client's claim and it is checked as one:
-		// refused here before a body byte, and the same bytes are still read
-		// through the bounded reader below, because the two disagreeing is
-		// itself the attack.
-		d.deny(w, r, refuse(RefusedFragmentTooLarge,
-			"the request declares %d bytes and the per-fragment budget is %d",
-			r.ContentLength, d.budget))
+	// **No gate on a declared Content-Length** (#553). The budget is per
+	// fragment and a request is not one: §6.2 item 3's shape is a POST per
+	// segment, and a segment of several CMAF chunks may be over one fragment's
+	// budget while every chunk is well inside it. A gate comparing the request
+	// with the budget refused exactly that POST, and it bounded nothing a
+	// chunked POST — no Content-Length at all — did not walk past anyway. What
+	// bounds a request is what bounds every POST shape: readIngestBoxes refuses
+	// a box declaring more than the budget at its header, before its payload is
+	// read, and the bounded reader refuses a fragment at its budget's byte; the
+	// limiter's byte budget below bounds a source's rate.
+
+	// **The byte budget is the source's and not this request's** (#492). A
+	// source makes a request per fragment, and each one admitted with a full
+	// bucket of its own made bytesPerSecond a bound on one request. The key
+	// is the attempt exemption's: the peer's address and the publishing point,
+	// for a request that presented the door's one accepted credential — so a
+	// second client behind the same NAT, posting to another publishing point,
+	// spends a budget of its own. Named here, after authentication and
+	// routing, so the table only ever holds a source the door has trusted and
+	// a publishing point the document declares.
+	if err := admitted.Share(peer + " " + route.Prefix); err != nil {
+		d.deny(w, r, &errIngestRefused{
+			reason:  limiterReason(err),
+			detail:  err.Error(),
+			counted: true,
+		})
 		return
 	}
 
@@ -3280,11 +3358,8 @@ func (d *CMAFIngestDoor) deny(w http.ResponseWriter, r *http.Request, err error)
 // wrong: three outcomes an attacker could tell apart are three bits about the
 // door's configuration (OPS-5, MON-12's closed label set).
 //
-// The comparison is subtle.ConstantTimeCompare over the whole presented value.
-// A length test before it would reintroduce the timing oracle the constant-time
-// rule exists to remove; the credential here is operator-chosen and therefore
-// not fixed-length, so ConstantTimeCompare's own length handling is what
-// applies, and there is nothing legitimate to length-test above it.
+// The comparison is credentialMatches, over the whole presented value, and
+// never a raw subtle.ConstantTimeCompare: see that function for why.
 //
 // Digest is not implemented, and §5.2 item 5 names it as one of three
 // acceptable schemes — recorded as a deviation in this file's header.
@@ -3297,7 +3372,7 @@ func (d *CMAFIngestDoor) authorize(r *http.Request) string {
 		if !ok {
 			return RefusedUnauthorized
 		}
-		if subtle.ConstantTimeCompare([]byte(presented), d.auth.Credential) != 1 {
+		if !credentialMatches([]byte(presented), d.auth.Credential) {
 			return RefusedUnauthorized
 		}
 		return ""
@@ -3314,7 +3389,7 @@ func (d *CMAFIngestDoor) authorize(r *http.Request) string {
 		if err != nil {
 			return RefusedUnauthorized
 		}
-		if subtle.ConstantTimeCompare(decoded, d.auth.Credential) != 1 {
+		if !credentialMatches(decoded, d.auth.Credential) {
 			return RefusedUnauthorized
 		}
 		return ""
@@ -3322,6 +3397,20 @@ func (d *CMAFIngestDoor) authorize(r *http.Request) string {
 	// Unreachable: NewCMAFIngestDoor refuses any other mode, so this build has
 	// no door with one. Fail closed anyway.
 	return RefusedUnauthorized
+}
+
+// credentialMatches compares a presented credential with the configured one
+// over their SHA-256 digests, as the control token is compared
+// (internal/monitor/auth.go, Auth.Verify), and in constant time.
+//
+// subtle.ConstantTimeCompare is constant-time only across inputs of one
+// length: it returns 0 at once when the lengths differ, so over the raw values
+// the time a refusal takes tells a peer the configured credential's length.
+// Two digests are always 32 bytes (#504). A length test anywhere above this
+// call would put the oracle back.
+func credentialMatches(presented, expected []byte) bool {
+	presentedDigest, expectedDigest := sha256.Sum256(presented), sha256.Sum256(expected)
+	return subtle.ConstantTimeCompare(presentedDigest[:], expectedDigest[:]) == 1
 }
 
 // credentialOf reads one Authorization header's parameter for a scheme.
@@ -3401,7 +3490,7 @@ func dialCMAFIngest(ctx context.Context, b *branch) (session, error) {
 			"%s listener; add a listeners.cmafIngest block", b.input.Name, TransportCMAFIngest,
 			TransportCMAFIngest)
 	}
-	open, err := door.attach(b, normaliseIngestPath(b.input.Address.Path))
+	open, err := door.attach(ctx, b, normaliseIngestPath(b.input.Address.Path))
 	if err != nil {
 		return nil, err
 	}

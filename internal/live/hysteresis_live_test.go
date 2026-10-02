@@ -47,7 +47,7 @@ func TestAReturnShorterThanTheWindowDoesNotEndTheFill(t *testing.T) {
 	waitForLive(t, h, "v720", "a-main")
 
 	records := timelineRecords(t, h)
-	opened := recordsOfType(records, "filler.opened")
+	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
 	closed := recordsOfType(records, "filler.closed")
 	into, outOf, states := fillerTransitions(records)
 	if len(opened) != 1 || len(closed) != 1 || into != 1 || outOf != 1 {

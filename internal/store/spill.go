@@ -111,6 +111,16 @@ const packSuffix = ".pack"
 // gets read as a working eviction policy for a week (Decision 13).
 var ErrPackCorrupt = errors.New("store: the pack committed but does not read back")
 
+// packError is a read that failed inside one pack file, carrying the path so the
+// one WARN Memory.Read writes for it can name the file on the volume (#570).
+type packError struct {
+	path string
+	err  error
+}
+
+func (e *packError) Error() string { return fmt.Sprintf("store: pack %s: %v", e.path, e.err) }
+func (e *packError) Unwrap() error { return e.err }
+
 // SpillOptions are the disk tier's dependencies.
 type SpillOptions struct {
 	// Dir is the node's segdir: the root every pack path is built under. It is
@@ -147,6 +157,11 @@ type Spill struct {
 	quota     int64
 	retention func(api.ChannelID) Retention
 	reporter  Reporter
+	// grids is each Configuration's own grid, which is where a namespace's K
+	// comes from (partition.go, #498): the previous Configuration's packs were
+	// cut on its d, so reading them back with the live one opens the wrong
+	// pack. It has its own lock, so Get stays off mu.
+	grids grids
 
 	// mu guards the write side only. A Get takes no lock at all: it opens the
 	// pack file by name and reads it, so a viewer seeking an hour back cannot
@@ -183,9 +198,12 @@ type Spill struct {
 	// shrinks afterwards.
 	//
 	// It is keyed by channel rather than by track because a partition is a
-	// channel-wide interval: gridFor derives K from the channel's Retention, so
-	// every track of a channel shares the same boundaries and partition p covers
-	// the same seconds on every one of them. That is what lets a kept pack under
+	// channel-wide interval: gridFor derives K from a Configuration's d, so
+	// every track of it shares the same boundaries and partition p covers the
+	// same seconds on every one of them. (Across two Configurations whose d
+	// differs above 2 s it does not, and a kept pack of the older one leaves a
+	// little early or late by it — it was never advertised after the restart,
+	// so what moves is when its bytes leave the quota.) That is what lets a kept pack under
 	// a track this run never writes — a leg an operator dropped from the ladder
 	// — still leave on the first eviction any other leg of that channel takes,
 	// instead of pinning its bytes until the process dies.
@@ -283,7 +301,7 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 // (ErrOutOfOrder) is supposed to make impossible. Reporting it as a refusal
 // would file a store invariant violation under "the disk is full".
 func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
-	k, spilling := s.gridFor(track.Channel)
+	k, spilling := s.gridFor(track)
 	if !spilling {
 		// No window and no d for this channel: the same "nothing to evict"
 		// posture the janitor takes for an unconfigured channel. A tier that
@@ -339,7 +357,14 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 // with no committed footer, is a miss; a pack that committed and then does not
 // read back is ErrPackCorrupt (Decision 13).
 func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
-	k, spilling := s.gridFor(track.Channel)
+	k, spilling := s.gridFor(track)
+	if grid, recorded := s.grids.lookup(track.Channel, track.ConfigID); !spilling && recorded {
+		// A channel the live snapshot no longer declares still has its packs
+		// until the ring releases them one window later (#568), and they were
+		// cut on this Configuration's own d. Reading needs only K, not the
+		// window that Put is gated on.
+		k, spilling = partitionSize(gridDuration(grid)), true
+	}
 	if !spilling {
 		return nil, s.missing(track, seg)
 	}
@@ -381,14 +406,14 @@ func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
 		}
-		return nil, false, fmt.Errorf("store: opening pack %s: %w", path, err)
+		return nil, false, &packError{path: path, err: fmt.Errorf("opening: %w", err)}
 	}
 	defer file.Close() //nolint:errcheck // a read-only handle has nothing to report on close
 
 	index, committed, err := readPackIndex(file)
 	switch {
 	case err != nil:
-		return nil, false, fmt.Errorf("store: pack %s: %w", path, err)
+		return nil, false, &packError{path: path, err: err}
 	case !committed:
 		// Still being written, or a crash left it half-done. Either way this
 		// position is one the ring still holds or one that is genuinely gone.
@@ -401,8 +426,8 @@ func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 		}
 		data := make([]byte, entry.length)
 		if _, readErr := file.ReadAt(data, entry.offset); readErr != nil {
-			return nil, false, fmt.Errorf("store: pack %s: segment %d at [%d,+%d): %w: %w",
-				path, seg, entry.offset, entry.length, readErr, ErrPackCorrupt)
+			return nil, false, &packError{path: path, err: fmt.Errorf("segment %d at [%d,+%d): %w: %w",
+				seg, entry.offset, entry.length, readErr, ErrPackCorrupt)}
 		}
 		return data, true, nil
 	}
@@ -517,10 +542,13 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 // end (Decision 14).
 //
 // **It must not be called while a channel is still writing.** A sealed pack is
-// closed and out of the open map, so the next Put for that partition creates the
-// path again with O_TRUNC and destroys what was just committed. The composition
-// root calls this only after the channels have stopped, which is the one moment
-// the statement it makes — nobody is going to write here again — is true.
+// closed and out of the open map, so the next Put for that partition opens a
+// pack beside it — the sealed one is committed, so createLocked steps past it
+// (#119) and leaves it byte for byte — and that beside pack is left footerless,
+// media the seal does not cover and the next start reclaims (#586). The
+// composition root calls this only after the channels have stopped, which is
+// the one moment the statement it makes — nobody is going to write here again
+// — is true.
 func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 	var sealed atomic.Int64
 	done := make(chan struct{})
@@ -562,6 +590,30 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 	}
 }
 
+// sealChannel commits every pack one channel still has open: CommitOpenPacks for
+// one channel, at the moment the same statement is true of it alone. A channel a
+// reapply removed has stopped, and its last pack never rolled — and when the
+// segment the stop completed opened a new partition, that segment was never
+// handed here at all (the live lookup no longer spills for the channel), so the
+// pack of the partition before it is the open one, and its positions would be
+// in no tier once the ring let them go (#568). Sealed, they read back until the
+// window passes them.
+func (s *Spill) sealChannel(channel api.ChannelID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var keys []trackKey
+	for key := range s.open {
+		if key.channel == channel {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range keys {
+		if open := s.open[key]; open != nil {
+			s.commitLocked(api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}, key, open)
+		}
+	}
+}
+
 // ContiguousFrom is the lowest partition this tier still holds every partition
 // from — the disk half of the retention floor (see ContiguousFrom for
 // why a floor rather than a lowest-held, and why a cursor rather than a scan).
@@ -579,6 +631,17 @@ func (s *Spill) ContiguousFrom(track api.TrackRef) int64 {
 	// so a track whose own janitor has not run since is not holding what they
 	// held.
 	return max(s.contiguous[keyOf(track)], s.keptGone[pathComponent(string(track.Channel))])
+}
+
+// release forgets a namespace the ring has released, once its last partitions
+// are unlinked (#525): it holds no bytes and no ring namespace asks for its
+// floor, so its two book entries would only stay for the life of the process.
+func (s *Spill) release(track api.TrackRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := keyOf(track)
+	delete(s.resident, key)
+	delete(s.contiguous, key)
 }
 
 // raiseContiguousLocked moves the cursor up and never down. Monotonic because
@@ -699,13 +762,14 @@ func (s *Spill) creditTotalLocked(delta int64) {
 	}
 }
 
-// gridFor resolves the channel's partition size, and reports whether this tier
-// should hold anything for the channel at all. It is the same evictable() gate
-// the janitor uses rather than a looser "is d set" one: spilling for a channel
+// gridFor resolves one namespace's partition size — its own Configuration's d,
+// the one the janitor evicts it on (#498) — and reports whether this tier
+// should hold anything for it at all. It is the same evictable() gate the
+// janitor uses rather than a looser "is d set" one: spilling for a channel
 // whose ring never evicts would grow the volume with no reader and nothing to
 // unlink it.
-func (s *Spill) gridFor(channel api.ChannelID) (int64, bool) {
-	ret := s.retention(channel)
+func (s *Spill) gridFor(track api.TrackRef) (int64, bool) {
+	ret := s.grids.resolve(s.retention, track.Channel, track.ConfigID)
 	if !ret.evictable() {
 		return 0, false
 	}

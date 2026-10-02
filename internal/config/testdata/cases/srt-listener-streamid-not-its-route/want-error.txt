@@ -1,0 +1,3 @@
+invalid configuration:
+  channels.news.inputs.backup.address.streamid: is "news/other", which does not route to this input: a "listener" input is reached by the streamid <channel>/<input>, so this one must be "news/backup"
+  channels.news.inputs.main.address.streamid: is "studio-a", which does not route to this input: a "listener" input is reached by the streamid <channel>/<input>, so this one must be "news/main"

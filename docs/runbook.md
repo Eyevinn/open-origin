@@ -1115,6 +1115,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_partition_resident_segments` | A memory graph. With a spill tier it is the hot tail and does not follow `window`, so it has no fixed healthy value. |
 | `fluxpackr_spill_packs_total` | One per partition roll, so it is a cadence, not a condition. Its *absence* of growth is what A11 catches. |
 | `fluxpackr_spill_resident_bytes` | A capacity graph. The condition worth alarming on is the refusal, not the level. |
+| `fluxpackr_spill_read_failures_total{channel,track}` | Reads of a committed spill pack that failed for a reason other than a miss: the pack does not read back, or the volume would not open it. The viewer gets the same 404 as for an evicted position, so this is the only series that tells a failing disk from eviction. Any increase is worth a look and no rate is a threshold yet: none has been measured. The node logs one WARN per such pack, `a spill pack does not read back`, with its `pack` path; check that volume (`dmesg`, SMART) before you tune `window` or `segdirQuota`. |
 | `fluxpackr_queue_depth` | Non-zero depth is the buffer doing its job. There is no bound to compare against that is not already expressed as a drop on the same edge. |
 | `fluxpackr_channel_heartbeat_age_seconds` | The source's heartbeat carries no content signal; freshness (A5) is the liveness question, and this would be a second answer to it. |
 | `fluxpackr_segments_produced_total` | A rate, useful beside `segments_filled_total` for "what share of today was slate". The liveness question it could answer is A5's, expressed better. |
@@ -1124,7 +1125,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_ingest_refusals_total{transport,reason}` | A door reachable from the internet refuses things as its ordinary work, so the count is a dashboard fact and the *reason* is the diagnosis (ING-12). A refusal that takes a channel off air arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler), and the memory and CPU the bounds protect as [A23](#a23-node-nearly-out-of-units). Read the reasons instead — see below. |
 | `fluxpackr_ingest_dial_rejections_total{channel,input,reason}` | An SRT caller's dials that the peer rejected: the other direction from `ingest_refusals_total`, so never sum the two. A peer that keeps rejecting takes the input off air, which arrives as [A5](#a5-a-track-stopped-producing) or [A2](#a2-one-rendition-on-filler); the reason says which side to fix. See [below](#reading-an-srt-callers-rejected-dials). |
 | `fluxpackr_ingest_srt_latency_seconds{channel,input}` | The TSBPD delay an SRT input's latest connection negotiated, in either mode. SRT uses the larger of the two ends' values, so it can be higher than the `latency` you configured; it is a setting, not a health reading. `/api/streams` shows it as the input's `srt_latency_ms`. |
-| `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A healthy failover is the feature working; the loss that caused it is [A2](#a2-one-rendition-on-filler)'s and [A5](#a5-a-track-stopped-producing)'s, and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. |
+| `fluxpackr_input_active` | Which leg of a redundant group is carrying the channel (ING-13). A healthy failover is the feature working; the loss that caused it is [A2](#a2-one-rendition-on-filler)'s and [A5](#a5-a-track-stopped-producing)'s, and a switch also moves `fluxpackr_reanchors_total`, which [A18](#a18-re-anchor-churn) bounds. Present only for a channel that declared a standby. Under `switchBack: "manual"`, the default, a channel left on its standby stays there: once the active's encoder is delivering again, restart the channel (`DELETE` then `PUT` it, edit any field but `window`, or restart the node) to put it back on the active. At a channel's start the active gets one `lossTimeout`: a channel started while its active is down comes up on its standby once the standby has delivered for one `lossTimeout` with the active silent, never sooner, and never on a standby that has delivered nothing (#554, #599). |
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition: bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer. Its *absence* of growth is not a fault either. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — `reason="budget"` — not the distribution beneath it. Useful for choosing `preview.deadline`. |
 | `fluxpackr_tls_renewal_failures_total` | A diagnostic for [A24](#a24-certificate-close-to-expiry), not a condition. certmagic retries, so one failure is a CA that was busy; a sustained one arrives as a certificate nobody replaced, which A24 already pages on. |
@@ -1291,8 +1292,8 @@ fluxpackr_ingest_clock_skew_ppm + on() group_left() fluxpackr_node_clock_slew_pp
   **this node's clock is the thing that is moving**. Fix `chronyd`/`ntpd` here; the feed needs
   nothing.
 - The **sum stays at what `clock_skew_ppm` reads** while `fluxpackr_node_clock_slew_ppm` sits near
-  zero → **the encoder's clock is drifting**. NTP at the encoder is the fix, and the channel is
-  absorbing the drift in content meanwhile (below).
+  zero → **the encoder's clock is drifting**. NTP at the encoder is the fix, and the channel lets
+  that clock lead or lag meanwhile, its grid and its content untouched (below).
 - **Both are large** → both clocks are moving. This node's is the one you can fix in a minute, and
   fixing it makes the other reading mean something.
 
@@ -1321,26 +1322,24 @@ something to report rather than as a threshold that was crossed.
 | large, flat | ~0 | a one-off offset, not drift: an encoder that started its timeline in the wrong place, or a feed being replayed |
 | moving | very large (10⁴ and up) | not a clock at all — a capture replayed faster than real time, or a post-stall catch-up. On a live channel, an encoder whose clock is broken, and the channel re-anchors periodically rather than drifting (below) |
 
-**A drifting clock costs content, not boundaries.** Within ±1000 ppm the channel absorbs the drift
-one frame at a time rather than moving the grid (TIME-5, ADR-0008): it drops a frame when the source
-clock is fast and pads one when it is slow, counted per track and per direction as
-`rate(fluxpackr_drift_corrections_total[1h])`, `direction` being `drop` or `pad`. One correction is
-owed per frame of accumulated drift, so the count over a window is that window's seconds times the
-ppm above times the frame rate — 50 ppm on a 25 fps channel is about four and a half corrections an
-hour, and a count climbing faster than that arithmetic is not drift. Every declared track is
-corrected, audio included, at *its own* frame duration, so an audio track takes roughly twice a
-25 fps video track's count. What the corrections buy is that **nothing else moves**:
-`fluxpackr_reanchors_total` stays flat, no `EXT-X-DISCONTINUITY` or DASH Period appears, no position
-is concealed, and `fluxpackr_segments_refused_total` and `fluxpackr_pts_implausible_total` stay at
-zero. A `drift_corrections_total` that climbs while those stay flat is the channel working; what
-needs action is the seconds gauge reaching 5 s, which no amount of correction prevents — a
-correction changes the content, not the encoder's timestamps.
+**A drifting clock costs neither content nor boundaries.** Within ±1000 ppm the channel lets the
+encoder's clock lead or lag and does nothing else about it (TIME-5, ADR-0008): no frame is dropped
+or padded for drift, the grid does not move, `fluxpackr_reanchors_total` stays flat, no
+`EXT-X-DISCONTINUITY` or DASH Period appears, no position is cut short or concealed, and
+`fluxpackr_segments_refused_total` and `fluxpackr_pts_implausible_total` stay at zero. Until #560
+the channel dropped a frame for each frame of drift on a fast clock and padded one on a slow one; a
+dropped frame cut its position short, a `segment.concealed` row and a visible jump every quarter
+of an hour at 50 ppm, and neither moved a position or a reading, so both were removed with their
+counter. What a drifting clock does move is the distance between its timestamps and this node's
+clock, at its own rate — 50 ppm is 0.18 s an hour — which is the seconds gauge walking away from
+zero: a fast clock's media waits that much longer in the pacer, a slow clock's positions complete
+that much later. Nothing pays that back, so what needs action is the seconds gauge reaching 5 s,
+which is this rule's ticket and the clock's own arithmetic: at 50 ppm a little over a day.
 
-**Past ±1000 ppm the channel re-anchors instead.** One correction pays for one frame, and an order
-of magnitude past that bound the drift outruns the frames available to pay with, so such a channel
-opens an Interval each time the accumulated drift passes a segment plus the drift tolerance — a
-measured slope past the band is evidence in its own right. On a live channel whose clock is that far
-out, `fluxpackr_reanchors_total` climbs steadily, one per estimator window (about 700 s at 25 fps,
+**Past ±1000 ppm the channel re-anchors instead.** A clock that far out is not let walk to the 60 s
+clamp: a measured slope past the band is evidence in its own right, so such a channel opens an
+Interval each time the accumulated drift passes a segment plus the drift tolerance (#169). On a
+live channel whose clock is that far out, `fluxpackr_reanchors_total` climbs steadily, one per estimator window (about 700 s at 25 fps,
 290 s at 60); the seconds gauge **sawtooths** rather than climbing, resetting at each re-anchor and
 standing no higher than one window's worth of drift, about 7 s at +1 %; each re-anchor is an
 `EXT-X-DISCONTINUITY` or a DASH Period, so the channel stays on air at the cost of a visible
@@ -1557,9 +1556,44 @@ has a shape.
 
 **The control listener is separate, and that is structural.** SEC-1 is expressed as a type: a node
 has a public delivery listener and a control listener, and there is no way to write a configuration
-that gives them one port. `/metrics`, `/healthz`, `/readyz` and `/api/*` are mounted on control and
-nowhere else, enforced by handing each server its own handler and asserted by a negative test. The
-public listener on `:8081` serves players and nothing else.
+that gives them one port — the loader refuses it (#506). `/metrics`, `/healthz`, `/readyz` and
+`/api/*` are mounted on control and nowhere else, enforced by handing each server its own handler
+and asserted by a negative test. The public listener on `:8081` serves players and nothing else.
+
+**Every port a node may open**, and what guards each. No two of them share a port on one interface:
+the loader refuses the document, naming the second field. An empty `host` binds every interface, so
+it collides with every host on its port, and so do `0.0.0.0` and `::`; two distinct addresses do
+not, and `localhost` is `127.0.0.1`. The SRT door is UDP, so it alone may take a TCP listener's port
+number. A `udp` or `rtp` input binds UDP too, and is checked against the SRT door alone
+(#524): on one port and interface the second bind fails at start, or, for a door on the empty host
+bound after an input on `0.0.0.0`, the input takes every IPv4 datagram and the door answers no
+caller. A multicast input binds the group's port on every interface before it joins the group, so
+it collides with the door on that port whatever the door's host (#529). Inputs still share ports
+among themselves (ING-3). **A document that loaded before with two listeners on one port and
+interface, with a udp or rtp input on the SRT door's port and interface (a multicast one on any
+interface), or with a listener on an ACME listener's
+challenge port — 80 when `challengePort` is unset — now fails at load** rather than at bind, or, for the challenge port, rather than at issuance: certmagic reads a
+port already taken as something else answering the challenge, and nothing here does.
+
+| Socket | Field | Default | Protocol | What guards it |
+|---|---|---|---|---|
+| Delivery origin | `listeners.public` | every interface, `8081` | TCP; TLS if `tls` is set | nothing: it serves players, and nothing else is mounted on it |
+| Control | `listeners.control` | `127.0.0.1:8080` | TCP; TLS if `tls` is set | a bearer token (`auth.tokenRef`), which a bind off loopback requires at startup (MON-10) |
+| SRT door | `listeners.srt` | absent | UDP | a passphrase, the door's `passphraseRef` or each listener input's; off loopback an input without one is refused at load (#509) |
+| Enhanced RTMP door | `listeners.rtmp` | absent | TCP; RTMPS if `tls` is set | a stream key, each input's `streamKeyRef` or the door's; an input with neither is refused at load |
+| CMAF-Ingest door | `listeners.cmafIngest` | absent | TCP; TLS if `tls` is set | `auth` bearer or basic with a `credentialRef`; `"none"` only on loopback (#364). The credential is door-wide: it admits a publisher to every channel's path on the door (#558) |
+| ACME HTTP-01 solver | `tls.challengePort` of any listener in `mode: "acme"` | every interface, `80`; bound only while a certificate is issued or renewed | TCP | nothing: it answers the CA's challenge tokens and no other route. Listeners that name one `challengePort` share one solver |
+
+The doors are also behind the shared limiter (user guide, section 5, "Inputs and doors"), which
+bounds and counts connections; it authenticates nothing.
+
+**A door-wide credential makes its door single-tenant.** The CMAF-Ingest door has one credential and
+no input declares its own, so an encoder holding it may POST to any channel's publishing point on
+that door, not only its own. The SRT door's `passphraseRef` has the same property for every
+listener input that declares no `passphraseRef` of its own. On a node that carries channels for more
+than one tenant, an encoder given the shared secret can publish into another tenant's channel. A
+node has one CMAF-Ingest door, so separating tenants there takes a node per tenant; on SRT, a
+`passphraseRef` on each listener input separates them on one door.
 
 **The control listener has bearer authentication** (MON-10), and a bearer token is a machine
 credential, which decides how the UI is reached. `Bearer` is not a scheme any browser prompts for,
@@ -1589,6 +1623,18 @@ every legitimate save, and comparing them refuses the deployment the check exist
 
 The 401 says all of this in its body. That body is a constant, identical for a missing header and a
 wrong token alike, because a 401 that varies with what was presented is an oracle.
+
+**A contribution door with no credential is admitted only on loopback.** It is the control
+listener's rule (MON-10), judged by the same loopback test, so no two listeners disagree about which
+binds make an open one defensible: a loopback address or `localhost`, and never an empty host, which
+binds every interface, or any other name, which is not resolved. CMAF-Ingest with `auth.mode:
+"none"` off loopback is refused at load (#364). So is an SRT door with no `passphraseRef` off
+loopback (#509), unless every listener-mode SRT input routed through it declares a `passphraseRef`
+of its own, because then no route admits an unencrypted connection. The refusal names
+`listeners.srt.passphraseRef` and each input without a key. **A document that loaded before with
+an open SRT door on `0.0.0.0` now fails at load**: give the door a key, give each listener input
+one, or bind the door on `127.0.0.1`. `allowSources` is not a way out: it narrows which addresses
+may connect, and it encrypts nothing.
 
 **It terminates TLS, and which of three ways is a per-listener choice** (MON-8). The public origin
 and the control listener each take a `tls` block of their own, and neither inherits the other's —
@@ -1878,7 +1924,16 @@ channels it removes, and the ones it rebuilds ahead of a start, restart or rejec
 the in-flight position concluded short: a rebuild is a new Configuration whose media is already
 arriving, so waiting would delay it by up to a segment on a channel that is staying on air, and a
 removed channel has nobody to finish the position for. So a rolling deploy ends its channels on
-whole segments; an operator edit does not.
+whole segments; an operator edit does not. A reapply stops its channels in parallel, each within the
+whole `listeners.drainTimeout`, and a control-API edit keeps draining them if its client
+disconnects before the answer.
+
+**Change `segmentDuration` in a maintenance window.** The reapply applies it like any channel edit,
+but HLS numbers a segment by its grid position, so an increase sends `EXT-X-MEDIA-SEQUENCE`
+backwards at the handover and HLS clients may stall until they reload (the user guide's section 5;
+#538). A change of the rounded figure, in either direction, also changes `EXT-X-TARGETDURATION`
+there, which RFC 8216 does not allow within a playlist. DASH carries on in a new Period, and both
+DASH documents keep the old Period, fetchable, for one window (#564).
 
 **Size `drainTimeout` for the seal, not only for the exit.** Phase 2 is only longer than a segment
 duration when a channel cannot reach a boundary: a track whose input has died is concluded by the
@@ -1896,6 +1951,20 @@ so the default has room.
 and `/api/streams` keep answering through phases 1 and 2, so a draining node can be *polled* rather
 than inferred from its disappearance. Readiness is still *advice to a load balancer* rather than
 something to watch a deploy by.
+
+**The deadline starts at the signal, and nothing else gets one of its own.** Readiness fails the
+moment SIGTERM arrives, even while a SIGHUP reapply is still converging, and a reconcile still
+running then (a reapply's or a control-API edit's) is cut at the same `listeners.drainTimeout`
+rather than at a fresh one (#577). So a pod's termination grace period sized at `drainTimeout`
+plus a few seconds holds whatever the node was doing when it was told to stop.
+
+**A draining node takes no configuration change.** Every mutating control route, and the page's
+forms, answers `503` with a refusal naming the drain, and the audit line records it; the dry run
+(`POST /api/config/validate`) still answers, because it changes nothing. An edit that was already
+in flight when the signal landed finishes first: phase 2 stops the channels only once it has, so it
+stops what that edit installed rather than having the edit start them again behind it (#573). The
+wait comes out of the same deadline, and a wait that spends it is reported as `phase=channels`.
+Send the edit to the node that replaces this one.
 
 **When the deadline expires, read the phase.** The overrun is a `WARN`, not a failure — the process
 still exits zero, because a busy shutdown that exited non-zero would look like a crash to every

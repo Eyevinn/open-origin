@@ -10,6 +10,8 @@ type SourceEvent struct
 	Kind SourceEventKind
 	At time.Time
 	Detail string
+	Input string
+	Previous string
 	Err error
 
 type SourceInfo struct
@@ -171,6 +173,7 @@ type ConfigurationOpened struct
 	Inits []InitRef `json:"inits"`
 	Classification ClassificationPolicy `json:"classification"`
 	Opened time.Time `json:"opened"`
+	ChunkDuration time.Duration `json:"chunkDuration,omitempty"`
 	func (ConfigurationOpened) At() time.Time
 	func (ConfigurationOpened) Type() EventType
 	func (ConfigurationOpened) isTimelineEvent()
@@ -196,6 +199,7 @@ type IntervalClosed struct
 type FillerOpened struct
 	ConfigID ConfigID `json:"configID"`
 	From time.Time `json:"from"`
+	Tracks []TrackID `json:"tracks,omitempty"`
 	func (FillerOpened) At() time.Time
 	func (FillerOpened) Type() EventType
 	func (FillerOpened) isTimelineEvent()

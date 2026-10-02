@@ -61,6 +61,7 @@ var sampleEvents = map[string]TimelineEvent{
 	"FillerOpened": FillerOpened{
 		ConfigID: 7,
 		From:     codecEpoch.Add(2 * time.Second),
+		Tracks:   []TrackID{"a0", "v0"},
 	},
 	"FillerClosed": FillerClosed{
 		ConfigID: 7,
@@ -263,6 +264,22 @@ func TestAnUnknownEventTypeIsAnError(t *testing.T) {
 	}
 	if _, _, err := MarshalEvent(nil); err == nil {
 		t.Error("MarshalEvent accepted a nil event")
+	}
+}
+
+// TestAFillerRowWrittenBeforeItNamedTracksStillDecodes is the other half of
+// Tracks being an additive field (#566): a filler.opened row an earlier build
+// wrote, byte for byte as TestTheWireFormatIsStable pinned it then, decodes with
+// no tracks, which a reader takes as every track of the Configuration.
+func TestAFillerRowWrittenBeforeItNamedTracksStillDecodes(t *testing.T) {
+	decoded, err := UnmarshalEvent(EventFillerOpened,
+		[]byte(`{"configID":7,"from":"2026-08-14T11:22:35.456789Z"}`))
+	if err != nil {
+		t.Fatalf("UnmarshalEvent: %v", err)
+	}
+	want := FillerOpened{ConfigID: 7, From: codecEpoch.Add(2 * time.Second)}
+	if !reflect.DeepEqual(decoded, want) {
+		t.Errorf("a pre-Tracks row decoded as %#v, want %#v", decoded, want)
 	}
 }
 

@@ -73,8 +73,9 @@ listeners: {
 		host: "0.0.0.0", port: 5010
 		// SRT's encryption *is* its admission rule: refusing a connection and
 		// encrypting it are the same act, so a door with no passphrase admits
-		// unencrypted connections. That is what a closed contribution VLAN
-		// wants and what no internet-reachable door should have.
+		// unencrypted connections. The loader refuses one off loopback unless
+		// every listener input below declares a passphraseRef of its own
+		// (#509), so this door on 0.0.0.0 needs this line or those.
 		passphraseRef: file: "/tmp/fluxpackr-srt-passphrase"
 		// The TSBPD delay every connection arriving here negotiates — the one
 		// number an SRT deployment is tuned by, and the rule of thumb is about

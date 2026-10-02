@@ -573,7 +573,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			recovered := time.Since(returned)
 
 			records := timelineRecords(t, r.Harness)
-			opened := recordsOfType(records, "filler.opened")
+			opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
 			closed := recordsOfType(records, "filler.closed")
 			if len(opened) != 1 || len(closed) != 1 {
 				t.Errorf("%s: the outage produced %d filler.opened and %d filler.closed records, "+
@@ -1593,7 +1593,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			// because reporting only the allowance would let a regression from
 			// one span to five read as a pass.
 			records := timelineRecords(t, r.Harness)
-			spans := recordsOfType(records, "filler.opened")
+			spans := recordsOfType(withoutFillerJoins(records), "filler.opened")
 			closed := recordsOfType(records, "filler.closed")
 			into, outOf, states := fillerTransitions(records)
 			t.Logf("%s: %d filler.opened, %d filler.closed, %d transitions into FILLER and %d out "+
@@ -2057,7 +2057,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 					"reconfiguration and not a restart", transport, restarts)
 			}
 			after := timelineRecords(t, r.Harness)
-			if reopened, closed := recordsOfType(after, "filler.opened"), recordsOfType(after, "filler.closed"); len(reopened) != 1 || len(closed) != 1 {
+			if reopened, closed := recordsOfType(withoutFillerJoins(after), "filler.opened"), recordsOfType(after, "filler.closed"); len(reopened) != 1 || len(closed) != 1 {
 				t.Errorf("%s: %d filler.opened and %d filler.closed records, want exactly one of "+
 					"each — a cold start is one span, ended once", transport, len(reopened), len(closed))
 			}

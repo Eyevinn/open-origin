@@ -1,2 +1,3 @@
 invalid configuration:
   channels.news.inputs.main.address.host: "localhost" is not an IP address: a udp input binds the address it names and resolves no host name
+  channels.sports.inputs.main.address.host: "localhost" is not an IP address: a rtp input binds the address it names and resolves no host name

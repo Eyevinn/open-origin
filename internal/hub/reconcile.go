@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -105,8 +106,18 @@ func (s ReconcileStep) Detail() string {
 // current state. ctx bounds the drains — stopping and restarting both wait for a
 // channel to finish — while the channels themselves keep running under the
 // lifetime context Start was given.
+//
+// On a hub Stop has closed it does nothing and returns no plan. Every channel is
+// stopped by then, and stopped is terminal, so a plan would restart the whole
+// set for an unchanged document — channels the drain has passed, that nothing
+// would stop before the process exits (#573).
 func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileStep {
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		h.logger.Warn("configuration not reconciled: the node has stopped its channels for the drain")
+		return nil
+	}
 	h.cfg = next
 	lifetime := h.lifetime
 	h.mu.Unlock()
@@ -125,41 +136,53 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 		h.emit(step)
 	}
 
-	// Stops go first so that a generation which removes one channel and adds
-	// another does not hold both channels' pipelines at once: the removed
-	// channel's sockets and goroutines are gone before the added channel's are
-	// built. It is no longer an admission question — nothing below asks the gate
-	// anything — but it is still the order that keeps the node's actual
-	// occupancy within what the document asked for while the reapply runs.
-	for _, step := range plan {
-		if step.Action == ReconcileStop {
-			h.stopChannel(ctx, step.Channel)
-		}
-	}
-	// Updates run before the rebuilds, so a generation that updates one channel
-	// and restarts another does not leave the update waiting behind a drain it
-	// has nothing to do with.
+	// Updates run first, so a generation that updates one channel and restarts
+	// another does not leave the update waiting behind a drain it has nothing
+	// to do with. An update moves a record and not a pipeline, so it owes the
+	// stops below nothing.
 	for _, step := range plan {
 		if step.Action == ReconcileUpdate {
 			h.updateChannel(step.Channel, next.Channels[step.Channel])
 		}
 	}
+	// Every channel this generation removes or rebuilds is drained and
+	// forgotten before any channel is built, and that keeps two orders at once.
+	// A generation which removes one channel and adds another does not hold both
+	// channels' pipelines, so the node's actual occupancy stays within what the
+	// document asked for while the reapply runs. And a rebuilt channel's old
+	// pipeline — the same id, the same routes, the same door registrations — is
+	// gone before its replacement is installed (#452).
+	//
+	// Whatever was there goes for a start, a restart and a reject alike: a
+	// rejected record, a failed one, or a channel whose ChannelConfig changed.
+	// Stopping first is not optional for a reject: a channel the node no longer
+	// admits must not keep running behind its own rejection.
+	var draining []api.ChannelID
+	for _, step := range plan {
+		switch step.Action {
+		case ReconcileStop, ReconcileStart, ReconcileRestart, ReconcileReject:
+			draining = append(draining, step.Channel)
+		case ReconcileUnchanged, ReconcileUpdate:
+		}
+	}
+	h.stopChannels(ctx, draining)
+	for _, step := range plan {
+		// A restart and a start build a pipeline that opens its own
+		// Configuration (monitor.Health.Open); a stop and a reject build none,
+		// so what is held under the id goes with the pipeline (#572).
+		if h.forget != nil && (step.Action == ReconcileStop || step.Action == ReconcileReject) {
+			h.forget(step.Channel)
+		}
+	}
 	for _, step := range plan {
 		switch step.Action {
 		case ReconcileStart, ReconcileRestart, ReconcileReject:
-			// Whatever was there is drained and forgotten first — a rejected
-			// record, a failed one, or a channel whose ChannelConfig changed —
-			// and then the new generation's channel is installed from scratch.
-			// Stopping first is not optional for a reject: a channel the node no
-			// longer admits must not keep running behind its own rejection.
-			//
 			// installChannel and not startChannel: the decision has been made,
 			// and refusals[step.Channel] is it — nil for a start and a restart,
 			// and for a reject the *Rejection plan produced, reason and numbers
 			// and all. Re-running the gate here is what made the trace say one
 			// thing and the node do another, because the gate reads the node's
 			// live occupancy and the plan reads the document.
-			h.stopChannel(ctx, step.Channel)
 			h.installChannel(lifetime, step.Channel, next.Channels[step.Channel], refusals[step.Channel])
 		case ReconcileUnchanged, ReconcileStop, ReconcileUpdate:
 			// Nothing to do here: unchanged is the point, and stops and updates
@@ -340,10 +363,8 @@ func (h *Hub) updateChannel(id api.ChannelID, cfg config.ChannelConfig) {
 //
 // It stops at once rather than at the next position boundary, and that is the
 // one place the two stops differ (Channel.StopAtOnce says why). A reapply has
-// nobody to finish the position for, and these stops run one after another
-// inside the node's single drain budget — so a boundary wait here would cost a
-// segment duration per edited channel and then spend the rest of the budget
-// failing the ones behind it.
+// nobody to finish the position for, and a rebuilt channel's replacement is
+// waiting behind the stop.
 func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID) {
 	h.mu.RLock()
 	channel, known := h.channels[id]
@@ -356,6 +377,19 @@ func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID) {
 		h.logger.Warn("channel did not finish draining", "channel", id, "error", err)
 	}
 	h.remove(id)
+}
+
+// stopChannels drains every channel it is handed at once, under the one ctx,
+// and returns when each has stopped or run out of time. They stop in parallel
+// for the reason Hub.Stop does: the drain deadline is the reapply's and not each
+// channel's, so channels drained one after another would give the first the
+// whole deadline and each later one only what the others left (#493).
+func (h *Hub) stopChannels(ctx context.Context, ids []api.ChannelID) {
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Go(func() { h.stopChannel(ctx, id) })
+	}
+	wg.Wait()
 }
 
 // emit sends one plan line to the trace, stamped on the hub's clock so a

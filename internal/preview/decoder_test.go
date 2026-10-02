@@ -129,7 +129,7 @@ func TestAtMostOneDecodeRunsNodeWide(t *testing.T) {
 		time.Sleep(time.Millisecond)
 		return []byte("jpeg"), nil
 	})
-	h.budget.Deadline = 30 * time.Second
+	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
 
 	const channels, callers = 8, 5
 	for c := range channels {
@@ -610,7 +610,7 @@ func TestASecondCallerForOneChannelIsRefusedRatherThanHandedNothing(t *testing.T
 		<-release
 		return []byte("jpeg"), nil
 	})
-	h.budget.Deadline = 30 * time.Second
+	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
 	h.put("ch-a")
 
 	go func() { _, _ = h.JPEG(t.Context(), "ch-a") }()
@@ -660,7 +660,7 @@ func TestACancelledRequestIsNotTheChannelsAnswer(t *testing.T) {
 		<-release
 		return []byte("jpeg"), nil
 	})
-	h.budget.Deadline = 30 * time.Second
+	h.SetLimits(0, Budget{Deadline: 30 * time.Second})
 	h.put("ch-a")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -741,5 +741,30 @@ func TestThePreviewColourComesFromTheEpochAndNotFromTheFrame(t *testing.T) {
 	if space != yuv.BT601 || valueRange != yuv.LimitedRange {
 		t.Errorf("an undescribable epoch renders in %v at %v, want BT601 at LimitedRange",
 			space, valueRange)
+	}
+}
+
+// TestAForgottenChannelLeavesNoAnswerBehind is #579's preview half: the decoder
+// keeps one cached answer per channel it was asked about, and a channel the hub
+// removed (Cells.Forget beside it, #572) must not keep one for the life of the
+// process.
+func TestAForgottenChannelLeavesNoAnswerBehind(t *testing.T) {
+	h := newHarness(t, func(*IDR, Budget) ([]byte, error) { return []byte("jpeg"), nil })
+	for _, channel := range []api.ChannelID{"ch-a", "ch-b"} {
+		if _, err := h.JPEG(t.Context(), channel); !errors.Is(err, ErrNoIDR) {
+			t.Fatalf("%s answered %v, want ErrNoIDR", channel, err)
+		}
+	}
+	h.Forget("ch-a")
+
+	h.mu.Lock()
+	_, kept := h.state["ch-a"]
+	_, other := h.state["ch-b"]
+	h.mu.Unlock()
+	if kept {
+		t.Error("the forgotten channel's cached answer is still held")
+	}
+	if !other {
+		t.Error("forgetting one channel dropped another's answer")
 	}
 }

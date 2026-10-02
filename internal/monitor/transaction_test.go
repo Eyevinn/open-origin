@@ -1398,6 +1398,89 @@ func TestADocumentLargerThanTheRouteAcceptsIsRefusedAndStillAudited(t *testing.T
 	}
 }
 
+// TestADrainingNodeRefusesEveryTransactionAndStillAnswersTheDryRun is #573's
+// first guard. A transaction that reconciled during the drain started again
+// every channel the drain had just stopped, so a draining node takes no
+// configuration change: 503, with the reason, and the audit line every other
+// refusal writes. The dry run changes nothing, so it still answers — an
+// operator's CI checking a document against this node is not work the drain has
+// to stop.
+func TestADrainingNodeRefusesEveryTransactionAndStillAnswersTheDryRun(t *testing.T) {
+	node := newMutableNode(t, operatorDocument)
+	tag := node.etag(t)
+	node.options.Readiness.BeginDrain()
+
+	response := node.send(t, http.MethodPut, "/api/config/channels/news",
+		[]byte(`{template: "fast", window: "60s", segmentDuration: "4s"}`), "If-Match", tag)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a PUT while draining = %d, want %d: %s", response.Code, http.StatusServiceUnavailable, response.Body)
+	}
+	if refusal := result(t, response).Refusal; !strings.Contains(refusal, "draining") {
+		t.Errorf("the refusal does not say the node is draining: %q", refusal)
+	}
+	if got := node.reconciles(); got != 0 {
+		t.Errorf("a refused transaction reconciled %d times", got)
+	}
+	if string(node.file(t)) != operatorDocument {
+		t.Errorf("a refused transaction changed the document:\n%s", node.file(t))
+	}
+	if _, generation := node.store.Current(); generation != 1 {
+		t.Errorf("a refused transaction moved the generation to %d", generation)
+	}
+	if lines := transactionLines(node.log.String()); len(lines) != 1 {
+		t.Fatalf("a refused transaction wrote %d audit lines, want 1:\n%s", len(lines), node.log)
+	} else if !strings.Contains(lines[0], "outcome=refused") || !strings.Contains(lines[0], "status=503") {
+		t.Errorf("the audit line does not record the refusal:\n%s", lines[0])
+	}
+
+	for _, c := range []struct {
+		document string
+		want     int
+	}{
+		{operatorDocument, http.StatusOK},
+		{`channels: news: window: 7`, http.StatusUnprocessableEntity},
+	} {
+		if dry := node.send(t, http.MethodPost, "/api/config/validate", []byte(c.document)); dry.Code != c.want {
+			t.Errorf("the dry run while draining = %d, want %d: %s", dry.Code, c.want, dry.Body)
+		}
+	}
+}
+
+// TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline is the bound on #573's
+// second guard (#577). The drain stops the channels under the transaction lock,
+// and a holder can be stuck short of the reconcile the deadline cuts — a reload
+// still reading its sources. Past the deadline the stop runs anyway, and the
+// lock is still handed on when the holder lets it go.
+func TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline(t *testing.T) {
+	transactions := newMutableNode(t, operatorDocument).direct(t)
+	transactions.mu.Lock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	stopped := make(chan struct{})
+	go transactions.Quiesce(ctx, func() { close(stopped) })
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		transactions.mu.Unlock()
+		t.Fatal("Quiesce was still waiting for the transaction lock 5s past a 50ms drain deadline: " +
+			"a holder stuck outside its reconcile would hold the drain open forever (#577)")
+	}
+
+	transactions.mu.Unlock()
+	acquired := make(chan struct{})
+	go func() {
+		transactions.mu.Lock()
+		close(acquired)
+		transactions.mu.Unlock()
+	}()
+	select {
+	case <-acquired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("after a Quiesce that gave up waiting, the transaction lock was never released")
+	}
+}
+
 // transactionLines pulls the audit lines out of a captured log.
 func transactionLines(log string) []string {
 	var out []string

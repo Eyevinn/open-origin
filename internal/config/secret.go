@@ -27,9 +27,9 @@ import (
 // internal/ingest as a []byte with no idea where it came from, and a log line
 // there cannot name a reference it does not hold.
 //
-// internal/output's copy has since been folded into this one (#458), so one
-// private copy remains: internal/monitor/auth.go's resolveSecret, which differs
-// from this by refusing an empty token.
+// internal/output's copy has since been folded into this one (#458), and
+// internal/monitor's into ResolveNonEmptySecret below (#490), so there is no
+// private copy left.
 
 // ResolveSecret reads the value a reference points at, or reports why it could
 // not without quoting anything it read.
@@ -50,13 +50,12 @@ import (
 // unrepresentable.
 //
 // An empty result is returned rather than refused. What an empty credential
-// means is the caller's to decide and the two existing callers disagree
-// already: an empty bearer token would authenticate every request that
-// presented one, which internal/monitor refuses outright, while an empty SRT
-// passphrase is simply an unencrypted door — a thing an operator may
-// legitimately ask for elsewhere in the same document. A resolver that picked
-// one of those answers would be making a policy decision inside an I/O
-// function.
+// means is the caller's to decide: a TLS key that resolves empty fails as the
+// PEM it is not, and a CMAF-Ingest credential is refused by its door. A caller
+// for whom a declared credential can never be empty — the control token, an
+// SRT passphrase, an eRTMP stream key — resolves through ResolveNonEmptySecret.
+// A resolver that picked one answer for all of them would be making a policy
+// decision inside an I/O function.
 func ResolveSecret(ref SecretRef) ([]byte, error) {
 	switch {
 	case ref.Env != "":
@@ -82,4 +81,28 @@ func ResolveSecret(ref SecretRef) ([]byte, error) {
 	// is the only safe answer, because the alternative is a door that was asked
 	// for a credential and admits without one.
 	return nil, fmt.Errorf("config: the reference is %s; Load should have refused this", ref)
+}
+
+// ResolveNonEmptySecret is ResolveSecret for a credential that a declared
+// reference can never mean to be empty, and it refuses an empty value the way
+// ResolveSecret refuses one it cannot read: naming the reference and never the
+// value.
+//
+// Each of its callers has the same reason. An empty bearer token would
+// authenticate every request that presented one. An empty SRT passphrase is
+// not a key at all: the door would fall back to its own key, or to none and
+// admit an unencrypted peer, for an input whose document asked for one (#490);
+// an unencrypted SRT door is asked for by declaring no reference, not by
+// declaring one that resolves to nothing. An empty eRTMP stream key can never
+// match a publish, so it is reported here rather than as every publish on that
+// input refused as matching no key.
+func ResolveNonEmptySecret(ref SecretRef) ([]byte, error) {
+	value, err := ResolveSecret(ref)
+	if err != nil {
+		return nil, err
+	}
+	if len(value) == 0 {
+		return nil, fmt.Errorf("config: the reference %s resolves to an empty value", ref)
+	}
+	return value, nil
 }

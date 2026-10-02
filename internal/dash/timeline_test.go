@@ -278,6 +278,45 @@ func TestAChannelsFirstPeriodIsNothingListedUntilItsFirstSegment(t *testing.T) {
 	}
 }
 
+// TestALegDeadForAWindowTakesBothDocumentsOffTheAir pins #565's decision
+// (2026-10-02). The audio track has been recorded missing since +10 s, the span
+// is still open, and its watermark is stuck at the position before; the video
+// plays on. While the 60 s window still holds audio from before the outage,
+// both documents render. Once the window has passed the outage's start, the
+// audio run is empty and both documents are api.ErrNothingListed. The other
+// way would be a live Period with an empty S, which dash.js 4.7.4 throws on and
+// never recovers from. The state is set directly: that the sink records an
+// unfillable track missing for a whole window is the scenario #565 maps, not
+// one this test traces.
+func TestALegDeadForAWindowTakesBothDocumentsOffTheAir(t *testing.T) {
+	for _, c := range []struct {
+		after  time.Duration
+		listed bool
+	}{{30 * time.Second, true}, {75 * time.Second, false}, {5 * time.Minute, false}} {
+		in := input(renderEpoch.Add(c.after))
+		in.Events = append(in.Events, api.SegmentsMissing{
+			ConfigID: 7, Track: "a-main",
+			From: firstDashSegment + 5, To: firstDashSegment + 6,
+			Detected: renderEpoch.Add(12 * time.Second),
+		})
+		in.PackagedThrough = map[api.TrackID]int64{"a-main": firstDashSegment + 4}
+
+		number, _, numberErr := renderNumber(in)
+		timeline, _, timelineErr := renderTimeline(in)
+		if c.listed {
+			if numberErr != nil || timelineErr != nil {
+				t.Errorf("at +%s, with audio still in the window: manifest.mpd %v, timeline.mpd %v",
+					c.after, numberErr, timelineErr)
+			}
+			continue
+		}
+		if !errors.Is(numberErr, api.ErrNothingListed) || !errors.Is(timelineErr, api.ErrNothingListed) {
+			t.Errorf("at +%s, with the audio run empty: manifest.mpd %v, timeline.mpd %v, want api.ErrNothingListed "+
+				"for both:\n%s\n---\n%s", c.after, numberErr, timelineErr, number, timeline)
+		}
+	}
+}
+
 // TestATimelineDepthCoversItsPresentationDelay: in a channel's first 2·d the
 // handover clamp holds the depth at one segment, under the four-second
 // @suggestedPresentationDelay. dash.js takes the shorter of the two as its live

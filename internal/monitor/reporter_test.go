@@ -472,7 +472,7 @@ func labelledGauge(t *testing.T, health *Health, name, label string) float64 {
 // counter read where an operator reads it.
 //
 // Per track, because the estimator is per track and a ladder has several video
-// ones; and absent until the first restart, for driftCorrections' reason — a
+// ones; and absent until the first restart, like refused and missed — a
 // series that is zero on every track of every channel says nothing its absence
 // does not. What makes it worth exporting at all is that the window after a
 // restart is a biased first window and nobody yet knows what rate a real feed

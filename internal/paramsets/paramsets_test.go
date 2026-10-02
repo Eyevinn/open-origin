@@ -615,6 +615,32 @@ func TestTheColourReaderReadsWhatTwoRealEncodersDescribed(t *testing.T) {
 	}
 }
 
+// TestOnlyPQAndHLGAreAnHDRTransfer is #557's one definition: the ingest paths
+// withdraw a carried mdcv and clli on a new SPS this answers false for, so a
+// false here on an HDR stream would strip an HDR10 init, and a true on an SDR
+// one would leave an SDR init tone-mapped as HDR10.
+func TestOnlyPQAndHLGAreAnHDRTransfer(t *testing.T) {
+	// testHEVCHDRSPS with its colour description rewritten from 9/16/9 to
+	// 9/18/9, the three bytes at bit 253 and nothing else.
+	hlg := append([]byte{}, testHEVCHDRSPS...)
+	copy(hlg[32:35], []byte{0x48, 0x90, 0x48})
+	for name, tc := range map[string]struct {
+		sets api.ParamSets
+		want bool
+	}{
+		"x265 PQ (transfer 16)":                  {hevcHDRSets(), true},
+		"the same SPS at HLG (transfer 18)":      {api.ParamSets{Codec: api.CodecHEVC, Records: [][]byte{testHEVCHDRVPS, hlg, testHEVCHDRPPS}}, true},
+		"x264 BT.709 (transfer 1)":               {bt709Sets(), false},
+		"x265 sRGB (transfer 13)":                {api.ParamSets{Codec: api.CodecHEVC, Records: [][]byte{testHEVCFullRangeVPS, testHEVCFullRangeSPS, testHEVCFullRangePPS}}, false},
+		"an SPS that states no colour":           {api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{testSPS, testPPS}}, false},
+		"a record the colour reader cannot read": {api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{testASC}}, false},
+	} {
+		if got := HDRTransfer(tc.sets); got != tc.want {
+			t.Errorf("HDRTransfer(%s) = %t, want %t", name, got, tc.want)
+		}
+	}
+}
+
 // TestTheColourReaderKeepsEachCodePointInItsOwnFieldOnBothCodecs is #366's
 // unit half: each arm of VideoColour against a stream whose primaries are not
 // its matrix, and the HEVC arm against a stream that is full range. Probes C2
@@ -1042,11 +1068,30 @@ func TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen(t *testing.T) {
 // from the field-comparison work, must pass the guard untouched — including the
 // bt709 SPS whose VUI is present and whose colour description the guard walks
 // past to reach the (absent) HRD.
+//
+// The three HRD rows are #552's. x264 --nal-hrd writes a NAL HRD and no VCL
+// one, and the guard used to take the bit after the NAL block's count as the
+// VCL flag: that bit is bit_rate_scale's top bit, so a scale of 8 or more read
+// as a VCL HRD and the walk refused a count read out of the middle of the NAL
+// block. The 2048k/1500k encode is that stream, and before the fix it was
+// refused as "cpb_cnt_minus1 = 63" and never packaged.
 func TestTheHRDBoundRefusesNothingAValidStreamCarries(t *testing.T) {
 	for name, sps := range map[string][]byte{
 		"720p High":        testSPS,
 		"bt709 full-range": testBT709SPS,
+		"x264 --nal-hrd, maxrate 4000k bufsize 4000k (bit_rate_scale 0)": craftHRDSPS(1,
+			&avcHRD{bitRateValueMinus1: 62499, cpbSizeValueMinus1: 249999}, nil),
+		"x264 --nal-hrd, maxrate 2048k bufsize 1500k (bit_rate_scale 8)": craftHRDSPS(1,
+			&avcHRD{bitRateScale: 8, cpbSizeScale: 1, bitRateValueMinus1: 124, cpbSizeValueMinus1: 46874}, nil),
+		"a NAL and a VCL HRD, both in spec": craftHRDSPS(1,
+			&avcHRD{bitRateScale: 8, cpbSizeScale: 1, bitRateValueMinus1: 124, cpbSizeValueMinus1: 46874},
+			&avcHRD{cpbCntMinus1: 1, bitRateScale: 10, cpbSizeScale: 2, bitRateValueMinus1: 30, cpbSizeValueMinus1: 93749}),
 	} {
+		// The fixture guard: mp4ff parses each of these whole, so a refusal
+		// below is a refusal of a record the real parse accepts.
+		if _, err := avc.ParseSPSNALUnit(sps, true); err != nil {
+			t.Fatalf("%s does not parse in mp4ff: %v", name, err)
+		}
 		if err := refuseUnboundedHRD(sps); err != nil {
 			t.Errorf("%s was refused by the HRD bound: %v", name, err)
 		}
@@ -1055,6 +1100,132 @@ func TestTheHRDBoundRefusesNothingAValidStreamCarries(t *testing.T) {
 			t.Errorf("VideoColour on %s errored after the guard: %v", name, err)
 		}
 	}
+}
+
+// TestAnOutOfSpecHRDCountIsRefusedWhereverTheWalkMeetsIt is #552's other
+// consequence, #171 reopened: a VCL HRD behind a NAL one was never reached,
+// because the walk stopped at the NAL block's count and read the VCL flag from
+// inside it. With the usual bit_rate_scale below 8 the flag read as clear, the
+// guard returned nil, and mp4ff then looped over the VCL count — 2^28 of which
+// is #171's 274 GB.
+//
+// The second row is the same walk's other way of losing its place: mp4ff keeps
+// chroma_format_idc as a byte, so 259 is 3 to it, and the guard compared the
+// uint. The separate_colour_plane_flag between them leaves the guard a bit
+// behind mp4ff for the rest of the record.
+func TestAnOutOfSpecHRDCountIsRefusedWhereverTheWalkMeetsIt(t *testing.T) {
+	nal := &avcHRD{bitRateValueMinus1: 62499, cpbSizeValueMinus1: 249999}
+	hostile := &avcHRD{cpbCntMinus1: 1000, bitRateValueMinus1: 1, cpbSizeValueMinus1: 1}
+	for name, sps := range map[string][]byte{
+		"a VCL cpb_cnt_minus1 of 1000 behind a NAL HRD":        craftHRDSPS(1, nal, hostile),
+		"the same behind a chroma_format_idc mp4ff reads as 3": craftHRDSPS(259, nal, hostile),
+	} {
+		// The fixture guard, on the bounded cost this row allows: mp4ff does
+		// reach a count above the bound in this record.
+		parsed, _ := avc.ParseSPSNALUnit(sps, true)
+		if parsed == nil || parsed.VUI == nil || parsed.VUI.VclHrdParameters == nil ||
+			parsed.VUI.VclHrdParameters.CpbCountMinus1 != 1000 {
+			t.Fatalf("%s is not the record this row is about: mp4ff reads no VCL count of 1000 in it", name)
+		}
+		err := refuseUnboundedHRD(sps)
+		if err == nil || !strings.Contains(err.Error(), "cpb_cnt_minus1 = 1000") {
+			t.Errorf("%s: the HRD bound returned %v, want the VCL count of 1000 refused by name", name, errString(err))
+		}
+		if _, err := VideoColour(api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{sps, testPPS}}); err == nil ||
+			!strings.Contains(err.Error(), "cpb_cnt_minus1") {
+			t.Errorf("%s: VideoColour returned %v, want the refusal before mp4ff is asked", name, errString(err))
+		}
+	}
+}
+
+// avcHRD is one hrd_parameters() block (ISO/IEC 14496-10 E.1.2). Every CPB
+// entry carries the same two values, which is what x264 writes for its one.
+type avcHRD struct {
+	cpbCntMinus1, bitRateScale, cpbSizeScale uint
+	bitRateValueMinus1, cpbSizeValueMinus1   uint
+}
+
+// craftHRDSPS writes the SPS x264 writes for a 1080p High-profile encode with a
+// VUI — BT.709 colour, 30000/1001 timing — and the HRD blocks given, at the
+// chroma_format_idc given. A block declaring more than two CPBs is cut after
+// two, which is a hostile record's shape: the count is the cost, and the bytes
+// behind it need not exist.
+func craftHRDSPS(chromaFormatIDC uint, nal, vcl *avcHRD) []byte {
+	var out bytes.Buffer
+	w := bits.NewEBSPWriter(&out)
+	w.Write(0x67, 8)    // nal_ref_idc 3, nal_unit_type 7
+	w.Write(100, 8)     // profile_idc, High
+	w.Write(0, 8)       // constraint flags and reserved bits
+	w.Write(40, 8)      // level_idc
+	w.WriteExpGolomb(0) // seq_parameter_set_id
+	w.WriteExpGolomb(chromaFormatIDC)
+	if byte(chromaFormatIDC) == 3 {
+		w.Write(0, 1) // separate_colour_plane_flag
+	}
+	w.WriteExpGolomb(0) // bit_depth_luma_minus8
+	w.WriteExpGolomb(0) // bit_depth_chroma_minus8
+	w.Write(0, 1)       // qpprime_y_zero_transform_bypass_flag
+	w.Write(0, 1)       // seq_scaling_matrix_present_flag
+	w.WriteExpGolomb(0) // log2_max_frame_num_minus4
+	w.WriteExpGolomb(0) // pic_order_cnt_type
+	w.WriteExpGolomb(2) // log2_max_pic_order_cnt_lsb_minus4
+	w.WriteExpGolomb(4) // max_num_ref_frames
+	w.Write(0, 1)       // gaps_in_frame_num_value_allowed_flag
+	w.WriteExpGolomb(119)
+	w.WriteExpGolomb(67)
+	w.Write(1, 1) // frame_mbs_only_flag
+	w.Write(1, 1) // direct_8x8_inference_flag
+	w.Write(1, 1) // frame_cropping_flag: 1088 down to 1080
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(0)
+	w.WriteExpGolomb(4)
+	w.Write(1, 1)  // vui_parameters_present_flag
+	w.Write(1, 1)  // aspect_ratio_info_present_flag
+	w.Write(1, 8)  // aspect_ratio_idc 1:1
+	w.Write(0, 1)  // overscan_info_present_flag
+	w.Write(1, 1)  // video_signal_type_present_flag
+	w.Write(5, 3)  // video_format, unspecified
+	w.Write(0, 1)  // video_full_range_flag
+	w.Write(1, 1)  // colour_description_present_flag
+	w.Write(1, 24) // BT.709 primaries, transfer and matrix
+	w.Write(0, 1)  // chroma_loc_info_present_flag
+	w.Write(1, 1)  // timing_info_present_flag
+	w.Write(1001, 32)
+	w.Write(60000, 32)
+	w.Write(1, 1) // fixed_frame_rate_flag
+	for _, hrd := range []*avcHRD{nal, vcl} {
+		if hrd == nil {
+			w.Write(0, 1)
+			continue
+		}
+		w.Write(1, 1)
+		w.WriteExpGolomb(hrd.cpbCntMinus1)
+		w.Write(hrd.bitRateScale, 4)
+		w.Write(hrd.cpbSizeScale, 4)
+		for i := uint(0); i <= hrd.cpbCntMinus1 && i < 2; i++ {
+			w.WriteExpGolomb(hrd.bitRateValueMinus1)
+			w.WriteExpGolomb(hrd.cpbSizeValueMinus1)
+			w.Write(0, 1) // cbr_flag
+		}
+		if hrd.cpbCntMinus1 > 1 {
+			break // cut: the hostile shape
+		}
+		w.Write(23, 5) // initial_cpb_removal_delay_length_minus1
+		w.Write(23, 5) // cpb_removal_delay_length_minus1
+		w.Write(23, 5) // dpb_output_delay_length_minus1
+		w.Write(24, 5) // time_offset_length
+	}
+	if nal != nil || vcl != nil {
+		w.Write(0, 1) // low_delay_hrd_flag
+	}
+	w.Write(1, 1) // pic_struct_present_flag
+	w.Write(0, 1) // bitstream_restriction_flag
+	w.WriteRbspTrailingBits()
+	if err := w.AccError(); err != nil {
+		panic("paramsets: the test's HRD SPS does not encode: " + err.Error())
+	}
+	return out.Bytes()
 }
 
 func errString(err error) string {

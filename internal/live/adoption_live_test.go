@@ -187,6 +187,12 @@ func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *
 // rather than two functions because the two lanes differ in their *numbers* and
 // in nothing else: the feed, the splice, the sampling and the readings are one
 // recipe, which is what makes the pair a comparison at all.
+// adoptionInitReleaseBound is how long after the retirement the lane waits for
+// the retired init to go: internal/store releases it on the live namespace's
+// next partition roll, and a partition at the templates' d = 2 s is the store's
+// 10 s floor (partition.go, minPartitionDuration), plus two segments of slack.
+const adoptionInitReleaseBound = 10*time.Second + 2*2*time.Second
+
 type adoptionExpectation struct {
 	// newConfigurations is how many Configuration namespaces the documents
 	// should acquire between the channel going live and the run ending.
@@ -292,7 +298,7 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	t.Logf("adoption lane evidence in %s (%d samples)", dir, len(evidence.Samples))
 
 	assertAdoptionReading(t, h, template, want, evidence)
-	assertSampleEntry(t, h, template, want)
+	assertSampleEntry(t, h, template, want, evidence)
 	h.Close()
 }
 
@@ -431,19 +437,26 @@ func assertAdoptionReading(
 			t.Errorf("%s: the two documents disagree about the retirement: %d Periods against"+
 				" %d EXT-X-MAP tags", template, closing.Periods, closing.Maps)
 		}
-		// And the retired Configuration's init is still *served*, because
-		// retiring a Configuration from a document is not deleting its bytes:
-		// a client that is still playing inside it resolves its segments
-		// through a path it already has.
+		// And the retired Configuration's init is released with it. Both
+		// documents stopped naming it when the window's start passed the
+		// handover, and the store had already swept every segment it heads
+		// out of that window (#528), so an init still answering would serve
+		// no request that could go on to fetch a segment (#525, #545). The
+		// store drops it on the live namespace's next partition roll after
+		// that point, so it is polled for, bounded by one partition (the
+		// store's 10 s floor at this d) and two segments of slack.
 		for id := range opening.Configurations {
 			uri := h.publicBase + "/channels/adoption/" + id + "/v1080/init-1.mp4"
-			body, status, err := h.get(h.public, uri)
-			if err != nil || status != 200 || len(body) == 0 {
-				t.Errorf("%s: the retired Configuration's init %s is status=%d err=%v",
-					template, uri, status, err)
-			}
+			h.WaitFor(adoptionInitReleaseBound, "the retired Configuration's init "+uri+" to be released",
+				func() (bool, string, error) {
+					_, status, err := h.get(h.public, uri)
+					if err != nil {
+						return false, "", err
+					}
+					return status == 404, fmt.Sprintf("status=%d", status), nil
+				})
 		}
-		t.Logf("%s: retired %s from both documents; its init is still served",
+		t.Logf("%s: retired %s from both documents; its init is released",
 			template, observed(opening.Configurations))
 	}
 
@@ -866,13 +879,28 @@ func (m *adoptionMonitor) stop() adoptionEvidence {
 // AD-8). The wrong entry with the right records is a stream Safari will play and
 // a stream an inband decoder will not, and vice versa, so it is asserted as an
 // exclusive choice rather than as a presence.
-func assertSampleEntry(t *testing.T, h *Harness, template string, want adoptionExpectation) {
+//
+// It reads the init of the Configuration the documents describe at the end of
+// the run. On a lane that retires the first one, that Configuration's init is
+// released with it (#525, #545), and the carriage is the same on both sides of
+// the splice, so the live init is the one a player is handed.
+func assertSampleEntry(t *testing.T, h *Harness, template string, want adoptionExpectation,
+	evidence adoptionEvidence,
+) {
 	t.Helper()
 
 	if want.sampleEntry == "" {
 		return
 	}
-	uri := h.publicBase + "/channels/adoption/1/v1080/init-1.mp4"
+	live := 1
+	if n := len(evidence.Samples); n > 0 {
+		for id := range evidence.Samples[n-1].Configurations {
+			if number, err := strconv.Atoi(id); err == nil && number > live {
+				live = number
+			}
+		}
+	}
+	uri := h.publicBase + "/channels/adoption/" + strconv.Itoa(live) + "/v1080/init-1.mp4"
 	body, status, err := h.get(h.public, uri)
 	if err != nil || status != 200 || len(body) == 0 {
 		t.Fatalf("%s: fetching %s: status=%d err=%v", template, uri, status, err)

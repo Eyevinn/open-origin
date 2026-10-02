@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr package dependencies at 75247a6",
+    "title": "fluxpackr package dependencies at e2ba869",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -276,6 +276,13 @@
       "id": "hub-config",
       "from": "hub",
       "to": "config"
+    },
+    {
+      "id": "hub-ingest",
+      "from": "hub",
+      "to": "ingest",
+      "label": "transport spellings",
+      "variant": "dashed"
     },
     {
       "id": "config-ingest",

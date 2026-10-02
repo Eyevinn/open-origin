@@ -142,16 +142,21 @@ Three layers of authority, most-binding first:
 ## 3. The contract layer: `pkg/api`
 
 The sharpest edge for a newcomer. `pkg/api` is the only surface an external adapter compiles
-against, and it is governed by three enforced rules:
+against, and it is governed by four rules. Gates hold the first three; the fourth is a planning
+rule:
 
 - **Stdlib-only imports**, checked twice: a unit test on direct imports and `make api-deps` on the
   transitive graph. Media crosses this boundary as `[]byte` plus a discriminator — never a
   third-party struct — so an upstream `mp4ff` bump can never break the public surface.
-- **Every exported type declares its stability** in its doc comment: `Stability: frozen` plus
-  `Designed against:` naming at least one requirement ID. `pkg/api/freeze_test.go` rejects a type
-  that doesn't declare, and `docs/internal/interface-freeze.md` is *generated* from these comments
-  (`make generate`; `make api-freeze` fails when stale). Types for later milestones are added in
-  the milestone that has a consumer — the surface holds nothing speculative.
+- **Every exported type declares its stability** in its doc comment: `Stability: frozen` or
+  `Stability: provisional`, plus `Designed against:` naming at least one requirement ID.
+  `pkg/api/freeze_test.go` rejects a type that doesn't declare, and
+  `docs/internal/interface-freeze.md` is *generated* from these comments (`make generate`;
+  `make api-freeze` fails when stale). Provisional is NFR-11's marker for a type a later milestone
+  may still reshape: it is not in the signatures pin below, so it changes or is renamed without
+  regenerating anything, and `interface-freeze.md` lists it apart from the frozen count. Freezing
+  it changes the marker and regenerates the pin in one commit. Types for later milestones are
+  added in the milestone that has a consumer — the surface holds nothing speculative.
 - **Frozen protects the shape, not the spelling.** Adding a field to a frozen struct is allowed.
   The milestone failure NFR-11 (P1) names is a frozen type that stops covering
   the downstream load its trace cites — a shape a later milestone has to work around — and that is
@@ -159,11 +164,14 @@ against, and it is governed by three enforced rules:
   and nothing outside it compiles against `pkg/api`, renaming a frozen type costs a compile error
   in the same build and a line in the review, and M2 spent exactly that on `ProgramEntry` →
   `ProgrammeEntry` (#53). Retyping is the case to argue on its merits, because it can change what
-  a shape *means* without the compiler saying so. **When `pkg/api` gets a consumer outside this
-  repository, this rule tightens to the literal one** — a rename then breaks a build we cannot see
-  — and the gate for it does not exist yet: `make api-freeze` regenerates
-  `docs/internal/interface-freeze.md` from the doc comments, so a rename moves both sides of its
-  comparison and it stays green. Catching one needs a committed snapshot of the frozen set.
+  a shape *means* without the compiler saying so. The rename gate is
+  `pkg/api/testdata/TestTheFrozenSignaturesArePinned/signatures.golden`: it pins every frozen
+  type's name, fields and methods, so a rename fails `TestTheFrozenSignaturesArePinned` and the
+  golden is regenerated deliberately in the same commit (`make golden PKG=./pkg/api
+  RUN=TestTheFrozenSignaturesArePinned`). `make api-freeze` is not that gate: it regenerates
+  `interface-freeze.md` from the doc comments, so a rename moves both sides of its comparison.
+  **When `pkg/api` gets a consumer outside this repository, this rule tightens to the literal
+  one** — a rename then breaks a build we cannot see.
 - **New frozen types have a per-milestone budget.** If your change wants a new frozen type, that
   is a milestone-plan conversation first, not a PR.
 

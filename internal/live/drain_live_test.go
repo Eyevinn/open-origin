@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -1062,4 +1063,200 @@ func requireExit(t *testing.T, h *Harness, signalled time.Time, within time.Dura
 		t.Fatalf("the node was still running %s after SIGTERM\n%s", within, h.diagnostics("no exit", nil))
 		return 0
 	}
+}
+
+// TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing is #573 on a
+// real node. A PUT that reconciled during the drain started again every channel
+// the drain was stopping — stopped is terminal, so every channel plans as a
+// restart — and those channels ran past the seal, unstopped, until the process
+// exited. A draining node takes no configuration change: the PUT is refused 503,
+// the document stays as it was, no channel is planned or started after the drain
+// begins, and the next start finds every pack sealed.
+//
+// The spill scenario, because the last claim is about packs and only a node with
+// a disk tier has any. The delivery hold is the happy path's: it keeps the drain
+// in its first phase, with the control listener still answering, for as long as
+// the PUT takes.
+func TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "spill")
+	h.expectsWarning(`msg="control transaction"`,
+		"the refused PUT's audit line, which a refusal writes at WARN; the refusal is what this lane asserts")
+	waitForLive(t, h, "v1080", "a-main")
+
+	before, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatalf("reading the scenario document: %v", err)
+	}
+	const from, to = `chunkDuration: "500ms"`, `chunkDuration: "1s"`
+	if !bytes.Contains(before, []byte(from)) {
+		t.Fatalf("the spill scenario no longer declares %s; this lane edits it into a restart:\n%s", from, before)
+	}
+	edited := bytes.ReplaceAll(before, []byte(from), []byte(to))
+	if _, _, writable := controlConfig(t, h); writable == "" {
+		t.Fatal("the node reports no writable document, so a PUT would be refused for that reason and not the drain")
+	}
+	_, tag, _ := controlConfig(t, h)
+
+	segment := settledSegment(t, h, "v1080")
+	reference := referenceBytes(t, h, segment)
+	baseline, _, err := mediaRequestsServed(h)
+	if err != nil {
+		t.Fatalf("reading the delivery counter: %v", err)
+	}
+	held := holdSegmentFetch(t, h, segment, reference)
+	defer held.Close()
+	opening := held.readSome(t, 1)
+	requireTheOriginIsBlocked(t, h, baseline)
+
+	signalled := time.Now()
+	if err := h.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signalling the node: %v", err)
+	}
+	requireDrainingReadiness(t, h, signalled)
+
+	status, body := controlPut(t, h, "/api/config", tag, edited)
+	if status != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("draining")) {
+		t.Errorf("a PUT %s into the drain = %d, want 503 naming the drain: a transaction during the drain "+
+			"restarts the channels the drain is stopping (#573)\n%s", time.Since(signalled), status, body)
+	}
+
+	held.finish(t, opening, reference)
+	requireExit(t, h, signalled, schemaDrainDefault+5*time.Second)
+	if err := h.node.exitStatus(); err != nil {
+		t.Errorf("the drain exited %v", err)
+	}
+	log := processText(h.node)
+	draining := log[strings.Index(log, drainBegunLine):]
+	for _, restarted := range []string{"kind=reconcile", `msg="channels reconciled"`, `msg="channel started"`} {
+		if strings.Contains(draining, restarted) {
+			t.Errorf("the node logged %s after the drain began: a channel was planned or started on its way "+
+				"out (#573)\n%s", restarted, tail(draining))
+		}
+	}
+	if !strings.Contains(log, "outcome=refused") || !strings.Contains(log, "status=503") {
+		t.Errorf("the refused PUT left no audit line naming the 503\n%s", tail(log))
+	}
+	if !strings.Contains(log, sealedOnDrain) {
+		t.Errorf("the draining node never logged %q\n%s", sealedOnDrain, tail(log))
+	}
+	if after, err := os.ReadFile(h.configPath); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("the refused PUT changed the document (read error %v):\n%s", err, after)
+	}
+
+	// The node has exited; stopNode only retires it, so the restart can take
+	// its ports.
+	h.stopNode(syscall.SIGTERM)
+	h.restartNode()
+	waitForLive(t, h, "v1080", "a-main")
+	next := processText(h.node)
+	if strings.Contains(next, reclaimedOnStart) {
+		t.Errorf("the next start reclaimed packs the drain should have sealed:\n%s", tail(next))
+	}
+	if !strings.Contains(next, keptOnStart) {
+		t.Errorf("the next start never logged %q, so nothing proves its sweep ran:\n%s", keptOnStart, tail(next))
+	}
+}
+
+// TestASIGTERMDuringASIGHUPReapplyFailsReadinessBeforeTheReapplyEnds is #577 on
+// a real node. The signal loop ran a SIGHUP's reapply inline, so a SIGTERM that
+// arrived during one waited behind it, and the node answered ready the whole
+// time. Readiness fails at the signal, and the reapply ends after it.
+//
+// The reapply is held open on its own read. The document is replaced by a FIFO
+// before the SIGHUP, so the reload's config.Load blocks in the read until this
+// lane writes the document into it: the node is provably inside a reapply, for
+// exactly as long as the lane chooses, without anything in the node slowed for
+// the test. A writer opened with O_NONBLOCK fails until a reader has the FIFO
+// open, which is how the lane knows the reload has reached the read.
+func TestASIGTERMDuringASIGHUPReapplyFailsReadinessBeforeTheReapplyEnds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "drain")
+	h.expectsWarning("no configuration document it may write",
+		"the reload adopts the FIFO this lane put at the -config path, which is not a regular file")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+	requireConfiguredDrainDeadline(t, h)
+
+	document, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatalf("reading the scenario document: %v", err)
+	}
+	if err := os.Remove(h.configPath); err != nil {
+		t.Fatalf("removing the scenario document: %v", err)
+	}
+	if err := syscall.Mkfifo(h.configPath, 0o600); err != nil {
+		t.Fatalf("making a FIFO at the scenario document's path: %v", err)
+	}
+	var writer *os.File
+	t.Cleanup(func() {
+		if writer != nil {
+			_ = writer.Close()
+		}
+		_ = os.Remove(h.configPath)
+		_ = os.WriteFile(h.configPath, document, 0o600)
+	})
+	applied := strings.Count(processText(h.node), `msg="configuration applied"`)
+
+	if err := h.node.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatalf("signalling SIGHUP: %v", err)
+	}
+	h.WaitFor(10*time.Second, "the reload to open the document for reading", func() (bool, string, error) {
+		opened, err := os.OpenFile(h.configPath, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		writer = opened
+		return true, "", nil
+	})
+
+	signalled := time.Now()
+	if err := h.node.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signalling SIGTERM: %v", err)
+	}
+	readinessAt := requireDrainingReadiness(t, h, signalled)
+	if readinessAt > time.Second {
+		t.Errorf("/readyz reported the drain %s after SIGTERM; readiness fails at the signal (#577, NFR-13)",
+			readinessAt)
+	}
+	if got := strings.Count(processText(h.node), `msg="configuration applied"`); got != applied {
+		t.Fatalf("the reapply finished before readiness was read, so this lane did not hold it open")
+	}
+
+	if _, err := writer.Write(document); err != nil {
+		t.Fatalf("writing the document into the FIFO: %v", err)
+	}
+	_ = writer.Close()
+	writer = nil
+
+	elapsed := requireExit(t, h, signalled, drainDeadline+5*time.Second)
+	if elapsed > drainDeadline {
+		t.Errorf("the node took %s to exit, past its drainTimeout of %s", elapsed, drainDeadline)
+	}
+	if err := h.node.exitStatus(); err != nil {
+		t.Errorf("the drain exited %v", err)
+	}
+	log := processText(h.node)
+	if !strings.Contains(log, "msg=drained") {
+		t.Errorf("the drain did not finish inside its deadline\n%s", tail(log))
+	}
+	if begun, ended := logInstant(t, log, drainBegunLine), lastLogInstant(t, log, `msg="configuration applied"`); !begun.Before(ended) {
+		t.Errorf("readiness failed at %s and the reapply in flight applied at %s: the SIGTERM waited behind "+
+			"the reapply (#577)", begun.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano))
+	}
+	h.persistReport("drain-during-reapply", map[string]any{
+		"drainTimeout":      drainDeadline.String(),
+		"readinessFailedAt": readinessAt.String(),
+		"exitedAfter":       elapsed.String(),
+	})
+}
+
+// lastLogInstant is logInstant for the last line carrying marker.
+func lastLogInstant(t *testing.T, log, marker string) time.Time {
+	t.Helper()
+	index := strings.LastIndex(log, marker)
+	if index < 0 {
+		t.Fatalf("the node never logged %s\n%s", marker, log)
+	}
+	start := strings.LastIndex(log[:index], "\n") + 1
+	return logInstant(t, log[start:], marker)
 }

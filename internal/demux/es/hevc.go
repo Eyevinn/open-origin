@@ -177,6 +177,9 @@ func (p *HEVC) epoch(vps, sps, pps [][]byte, mastering, light []byte) (*api.Para
 	if len(next.vps) == 0 || len(next.sps) == 0 || len(next.pps) == 0 {
 		return nil, nil
 	}
+	if withdrawnHDR(sps, p.sps, api.ParamSets{Codec: api.CodecHEVC, Records: slices.Concat(next.vps, next.sps, next.pps)}) {
+		next.mastering, next.light = mastering, light
+	}
 	if p.announced &&
 		slices.EqualFunc(next.vps, p.vps, bytes.Equal) &&
 		slices.EqualFunc(next.sps, p.sps, bytes.Equal) &&

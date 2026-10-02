@@ -469,7 +469,8 @@ type TimelineEvent interface {
 // Designed against: MEDIA-4 (the Configuration model), TIME-6 (format adoption
 // opens a new configID namespace), ARC-1 (configID is the storage namespace),
 // ARC-3 (a manifest is regenerated from this plus the events under it), HA-4
-// (the grid half of the adopted Timing lock).
+// (the grid half of the adopted Timing lock), PKG-2 (the chunk cadence a
+// regenerated filler segment is cut at).
 type ConfigurationOpened struct {
 	// ConfigID is the new packaging identity, and the new storage namespace.
 	ConfigID ConfigID `json:"configID"`
@@ -488,6 +489,14 @@ type ConfigurationOpened struct {
 
 	// Opened is when the Configuration took effect.
 	Opened time.Time `json:"opened"`
+
+	// ChunkDuration is the CMAF chunk target the run that wrote this row
+	// packages at. It is not part of the Configuration's identity — a change to
+	// it resumes the same ConfigID, and the resumed run writes a row of its own
+	// — so a position is cut at the cadence of the row in force when it was
+	// packaged, and a filler position regenerated on read is cut the same way
+	// (ARC-3). Zero is a row that did not record one.
+	ChunkDuration time.Duration `json:"chunkDuration,omitempty"`
 }
 
 // Type implements TimelineEvent.
@@ -577,14 +586,25 @@ func (e IntervalClosed) isTimelineEvent() {}
 // well as whole), GEN-5 (a cold-started channel opens one before it has an
 // Interval to lie between), MEDIA-4 (a span belongs to one Configuration, so an
 // outage crossing a boundary is recorded once per Configuration), ARC-3 (a view
-// regenerates filler rather than reading it), ARC-2 (the archive stores real
-// content only).
+// regenerates filler rather than reading it, for the tracks the span filled),
+// ARC-2 (the archive stores real content only).
 type FillerOpened struct {
 	// ConfigID is the Configuration whose grid the filler continues.
 	ConfigID ConfigID `json:"configID"`
 
 	// From is when the dead air started.
 	From time.Time `json:"from"`
+
+	// Tracks is the tracks this row puts on the generator, so a view
+	// regenerates slate for those tracks only and answers 404 for a track whose
+	// input stayed live (ADR-0012). The set can grow while the span is open —
+	// partial loss becoming whole loss — and a track that joins is recorded by a
+	// further row of the same ConfigID, written while the span is open, naming
+	// the joining tracks with From at the position they joined at. Such a row
+	// adds tracks to the open span and leaves its start where the first row put
+	// it. Empty is a row written before the field existed, read as every track
+	// of the Configuration.
+	Tracks []TrackID `json:"tracks,omitempty"`
 }
 
 // Type implements TimelineEvent.

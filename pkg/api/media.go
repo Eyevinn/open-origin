@@ -100,9 +100,11 @@ const (
 //
 // Designed against: MEDIA-1 (the one normalized media model), DEMUX-3
 // (parameter-set state machine, inband vs adoption), GEN-1 (slate and live share
-// one init because the slate is generated from these records), ADR-0004 (an
-// init-requiring change is what starts a new Configuration), ADR-0014 (AV1
-// sequence headers ride the same field).
+// one init because the slate is generated from these records), DEMUX-13 (a
+// video epoch's records carry the MDCV and CLL SEI, since they decide the
+// init's mdcv and clli boxes), ADR-0004 (an init-requiring change is what
+// starts a new Configuration), ADR-0014 (AV1 sequence headers ride the same
+// field).
 type ParamSets struct {
 	// Codec is the epoch's codec identity.
 	Codec CodecID `json:"codec"`

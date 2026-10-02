@@ -74,3 +74,34 @@ func TestANilTableTapsNothing(t *testing.T) {
 		t.Error("a nil table produced an access unit")
 	}
 }
+
+// A channel the hub removed is forgotten with its cell, so re-adding it under
+// the same id serves no picture until its own first IDR (#572) — and that IDR
+// carries a Seq the decoder has not already tried for the id, or the decoder
+// would answer it with the removed channel's cached picture.
+func TestAForgottenChannelReAddedHasNoPictureUntilItsFirstIDR(t *testing.T) {
+	cells := NewCells()
+	old := cells.For("ch-a")
+	old.Put(api.CodecAVC, nil, []byte{1}, epoch)
+	old.Put(api.CodecAVC, nil, []byte{2}, epoch)
+	seen := cells.Latest("ch-a").Seq
+
+	cells.Forget("ch-a")
+	if cells.Latest("ch-a") != nil {
+		t.Fatal("a forgotten channel still serves its last picture")
+	}
+	fresh := cells.For("ch-a")
+	if fresh == old {
+		t.Fatal("the re-added channel was handed the forgotten cell")
+	}
+	if cells.Latest("ch-a") != nil {
+		t.Fatal("a re-added channel serves a picture before its first IDR")
+	}
+	fresh.Put(api.CodecAVC, nil, []byte{3}, epoch)
+	if got := cells.Latest("ch-a"); got == nil || got.Seq <= seen {
+		t.Errorf("the re-added channel's first IDR is %+v, want a Seq past the forgotten cell's %d", got, seen)
+	}
+	cells.Forget("ch-unknown") // forgetting what was never opened is a no-op
+	var none *Cells
+	none.Forget("ch-a")
+}

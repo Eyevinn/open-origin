@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -131,9 +132,38 @@ type arbiter struct {
 	order, actives, standbys []string
 
 	// onStandby is the standby currently carrying the channel, empty while the
-	// actives are. It is the whole of the arbiter's state.
+	// actives are.
 	onStandby string
 
+	// delivered is every leg that has handed the merge a unit since this
+	// arbiter was built, which is the cold-start rule (#554). A standby that
+	// has never delivered is never a target: it is not a spare anyone has seen
+	// working. An active that has delivered is failed over from on its
+	// detector's verdict, as before. An active that has not is failed over
+	// from only once a delivering standby has been delivering for a full loss
+	// timeout while the active stayed silent: the silence is measured from the
+	// later of opened and the standby's first unit (#599), whatever the
+	// active's transport said in between. So a standby that is merely up
+	// first does not win the race against an active still starting, even
+	// when both arrive after the channel has been open a loss timeout; a
+	// first dial that fails does not move the channel early; and an active
+	// that never arrives is still covered.
+	//
+	// A leg's detector is rebuilt at its first unit, so its gap is measured
+	// from then and a verdict reached on the silence before it is not carried
+	// into the first second it works. The one exception is an active arriving
+	// while a standby already carries the channel: that is a return, and a
+	// return is believed on a sustained run (switchBack "preferred"), so its
+	// detector keeps the down verdict its silence earned.
+	delivered map[string]bool
+
+	// firstUnit is each delivered leg's first unit's arrival, and opened is
+	// when the arbiter was built: the later of opened and a standby's first
+	// unit is what a never-delivered active's silence is measured from.
+	firstUnit map[string]time.Time
+	opened    time.Time
+
+	thresholds loss.Policy
 	switchBack string
 	clock      timing.Scheduler
 	report     report
@@ -169,6 +199,10 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 	}
 	a := &arbiter{
 		legs:       legs,
+		delivered:  make(map[string]bool, len(order)),
+		firstUnit:  make(map[string]time.Time, len(order)),
+		opened:     opened,
+		thresholds: o.Redundancy.Loss,
 		order:      order,
 		actives:    actives,
 		standbys:   standbys,
@@ -208,6 +242,14 @@ func (a *arbiter) claims(name string) bool {
 func (a *arbiter) saw(name string, at time.Time) bool {
 	a.mu.Lock()
 	if d := a.legs[name]; d != nil {
+		if !a.delivered[name] {
+			a.delivered[name] = true
+			a.firstUnit[name] = at
+			if a.onStandby == "" || !slices.Contains(a.actives, name) {
+				d = loss.New(a.thresholds, []string{name}, at)
+				a.legs[name] = d
+			}
+		}
 		d.Saw(name, at)
 	}
 	moved := a.reassess()
@@ -261,11 +303,27 @@ func (a *arbiter) reassess() *switchover {
 	if a.onStandby == "" {
 		// A group is one piece of content and a standby declares the whole of
 		// it (checkTrackNames), so one active leg losing its input is the group
-		// losing the content — there is no partial failover to make.
-		if failed := a.firstDown(a.actives); failed != "" {
-			if spare := a.firstHealthy(a.standbys); spare != "" {
-				return a.moveTo(failed, spare, now)
+		// losing the content — there is no partial failover to make. An active
+		// that has never delivered has failed once the spare has been
+		// delivering for a loss timeout without it (delivered).
+		for _, failed := range a.actives {
+			if a.delivered[failed] && !a.down(failed) {
+				continue
 			}
+			spare := a.firstHealthy(a.standbys)
+			if spare == "" {
+				return nil
+			}
+			if !a.delivered[failed] {
+				from := a.opened
+				if first := a.firstUnit[spare]; first.After(from) {
+					from = first
+				}
+				if now.Before(from.Add(a.thresholds.LossTimeout)) {
+					continue
+				}
+			}
+			return a.moveTo(failed, spare, now)
 		}
 		return nil
 	}
@@ -308,9 +366,11 @@ func (a *arbiter) firstDown(names []string) string {
 	return ""
 }
 
+// firstHealthy is the first leg that may take the channel over: one that has
+// delivered and is not down (delivered).
 func (a *arbiter) firstHealthy(names []string) string {
 	for _, name := range names {
-		if !a.down(name) {
+		if a.delivered[name] && !a.down(name) {
 			return name
 		}
 	}
@@ -333,7 +393,8 @@ func (a *arbiter) moveTo(from, to string, at time.Time) *switchover {
 }
 
 // announce publishes one switch: the gauge, one api.SourceSwitched naming both
-// inputs, and one log line.
+// inputs in Input and Previous (Detail says the same for a human), and one log
+// line.
 //
 // Exactly one event per switch, because a switch is a state change and this is
 // the only place that changes it — there is no per-unit condition here for
@@ -356,7 +417,9 @@ func (a *arbiter) announce(moved *switchover) {
 
 	detail := "from=" + moved.from + " to=" + moved.to
 	select {
-	case a.events <- api.SourceEvent{Kind: api.SourceSwitched, At: moved.at, Detail: detail}:
+	case a.events <- api.SourceEvent{
+		Kind: api.SourceSwitched, At: moved.at, Detail: detail, Input: moved.to, Previous: moved.from,
+	}:
 	default:
 		a.log.Warn("the source's event channel is full; dropping the switch event",
 			"from", moved.from, "to", moved.to)

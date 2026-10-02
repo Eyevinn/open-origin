@@ -102,10 +102,12 @@ func ConfigChain(in api.ManifestInput, lock api.TimingLock, now time.Time) []Con
 		}
 		if span.Grid.Timescale <= 0 || span.Grid.SegmentDuration <= 0 {
 			// A row that states no grid states no arithmetic either. Every
-			// Configuration of a channel shares an availability start, a
-			// timescale and a d — changing d is a restart, and a restart mints a
-			// Configuration under the new one — so the projection's own grid is
-			// the right answer rather than a reason to refuse the document.
+			// Configuration of a channel shares an availability start and a
+			// timescale (TIME-1), but not a d: a segmentDuration change mints a
+			// Configuration on a live node, and its row carries the new grid
+			// (#498). Every row this tree's writer appends states its grid, so
+			// the projection's own is only the floor for a log that does not,
+			// rather than a reason to refuse the document.
 			span.Grid = in.Grid
 		}
 		span.Handover = HandoverOf(in, opened.ConfigID, span.Grid, opened.Opened)
@@ -125,19 +127,30 @@ func ConfigChain(in api.ManifestInput, lock api.TimingLock, now time.Time) []Con
 // dropped one bounded at a takeover no longer in the chain, claiming its
 // neighbour's positions.
 //
+// A bound is a position on the span's own grid, not on its successor's (#533):
+// both documents compare it with positions of the span it bounds. The takeover
+// is restated through the instant it names (BoundOn), so a Configuration that
+// changed segmentDuration is judged on the grid its own row recorded (#498).
+//
 // It is generic because internal/dash's Periods take over at start rather than
 // Handover — same rule, different field — and the drop rule is the invariant
 // that must exist exactly once.
-func FillBounds[S any](spans []S, takeover func(S) int64, bounded func(S, int64) S) []S {
+func FillBounds[S any](
+	spans []S, takeover func(S) int64, grid func(S) api.GridConfig, bounded func(S, int64) S,
+) []S {
 	kept := make([]S, 0, len(spans))
-	next := OpenBound
+	next, nextGrid := OpenBound, api.GridConfig{}
 	for i := len(spans) - 1; i >= 0; i-- {
 		span := spans[i]
-		if next != OpenBound && takeover(span) >= next {
-			continue
+		bound := OpenBound
+		if next != OpenBound {
+			bound = BoundOn(grid(span), nextGrid, next)
+			if takeover(span) >= bound {
+				continue
+			}
 		}
-		kept = append(kept, bounded(span, next))
-		next = takeover(span)
+		kept = append(kept, bounded(span, bound))
+		next, nextGrid = takeover(span), grid(span)
 	}
 	slices.Reverse(kept)
 	return kept
@@ -146,7 +159,55 @@ func FillBounds[S any](spans []S, takeover func(S) int64, bounded func(S, int64)
 func FillHandovers(spans []ConfigSpan) []ConfigSpan {
 	return FillBounds(spans,
 		func(s ConfigSpan) int64 { return s.Handover },
+		func(s ConfigSpan) api.GridConfig { return s.Grid },
 		func(s ConfigSpan, bound int64) ConfigSpan { s.Bound = bound; return s })
+}
+
+// BoundOn is a successor's takeover, a position on the successor's grid,
+// restated as a bound on grid: the first position of grid that does not end at
+// or before the instant the successor takes over. The grids share an origin and
+// a timescale (TIME-1), so it is exact tick arithmetic, the translation
+// internal/store's sweepStaleLocked makes; a pair that does not share them is
+// translated through the wall-clock instant instead.
+//
+// It rounds down. A takeover off grid's boundaries falls inside one of grid's
+// positions, and that position runs past the instant the successor took over
+// and so past the instant the span's writer handed over. It is the same cell
+// internal/packager's endingAt gives to whatever takes over, and on one grid it
+// is the successor's own first position. The cost is that the part of that
+// position before the takeover, less than one of grid's d, is listed by
+// neither Configuration.
+func BoundOn(grid, successor api.GridConfig, takeover int64) int64 {
+	switch {
+	case grid.SegmentDuration <= 0 || grid.Timescale <= 0 ||
+		successor.SegmentDuration <= 0 || successor.Timescale <= 0:
+		return takeover
+	case grid.Timescale == successor.Timescale && grid.AvailabilityStart.Equal(successor.AvailabilityStart):
+		return floorDiv(takeover*successor.SegmentDuration, grid.SegmentDuration)
+	}
+	return SegmentAt(grid, InstantOfSegment(successor, takeover))
+}
+
+// OccupiedOn is BoundOn read from the other side: occupied, a position a
+// predecessor holds on its own grid prior, restated as the last position on grid
+// a successor must not take over at. A successor on grid that takes over
+// strictly after it is one BoundOn bounds the predecessor above occupied, so
+// both renderers keep the predecessor's position; one that takes over at it or
+// below would have the predecessor truncated through occupied.
+//
+// It is what timing.PushPast is handed when the predecessor's grid is not the
+// successor's (#559). Positions count from the shared origin, so a raw position
+// off a 2 s grid is about twice the same instant's position on a 4 s grid: read
+// as a position on the 4 s grid it is decades ahead, and the push anchored a
+// restarted channel in 2083. It rounds up where BoundOn rounds down: the
+// position of grid that holds the end of occupied is the predecessor's still,
+// unless it begins exactly there. On one grid it is occupied.
+func OccupiedOn(grid, prior api.GridConfig, occupied int64) int64 {
+	first := BoundOn(grid, prior, occupied+1)
+	if BoundOn(prior, grid, first) > occupied {
+		return first - 1
+	}
+	return first
 }
 
 // AnchoredAt is the one reading of where a Configuration's numbering takes
@@ -214,6 +275,20 @@ func SegmentDuration(grid api.GridConfig) time.Duration {
 	return time.Duration(grid.SegmentDuration) * time.Second / time.Duration(grid.Timescale)
 }
 
+// TargetDuration is d rounded to the nearest second, and never less than one:
+// what EXT-X-TARGETDURATION means from protocol version 6 onwards, and so the
+// unit RFC 8216 §6.2.2's three-target-duration bound on a live playlist is
+// counted in. It is here rather than in internal/hls because the loader refuses
+// a window shorter than that bound (#523) and must reach the same number from
+// a document without depending on a renderer. It is never zero: a playlist
+// declaring a target of nothing is one a client polls without pause.
+func TargetDuration(d time.Duration) time.Duration {
+	if rounded := (d + time.Second/2) / time.Second; rounded > 1 {
+		return rounded * time.Second
+	}
+	return time.Second
+}
+
 // MissingSegments is every grid position an api.SegmentsMissing span for this
 // track and Configuration covers, extended to liveEdge for a span still open —
 // read from the events and nothing else, which is what lets a document render
@@ -235,7 +310,14 @@ func SegmentDuration(grid api.GridConfig) time.Duration {
 // Apple's `gap mode not match previous playlist` (#21). A closed Configuration
 // is unaffected: its own bound is far below the frontier, so the min keeps the
 // two positions closeMissingSpan exists to state.
-func MissingSegments(in api.ManifestInput, configID api.ConfigID, track api.TrackID, liveEdge int64) map[int64]bool {
+//
+// grid is the Configuration's own, the grid its rows and liveEdge count on, and
+// the frontier is taken on it too (#539). On the live grid it is a number on
+// another d after a segmentDuration change: a retired span left open would stop
+// short of its bound at a d increase and list its outage as segments that 404.
+func MissingSegments(
+	in api.ManifestInput, configID api.ConfigID, grid api.GridConfig, track api.TrackID, liveEdge int64,
+) map[int64]bool {
 	type span struct {
 		to   int64
 		rows int
@@ -257,7 +339,7 @@ func MissingSegments(in api.ManifestInput, configID api.ConfigID, track api.Trac
 		}
 	}
 
-	frontier := SegmentAt(in.Grid, time.UnixMilli(in.NowMS).UTC()) - DeadlineGraceSegments
+	frontier := SegmentAt(grid, time.UnixMilli(in.NowMS).UTC()) - DeadlineGraceSegments
 
 	out := map[int64]bool{}
 	for from, s := range byFrom {

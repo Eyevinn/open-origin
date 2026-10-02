@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -286,6 +287,111 @@ func TestTheChannelsGridReachesADoorInTheTimescaleItDeliversIn(t *testing.T) {
 	// error, which is what keeps every arrival-time channel on this path.
 	if ticks, err := (CompositeOptions{}).gridTicks(deliveredTimescale); err != nil || ticks != 0 {
 		t.Errorf("a channel with no grid gave (%d, %v), want (0, nil)", ticks, err)
+	}
+}
+
+// inheritedSession is one bound video track on an inherited-timeline channel
+// with a 2 s grid, driven the way a POST drives it: through deliver, which is
+// where the grid reaches the track.
+func inheritedSession() *cmafSession {
+	return videoSession(CompositeOptions{SegmentDuration: 2 * time.Second, Timescale: timing.VideoTimescale})
+}
+
+// videoSession is one bound video track, v1080, on a channel with options.
+func videoSession(options CompositeOptions) *cmafSession {
+	return &cmafSession{
+		branch: &branch{
+			options: options,
+			log:     slog.New(slog.DiscardHandler),
+			said:    map[string]bool{},
+		},
+		tracks: map[api.TrackID]*cmafTrack{"v1080": {id: "v1080"}},
+		units:  make(chan api.MediaUnit, ingestUnitBuffer),
+		closed: make(chan struct{}),
+	}
+}
+
+// deliverBody reads a body through the door's own box loop and delivers each
+// item, returning the first refusal's reason and how many items were taken.
+func deliverBody(t *testing.T, session *cmafSession, body []byte, arrival time.Time) (int, string) {
+	t.Helper()
+	items, err := collect(body, defaultFragmentBudget)
+	if err != nil {
+		t.Fatalf("reading the test stream: %v", err)
+	}
+	accepted, reason := 0, ""
+	for _, item := range items {
+		err := session.deliver("v1080", item, arrival)
+		var refused *errIngestRefused
+		switch {
+		case err == nil:
+			accepted++
+		case errors.As(err, &refused):
+			if reason == "" {
+				reason = refused.reason
+			}
+		default:
+			t.Fatalf("delivering the test stream: %v", err)
+		}
+	}
+	return accepted, reason
+}
+
+// TestTheDoorsGridIsInTheTicksItChecksAtEveryEncoderTimescale is #551. Every
+// inherited-timeline rule reads the grid against a tfdt already converted into
+// the delivered 90 kHz, so the grid must be in 90 kHz whatever the encoder's
+// mdhd timescale. It was computed in the mdhd timescale: at 12800 (ffmpeg's mp4
+// muxer at 25 fps) and 240000 on-grid fragments were refused off-grid, and at
+// 1000 — which divides 90000 — a fragment half a segment off the grid was
+// taken, as was a first fragment past the wall-clock bound.
+func TestTheDoorsGridIsInTheTicksItChecksAtEveryEncoderTimescale(t *testing.T) {
+	arrival := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	for _, timescale := range []int64{90000, 12800, 240000, 1000} {
+		t.Run(fmt.Sprint(timescale), func(t *testing.T) {
+			d := 2 * timescale // the 2 s grid in the encoder's own ticks
+			first := arrival.Unix() / 2 * d
+
+			// Eight on-grid fragments: tfdt = N·d in the encoder's timescale.
+			session := inheritedSession()
+			body := encodeInit(t, testAVCInit(t, uint32(timescale)))
+			for n := range int64(8) {
+				body = append(body, testFragment(t, uint32(n+1), uint64(first+n*d),
+					testVideoSamples(2, uint32(timescale)), 48)...)
+			}
+			if accepted, reason := deliverBody(t, session, body, arrival); accepted != 9 {
+				t.Fatalf("a header and eight on-grid fragments: %d taken, first refusal %q; want all 9",
+					accepted, reason)
+			}
+			if got := session.tracks["v1080"].grid; got != 2*deliveredTimescale {
+				t.Errorf("the track's grid is %d ticks, want %d: 2 s in the delivered timescale",
+					got, 2*deliveredTimescale)
+			}
+
+			// And one half a segment off the grid is refused.
+			off := testFragment(t, 9, uint64(first+8*d+d/2), testVideoSamples(2, uint32(timescale)), 48)
+			if _, reason := deliverBody(t, session, off, arrival); reason != RefusedOffGrid {
+				t.Errorf("a fragment half a segment off the grid gave %q, want %q", reason, RefusedOffGrid)
+			}
+
+			// The wall-clock bound is maxWallclockPositions positions of d: a
+			// first fragment just inside it is taken and one just past it is not.
+			for _, row := range []struct {
+				positions int64
+				want      string
+			}{
+				{maxWallclockPositions - 1, ""},
+				{maxWallclockPositions + 1, RefusedTfdtNotWallclock},
+			} {
+				session := inheritedSession()
+				body := encodeInit(t, testAVCInit(t, uint32(timescale)))
+				body = append(body, testFragment(t, 1, uint64(first-row.positions*d),
+					testVideoSamples(2, uint32(timescale)), 48)...)
+				if _, reason := deliverBody(t, session, body, arrival); reason != row.want {
+					t.Errorf("a first fragment %d positions behind the clock gave %q, want %q",
+						row.positions, reason, row.want)
+				}
+			}
+		})
 	}
 }
 

@@ -83,12 +83,12 @@ type Options struct {
 	// Resolve reads what a generation needs from outside the document, and
 	// what the composition root derives from it for the doors, before the
 	// transaction writes anything. What that is, is the composition root's and
-	// is stated beside each part in cmd/fluxpackr/serve.go; this package reads
-	// no #SecretRef itself. It is the function the SIGHUP path runs, for
-	// Reconcile's reason, and the dry run calls it too, so a document the
-	// transaction would refuse is not reported valid. An error refuses the
-	// transaction with 422 and touches neither the file nor the generation —
-	// the way it refuses a startup.
+	// is stated beside each part in cmd/fluxpackr/serve.go; the one #SecretRef
+	// this package reads is the control token, once, in NewAuth. It is the
+	// function the SIGHUP path runs, for Reconcile's reason, and the dry run
+	// calls it too, so a document the transaction would refuse is not reported
+	// valid. An error refuses the transaction with 422 and touches neither the
+	// file nor the generation — the way it refuses a startup.
 	//
 	// It installs nothing itself. Its two installs bracket the reconcile:
 	// install runs after the swap and before the reconcile, so a channel the
@@ -178,6 +178,13 @@ func (c *ControlPlane) Middlewares() chi.Middlewares { return c.router.Middlewar
 // Transactions.Reload, which states the whole rule.
 func (c *ControlPlane) Reload(reload func(adopt func(*config.Document, error))) {
 	c.transactions.Reload(reload)
+}
+
+// Quiesce runs stop under the lock a transaction holds, waiting for it no longer
+// than ctx, which is how the drain stops the channels after any transaction in
+// flight (#573, #577). See Transactions.Quiesce.
+func (c *ControlPlane) Quiesce(ctx context.Context, stop func()) {
+	c.transactions.Quiesce(ctx, stop)
 }
 
 // NewControlHandler builds the control listener's router: liveness, readiness,
@@ -524,12 +531,13 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// The same Load the signal handler runs, and the same Resolve — resolved and
-	// never installed — so a document whose secret references a transaction
-	// would refuse is not reported valid here (#450). One code path means one
-	// set of error messages, so what an operator sees here is what the log will
-	// say.
-	candidate, err := config.Load(config.FromBytes("candidate.cue", document))
+	// The same Load a PUT of this document runs, over the same precedence chain
+	// — this node's sources, flag layer included, with the writable slot holding
+	// the candidate (candidateSources, #497) — and the same Resolve, resolved and
+	// never installed, so a document a transaction would refuse is not reported
+	// valid here (#450). One chain and one code path mean one set of error
+	// messages: what an operator sees here is what the PUT would answer.
+	candidate, err := config.Load(h.transactions.candidateSources(document)...)
 	if err == nil && h.transactions.resolve != nil {
 		if _, _, err = h.transactions.resolve(candidate); err != nil {
 			h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{

@@ -3,6 +3,8 @@ package ingest
 import (
 	"bytes"
 	"errors"
+	"math"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +184,63 @@ func TestTheConversionIsExactWhenTheTimescalesAgree(t *testing.T) {
 			t.Errorf("rescaleTicks(%d, %d, %d) = (%d, %t), want (%d, %t)",
 				each.value, each.from, each.to, got, exact, each.want, each.exact)
 		}
+	}
+}
+
+// TestTheConversionNeverWrapsAtTheBound is #555's arithmetic: at maxIngestTicks
+// a conversion into 90 kHz from a small timescale needs more than an int64, and
+// quotient × to wrapped it negative. Each result is either the true value —
+// checked against big.Int, with its residue — or, where the true value does not
+// fit, math.MaxInt64 and inexact, which the caller's bound refuses.
+func TestTheConversionNeverWrapsAtTheBound(t *testing.T) {
+	for _, from := range []int64{25, 439, 440, 1000, 12800, 90000, 10_000_000} {
+		got, exact := rescaleTicks(maxIngestTicks, from, deliveredTimescale)
+		want, residue := new(big.Int).QuoRem(
+			new(big.Int).Mul(big.NewInt(maxIngestTicks), big.NewInt(deliveredTimescale)),
+			big.NewInt(from), new(big.Int))
+		switch {
+		case got < 0:
+			t.Errorf("rescaleTicks(2^52, %d, 90000) = %d, wrapped negative", from, got)
+		case !want.IsInt64():
+			if got != math.MaxInt64 || exact {
+				t.Errorf("rescaleTicks(2^52, %d, 90000) = (%d, %t); the true value %s does not "+
+					"fit an int64, want (MaxInt64, false)", from, got, exact, want)
+			}
+		case got != want.Int64() || exact != (residue.Sign() == 0):
+			t.Errorf("rescaleTicks(2^52, %d, 90000) = (%d, %t), want (%s, %t)",
+				from, got, exact, want, residue.Sign() == 0)
+		}
+	}
+}
+
+// TestATfdtPastTheBoundOnceConvertedIsRefusedAndDeliversNothing is #555 at the
+// session: on an arrival-anchored channel nothing but the bound reads the tfdt,
+// so a 25 Hz track's tfdt just under 2^52 — inside the bound in its own ticks,
+// 3600 times past it in 90 kHz — reached the stage as a negative DTS. It is
+// refused by name, and a wall-clock tfdt at the same timescale is still taken.
+func TestATfdtPastTheBoundOnceConvertedIsRefusedAndDeliversNothing(t *testing.T) {
+	arrival := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	session := videoSession(CompositeOptions{})
+	body := encodeInit(t, testAVCInit(t, 25))
+	body = append(body, testFragment(t, 1, uint64(maxIngestTicks-1), testVideoSamples(2, 1), 48)...)
+	if accepted, reason := deliverBody(t, session, body, arrival); accepted != 1 ||
+		reason != RefusedFragmentMalformed {
+		t.Errorf("a header and a 25 Hz fragment at tfdt 2^52-1: %d taken, refused %q; want the "+
+			"header only and %q", accepted, reason, RefusedFragmentMalformed)
+	}
+	select {
+	case unit := <-session.units:
+		t.Fatalf("the refused fragment delivered a unit with DTS %d", unit.DTS)
+	default:
+	}
+
+	wallclock := arrival.Unix() * 25
+	if accepted, reason := deliverBody(t, session,
+		testFragment(t, 2, uint64(wallclock), testVideoSamples(2, 1), 48), arrival); accepted != 1 {
+		t.Fatalf("a wall-clock tfdt at 25 Hz was refused %q", reason)
+	}
+	if unit := <-session.units; unit.DTS != arrival.Unix()*deliveredTimescale {
+		t.Errorf("the wall-clock unit has DTS %d, want %d", unit.DTS, arrival.Unix()*deliveredTimescale)
 	}
 }
 

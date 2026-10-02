@@ -2493,95 +2493,61 @@ func specFor(t *testing.T, units []api.MediaUnit, track api.TrackID) TrackSpec {
 	return spec
 }
 
-// TestADriftPadAddsOneFrameToTheOpenPosition is TIME-5's slow-clock correction
-// seen from the packager: the timing stage decides it (observeDrift), and what
-// lands here is one more sample continuing the payload the position last
-// received — through addSample, from gop.go's policy, and not a second writer
-// path.
+// TestADriftingClockGivesEveryPositionItsWholeContent is #560 seen from the
+// packager: a source clock 50 ppm fast or slow, placed by a paced stage,
+// packages into positions that each hold every frame they were owed and cover
+// exactly d.
 //
-// The two numbers the criterion asks for are stated as a *difference* against
-// the same fixture packaged without the pad, and deliberately: the sample count
-// and the covered span of an on-grid fixture's position are properties of the
-// fixture's own alignment, while "one more sample, one frame further" is the
-// property of the mechanism. A slow clock is what makes the position short in
-// the first place, and no fixture that is short by one frame can also be fed
-// without tripping lostFrames.
-func TestADriftPadAddsOneFrameToTheOpenPosition(t *testing.T) {
-	const padAt = 25 // mid-position, so the pad has a payload to continue
+// It is the shape of the measurement #560 was filed on, kept as the guard. The
+// stage used to withhold one unit per frame of accumulated drift, and a
+// withheld unit is a two-frame decode step: lostFrames reads that as a hole
+// and the GEN-8 policy truncated the rest of the position at it — measured as
+// 25 samples covering 297 600 ticks where 50 covering 480 000 were owed, with a
+// SegmentConcealed row on the timeline. The pad on a slow clock was the other
+// half: 51 samples covering 489 600, a position running past its successor's
+// tfdt. Neither moved a position or a reading, so neither bought anything.
+//
+// An hour at 25 fps, because that is what owes the stage something: no slope is
+// published for the first timing.SlopeWarmUp units, and at 50 ppm one frame of
+// drift accrues every 20 000 frames after that.
+func TestADriftingClockGivesEveryPositionItsWholeContent(t *testing.T) {
+	for _, ppm := range []float64{+50, -50} {
+		t.Run(fmt.Sprintf("%+.0fppm", ppm), func(t *testing.T) { packageADriftingClock(t, ppm) })
+	}
+}
 
-	plain := packagePaddedRun(t, -1)
-	padded := packagePaddedRun(t, padAt)
+// packageADriftingClock is TestADriftingClockGivesEveryPositionItsWholeContent
+// at one clock rate.
+func packageADriftingClock(t *testing.T, ppm float64) {
+	const (
+		frames          = 25 * 3600
+		framesPerPeriod = 50
+	)
 
-	completed := plain.completed("v720")
-	if len(completed) == 0 {
-		t.Fatal("the unpadded run completed no position")
+	wallPerFrame := float64(videoStep) * float64(time.Second) / float64(timing.MPEG2TSTimescale) / (1 + ppm/1e6)
+	in := make(chan api.MediaUnit)
+	out, err := timing.Stage(t.Context(), in, timing.StageOptions{
+		SegmentDuration:   2 * timing.VideoTimescale,
+		Timescale:         timing.VideoTimescale,
+		ChunkDuration:     500 * time.Millisecond,
+		AvailabilityStart: timing.Epoch(),
+		PaceToArrival:     true,
+		Tracks:            map[api.TrackID]timing.Track{"v720": {Timescale: timing.VideoTimescale, Video: true}},
+	})
+	if err != nil {
+		t.Fatalf("Stage: %v", err)
 	}
-	position := completed[0]
-	body, found := plain.segment("v720", position)
-	if !found {
-		t.Fatalf("the unpadded run completed no position %d", position)
-	}
-	paddedBody, found := padded.segment("v720", position)
-	if !found {
-		t.Fatalf("the padded run completed no position %d", position)
-	}
-
-	samples, paddedSamples := allSamples(t, body), allSamples(t, paddedBody)
-	if got, want := len(paddedSamples), len(samples)+1; got != want {
-		t.Errorf("the padded position holds %d samples, want %d — one more than the %d it was fed",
-			got, want, len(samples))
-	}
-
-	// segEnd is what GEN-8 measures a shortfall against, and a pad moves it by
-	// exactly one frame duration: 9600 ticks at 25 fps in the 240000 grid.
-	frame := int64(timing.VideoTimescale) / 25
-	if got, want := coveredTicks(t, paddedBody), coveredTicks(t, body)+frame; got != want {
-		t.Errorf("the padded position covers %d ticks, want %d — one frame duration (%d) more",
-			got, want, frame)
-	}
-
-	// And the extra sample is a continuation of the last picture rather than a
-	// frame the feed carried twice.
-	fed := map[string]bool{}
-	for _, sample := range samples {
-		fed[string(sample.Data)] = true
-	}
-	invented := 0
-	for _, sample := range paddedSamples {
-		if !fed[string(sample.Data)] {
-			invented++
+	go func() {
+		defer close(in)
+		for frame := range frames {
+			dts := int64(frame) * videoStep
+			in <- api.MediaUnit{
+				TrackID: "v720", PTS: dts, DTS: dts, Payload: []byte{0x00},
+				ArrivalTS:    packagerEpoch.Add(time.Duration(float64(frame) * wallPerFrame)),
+				RandomAccess: frame%framesPerPeriod == 0,
+			}
 		}
-	}
-	if invented != 1 {
-		t.Errorf("the padded position holds %d samples the feed did not carry, want exactly the one pad", invented)
-	}
-}
-
-// TestADriftPadWithNothingToContinueIsANoOp: the pad is conceal's own fallback
-// and not a new rule — a position with no sample yet has no picture to hold, so
-// the correction is skipped rather than invented.
-func TestADriftPadWithNothingToContinueIsANoOp(t *testing.T) {
-	padded := packagePaddedRun(t, 0)
-	plain := packagePaddedRun(t, -1)
-
-	position := plain.completed("v720")[0]
-	body, _ := padded.segment("v720", position)
-	plainBody, _ := plain.segment("v720", position)
-	if got, want := len(allSamples(t, body)), len(allSamples(t, plainBody)); got != want {
-		t.Errorf("a pad on a position's first unit added %d samples, want %d", got-want, 0)
-	}
-}
-
-// packagePaddedRun packages the reordered fixture's video track with
-// GridUnit.Pad set on the video unit at index padAt of the first position (or
-// on none, for a negative index).
-//
-// The fixture's real access units and not synthetic bytes: the pad comes from
-// the slate generator continuing the last picture, and RepeatAVC needs a
-// decodable slice to continue — a run of invented payloads would make the pad
-// silently decline and the test pass for the wrong reason.
-func packagePaddedRun(t *testing.T, padAt int) *recordingWriter {
-	t.Helper()
+	}()
 
 	written := newRecordingWriter()
 	media, err := New(Options{
@@ -2589,35 +2555,51 @@ func packagePaddedRun(t *testing.T, padAt int) *recordingWriter {
 		Tracks:    []TrackSpec{videoSpec()},
 		Clock:     frozenClock{at: packagerEpoch},
 		GOPPolicy: PolicyShort,
-		Conceal:   newSlateConcealerFor(t, bframeFixture),
+		// A concealer, because the pad a slow clock used to be paid with came
+		// from one: without it the pad was a silent no-op and this arm would
+		// pass for the wrong reason.
+		Conceal:   repeatingConcealer{},
+		Concealed: written,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-
-	video := make([]api.MediaUnit, 0)
-	for _, unit := range readBFrameFixture(t) {
-		if unit.TrackID == "v720" {
-			video = append(video, unit)
-		}
-	}
-
-	placed := placeOnTheGrid(t, video)
-	first := placed[0].Segment
-	index := 0
-	for _, unit := range placed {
-		if unit.Segment == first {
-			unit.Pad = index == padAt
-			index++
-		}
+	for unit := range out {
 		if err := media.Push(unit); err != nil {
 			t.Fatalf("Push: %v", err)
 		}
 	}
+
+	// Before Close, so every position counted is one the next position's first
+	// unit closed: the open one at the end of the run is not a position the feed
+	// finished.
+	completed := written.completed("v720")
+	if len(completed) < frames/framesPerPeriod-30 {
+		t.Fatalf("the run completed %d positions of the %d it carried", len(completed), frames/framesPerPeriod)
+	}
+	short := 0
+	for _, position := range completed {
+		body, _ := written.segment("v720", position)
+		samples, covered := len(allSamples(t, body)), coveredTicks(t, body)
+		if samples != framesPerPeriod || covered != 2*timing.VideoTimescale {
+			if short < 3 {
+				t.Errorf("position %d holds %d samples covering %d ticks, want %d covering exactly d = %d:"+
+					" a drifting clock costs no position any content", position, samples, covered,
+					framesPerPeriod, 2*timing.VideoTimescale)
+			}
+			short++
+		}
+	}
+	if short > 0 {
+		t.Errorf("%d of %d positions were not whole on a %+.0f ppm clock", short, len(completed), ppm)
+	}
+	if rows := written.concealedOn("v720"); len(rows) != 0 {
+		t.Errorf("a %+.0f ppm clock concealed %d positions, the first %+v; a clock that is merely"+
+			" fast or slow leaves no SegmentConcealed row", ppm, len(rows), rows[0])
+	}
 	if err := media.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	return written
 }
 
 // TestEveryPolicyReachesTheTimelineUnderItsOwnName is the assertion GEN-8's own

@@ -3,7 +3,7 @@
 // carried into the effective document and applied to nothing (#285). Refused
 // wherever it is written — "0s" included, which the decoded field cannot tell
 // from an absent one — and absent on a listener input it is not defaulted.
-listeners: srt: port: 6000
+listeners: srt: {host: "127.0.0.1", port: 6000}
 channels: news: inputs: {
 	hi: {
 		address: {transport: "srt", mode: "listener", streamid: "news/hi", latency: "400ms"}

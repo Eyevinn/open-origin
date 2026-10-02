@@ -1,7 +1,11 @@
 // SEC-1 expressed as a type: a fluxpackr node has five listeners — a public
 // delivery listener, a control listener, and the three optional contribution
 // doors — and there is no way to write a configuration that gives any two of
-// them one port. /metrics and /api/* are mounted on control and only on
+// them one port on one interface. The loader refuses it (checkListenerPorts):
+// the empty host is every interface and collides with any host on its port,
+// the HTTP-01 solver of an ACME listener counts as a listener on its
+// challengePort, and only the SRT door, which is UDP, may take a TCP
+// listener's port number. /metrics and /api/* are mounted on control and only on
 // control; the split is enforced in internal/output by binding a socket and an
 // engine per listener and sharing no router between any two, and asserted from
 // both sides: the two route-tree walks over the pair, the five pairwise-distinct
@@ -33,10 +37,10 @@ package schema
 	// binds no listener at all.
 	//
 	// Each carries its own host and port, which is SEC-1 expressed the way this
-	// file already expresses it: there is no way to write a configuration that
-	// gives a contribution door the delivery port or the control port, because
-	// the bind address is a field of the door and not a mode of another
-	// listener.
+	// file already expresses it: the bind address is a field of the door and not
+	// a mode of another listener, and the loader refuses a door on the delivery
+	// port or the control port, or on another door's, as it refuses the pair on
+	// one (see the header).
 	srt?:        #SRTListener
 	rtmp?:       #RTMPListener
 	cmafIngest?: #CMAFIngestListener
@@ -89,6 +93,13 @@ package schema
 	tokenRef?: #SecretRef
 }
 
+// #Listener is one bound socket. Every field here, and every field a door adds
+// to it below, is read when the listener binds, which a node does once: a
+// reload or a control transaction that changes one applies the rest of the
+// document, logs a WARN naming the field as "takes effect on restart", and
+// lists it under the answer's takes_effect_on_restart (#494). The same holds
+// for #Auth's fields above. The exceptions are drainTimeout and
+// #RTMPListener's streamKeyRef, which every applied generation reads again.
 #Listener: {
 	// host is the interface to bind. The empty string binds every interface,
 	// which is the container default; a single-homed deployment names one.
@@ -310,6 +321,9 @@ package schema
 // the limiter something an operator turns on when they know their numbers. What
 // keeps that honest is that the refusals are counted, so an operator can see
 // what a bound would have refused before they set it.
+//
+// The bounds are read when the door binds, like the rest of #Listener's fields:
+// a changed one takes effect on restart (#494).
 #DoorLimits: {
 	// connections is how many connections this door holds at once. It is the
 	// bound that protects memory: each connection costs a demux session or a
@@ -320,17 +334,25 @@ package schema
 	// bound that protects the handshake, which is the expensive part of SRT and
 	// of TLS — a source that reconnects in a loop costs far more than one that
 	// stays connected.
+	//
+	// On the CMAF-Ingest door the loader refuses 1 (#514): that door takes one
+	// request per track, and tracks whose first requests arrive together are
+	// each charged, so a bound of 1 refuses the second track of every source.
 	attemptsPerMinute: int & >=0 | *0
 
-	// bytesPerSecond is how fast one connection may deliver on average,
-	// measured before the demux. It is the bound that protects the parser: a
-	// source whose average exceeds it is either misconfigured or hostile, and
-	// either way the cost lands on this node's CPU. A connection may deliver as
-	// much at once as the rate earns in the longest segmentDuration any channel
-	// declares, and never less than one second's worth, so an encoder that
-	// sends a whole segment at line rate is not refused. The node sizes that
-	// from the document and re-sizes it on every reload; there is no field for
-	// it (#455).
+	// bytesPerSecond is how fast one source may deliver on average, measured
+	// before the demux: a connection on SRT and RTMP, and on CMAF-Ingest every
+	// request from one peer address to one publishing point with the accepted
+	// credential, which share one budget (#492). It is the bound that protects
+	// the parser: a source whose average exceeds it is either misconfigured or
+	// hostile, and either way the cost lands on this node's CPU. On CMAF-Ingest
+	// a source may deliver as much at once as the rate earns in the longest
+	// segmentDuration any channel declares, and never less than one second's
+	// worth, so an encoder that POSTs a whole segment at line rate is not
+	// refused; the node sizes that from the document and re-sizes it on every
+	// reload, and there is no field for it (#455). The streaming doors, SRT and
+	// RTMP, allow one second's worth at once. The rate itself is read at bind
+	// and takes effect on restart (#494); only that burst follows a reload.
 	bytesPerSecond: int & >=0 | *0
 }
 
@@ -352,9 +374,16 @@ package schema
 	#IngestDoor
 
 	// passphraseRef points at the pre-shared key every connection to this door
-	// must present. Absent admits unencrypted connections, which is what a
-	// closed contribution network on its own VLAN wants and what no door
-	// reachable from the internet should have.
+	// must present. Absent admits unencrypted connections, so the loader
+	// accepts a door without one only where it binds loopback, or where every
+	// listener-mode input routed through it declares a passphraseRef of its
+	// own — #CMAFIngestListener's rule for auth "none", on the same Loopback
+	// (#509, MON-10). A closed contribution VLAN wants the second: a key per
+	// input, and none on the door.
+	//
+	// It is resolved once, at bind, so a changed reference takes effect on
+	// restart (#494). The per-input keys are resolved again for every applied
+	// generation (#450).
 	passphraseRef?: #SecretRef
 
 	// latency is the door's TSBPD delay: how long the receiver holds a packet
@@ -374,7 +403,8 @@ package schema
 	// connection's delay from the listener's own config, and its accept path
 	// has no per-connection setting (#285). 120 ms is the protocol's own
 	// default, and the loader bounds it positive for the reason
-	// #Address.latency gives.
+	// #Address.latency gives. It is the listener's config and is set at bind,
+	// so a changed value takes effect on restart (#494).
 	latency: #Duration | *"120ms"
 
 	// readTimeout is how long an admitted connection may go without delivering
@@ -408,7 +438,9 @@ package schema
 	// this node, for a deployment that would rather rotate one secret than one
 	// per input. Absent leaves admission entirely to the per-input
 	// #Address.streamKeyRef, which is the finer-grained answer and the one a
-	// multi-tenant node wants.
+	// multi-tenant node wants. Unlike the rest of this door it is resolved
+	// again for every applied generation, so a reload applies a changed one
+	// (#456).
 	streamKeyRef?: #SecretRef
 
 	// readTimeout is "0s" and the loader refuses any other value (#285). A TCP
@@ -508,6 +540,9 @@ package schema
 	// nothing, and it is the deployments that write down a long lossTimeout
 	// that get a door-side clock out of it. Raise it above the longest fragment
 	// your encoder produces; never set it below one.
+	//
+	// The door reads it at bind, so a changed value takes effect on restart
+	// (#494).
 	sourceIdleTimeout: #Duration | *"8s"
 
 	auth: #IngestAuth
@@ -529,6 +564,9 @@ package schema
 // same condition: the loader refuses it unless this door's host is a loopback
 // address or "localhost". The empty host binds every interface, and any other
 // name is not resolved, so neither proves a closed network (#364, MON-10).
+//
+// The credential is door-wide, so the door is single-tenant: any encoder that
+// holds it may post to every channel's publishing point on the door (#558).
 #IngestAuth: {
 	// mode is "none", "bearer" or "basic".
 	mode: *"none" | "bearer" | "basic"
@@ -537,6 +575,7 @@ package schema
 	// "user:password" a basic credential is compared against. It never carries
 	// the value (OPS-5), and it is one field rather than two because the two
 	// modes are exclusive and a second field would be a second thing to leave
-	// half-set.
+	// half-set. It is resolved once, at bind, and mode is read there too, so a
+	// change to either takes effect on restart (#494).
 	credentialRef?: #SecretRef
 }

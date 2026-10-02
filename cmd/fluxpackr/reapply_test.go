@@ -20,6 +20,7 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/output"
+	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -263,6 +264,12 @@ type reapplyNode struct {
 	burst       *ingest.Burst
 	path        string
 	log         *lockedLog
+
+	// preview is the node's decoder, over previews and on previewClock, when
+	// the rig has one.
+	preview      *preview.Decoder
+	previews     *preview.Cells
+	previewClock *timing.ScriptedClock
 }
 
 // lockedLog is the node's log, safe to read while the node writes it: an SRT
@@ -309,6 +316,19 @@ type reapplyRig struct {
 	// serve does, and wires it into the same resolve (#455). The node's burst
 	// is reapplyNode.burst.
 	burst bool
+
+	// logger builds the node's logger through newLogger from the fixture
+	// document, as serve does, and wires the level it returns into the same
+	// resolve (#532). Without it the log is a text handler at info.
+	logger bool
+
+	// preview builds the node's preview decoder through newPreviewer from the
+	// fixture document, as serve does, on a scripted clock of its own so a test
+	// can step its cadence, and wires it into the same resolve (#534).
+	preview bool
+
+	// stages replaces idleStages as the channels' topology.
+	stages hub.Stages
 }
 
 func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
@@ -330,6 +350,10 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 
 	logged := &lockedLog{}
 	logger := slog.New(slog.NewTextHandler(logged, nil))
+	var level *slog.LevelVar
+	if rig.logger {
+		logger, level = newLogger(cfg.Logging, logged)
+	}
 
 	// Loopback with no token: MON-10's unguarded case, so these requests carry
 	// no credential and this file says nothing about authentication.
@@ -338,10 +362,13 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		t.Fatalf("NewAuth: %v", err)
 	}
 
+	if rig.stages == nil {
+		rig.stages = idleStages
+	}
 	clock := timing.SystemClock{}
 	configs := config.NewStore(cfg)
 	channels := hub.New(hub.Options{
-		Config: cfg, Clock: clock, Logger: logger, Stages: idleStages, Trace: rig.trace,
+		Config: cfg, Clock: clock, Logger: logger, Stages: rig.stages, Trace: rig.trace,
 	})
 	channels.Start(t.Context())
 
@@ -355,7 +382,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	if rig.srt {
 		previous := ingest.InstallSRT(nil)
 		t.Cleanup(func() { ingest.InstallSRT(previous) })
-		if door, srtKeys, err = srtDoor(configs, burst, clock, monitor.NewHealth(clock), logger); err != nil || door == nil {
+		if door, srtKeys, err = srtDoor(configs, clock, monitor.NewHealth(clock), logger); err != nil || door == nil {
 			t.Fatalf("binding the fixture's srt door: door %v, error %v", door, err)
 		}
 		served := make(chan error, 1)
@@ -369,7 +396,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	var rtmpKeys *ertmpKeyring
 	if rig.rtmp {
 		var accept output.AcceptLoop
-		if accept, rtmpKeys, err = ertmpAccept(configs, burst, clock, monitor.NewHealth(clock), logger); err != nil ||
+		if accept, rtmpKeys, err = ertmpAccept(configs, clock, monitor.NewHealth(clock), logger); err != nil ||
 			accept == nil {
 			t.Fatalf("building the fixture's rtmp engine: engine %v, error %v", accept != nil, err)
 		}
@@ -385,8 +412,16 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		})
 		rtmpAddr = listener.Addr().String()
 	}
-	if rig.srt || rig.rtmp || rig.burst {
-		resolve = resolveGeneration(srtKeys, rtmpKeys, burst)
+	var previewer *preview.Decoder
+	var previews *preview.Cells
+	var previewClock *timing.ScriptedClock
+	if rig.preview {
+		previews = preview.NewCells()
+		previewClock = timing.NewScriptedClock(time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC))
+		previewer = newPreviewer(previews, previewClock, cfg.Preview)
+	}
+	if rig.srt || rig.rtmp || rig.burst || rig.logger || rig.preview {
+		resolve = resolveGeneration(srtKeys, rtmpKeys, burst, level, previewer)
 	}
 
 	document, refusal := config.OpenDocument(sources...)
@@ -394,31 +429,37 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		t.Fatalf("the fixture document is not writable: %v", refusal)
 	}
 
+	// One of each, shared by the control plane and the supervision loop, as
+	// serve shares them (#573, #577).
+	readiness := &monitor.Readiness{}
+	shutdown := newShutdownDeadline()
 	control := monitor.NewControlHandler(monitor.Options{
 		Store:     configs,
 		Document:  document,
 		Channels:  channels,
 		Health:    monitor.NewHealth(clock),
-		Readiness: &monitor.Readiness{},
+		Readiness: readiness,
 		Metrics:   monitor.NewMetrics(),
 		Clock:     clock,
 		Logger:    logger,
 		Auth:      auth,
 		Reconcile: func(ctx context.Context, next *config.Config) []hub.ReconcileStep {
-			return reconcileGeneration(ctx, channels, logger, next)
+			return reconcileGeneration(ctx, shutdown, channels, logger, next, configs.Generation())
 		},
 		Resolve: resolve,
 	})
 
 	return &reapplyNode{
 		supervision: supervision{
-			logger:   logger,
-			clock:    clock,
-			flags:    flags,
-			configs:  configs,
-			control:  control,
-			channels: channels,
-			resolve:  resolve,
+			logger:    logger,
+			clock:     clock,
+			flags:     flags,
+			configs:   configs,
+			control:   control,
+			readiness: readiness,
+			channels:  channels,
+			resolve:   resolve,
+			shutdown:  shutdown,
 		},
 		control:  control,
 		configs:  configs,
@@ -428,6 +469,10 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		burst:    burst,
 		path:     path,
 		log:      logged,
+
+		preview:      previewer,
+		previews:     previews,
+		previewClock: previewClock,
 	}
 }
 

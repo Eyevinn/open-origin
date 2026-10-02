@@ -759,6 +759,41 @@ func TestRedactSecretsReplacesOnlyALiteralInASecretPosition(t *testing.T) {
 	if got := redactSecrets(""); got != "" {
 		t.Errorf("redactSecrets(\"\") = %q", got)
 	}
+
+	// #575: by position, whatever CUE spelling the value takes. Every secret
+	// field, every string form, and a value pasted where a reference's name or
+	// path goes; and the two references that are what they claim to be.
+	const secret = "s3cr3t-value"
+	shapes := map[string]string{
+		"double-quoted":           `"` + secret + `"`,
+		"raw":                     `#"` + secret + `"#`,
+		"bytes":                   `'` + secret + `'`,
+		"multi-line":              "\"\"\"\n\t\t" + secret + "\n\t\t\"\"\"",
+		"interpolated":            `"` + secret + `\(1 + (2))-tail"`,
+		"pasted into env":         `{env: "` + secret + `"}`,
+		"pasted into file":        `{file: "` + secret + `"}`,
+		"pasted into env, inline": `env: "` + secret + `"`,
+		"beside a valid env":      `{env: "SRT_KEY", other: "` + secret + `"}`,
+	}
+	references := []string{`{env: "SRT_PASSPHRASE"}`, `{file: "/run/secrets/srt"}`, `env: "SRT_PASSPHRASE"`}
+	for field := range secretFields {
+		for shape, value := range shapes {
+			document := "{\n\t" + field + ": " + value + "\n\tafter: \"kept\"\n}"
+			got := redactSecrets(document)
+			if strings.Contains(got, secret) || strings.Contains(got, "tail") {
+				t.Errorf("%s, %s: the secret came back:\n%s", field, shape, got)
+			}
+			if !strings.Contains(got, `after: "kept"`) {
+				t.Errorf("%s, %s: the field after the secret was lost:\n%s", field, shape, got)
+			}
+		}
+		for _, reference := range references {
+			document := "{" + field + ": " + reference + "}"
+			if got := redactSecrets(document); got != document {
+				t.Errorf("%s: a valid reference was changed: %s -> %s", field, document, got)
+			}
+		}
+	}
 }
 
 // The half that is not about secrets: whatever an operator types is validated by

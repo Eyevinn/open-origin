@@ -40,7 +40,9 @@ package schema
 	maxUnits: int & >0
 
 	// restart is the supervised-restart policy every channel on this node runs
-	// under (NFR-4).
+	// under (NFR-4). A channel takes it when it is installed, so a reload's edit
+	// reaches each channel that reload starts or restarts, and not one it leaves
+	// running unchanged.
 	restart: #RestartPolicy
 
 	// segdir turns on the disk spill tier (OPS-7): the directory its packs are
@@ -52,6 +54,8 @@ package schema
 	// It does not change what an operator sizes. window is still the only depth
 	// knob; segdir is where that depth lives once it is longer than a ring
 	// (internal/store/partition.go, Decision 11).
+	//
+	// It takes effect on restart: the node opens the spill tier once, at start.
 	segdir?: string & !=""
 
 	// segdirQuota bounds what the spill tier holds across every channel on this
@@ -64,7 +68,7 @@ package schema
 	// one — eviction order is window's, and a quota that evicted would be a second
 	// retention policy competing with the first. The cost is seekable depth and
 	// never liveness: fluxpackr_spill_packs_refused_total is the series that says
-	// it is happening.
+	// it is happening. It takes effect on restart, as segdir does.
 	segdirQuota?: #Bytes
 
 	// postgres switches the deployment profile from standalone to HA (HA-1).

@@ -339,16 +339,16 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 	// No budget overrun, stated as the budget itself rather than as a number of
 	// this test's own: the deadline is what every one of these ten thousand calls
 	// promised to return inside, and the promise is the assertion.
-	if slowest > decoder.budget.Deadline {
+	if slowest > decoder.limits.Load().budget.Deadline {
 		t.Errorf("the slowest of %d refusals took %s, past the %s budget it promised",
-			refusedDecodes, slowest, decoder.budget.Deadline)
+			refusedDecodes, slowest, decoder.limits.Load().budget.Deadline)
 	}
 	if reached == 0 {
 		t.Errorf("no refusal in %d decodes reached a decoder; the corpus never gets past the budget",
 			refusedDecodes)
 	}
 	t.Logf("%d refused decodes by reason: %v, of which %d reached the decoder; slowest %s against a %s budget",
-		refusedDecodes, seen, reached, slowest, decoder.budget.Deadline)
+		refusedDecodes, seen, reached, slowest, decoder.limits.Load().budget.Deadline)
 
 	// A tolerance rather than equality: the heap is a live allocator and the
 	// test's own frames are in it. What is being refused is *accumulation* — a

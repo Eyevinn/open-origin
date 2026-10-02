@@ -53,6 +53,13 @@ type Options struct {
 	// decision. It is how the null-pipeline trace reaches both a log line and a
 	// golden fixture without two mechanisms that can disagree.
 	Trace func(TraceEvent)
+
+	// Forget is told each channel a reapply takes down and does not rebuild:
+	// one the new generation removed (ReconcileStop) or one it no longer admits
+	// (ReconcileReject). It is called once the channel has stopped, so the
+	// composition root can drop what other packages hold under its id — the
+	// health store's series and the preview cell (#572). Optional.
+	Forget func(api.ChannelID)
 }
 
 // Hub owns the running channel set.
@@ -62,11 +69,18 @@ type Hub struct {
 	stages   Stages
 	describe func(config.ChannelConfig) []InputDescription
 	trace    func(TraceEvent)
+	forget   func(api.ChannelID)
 
 	mu       sync.RWMutex
 	cfg      *config.Config
 	channels map[api.ChannelID]*Channel
 	order    []api.ChannelID
+
+	// closed is set by Stop and never cleared. A hub that has stopped its
+	// channels installs no other: a Reconcile after it, or one still running
+	// beside it, would start a channel the drain has already passed and that
+	// nothing will stop (#573).
+	closed bool
 
 	// lifetime is the context every channel runs under. It is held here, rather
 	// than passed to Reconcile, because it is genuinely the hub's — a channel
@@ -96,6 +110,7 @@ func New(o Options) *Hub {
 		stages:   o.Stages,
 		describe: o.Describe,
 		trace:    o.Trace,
+		forget:   o.Forget,
 		cfg:      o.Config,
 		channels: make(map[api.ChannelID]*Channel),
 		lifetime: context.Background(),
@@ -174,14 +189,19 @@ func (h *Hub) installChannel(
 	}
 
 	if rejection != nil {
-		h.put(id, NewRejectedChannel(options, rejection))
+		if !h.put(id, NewRejectedChannel(options, rejection)) {
+			return
+		}
 		h.logger.Warn("channel not admitted",
 			"channel", id, "reason", rejection.Reason, "detail", rejection.Detail)
 		return
 	}
 
 	channel := admittedChannel(options)
-	h.put(id, channel)
+	if !h.put(id, channel) {
+		h.logger.Warn("channel not started: the node has stopped its channels for the drain", "channel", id)
+		return
+	}
 	channel.Start(ctx)
 	h.logger.Info("channel started",
 		"channel", id, "config_hash", channel.State().ConfigHash)
@@ -200,15 +220,23 @@ func (h *Hub) describeInputs(chCfg config.ChannelConfig) []InputDescription {
 // put installs a channel. The order is kept sorted by id rather than by arrival,
 // so a channel added by a reapply lands where a reader expects it instead of at
 // the end — /api/streams, the metrics, and the trace all read from this order.
-func (h *Hub) put(id api.ChannelID, channel *Channel) {
+//
+// It installs nothing on a hub Stop has closed, and says so by returning false,
+// under the same lock Stop closes it under: so a channel is either in the set
+// Stop drains or never started (#573).
+func (h *Hub) put(id api.ChannelID, channel *Channel) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if h.closed {
+		return false
+	}
 	if _, known := h.channels[id]; !known {
 		h.order = append(h.order, id)
 		slices.Sort(h.order)
 	}
 	h.channels[id] = channel
+	return true
 }
 
 // remove drops a channel from the set. Only reconcile calls it: a channel the
@@ -243,13 +271,16 @@ func (h *Hub) occupancyLocked() (running, used int) {
 // not finish in time. They are stopped in parallel because a drain deadline is
 // for the node, not per channel: fifty channels draining one after another would
 // need fifty times the deadline to mean the same thing.
+//
+// It closes the hub: nothing is installed after it, whoever asks (#573).
 func (h *Hub) Stop(ctx context.Context) error {
-	h.mu.RLock()
+	h.mu.Lock()
+	h.closed = true
 	channels := make([]*Channel, 0, len(h.order))
 	for _, id := range h.order {
 		channels = append(channels, h.channels[id])
 	}
-	h.mu.RUnlock()
+	h.mu.Unlock()
 
 	failures := make([]error, len(channels))
 	var wg sync.WaitGroup

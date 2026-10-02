@@ -383,7 +383,7 @@ func (r *byteCountingReader) Read(p []byte) (int, error) {
 // holds if a box shape ever gets past that check. Untested it would be a
 // comment; tested it is the reason the budget is a reader type at all.
 func TestTheBudgetReaderNeverDeliversPastTheBudget(t *testing.T) {
-	reader := &budgetReader{from: &freeBoxReader{}, remaining: 10}
+	reader := &budgetReader{from: &freeBoxReader{}, budget: 10, remaining: 10}
 
 	buffer := make([]byte, 64)
 	n, err := reader.Read(buffer)
@@ -399,6 +399,10 @@ func TestTheBudgetReaderNeverDeliversPastTheBudget(t *testing.T) {
 		var refused *errIngestRefused
 		if !errors.As(err, &refused) || refused.reason != RefusedFragmentTooLarge {
 			t.Fatalf("err = %v, want a %s refusal", err, RefusedFragmentTooLarge)
+		}
+		// The budget in force, and not defaultFragmentBudget (#553).
+		if !strings.Contains(err.Error(), "the 10-byte budget") {
+			t.Errorf("the refusal %q does not name the 10-byte budget it was built with", err)
 		}
 	}
 	if reader.read != 10 {

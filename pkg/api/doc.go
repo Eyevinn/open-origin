@@ -27,7 +27,7 @@
 // freeze_test.go enforces at build time, so no interface is frozen implicitly
 // and none is frozen by accident.
 //
-// A frozen type carries:
+// It declares one of two values. A frozen type carries:
 //
 //	Stability: frozen
 //
@@ -48,26 +48,38 @@
 // shape a later consumer has to work around. That is a failure whatever it
 // does to the identifier, and a rename is not one whatever it does to git.
 //
-// While this repository is private and nothing outside it compiles against
-// pkg/api, a rename costs a compile error the build reports in the run that
-// introduced it, and a reviewer's attention, and nothing else. That changes
-// the day pkg/api has a consumer outside this repository — which is what the
-// stdlib-only promise above exists to invite. From then on a rename breaks a
-// build this repository cannot see or fix, and the freeze becomes a
-// compatibility promise rather than a design discipline. The gate that catches
-// one is worth writing then: it has to diff the frozen set against a committed
-// snapshot, because interface-freeze.md is regenerated from these very
-// comments and a renamed type moves both sides of that comparison together.
-//
 // The marker does not hold the shape by itself, so the shape is pinned too:
-// every frozen type's fields with their types, its interface methods and the
-// methods declared on it are compared with
+// every frozen type's name, its fields with their types, its interface methods
+// and the methods declared on it are compared with
 // testdata/TestTheFrozenSignaturesArePinned/signatures.golden, and a deliberate
 // change regenerates that file in the same commit (`make golden PKG=./pkg/api
-// RUN=TestTheFrozenSignaturesArePinned`).
+// RUN=TestTheFrozenSignaturesArePinned`). That pin is also the gate a rename
+// meets: renaming a frozen type fails TestTheFrozenSignaturesArePinned, and the
+// golden is regenerated deliberately with it. interface-freeze.md is not that
+// gate, because it is regenerated from these very comments and a renamed type
+// moves both sides of that comparison together.
 //
-// Frozen is the only value. A type whose shape is still moving does not belong
-// in pkg/api, and freeze_test.go refuses any other marker.
+// While this repository is private and nothing outside it compiles against
+// pkg/api, a rename costs a compile error the build reports in the run that
+// introduced it, that regenerated golden, and a reviewer's attention, and
+// nothing else. That changes the day pkg/api has a consumer outside this
+// repository — which is what the stdlib-only promise above exists to invite.
+// From then on a rename breaks a build this repository cannot see or fix, and
+// the freeze becomes a compatibility promise rather than a design discipline.
+//
+// A provisional type carries:
+//
+//	Stability: provisional
+//
+//	Designed against: ARC-1 (tiered store), ...
+//
+// under the same "Designed against:" rule as a frozen one. It is the posture
+// NFR-11 allows for a type a later milestone may still reshape, and it sits
+// outside the pin by construction: signatures.golden holds frozen types only,
+// so a provisional type changes, or is renamed, without regenerating it, and
+// interface-freeze.md lists it in a section of its own, outside the frozen
+// total. Freezing it changes the marker and regenerates the pin in the same
+// commit. freeze_test.go refuses any value but these two.
 //
 // Governed by: NFR-11, NFR-10, MEDIA-1, ING-8, OUT-4, ARC-1, ARC-3; ADR-0001,
 // ADR-0004.

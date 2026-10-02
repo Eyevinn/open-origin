@@ -58,8 +58,9 @@ type IngestSource interface {
 // can see), MON-11 (channel state changes are driven by these).
 type SourceEventKind string
 
-// The event kinds M0 through M2 need. A later transport adds a kind rather than
-// a field, so a consumer that switches on this value keeps compiling.
+// The event kinds. A new runtime fact is a new kind rather than a field, so a
+// consumer that switches on this value keeps compiling; a payload an existing
+// kind grows is a field on SourceEvent, which is where Input and Previous went.
 const (
 	// SourceHeartbeat says the source is alive and has nothing else to report.
 	// It is what makes "the channel is running but silent" distinguishable from
@@ -80,8 +81,13 @@ const (
 	// same routing key — an eRTMP app and stream key, a CMAF-Ingest path, an
 	// SRT streamid. It is a kind of its own and not a reconnect because the
 	// stream on the far side is a different encoder's: its timestamps are a
-	// different clock, so the channel treats it as a re-anchor rather than as
-	// the same feed resuming (MEDIA-2's republish signal).
+	// different clock (MEDIA-2's republish signal).
+	//
+	// It is a report, not a trigger. Nothing in this build reads the kind for
+	// control: the re-anchor comes from the media, whose timestamps leave the
+	// anchor in force exactly as an encoder restart's do, and the channel
+	// re-anchors on that unit with no event consumer involved. The event reaches
+	// the channel's trace and the logs.
 	//
 	// Whether a republish is accepted at all is the door's policy and not this
 	// event's: the event reports what happened after the decision.
@@ -89,12 +95,16 @@ const (
 
 	// SourceSwitched is the arbiter having moved the channel from one declared
 	// input to another — the active leg failed and its standby took over, or an
-	// operator asked for the switch back. Detail names both inputs.
+	// operator asked for the switch back. Input names the input moved to and
+	// Previous the one moved away from; Detail says the same for a human.
 	//
 	// It is the event ING-13's redundancy is observable through, and like a
-	// republish it is a re-anchor: two encoders feeding one channel are two
-	// clocks, and a switch is the instant the channel starts believing the
-	// other one (MEDIA-2, ING-13).
+	// republish it is a report and not a trigger. Where the other encoder's
+	// clock differs, the channel re-anchors on its first unit because the
+	// timestamps leave the anchor; where it agrees, as a CMAF-Ingest pair on an
+	// inherited timeline does, nothing moves. Either way no event consumer is
+	// involved, and the event reaches the channel's trace and the logs (MEDIA-2,
+	// ING-13).
 	SourceSwitched SourceEventKind = "switched"
 )
 
@@ -111,8 +121,10 @@ const (
 //
 // Designed against: MEDIA-2 (loss/reconnect/republish/discontinuity as runtime
 // signals), ING-8 (the channel these travel on), ING-13 (redundancy failover
-// reads them), GEN-7 (the input-loss detector reads them), ADR-0012 (missing
-// data and multi-input policy attach here).
+// reads them, and a switch names both its inputs in Input and Previous), GEN-7
+// (the input-loss detector reads them, and its partial-loss clause is why a
+// loss names its input: one input's loss fills only that input's tracks,
+// #349), ADR-0012 (missing data and multi-input policy attach here).
 type SourceEvent struct {
 	// Kind is what happened.
 	Kind SourceEventKind
@@ -126,6 +138,20 @@ type SourceEvent struct {
 	// reason. It is for logs and /api/streams, never for control flow, and it
 	// never carries a credential (OPS-5).
 	Detail string
+
+	// Input is the declared input the event is about, on a source that binds
+	// named inputs: the one whose transport a SourceConnected, SourceLost or
+	// SourceReconnected reports, and the one a SourceSwitched moved the channel
+	// to. Empty means the event is about the source as a whole.
+	//
+	// It is control flow, where Detail is not. A SourceLost that names its input
+	// fills that input's tracks and no others; one that names none is read as
+	// every track (GEN-7's partial loss, #349).
+	Input string
+
+	// Previous is the declared input a SourceSwitched moved the channel away
+	// from, and empty on every other kind.
+	Previous string
 
 	// Err is the underlying failure for the kinds that have one, and nil
 	// otherwise.

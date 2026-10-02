@@ -184,7 +184,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 	// broken behaviour would pin a defect; this pins the property an operator
 	// depends on, and a hi265 that regained or lost the ability makes it red.
 	refusalsAtJoin := refusalCount(t, h) // sampled for the report; the teardown sweep owns the verdict
-	spansBefore := len(recordsOfType(timelineRecords(t, h), "filler.opened"))
+	spansBefore := len(recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened"))
 	// The count from before the cut, not "above zero": this channel has already
 	// filled once, at the cold start, so segments_filled_total is cumulative
 	// evidence of that span and says nothing about this one. See
@@ -200,7 +200,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 			"P-skip against them (#111) — check the feed's -x265-params",
 			observation.gaps, observation.polls, observation.gappedTracks())
 	}
-	spansAfter := len(recordsOfType(timelineRecords(t, h), "filler.opened"))
+	spansAfter := len(recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened"))
 	if spansAfter <= spansBefore {
 		t.Fatalf("the channel opened no filler span after the encoder joined: %d spans before, %d after",
 			spansBefore, spansAfter)
@@ -530,7 +530,7 @@ func aColdStartedAVCChannelAdoptsALateEncoder(t *testing.T, h *Harness, arm stri
 		t.Fatalf("%s: the channel is LIVE and no filler.closed record was written; the cold start's span is still "+
 			"open on the timeline:\n%s", arm, processText(h.node))
 	}
-	if reopened := recordsOfType(after, "filler.opened"); len(reopened) != 1 || len(closed) != 1 {
+	if reopened := recordsOfType(withoutFillerJoins(after), "filler.opened"); len(reopened) != 1 || len(closed) != 1 {
 		t.Errorf("%s: %d filler.opened and %d filler.closed records, want exactly one of each — a cold start is "+
 			"one span, ended once", arm, len(reopened), len(closed))
 	}

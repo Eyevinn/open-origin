@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
@@ -112,61 +111,20 @@ func NewAuth(cfg config.ListenerConfig, logger *slog.Logger) (*Auth, error) {
 			config.AuthModeBearer)
 	}
 
-	token, err := resolveSecret(*auth.TokenRef)
+	// The value lives for this constructor, which hashes it and drops it.
+	token, err := config.ResolveNonEmptySecret(*auth.TokenRef)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("monitor: resolving the control token: %w", err)
 	}
 	// SecretRef.String is the reference and never the value — it is what every
 	// refusal above is already worded with — so keeping it is keeping the name
 	// this credential is known by, not a piece of the secret.
 	return &Auth{
 		required: true,
-		expected: sha256.Sum256([]byte(token)),
+		expected: sha256.Sum256(token),
 		name:     auth.TokenRef.String(),
 		logger:   logger,
 	}, nil
-}
-
-// resolveSecret reads the value a reference points at. It returns the value, so
-// every caller of it is in this file and the value's lifetime is one
-// constructor: NewAuth hashes it and drops it.
-//
-// The two branches trim differently, and the difference is not an oversight. A
-// file reference is almost always a file an operator or a secret mount wrote
-// with a trailing newline, and a token that differs from the intended one by a
-// "\n" fails in the least diagnosable way there is. An environment variable is
-// set by whoever set it, exactly, and trimming one would make a token
-// containing deliberate whitespace unrepresentable.
-func resolveSecret(ref config.SecretRef) (string, error) {
-	switch {
-	case ref.Env != "":
-		value, ok := os.LookupEnv(ref.Env)
-		if !ok {
-			return "", fmt.Errorf("monitor: the control token reference %s names a variable "+
-				"this process's environment does not set", ref)
-		}
-		if value == "" {
-			return "", fmt.Errorf("monitor: the control token reference %s resolves to an empty token, "+
-				"which would authenticate every request that presented one", ref)
-		}
-		return value, nil
-
-	case ref.File != "":
-		raw, err := os.ReadFile(ref.File)
-		if err != nil {
-			// err carries the path, which is the reference; it cannot carry the
-			// contents, which is the secret.
-			return "", fmt.Errorf("monitor: reading the control token from %s: %w", ref, err)
-		}
-		token := strings.TrimRight(string(raw), " \t\r\n")
-		if token == "" {
-			return "", fmt.Errorf("monitor: the control token reference %s resolves to an empty token, "+
-				"which would authenticate every request that presented one", ref)
-		}
-		return token, nil
-	}
-	return "", fmt.Errorf("monitor: the control token reference is %s; "+
-		"config.Load should have refused this", ref)
 }
 
 // Verify reports whether a request carries the expected credential, and why not

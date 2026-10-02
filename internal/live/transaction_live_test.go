@@ -135,6 +135,111 @@ func TestAControlTransactionIsWhatTheNextSIGHUPReads(t *testing.T) {
 	}
 }
 
+// TestARemovedRenditionOrChannelLeavesNoSeriesBehind is #572 on a real node: a
+// PUT that drops a rendition restarts the channel, and the dropped track used to
+// keep its last freshness reading for the life of the process — climbing past
+// the readiness bound, so /readyz answered 503 for a channel producing every
+// track it declares, and past A5's line, which then paged for it. A PUT that
+// removes the channel left every one of its series frozen in the scrape.
+//
+// The rendition half waits one freshness bound past the edit, because before
+// that the stale reading is still inside the bound and the defect is invisible.
+func TestARemovedRenditionOrChannelLeavesNoSeriesBehind(t *testing.T) {
+	h := newHarness(t, "ladder")
+	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
+
+	before, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatalf("reading the scenario document: %v", err)
+	}
+	var kept []string
+	for _, line := range strings.Split(string(before), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "lo: {") {
+			kept = append(kept, line)
+		}
+	}
+	if len(kept) == len(strings.Split(string(before), "\n")) {
+		t.Fatalf("the ladder scenario no longer declares its lo input on one line; this test drops it:\n%s", before)
+	}
+
+	_, tag, _ := controlConfig(t, h)
+	edited := time.Now()
+	status, body := controlPut(t, h, "/api/config", tag, []byte(strings.Join(kept, "\n")))
+	if status != http.StatusOK || planAction(t, body) != "restart" {
+		t.Fatalf("PUT /api/config without the lo input = %d, want 200 and a restart: %s", status, body)
+	}
+	waitForLive(t, h, "v1080", "v720", "a-main")
+
+	// The node's own default, which the ladder scenario does not override.
+	const freshnessBound = 10 * time.Second
+	time.Sleep(time.Until(edited.Add(freshnessBound + 2*time.Second)))
+	for range 4 {
+		ready, code, err := h.get(h.control, h.controlBase+"/readyz")
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("%s after dropping v540, /readyz = %d %q (%v), want 200",
+				time.Since(edited).Round(time.Second), code, ready, err)
+		}
+		scraped, err := h.metrics()
+		if err != nil {
+			t.Fatalf("scraping: %v", err)
+		}
+		for _, line := range strings.Split(string(scraped), "\n") {
+			switch {
+			case strings.HasPrefix(line, `fluxpackr_segment_freshness_seconds{channel="ladder",track="v540"}`):
+				t.Fatalf("the dropped rendition still has a freshness series: %s", line)
+			case strings.Contains(line, `channel="ladder"`) && strings.Contains(line, `input="lo"`):
+				t.Fatalf("the dropped input still has a series: %s", line)
+			}
+		}
+		time.Sleep(time.Second)
+	}
+
+	// And the channel itself. Everything after `channels:` is the one channel.
+	written, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatalf("reading the written document: %v", err)
+	}
+	at := bytes.Index(written, []byte("channels:"))
+	if at < 0 {
+		t.Fatalf("the written document declares no channels:\n%s", written)
+	}
+	_, tag, _ = controlConfig(t, h)
+	status, body = controlPut(t, h, "/api/config", tag, append(written[:at:at], "channels: {}\n"...))
+	if status != http.StatusOK || planAction(t, body) != "stop" {
+		t.Fatalf("PUT /api/config without the channel = %d, want 200 and a stop: %s", status, body)
+	}
+	h.WaitFor(5*time.Second, "no series for the removed channel", func() (bool, string, error) {
+		scraped, err := h.metrics()
+		for _, line := range strings.Split(string(scraped), "\n") {
+			if strings.Contains(line, `channel="ladder"`) {
+				return false, line, err
+			}
+		}
+		return err == nil, "", err
+	})
+}
+
+// planAction is the action a one-channel transaction's plan took for the
+// ladder, or "" when the answer carries no such step.
+func planAction(t *testing.T, body []byte) string {
+	t.Helper()
+	var applied struct {
+		Plan []struct {
+			Channel string `json:"channel"`
+			Action  string `json:"action"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal(body, &applied); err != nil {
+		t.Fatalf("decoding the transaction's answer: %v\n%s", err, body)
+	}
+	for _, step := range applied.Plan {
+		if step.Channel == "ladder" {
+			return step.Action
+		}
+	}
+	return ""
+}
+
 // controlConfig reads the node's configuration surface: the generation, the
 // entity tag a transaction has to be pinned against, and the file it says it may
 // write.

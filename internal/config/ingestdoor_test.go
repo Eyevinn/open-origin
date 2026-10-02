@@ -381,7 +381,7 @@ func TestEveryTransportTheSchemaCarriesNowHasAReader(t *testing.T) {
 	for _, address := range []string{
 		`{transport: "udp", host: "239.0.0.1", port: 5000}`,
 		`{transport: "rtp", host: "239.0.0.2", port: 5000}`,
-		`{transport: "srt", mode: "listener", streamid: "ch1"}`,
+		`{transport: "srt", mode: "listener", streamid: "c/main"}`,
 		`{transport: "ertmp", app: "live", streamKeyRef: {env: "KEY"}}`,
 		`{transport: "cmaf-ingest", path: "/ch1"}`,
 	} {

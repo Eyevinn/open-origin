@@ -237,3 +237,61 @@ func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 		}
 	}
 }
+
+// TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclared
+// is #579: a rendition a new Configuration dropped is cut by Open, and the old
+// namespace's sweeps then recreate its store series until the store releases
+// it. The release deletes them. A track the open Configuration still declares
+// keeps them, because its live namespace reports under the same channel and
+// track.
+func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclared(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil)
+	health.Open("ch-a", []api.TrackID{"v720"}, nil)
+
+	for _, track := range []api.TrackID{"v720", "v1080"} {
+		// The old Configuration's namespace, still being swept.
+		ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: track}
+		health.Resident(ref, 3)
+		health.PartitionEvicted(ref, 4, 5)
+		health.SpillResident(ref, 100)
+		health.PackWritten(ref, 4, 100)
+		health.PackRefused(ref, 5)
+		health.SpillReadFailed(ref)
+		health.Released(ref)
+	}
+
+	exported := scrape(t, health)
+	for _, line := range strings.Split(exported, "\n") {
+		if strings.Contains(line, `track="v1080"`) {
+			t.Errorf("the dropped rendition's series outlived its namespace's release: %s", line)
+		}
+	}
+	for _, family := range []string{
+		"fluxpackr_partition_resident_segments", "fluxpackr_partition_evictions_total",
+		"fluxpackr_spill_resident_bytes", "fluxpackr_spill_packs_total",
+		"fluxpackr_spill_packs_refused_total", "fluxpackr_spill_read_failures_total",
+	} {
+		if !strings.Contains(exported, family+`{channel="ch-a",track="v720"}`) {
+			t.Errorf("the release of a retired namespace took %s for a track the live Configuration still declares:\n%s",
+				family, exported)
+		}
+	}
+}
+
+// TestSpillReadFailuresAreAbsentUntilTheFirst is #570's series: a counter per
+// track, absent until a read fails, the rule packs_refused is under.
+func TestSpillReadFailuresAreAbsentUntilTheFirst(t *testing.T) {
+	health := NewHealth(timing.NewScriptedClock(healthEpoch))
+	health.Channel("ch-a")
+	if exported := scrape(t, health); strings.Contains(exported, "fluxpackr_spill_read_failures_total") {
+		t.Errorf("a track with no failed read exports the series:\n%s", exported)
+	}
+	ref := api.TrackRef{Channel: "ch-a", ConfigID: 1, Track: "v720"}
+	health.SpillReadFailed(ref)
+	health.SpillReadFailed(ref)
+	if exported := scrape(t, health); !strings.Contains(exported,
+		`fluxpackr_spill_read_failures_total{channel="ch-a",track="v720"} 2`) {
+		t.Errorf("two failed reads are not counted:\n%s", exported)
+	}
+}

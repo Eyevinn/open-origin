@@ -434,11 +434,11 @@ func TestTheHubReportsTheGenerationItIsRunning(t *testing.T) {
 // — and Sink.closeForReconfigure already answers that question the other way.
 //
 // The cost of getting it wrong is the reason this is a test rather than a
-// comment: Reconcile stops channels one after another, inside the one drain
-// budget the node has (cmd/fluxpackr's serve loop), so a boundary wait here
-// would cost a segment duration per edited channel and then spend what was left
-// failing the ones behind it — a cascade of "channel did not finish draining"
-// on a routine SIGHUP.
+// comment: Reconcile stops its channels inside the one drain budget a reapply
+// has (cmd/fluxpackr's serve loop), so a boundary wait here would hold every
+// rebuilt channel back by up to a segment duration, and fail by deadline any
+// channel whose segment is longer than that budget — a "channel did not finish
+// draining" on a routine SIGHUP.
 func TestAReapplyStopsAtOnceRatherThanAtAPositionBoundary(t *testing.T) {
 	var asked atomic.Bool
 	stages := func(o StageOptions) (Source, Sink) {
@@ -487,7 +487,7 @@ func TestAReapplyStopsAtOnceRatherThanAtAPositionBoundary(t *testing.T) {
 	if asked.Load() {
 		t.Error("a reapply asked the channel to stop at its next position boundary. That request is " +
 			"the node drain's (NFR-13): a reapply has nobody to finish the position for, and its stops " +
-			"run one after another inside one drain budget")
+			"all run inside one drain budget")
 	}
 	if states := channels.Snapshot(); len(states) != 0 {
 		t.Errorf("the removed channel is still in the snapshot: %+v", states)
@@ -1117,4 +1117,77 @@ channels: {
 		}
 	}
 	stopHub(t, channels)
+}
+
+// TestAReconcileForgetsWhatItTakesDownAndNothingItRebuilds: Options.Forget is
+// how the composition root drops the health store's series and the preview
+// cell for a channel the node no longer runs (#572). A stop and a reject take a
+// pipeline down for good; a restart builds another, which opens its own
+// Configuration, and an unchanged channel was never touched — forgetting either
+// would reset series a rebuild promises to continue.
+func TestAReconcileForgetsWhatItTakesDownAndNothingItRebuilds(t *testing.T) {
+	baseline := goroutineBaseline(t)
+
+	clock := scriptedClock()
+	recorder := newTraceRecorder()
+
+	var channels *Hub
+	forgotten := map[api.ChannelID]bool{}
+	channels = New(Options{
+		Stages: NullStages,
+		Config: mustLoad(t, `
+node: maxChannels: 4
+channels: {
+	"ch-drop": heartbeatInterval: "1h"
+	"ch-edit": heartbeatInterval: "1h"
+	"ch-keep": heartbeatInterval: "1h"
+	"ch-over": heartbeatInterval: "1h"
+}
+`),
+		Clock:  clock,
+		Logger: discardLogger(),
+		Trace:  recorder.record,
+		Forget: func(id api.ChannelID) {
+			for _, state := range channels.Snapshot() {
+				if state.ID == id {
+					t.Errorf("%s was forgotten while it was still %s", id, state.Lifecycle)
+				}
+			}
+			forgotten[id] = true
+		},
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+	recorder.await(t, 8)
+
+	reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+	defer release()
+	plan := channels.Reconcile(reconcile, mustLoad(t, `
+node: maxChannels: 2
+channels: {
+	"ch-edit": heartbeatInterval: "30m"
+	"ch-keep": heartbeatInterval: "1h"
+	"ch-over": heartbeatInterval: "1h"
+}
+`))
+
+	want := map[api.ChannelID]ReconcileAction{
+		"ch-drop": ReconcileStop,
+		"ch-edit": ReconcileRestart,
+		"ch-keep": ReconcileUnchanged,
+		"ch-over": ReconcileReject,
+	}
+	for _, step := range plan {
+		if step.Action != want[step.Channel] {
+			t.Fatalf("%s: action = %s, want %s", step.Channel, step.Action, want[step.Channel])
+		}
+		if takenDown := step.Action == ReconcileStop || step.Action == ReconcileReject; forgotten[step.Channel] != takenDown {
+			t.Errorf("%s (%s): forgotten = %t, want %t", step.Channel, step.Action, forgotten[step.Channel], takenDown)
+		}
+	}
+
+	stopHub(t, channels)
+	assertNoGoroutineGrowth(t, baseline)
 }

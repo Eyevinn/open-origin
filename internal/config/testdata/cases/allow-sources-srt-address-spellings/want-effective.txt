@@ -1,0 +1,97 @@
+listeners: {
+	public: {
+		host:              ""
+		port:              8081
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "120s"
+	}
+	control: {
+		host: "127.0.0.1"
+		port: 8080
+		auth: mode: "none"
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "30s"
+		idleTimeout:       "120s"
+	}
+	drainTimeout: "30s"
+	srt: {
+		host:              "127.0.0.1"
+		port:              6000
+		latency:           "120ms"
+		readHeaderTimeout: "10s"
+		readTimeout:       "30s"
+		writeTimeout:      "0s"
+		idleTimeout:       "5s"
+		limits: {
+			connections:       0
+			attemptsPerMinute: 0
+			bytesPerSecond:    0
+		}
+	}
+}
+logging: {
+	handler: "text"
+	level:   "info"
+	utc:     true
+}
+node: {
+	role:        "all-in-one"
+	maxChannels: 50
+	maxUnits:    700
+	restart: {
+		base:      "1s"
+		factor:    2.0
+		cap:       "60s"
+		stableFor: "5m"
+		maxIn:     5
+		window:    "10m"
+	}
+}
+readiness: {
+	policy:         "node"
+	freshnessBound: "10s"
+}
+preview: {
+	cadence:   "10s"
+	deadline:  "2s"
+	maxPixels: 8912896
+}
+templates: {}
+channels: news: {
+	inputs: main: {
+		address: {
+			transport: "srt"
+			mode:      "listener"
+			streamid:  "news/main"
+			allowSources: ["10.0.0.4", "10.0.0.5:9000", "2001:DB8::1", "[2001:db8::2]", "[2001:db8::3]:5000", "::ffff:10.0.0.6"]
+		}
+		tracks: [{
+			name:      "v1"
+			kind:      "video"
+			bandwidth: 5000000
+		}]
+		role: "active"
+	}
+	heartbeatInterval: "5s"
+	segmentDuration:   "2s"
+	chunkDuration:     "500ms"
+	window:            "60s"
+	startPolicy:       "strict"
+	anchorSource:      "arrival-time"
+	carriage:          "out-of-band"
+	filler: {
+		lossTimeout: "4s"
+		hysteresis:  "5s"
+		maxDuration: "0s"
+		appearance: {
+			pattern: "bars"
+			color:   "#000000"
+			overlay: true
+		}
+		gopPolicy: "pad"
+	}
+	switchBack: "manual"
+}

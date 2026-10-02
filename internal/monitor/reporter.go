@@ -251,12 +251,6 @@ type Reporter interface {
 	// reading Reanchored above already gives.
 	SkewWindowRestarted(track api.TrackID)
 
-	// DriftCorrected reports one drift correction the timing stage applied to a
-	// track's content: a frame dropped because its source clock is fast, or one
-	// padded because it is slow (TIME-5, ADR-0008's "drift is absorbed"). The
-	// direction is timing's own closed two-value vocabulary (MON-12).
-	DriftCorrected(track api.TrackID, direction timing.DriftDirection)
-
 	// AVDrift reports the absolute difference between reference audio and video
 	// PTS-grid-minus-arrival skew measured by the timing stage.
 	AVDrift(drift time.Duration)
@@ -477,20 +471,15 @@ type channelHealth struct {
 	clockSkew    map[api.TrackID]time.Duration
 	clockSkewPPM map[api.TrackID]float64
 
-	// skewRestarts is per track and absent until the track's first one, for
-	// driftCorrections' reason: a series that is zero everywhere says nothing an
+	// skewRestarts is per track and absent until the track's first one, like
+	// refused and missed: a series that is zero everywhere says nothing an
 	// absent one does not.
 	skewRestarts map[api.TrackID]int64
-
-	// driftCorrections is per track and per direction, absent until the first
-	// correction like refused and missed: a channel whose clock does not drift
-	// must not grow two zero series per track.
-	driftCorrections map[api.TrackID]map[timing.DriftDirection]int64
-	avDrift          time.Duration
-	hasAVDrift       bool
-	ingestJitter     map[string]time.Duration
-	inputActive      map[string]bool
-	reordered        map[string]int64
+	avDrift      time.Duration
+	hasAVDrift   bool
+	ingestJitter map[string]time.Duration
+	inputActive  map[string]bool
+	reordered    map[string]int64
 
 	// ingestRate is the last arrival reading per input, with the instant its
 	// window closed. It is a reading and not a rate held live: nothing here
@@ -534,6 +523,17 @@ type channelHealth struct {
 	packs         map[api.TrackID]int64
 	packsRefused  map[api.TrackID]int64
 
+	// spillReadFailures is reads the disk tier could not answer for a reason
+	// other than a miss (#570), absent until the first for packsRefused's
+	// reason.
+	spillReadFailures map[api.TrackID]int64
+
+	// declared is the tracks the Configuration this channel's stages last
+	// opened declares (Open). Released keeps a released namespace's store
+	// series for a track in it, because the live namespace reports under the
+	// same channel and track (#579).
+	declared []api.TrackID
+
 	// service, present and following are what the multiplex publishes about this
 	// channel — the SDT's identity and names, and the two halves of the EIT
 	// present/following readout (DEMUX-6, MON-5).
@@ -574,6 +574,9 @@ func NewHealth(clk timing.Clock) *Health {
 // twice for one channel returns two handles onto the same state, which is what a
 // restart needs: the channel's series continue across a supervised rebuild rather
 // than resetting.
+//
+// Nothing here ends a channel's series. Open cuts them back to the Configuration
+// a stage build opens, and Forget drops a channel the hub has removed (#572).
 func (h *Health) Channel(id api.ChannelID) Reporter {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -595,21 +598,21 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 			clockSkewPPM: map[api.TrackID]float64{},
 			skewRestarts: map[api.TrackID]int64{},
 
-			driftCorrections: map[api.TrackID]map[timing.DriftDirection]int64{},
-			ingestJitter:     map[string]time.Duration{},
-			inputActive:      map[string]bool{},
-			ingestRate:       map[string]InputRate{},
-			dialRejections:   map[string]map[string]int64{},
-			srtLatency:       map[string]time.Duration{},
-			reordered:        map[string]int64{},
-			formatChanges:    map[api.TrackID]int64{},
-			adoptions:        map[api.TrackID]map[Adoption]int64{},
-			resident:         map[api.TrackID]int64{},
-			evictions:        map[api.TrackID]int64{},
+			ingestJitter:   map[string]time.Duration{},
+			inputActive:    map[string]bool{},
+			ingestRate:     map[string]InputRate{},
+			dialRejections: map[string]map[string]int64{},
+			srtLatency:     map[string]time.Duration{},
+			reordered:      map[string]int64{},
+			formatChanges:  map[api.TrackID]int64{},
+			adoptions:      map[api.TrackID]map[Adoption]int64{},
+			resident:       map[api.TrackID]int64{},
+			evictions:      map[api.TrackID]int64{},
 
-			spillResident: map[api.TrackID]int64{},
-			packs:         map[api.TrackID]int64{},
-			packsRefused:  map[api.TrackID]int64{},
+			spillResident:     map[api.TrackID]int64{},
+			packs:             map[api.TrackID]int64{},
+			packsRefused:      map[api.TrackID]int64{},
+			spillReadFailures: map[api.TrackID]int64{},
 		}
 		for _, edge := range AllEdges() {
 			channel.dropped[edge] = 0
@@ -618,6 +621,68 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 		h.channels[id] = channel
 	}
 	return channelReporter{health: h, channel: id}
+}
+
+// Open is Channel for a stage build of one Configuration: the same handle, with
+// every per-track and per-input series cut back to the tracks and inputs that
+// Configuration declares (#572).
+//
+// A supervised rebuild opens the Configuration it already ran, so nothing is cut
+// and its series continue as Channel promises. A restart onto a Configuration
+// that dropped a rendition or renamed an input forgets the one it dropped — and
+// it has to, because readiness requires every track in Freshness to be inside
+// the bound, so a track that can never produce again would hold its channel
+// unhealthy for the life of the process and page A5 for it.
+//
+// The channel-scoped readings (state, anchor, the SDT and EIT readout, the edge
+// counters) are not keyed by a track or an input and are left alone.
+func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string) Reporter {
+	reporter := h.Channel(id)
+	h.edit(id, func(c *channelHealth) {
+		c.declared = slices.Clone(tracks)
+		for _, series := range []map[api.TrackID]int64{
+			c.segments, c.refused, c.filled, c.implausible, c.unanchorable, c.missed,
+			c.skewRestarts, c.formatChanges, c.resident, c.evictions,
+			c.spillResident, c.packs, c.packsRefused, c.spillReadFailures,
+		} {
+			retain(series, tracks)
+		}
+		retain(c.produced, tracks)
+		retain(c.missing, tracks)
+		retain(c.clockSkew, tracks)
+		retain(c.clockSkewPPM, tracks)
+		retain(c.adoptions, tracks)
+
+		retain(c.reordered, inputs)
+		retain(c.ingestJitter, inputs)
+		retain(c.inputActive, inputs)
+		retain(c.ingestRate, inputs)
+		retain(c.dialRejections, inputs)
+		retain(c.srtLatency, inputs)
+	})
+	return reporter
+}
+
+// Forget drops a channel and every series under it. The composition root calls
+// it for each channel a reapply takes down without rebuilding — one the
+// generation removed, or one it no longer admits (hub.Options.Forget) — so a
+// removed channel leaves /readyz, /api/streams and the scrape rather than
+// freezing in all three at its last reading (#572).
+//
+// A rejected channel keeps its lifecycle and its reason, because those are the
+// hub's and /api/streams reads them from the hub; what goes is the content
+// reading behind them, which describes a pipeline that no longer runs. A handle
+// a stage still holds writes nothing afterwards, because edit is a no-op for an
+// unknown channel.
+func (h *Health) Forget(id api.ChannelID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.channels, id)
+}
+
+// retain deletes every key of series that keep does not name.
+func retain[K comparable, V any](series map[K]V, keep []K) {
+	maps.DeleteFunc(series, func(key K, _ V) bool { return !slices.Contains(keep, key) })
 }
 
 // channelReporter is one channel's write handle. It carries no state of its own,
@@ -727,15 +792,6 @@ func (r channelReporter) SkewWindowRestarted(track api.TrackID) {
 	r.edit(func(c *channelHealth) { c.skewRestarts[track]++ })
 }
 
-func (r channelReporter) DriftCorrected(track api.TrackID, direction timing.DriftDirection) {
-	r.edit(func(c *channelHealth) {
-		if c.driftCorrections[track] == nil {
-			c.driftCorrections[track] = map[timing.DriftDirection]int64{}
-		}
-		c.driftCorrections[track][direction]++
-	})
-}
-
 func (r channelReporter) AVDrift(drift time.Duration) {
 	r.edit(func(c *channelHealth) { c.avDrift, c.hasAVDrift = drift, true })
 }
@@ -790,17 +846,17 @@ func (r channelReporter) FormatChanged(track api.TrackID, n int) {
 	r.edit(func(c *channelHealth) { c.formatChanges[track] += int64(n) })
 }
 
-// The six methods below are Health's other interface: internal/store's own
+// The eight methods below are Health's other interface: internal/store's own
 // narrow Reporter (Decision 6), satisfied directly rather than through a
 // per-channel handle — see the doc comment on Health for why. Each keys the
 // channel out of the api.TrackRef the store already had to build to identify
 // the segments it evicted, rather than being handed one, because the store is
 // node-wide and has no per-channel handle to be handed in the first place.
 //
-// The five per-track ones key it through editTrack rather than edit, because a
+// The per-track ones key it through editTrack rather than edit, because a
 // derived track raises no series here either.
 
-// editTrack is that keying plus the one rule all five per-track methods below
+// editTrack is that keying plus the one rule every per-track method below
 // are under: an I-frame track (PKG-12's second mechanism) gets no series.
 //
 // It is the store's half of what fragmenter.reporter states for the packager's,
@@ -872,6 +928,32 @@ func (h *Health) PackWritten(ref api.TrackRef, _ int64, _ int64) {
 // merely stops growing, which is also what a quiet channel looks like.
 func (h *Health) PackRefused(ref api.TrackRef, _ int64) {
 	h.editTrack(ref, func(c *channelHealth) { c.packsRefused[ref.Track]++ })
+}
+
+// SpillReadFailed records one read the disk tier could not answer for a reason
+// other than a miss — a pack that does not read back (#570). The client got a
+// 404 either way; this is the series that tells a failing volume from an
+// evicted position.
+func (h *Health) SpillReadFailed(ref api.TrackRef) {
+	h.editTrack(ref, func(c *channelHealth) { c.spillReadFailures[ref.Track]++ })
+}
+
+// Released drops the store's series for a track whose namespace the store has
+// forgotten (#579), unless the Configuration the channel last opened still
+// declares the track: its live namespace reports under the same channel and
+// track, so those series are still its. Until the release they stay, because
+// the ring still holds that namespace's segments and the series say so.
+func (h *Health) Released(ref api.TrackRef) {
+	h.editTrack(ref, func(c *channelHealth) {
+		if slices.Contains(c.declared, ref.Track) {
+			return
+		}
+		for _, series := range []map[api.TrackID]int64{
+			c.resident, c.evictions, c.spillResident, c.packs, c.packsRefused, c.spillReadFailures,
+		} {
+			delete(series, ref.Track)
+		}
+	})
 }
 
 // DoorRefused records one connection a contribution door turned away, under the

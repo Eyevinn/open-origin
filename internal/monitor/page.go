@@ -286,11 +286,31 @@ func (h *controlHandler) history(channel api.ChannelID, at time.Time) ([]eventEn
 
 	// Newest first, then bounded — the other order would keep the oldest forty
 	// of a flapping channel, which is the opposite of what a status page is for.
+	joins := fillerJoins(events)
 	entries := make([]eventEntry, 0, min(len(events), historyLimit))
 	for i := len(events) - 1; i >= 0 && len(entries) < historyLimit; i-- {
-		entries = append(entries, describe(events[i]))
+		entries = append(entries, describe(events[i], joins[i]))
 	}
 	return entries, ""
+}
+
+// fillerJoins marks each FillerOpened written while a span of its
+// Configuration was already open: a track joining that span (#566) rather
+// than the generator taking over, so it reads as a join. A span opened before
+// the history window began is not seen, and its join reads as an opening.
+func fillerJoins(events []api.TimelineEvent) map[int]bool {
+	joins := map[int]bool{}
+	open := map[api.ConfigID]bool{}
+	for i, event := range events {
+		switch e := event.(type) {
+		case api.FillerOpened:
+			joins[i] = open[e.ConfigID]
+			open[e.ConfigID] = true
+		case api.FillerClosed:
+			open[e.ConfigID] = false
+		}
+	}
+	return joins
 }
 
 // describe turns one timeline event into a row.
@@ -304,7 +324,7 @@ func (h *controlHandler) history(channel api.ChannelID, at time.Time) ([]eventEn
 // StateChange carrying a Reason, which is the only place either is recorded; a
 // format change is a ConfigurationOpened, because a parameter-set change that
 // cannot be absorbed inband is exactly what opens a new Configuration.
-func describe(event api.TimelineEvent) eventEntry {
+func describe(event api.TimelineEvent, join bool) eventEntry {
 	entry := eventEntry{
 		At:   event.At().UTC().Format(time.RFC3339),
 		Kind: string(api.KindOf(event.Type())),
@@ -322,6 +342,10 @@ func describe(event api.TimelineEvent) eventEntry {
 	case api.FillerOpened:
 		entry.Detail = fmt.Sprintf("filler opened on configuration %d: the generator took over from the ingest",
 			e.ConfigID)
+		if join {
+			entry.Detail = fmt.Sprintf("%s joined the filler span on configuration %d: the generator took them over too",
+				joinTracks(e.Tracks), e.ConfigID)
+		}
 	case api.FillerClosed:
 		entry.Detail = fmt.Sprintf("filler closed on configuration %d: the ingest took the last filled track back",
 			e.ConfigID)

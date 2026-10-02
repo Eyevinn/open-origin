@@ -48,6 +48,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -94,6 +95,12 @@ func main() {
 		"end this track's session once, so it reconnects while the others keep posting")
 	restartAfter := flag.Duration("restart-after", 0,
 		"how long into the run -restart-track's session ends; zero is never")
+	videoTimescale := flag.Uint("video-timescale", 0,
+		"rewrite the video track into this mdhd timescale, exactly or not at all; 0 keeps the fixture's")
+	perPost := flag.Int("per-post", 1,
+		"with -shape per-fragment, how many fragments one POST carries after the header")
+	padBytes := flag.Int("pad-bytes", 0,
+		"unreferenced bytes appended to every fragment's mdat, to make a fragment that large")
 	flag.Parse()
 
 	if len(urls) == 0 {
@@ -106,6 +113,19 @@ func main() {
 	tracks, err := readFixture(*fixture)
 	if err != nil {
 		log.Fatalf("cmafposter: %v", err)
+	}
+	if *videoTimescale > 0 {
+		for i := range tracks {
+			if !isVideo(tracks[i].Init) {
+				continue
+			}
+			from := tracks[i].Timescale
+			if tracks[i], err = retime(tracks[i], uint32(*videoTimescale)); err != nil {
+				log.Fatalf("cmafposter: %v", err)
+			}
+			log.Printf("cmafposter: track %s retimed from mdhd timescale %d to %d",
+				tracks[i].Name, from, tracks[i].Timescale)
+		}
 	}
 	// One base instant for every track and every destination, so the tracks stay
 	// in sync with each other and the two nodes receive the same bytes.
@@ -138,6 +158,8 @@ func main() {
 					from:          uint64(base) * uint64(track.Timescale),
 					oversizeAt:    0,
 					oversizeBytes: *oversizeBytes,
+					perPost:       *perPost,
+					padBytes:      *padBytes,
 				}
 				if track.Name == *restartTrack && *restartAfter > 0 {
 					feed.restartAfter = *restartAfter
@@ -371,6 +393,136 @@ func oversizeFragment(body []byte, size int) ([]byte, error) {
 	return append(out, bytes.Repeat([]byte{0xa5}, size)...), nil
 }
 
+// padMdat appends n bytes to a fragment's mdat, which must be its last box, and
+// grows the mdat's size by as much.
+//
+// The bytes are referenced by no sample: the trun's data offsets count from the
+// moof, so every sample a receiver decodes is the one it decoded before, and
+// the fragment is n bytes larger on the wire and in the receiver's budget.
+func padMdat(body []byte, n int) ([]byte, error) {
+	if n == 0 {
+		return body, nil
+	}
+	for at := 0; at+8 <= len(body); {
+		size := int(binary.BigEndian.Uint32(body[at:]))
+		if size < 8 {
+			return nil, fmt.Errorf("a box at byte %d declares %d bytes", at, size)
+		}
+		if string(body[at+4:at+8]) == "mdat" && at+size == len(body) {
+			out := append(append([]byte{}, body...), make([]byte, n)...)
+			binary.BigEndian.PutUint32(out[at:], uint32(size+n))
+			return out, nil
+		}
+		at += size
+	}
+	return nil, errors.New("the fragment does not end in an mdat")
+}
+
+// isVideo reports whether a CMAF header's one track is a video track.
+func isVideo(header []byte) bool {
+	file, err := mp4.DecodeFile(bytes.NewReader(header))
+	if err != nil || file.Moov == nil || len(file.Moov.Traks) != 1 {
+		return false
+	}
+	trak := file.Moov.Traks[0]
+	return trak.Mdia != nil && trak.Mdia.Hdlr != nil && trak.Mdia.Hdlr.HandlerType == "vide"
+}
+
+// retime rewrites one track into another mdhd timescale: the header's mdhd and
+// any edit that displaces media, and every fragment's tfdt, default and
+// per-sample durations and composition offsets.
+//
+// Exactly or not at all. A value that is not a whole number of the new ticks is
+// refused rather than rounded, because a rounded fixture is a different stream
+// and a lane run on it would measure the rounding (#551's lane posts the
+// fixture's 25 fps video at 12800, ffmpeg's mp4 muxer's timescale for it).
+func retime(track fixtureTrack, to uint32) (fixtureTrack, error) {
+	from := uint64(track.Timescale)
+	scale := func(value uint64) (uint64, error) {
+		if value*uint64(to)%from != 0 {
+			return 0, fmt.Errorf("track %s: %d ticks of %d is not a whole number of ticks of %d",
+				track.Name, value, from, to)
+		}
+		return value * uint64(to) / from, nil
+	}
+
+	file, err := mp4.DecodeFile(bytes.NewReader(track.Init))
+	if err != nil {
+		return track, err
+	}
+	trak := file.Moov.Traks[0]
+	trak.Mdia.Mdhd.Timescale = to
+	if trak.Edts != nil {
+		for _, elst := range trak.Edts.Elst {
+			for i := range elst.Entries {
+				if elst.Entries[i].MediaTime > 0 {
+					scaled, err := scale(uint64(elst.Entries[i].MediaTime))
+					if err != nil {
+						return track, err
+					}
+					elst.Entries[i].MediaTime = int64(scaled)
+				}
+			}
+		}
+	}
+	var header bytes.Buffer
+	if err := file.Init.Encode(&header); err != nil {
+		return track, err
+	}
+
+	fragments := make([][]byte, 0, len(track.Fragments))
+	for _, body := range track.Fragments {
+		fragment, err := parseFragment(body)
+		if err != nil {
+			return track, err
+		}
+		traf := fragment.Moof.Traf
+		tfdt, err := scale(traf.Tfdt.BaseMediaDecodeTime())
+		if err != nil {
+			return track, err
+		}
+		traf.Tfdt.SetBaseMediaDecodeTime(tfdt)
+		if traf.Tfhd.HasDefaultSampleDuration() {
+			duration, err := scale(uint64(traf.Tfhd.DefaultSampleDuration))
+			if err != nil {
+				return track, err
+			}
+			traf.Tfhd.DefaultSampleDuration = uint32(duration)
+		}
+		for _, trun := range traf.Truns {
+			for i := range trun.Samples {
+				duration, err := scale(uint64(trun.Samples[i].Dur))
+				if err != nil {
+					return track, err
+				}
+				trun.Samples[i].Dur = uint32(duration)
+				offset := trun.Samples[i].CompositionTimeOffset
+				magnitude, err := scale(uint64(max(offset, -offset)))
+				if err != nil {
+					return track, err
+				}
+				if offset < 0 {
+					trun.Samples[i].CompositionTimeOffset = -int32(magnitude)
+				} else {
+					trun.Samples[i].CompositionTimeOffset = int32(magnitude)
+				}
+			}
+		}
+		var out bytes.Buffer
+		if err := fragment.Encode(&out); err != nil {
+			return track, err
+		}
+		fragments = append(fragments, out.Bytes())
+	}
+
+	duration, err := scale(track.Duration)
+	if err != nil {
+		return track, err
+	}
+	track.Init, track.Fragments, track.Timescale, track.Duration = header.Bytes(), fragments, to, duration
+	return track, nil
+}
+
 // feeder posts one track.
 // wallclockBase is the instant the wall-clock mode counts from: now, floored to
 // a multiple of wallclockAlign seconds.
@@ -408,6 +560,13 @@ type feeder struct {
 	pace          bool
 	oversizeAt    int
 	oversizeBytes int
+
+	// perPost is how many fragments one per-fragment POST carries after the
+	// header, and padBytes how many unreferenced bytes each fragment's mdat is
+	// padded by. Together they are §6.2 item 3's POST of a whole segment sent
+	// as several CMAF chunks, at a size a contribution bitrate reaches (#553).
+	perPost  int
+	padBytes int
 
 	// from is added to every decode time this track posts, in the track's own
 	// timescale: zero for the fixture's own timeline, and the wall clock for an
@@ -601,8 +760,26 @@ func (f feeder) chunked(from int) (int, error) {
 
 // perFragment is §6.2 item 3's shape: one request per object, on a persistent
 // connection (§5.2 item 19).
+//
+// With perPost above one, the fragments after the header are gathered that many
+// to a POST, which is one request per segment of several chunks.
 func (f feeder) perFragment(from int) (int, error) {
+	var (
+		header  = true
+		said    bool
+		pending []byte
+		held    int
+	)
 	return f.each(from, func(body []byte) error {
+		segment := !header && f.perPost > 1
+		if segment {
+			pending, held = append(pending, body...), held+1
+			if held < f.perPost {
+				return nil
+			}
+			body, pending, held = pending, nil, 0
+		}
+		header = false
 		request, err := http.NewRequest(http.MethodPost, f.base, bytes.NewReader(body))
 		if err != nil {
 			return err
@@ -618,6 +795,12 @@ func (f feeder) perFragment(from int) (int, error) {
 		_, _ = io.Copy(io.Discard, response.Body)
 		if response.StatusCode >= 400 {
 			return fmt.Errorf("the receiver answered %s for %d bytes", response.Status, len(body))
+		}
+		if segment && !said {
+			// Once, for the lane: the first segment POST, and what it got.
+			said = true
+			log.Printf("cmafposter: track %s: a POST of %d fragments and %d bytes was answered %s",
+				f.track.Name, f.perPost, len(body), response.Status)
 		}
 		return nil
 	})
@@ -644,6 +827,9 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 		original := f.track.Fragments[index%count]
 		body, err := shiftDecodeTime(original, f.from+uint64(index/count)*f.track.Duration)
 		if err != nil {
+			return index, err
+		}
+		if body, err = padMdat(body, f.padBytes); err != nil {
 			return index, err
 		}
 		if f.oversizeAt > 0 && index+1 == f.oversizeAt {

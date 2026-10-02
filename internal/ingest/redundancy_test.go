@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +44,18 @@ type group struct {
 // for a single-rendition channel, and the shape the live lane runs.
 func newGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
 	t.Helper()
+	g := newColdGroup(t, switchBack, inputs...)
+	// One unit each at the epoch: a leg that has never produced has no silence
+	// to measure.
+	g.deliver("main")
+	g.deliver("backup")
+	return g
+}
+
+// newColdGroup is newGroup at the instant the arbiter is built, before any leg
+// has delivered: a channel's cold start, or the first instant after a restart.
+func newColdGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
+	t.Helper()
 	if len(inputs) == 0 {
 		inputs = []InputSpec{{Name: "main"}, {Name: "backup", Standby: true}}
 	}
@@ -60,12 +73,7 @@ func newGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
 	if a == nil {
 		t.Fatal("newArbiter built nothing for a channel that declared a standby")
 	}
-	g := &group{t: t, clock: clock, arbiter: a, events: events, reporter: reporter}
-	// One unit each at the epoch: a leg that has never produced has no silence
-	// to measure.
-	g.deliver("main")
-	g.deliver("backup")
-	return g
+	return &group{t: t, clock: clock, arbiter: a, events: events, reporter: reporter}
 }
 
 // deliver offers one unit from a leg and reports whether it was forwarded.
@@ -512,5 +520,294 @@ func TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk(t *testing.T) {
 	if dropped := reporter.drops[options.Edge]; dropped != 0 {
 		t.Errorf("the branch edge reports %d drops, and nothing on this path drops there either",
 			dropped)
+	}
+}
+
+// TestAStandbysWithheldParameterSetsReachTheChannelOnItsFirstForwardedUnit is
+// what lets a channel come up on its standby at all (#554). A demuxer announces
+// a track's parameter sets once, on the unit where the epoch begins, and the
+// standby's was discarded while the active carried the channel. The first unit
+// the standby forwards after the switch has to carry it, or the channel never
+// learns how the standby's tracks are described.
+func TestAStandbysWithheldParameterSetsReachTheChannelOnItsFirstForwardedUnit(t *testing.T) {
+	g := newGroup(t, SwitchBackManual)
+
+	// The standby's half of the merge, driven directly, so every unit's
+	// decision is ordered against the test's own.
+	units, out := make(chan api.MediaUnit), make(chan api.MediaUnit, 8)
+	done := make(chan struct{})
+	log := slog.New(slog.DiscardHandler)
+	go func() {
+		defer close(done)
+		forwardLeg(t.Context(), leg{units: units, name: "backup", log: log}, out,
+			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter)
+	}()
+
+	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
+	g.clock.Advance(switchInterval)
+	units <- api.MediaUnit{TrackID: "v720", ArrivalTS: g.clock.Now(), ParamSets: sets}
+	// A second unit, whose send returning means the first has been decided:
+	// forwardLeg takes one unit at a time. This one may itself be decided either
+	// side of the switch below, which is why what is asserted is "the first unit
+	// forwarded" and not a position.
+	units <- api.MediaUnit{TrackID: "v720", ArrivalTS: g.clock.Now()}
+
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	for range 2 {
+		g.clock.Advance(switchInterval)
+		units <- api.MediaUnit{TrackID: "v720", ArrivalTS: g.clock.Now()}
+	}
+	close(units)
+	<-done
+	close(out)
+
+	var forwarded []api.MediaUnit
+	for unit := range out {
+		forwarded = append(forwarded, unit)
+	}
+	if len(forwarded) < 2 {
+		t.Fatalf("%d of the standby's units forwarded after the switch, want at least two", len(forwarded))
+	}
+	if forwarded[0].ParamSets != sets {
+		t.Fatal("the standby's first forwarded unit does not carry the parameter sets its discarded unit announced")
+	}
+	for _, unit := range forwarded[1:] {
+		if unit.ParamSets != nil {
+			t.Error("the withheld parameter sets were carried more than once")
+		}
+	}
+}
+
+// The cold-start rule (#554, refined 2026-10-02). A standby that has never
+// delivered is never a target. Before the active has delivered, a standby that
+// has may take the channel once the active has been silent for a full loss
+// timeout from the channel's start, and not before. After the active has
+// delivered, a failover is made on its detector's verdict, as it always was.
+
+// TestAStandbyUpFirstDoesNotWinTheRaceWithAnActiveStillStarting: the standby's
+// encoder is up first and the active's arrives inside the loss timeout. The
+// channel waits on the active and never moves.
+func TestAStandbyUpFirstDoesNotWinTheRaceWithAnActiveStillStarting(t *testing.T) {
+	g := newColdGroup(t, SwitchBackManual)
+
+	g.run(switchTimeout-2*switchInterval, "backup")
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s %s in with only the standby delivering, inside the %s loss timeout",
+			got, g.clock.Now().Sub(switchEpoch), switchTimeout)
+	}
+	if !g.gauge("main") || g.gauge("backup") {
+		t.Fatalf("input_active reads main=%v backup=%v, want the active live", g.gauge("main"), g.gauge("backup"))
+	}
+
+	g.clock.Advance(switchInterval)
+	if !g.deliver("main") {
+		t.Fatal("the active's first unit was not forwarded")
+	}
+	g.run(4*switchWindow, "main", "backup")
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s after the active delivered for %s, want main", got, 4*switchWindow)
+	}
+	if got := g.switches(); len(got) != 0 {
+		t.Fatalf("%d switch events across a cold start, want none: %+v", len(got), got)
+	}
+}
+
+// TestAnActiveThatNeverArrivesIsCoveredByADeliveredStandbyAtTheLossTimeout is
+// the refinement's reason: a channel started while its active is down comes up
+// on a delivering standby. The standby takes over once it has delivered for a
+// full loss timeout with the active silent, measured from the later of the
+// channel's start and the standby's first unit (#599). Two-sided, as the
+// starvation test is: not before that, and at it exactly. Two cases: a standby
+// up from the start, and one that first delivers after the channel has already
+// been open for two loss timeouts.
+func TestAnActiveThatNeverArrivesIsCoveredByADeliveredStandbyAtTheLossTimeout(t *testing.T) {
+	for _, shape := range []struct {
+		name string
+		up   time.Duration
+	}{
+		{"standby up from the start", 0},
+		{"standby up after two loss timeouts", 2 * switchTimeout},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			g := newColdGroup(t, SwitchBackManual)
+			if shape.up > 0 {
+				g.run(shape.up)
+			}
+
+			g.clock.Advance(switchInterval)
+			first := g.clock.Now()
+			g.deliver("backup")
+			deadline := first.Add(switchTimeout)
+			concluding := false
+			for g.clock.Now().Before(deadline) {
+				g.clock.Advance(switchInterval)
+				concluding = g.deliver("backup")
+				if g.clock.Now().Before(deadline) {
+					if got := g.live(); got != "main" {
+						t.Fatalf("switched to %s %s after the standby's first unit, inside the %s loss timeout",
+							got, g.clock.Now().Sub(first), switchTimeout)
+					}
+				}
+			}
+			if got := g.live(); got != "backup" {
+				t.Fatalf("live leg is %s a loss timeout after the standby's first unit with the active never "+
+					"arrived, want backup", got)
+			}
+			if !concluding {
+				t.Fatal("the standby unit that concluded the switch was discarded")
+			}
+			if switches := g.switches(); len(switches) != 1 || switches[0].Detail != "from=main to=backup" {
+				t.Fatalf("switch events %+v, want one from main to backup", switches)
+			}
+		})
+	}
+}
+
+// TestBothLegsArrivingTogetherAfterTheLossTimeoutLeaveTheChannelOnTheActive is
+// #599's case: both encoders first deliver after the channel has been open for a
+// loss timeout, the standby a few milliseconds first, as two wall-clock-paced
+// publishers do. The standby has not delivered for a loss timeout without the
+// active, so it does not win the race.
+func TestBothLegsArrivingTogetherAfterTheLossTimeoutLeaveTheChannelOnTheActive(t *testing.T) {
+	g := newColdGroup(t, SwitchBackManual)
+
+	g.run(switchTimeout + switchInterval)
+	g.clock.Advance(3 * time.Millisecond)
+	g.deliver("backup")
+	g.clock.Advance(3 * time.Millisecond)
+	if !g.deliver("main") {
+		t.Fatal("the active's first unit was not forwarded")
+	}
+	g.run(4*switchWindow, "main", "backup")
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s, want main: the standby arrived a few milliseconds first", got)
+	}
+	if got := g.switches(); len(got) != 0 {
+		t.Fatalf("%d switch events, want none: %+v", len(got), got)
+	}
+}
+
+// TestAnActiveArrivingAfterTheStandbyTookOverReturnsOnlyOnceBelieved is where
+// the detector rebuild meets the refinement. An active whose first unit arrives
+// while the standby carries the channel is returning, not starting, so under
+// "preferred" it comes back after the hysteresis window like any other return
+// and not on its first unit.
+func TestAnActiveArrivingAfterTheStandbyTookOverReturnsOnlyOnceBelieved(t *testing.T) {
+	g := newColdGroup(t, SwitchBackPreferred)
+
+	g.run(switchTimeout+switchInterval, "backup")
+	if got := g.live(); got != "backup" {
+		t.Fatalf("live leg is %s, want backup a loss timeout after its first unit with the active never arrived", got)
+	}
+
+	g.clock.Advance(switchInterval)
+	if g.deliver("main") {
+		t.Fatal("the active's first unit after the standby took over was forwarded: a return on one unit")
+	}
+	g.run(switchWindow-switchInterval, "main", "backup")
+	if got := g.live(); got != "backup" {
+		t.Fatalf("returned to %s inside the %s window", got, switchWindow)
+	}
+	g.run(2*switchInterval, "main", "backup")
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s a window past the active's arrival, want main under %q", got, SwitchBackPreferred)
+	}
+}
+
+// TestAnActivesFirstDialFailureDoesNotSwitchToANeverDeliveredStandby: an
+// SRT-caller active whose first dial fails reports SourceLost within
+// milliseconds, before either leg has delivered anything.
+func TestAnActivesFirstDialFailureDoesNotSwitchToANeverDeliveredStandby(t *testing.T) {
+	g := newColdGroup(t, SwitchBackManual)
+
+	g.clock.Advance(10 * time.Millisecond)
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s ten milliseconds in, want main: the standby has never delivered", got)
+	}
+
+	// The standby then comes up. The SourceLost does not shorten the wait:
+	// inside the loss timeout from the start the channel is still the active's.
+	g.run(switchTimeout-2*switchInterval, "backup")
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s %s in, want the active: a failed first dial is not a full loss timeout",
+			got, g.clock.Now().Sub(switchEpoch))
+	}
+	if got := g.switches(); len(got) != 0 {
+		t.Fatalf("%d switch events inside the loss timeout from the start, want none: %+v", len(got), got)
+	}
+}
+
+// TestAStandbyThatHasNeverDeliveredIsNotSwitchedTo is the standby's half on its
+// own: the active has delivered and failed, and the spare has never been seen
+// working. The channel stays on the active until the standby delivers, and then
+// fails over to it.
+func TestAStandbyThatHasNeverDeliveredIsNotSwitchedTo(t *testing.T) {
+	g := newColdGroup(t, SwitchBackManual)
+
+	g.run(switchSegment, "main")
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	g.run(2 * switchTimeout)
+	if got := g.live(); got != "main" {
+		t.Fatalf("live leg is %s, want main: the standby has never delivered", got)
+	}
+
+	g.clock.Advance(switchInterval)
+	if !g.deliver("backup") {
+		t.Fatal("the standby's first unit did not take over a failed active")
+	}
+	if switches := g.switches(); len(switches) != 1 || switches[0].Detail != "from=main to=backup" {
+		t.Fatalf("switch events %+v, want one from main to backup", switches)
+	}
+}
+
+// TestASpareStandbyThatHasNeverDeliveredIsNotSwitchedTo is the same rule on the
+// "the standby itself has gone" path: with the active down too, the channel does
+// not move to a second standby nobody has seen deliver.
+func TestASpareStandbyThatHasNeverDeliveredIsNotSwitchedTo(t *testing.T) {
+	g := newColdGroup(t, SwitchBackManual,
+		InputSpec{Name: "main"}, InputSpec{Name: "backup", Standby: true}, InputSpec{Name: "spare", Standby: true})
+	g.deliver("main")
+	g.deliver("backup")
+
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	if got := g.live(); got != "backup" {
+		t.Fatalf("live leg is %s, want backup after the active's SourceLost", got)
+	}
+	g.clock.Advance(switchInterval)
+	g.arbiter.observed("backup", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	if got := g.live(); got != "backup" {
+		t.Fatalf("live leg is %s, want backup: spare has never delivered", got)
+	}
+
+	g.clock.Advance(switchInterval)
+	g.deliver("spare")
+	if got := g.live(); got != "spare" {
+		t.Fatalf("live leg is %s after spare delivered with both others down, want spare", got)
+	}
+}
+
+// TestARestartedChannelIsBackOnTheActive is the way back from a manual hold, as
+// the guide documents it: a channel restart builds a new arbiter, and a new
+// arbiter starts on the active whatever the old one was on.
+func TestARestartedChannelIsBackOnTheActive(t *testing.T) {
+	g := newGroup(t, SwitchBackManual)
+	g.arbiter.observed("main", api.SourceEvent{Kind: api.SourceLost, At: g.clock.Now()})
+	g.run(2*switchWindow, "main", "backup")
+	if got := g.live(); got != "backup" {
+		t.Fatalf("live leg is %s, want backup held under manual", got)
+	}
+
+	restarted := newGroup(t, SwitchBackManual)
+	restarted.run(2*switchWindow, "main", "backup")
+	if got := restarted.live(); got != "main" {
+		t.Fatalf("live leg is %s after a restart, want the active", got)
+	}
+	if !restarted.gauge("main") || restarted.gauge("backup") {
+		t.Fatalf("input_active reads main=%v backup=%v after a restart",
+			restarted.gauge("main"), restarted.gauge("backup"))
+	}
+	if got := restarted.switches(); len(got) != 0 {
+		t.Fatalf("%d switch events on the restarted channel, want none: %+v", len(got), got)
 	}
 }

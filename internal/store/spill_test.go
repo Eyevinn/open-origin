@@ -30,10 +30,10 @@ const testD = 2 * time.Second
 const testPartition = 5 // partitionSize(testD)
 
 // recordingReporter is the store's Reporter, hand-written (no mocking
-// framework) and recording only what an assertion reads. The six methods are
-// the janitor's three and the spill tier's three; a test that cares about one
-// of them still has to satisfy all six, which is the compile-time drift check
-// Decision 6 buys.
+// framework) and recording only what an assertion reads. The eight methods are
+// the janitor's three, the spill tier's four and the release; a test that cares
+// about one of them still has to satisfy all eight, which is the compile-time
+// drift check Decision 6 buys.
 type recordingReporter struct {
 	mu sync.Mutex
 
@@ -49,6 +49,8 @@ type recordingReporter struct {
 	spillResident   map[api.TrackID]int64
 	written         []int64
 	refused         []int64
+	readFailures    int
+	released        []api.TrackRef
 }
 
 func newRecordingReporter() *recordingReporter {
@@ -90,6 +92,18 @@ func (r *recordingReporter) PackRefused(_ api.TrackRef, partition int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refused = append(r.refused, partition)
+}
+
+func (r *recordingReporter) SpillReadFailed(api.TrackRef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.readFailures++
+}
+
+func (r *recordingReporter) Released(ref api.TrackRef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.released = append(r.released, ref)
 }
 
 func (r *recordingReporter) packsWritten() []int64 {

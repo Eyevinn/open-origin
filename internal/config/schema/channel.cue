@@ -58,6 +58,10 @@ import "time"
 	// duration to use instead; one that discovers its rate says so when its
 	// Configuration opens, because until then there is no rate to judge.
 	//
+	// It is at least 1s, and the loader refuses less (#567): $Number$ is the grid
+	// position since 1970 and DASH's @startNumber is 32 bits, which at 1s lasts
+	// until 2106 and below about 0.42s has already run out.
+	//
 	// Editing it is a new Configuration: a new grid, a new storage namespace, and a
 	// restart through the existing reconcile path.
 	segmentDuration: *"2s" | #Duration
@@ -99,6 +103,14 @@ import "time"
 	// It also sizes the RAM ring, so an operator sizes nothing else — ring size and
 	// spill retention are derivable, and three numbers to keep mutually consistent
 	// by hand is two too many.
+	//
+	// It is at least three target durations, and the loader refuses less
+	// (#514, #523): RFC 8216 §6.2.2 forbids removing a segment from a live
+	// playlist when that leaves it shorter than three target durations, and this
+	// window is where the HLS sliding window removes them. The target duration is
+	// EXT-X-TARGETDURATION as the playlist states it: segmentDuration rounded to
+	// the nearest second — so "1.6s" needs "6s", more than three
+	// segmentDurations.
 	window: *"60s" | #Duration
 
 	// startPolicy is what to do when a declared track's input never arrives at
@@ -164,10 +176,21 @@ import "time"
 
 	// switchBack is what the redundancy arbiter does once a failed active input
 	// is healthy again (ING-13, m3-contribution AD-5). "manual" stays on the
-	// standby until an operator says otherwise, which is what an operator who
-	// wants to look at the failed leg before trusting it again wants.
-	// "preferred" returns to the active as soon as it has been healthy for the
-	// filler hysteresis window.
+	// standby until an operator restarts the channel, which is what an operator
+	// who wants to look at the failed leg before trusting it again wants. No
+	// endpoint or field moves a running channel back: a DELETE then PUT of the
+	// channel, an edit to any of its fields but window, or a node restart builds
+	// the group again on the active. "preferred" returns to the active as soon
+	// as it has been healthy for the filler hysteresis window.
+	//
+	// Under either policy a standby that has never delivered is never switched
+	// to, and at the channel's start the active gets one filler.lossTimeout
+	// (#554, #599): until it has delivered once, a standby takes the channel
+	// only after it has delivered for that long with the active silent,
+	// counted from the later of the channel's start and the standby's first
+	// unit. A standby up first does not take the channel while the active is
+	// still starting, and a channel started while its active is down comes up
+	// on its standby about one lossTimeout after the standby's first unit.
 	//
 	// The window is filler.hysteresis and not a knob of its own. It is already
 	// "how long real media must be sustained before a recovery is believed" and

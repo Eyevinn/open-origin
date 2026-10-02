@@ -127,6 +127,7 @@ func describable(spans []periodSpan) []periodSpan {
 func handovers(spans []periodSpan) []periodSpan {
 	return timing.FillBounds(spans,
 		func(s periodSpan) int64 { return s.start },
+		func(s periodSpan) api.GridConfig { return s.Grid },
 		func(s periodSpan, bound int64) periodSpan { s.Bound = bound; return s })
 }
 

@@ -2,7 +2,7 @@
 // with its own value, so it renders the protocol's 120 ms; a listener-mode
 // connection negotiates listeners.srt.latency, so a listener input renders none
 // rather than a number nothing applies.
-listeners: srt: port: 6000
+listeners: srt: {host: "127.0.0.1", port: 6000}
 channels: news: inputs: {
 	out: {
 		address: {transport: "srt", mode: "caller", host: "10.0.0.9", port: 6000}

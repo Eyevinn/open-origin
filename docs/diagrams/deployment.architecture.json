@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "fluxpackr deployment at 75247a6: one process, and everything outside it",
+    "title": "fluxpackr deployment at e2ba869: one process, and everything outside it",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -265,7 +265,7 @@
       "dot": "amber",
       "title": "No deployment descriptor exists",
       "items": [
-        "No Dockerfile, systemd unit, Kubernetes manifest or Terraform for the serving node; deploy/ holds only alerts.yaml",
+        "No Dockerfile, systemd unit, Kubernetes manifest or Terraform for the serving node; deploy/ holds only the alert rules and their promtool tests",
         "The one Dockerfile builds the DASH-IF conformance validator for the nightly lane; the one unit file is a macOS LaunchAgent for the weekly soak",
         "The three doors have no default port: examples/contribution-doors.cue picks 5010-5012, and those are the example's numbers"
       ]
@@ -276,7 +276,7 @@
       "items": [
         "Node roles packager, view and worker are accepted by the schema; this build runs every role as all-in-one",
         "The HA profile validates and logs configured_inert; go.mod carries no Postgres driver",
-        "TLS mode acme is accepted by the schema and refused by the loader, though internal/output/acme.go is written and reachable"
+        "A listener edit takes effect only on restart, and with HA inert there is no second node to drain onto"
       ]
     }
   ]

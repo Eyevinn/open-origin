@@ -17,8 +17,9 @@ import (
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 )
 
-// TIME-5's drift lanes: a source clock that is merely fast or slow must be
-// absorbed in content and must never move the grid.
+// TIME-5's drift lanes: a source clock that is merely fast or slow must never
+// move the grid and must cost no content either — the channel lets it lead or
+// lag, and the gauges say by how much (#560).
 //
 // The feed is hack/tsfeed/tsfeed.py --ppm, and pacing is the only way to
 // reproduce a clock skew against this packager at all: internal/timing's drift
@@ -35,10 +36,8 @@ import (
 
 const (
 
-	// driftFrameRate is the feed's own rate, and the "configured rate" the
-	// expected correction count is computed from: one correction is owed per
-	// frame of accumulated drift, so the count is the drift in seconds times
-	// this.
+	// driftFrameRate is the feed's own rate, which is what turns the
+	// estimator's window from a count of units into seconds of media.
 	driftFrameRate = 25
 
 	// driftMuxRateBps is hack/tsfeed/tsfeed.py's MUXRATE_BPS and
@@ -50,13 +49,13 @@ const (
 	driftSettleSeconds = 20
 )
 
-// TestAFastSourceClockIsAbsorbedInContentAndNeverMovesTheGrid is the +ppm lane.
-func TestAFastSourceClockIsAbsorbedInContentAndNeverMovesTheGrid(t *testing.T) {
+// TestAFastSourceClockMovesNeitherTheGridNorTheContent is the +ppm lane.
+func TestAFastSourceClockMovesNeitherTheGridNorTheContent(t *testing.T) {
 	driftLane(t, +driftLaneMagnitudePPM())
 }
 
-// TestASlowSourceClockIsAbsorbedInContentAndNeverMovesTheGrid is the −ppm lane.
-func TestASlowSourceClockIsAbsorbedInContentAndNeverMovesTheGrid(t *testing.T) {
+// TestASlowSourceClockMovesNeitherTheGridNorTheContent is the −ppm lane.
+func TestASlowSourceClockMovesNeitherTheGridNorTheContent(t *testing.T) {
 	driftLane(t, -driftLaneMagnitudePPM())
 }
 
@@ -66,11 +65,9 @@ func TestASlowSourceClockIsAbsorbedInContentAndNeverMovesTheGrid(t *testing.T) {
 // A magnitude and not a signed value, which the name says. LIVE_DRIFT_PPM was
 // read as signed and the slow lane negates what it returns, so
 // `LIVE_DRIFT_PPM=-50` ran the *fast* lane at +50 — an hour of machine spent
-// measuring one sign twice. It must also stay inside observeDrift's
-// maxCorrectablePPM to exercise the correction at all: the first smoke run of
-// this lane asked for two per cent and measured zero corrections against
-// nineteen owed, which is that bound behaving and the lane asking the wrong
-// question.
+// measuring one sign twice. It must also stay inside internal/timing's
+// maxCorrectablePPM to measure the band at all: past it the channel
+// re-anchors, which is the +1 % lane's question and not this one's.
 func driftLaneMagnitudePPM() float64 {
 	if ppm := os.Getenv("LIVE_DRIFT_PPM"); ppm != "" {
 		if value, err := strconv.ParseFloat(ppm, 64); err == nil {
@@ -109,7 +106,7 @@ func driftLaneSeconds(t *testing.T) int {
 // is twenty-five minutes because that is the shortest window in which the thing
 // now being measured happens twice. The escalation for a clock past the
 // correctable band is a re-anchor per estimator window (#169), and a window is
-// DriftCorrectionWarmUp units of placed media — 696 s at this feed's 25 fps — so
+// SlopeWarmUp units of placed media — 696 s at this feed's 25 fps — so
 // a lane of three minutes, which is what this was while the lane asserted the
 // refutation, reaches no window at all and asserts only that nothing has
 // happened yet. Two windows is what distinguishes "it re-anchored once" from "it
@@ -204,6 +201,11 @@ func driftLane(t *testing.T, ppm float64) {
 			return strings.Contains(processText(h.feed), "done:"), processText(h.feed), nil
 		})
 	sample()
+	// The instant the feed ended, which is where this lane's claim about
+	// content ends: past it the input is lost by design, and the position the
+	// feed stopped inside is cut short and concealed as a hole, which is what a
+	// hole is and not something a clock did.
+	fed := time.Now()
 
 	sent, elapsed := driftFeederTotals(t, processText(h.feed))
 	// The source time those datagrams carried, against the wall time they took.
@@ -212,23 +214,16 @@ func driftLane(t *testing.T, ppm float64) {
 	t.Logf("drift lane: requested %+.1f ppm, realised %+.2f ppm (%d datagrams = %.3fs of media in %.3fs)",
 		ppm, realised, sent, media, elapsed)
 
-	direction := "drop"
-	if ppm < 0 {
-		direction = "pad"
-	}
-
 	body, err := h.metrics()
 	if err != nil {
 		t.Fatalf("scraping /metrics: %v", err)
 	}
 	values := ParseMetrics(body)
 
-	// One correction is owed per frame of accumulated drift — and the drift the
-	// count is computed from is the one the **node** observed, not the one the
-	// feeder delivered. They are not the same number, and the first one-hour
-	// lane is where that stopped being a detail: the feeder realised +50.82 ppm
-	// and the node's own gauge read +26.7, so an expectation taken from the
-	// feeder asked for 3 corrections where the stage could see 1.
+	// The drift the node observed is not the drift the feeder delivered. They
+	// are not the same number, and the first one-hour lane is where that
+	// stopped being a detail: the feeder realised +50.82 ppm and the node's own
+	// gauge read +26.7.
 	//
 	// Neither reading is wrong, and #182 is where why stopped being an argument
 	// and became a measurement. They are on different clocks: tsfeed paces and
@@ -241,9 +236,9 @@ func driftLane(t *testing.T, ppm float64) {
 	// machine #182 was settled on it ran a background of +9 to +22 ppm — the
 	// whole-run figure came to +24.43, +19.28, −21.45 and +27.35 across four
 	// 1500 s lanes — with steps from `timed` reading +155, +185 and −621 ppm
-	// across a hundred seconds, against a signal this lane runs at 50. The grid is wall-clock time (TIME-1), so
-	// the clock the correction is *defined* on is the node's, and that is the
-	// one the count has to be computed from.
+	// across a hundred seconds, against a signal this lane runs at 50. The grid
+	// is wall-clock time (TIME-1), so the clock the skew is *defined* on is the
+	// node's.
 	//
 	// The feeder's number is not discarded: it is reported beside this one, and
 	// the three are required to *decompose* — the gap between them has to be the
@@ -251,17 +246,9 @@ func driftLane(t *testing.T, ppm float64) {
 	// genuine drift-measurement defect, where the sign check it replaces caught
 	// nothing: with the slew larger than the skew, as it is on any lane run near
 	// 20 ppm, the two readings disagree in sign with nothing wrong at all.
-	//
-	// Over the *correctable* span and not the whole run: the correction cannot
-	// act until the stage's filter and slope window are in, which is
-	// timing.DriftCorrectionWarmUp units — 696 s at this feed's 25 fps — and
-	// the drift before that is deliberately never paid for.
 	skew := values[`fluxpackr_ingest_clock_skew_seconds{channel="drift",track="v1080"}`]
 	observed, fitted := driftFitPPM(sampled, func(s driftSkewSample) float64 { return s.skew })
 	slew, _ := driftFitPPM(sampled, func(s driftSkewSample) float64 { return s.wall })
-	warmUp := float64(timing.DriftCorrectionWarmUp) / driftFrameRate
-	correctable := max(elapsed-warmUp, 0)
-	owed := int(math.Abs(observed) / 1e6 * correctable * driftFrameRate)
 	t.Logf("drift observed by the node: %+.2f ppm over %d samples (residual %.4f s);"+
 		" delivered by the feeder: %+.2f ppm; wall clock against monotonic: %+.2f ppm;"+
 		" feeder − node = %+.2f ppm, want the slew",
@@ -269,8 +256,15 @@ func driftLane(t *testing.T, ppm float64) {
 	t.Logf("the same node reading taken as two scrapes, which is what #182 was:"+
 		" %+.4f s over %.0fs = %+.2f ppm, ratio %.2f against the feeder",
 		skew-opening, elapsed, (skew-opening)/elapsed*1e6, (skew-opening)/(media-elapsed))
-	t.Logf("correctable span: %.0fs of %.0fs (the first %.0fs is the stage's warm-up), owed %d",
-		correctable, elapsed, warmUp, owed)
+	// What a correction would have owed, logged because it is how a reader
+	// knows the run was long enough to have caught one: none can be taken
+	// before the first slope, timing.SlopeWarmUp units in, and one is owed
+	// per frame of drift after it. A run that owed none proves nothing about
+	// content.
+	warmUp := float64(timing.SlopeWarmUp) / driftFrameRate
+	owed := int(math.Abs(observed) / 1e6 * max(elapsed-warmUp, 0) * driftFrameRate)
+	t.Logf("frames of drift past the %.0fs warm-up, which the removed correction would have cut: %d",
+		warmUp, owed)
 
 	if gap := realised - observed; math.Abs(gap-slew) > driftReadingEnvelope {
 		t.Errorf("the feeder delivered %+.2f ppm and the node read %+.2f ppm, a gap of %+.2f,"+
@@ -280,37 +274,49 @@ func driftLane(t *testing.T, ppm float64) {
 			realised, observed, gap, slew, driftReadingEnvelope)
 	}
 
-	corrections := int(values[fmt.Sprintf(
-		`fluxpackr_drift_corrections_total{channel="drift",direction=%q,track="v1080"}`, direction)])
-	if corrections < owed-1 || corrections > owed+1 {
-		t.Errorf("the video track took %d %s corrections, want %d ± 1 from the %+.2f ppm the node observed",
-			corrections, direction, owed, observed)
-	}
-	other := "pad"
-	if direction == "pad" {
-		other = "drop"
-	}
-	if got := values[fmt.Sprintf(
-		`fluxpackr_drift_corrections_total{channel="drift",direction=%q,track="v1080"}`, other)]; got != 0 {
-		t.Errorf("the video track also took %v %s corrections; a clock drifts one way", got, other)
-	}
-
-	// The grid never moved, and no position was concealed. The two
-	// zero-tolerance counters are the teardown sweep's (quiet_live_test.go),
-	// asserted here as well because this lane's whole claim is that they stay
-	// flat while the content is corrected.
+	// The grid never moved. The two zero-tolerance counters are the teardown
+	// sweep's (quiet_live_test.go), asserted here as well because this lane's
+	// whole claim is that they stay flat while the clock drifts.
 	if got := values[`fluxpackr_reanchors_total{channel="drift"}`]; got != 0 {
-		t.Errorf("a drifting clock opened %v Intervals; TIME-5 absorbs drift and never moves the grid", got)
+		t.Errorf("a drifting clock opened %v Intervals; TIME-5 never moves the grid for one", got)
 	}
-	for _, name := range []string{
-		`fluxpackr_segments_refused_total{channel="drift",track="v1080"}`,
-		`fluxpackr_pts_implausible_total{channel="drift",track="v1080"}`,
-	} {
-		if got, present := values[name]; present && got != 0 {
-			t.Errorf("%s = %v on a drifting clock, want flat", name, got)
+	for _, track := range []string{"v1080", "a-main"} {
+		for _, family := range []string{"fluxpackr_segments_refused_total", "fluxpackr_pts_implausible_total"} {
+			name := fmt.Sprintf(`%s{channel="drift",track=%q}`, family, track)
+			if got, present := values[name]; present && got != 0 {
+				t.Errorf("%s = %v on a drifting clock, want flat", name, got)
+			}
 		}
 	}
-	// And no position was concealed or left to nobody. The criterion names the
+
+	// And no position lost content, on the video or the audio. This is the
+	// row and not a counter, because nothing else records it: a position cut
+	// short inside the packager (GEN-8's truncate and conceal) calls no
+	// Reporter and logs no WARN, so fluxpackr_segments_missed_deadline_total
+	// below stays at zero through it — which is how these lanes passed for two
+	// milestones while every drift correction truncated a position (#560). The
+	// segment.concealed row is the one place it lands.
+	//
+	// Only rows logged while the feed ran: the lane ends by letting the
+	// feeder's plan elapse, and the position the input stopped inside is a
+	// hole, concealed as one.
+	concealed := map[string]int{}
+	for _, row := range recordsOfType(timelineRecords(t, h), "segment.concealed") {
+		track, _ := row.Payload["track"].(string)
+		if row.Channel != "drift" || row.Logged.After(fed) {
+			t.Logf("segment.concealed after the feed ended (not asserted): %s %v", track, row.Payload)
+			continue
+		}
+		concealed[track]++
+		t.Logf("segment.concealed while the feed ran: %s %v", track, row.Payload)
+	}
+	for _, track := range []string{"v1080", "a-main"} {
+		if got := concealed[track]; got != 0 {
+			t.Errorf("%s had %d positions concealed on a %+.0f ppm clock, want none: a clock inside"+
+				" the band costs no position any content", track, got, ppm)
+		}
+	}
+	// And no position was left to nobody. The criterion names the
 	// api.SegmentsMissing *row*, and this counter is what writes one: the
 	// deadline backstop moves it for exactly the positions it then records as a
 	// missing span (see fluxpackr_segments_missed_deadline_total's own help
@@ -318,8 +324,11 @@ func driftLane(t *testing.T, ppm float64) {
 	// fluxpackr_segments_filled_total is deliberately not asserted: the lane
 	// ends by letting the feeder's plan elapse, so the filler covers the tail
 	// and that counter is *meant* to move.
-	if got := values[`fluxpackr_segments_missed_deadline_total{channel="drift",track="v1080"}`]; got != 0 {
-		t.Errorf("a drifting clock missed %v deadlines, want none", got)
+	for _, track := range []string{"v1080", "a-main"} {
+		name := fmt.Sprintf(`fluxpackr_segments_missed_deadline_total{channel="drift",track=%q}`, track)
+		if got := values[name]; got != 0 {
+			t.Errorf("%s: a drifting clock missed %v deadlines, want none", name, got)
+		}
 	}
 
 	// The PaceToArrival interaction the task names: a fast clock places units
@@ -333,10 +342,6 @@ func driftLane(t *testing.T, ppm float64) {
 	}
 	t.Logf("clock skew: %v s, %v ppm",
 		skew, values[`fluxpackr_ingest_clock_skew_ppm{channel="drift",track="v1080"}`])
-	for _, direction := range []string{"drop", "pad"} {
-		t.Logf("audio corrections (%s): %v", direction, values[fmt.Sprintf(
-			`fluxpackr_drift_corrections_total{channel="drift",direction=%q,track="a-main"}`, direction)])
-	}
 }
 
 // driftSkewSample is one scrape of the node's seconds gauge, taken against both
@@ -535,7 +540,7 @@ func chosenDriftEncoder(t *testing.T) string {
 // The cadence is the estimator's, which is what this lane now measures. A slope
 // is published only when a window closes, and a re-anchor drops the estimator
 // with the anchor it was measured under, so a re-anchor can happen once per
-// `timing.DriftCorrectionWarmUp` units of placed media and no sooner: 696 s at
+// `timing.SlopeWarmUp` units of placed media and no sooner: 696 s at
 // this feed's 25 fps, by which point the drift is ~6.9 s — an eighth of the
 // clamp the old behaviour walked into, and bounded instead of growing.
 func TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow(t *testing.T) {
@@ -590,10 +595,10 @@ func TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow(t *testing.T) {
 	values := ParseMetrics(body)
 
 	// How many estimator windows this run held, which is how many re-anchors it
-	// can have taken: the first slope is published DriftCorrectionWarmUp units
+	// can have taken: the first slope is published SlopeWarmUp units
 	// of *placed media* in, and a re-anchor drops the estimator with the anchor
 	// it was measured under, so every one after it costs another whole window.
-	window := float64(timing.DriftCorrectionWarmUp) / driftFrameRate
+	window := float64(timing.SlopeWarmUp) / driftFrameRate
 	windows := int(media / window)
 	reanchors := int(values[`fluxpackr_reanchors_total{channel="drift"}`])
 	t.Logf("estimator windows in %.0fs of media: %d of %.0fs each; re-anchors: %d",
@@ -631,18 +636,6 @@ func TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow(t *testing.T) {
 	case reanchors == 0 && grew < ahead/2:
 		t.Errorf("clock skew grew by %.3fs (%.3f to %.3f) against %.3fs of media delivered"+
 			" ahead of wall time", grew, opening, skew, ahead)
-	}
-
-	// Nothing is corrected: one correction pays for one frame, and an order of
-	// magnitude past maxCorrectablePPM the drift outruns the frames available
-	// to pay with, so the bound declines rather than falling behind forever.
-	for _, direction := range []string{"drop", "pad"} {
-		name := fmt.Sprintf(
-			`fluxpackr_drift_corrections_total{channel="drift",direction=%q,track="v1080"}`, direction)
-		if got := values[name]; got != 0 {
-			t.Errorf("%s = %v at %+.0f ppm, want none: past maxCorrectablePPM nothing is corrected",
-				name, got, realised)
-		}
 	}
 
 	// And nothing is refused, which is the other half of the claim: the

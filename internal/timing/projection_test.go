@@ -71,6 +71,7 @@ type span struct {
 func fillSpans(spans []span) []span {
 	return FillBounds(spans,
 		func(s span) int64 { return s.takeover },
+		func(span) api.GridConfig { return pushGrid },
 		func(s span, bound int64) span { s.bound = bound; return s })
 }
 

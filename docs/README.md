@@ -82,7 +82,9 @@ Seven documents live beside the thing they document, under the rule in § 2.4.
 
 Three of `architecture.md`'s views are also rendered as interactive pages in
 [`diagrams/`](diagrams/), with a `.architecture.json` source beside each. Edit the JSON, not the
-HTML.
+HTML. A fourth page, [`domain-diagrams.html`](diagrams/domain-diagrams.html), draws `CONTEXT.md`'s
+timeline and contribution terms; its source is `domain-diagrams.py` beside it, which names the
+entries and code it is drawn from.
 
 ---
 

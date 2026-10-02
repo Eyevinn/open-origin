@@ -419,6 +419,10 @@ func probeArgument(t *testing.T, method string, typ reflect.Type, flag bool) ref
 				value.Field(j).Set(probeArgument(t, method, field.Type, flag))
 			}
 		}
+	case reflect.Slice:
+		// Health.Open's track and input sets: one probe each, so the channel
+		// it opens keeps the probe track and input the other methods record.
+		value = reflect.Append(reflect.MakeSlice(typ, 0, 1), probeArgument(t, method, typ.Elem(), flag))
 	default:
 		t.Fatalf("%s takes a %s and this helper does not know what to pass for one. Teach it rather "+
 			"than leaving the method undriven: an undriven method is a family both directions of "+

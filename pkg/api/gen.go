@@ -42,7 +42,8 @@ const (
 	stabilityMarker = "Stability:"
 	tracedBy        = "Designed against:"
 
-	frozen = "frozen"
+	frozen      = "frozen"
+	provisional = "provisional"
 )
 
 // requirementID matches a corpus requirement ID, and notRequirements are the
@@ -360,6 +361,7 @@ func render(pkg pkgDoc) []byte {
 
 	preamble(&out, pkg)
 	frozenTables(&out, pkg)
+	provisionalTable(&out, pkg)
 	coverage(&out, pkg)
 	functions(&out, pkg)
 	details(&out, pkg)
@@ -368,7 +370,7 @@ func render(pkg pkgDoc) []byte {
 }
 
 func preamble(out *strings.Builder, pkg pkgDoc) {
-	frozenCount, undeclared := counts(pkg)
+	frozenCount, provisionalCount, undeclared := counts(pkg)
 
 	out.WriteString("# The interface freeze\n\n" +
 		"Generated from the doc comments in `pkg/api` by `go generate ./pkg/api`.\n" +
@@ -377,36 +379,49 @@ func preamble(out *strings.Builder, pkg pkgDoc) {
 		"the only surface an external adapter compiles against. It imports the standard library\n" +
 		"and nothing else, so `go get github.com/Eyevinn/fluxpackr/pkg/api` pulls no transitive\n" +
 		"dependency.\n\n" +
-		"Every type here is **frozen** — designed against the full downstream load rather than\n" +
-		"against the happy path, and `pkg/api/freeze_test.go` fails the build if one does not\n" +
-		"declare it. Every frozen type names the requirements its shape was tested against, and\n" +
-		"that list is the evidence: it is reproduced in full further down.\n\n" +
+		"Every type here declares its stability, and `pkg/api/freeze_test.go` fails the build if\n" +
+		"one does not. A **frozen** type is designed against the full downstream load rather than\n" +
+		"against the happy path. A **provisional** one is a type a later milestone may still\n" +
+		"reshape, which NFR-11 allows when it is marked; it is listed in a section of its own and\n" +
+		"not counted in the frozen total. Both name the requirements their shape was tested\n" +
+		"against, and that list is the evidence: it is reproduced in full further down.\n\n" +
 		"What the freeze protects is the shape rather than the spelling. NFR-11 (P1) asks that\n" +
 		"these contracts be designed against the full downstream set, so the milestone failure it\n" +
 		"names is a frozen type that stops covering the load its trace cites — not an identifier\n" +
-		"that changed. While nothing outside this repository compiles against `pkg/api`, a rename\n" +
-		"is a compile error in the same build and costs nothing further; when an external adapter\n" +
-		"exists it stops being one, and a gate that diffs the frozen set against a committed\n" +
-		"snapshot is worth having from that day. **This document is not that gate**: it is\n" +
-		"regenerated from the doc comments, so a renamed type moves both sides of the comparison\n" +
-		"`make api-freeze` performs, and the check stays green.\n\n")
+		"that changed. The gate a rename meets is\n" +
+		"`pkg/api/testdata/TestTheFrozenSignaturesArePinned/signatures.golden`, which pins every\n" +
+		"frozen type's name, fields and methods: a rename fails `TestTheFrozenSignaturesArePinned`,\n" +
+		"and the golden is regenerated deliberately in the same commit. A provisional type is not\n" +
+		"pinned, so it is outside that gate. While nothing outside this repository compiles against\n" +
+		"`pkg/api`, a rename is a compile error in the same build plus that regenerated golden,\n" +
+		"and costs nothing further; once an external adapter exists it breaks a build this\n" +
+		"repository cannot see, and the rule tightens from that day.\n" +
+		"**This document is not the rename gate**: it is regenerated from the doc comments, so a\n" +
+		"renamed type moves both sides of the comparison `make api-freeze` performs, and that check\n" +
+		"stays green.\n\n")
 
 	fmt.Fprintf(out, "**%d frozen", frozenCount)
+	if provisionalCount > 0 {
+		fmt.Fprintf(out, " · %d provisional", provisionalCount)
+	}
 	if undeclared > 0 {
 		fmt.Fprintf(out, " · %d undeclared", undeclared)
 	}
 	out.WriteString("**\n")
 }
 
-func counts(pkg pkgDoc) (frozenCount, undeclared int) {
+func counts(pkg pkgDoc) (frozenCount, provisionalCount, undeclared int) {
 	for _, described := range pkg.Types {
-		if described.Stability == frozen {
+		switch described.Stability {
+		case frozen:
 			frozenCount++
-		} else {
+		case provisional:
+			provisionalCount++
+		default:
 			undeclared++
 		}
 	}
-	return frozenCount, undeclared
+	return frozenCount, provisionalCount, undeclared
 }
 
 // frozenTables lists the frozen surface in two parts, because "which seams are
@@ -428,6 +443,24 @@ func frozenTables(out *strings.Builder, pkg pkgDoc) {
 		"What the seams exchange. These are frozen for the same reason the seams are: a changed\n" +
 		"field is a changed call, and a value that crosses a frozen boundary is part of it.\n\n")
 	table(out, "Type", values)
+}
+
+// provisionalTable lists the types outside the freeze. The section is written
+// when it is empty too, so the page states the rule whether or not anything is
+// using it.
+func provisionalTable(out *strings.Builder, pkg pkgDoc) {
+	entries := selected(pkg.Types, func(e entry) bool { return e.Stability == provisional })
+
+	out.WriteString("\n## Provisional types\n\n" +
+		"Types a later milestone may still reshape. Each carries a trace as a frozen type does,\n" +
+		"but none is counted in the frozen total, pinned in `signatures.golden` or covered by the\n" +
+		"rename gate, so changing one regenerates nothing. Freezing one changes its marker and\n" +
+		"regenerates the pin in the same commit.\n\n")
+	if len(entries) == 0 {
+		out.WriteString("None: every type in `pkg/api` is frozen.\n")
+		return
+	}
+	table(out, "Type", entries)
 }
 
 func table(out *strings.Builder, heading string, entries []entry) {

@@ -196,6 +196,15 @@ type TransactionResult struct {
 
 	Plan []PlanStep `json:"plan,omitempty"`
 
+	// TakesEffectOnRestart names each listeners.* field this generation sets
+	// differently from the one the node's listeners were bound from, by its
+	// document path ("listeners.srt.passphraseRef"). A listener is configured
+	// when it binds, so the plan above ran without them and only a restart
+	// applies them (#494, config.RestartRequired). The logging.* and node.*
+	// fields the node reads only at startup are named the same way (#532). The
+	// node's WARN line names the same list.
+	TakesEffectOnRestart []string `json:"takes_effect_on_restart,omitempty"`
+
 	// Errors is what config.Load said, in the shape validateResponse already
 	// returns it in (handler.go): one entry per offending path, and never the
 	// offending value — which for a #SecretRef field is by construction the
@@ -239,6 +248,16 @@ type Transactions struct {
 	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
 	resolve   func(*config.Config) (install, settle func(), err error)
 	logger    *slog.Logger
+
+	// readiness is the node's drain flag, read under mu by Apply (#573). Nil is
+	// a fixture with no drain.
+	readiness *Readiness
+
+	// bound is the generation this node's listeners were bound from: the one
+	// the store holds when the control plane is built, which the composition
+	// root does before it binds a listener and does once. Every later
+	// generation's startup-only settings are compared against it (restartRequired).
+	bound *config.Config
 
 	// write is config.WriteDocument in a running node. It is a field because
 	// the ordering property this transaction is built around — nothing is
@@ -288,7 +307,11 @@ func newTransactions(o Options) *Transactions {
 		reconcile: o.Reconcile,
 		resolve:   o.Resolve,
 		logger:    o.Logger,
+		readiness: o.Readiness,
 		write:     config.WriteDocument,
+	}
+	if o.Store != nil {
+		t.bound, _ = o.Store.Current()
 	}
 	t.install(o.Document, o.DocumentRefusal)
 	return t
@@ -327,10 +350,65 @@ func newTransactions(o Options) *Transactions {
 // to keep the stale tree: the refusal takes over, and every mutation is refused
 // with config.OpenDocument's own sentence exactly as on a node that started
 // with no writable source.
+//
+// A reload that moved the generation ends with the restart warning a
+// transaction logs (#494), which is why the store is read on either side of it.
 func (t *Transactions) Reload(reload func(adopt func(*config.Document, error))) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	_, before := t.store.Current()
 	reload(t.install)
+	if next, generation := t.store.Current(); generation != before {
+		t.restartRequired(context.Background(), next, generation)
+	}
+}
+
+// Quiesce runs stop under the mutex a transaction holds, so a transaction or a
+// reload already in flight finishes its reconcile first and stop then acts on
+// what it installed (#573). The drain calls it around Hub.Stop.
+//
+// The wait comes out of the drain's deadline, which is ctx (#577). A holder's
+// reconcile is cut at that deadline by the composition root, but a holder can
+// also be stuck before it — a reload still reading its sources — and a drain
+// that waited for it would never end. So once ctx is done, stop runs without
+// the mutex. That costs nothing #573 needs: Hub.Stop closes the hub, so what
+// such a holder reconciles afterwards installs nothing.
+//
+// It does not keep the mutex: a transaction that arrives after it is refused by
+// Apply's drain check, and one held waiting here would hold the control
+// listener's drain open with it.
+func (t *Transactions) Quiesce(ctx context.Context, stop func()) {
+	locked := make(chan struct{})
+	go func() {
+		t.mu.Lock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+		defer t.mu.Unlock()
+	case <-ctx.Done():
+		// Released by whoever ends up holding it last, so the next caller is
+		// not left behind a mutex nobody owns.
+		go func() {
+			<-locked
+			t.mu.Unlock()
+		}()
+	}
+	stop()
+}
+
+// restartRequired names the startup-only settings next holds — the listener,
+// logging and node fields only a restart applies — and says so in one WARN
+// line, for a reload and a transaction alike (#494, #532). The rest of the
+// generation is applied; these are not.
+func (t *Transactions) restartRequired(ctx context.Context, next *config.Config, generation uint64) []string {
+	fields := config.RestartRequired(t.bound, next)
+	if len(fields) > 0 {
+		t.logger.WarnContext(ctx, "takes effect on restart: these settings differ from the ones this node "+
+			"started with, and the rest of the generation is applied without them",
+			"fields", strings.Join(fields, ", "), "generation", generation)
+	}
+	return fields
 }
 
 // install is the one place the writable value is built, so that a node which has
@@ -349,6 +427,23 @@ func (t *Transactions) install(document *config.Document, refusal error) {
 		t.writable.Store(&writableDocument{
 			refusal: "this node has no writable configuration document, and no reason for it was given"})
 	}
+}
+
+// candidateSources is the precedence chain a whole-document replacement and a
+// reload load a candidate through: this node's chain, flag layer included, with
+// the writable slot holding the candidate (config.Document.SourcesFor, #497). So
+// the dry run refuses what the transaction would refuse, at the same field. A
+// node with no writable document has no slot a candidate could fill, and no
+// transaction to agree with; it checks the candidate on its own, which is what a
+// config repository's CI asks of it.
+//
+// It takes no mutex, for Writable's reason: the pointer is swapped whole, and
+// SourcesFor reads nothing a transaction stages into.
+func (t *Transactions) candidateSources(candidate []byte) []config.Source {
+	if document := t.writable.Load().document; document != nil {
+		return document.SourcesFor(candidate)
+	}
+	return []config.Source{config.FromBytes("candidate.cue", candidate)}
 }
 
 // Writable reports the file a transaction renames onto and, when there is none,
@@ -456,6 +551,18 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// the two cannot drift into two vocabularies (MON-9).
 	defer func() { t.audit(ctx, req, result) }()
 
+	// First, and under the mutex. A draining node is stopping its channels, and
+	// a transaction that reconciled after that stop started the whole channel
+	// set again — stopped is terminal, so every channel planned as a restart
+	// (#573). Read under the mutex, the flag and the drain's Quiesce leave no
+	// gap: a transaction holding it when the drain begins finishes before the
+	// channels stop, and one that takes it after the drain began is refused here.
+	if t.readiness != nil && !t.readiness.Ready() {
+		result.Status = http.StatusServiceUnavailable
+		result.Refusal = "this node is draining and takes no configuration change on its way out; " +
+			"send the change to a node that is not shutting down"
+		return result
+	}
 	if status, refusal := checkIfMatch(req.IfMatch, result.ETag, generation); status != 0 {
 		result.Status, result.Refusal = status, refusal
 		return result
@@ -581,10 +688,19 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// What Resolve returned brackets the reconcile: install before it, so a
 	// channel it starts finds what it needs, and settle after it, once the
 	// channels this generation removed have stopped (Options.Resolve).
+	//
+	// The reconcile does not inherit the request's cancellation. A client that
+	// goes away — curl closed, a tab shut, a proxy timing out — has already had
+	// its generation swapped in, and cutting the drains short would install
+	// replacements and settle while the old pipelines are still finishing
+	// (#491). The drain deadline still bounds it: the reconcile supplies that
+	// itself (cmd/fluxpackr's reconcileGeneration), so the answer may outlive
+	// the client, which is harmless.
 	result.Generation = t.store.Swap(next)
+	result.TakesEffectOnRestart = t.restartRequired(ctx, next, result.Generation)
 	install()
 	result.ETag = next.ETag(result.Generation)
-	result.Plan = renderPlan(t.reconcile(ctx, next))
+	result.Plan = renderPlan(t.reconcile(context.WithoutCancel(ctx), next))
 	settle()
 	result.Status = http.StatusOK
 	return result

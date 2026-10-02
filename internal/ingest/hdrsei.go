@@ -29,7 +29,43 @@ import (
 // so an encoder's epoch is the same value whichever door it came in by. The
 // records are paramsets.HDRSEIIn's, which is the transport stream path's own
 // reader; nothing here is shared with internal/demux (AD-2).
+//
+// The carry ends where the demuxer's does: on new parameter sets whose SPS
+// names neither PQ nor HLG (renew, #557).
 type hdrSEI struct{ mastering, light []byte }
+
+// renew drops the records in force when next carries a sequence parameter set
+// that differs from inForce's and names neither PQ nor HLG
+// (paramsets.HDRTransfer). That is internal/demux/es's rule (withdrawnHDR): an
+// encoder that switches from HDR10 to SDR sends a new decoder configuration and
+// no SEI 137 or 144, and without this the SDR init would keep the old mdcv and
+// clli.
+//
+// It is called before the access unit that comes with next is observed, so a
+// record that unit carries is the encoder's word and joins the new epoch. A
+// restated SPS withdraws nothing, and neither does a new HDR one.
+func (h *hdrSEI) renew(next, inForce *api.ParamSets) {
+	if next == nil || slices.EqualFunc(spsOf(next), spsOf(inForce), bytes.Equal) || paramsets.HDRTransfer(*next) {
+		return
+	}
+	h.mastering, h.light = nil, nil
+}
+
+// spsOf is the sequence parameter sets of an epoch, nil for none or for sets
+// the splitters refuse.
+func spsOf(sets *api.ParamSets) [][]byte {
+	if sets == nil {
+		return nil
+	}
+	var sps [][]byte
+	switch sets.Codec {
+	case api.CodecAVC:
+		sps, _, _ = paramsets.SplitAVC(sets.Records)
+	case api.CodecHEVC:
+		_, sps, _, _ = paramsets.SplitHEVC(sets.Records)
+	}
+	return sps
+}
 
 // observe reads the two messages one access unit's NAL units carry, and
 // reports whether either differs from the one in force. The last of each wins

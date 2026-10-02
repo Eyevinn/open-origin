@@ -86,6 +86,15 @@ func configurations(in api.ManifestInput, lock api.TimingLock, now time.Time) []
 // — and where it is reachable it costs a joining client depth rather than
 // correctness.
 //
+// The suffix also ends at the last segmentDuration change, and here the two
+// documents differ (#533, decided 2026-09-30). A media sequence number is a grid
+// position, so a playlist listing two grids numbers the newer run as the older
+// one's continuation and renumbers it when the older run leaves, and a larger
+// retired d breaches EXT-X-TARGETDURATION: both RFC 8216 §6.2.2 MUSTs. So a
+// Configuration on another d than its successor's leaves the playlist at the
+// handover, taking every older one with it, where an MPD keeps its Period for a
+// window. The cost is a joining client's depth after a d change.
+//
 // Leaving the window is deliberately not a rule here, where internal/dash states
 // it as one. A Configuration whose handover has left the window lists nothing,
 // and mediaRuns drops a Configuration that lists nothing; an MPD cannot do the
@@ -95,7 +104,10 @@ func configurations(in api.ManifestInput, lock api.TimingLock, now time.Time) []
 func listable(chain []timing.ConfigSpan, track api.TrackID) []timing.ConfigSpan {
 	first := 0
 	for i, span := range chain {
-		if _, carried := span.Inits[track]; !carried {
+		_, carried := span.Inits[track]
+		regridded := i+1 < len(chain) &&
+			timing.SegmentDuration(span.Grid) != timing.SegmentDuration(chain[i+1].Grid)
+		if !carried || regridded {
 			first = i + 1
 		}
 	}

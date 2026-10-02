@@ -659,3 +659,86 @@ func TestASpilledWindowSurvivesANodeRestart(t *testing.T) {
 	})
 	h.Close()
 }
+
+// TestARemovedChannelsPacksLeaveTheVolumeOneWindowLater is #568 on a real node:
+// a channel a reapply removes writes nothing more, and before the fix nothing
+// swept its namespaces again, so its packs stayed on the volume — and against
+// the quota — until the process exited. Now the node clock sweeps them with the
+// window the channel last ran with, so they stay through that window, for a
+// view pinned inside it, and leave after it.
+//
+// The window is first cut to 20 s, a live field, so the lane waits a third of
+// what the template's minute would cost: resident is ceil(20/10)+1 = 3
+// partitions, so the release lands between 20 and 30 s after the last segment
+// ended, plus up to the 10 s sweep cadence.
+func TestARemovedChannelsPacksLeaveTheVolumeOneWindowLater(t *testing.T) {
+	const window = 20 * time.Second
+	h := newHarness(t, "spill")
+	waitForLive(t, h, "v1080", "a-main")
+
+	before, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(before), `window: "60s"`) {
+		t.Fatalf("the spill scenario no longer declares a 60s window; this test edits that field:\n%s", before)
+	}
+	_, tag, _ := controlConfig(t, h)
+	status, body := controlPut(t, h, "/api/config", tag,
+		[]byte(strings.ReplaceAll(string(before), `window: "60s"`, `window: "20s"`)))
+	if status != 200 || planAction(t, body) != "update" {
+		t.Fatalf("PUT /api/config with a 20s window = %d, want 200 and an update: %s", status, body)
+	}
+
+	channelPacks := func() ([]string, error) {
+		packs, err := packFiles(filepath.Join(h.tmp, "ladder"))
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return packs, err
+	}
+	h.WaitFor(30*time.Second, "a committed pack of the ladder on the volume", func() (bool, string, error) {
+		facts, err := inspectPacks(filepath.Join(h.tmp, "ladder"))
+		for _, fact := range facts {
+			if fact.Committed {
+				return true, fact.Path, err
+			}
+		}
+		return false, fmt.Sprintf("%+v", facts), err
+	})
+
+	written, err := os.ReadFile(h.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := strings.Index(string(written), "channels:")
+	if at < 0 {
+		t.Fatalf("the written document declares no channels:\n%s", written)
+	}
+	_, tag, _ = controlConfig(t, h)
+	status, body = controlPut(t, h, "/api/config", tag, append(written[:at:at], "channels: {}\n"...))
+	if status != 200 || planAction(t, body) != "stop" {
+		t.Fatalf("PUT /api/config without the channel = %d, want 200 and a stop: %s", status, body)
+	}
+	removed := time.Now()
+	if packs, err := channelPacks(); err != nil || len(packs) == 0 {
+		t.Fatalf("the removed channel's packs were gone at once (%v, %v): a view pinned inside the "+
+			"window has nothing to read", packs, err)
+	}
+
+	var gone time.Duration
+	h.WaitFor(window+2*10*time.Second+10*time.Second+15*time.Second,
+		"the removed channel's packs leave the volume", func() (bool, string, error) {
+			packs, err := channelPacks()
+			gone = time.Since(removed)
+			return err == nil && len(packs) == 0, fmt.Sprintf("%s after the removal: %v", gone.Round(time.Second), packs), err
+		})
+	// The last segment ended no later than the removal and at most a segment
+	// and the stop's own latency before it, so a release on the channel's own
+	// window is at least ~17 s after it. A zero window — the live snapshot's
+	// answer for a channel it no longer declares — would release at the first
+	// sweep, inside 10 s.
+	if gone < 15*time.Second {
+		t.Errorf("the removed channel's packs left %s after the removal, inside its %s window", gone, window)
+	}
+}

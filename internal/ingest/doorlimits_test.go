@@ -763,12 +763,11 @@ func driveCMAFBytes(t *testing.T, over bool) (refusalCount, error) {
 	// well-behaved encoder's fragment always does: the capacity is one
 	// second's worth of the rate and a contribution feed is paced in segments.
 	//
-	// Over it is a quarter of that, deliberately not a half. A bound reached on
-	// the *last* read of a body is answered 200, because readIngestBoxes has
-	// already handed the final item over and the next DecodeHeader sees EOF at
-	// an item boundary — measured at exactly one rate out of eight. That is a
-	// boundary wart and not this bound's behaviour, and a case sitting on it
-	// would be asserting the wart.
+	// Over it is a quarter of that. A bound reached on the *last* read of a body
+	// used to be answered 200, which was a refused read handing its bytes to
+	// io.ReadFull, which drops the error; since #492 a refused read hands over
+	// nothing, and TestARequestOverItsBudgetIsRefusedWhicheverReadCrossesIt
+	// holds every rate between a half and the whole body.
 	rate := len(body)
 	if over {
 		rate = len(body) / 4

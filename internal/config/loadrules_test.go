@@ -1,0 +1,270 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// fieldErrors loads document and returns its field errors by path, failing the
+// test on any other kind of error.
+func fieldErrors(t *testing.T, document string) map[string]string {
+	t.Helper()
+	_, err := Load(FromBytes("config.cue", []byte(document+"\n")))
+	if err == nil {
+		return nil
+	}
+	var invalid *Error
+	if !errors.As(err, &invalid) {
+		t.Fatalf("Load: %v (%T), want *config.Error", err, err)
+	}
+	out := map[string]string{}
+	for _, f := range invalid.Fields {
+		out[f.Path] = f.Msg
+	}
+	return out
+}
+
+// A live window shorter than three target durations is a playlist RFC 8216
+// §6.2.2 forbids the server to produce, so the loader refuses it per channel,
+// after the template layer (#514). The target is EXT-X-TARGETDURATION as
+// internal/hls renders it — d rounded to the nearest second, never below one —
+// so a fractional d is bounded by 3 × its rounded target, not by 3·d (#523).
+// SIGHUP and the control API's validate and PUT all load through Load, so each
+// refuses it the same way.
+func TestAWindowShorterThanThreeTargetDurationsIsRefused(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		refused  bool
+	}{
+		{"d 2s: three target durations exactly", `channels: c: {segmentDuration: "2s", window: "6s"}`, false},
+		{"d 2s: just below", `channels: c: {segmentDuration: "2s", window: "5.9s"}`, true},
+		{"d 1.6s: three target durations of 2s", `channels: c: {segmentDuration: "1.6s", window: "6s"}`, false},
+		{"d 1.6s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.6s", window: "5s"}`, true},
+		{"d 1.5s: three target durations of 2s", `channels: c: {segmentDuration: "1.5s", window: "6s"}`, false},
+		{"d 1.5s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.5s", window: "5s"}`, true},
+		{"d 1.4s: three target durations of 1s, below 3·d", `channels: c: {segmentDuration: "1.4s", window: "3s"}`, false},
+		{"d 1.4s: just below three target durations of 1s", `channels: c: {segmentDuration: "1.4s", window: "2.9s"}`, true},
+		{"d 2.002s: target 2s, below 3·d", `channels: c: {segmentDuration: "2.002s", window: "6s"}`, false},
+		{"a window a template supplies", `templates: t: {segmentDuration: "4s", window: "10s"}
+channels: c: template: "t"`, true},
+		{"a channel that overrides its template's window", `templates: t: {segmentDuration: "4s", window: "10s"}
+channels: c: {template: "t", window: "12s"}`, false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			msg, refused := errs["channels.c.window"]
+			if refused != each.refused {
+				t.Fatalf("refused = %v, want %v: %v", refused, each.refused, errs)
+			}
+			if refused && !strings.Contains(msg, "RFC 8216 §6.2.2") {
+				t.Errorf("the refusal does not cite the rule: %q", msg)
+			}
+			if refused && !strings.Contains(msg, "target duration") {
+				t.Errorf("the refusal does not name the target duration it used: %q", msg)
+			}
+			if !refused && len(errs) != 0 {
+				t.Errorf("an accepted window came with other errors: %v", errs)
+			}
+		})
+	}
+}
+
+// A segmentDuration below 1s is refused per channel, after the template layer
+// (#567): $Number$ is the grid position since 1970 and DASH's @startNumber is
+// 32 bits, so a Configuration minted on a 0.4s grid today has a manifest.mpd
+// that cannot be rendered. The refusal names the field, the floor and why.
+func TestASegmentDurationBelowOneSecondIsRefused(t *testing.T) {
+	for _, each := range []struct {
+		name     string
+		document string
+		refused  []string
+	}{
+		{"d 0.4s", `channels: c: {segmentDuration: "0.4s", chunkDuration: "200ms", window: "3s"}`,
+			[]string{"channels.c.segmentDuration"}},
+		{"d 999ms", `channels: c: {segmentDuration: "999ms", window: "3s"}`,
+			[]string{"channels.c.segmentDuration"}},
+		{"d 1s, the floor", `channels: c: {segmentDuration: "1s", window: "3s"}`, nil},
+		{"d 0.4s on a template, refused on every channel that uses it",
+			`templates: t: {segmentDuration: "0.4s", chunkDuration: "200ms", window: "3s"}
+channels: {a: template: "t", b: template: "t", c: {}}`,
+			[]string{"channels.a.segmentDuration", "channels.b.segmentDuration"}},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			if len(errs) != len(each.refused) {
+				t.Fatalf("errors = %v, want exactly %v", errs, each.refused)
+			}
+			for _, path := range each.refused {
+				msg, refused := errs[path]
+				if !refused {
+					t.Fatalf("%s was not refused: %v", path, errs)
+				}
+				for _, want := range []string{"at least 1s", "@startNumber", "32-bit", "2106"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("%s: the refusal does not say %q: %q", path, want, msg)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A CMAF-Ingest door that admits one attempt per source per minute refuses the
+// second track of every source, because tracks whose first requests arrive
+// together are each charged (#514). Zero is no bound and two is the smallest
+// bound that admits a pair; the other doors take a connection per source and
+// may take 1.
+func TestACMAFIngestAttemptBoundOfOneIsRefused(t *testing.T) {
+	const door = `listeners: cmafIngest: {port: 9000, auth: {mode: "bearer", credentialRef: env: "CMAF_TOKEN"}, limits: attemptsPerMinute: `
+	for _, each := range []struct {
+		name     string
+		document string
+		refused  bool
+	}{
+		{"0, no bound", door + `0}`, false},
+		{"1", door + `1}`, true},
+		{"2", door + `2}`, false},
+		{"1 on the SRT door", `listeners: srt: {host: "127.0.0.1", port: 6000, limits: attemptsPerMinute: 1}`, false},
+		{"1 on the RTMP door", `listeners: rtmp: {port: 1935, limits: attemptsPerMinute: 1}`, false},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			msg, refused := errs["listeners.cmafIngest.limits.attemptsPerMinute"]
+			if refused != each.refused {
+				t.Fatalf("refused = %v, want %v: %v", refused, each.refused, errs)
+			}
+			if refused && !strings.Contains(msg, "second track") {
+				t.Errorf("the refusal does not give the reason: %q", msg)
+			}
+			if !refused && len(errs) != 0 {
+				t.Errorf("an accepted bound came with other errors: %v", errs)
+			}
+		})
+	}
+}
+
+// No two sockets a node binds share a port on one interface (SEC-1, #506).
+// Every interface collides with every host on its port; two distinct addresses
+// do not; the SRT door is UDP and does not collide with a TCP listener; and the
+// ACME HTTP-01 solver binds every interface on challengePort, 80 when unset.
+func TestNoTwoListenersShareAPortOnOneInterface(t *testing.T) {
+	const cmaf = `auth: {mode: "bearer", credentialRef: env: "CMAF_TOKEN"}`
+	const acme = `mode: "acme", domains: ["origin.example.com"], email: "ops@example.com", storage: "/var/lib/fluxpackr/acme"`
+	for _, each := range []struct {
+		name     string
+		document string
+		refused  string // the path refused, or "" for an accepted document
+	}{
+		{"public on control's port, both loopback",
+			`listeners: {public: {host: "127.0.0.1", port: 9000}, control: {host: "127.0.0.1", port: 9000}}`,
+			"listeners.control.port"},
+		{"every interface against loopback",
+			`listeners: {public: {host: "", port: 9000}, control: {host: "127.0.0.1", port: 9000}}`,
+			"listeners.control.port"},
+		{"0.0.0.0 against a specific address",
+			`listeners: {public: {host: "0.0.0.0", port: 9000}, control: {host: "10.0.0.5", port: 9000}}`,
+			"listeners.control.port"},
+		{"localhost against 127.0.0.1",
+			`listeners: {public: {host: "127.0.0.1", port: 9000}, control: {host: "localhost", port: 9000}}`,
+			"listeners.control.port"},
+		{"two distinct addresses",
+			`listeners: {public: {host: "10.0.0.5", port: 9000}, control: {host: "127.0.0.1", port: 9000}}`,
+			""},
+		{"the RTMP door on the public port",
+			`listeners: {public: port: 1935, rtmp: port: 1935}`,
+			"listeners.rtmp.port"},
+		{"the CMAF-Ingest door on the control port",
+			`listeners: {control: port: 9001, cmafIngest: {port: 9001, ` + cmaf + `}}`,
+			"listeners.cmafIngest.port"},
+		{"the RTMP and CMAF-Ingest doors on one port",
+			`listeners: {rtmp: port: 9002, cmafIngest: {port: 9002, ` + cmaf + `}}`,
+			"listeners.cmafIngest.port"},
+		{"the SRT door on a TCP listener's port",
+			`listeners: {srt: {host: "127.0.0.1", port: 9002}, cmafIngest: {port: 9002, ` + cmaf + `}}`,
+			""},
+		{"the ACME solver's default port",
+			`listeners: {public: {port: 443, tls: {` + acme + `}}, rtmp: port: 80}`,
+			"listeners.public.tls.challengePort"},
+		{"the ACME solver on a listener's port",
+			`listeners: {public: {port: 443, tls: {` + acme + `, challengePort: 8081}}, control: port: 8081}`,
+			"listeners.public.tls.challengePort"},
+		{"two ACME listeners share one solver",
+			`listeners: {public: {port: 443, tls: {` + acme + `, challengePort: 8402}}, ` +
+				`rtmp: {port: 1936, tls: {` + acme + `, challengePort: 8402}}}`,
+			""},
+		{"the defaults", `listeners: {}`, ""},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			if each.refused == "" {
+				if len(errs) != 0 {
+					t.Fatalf("refused a document with no shared port: %v", errs)
+				}
+				return
+			}
+			msg, ok := errs[each.refused]
+			if !ok || len(errs) != 1 {
+				t.Fatalf("errors = %v, want %s alone", errs, each.refused)
+			}
+			if !strings.Contains(msg, "SEC-1") {
+				t.Errorf("the refusal does not cite SEC-1: %q", msg)
+			}
+		})
+	}
+}
+
+// A udp or rtp input's unicast bind is checked against the SRT door, which is
+// the one other UDP socket a node binds (#524); inputs are never checked
+// against each other, because they share a port on purpose (ING-3).
+func TestAUDPInputOnTheSRTDoorsPortIsRefused(t *testing.T) {
+	const door = `listeners: srt: {host: "0.0.0.0", port: 6000}
+`
+	input := func(name, transport, host string, port int) string {
+		return fmt.Sprintf(`channels: c: inputs: %s: {address: {transport: %q, host: %q, port: %d}, `+
+			`tracks: [{name: "v%[1]s", kind: "video", bandwidth: 5_000_000}]}
+`, name, transport, host, port)
+	}
+	for _, each := range []struct {
+		name     string
+		document string
+		refused  string // the path refused, or "" for an accepted document
+	}{
+		{"a udp input on the door's port", door + input("main", "udp", "0.0.0.0", 6000),
+			"channels.c.inputs.main.address.port"},
+		{"an rtp input on the door's port", door + input("main", "rtp", "127.0.0.1", 6000),
+			"channels.c.inputs.main.address.port"},
+		{"a udp input on another port", door + input("main", "udp", "0.0.0.0", 6001), ""},
+		{"a door and an input on two distinct addresses",
+			`listeners: srt: {host: "127.0.0.1", port: 6000}
+` + input("main", "udp", "10.0.0.5", 6000), ""},
+		{"an input on the door's port with no door", input("main", "udp", "0.0.0.0", 6000), ""},
+		{"two multicast udp inputs on one port",
+			door + input("a", "udp", "239.1.1.1", 5000) + input("b", "udp", "239.1.1.2", 5000), ""},
+		// A multicast input binds :port, every interface, before it joins (#529).
+		{"a multicast udp input on the door's port", door + input("main", "udp", "239.1.2.3", 6000),
+			"channels.c.inputs.main.address.port"},
+		{"a multicast rtp input on a specific door's port",
+			`listeners: srt: {host: "127.0.0.1", port: 6000}
+` + input("main", "rtp", "239.1.2.3", 6000), "channels.c.inputs.main.address.port"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			errs := fieldErrors(t, each.document)
+			if each.refused == "" {
+				if len(errs) != 0 {
+					t.Fatalf("refused a document with no input on the door's port: %v", errs)
+				}
+				return
+			}
+			msg, ok := errs[each.refused]
+			if !ok || len(errs) != 1 {
+				t.Fatalf("errors = %v, want %s alone", errs, each.refused)
+			}
+			if !strings.Contains(msg, "listeners.srt.port") {
+				t.Errorf("the refusal does not name the door: %q", msg)
+			}
+		})
+	}
+}

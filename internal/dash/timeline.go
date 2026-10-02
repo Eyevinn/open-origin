@@ -166,9 +166,18 @@ func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan
 // So the new Period is held back until it has a segment to list, and the
 // document ends on the one before, which is an ordinary live edge: the update
 // rules let a Period be appended, and its @start is the handover either way.
-// This does not drop a Period a client already saw: a track's run, once it
-// reaches the handover, empties again only when the window has passed the
-// handover, and by then inWindow has dropped the Period before it.
+// The same rule also drops a Period a client already saw, whenever one of its
+// Representations' runs empties again. That happens while the Period is still
+// live: a track recorded missing for a whole window (an unfillable Dolby
+// shape, or a lossTimeout longer than the window) lists no S while its siblings
+// play on. The live Period then leaves both documents, and the channel answers
+// 404 over DASH until the track returns, while HLS carries the hole as
+// EXT-X-GAP (#565). The gate stays anyway, by decision (2026-10-02): keeping
+// the Period would hand dash.js 4.7.4 that empty S run in a Period it is
+// playing, and it throws on the same S.length read and wedges, with no error
+// event and no recovery once the S come back. It did so 3 of 3 times against
+// hack/player: after the throw it fetched neither a segment nor the document
+// again.
 //
 // When no Period is left there is no document to give: an MPD needs a Period,
 // and the one there is has nothing to address. That is a channel's first
@@ -306,7 +315,7 @@ func segmentTimelineTemplate(
 	// comment calls the "nobody is claiming" case. A floor of ~the
 	// reconfiguration instant applied to the Period before it would erase that
 	// Period's whole run.
-	gaps := timing.MissingSegments(in, span.ConfigID, ref.Track, window.Last)
+	gaps := timing.MissingSegments(in, span.ConfigID, span.Grid, ref.Track, window.Last)
 	if span.Current {
 		window.First = timing.RetainedFrom(in, ref.Track, window)
 		window.Last = timing.PackagedThrough(in, ref.Track, window, gaps)

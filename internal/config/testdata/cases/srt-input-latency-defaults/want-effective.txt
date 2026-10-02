@@ -18,7 +18,7 @@ listeners: {
 	}
 	drainTimeout: "30s"
 	srt: {
-		host:              ""
+		host:              "127.0.0.1"
 		port:              6000
 		latency:           "120ms"
 		readHeaderTimeout: "10s"

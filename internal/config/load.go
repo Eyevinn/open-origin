@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"path"
 	"regexp"
@@ -470,6 +471,9 @@ func validationError(err error) *Error {
 		if collapsed, ok := collapseDisjunction(msgs); ok {
 			msgs = []string{collapsed}
 		}
+		if rule, ok := secretRefPatternFailure(path, msgs); ok {
+			msgs = []string{rule}
+		}
 		for _, msg := range msgs {
 			out.Fields = append(out.Fields, FieldError{Path: path, Msg: msg})
 		}
@@ -636,6 +640,66 @@ func isSecretRef(alternatives []string) bool {
 	return slices.Equal(sorted, secretRefBranches)
 }
 
+// secretRefRules is the rule each #SecretRef branch's pattern states, keyed by
+// the branch's one field and by the bound as CUE renders it.
+var secretRefRules = map[string][2]string{
+	"env":  {`=~"^[A-Z_][A-Z0-9_]*$"`, "is not an environment variable name: must match ^[A-Z_][A-Z0-9_]*$"},
+	"file": {`=~"^/"`, `is not an absolute path: must start with "/"`},
+}
+
+// secretRefPatterns is each branch's pattern, compiled from its bound in
+// secretRefRules so that the two cannot disagree.
+var secretRefPatterns = func() map[string]*regexp.Regexp {
+	patterns := map[string]*regexp.Regexp{}
+	for branch, rule := range secretRefRules {
+		pattern, err := strconv.Unquote(strings.TrimPrefix(rule[0], "=~"))
+		if err != nil {
+			panic("config: secretRefRules[" + branch + "] is not a quoted =~ bound")
+		}
+		patterns[branch] = regexp.MustCompile(pattern)
+	}
+	return patterns
+}()
+
+// IsSecretReference reports whether value passes the pattern of the #SecretRef
+// branch whose one field is branch, env or file: whether {branch: value} is a
+// reference, rather than what a value failing the pattern often is, the secret
+// itself (#507). A branch the schema does not have is never a reference.
+//
+// It is exported for the operator form's half of the same refusal to echo a
+// credential (internal/monitor's redactSecrets, #575), so both read one pattern.
+func IsSecretReference(branch, value string) bool {
+	pattern, ok := secretRefPatterns[branch]
+	return ok && pattern.MatchString(value)
+}
+
+var outOfBound = regexp.MustCompile(`(?s)^invalid value .* \(out of bound (=~".*")\)$`)
+
+// secretRefPatternFailure is the second half of collapseDisjunction's refusal to
+// echo a credential (#507). A value written as {env: …} or {file: …} selects a
+// #SecretRef branch and then fails its pattern, and CUE's report of that quotes
+// the value — which is as likely to be the pasted credential as a bare literal
+// is. The report is replaced by the rule the pattern states, and the other
+// branch's "field not allowed" beside it goes too: env is allowed, in the
+// branch the operator chose.
+//
+// Only env and file are recognised, and only with their own branch's bound, so
+// no other field's pattern failure is rewritten; the schema has no other field
+// of either name.
+func secretRefPatternFailure(path string, msgs []string) (string, bool) {
+	rule, ok := secretRefRules[path[strings.LastIndexByte(path, '.')+1:]]
+	if !ok {
+		return "", false
+	}
+	for _, msg := range msgs {
+		if m := outOfBound.FindStringSubmatch(msg); m != nil && m[1] == rule[0] {
+			return rule[1] + " (the value is not shown: a #SecretRef names where a secret is, " +
+				"and a value that fails this is often the secret itself, OPS-5)", true
+		}
+	}
+	return "", false
+}
+
 // trimRoot drops the "#Config" element CUE prefixes every path with, since the
 // operator's document has no such level.
 func trimRoot(p []string) []string {
@@ -720,7 +784,7 @@ func checkDurations(cfg *Config) error {
 		for _, name := range channel.InputNames() {
 			// A caller's alone: a listener input's latency is refused where it
 			// is written (checkListenerLatencies), and absent it decodes as 0.
-			if address := channel.Inputs[name].Address; address.Transport == "srt" && address.Mode == SRTCaller {
+			if address := channel.Inputs[name].Address; address.Transport == ingest.TransportSRT && address.Mode == SRTCaller {
 				bounds = append(bounds, bound{prefix + "inputs." + name + ".address.latency", address.Latency})
 			}
 		}
@@ -802,12 +866,169 @@ func checkListeners(cfg *Config) error {
 	out.Fields = append(out.Fields, checkTLS("listeners.public.tls", cfg.Listeners.Public.TLS)...)
 	out.Fields = append(out.Fields, checkTLS("listeners.control.tls", cfg.Listeners.Control.TLS)...)
 
-	out.Fields = append(out.Fields, checkIngestDoors(cfg.Listeners)...)
+	out.Fields = append(out.Fields, checkIngestDoors(cfg.Listeners, unkeyedSRTListenerInputs(cfg))...)
+	out.Fields = append(out.Fields, checkListenerPorts(cfg.Listeners, udpInputs(cfg))...)
 
 	if len(out.Fields) == 0 {
 		return nil
 	}
 	return out
+}
+
+// socket is one socket a node may bind, by the field that declares its port.
+type socket struct {
+	path    string
+	network string
+	host    string
+	port    int
+}
+
+// acmeDefaultChallengePort is where certmagic's HTTP-01 solver binds when
+// challengePort is unset: RFC 8555's port for http-01.
+const acmeDefaultChallengePort = 80
+
+// checkListenerPorts is what makes SEC-1's "no two listeners share a port" a
+// fact rather than a claim (#506): every socket the document asks this node to
+// bind — the pair, each declared door, and the HTTP-01 solver of each ACME
+// listener — is pairwise distinct, so a collision is refused at load instead of
+// failing at bind, or, for the solver, not failing at all: certmagic reads a
+// port already in use as someone else answering the challenge, and nothing here
+// does.
+//
+// Two sockets collide when they share a network, a port and an interface. The
+// SRT door is UDP and every other socket is TCP, so the door may take a TCP
+// listener's port number: the kernel keys the two apart. Every interface — the
+// empty host, 0.0.0.0 or :: — collides with every host on its port, and two
+// specific addresses collide only when they are the same address; a name other
+// than localhost is compared as written, because the loader resolves nothing.
+// The solver binds every interface, and ACME listeners with one challengePort
+// share one solver, so only the first of them is a socket.
+//
+// inputs are the udp and rtp inputs' binds, a multicast one on every interface
+// (#529), and each is checked against the SRT door alone (#524): both are UDP, and the door sets SO_REUSEADDR but
+// not SO_REUSEPORT, so on one address the second bind fails at start. A door on
+// the empty host binds a dual-stack socket, which the kernel does let in after
+// an input on 0.0.0.0 — and then the input takes every IPv4 datagram and the
+// door answers no IPv4 caller (measured on macOS, #524). Inputs are never
+// checked against each other or against a TCP listener — they share a port on
+// purpose (ING-3), and a TCP socket is keyed apart.
+func checkListenerPorts(l ListenersConfig, inputs []socket) []FieldError {
+	sockets := []socket{
+		{"listeners.public.port", "tcp", l.Public.Host, l.Public.Port},
+		{"listeners.control.port", "tcp", l.Control.Host, l.Control.Port},
+	}
+	type block struct {
+		path string
+		tls  *TLSConfig
+	}
+	tls := []block{{"listeners.public.tls", l.Public.TLS}, {"listeners.control.tls", l.Control.TLS}}
+	if door := l.SRT; door != nil {
+		sockets = append(sockets, socket{"listeners.srt.port", "udp", door.Host, door.Port})
+	}
+	if door := l.RTMP; door != nil {
+		sockets = append(sockets, socket{"listeners.rtmp.port", "tcp", door.Host, door.Port})
+		tls = append(tls, block{"listeners.rtmp.tls", door.TLS})
+	}
+	if door := l.CMAFIngest; door != nil {
+		sockets = append(sockets, socket{"listeners.cmafIngest.port", "tcp", door.Host, door.Port})
+		tls = append(tls, block{"listeners.cmafIngest.tls", door.TLS})
+	}
+	solvers := map[int]bool{}
+	for _, each := range tls {
+		if each.tls == nil || each.tls.Mode != TLSModeACME {
+			continue
+		}
+		port := cmp.Or(each.tls.ChallengePort, acmeDefaultChallengePort)
+		if !solvers[port] {
+			solvers[port] = true
+			sockets = append(sockets, socket{each.path + ".challengePort", "tcp", "", port})
+		}
+	}
+
+	var out []FieldError
+	for i, b := range sockets {
+		for _, a := range sockets[:i] {
+			if a.network != b.network || a.port != b.port || !hostsCollide(a.host, b.host) {
+				continue
+			}
+			out = append(out, FieldError{
+				Path: b.path,
+				Msg: fmt.Sprintf("%d on %s is already bound by %s on %s: no two listeners may share a port "+
+					"on one interface (SEC-1)", b.port, describeHost(b.host), a.path, describeHost(a.host)),
+			})
+			break
+		}
+	}
+	if door := l.SRT; door != nil {
+		for _, in := range inputs {
+			if in.port != door.Port || !hostsCollide(in.host, door.Host) {
+				continue
+			}
+			out = append(out, FieldError{
+				Path: in.path,
+				Msg: fmt.Sprintf("%d on %s is the SRT door's UDP port (listeners.srt.port on %s): an input "+
+					"may not share it on one interface, because the second of the two binds fails at "+
+					"start, or, for a door on every interface bound after the input, the input takes "+
+					"the port's IPv4 datagrams and the door answers no caller (#524)",
+					in.port, describeHost(in.host), describeHost(door.Host)),
+			})
+		}
+	}
+	return out
+}
+
+// udpInputs is every udp and rtp input's socket as the kernel sees it: a
+// unicast input binds host:port, and a multicast input binds the group's port
+// on every interface before it joins the group (internal/ingest's listen), so
+// against the door it is an every-interface bind (#529).
+func udpInputs(cfg *Config) []socket {
+	var out []socket
+	for _, id := range cfg.ChannelIDs() {
+		channel := cfg.Channels[id]
+		for _, name := range channel.InputNames() {
+			address := channel.Inputs[name].Address
+			if address.Transport != ingest.TransportUDP && address.Transport != ingest.TransportRTP {
+				continue
+			}
+			host := address.Host
+			if ip := net.ParseIP(host); ip != nil && ip.IsMulticast() {
+				host = ""
+			}
+			path := "channels." + string(id) + ".inputs." + name + ".address.port"
+			out = append(out, socket{path, "udp", host, address.Port})
+		}
+	}
+	return out
+}
+
+// hostsCollide reports whether two bind hosts can be the same interface.
+func hostsCollide(a, b string) bool {
+	a, b = canonicalHost(a), canonicalHost(b)
+	return a == "" || b == "" || a == b
+}
+
+// canonicalHost is a bind host with every interface as "" and an address in
+// its one textual form; localhost is 127.0.0.1, the address net.Listen takes
+// for it.
+func canonicalHost(host string) string {
+	if host == "localhost" {
+		return "127.0.0.1"
+	}
+	addr, err := netip.ParseAddr(host)
+	switch {
+	case err != nil:
+		return host
+	case addr.IsUnspecified():
+		return ""
+	}
+	return addr.Unmap().String()
+}
+
+func describeHost(host string) string {
+	if canonicalHost(host) == "" {
+		return "every interface"
+	}
+	return host
 }
 
 // checkIngestDoors is the three contribution doors' own rules
@@ -822,10 +1043,25 @@ func checkListeners(cfg *Config) error {
 // from the shape so the refusal is in the operator's words instead of CUE's
 // "field not allowed" from inside a failed disjunction — the same argument
 // #TLS's acme branch makes for accepting cert and keyRef.
-func checkIngestDoors(l ListenersConfig) []FieldError {
+func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 	var out []FieldError
 
 	if door := l.SRT; door != nil {
+		// CMAF-Ingest's "none" rule, on the same Loopback, so the two doors
+		// cannot disagree about which binds make an open door defensible (#509,
+		// #364, MON-10). A door with no key admits unencrypted connections, so
+		// off loopback it is defensible only where no route through it takes
+		// one: every listener-mode input carries a key of its own.
+		if door.PassphraseRef == nil && !door.Loopback() && len(unkeyedSRT) > 0 {
+			out = append(out, FieldError{
+				Path: "listeners.srt.passphraseRef",
+				Msg: fmt.Sprintf("is absent but the door binds %s, which is not loopback, so anyone who "+
+					"can reach it can publish unencrypted into a channel through %s: set a "+
+					"passphraseRef here, give each of those inputs a passphraseRef of its own, or "+
+					"bind this door on 127.0.0.1 (MON-10)",
+					door.Address(), strings.Join(unkeyedSRT, ", ")),
+			})
+		}
 		if door.TLS != nil {
 			out = append(out, FieldError{
 				Path: "listeners.srt.tls",
@@ -904,6 +1140,18 @@ func checkIngestDoors(l ListenersConfig) []FieldError {
 			})
 		}
 
+		// A source's tracks are one request each, and those whose first
+		// requests arrive together are each charged an attempt, so a bound of 1
+		// admits the first track of every source and refuses the rest (#514).
+		if door.Limits.AttemptsPerMinute == 1 {
+			out = append(out, FieldError{
+				Path: "listeners.cmafIngest.limits.attemptsPerMinute",
+				Msg: "is 1, which refuses the second track of every source: this door takes one " +
+					"request per track, and tracks whose first requests arrive together are each " +
+					"charged an attempt; set at least 2, or 0 for no bound",
+			})
+		}
+
 		// The same relation the control listener's auth has, and it is stated
 		// here for the same reason: it is a rule between two fields of one
 		// struct, which CUE can only express as a hidden assertion that reports
@@ -936,6 +1184,23 @@ func checkIngestDoors(l ListenersConfig) []FieldError {
 					"credentialRef, or bind this door on 127.0.0.1 (MON-10)",
 					IngestAuthNone, door.Address(), ingestAuthBearer, ingestAuthBasic),
 			})
+		}
+	}
+	return out
+}
+
+// unkeyedSRTListenerInputs is every listener-mode SRT input with no
+// passphraseRef of its own, by path: the routes an unkeyed srt door would admit
+// unencrypted connections on (#509).
+func unkeyedSRTListenerInputs(cfg *Config) []string {
+	var out []string
+	for _, id := range cfg.ChannelIDs() {
+		channel := cfg.Channels[id]
+		for _, name := range channel.InputNames() {
+			address := channel.Inputs[name].Address
+			if address.Transport == ingest.TransportSRT && address.Mode == SRTListener && address.PassphraseRef == nil {
+				out = append(out, "channels."+string(id)+".inputs."+name)
+			}
 		}
 	}
 	return out
@@ -1126,6 +1391,13 @@ func checkReadiness(cfg *Config) error {
 // counts, and cascades a second error out of every document whose first field is
 // already wrong.
 func checkChannels(cfg *Config) error {
+	// minSegmentDuration is the floor under segmentDuration (#567). DASH's
+	// @startNumber is an xs:unsignedInt and $Number$ is the grid position since
+	// the 1970 epoch (OUT-8), so a Configuration that takes over once the
+	// epoch's age over d passes 2³² has a manifest.mpd that cannot state where
+	// it starts. A fixed second, and not a bound that moves with the date: at
+	// 1s the position fits until 2106.
+	const minSegmentDuration = time.Second
 	out := &Error{}
 	// paths is every CMAF-Ingest path declared so far, across channels: the
 	// door is node-level, so two channels' inputs overlap on it exactly as two
@@ -1166,13 +1438,39 @@ func checkChannels(cfg *Config) error {
 					channel.ChunkDuration, channel.SegmentDuration),
 			})
 		}
+		if d := time.Duration(channel.SegmentDuration); d > 0 && d < minSegmentDuration {
+			out.Fields = append(out.Fields, FieldError{
+				Path: prefix + "segmentDuration",
+				Msg: fmt.Sprintf("must be at least %s, got %s: DASH @startNumber is a 32-bit "+
+					"unsigned integer and $Number$ is the grid position since 1970, so at %s it "+
+					"lasts until 2106 and below about 0.42s it has already run out",
+					minSegmentDuration, channel.SegmentDuration, minSegmentDuration),
+			})
+		}
+		// RFC 8216 §6.2.2: a server MUST NOT remove a segment from a live
+		// playlist if that leaves it shorter than three target durations, and
+		// the window is what the HLS sliding window drops segments at (#514).
+		// The target is EXT-X-TARGETDURATION as internal/hls renders it, d
+		// rounded to the nearest second, so a d of 1.6s needs 6s, not 4.8s (#523).
+		if d := time.Duration(channel.SegmentDuration); d > 0 {
+			if target := timing.TargetDuration(d); time.Duration(channel.Window) < 3*target {
+				out.Fields = append(out.Fields, FieldError{
+					Path: prefix + "window",
+					Msg: fmt.Sprintf("must be at least three target durations (3 × %s = %s), got %s: "+
+						"a live HLS playlist must not be left shorter than three target durations "+
+						"(RFC 8216 §6.2.2), and the target duration is segmentDuration %s rounded "+
+						"to the nearest second, as EXT-X-TARGETDURATION states it",
+						target, 3*target, channel.Window, channel.SegmentDuration),
+				})
+			}
+		}
 		out.Fields = append(out.Fields, checkGrid(channel, prefix)...)
 		out.Fields = append(out.Fields, checkFiller(channel.Filler, prefix)...)
 		out.Fields = append(out.Fields, checkColdStart(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTracks(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTrackNames(channel, prefix)...)
 		out.Fields = append(out.Fields, checkAddresses(channel, prefix)...)
-		out.Fields = append(out.Fields, checkRouting(channel, prefix, paths,
+		out.Fields = append(out.Fields, checkRouting(channel, string(id), prefix, paths,
 			cfg.Listeners.RTMP != nil && cfg.Listeners.RTMP.StreamKeyRef != nil)...)
 		out.Fields = append(out.Fields, checkTransports(channel, prefix)...)
 		out.Fields = append(out.Fields, checkTimescales(channel, prefix, ingest.SourceTimescale)...)
@@ -1684,6 +1982,13 @@ func derivedName(track Track, prefix, input string, i int) (FieldError, bool) {
 	}, true
 }
 
+// routesTo reports whether a listener-mode input's streamid routes to that
+// input, by the parse the door keys its route table with.
+func routesTo(streamID string, want ingest.SRTRoute) bool {
+	route, err := ingest.ParseStreamID(streamID)
+	return err == nil && route == want
+}
+
 // sortedNames is a name set in a stable order, so a refusal message reads the
 // same on every run.
 func sortedNames(set map[string]struct{}) []string {
@@ -1707,7 +2012,7 @@ func sortedNames(set map[string]struct{}) []string {
 // are here rather than with the readers because they are true of the document
 // whichever build reads it: an SRT listener input with a host is a document its
 // author misunderstood, in this build and in the one that lands the reader.
-func checkRouting(channel ChannelConfig, prefix string, paths map[string]string, doorKeyed bool) []FieldError {
+func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]string, doorKeyed bool) []FieldError {
 	var out []FieldError
 
 	for _, name := range channel.InputNames() {
@@ -1715,7 +2020,7 @@ func checkRouting(channel ChannelConfig, prefix string, paths map[string]string,
 		at := prefix + "inputs." + name + ".address."
 
 		switch address.Transport {
-		case "udp", "rtp":
+		case ingest.TransportUDP, ingest.TransportRTP:
 			// The socket binds the address it is given and resolves nothing
 			// (internal/ingest's listen), so a host name validates here and is
 			// refused at start. Said here instead, with the rest of the document.
@@ -1727,7 +2032,7 @@ func checkRouting(channel ChannelConfig, prefix string, paths map[string]string,
 				})
 			}
 
-		case "srt":
+		case ingest.TransportSRT:
 			// The two directions are opposite deployments, and the fields that
 			// mean something differ between them. A caller with no peer would
 			// dial nothing; a listener with a peer names an address the socket
@@ -1770,10 +2075,38 @@ func checkRouting(channel ChannelConfig, prefix string, paths map[string]string,
 						Msg: fmt.Sprintf("is required on a %q input: it is the whole of what routes "+
 							"a connection to this input", SRTListener),
 					})
+				} else if want := (ingest.SRTRoute{Channel: id, Input: name}); !routesTo(address.StreamID, want) {
+					// The door keys its route table by the parsed streamid, and
+					// the input registers its own <channel>/<input>, so one
+					// that parses to anything else is an input no connection
+					// can reach — refused here, with the document, rather than
+					// by every redial of a channel that loaded (#505). The
+					// parse is the door's own (ingest.ParseStreamID).
+					out = append(out, FieldError{
+						Path: at + "streamid",
+						Msg: fmt.Sprintf("is %q, which does not route to this input: a %q input is "+
+							"reached by the streamid <channel>/<input>, so this one must be %q",
+							address.StreamID, SRTListener, want.String()),
+					})
+				}
+				// The accept path compares parsed addresses (ingest.PeerAddr),
+				// so an entry that does not parse as one is an entry that
+				// matches no peer and refuses the encoder it was written for
+				// (#513). Exact addresses only: no prefixes, no host names.
+				for i, entry := range address.AllowSources {
+					if _, err := ingest.PeerAddr(entry); err != nil {
+						out = append(out, FieldError{
+							Path: fmt.Sprintf("%sallowSources[%d]", at, i),
+							Msg: fmt.Sprintf("%q is not an IP address: the allowlist names exact "+
+								"addresses, with or without a port — no prefixes and no host "+
+								"names — and each is compared with the address a connection "+
+								"arrives from", entry),
+						})
+					}
 				}
 			}
 
-		case "ertmp":
+		case ingest.TransportERTMP:
 			// A publish is admitted by its stream key, the input's own or else
 			// the door-wide one, so an input with neither is one nothing can
 			// ever feed.
@@ -1785,7 +2118,7 @@ func checkRouting(channel ChannelConfig, prefix string, paths map[string]string,
 				})
 			}
 
-		case "cmaf-ingest":
+		case ingest.TransportCMAFIngest:
 			// Interface 1 appends the track and the fragment to the declared
 			// path, so the match is a prefix match — and two inputs whose paths
 			// are prefixes of one another would have the receiver choose
@@ -1864,7 +2197,7 @@ func checkListenerLatencies(cfg *Config, document cue.Value) error {
 		channel := cfg.Channels[id]
 		for _, name := range channel.InputNames() {
 			address := channel.Inputs[name].Address
-			if address.Transport != "srt" || address.Mode != SRTListener {
+			if address.Transport != ingest.TransportSRT || address.Mode != SRTListener {
 				continue
 			}
 			written := document.LookupPath(cue.MakePath(cue.Str("channels"), cue.Str(string(id)),
@@ -1988,7 +2321,7 @@ func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
 	for _, name := range channel.InputNames() {
 		address := channel.Inputs[name].Address
-		if address.Transport != "udp" && address.Transport != "rtp" {
+		if address.Transport != ingest.TransportUDP && address.Transport != ingest.TransportRTP {
 			// The rule below is about a kernel join, and only these two
 			// transports perform one. An SRT listener's allowlist is a
 			// comparison the process makes in its accept path (ING-4), so it
@@ -1999,6 +2332,20 @@ func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 			continue
 		}
 		if ip := net.ParseIP(address.Host); ip != nil && ip.IsMulticast() {
+			// Each source becomes a source-specific join, which takes an
+			// address and no port, and the join refuses at start an entry
+			// that is not one (internal/ingest's join). Said here instead,
+			// with the rest of the document (#513).
+			for i, source := range address.AllowSources {
+				if net.ParseIP(source) == nil {
+					out = append(out, FieldError{
+						Path: fmt.Sprintf("%sinputs.%s.address.allowSources[%d]", prefix, name, i),
+						Msg: fmt.Sprintf("%q is not an IP address: each source is a source-specific "+
+							"join, which names the sender's exact address with no port, no prefix "+
+							"and no host name", source),
+					})
+				}
+			}
 			continue
 		}
 		if len(address.AllowSources) > 0 {

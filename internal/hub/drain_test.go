@@ -236,3 +236,59 @@ channels: "ch-a": heartbeatInterval: "1h"
 		t.Errorf("a channel that failed on its way out was announced as restarting:\n%s", trace)
 	}
 }
+
+// TestAReconcileAfterStopStartsNothing is #573's floor. Stop leaves every
+// channel stopped, and stopped is terminal, so a plan made after it marked an
+// unchanged channel restart and a new one start: the measurement was ch-a and
+// ch-b both running after Stop and a Reconcile of the same document plus ch-b.
+// Those are channels the drain has already passed, and nothing stops them
+// before the process exits. So a hub Stop has closed installs nothing — asked
+// after the Stop, or by a Reconcile that was already planning when the Stop
+// landed.
+func TestAReconcileAfterStopStartsNothing(t *testing.T) {
+	next := `channels: {"ch-a": {heartbeatInterval: "1h"}, "ch-b": {heartbeatInterval: "1h"}}`
+
+	for _, c := range []struct {
+		name string
+		// beside stops the hub from inside the reconcile's own trace, after
+		// Reconcile has found the hub open and planned, before it installs.
+		beside bool
+	}{{name: "after"}, {name: "beside", beside: true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var channels *Hub
+			var stopped atomic.Bool
+			channels = New(Options{
+				Stages: NullStages,
+				Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1h"`),
+				Clock:  scriptedClock(),
+				Logger: discardLogger(),
+				Trace: func(event TraceEvent) {
+					if c.beside && event.Kind == traceReconcile && stopped.CompareAndSwap(false, true) {
+						stopHub(t, channels)
+					}
+				},
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			channels.Start(ctx)
+			if !c.beside {
+				stopHub(t, channels)
+			}
+
+			reconcile, release := context.WithTimeout(t.Context(), 5*time.Second)
+			defer release()
+			channels.Reconcile(reconcile, mustLoad(t, next))
+
+			for _, state := range channels.Snapshot() {
+				if state.Lifecycle != LifecycleStopped {
+					t.Errorf("after Stop and a Reconcile, %s is %s: the reconcile started a channel the "+
+						"drain has passed, which nothing will stop before the process exits (#573)",
+						state.ID, state.Lifecycle)
+				}
+			}
+			if c.beside && !stopped.Load() {
+				t.Fatal("the reconcile emitted no plan line, so the hub was never stopped beside it")
+			}
+		})
+	}
+}

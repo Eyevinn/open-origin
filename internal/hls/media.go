@@ -121,6 +121,12 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// would otherwise declare a different figure from the next window. And a client
 	// derives its reload interval from it, so a value that moved would move the
 	// polling cadence of every player at once.
+	//
+	// d is per Configuration, so this holds only while d does. An operator edit
+	// of segmentDuration that moves the rounded figure changes the tag at the
+	// handover, in either direction, beside EXT-X-MEDIA-SEQUENCE's jump: that is
+	// the documented limit of #538, and the user guide's section 5 says to make the
+	// change in a maintenance window.
 	playlist.SetTargetDuration(targetDuration(in.Grid))
 
 	// The document's own EXT-X-MAP is the init of whichever Configuration owns
@@ -340,7 +346,7 @@ func mediaRuns(
 		// known produced *or* known missing, and trimming needs to know which of
 		// the two a position at the top is. A span still open extends to this
 		// Configuration's own edge, which for a closed one is its handover.
-		gaps := timing.MissingSegments(in, config.ConfigID, judged, listed.Last)
+		gaps := timing.MissingSegments(in, config.ConfigID, config.Grid, judged, listed.Last)
 		if config.Current {
 			if len(runs) == 0 {
 				listed.First = timing.RetainedFrom(in, track, listed)
@@ -388,13 +394,20 @@ func mediaRuns(
 // Configuration's re-anchors simply stopped being counted. A media sequence
 // going backwards is a client's worst case, and a discontinuity sequence going
 // backwards is the same statement about the other counter.
+//
+// Each boundary is a position on its own Configuration's grid, and it is
+// restated on the grid of the positions it is compared with, which listable
+// holds to the one the document is in force on (#533). A re-anchor on a retired
+// grid compared as a raw number with the live grid's first position would be
+// counted, or not, by the ratio of the two d's rather than by the instant it
+// happened at.
 func discontinuities(in api.ManifestInput, chain []timing.ConfigSpan) map[int64]bool {
 	grids := make(map[api.ConfigID]api.GridConfig, len(chain))
 	out := map[int64]bool{}
 	for i, config := range chain {
 		grids[config.ConfigID] = config.Grid
 		if i > 0 {
-			out[config.Handover] = true
+			out[timing.BoundOn(in.Grid, config.Grid, config.Handover)] = true
 		}
 	}
 	for _, event := range in.Events {
@@ -410,7 +423,7 @@ func discontinuities(in api.ManifestInput, chain []timing.ConfigSpan) map[int64]
 			// passed.
 			continue
 		}
-		out[timing.SegmentAt(grid, opened.Anchor.At)] = true
+		out[timing.BoundOn(in.Grid, grid, timing.SegmentAt(grid, opened.Anchor.At))] = true
 	}
 	return out
 }
@@ -457,15 +470,10 @@ func soleTrack(in api.ManifestInput, lock api.TimingLock) (api.InitRef, error) {
 	return api.InitRef{}, fmt.Errorf("hls: configuration %d has no track to render", lock.ConfigID)
 }
 
-// targetDuration is d rounded to the nearest second, which is what
-// EXT-X-TARGETDURATION means from protocol version 6 onwards. It is never zero: a
-// playlist declaring a target of nothing is one a client polls without pause.
+// targetDuration is EXT-X-TARGETDURATION in whole seconds. The rounding is
+// timing.TargetDuration's, shared with the loader's window bound (#523).
 func targetDuration(grid api.GridConfig) uint {
-	d := timing.SegmentDuration(grid)
-	if rounded := (d + time.Second/2) / time.Second; rounded > 1 {
-		return uint(rounded)
-	}
-	return 1
+	return uint(timing.TargetDuration(timing.SegmentDuration(grid)) / time.Second)
 }
 
 // segmentURI and initURI mirror the storage key one-to-one:

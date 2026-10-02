@@ -1,6 +1,7 @@
 package output
 
 import (
+	"slices"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
@@ -42,15 +43,19 @@ import (
 //
 // # What it cannot recover from the log, and what that costs
 //
-// Two things, both named here rather than left for someone to find by diffing
-// bytes.
+// Two things were, both named here rather than left for someone to find by
+// diffing bytes.
 //
-// The chunk cadence is an operator knob (ChannelConfig's chunkDuration) and no
-// row records it, so it arrives beside the generator on SlateSource. A view
-// service that is handed the wrong one still serves a valid, decodable segment
-// carrying the identical slate — the samples, their timestamps and their
-// durations are the generator's — but divided into a different number of
-// moof/mdat pairs than the live segment was.
+// The chunk cadence was the first: an operator knob (ChannelConfig's
+// chunkDuration) outside a Configuration's identity, so a change to it resumes
+// the same ConfigID and the live snapshot's cadence can be newer than a past
+// position's. Since #499 each run states the cadence it packages at on its own
+// ConfigurationOpened row, and a position is regenerated at the cadence of the
+// row in force when it was packaged (chunkAt); SlateSource's cadence is only the
+// fallback for a row that states none. A segment divided at the wrong one is
+// still valid and decodable and carries the identical slate — the samples,
+// their timestamps and their durations are the generator's — but in a different
+// number of moof/mdat pairs than the live segment was.
 //
 // The moof sequence number is a running counter inside internal/packager's
 // fragmenter, not a function of the grid position, so a segment regenerated
@@ -87,9 +92,11 @@ type SlateSource struct {
 	// like any other position the node does not hold.
 	Generator api.SlateGenerator
 
-	// Chunk is the CMAF chunk target the channel packages at. Zero or negative
-	// means the same as a nil generator: a cadence guessed here would divide
-	// the segment differently from the live one for no stated reason.
+	// Chunk is the CMAF chunk target the channel packages at now. It is the
+	// fallback for a ConfigurationOpened row that records no cadence of its
+	// own; zero or negative leaves such a position unanswered, because a
+	// cadence guessed here would divide the segment differently from the live
+	// one for no stated reason.
 	Chunk time.Duration
 }
 
@@ -107,7 +114,7 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 		return nil, false
 	}
 	source := o.slate(ref.Channel)
-	if source.Generator == nil || source.Chunk <= 0 {
+	if source.Generator == nil {
 		return nil, false
 	}
 
@@ -117,6 +124,15 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 	}
 	target, span, filled := filledPosition(events, ref, seg, o.clk.Now())
 	if !filled {
+		return nil, false
+	}
+	chunk := chunkAt(events, ref.ConfigID, timing.InstantOfSegment(target.Grid, seg+1))
+	if chunk <= 0 {
+		// A row that recorded no cadence: the live snapshot's is the only
+		// statement left, and the one every regeneration made before #499.
+		chunk = source.Chunk
+	}
+	if chunk <= 0 {
 		return nil, false
 	}
 
@@ -135,7 +151,29 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 		// describes bytes that are not what it says they are.
 		units = units[:1]
 	}
-	return o.repackage(target, source.Chunk, seg, units)
+	return o.repackage(target, chunk, seg, units)
+}
+
+// chunkAt is the chunk cadence a position ending at end was packaged at: the one
+// stated by the latest of its Configuration's rows opened before that end
+// (#499).
+//
+// Before the end rather than the start, because a resumed run's first position
+// is the one its opening instant falls inside — it begins before the row does —
+// while the run before it cannot have packaged anything ending after it
+// stopped. Every run writes a row, so a chunkDuration change, which resumes the
+// same ConfigID, leaves the positions before it answering with the cadence they
+// were served at rather than the live snapshot's.
+func chunkAt(events []api.TimelineEvent, configID api.ConfigID, end time.Time) time.Duration {
+	var chunk time.Duration
+	for _, event := range events {
+		row, is := event.(api.ConfigurationOpened)
+		if !is || row.ConfigID != configID || !row.Opened.Before(end) || row.ChunkDuration <= 0 {
+			continue
+		}
+		chunk = row.ChunkDuration
+	}
+	return chunk
 }
 
 // filledPosition projects one position out of a channel's events: the
@@ -157,6 +195,17 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 // (#21). So the set this refuses is exactly the set both documents mark, from
 // the same function and at the same instant, rather than a second opinion about
 // which positions exist.
+//
+// It is bounded twice more, because a span that is still open says nothing
+// about where it ends and a span is a fact about the channel (#566). In time: a
+// position above the view instant's last complete segment — the last one either
+// document lists — is not one the log can say was filled yet, so it is a 404
+// like any other position that does not exist (ADR-0012), rather than slate a
+// CDN would cache for an hour over the media that later arrives for it. And in
+// track: only a track the span's rows name is regenerated, so under partial loss
+// the live track's unwritten positions stay 404 instead of turning into slate in
+// the middle of live picture. An I-frame track is named by its parent, which is
+// the track its slate was derived from (AD-3).
 func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now time.Time,
 ) (api.SlateTarget, api.SlateSpan, bool) {
 
@@ -164,16 +213,24 @@ func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now
 	if !opened {
 		return api.SlateTarget{}, api.SlateSpan{}, false
 	}
+	last := timing.SegmentAt(grid, now) - 1
+	if seg > last {
+		return api.SlateTarget{}, api.SlateSpan{}, false
+	}
 
 	marked := timing.MissingSegments(api.ManifestInput{
 		Grid: grid, Events: events, NowMS: now.UnixMilli(),
-	}, ref.ConfigID, ref.Track, timing.SegmentAt(grid, now)-1)
+	}, ref.ConfigID, grid, ref.Track, last)
 	if marked[seg] {
 		return api.SlateTarget{}, api.SlateSpan{}, false
 	}
 
+	filled := ref.Track
+	if parent, derived := iframe.ParentOf(ref.Track); derived {
+		filled = parent
+	}
 	at := timing.InstantOfSegment(grid, seg)
-	from, inSpan := fillerSpanAt(events, ref.ConfigID, at)
+	from, inSpan := fillerSpanAt(events, ref.ConfigID, filled, at)
 	if !inSpan {
 		return api.SlateTarget{}, api.SlateSpan{}, false
 	}
@@ -219,39 +276,54 @@ func configurationOf(events []api.TimelineEvent, ref api.TrackRef) (api.GridConf
 	return api.GridConfig{}, api.InitRef{}, false
 }
 
-// fillerSpanAt reports which filler span an instant falls in, and where that
-// span began — the instant the overlay clock counts from.
+// fillerSpanAt reports which filler span an instant of one track falls in, and
+// where that span began — the instant the overlay clock counts from, for every
+// track it fills (#563).
 //
 // The bounds are [From, To), the same half-open convention the span itself was
 // written with: FillerOpened names the first position filled and FillerClosed
 // the position after the last, so a position at From is inside and a position
 // at To is the live one that ended it.
 //
+// The track's own bound is the row that first named it. That is the opening row
+// for a track filled from the start, and for a track that joined the open span
+// later it is the further row its joining wrote, whose From is where it joined
+// (writer.go's PublishFiller): before that its positions were the ingest's. A
+// row naming no track predates the field and names every track.
+//
 // A span with no closing row is still running as far as the log knows. It is
-// treated as extending forward, which is right for a reader whose request
-// arrived while the input was still gone; those positions are ordinarily in the
-// ring anyway, so this is the boundary case rather than the ordinary path.
-func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, at time.Time) (time.Time, bool) {
-	var from time.Time
-	open := false
+// treated as extending forward, up to the bound filledPosition puts on it.
+func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, track api.TrackID, at time.Time,
+) (time.Time, bool) {
+	var from, joined time.Time
+	open, named := false, false
 
 	for _, event := range events {
 		switch row := event.(type) {
 		case api.FillerOpened:
-			if row.ConfigID == configID && !open {
-				from, open = row.From, true
+			if row.ConfigID != configID {
+				continue
+			}
+			if !open {
+				from, open, named = row.From, true, false
+			}
+			if !named && (len(row.Tracks) == 0 || slices.Contains(row.Tracks, track)) {
+				joined, named = row.From, true
+				if joined.Before(from) {
+					joined = from
+				}
 			}
 		case api.FillerClosed:
 			if row.ConfigID != configID || !open {
 				continue
 			}
-			if !at.Before(from) && at.Before(row.To) {
+			if named && !at.Before(joined) && at.Before(row.To) {
 				return from, true
 			}
 			open = false
 		}
 	}
-	if open && !at.Before(from) {
+	if open && named && !at.Before(joined) {
 		return from, true
 	}
 	return time.Time{}, false

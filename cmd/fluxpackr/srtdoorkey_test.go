@@ -66,7 +66,7 @@ channels: %[2]s: inputs: hi: {
 
 	previous := ingest.InstallSRT(nil)
 	t.Cleanup(func() { ingest.InstallSRT(previous) })
-	door, _, err := srtDoor(config.NewStore(cfg), nil, timing.NewScriptedClock(srtDoorEpoch),
+	door, _, err := srtDoor(config.NewStore(cfg), timing.NewScriptedClock(srtDoorEpoch),
 		monitor.NewHealth(timing.NewScriptedClock(srtDoorEpoch)), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("binding the srt door: %v", err)
@@ -363,8 +363,11 @@ func TestAnSRTInputsEditedStreamIDOrKeyIsPlannedAsARestart(t *testing.T) {
 		leaf string
 		to   func(channel string) string
 	}{
+		// A listener's streamid must route to its own input (#505), so the
+		// edit is the other spelling of the same route: a different leaf the
+		// hash must still see.
 		{"streamid", func(channel string) string {
-			return fmt.Sprintf(`transport: "srt", mode: "listener", streamid: "%s/moved", `+
+			return fmt.Sprintf(`transport: "srt", mode: "listener", streamid: "#!::r=%s/hi", `+
 				`passphraseRef: env: "FLUXPACKR_TEST_SRT_EDITED_KEY"`, channel)
 		}},
 		{"passphraseRef", func(channel string) string {

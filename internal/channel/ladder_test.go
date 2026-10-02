@@ -742,26 +742,25 @@ type trackFlag struct {
 
 var _ monitor.Reporter = (*recordingStates)(nil)
 
-func (r *recordingStates) SegmentProduced(api.TrackID, int64, time.Time)     {}
-func (r *recordingStates) Dropped(monitor.Edge, int)                         {}
-func (r *recordingStates) QueueDepth(monitor.Edge, int)                      {}
-func (r *recordingStates) Anchored(string, bool)                             {}
-func (r *recordingStates) PTSImplausible(api.TrackID, int64)                 {}
-func (r *recordingStates) UnitsUnanchorable(api.TrackID, int64)              {}
-func (r *recordingStates) Reanchored(uint64)                                 {}
-func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)        {}
-func (r *recordingStates) IngestClockSkewPPM(api.TrackID, float64)           {}
-func (r *recordingStates) SkewWindowRestarted(api.TrackID)                   {}
-func (r *recordingStates) DriftCorrected(api.TrackID, timing.DriftDirection) {}
-func (r *recordingStates) FormatAdopted(api.TrackID, monitor.Adoption)       {}
-func (r *recordingStates) AVDrift(time.Duration)                             {}
-func (r *recordingStates) IngestJitter(string, time.Duration)                {}
-func (r *recordingStates) InputActive(string, bool)                          {}
-func (r *recordingStates) IngestRate(string, float64, float64, time.Time)    {}
-func (r *recordingStates) DialRejected(string, string)                       {}
-func (r *recordingStates) SRTLatency(string, time.Duration)                  {}
-func (r *recordingStates) Reordered(string, int)                             {}
-func (r *recordingStates) FormatChanged(api.TrackID, int)                    {}
+func (r *recordingStates) SegmentProduced(api.TrackID, int64, time.Time)  {}
+func (r *recordingStates) Dropped(monitor.Edge, int)                      {}
+func (r *recordingStates) QueueDepth(monitor.Edge, int)                   {}
+func (r *recordingStates) Anchored(string, bool)                          {}
+func (r *recordingStates) PTSImplausible(api.TrackID, int64)              {}
+func (r *recordingStates) UnitsUnanchorable(api.TrackID, int64)           {}
+func (r *recordingStates) Reanchored(uint64)                              {}
+func (r *recordingStates) IngestClockSkew(api.TrackID, time.Duration)     {}
+func (r *recordingStates) IngestClockSkewPPM(api.TrackID, float64)        {}
+func (r *recordingStates) SkewWindowRestarted(api.TrackID)                {}
+func (r *recordingStates) FormatAdopted(api.TrackID, monitor.Adoption)    {}
+func (r *recordingStates) AVDrift(time.Duration)                          {}
+func (r *recordingStates) IngestJitter(string, time.Duration)             {}
+func (r *recordingStates) InputActive(string, bool)                       {}
+func (r *recordingStates) IngestRate(string, float64, float64, time.Time) {}
+func (r *recordingStates) DialRejected(string, string)                    {}
+func (r *recordingStates) SRTLatency(string, time.Duration)               {}
+func (r *recordingStates) Reordered(string, int)                          {}
+func (r *recordingStates) FormatChanged(api.TrackID, int)                 {}
 
 // filled counts the segments the generator produced, per track — GEN-4's
 // per-track fill counter as a test sees it.

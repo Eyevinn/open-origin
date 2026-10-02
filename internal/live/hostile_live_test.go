@@ -661,25 +661,22 @@ func dialWrongStreamKey(t *testing.T, h *Harness) hostileOutcome {
 	return hostileAdmitted
 }
 
-// postOversizeFragment POSTs a body over the door's per-fragment budget to a
-// path under the lane's publishing point.
+// postOversizeFragment POSTs a body whose first box declares far more than the
+// door's per-fragment budget to a path under the lane's publishing point.
 //
-// The declared length is over the budget *and* the body is too, because the two
-// disagreeing is its own attack and the door checks both: the Content-Length
-// before a body byte is read, and the same bytes again through the bounded
-// reader. A lane that declared a small length and sent a large body would be
-// measuring only the second check.
+// The door refuses it at that box's header, before its payload is read: a
+// request's declared Content-Length is not compared with the budget (#553),
+// because the budget is per fragment and a request may carry many.
 func postOversizeFragment(t *testing.T, h *Harness) hostileOutcome {
 	t.Helper()
 
-	// Well over defaultFragmentBudget, and random so that ten thousand POSTs
-	// are ten thousand distinct bodies.
+	// Random so that ten thousand POSTs are ten thousand distinct bodies.
 	body := make([]byte, 64*1024)
 	if _, err := rand.Read(body); err != nil {
 		t.Fatalf("building the oversize body: %v", err)
 	}
-	// A box header that declares far more than the body holds, so a door that
-	// somehow got past the length check meets the box bound next.
+	// A moof header that declares 2 GiB, far more than the body holds and past
+	// both the metadata box bound and defaultFragmentBudget.
 	copy(body, []byte{0x7f, 0xff, 0xff, 0xff, 'm', 'o', 'o', 'f'})
 
 	// Under the publishing point cmaf-ingest.cue.tmpl declares, and on the

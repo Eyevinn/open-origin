@@ -334,6 +334,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Checkpoints:    s.options.Timeline,
 		Clock:          s.options.Clock,
 		Grid:           observed.grid.Config(),
+		ChunkDuration:  observed.grid.ChunkDuration(),
 		Tracks:         declaredNames(specs),
 		Inits:          inits,
 		Classification: s.options.Classification,
@@ -558,7 +559,7 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 	if floorErr != nil {
 		return opening{occupied: unoccupied}, floorErr
 	}
-	return opening{configID: minted, occupied: priorHandover(events, prior)}, nil
+	return opening{configID: minted, occupied: priorHandover(events, prior, observed.grid.Config())}, nil
 }
 
 // opening is what the projection decided about the Configuration that is about
@@ -1114,6 +1115,12 @@ func (s *Sink) recordConfiguration(opened api.ConfigurationOpened) {
 // position for the whole channel: a floor that cleared the video leg's filled
 // cell and not the audio leg's would move the boundary onto a position one
 // rendition holds under the old namespace and the other under the new.
+//
+// All three are positions on the grid the Configuration opens on. projected is
+// restated onto it by priorHandover. s.occupied and the fill's reach are this
+// Sink's own, and a Sink's stage keeps one segmentDuration, timescale and origin
+// for its life (a rate change regrids only the frame rate), so they count the
+// same cells; a segmentDuration change is a restart, which is a new Sink (#559).
 func (s *Sink) handoverFloor(projected int64) int64 {
 	floor := projected
 	if s.occupied != unoccupied {
@@ -1140,12 +1147,20 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 // anchor where the stream put it. The renderers already treat such a
 // Configuration as beginning at the instant it was opened, which is within one
 // position of the same number.
-func priorHandover(events []api.TimelineEvent, prior api.TimingLock) int64 {
+//
+// The answer is a position on grid, the grid the successor opens on, and not on
+// the predecessor's. A segmentDuration change mints a Configuration on a grid
+// whose positions count the same instants in different cells, so the position
+// AnchoredAt reads off prior.Grid is restated through timing.OccupiedOn — the
+// inverse of the BoundOn both renderers bound the predecessor with — before
+// timing.PushPast compares it with the successor's own. Unrestated, a 2 s
+// handover read as a 4 s position anchored the successor in 2083 (#559).
+func priorHandover(events []api.TimelineEvent, prior api.TimingLock, grid api.GridConfig) int64 {
 	position, found := timing.AnchoredAt(events, prior.ConfigID, prior.Grid)
 	if !found {
 		return unoccupied
 	}
-	return position
+	return timing.OccupiedOn(grid, prior.Grid, position)
 }
 
 // matches asks whether what the stream revealed is the Configuration the log

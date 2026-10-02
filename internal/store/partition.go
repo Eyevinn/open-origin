@@ -2,6 +2,9 @@ package store
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -191,6 +194,73 @@ type Retention struct {
 	SegmentDuration time.Duration
 }
 
+// grids is each Configuration's own grid, recorded when it opens, and it is
+// where a namespace's d comes from (#498).
+//
+// A Retention lookup answers per channel, from the live snapshot, and that is
+// right for window and wrong for d. Window is an operator knob a running
+// namespace follows; d is part of what a Configuration *is* — a change to it
+// mints a new ConfigID — so the live d is the next Configuration's, and the
+// previous one's positions were numbered on another grid. Partitioning them
+// with it evicted positions its window still covered during the drain and read
+// its packs back under the wrong K for as long as its span was advertised. A
+// namespace therefore takes window from the lookup and d from here, and a
+// Configuration's grid never changes once it opened, so recording it once is
+// the whole of keeping it right.
+//
+// A namespace nothing recorded a grid for — a store driven without a sink, as
+// most of this package's tests drive it — keeps the lookup's d, which is what
+// every namespace took before.
+type grids struct {
+	mu sync.Mutex
+	by map[configKey]api.GridConfig
+}
+
+// configKey is one Configuration of one channel: the half of a namespace's key
+// a grid belongs to.
+type configKey struct {
+	channel  api.ChannelID
+	configID api.ConfigID
+}
+
+// record keeps a Configuration's grid. It is idempotent: a resumed
+// Configuration records the same grid again.
+func (g *grids) record(channel api.ChannelID, opened api.ConfigurationOpened) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.by == nil {
+		g.by = make(map[configKey]api.GridConfig)
+	}
+	g.by[configKey{channel: channel, configID: opened.ConfigID}] = opened.Grid
+}
+
+// lookup is the grid recorded for one Configuration, if any.
+func (g *grids) lookup(channel api.ChannelID, configID api.ConfigID) (api.GridConfig, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	grid, known := g.by[configKey{channel: channel, configID: configID}]
+	return grid, known && gridDuration(grid) > 0
+}
+
+// resolve is one namespace's Retention: the live window, and the d of the
+// Configuration the namespace belongs to.
+func (g *grids) resolve(live func(api.ChannelID) Retention, channel api.ChannelID, configID api.ConfigID) Retention {
+	ret := live(channel)
+	if grid, known := g.lookup(channel, configID); known {
+		ret.SegmentDuration = gridDuration(grid)
+	}
+	return ret
+}
+
+// gridDuration is a grid's d as a duration. It is exact for every d a grid
+// holds, because the timescale divides a second (TIME-2).
+func gridDuration(grid api.GridConfig) time.Duration {
+	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
+		return 0
+	}
+	return time.Duration(grid.SegmentDuration) * time.Second / time.Duration(grid.Timescale)
+}
+
 // evictable reports whether this Retention says anything may be evicted at
 // all. A caller that gets false must not guess a fallback: it is the same
 // "nil means no eviction" posture Options.Retention takes, at the
@@ -208,9 +278,10 @@ func (r Retention) evictable() bool {
 // eviction count, and the advertised time-shift depth — the one a
 // SIGHUP-driven window change is verified against, because it is the only one
 // of the three that answers "what can this node still serve", per channel, in
-// one number. The last three are the spill tier's own series (spill.go,
-// Decision 12): bytes resident on disk, packs committed on roll, and packs the
-// quota refused. The interface grew rather than gaining a sibling, because the
+// one number. The next four are the spill tier's own series (spill.go,
+// Decision 12): bytes resident on disk, packs committed on roll, packs the
+// quota refused, and reads the volume could not answer. The last says a
+// namespace is gone. The interface grew rather than gaining a sibling, because the
 // janitor and the spill tier report through the one object the composition
 // root already wires as store.Options.Reporter (internal/monitor.Health) —
 // a second interface would only be a second place for that wiring to drift.
@@ -275,6 +346,21 @@ type Reporter interface {
 	// visible here and nowhere else, which is why this series is the one to
 	// alert on rather than the resident gauge beside it.
 	PackRefused(ref api.TrackRef, partition int64)
+
+	// SpillReadFailed reports one read the spill tier could not answer for a
+	// reason other than a miss: a pack that committed and does not read back
+	// (ErrPackCorrupt), or one the volume would not open (#570). The client is
+	// still answered 404 (ADR-0012), so this series is the only place a failing
+	// disk under the seekable depth shows up.
+	SpillReadFailed(ref api.TrackRef)
+
+	// Released reports that the store has forgotten one namespace: the ring
+	// holds none of its segments and the disk tier none of its packs (#525,
+	// #568). It is the last call made for that ref, so a reporter that keys its
+	// series by channel and track can drop what the namespace left behind
+	// unless another Configuration of the channel still declares the track
+	// (#579).
+	Released(ref api.TrackRef)
 }
 
 // sweepLocked runs the janitor for one namespace on a partition roll. It must
@@ -288,9 +374,18 @@ type Reporter interface {
 // readers blocked on its own condition variable, and an unlink is a filesystem
 // call that would stall every writer on the node behind it. The caller releases
 // the lock and then does both (see AppendChunk).
-func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention, opened int64) ([]*segment, []int64) {
+//
+// stale is a namespace that no longer receives writes, swept at a position
+// translated from the channel's newer Configuration rather than at one it opened
+// (see sweepStaleLocked). Two things differ for it. The partition holding its
+// last segment stays in the ring until the disk lets it go too, because a writer
+// that stopped never rolled that pack and it has no footer to read back through;
+// and once the window has passed the last segment, released reports that
+// nothing of the namespace is left, so the caller can forget it.
+func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention, opened int64,
+	stale bool) (evicted []*segment, unlink []int64, released bool) {
 	if !ret.evictable() {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	k := partitionSize(ret.SegmentDuration)
@@ -307,7 +402,7 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 		// still within the partition the last check saw. Recomputing K and
 		// resident here would cost nothing wrong, but there is nothing for
 		// them to say that the last sweep did not already say.
-		return nil, nil
+		return nil, nil, false
 	}
 	state.observedPartition = current
 
@@ -321,8 +416,11 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 	resident := residentPartitions(ret.Window, ret.SegmentDuration, k)
 	diskKeepFrom := current - resident + 1
 	ringKeepFrom := current - ringPartitions(resident, m.durable != nil) + 1
+	last := partitionOf(state.highest, k)
+	if stale && m.durable != nil && diskKeepFrom <= last {
+		ringKeepFrom = min(ringKeepFrom, last)
+	}
 
-	var evicted []*segment
 	for partition := state.sweptTo; partition < ringKeepFrom; partition++ {
 		evicted = append(evicted, m.evictPartitionLocked(ref, state, partition, k)...)
 	}
@@ -335,7 +433,6 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 	// cursor rather than a recomputation from sweptTo: with a hot tail the two
 	// are a whole window apart, and a partition must be handed to the durable
 	// tier exactly once however many rolls happen between.
-	var unlink []int64
 	if m.durable != nil {
 		for partition := state.unlinkedTo; partition < diskKeepFrom; partition++ {
 			unlink = append(unlink, partition)
@@ -345,12 +442,175 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 		}
 	}
 
+	released = stale && state.sweptTo > last && (m.durable == nil || state.unlinkedTo > last)
 	if m.reporter != nil {
 		m.reporter.Resident(ref, len(state.segments))
-		effectivePartition := time.Duration(k) * ret.SegmentDuration
-		m.reporter.TimeShiftDepth(ref.Channel, time.Duration(resident)*effectivePartition)
+		if !stale {
+			// The channel's depth is the live Configuration's to report; a
+			// namespace ageing out of the window would flap it.
+			effectivePartition := time.Duration(k) * ret.SegmentDuration
+			m.reporter.TimeShiftDepth(ref.Channel, time.Duration(resident)*effectivePartition)
+		}
 	}
-	return evicted, unlink
+	return evicted, unlink, released
+}
+
+// sweepStaleLocked sweeps every namespace of a channel that a newer
+// Configuration has taken over from, and forgets the ones the window has left
+// entirely (#498). It runs on the live namespace's partition roll, under m.mu,
+// and returns its work the way sweepLocked does.
+//
+// A namespace sweeps itself only on its own writes, so one whose Configuration
+// ended was never swept again: it kept a window of segments in RAM and its packs
+// on the volume for the life of the process. The live namespace's position is
+// the clock it lacks. The two grids share an origin (TIME-1), so the live
+// position's instant is a position on the older grid too, and the older
+// namespace is swept there with its own d — the positions it still holds leave
+// when its own window says so, not when the new grid's arithmetic does.
+//
+// A namespace with no recorded grid on either side is left alone: without both
+// there is no instant to translate, and guessing one would be evicting on a
+// clock nobody stated.
+func (m *Memory) sweepStaleLocked(live api.TrackRef, opened int64) []sweepResult {
+	liveGrid, known := m.grids.lookup(live.Channel, live.ConfigID)
+	if !known {
+		return nil
+	}
+	at := liveGrid.AvailabilityStart.Add(time.Duration(opened) * gridDuration(liveGrid))
+
+	var work []sweepResult
+	for key, state := range m.tracks {
+		if key.channel != live.Channel || key.configID >= live.ConfigID || !state.started {
+			continue
+		}
+		grid, recorded := m.grids.lookup(key.channel, key.configID)
+		if !recorded || at.Before(grid.AvailabilityStart) {
+			continue
+		}
+		position := int64(at.Sub(grid.AvailabilityStart) / gridDuration(grid))
+		if position <= state.highest {
+			continue
+		}
+		ref := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
+		ret := m.grids.resolve(m.retention, key.channel, key.configID)
+		evicted, unlink, released := m.sweepLocked(ref, state, ret, position, true)
+		if released {
+			delete(m.tracks, key)
+		}
+		if len(evicted) > 0 || len(unlink) > 0 || released {
+			work = append(work, sweepResult{ref: ref, segments: evicted, partitions: unlink, released: released})
+		}
+	}
+	m.retireInitsLocked(live, at)
+	return work
+}
+
+// Forget marks a channel the node no longer runs — one a reapply removed or no
+// longer admits (hub.Options.Forget) — so SweepRemoved ages its namespaces out
+// (#568). Nothing is dropped here: a view pinned inside the window still reads
+// them. A channel that opens a write session again is live again, and its
+// namespaces go back to sweeping on their own writes.
+func (m *Memory) Forget(channel api.ChannelID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.removed == nil {
+		m.removed = make(map[api.ChannelID]struct{})
+	}
+	m.removed[channel] = struct{}{}
+}
+
+// SweepRemoved sweeps every namespace of a forgotten channel at the node
+// clock's position, and releases each one the window has left entirely (#568).
+//
+// It is sweepStaleLocked with a different clock. A removed channel has no newer
+// Configuration whose roll could stand in for the time, so now does, translated
+// onto each namespace's own grid. The window is the one the namespace last ran
+// with (trackState.retention), never the live snapshot's, which answers zero for
+// a channel it no longer declares — and a zero window would release at once,
+// out from under a view still pinned inside it.
+//
+// The composition root calls this on a ticker. The work runs after m.mu is let
+// go, as every sweep's does (finishSweeps), and the channel's open packs are
+// sealed before the ring is swept, so a position leaves the ring only once its
+// pack can answer for it (Spill.sealChannel).
+func (m *Memory) SweepRemoved(now time.Time) {
+	if m.durable != nil {
+		m.mu.Lock()
+		removed := slices.Collect(maps.Keys(m.removed))
+		m.mu.Unlock()
+		for _, channel := range removed {
+			m.durable.sealChannel(channel)
+		}
+	}
+
+	m.mu.Lock()
+	var work []sweepResult
+	for key, state := range m.tracks {
+		if _, removed := m.removed[key.channel]; !removed || !state.started {
+			continue
+		}
+		grid, recorded := m.grids.lookup(key.channel, key.configID)
+		if !recorded || now.Before(grid.AvailabilityStart) {
+			continue
+		}
+		position := int64(now.Sub(grid.AvailabilityStart) / gridDuration(grid))
+		if position <= state.highest {
+			continue
+		}
+		ref := api.TrackRef{Channel: key.channel, ConfigID: key.configID, Track: key.track}
+		evicted, unlink, released := m.sweepLocked(ref, state, state.retention, position, true)
+		if released {
+			delete(m.tracks, key)
+			for init := range m.inits {
+				if init.trackKey == key {
+					delete(m.inits, init)
+				}
+			}
+		}
+		if len(evicted) > 0 || len(unlink) > 0 || released {
+			work = append(work, sweepResult{ref: ref, segments: evicted, partitions: unlink, released: released})
+		}
+	}
+	m.mu.Unlock()
+	m.finishSweeps(work)
+}
+
+// retireInitsLocked drops the inits of the released namespaces that no manifest
+// can name any more (#525). Releasing a namespace is not that moment: a
+// namespace whose writer stopped long before the handover is released as soon
+// as the window has passed its last segment, while its init may still be named.
+// The renderers name a retired Configuration's init at most until the window's
+// start has passed the position its successor took over at. DASH keeps the
+// Period until the window passes the retired span's last position ending by
+// the handover, restated on its own grid (timing.BoundOn, rounding down, so at
+// or before the handover). HLS keeps it for that window only when the retired
+// segmentDuration equals the successor's, and on another d drops it at the
+// handover (internal/hls/configuration.go's listable; #533).
+//
+// The live namespace's first position stands in for the handover. It is the
+// handover, or later when the successor was itself superseded. at is the start
+// of the segment the live writer just opened, which is no later than any view
+// instant that can list it. So an init goes at the point both renderers stop
+// naming it or after it, and never before.
+func (m *Memory) retireInitsLocked(live api.TrackRef, at time.Time) {
+	state, known := m.tracks[keyOf(live)]
+	grid, recorded := m.grids.lookup(live.Channel, live.ConfigID)
+	window := m.retention(live.Channel).Window
+	if !known || !recorded || window <= 0 {
+		return
+	}
+	handover := grid.AvailabilityStart.Add(time.Duration(state.firstOpened) * gridDuration(grid))
+	if at.Add(-window).Before(handover) {
+		return
+	}
+	for key := range m.inits {
+		if key.channel != live.Channel || key.configID >= live.ConfigID {
+			continue
+		}
+		if _, held := m.tracks[key.trackKey]; !held {
+			delete(m.inits, key)
+		}
+	}
 }
 
 // RetainedFrom is the retention floor: for each of this Configuration's tracks,
@@ -386,7 +646,7 @@ func (m *Memory) RetainedFrom(channel api.ChannelID, configID api.ConfigID) map[
 	if m.retention == nil {
 		return nil
 	}
-	ret := m.retention(channel)
+	ret := m.grids.resolve(m.retention, channel, configID)
 	if !ret.evictable() {
 		// Nothing is evicted for this channel, so nothing has left: the ring is
 		// unbounded and the disk tier declines the channel for the same

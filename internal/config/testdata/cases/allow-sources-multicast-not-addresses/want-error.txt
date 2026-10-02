@@ -1,0 +1,4 @@
+invalid configuration:
+  channels.news.inputs.main.address.allowSources[0]: "10.0.0.0/24" is not an IP address: each source is a source-specific join, which names the sender's exact address with no port, no prefix and no host name
+  channels.news.inputs.main.address.allowSources[1]: "sender.example.com" is not an IP address: each source is a source-specific join, which names the sender's exact address with no port, no prefix and no host name
+  channels.news.inputs.main.address.allowSources[2]: "10.0.0.4:5000" is not an IP address: each source is a source-specific join, which names the sender's exact address with no port, no prefix and no host name

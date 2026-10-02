@@ -86,6 +86,29 @@ func timelineRecords(t *testing.T, h *Harness) []timelineRecord {
 	return records
 }
 
+// withoutFillerJoins drops each filler.opened written while a span of its
+// Configuration was already open. Such a row is a track joining that span
+// (#566) — partial loss becoming whole loss, or one leg of a whole loss declared
+// a tick after another — and not a span of its own, so a lane that counts
+// filler.opened rows as spans counts them through this.
+func withoutFillerJoins(records []timelineRecord) []timelineRecord {
+	var spans []timelineRecord
+	open := map[any]bool{}
+	for _, record := range records {
+		switch record.Type {
+		case "filler.opened":
+			if open[record.Payload["configID"]] {
+				continue
+			}
+			open[record.Payload["configID"]] = true
+		case "filler.closed":
+			open[record.Payload["configID"]] = false
+		}
+		spans = append(spans, record)
+	}
+	return spans
+}
+
 func recordsOfType(records []timelineRecord, eventType string) []timelineRecord {
 	var matching []timelineRecord
 	for _, record := range records {
@@ -177,7 +200,7 @@ func waitForFillerState(t *testing.T, h *Harness) (metricAt time.Time, opened ti
 			return false, "state not yet FILLER", nil
 		}
 		metricAt = time.Now()
-		records := recordsOfType(timelineRecords(t, h), "filler.opened")
+		records := recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened")
 		if len(records) == 0 {
 			return false, "FILLER reported with no filler.opened record", nil
 		}
@@ -880,7 +903,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 				time.Sleep(500 * time.Millisecond)
 			}
 			records := timelineRecords(t, h)
-			opened := recordsOfType(records, "filler.opened")
+			opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
 			closed := recordsOfType(records, "filler.closed")
 			into, outOf, states := fillerTransitions(records)
 			// The milestone's allowance, asserted as the loose bound it is,
@@ -1095,7 +1118,7 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 		if !degraded || audioFilled == 0 || videoFilled != 0 {
 			return false, fmt.Sprintf("degraded=%t audioFilled=%.0f videoFilled=%.0f", degraded, audioFilled, videoFilled), err
 		}
-		records := recordsOfType(timelineRecords(t, h), "filler.opened")
+		records := recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened")
 		if len(records) == 0 {
 			return false, "audio filled with no filler.opened record", nil
 		}
@@ -1149,6 +1172,25 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 	}
 	report, err := ProbeAvailability(t.Context(), h.public, audio)
 	requireCompleteAvailability(t, "filled a-main", audio, report, err)
+
+	// And a video position ahead of the live edge is a 404, not slate (#566):
+	// the open span fills audio alone, and no position above the view's last
+	// complete one exists yet to be regenerated. Five ahead, so the store has
+	// not begun it either.
+	video, _, err := mediaPositions(h, "v720")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := video[len(video)-1]
+	suffix := "/" + strconv.FormatInt(edge.Number, 10) + ".m4s"
+	if !strings.HasSuffix(edge.URI, suffix) {
+		t.Fatalf("v720's last advertised URI %s does not end in %s", edge.URI, suffix)
+	}
+	ahead := strings.TrimSuffix(edge.URI, suffix) + "/" + strconv.FormatInt(edge.Number+5, 10) + ".m4s"
+	if body, status, err := h.get(h.public, ahead); err != nil || status != 404 {
+		t.Fatalf("GET %s, five positions ahead of v720's live edge %d during the audio fill = %d (%d bytes, %v), "+
+			"want 404: only a filled track's complete positions are regenerated", ahead, edge.Number, status, len(body), err)
+	}
 
 	h.restoreLeg("mid")
 	waitForLive(t, h, "v720", "a-main")
@@ -1312,7 +1354,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 				values[`fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`] != 1 {
 				return false, string(body), err
 			}
-			records := recordsOfType(timelineRecords(t, h), "filler.opened")
+			records := recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened")
 			if len(records) == 0 {
 				return false, "audio filled with no filler.opened record", nil
 			}
@@ -1415,7 +1457,7 @@ func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 	growth := summariseGrowth(rows)
 
 	records := timelineRecords(t, h)
-	opened := recordsOfType(records, "filler.opened")
+	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
 	closed := recordsOfType(records, "filler.closed")
 	evidence := map[string]any{
 		"window": window.String(), "cycles": cycles, "growth": growth,

@@ -267,9 +267,10 @@ func newSRTFlapper(t *testing.T, h *Harness) *srtFlapper {
 	// on — a step inside DriftTolerance — on the sender's anchor, 1.6 s of
 	// outage later than its timestamps say. Audio then arrived 4.1 s behind its
 	// grid positions, past the backstop's 2·d, and the archive refused each tail
-	// the backstop had already completed short. That node behaviour — a source
-	// returning on a continuing timeline, late past 2·d — is #471's, and with
-	// the offset this lane no longer reaches it.
+	// the backstop had already completed short (#471). Since #476 a return like
+	// that re-anchors instead, and latereturn_live_test.go is the lane that
+	// asserts it; the offset stays, because what this lane measures is a flap
+	// under one encoder and not a splice of two.
 	h.feed = startProcess(t, "ffmpeg udp replay", "ffmpeg",
 		"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
 		"-i", filepath.Join("..", "channel", "testdata", "capture.ts"),

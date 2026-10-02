@@ -89,6 +89,15 @@ type filledChannel struct {
 // the write side did.
 func fillLive(t *testing.T) filledChannel {
 	t.Helper()
+	return fillLiveJoining(t, spanFrom)
+}
+
+// fillLiveJoining is fillLive with v720's fill starting at joined rather than
+// where the span opened: another track's fill opened the span at spanFrom and
+// v720 joined it later, the way internal/channel records one input of several
+// going after another (#563, #566).
+func fillLiveJoining(t *testing.T, joined int64) filledChannel {
+	t.Helper()
 
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
@@ -101,14 +110,15 @@ func fillLive(t *testing.T) filledChannel {
 		AvailabilityStart: timing.Epoch(),
 	}
 	writer, err := NewWriter(t.Context(), WriterOptions{
-		Channel:     "ch-a",
-		ConfigID:    1,
-		Store:       segments,
-		Timeline:    events,
-		Checkpoints: events,
-		Clock:       timing.NewScriptedClock(originEpoch),
-		Grid:        gridConfig,
-		Tracks:      []api.TrackID{"v720"},
+		Channel:       "ch-a",
+		ConfigID:      1,
+		Store:         segments,
+		Timeline:      events,
+		Checkpoints:   events,
+		Clock:         timing.NewScriptedClock(originEpoch),
+		Grid:          gridConfig,
+		ChunkDuration: fillerChunk,
+		Tracks:        []api.TrackID{"v720"},
 		Inits: []Init{
 			{
 				Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: slateParamSets},
@@ -132,7 +142,39 @@ func fillLive(t *testing.T) filledChannel {
 	}
 	t.Cleanup(func() { _ = writer.Close() })
 
-	grid, err := timing.NewGrid(gridConfig, fillerChunk)
+	generator := slate.New(slate.Options{})
+	fillSpanJoining(t, writer, generator, gridConfig, fillerChunk, spanFrom, joined, spanTo)
+
+	return filledChannel{
+		events: events, segments: segments, generator: generator,
+		grid: gridConfig, track: "v720", writer: writer,
+	}
+}
+
+// fillSpan fills [from, to) through one run's writer at one chunk cadence, the
+// way internal/channel's deliverFilled does: the span is opened, each position
+// is marked, generated with the elapsed the overlay clock reads, and pushed
+// through the packager an ingested unit would take.
+//
+// Its opening row names no track, which is a row written before FillerOpened
+// had the field, and is read as every track of the Configuration.
+func fillSpan(t *testing.T, writer *Writer, generator api.SlateGenerator, gridConfig api.GridConfig,
+	chunk time.Duration, from, to int64) {
+	t.Helper()
+	fillSpanJoining(t, writer, generator, gridConfig, chunk, from, from, to)
+}
+
+// fillSpanJoining fills v720 over [joined, to) of a span that opened at from.
+// When joined is later, the span is opened by a fill of "a-main" — a track this
+// fixture never reads — and v720 joins it with a further row, as
+// internal/channel's openFillerSpan writes one. The overlay clock counts from
+// the span's start for every track (#563), so that is the elapsed the live
+// slate is generated with.
+func fillSpanJoining(t *testing.T, writer *Writer, generator api.SlateGenerator, gridConfig api.GridConfig,
+	chunk time.Duration, from, joined, to int64) {
+	t.Helper()
+
+	grid, err := timing.NewGrid(gridConfig, chunk)
 	if err != nil {
 		t.Fatalf("NewGrid: %v", err)
 	}
@@ -154,21 +196,29 @@ func fillLive(t *testing.T) filledChannel {
 		t.Fatalf("packager.New: %v", err)
 	}
 
-	generator := slate.New(slate.Options{})
 	target := api.SlateTarget{
 		Track: "v720", Timescale: timing.VideoTimescale,
 		Grid: gridConfig, ParamSets: slateParamSets,
 	}
 	anchor := timing.Anchor{PTS: 0, Timescale: timing.VideoTimescale, At: gridConfig.AvailabilityStart}
 
-	if err := writer.PublishFiller(true, timing.InstantOfSegment(gridConfig, spanFrom)); err != nil {
-		t.Fatalf("PublishFiller(open): %v", err)
+	if joined == from {
+		if err := writer.PublishFiller(true, timing.InstantOfSegment(gridConfig, from)); err != nil {
+			t.Fatalf("PublishFiller(open): %v", err)
+		}
+	} else {
+		if err := writer.PublishFiller(true, timing.InstantOfSegment(gridConfig, from), "a-main"); err != nil {
+			t.Fatalf("PublishFiller(open): %v", err)
+		}
+		if err := writer.PublishFiller(true, timing.InstantOfSegment(gridConfig, joined), "v720"); err != nil {
+			t.Fatalf("PublishFiller(join): %v", err)
+		}
 	}
-	for seg := spanFrom; seg < spanTo; seg++ {
+	for seg := joined; seg < to; seg++ {
 		units, genErr := generator.Generate(target, api.SlateSpan{
 			FirstSegment: seg, Segments: 1,
 			Elapsed: timing.InstantOfSegment(gridConfig, seg).
-				Sub(timing.InstantOfSegment(gridConfig, spanFrom)),
+				Sub(timing.InstantOfSegment(gridConfig, from)),
 		})
 		if genErr != nil {
 			t.Fatalf("Generate(%d): %v", seg, genErr)
@@ -186,13 +236,8 @@ func fillLive(t *testing.T) filledChannel {
 	if err := pack.Close(); err != nil {
 		t.Fatalf("packager.Close: %v", err)
 	}
-	if err := writer.PublishFiller(false, timing.InstantOfSegment(gridConfig, spanTo)); err != nil {
+	if err := writer.PublishFiller(false, timing.InstantOfSegment(gridConfig, to)); err != nil {
 		t.Fatalf("PublishFiller(close): %v", err)
-	}
-
-	return filledChannel{
-		events: events, segments: segments, generator: generator,
-		grid: gridConfig, track: "v720", writer: writer,
 	}
 }
 
@@ -275,11 +320,32 @@ func (f filledChannel) capturedOn(t *testing.T, track api.TrackID, seg int64) []
 // position and the fragment index (packager.fragmenter.sequenceNumber), so the
 // two nodes agree on the whole segment and the invariant ARC-3 states is
 // unqualified.
+//
+// The second case is a track whose fill started after the span opened (#563).
+// Live counts its overlay clock from the span's start, as a read does, so its
+// positions are byte-identical too; and its positions before it joined were
+// its ingest's, so they are 404 rather than slate (#566).
 func TestAPastFillerSpanIsRegeneratedByteIdenticalToWhatWasServedLive(t *testing.T) {
-	live := fillLive(t)
+	for _, joined := range []int64{spanFrom, spanFrom + 2} {
+		t.Run("joined at span+"+decimal(joined-spanFrom), func(t *testing.T) {
+			assertSpanRegeneratedIdentically(t, joined)
+		})
+	}
+}
+
+func assertSpanRegeneratedIdentically(t *testing.T, joined int64) {
+	t.Helper()
+
+	live := fillLiveJoining(t, joined)
 	origin := live.viewNode(t)
 
-	for seg := spanFrom; seg < spanTo; seg++ {
+	for seg := spanFrom; seg < joined; seg++ {
+		if body, response := get(t, origin, "/channels/ch-a/1/v720/"+decimal(seg)+".m4s"); response.Code != http.StatusNotFound {
+			t.Errorf("GET position %d, before v720 joined the span at %d = %d (%d bytes), want 404",
+				seg, joined, response.Code, len(body))
+		}
+	}
+	for seg := joined; seg < spanTo; seg++ {
 		want := live.captured(t, seg)
 
 		body, response := get(t, origin, "/channels/ch-a/1/v720/"+decimal(seg)+".m4s")

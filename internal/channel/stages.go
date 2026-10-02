@@ -111,6 +111,15 @@ type Options struct {
 // A channel's entry is replaced when its appearance changes, so a reconfigure
 // renders what the operator now asks for and the table stays one entry per
 // channel rather than one per generation.
+//
+// What sharing buys is agreement going forward, not over positions already
+// served. The appearance is not part of a Configuration's identity, so an edit
+// resumes the same ConfigID, and regeneration renders the current appearance:
+// a past filler position the origin regenerates after an edit — off the ring,
+// on a view node, from the durable log after a restart — is a different
+// picture from the one that went out live, under the same URL. That is decided
+// and documented (#561, the user guide's section 6.6), not keyed away here as
+// #499 keyed chunk duration.
 type Slates struct {
 	// log is the node's logger, handed to every generator this table builds.
 	// internal/slate has exactly one thing to say — an HEVC Configuration whose
@@ -169,7 +178,14 @@ func Stages(o Options) hub.Stages {
 		var report monitor.Reporter
 		var refusals ingest.DoorReporter
 		if o.Health != nil {
-			report = o.Health.Channel(stage.ID)
+			// Opened on this Configuration's tracks and inputs, so a restart
+			// that dropped a rendition or an input forgets its series and a
+			// supervised rebuild of the same one keeps them all (#572).
+			var tracks []api.TrackID
+			for _, track := range declaredTracks(stage.Config) {
+				tracks = append(tracks, track.id)
+			}
+			report = o.Health.Open(stage.ID, tracks, stage.Config.InputNames())
 			// The node-level half, and it is deliberately not the per-channel
 			// reporter above: a door's refusals are the node's series
 			// (monitor.Health.DoorRefused says why), and a transport-stream

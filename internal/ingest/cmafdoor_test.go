@@ -93,7 +93,7 @@ func testBranch(t *testing.T, door *CMAFIngestDoor, clock timing.Scheduler, path
 			Tracks:  bindings,
 		}, slog.New(slog.DiscardHandler), dialCMAFIngest)
 
-	session, err := door.attach(b, normaliseIngestPath(path))
+	session, err := door.attach(t.Context(), b, normaliseIngestPath(path))
 	if err != nil {
 		t.Fatalf("attaching a branch: %v", err)
 	}
@@ -430,8 +430,7 @@ func TestAnOversizeFragmentIsRefusedAndTheSessionKeepsGoing(t *testing.T) {
 	}
 
 	// Chunked, with no declared length: the shape §6.2 item 4 permits and the
-	// one the poster uses, so it is the bounded *reader* that refuses here and
-	// not the declared-length check above it.
+	// one the poster uses.
 	oversize := testFragment(t, 1, 0, testVideoSamples(2, 3600), budget)
 	response := post(t, door, "/live/ch1/v1080", oversize, func(r *http.Request) {
 		r.ContentLength = -1
@@ -462,25 +461,52 @@ func TestAnOversizeFragmentIsRefusedAndTheSessionKeepsGoing(t *testing.T) {
 	}
 }
 
-// A declared Content-Length over the budget is refused before the body is read,
-// and the same bytes would still have been read through the bounded reader.
-func TestADeclaredLengthOverTheBudgetIsRefusedBeforeTheBodyIsRead(t *testing.T) {
-	const budget = 4096
-	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, budget)
-	testBranch(t, door, clock, "/live/ch1", "v1080")
+// TestASegmentPostOverTheBudgetIsTakenWhenEveryFragmentIsInsideIt is #553. The
+// budget is per fragment and §6.2 item 3's shape is a POST per segment, so a
+// segment POST with a declared Content-Length over the 16 MiB default, carrying
+// several CMAF chunks each well inside it, is taken whole — the door used to
+// refuse it on the declared length before a body byte. A single fragment over
+// the budget is still refused, declared length or not, at its mdat's header.
+func TestASegmentPostOverTheBudgetIsTakenWhenEveryFragmentIsInsideIt(t *testing.T) {
+	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
 
-	counting := &byteCountingReader{from: bytes.NewReader(make([]byte, budget*2))}
-	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080", counting)
+	// A 6 s segment as six 1 s chunks of 3 MiB: 18 MiB, about 25 Mbps.
+	const chunks, chunkBytes = 6, 3 << 20
+	body := encodeInit(t, testAVCInit(t, 90000))
+	for i := range chunks {
+		body = append(body, testFragment(t, uint32(i+1), uint64(i)*90000,
+			testVideoSamples(2, 45000), chunkBytes/2)...)
+	}
+	if int64(len(body)) <= defaultFragmentBudget {
+		t.Fatalf("the segment is %d bytes and the budget %d: it proves nothing", len(body), defaultFragmentBudget)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080", bytes.NewReader(body))
 	request.RemoteAddr = "10.1.2.3:44444"
-	request.ContentLength = budget * 2
+	request.ContentLength = int64(len(body))
 	recorder := httptest.NewRecorder()
 	door.ServeHTTP(recorder, request)
-
-	if recorder.Code != 400 {
-		t.Errorf("status = %d, want 400", recorder.Code)
+	if recorder.Code != 200 {
+		t.Fatalf("a %d-byte segment POST of %d-byte chunks was answered %d, want 200",
+			len(body), chunkBytes, recorder.Code)
 	}
-	if counting.n != 0 {
-		t.Errorf("%d body bytes were read before the declared length was refused", counting.n)
+	for i := range 2 * chunks {
+		select {
+		case <-session.units:
+		default:
+			t.Fatalf("the segment POST delivered %d units, want %d", i, 2*chunks)
+		}
+	}
+
+	// One fragment over the budget, with its length declared, is refused.
+	oversize := testFragment(t, chunks+1, chunks*90000, testVideoSamples(2, 45000), defaultFragmentBudget/2+1)
+	request = httptest.NewRequest(http.MethodPost, "/live/ch1/v1080", bytes.NewReader(oversize))
+	request.RemoteAddr = "10.1.2.3:44444"
+	request.ContentLength = int64(len(oversize))
+	recorder = httptest.NewRecorder()
+	door.ServeHTTP(recorder, request)
+	if recorder.Code != 400 {
+		t.Errorf("a fragment over the budget was answered %d, want 400", recorder.Code)
 	}
 	if got := refusals.count(TransportCMAFIngest, RefusedFragmentTooLarge); got != 1 {
 		t.Errorf("%s = %d, want 1", RefusedFragmentTooLarge, got)
@@ -644,11 +670,11 @@ func TestTwoInputsOnOverlappingPublishingPointsAreRefusedAtBind(t *testing.T) {
 				Tracks:  []demux.TrackBinding{{ID: "v720", Kind: demux.KindVideo}},
 			}, slog.New(slog.DiscardHandler), dialCMAFIngest)
 
-		if _, err := door.attach(b, normaliseIngestPath(overlapping)); err == nil {
+		if _, err := door.attach(t.Context(), b, normaliseIngestPath(overlapping)); err == nil {
 			t.Errorf("%q attached beside /live/ch1", overlapping)
 		}
 	}
-	if _, err := door.attach(newBranch(
+	if _, err := door.attach(t.Context(), newBranch(
 		CompositeOptions{Channel: "ch2", Clock: clock, Heartbeat: time.Hour},
 		InputSpec{
 			Name:    "encoder-b",
@@ -656,6 +682,90 @@ func TestTwoInputsOnOverlappingPublishingPointsAreRefusedAtBind(t *testing.T) {
 			Tracks:  []demux.TrackBinding{{ID: "v720", Kind: demux.KindVideo}},
 		}, slog.New(slog.DiscardHandler), dialCMAFIngest), "/live/ch10"); err != nil {
 		t.Errorf("/live/ch10 beside /live/ch1 is not an overlap: %v", err)
+	}
+}
+
+// A restarted channel's branch takes its publishing point from a predecessor
+// whose session has not detached yet (#556, the SRT door's #495 on this door).
+// When a drain overruns its deadline the hub cancels the old run and starts the
+// next without waiting, and the old session detaches on its own branch's
+// goroutine, so the successor can attach first. It used to be refused as an
+// overlap: a SourceLost and a redial for an encoder that never stopped.
+//
+// The predecessor's context is cancelled and its session deliberately left open,
+// which is the instant the race leaves behind.
+func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *testing.T) {
+	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
+	input := func() *branch {
+		return newBranch(
+			CompositeOptions{Channel: "ch1", Clock: clock, Heartbeat: time.Hour},
+			InputSpec{
+				Name:    "encoder-a",
+				Address: Address{Transport: TransportCMAFIngest, Path: "/live/ch1"},
+				Tracks:  []demux.TrackBinding{{ID: "v1080", Kind: demux.KindVideo}},
+			}, slog.New(slog.DiscardHandler), dialCMAFIngest)
+	}
+	receive := func(session *cmafSession, want int) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for got := 0; got < want; got++ {
+			select {
+			case <-session.units:
+			case <-deadline:
+				t.Fatalf("the restarted branch's session received %d units, want %d", got, want)
+			}
+		}
+	}
+
+	predecessorCtx, cancel := context.WithCancel(t.Context())
+	predecessor, err := door.attach(predecessorCtx, input(), "/live/ch1")
+	if err != nil {
+		t.Fatalf("attaching the predecessor: %v", err)
+	}
+	cancel()
+
+	successor, err := door.attach(t.Context(), input(), "/live/ch1")
+	if err != nil {
+		t.Fatalf("the restarted branch was refused its publishing point while its predecessor's "+
+			"session had not detached: %v", err)
+	}
+	t.Cleanup(func() { _ = successor.Close() })
+
+	header := encodeInit(t, testAVCInit(t, 90000))
+	first := testFragment(t, 1, 0, testVideoSamples(2, 3600), 64)
+	second := testFragment(t, 2, 7200, testVideoSamples(2, 3600), 64)
+	if response := post(t, door, "/live/ch1/v1080", append(append([]byte{}, header...), first...), nil); response.StatusCode != 200 {
+		t.Fatalf("the first POST after the restart: status = %d, want 200", response.StatusCode)
+	}
+	receive(successor, 2)
+
+	// The predecessor's late Close removes only its own route, which is no
+	// longer in the table: the successor's stays, and the publishing point is
+	// not marked as rebinding.
+	_ = predecessor.Close()
+	routes := door.snapshot()
+	if len(routes) != 1 || routes[0].session != successor {
+		t.Fatalf("after the predecessor's late Close the table holds %d routes, want the successor's alone", len(routes))
+	}
+	door.mu.Lock()
+	_, rebinding := door.rebinding["/live/ch1"]
+	door.mu.Unlock()
+	if rebinding {
+		t.Error("the predecessor's late Close marked the successor's publishing point as rebinding")
+	}
+	if response := post(t, door, "/live/ch1/v1080", second, nil); response.StatusCode != 200 {
+		t.Fatalf("a POST after the predecessor's Close: status = %d, want 200", response.StatusCode)
+	}
+	receive(successor, 2)
+	select {
+	case <-predecessor.units:
+		t.Error("a POST after the restart reached the predecessor's session")
+	default:
+	}
+
+	// A held prefix whose owner is still running stays refused.
+	if _, err := door.attach(context.WithoutCancel(t.Context()), input(), "/live/ch1"); err == nil {
+		t.Error("a second branch was given a publishing point a live branch holds")
 	}
 }
 
@@ -1111,7 +1221,7 @@ func testInheritedBranch(t *testing.T, door *CMAFIngestDoor, clock timing.Schedu
 			Tracks:  bindings,
 		}, slog.New(slog.DiscardHandler), dialCMAFIngest)
 
-	session, err := door.attach(b, normaliseIngestPath(path))
+	session, err := door.attach(t.Context(), b, normaliseIngestPath(path))
 	if err != nil {
 		t.Fatalf("attaching a branch: %v", err)
 	}

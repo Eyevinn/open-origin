@@ -28,11 +28,13 @@ import (
 //     handshake negotiates encryption and a TLS one does key exchange, so a
 //     source that reconnects in a loop costs far more CPU than one that stays
 //     connected — and it costs it whether or not it is ever admitted.
-//   - **Bytes per second per connection, before the demux.** The parser bound. A
+//   - **Bytes per second per source, before the demux.** The parser bound. A
 //     source whose average exceeds its declared bitrate is misconfigured or
 //     hostile, and either way the cost lands on this node's CPU rather than on
-//     the wire. It is an average with a burst of the longest segment (budget,
-//     #455), because a segment sent at line rate is not a source exceeding it.
+//     the wire. On SRT and Enhanced RTMP one connection is one source; on
+//     CMAF-Ingest a source makes a request per fragment, so its requests share
+//     one budget (Connection.Share, #492). It is an average with a burst the
+//     composition root sizes (budget, #455).
 //
 // Every bound is zero by default and zero means **no limit**, not "refuse
 // everything". A bound whose unset value refused every connection would make
@@ -70,7 +72,7 @@ const (
 	// RefusedAttempts is one source having tried too often in the last minute.
 	RefusedAttempts = "attempts"
 
-	// RefusedBytes is one connection delivering faster than it may.
+	// RefusedBytes is one source delivering faster than it may.
 	RefusedBytes = "bytes"
 )
 
@@ -109,16 +111,18 @@ type Limits struct {
 	// AttemptsPerMinute is how often one source may try to connect.
 	AttemptsPerMinute int
 
-	// BytesPerSecond is how fast one connection may deliver on average,
-	// measured before the demux. It may deliver Burst's worth of it at once.
+	// BytesPerSecond is how fast one source may deliver on average, measured
+	// before the demux: one connection's, or on a door that shares budgets
+	// the source's (Connection.Share). It may deliver Burst's worth of it at
+	// once.
 	BytesPerSecond int
 
-	// Burst is how much of BytesPerSecond one connection may deliver at once,
-	// as a duration at that rate (#455). It is not a declared bound: the
+	// Burst is how much of BytesPerSecond a budget may deliver at once, as a
+	// duration at that rate (#455). It is not a declared bound: the
 	// composition root sizes it from the document and moves it once per
-	// applied generation, and every connection's budget reads it, so a reload
-	// re-sizes the connections already open as well as the next ones. Nil is
-	// one second.
+	// applied generation, and every budget reads it, so a reload re-sizes the
+	// connections already open as well as the next ones. Nil is one second,
+	// which is what the streaming doors run on (#492).
 	Burst *Burst
 }
 
@@ -188,6 +192,12 @@ type Limiter struct {
 	// pruned on every admission rather than by a timer, so an idle door holds
 	// nothing and there is no goroutine to stop.
 	attempts map[string][]time.Time
+
+	// budgets is each source's shared byte budget (Connection.Share, #492),
+	// under the attempt table's lifetime: pruned on every share, an entry
+	// going once no connection has held it for a window, and the table
+	// bounded by maxTrackedSources.
+	budgets map[string]*sourceBudget
 }
 
 // NewLimiter builds a door's limiter. A nil clock is a programming error rather
@@ -206,6 +216,7 @@ func NewLimiter(door string, limits Limits, clock timing.Clock, report DoorRepor
 		clock:    clock,
 		report:   report,
 		attempts: map[string][]time.Time{},
+		budgets:  map[string]*sourceBudget{},
 	}, nil
 }
 
@@ -332,17 +343,105 @@ type Connection struct {
 	mu     sync.Mutex
 	budget budget
 	closed bool
+
+	// shared is the source's budget this connection delivers against in
+	// place of its own, once Share has named the source. Nil until then.
+	shared *sourceBudget
+}
+
+// sourceBudget is one source's byte budget, shared by every connection Share
+// names that source on.
+type sourceBudget struct {
+	mu     sync.Mutex
+	budget budget
+
+	// holders is how many connections deliver against this budget, and
+	// released the instant the last of them closed. Both under Limiter.mu:
+	// they are what the table's prune reads.
+	holders  int
+	released time.Time
+}
+
+// Share makes this connection deliver against source's byte budget rather
+// than its own, so every connection of one source spends one budget (#492).
+//
+// It exists for the door whose connection is not its source. On SRT and
+// Enhanced RTMP one connection carries a whole publish and neither calls this.
+// On CMAF-Ingest a source makes a request per fragment, and each request
+// admitted with a full bucket of its own made bytesPerSecond a bound on one
+// request: a source POSTing back to back was never held to its average at
+// all. source is the caller's key for what a source is, and the caller names
+// it only after it has trusted the peer, as cmafingest.go does after
+// authentication and routing.
+//
+// The table is the attempt table's twin, with its lifetime: pruned here
+// rather than by a timer, an entry kept while any connection holds it and for
+// a window after the last one closed, and bounded by maxTrackedSources. Above
+// the bound a source this door is not tracking is refused, under RefusedBytes
+// and counted, for maxTrackedSources' reason: admitting it untracked would
+// make the bound a suggestion. A door with no byte bound keeps no table.
+//
+// It is called at most once per connection, before the connection's first
+// Deliver and before its Close.
+func (c *Connection) Share(source string) error {
+	l := c.limiter
+	if l.limits.BytesPerSecond <= 0 {
+		return nil
+	}
+	now := l.clock.Now()
+
+	l.mu.Lock()
+	l.pruneBudgets(now)
+	shared, tracked := l.budgets[source]
+	if !tracked {
+		if len(l.budgets) >= maxTrackedSources {
+			l.mu.Unlock()
+			if l.report != nil {
+				l.report.DoorRefused(l.door, RefusedBytes)
+			}
+			return fmt.Errorf("%w: door %s refused an untracked source over %d on %s",
+				ErrDoorLimit, l.door, maxTrackedSources, RefusedBytes)
+		}
+		shared = &sourceBudget{budget: budget{rate: l.limits.BytesPerSecond, burst: l.limits.Burst}}
+		l.budgets[source] = shared
+	}
+	shared.holders++
+	l.mu.Unlock()
+
+	c.mu.Lock()
+	c.shared = shared
+	c.mu.Unlock()
+	return nil
+}
+
+// pruneBudgets drops every source budget no connection has held for a whole
+// attempt window. Under l.mu.
+func (l *Limiter) pruneBudgets(now time.Time) {
+	for source, shared := range l.budgets {
+		if shared.holders == 0 && now.Sub(shared.released) >= attemptWindow {
+			delete(l.budgets, source)
+		}
+	}
 }
 
 // Deliver accounts n bytes arriving on this connection, before the demux, and
-// refuses when the connection is over its budget.
+// refuses when the connection, or the source Share named it with, is over its
+// budget.
 //
 // A refusal is the connection's and not the door's: the caller closes this
 // connection and the door goes on admitting others, because one source sending
 // too fast says nothing about the next.
 func (c *Connection) Deliver(n int) error {
+	now := c.limiter.clock.Now()
 	c.mu.Lock()
-	ok := c.budget.take(n, c.limiter.clock.Now())
+	var ok bool
+	if shared := c.shared; shared != nil {
+		shared.mu.Lock()
+		ok = shared.budget.take(n, now)
+		shared.mu.Unlock()
+	} else {
+		ok = c.budget.take(n, now)
+	}
 	c.mu.Unlock()
 	if ok {
 		return nil
@@ -364,12 +463,18 @@ func (c *Connection) Close() {
 		return
 	}
 	c.closed = true
+	shared := c.shared
 	c.mu.Unlock()
 
 	c.limiter.mu.Lock()
 	defer c.limiter.mu.Unlock()
 	if c.limiter.held > 0 {
 		c.limiter.held--
+	}
+	if shared != nil {
+		if shared.holders--; shared.holders == 0 {
+			shared.released = c.limiter.clock.Now()
+		}
 	}
 }
 
@@ -382,8 +487,8 @@ func (c *Connection) open() bool {
 }
 
 // budget is a token bucket whose capacity is its Burst's worth of its rate: one
-// second unless the composition root has sized it, which it does to the longest
-// segment the document declares (#455).
+// second unless the composition root has sized it, which it does on
+// CMAF-Ingest to the longest segment the document declares (#455, #492).
 //
 // A bucket rather than a fixed window, because a fixed window admits twice the
 // bound across its boundary — a burst at the end of one second and another at

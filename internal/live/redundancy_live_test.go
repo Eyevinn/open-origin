@@ -4,6 +4,7 @@ package live
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -223,6 +224,77 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	// ever showing it.
 	assertPublishedBytesAreStable(t, h, segment, "v720", "a-main")
 	assertHealthyPositionsAreWhole(t, h, timelineRecords(t, h), segment, "v720", "a-main")
+
+	h.Close()
+}
+
+// TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby is #554's cold
+// start as the user refined it (2026-10-02, #599). Before the active has
+// delivered, a standby takes the channel once it has delivered for a full loss
+// timeout with the active silent, measured from the later of the channel's start
+// and the standby's first unit, and not before. So a channel started while its
+// active's encoder is down comes up on the standby about one loss timeout after
+// the standby's first unit. Under the literal first rule it never came up at
+// all. The restored active then returns under this template's "preferred",
+// which is the ordinary switch-back.
+//
+// That a standby merely up first does not win against an active arriving
+// inside the timeout, or a few milliseconds behind it after the timeout, is
+// internal/ingest's unit tests and, for the second, the CMAF-Ingest pair lane:
+// this rig cannot place an active's first unit that finely.
+//
+// The cold start is a node restart with the active's tap cut, which is the one
+// way this harness has of starting a node with only one leg delivering: the feed
+// is started before the node, so the first start has both.
+func TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "redundancy")
+	waitForLive(t, h, "v720", "a-main")
+	h.WaitFor(20*time.Second, "the active leg carrying the channel", func() (bool, string, error) {
+		return liveLegIs(h, "main")
+	})
+	h.expectsWarning("the channel switched input",
+		"the restarted node starts with its active cut, so the standby takes the channel a loss timeout after its first unit, "+
+			"and the restored active returns under preferred")
+
+	// redundancy.cue.tmpl's filler.lossTimeout, which is the arbiter's too.
+	const lossTimeout = 2 * time.Second
+
+	h.stopNode(os.Interrupt)
+	h.cutLeg("hi")
+	h.restartNode()
+	restarted := time.Now()
+
+	// The group is built on the active, and the standby takes the channel a loss
+	// timeout after its own first unit, which arrives after the node has bound
+	// the input. restarted is read up to one 50 ms startup poll after the node
+	// logged that it was serving, so the bound allows 100 ms of that slack.
+	var tookOver time.Duration
+	h.WaitFor(lossTimeout+10*time.Second, "the standby taking a channel whose active never arrived",
+		func() (bool, string, error) {
+			live, observation, err := liveLegIs(h, "backup")
+			if live {
+				tookOver = time.Since(restarted)
+			}
+			return live, fmt.Sprintf("%s, %s after the restart", observation,
+				time.Since(restarted).Round(time.Millisecond)), err
+		})
+	if tookOver < lossTimeout-100*time.Millisecond {
+		t.Errorf("the standby took the channel %s after the restart, before it could have delivered for "+
+			"the %s loss timeout", tookOver.Round(time.Millisecond), lossTimeout)
+	}
+	t.Logf("the standby took the channel %s after the node reported serving (lossTimeout %s)",
+		tookOver.Round(time.Millisecond), lossTimeout)
+	waitForLive(t, h, "v720", "a-main")
+
+	h.restoreLeg("hi")
+	h.WaitFor(25*time.Second, "the restored active carrying the channel again", func() (bool, string, error) {
+		return liveLegIs(h, "main")
+	})
+	if away, back := countSwitches(t, h); away != 1 || back != 1 {
+		t.Errorf("the restarted node logs %d switches to the standby and %d back, want one of each: the "+
+			"cold-start takeover and the preferred return", away, back)
+	}
 
 	h.Close()
 }

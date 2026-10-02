@@ -172,7 +172,7 @@ func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets,
 	// The HDR records carry forward on the same rule and for the same reason: an
 	// encoder writes them on key frames only, so an access unit that carries
 	// none has not withdrawn them any more than one carrying no PPS has
-	// withdrawn the picture parameter set.
+	// withdrawn the picture parameter set. withdrawnHDR is the one exception.
 	if next.mastering == nil {
 		next.mastering = p.mastering
 	}
@@ -181,6 +181,9 @@ func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets,
 	}
 	if len(next.sps) == 0 || len(next.pps) == 0 {
 		return nil, nil
+	}
+	if withdrawnHDR(sps, p.sps, api.ParamSets{Codec: api.CodecAVC, Records: slices.Concat(next.sps, next.pps)}) {
+		next.mastering, next.light = mastering, light
 	}
 
 	// Compared after the carry-forward, not before: an access unit repeating one
@@ -239,6 +242,22 @@ func hdrSEI(codec api.CodecID, nalu, mastering, light []byte) ([]byte, []byte) {
 		light = nextLight
 	}
 	return mastering, light
+}
+
+// withdrawnHDR reports whether the HDR records in force stop carrying forward:
+// the access unit carried a sequence parameter set that differs from the one in
+// force, and next — the epoch it forms — names neither PQ nor HLG
+// (paramsets.HDRTransfer, #557). An encoder that switches from HDR10 to SDR
+// sends a new SPS and no SEI 137 or 144, and the absence is the only sign it
+// gives; without this the SDR init would keep the old mdcv and clli beside an
+// SDR colr, and a display that honours them tone-maps SDR as HDR10.
+//
+// It asks only on a changed SPS, so a restated one costs nothing and opens
+// nothing, and a withdrawal happens only where a new Configuration was opening
+// anyway. A record the same access unit carries is the encoder's word and is
+// kept: the caller restores what the unit itself carried.
+func withdrawnHDR(sps, inForce [][]byte, next api.ParamSets) bool {
+	return len(sps) > 0 && !slices.EqualFunc(sps, inForce, bytes.Equal) && !paramsets.HDRTransfer(next)
 }
 
 // hdrRecords appends whichever of the two HDR records an epoch has, in the one

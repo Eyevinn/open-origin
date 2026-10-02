@@ -1,3 +1,2 @@
 invalid configuration:
-  listeners.control.auth.tokenRef.env: field not allowed
-  listeners.control.auth.tokenRef.env: invalid value "fluxpackr_control_token" (out of bound =~"^[A-Z_][A-Z0-9_]*$")
+  listeners.control.auth.tokenRef.env: is not an environment variable name: must match ^[A-Z_][A-Z0-9_]*$ (the value is not shown: a #SecretRef names where a secret is, and a value that fails this is often the secret itself, OPS-5)

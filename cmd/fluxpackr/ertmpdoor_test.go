@@ -73,7 +73,7 @@ func ertmpConfig(t *testing.T, shape func(*config.Config)) *config.Config {
 func ertmpDoorFor(t *testing.T, cfg *config.Config) (output.AcceptLoop, error) {
 	t.Helper()
 	clock := timing.NewScriptedClock(ertmpDoorEpoch)
-	accept, _, err := ertmpAccept(config.NewStore(cfg), nil, clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
+	accept, _, err := ertmpAccept(config.NewStore(cfg), clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
 	return accept, err
 }
 
@@ -378,7 +378,7 @@ func TestAChannelAddedAfterTheBindIsPublishable(t *testing.T) {
 	cfg := ertmpConfig(t, nil)
 	store := config.NewStore(cfg)
 	clock := timing.NewScriptedClock(ertmpDoorEpoch)
-	_, keyring, err := ertmpAccept(store, nil, clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
+	_, keyring, err := ertmpAccept(store, clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("building the rtmp engine: %v", err)
 	}

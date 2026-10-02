@@ -4,8 +4,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
+	"strings"
 
+	"cuelang.org/go/cue/literal"
+	"cuelang.org/go/cue/scanner"
+	"cuelang.org/go/cue/token"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
@@ -292,28 +295,29 @@ func (h *controlHandler) refused(
 	h.render(w, r, pageData{Snapshot: h.snapshot(), Edit: edit}, result.Status)
 }
 
-// secretPosition matches a #SecretRef field given a string literal instead of a
-// reference, in the CUE an operator submitted.
+// secretFields are the schema's #SecretRef positions, by field name.
 //
 // It is a match on the *field name* and not on the value, because the value is
 // by construction unrecognisable: a pasted credential is an arbitrary string. The
-// names are the schema's #SecretRef positions, and the two that these forms can
-// actually reach are passphraseRef and streamKeyRef — an SRT input's pre-shared
-// key and an eRTMP input's stream key, which m3-contribution put inside #Input
-// and so inside the two documents this form edits. The other four are listener-
-// and node-scoped and unreachable from here; they are matched anyway, because a
-// redaction rule that only covered today's reachable set would be a rule that
-// silently stopped covering when a schema moved.
-var secretPosition = regexp.MustCompile(
-	`(\b(?:passphraseRef|streamKeyRef|tokenRef|keyRef|credentialRef|dsn)\s*:\s*)"(?:[^"\\]|\\.)*"`)
+// two that these forms can actually reach are passphraseRef and streamKeyRef — an
+// SRT input's pre-shared key and an eRTMP input's stream key, which
+// m3-contribution put inside #Input and so inside the two documents this form
+// edits. The other four are listener- and node-scoped and unreachable from here;
+// they are matched anyway, because a redaction rule that only covered today's
+// reachable set would be a rule that silently stopped covering when a schema
+// moved.
+var secretFields = map[string]bool{
+	"passphraseRef": true, "streamKeyRef": true, "tokenRef": true,
+	"keyRef": true, "credentialRef": true, "dsn": true,
+}
 
-// redactedSecret is what a literal is replaced by. It is deliberately not
+// redactedSecret is what a value is replaced by. It is deliberately not
 // valid-looking: an operator who sees it has to retype the field as a reference,
 // which is the correction the refusal is asking for.
 const redactedSecret = `"«redacted: give a secret by reference, not as a literal»"`
 
-// redactSecrets replaces every literal in a #SecretRef position with a
-// placeholder.
+// redactSecrets replaces the value of every #SecretRef field that is not a
+// reference with a placeholder.
 //
 // It exists because of what refused does above: a refused save re-renders the
 // document the operator submitted, with what they typed still in it, and that is
@@ -322,16 +326,197 @@ const redactedSecret = `"«redacted: give a secret by reference, not as a litera
 // same bytes — a pasted passphrase would be echoed into the response body, the
 // browser's history and anything between them.
 //
-// So the text comes back and the value does not. A *reference* — {env: "NAME"}
-// or {file: "/path"} — is untouched, because it is not a secret and losing it
-// would be losing the operator's work; only a literal is replaced, and a literal
-// there is by construction the mistake the refusal is about.
+// So the text comes back and the value does not. It goes by position rather than
+// by the shape of a literal, because CUE spells a string five ways — quoted, raw
+// #"…"#, bytes '…', multi-line """…""", interpolated — and a rule that knew one
+// of them echoed the other four (#575). A field's whole value is replaced, unless
+// it is written as a reference, {env: …} or {file: …}. Then each value in it is
+// replaced unless it passes its branch's pattern (config.IsSecretReference): a
+// valid reference is untouched, because it is not a secret and losing it would
+// be losing the operator's work, and a value that fails the pattern is as likely
+// to be the pasted credential as a literal is (#507).
 //
 // It is applied on the refusal path and not on the accepted one, because an
 // accepted save answers 303 and renders no document at all, and applying it to a
 // document on the way *in* would write the placeholder to the file.
 func redactSecrets(document string) string {
-	return secretPosition.ReplaceAllString(document, "${1}"+redactedSecret)
+	tokens := cueTokens(document)
+	var out strings.Builder
+	last := 0
+	replace := func(t cueToken) {
+		out.WriteString(document[last:t.start])
+		out.WriteString(redactedSecret)
+		last = t.end
+	}
+	for i := 0; i < len(tokens); i++ {
+		value, ok := fieldValue(tokens, i)
+		if !ok || !secretFields[labelName(tokens[i])] {
+			continue
+		}
+		end := valueEnd(tokens, value)
+		i = end - 1
+		if value == end {
+			continue
+		}
+		if !isReference(tokens, value) {
+			replace(cueToken{start: tokens[value].start, end: tokens[end-1].end})
+			continue
+		}
+		for k := value; k < end; k++ {
+			switch t := tokens[k]; {
+			case !isLiteral(t.tok):
+			case k+1 < end && tokens[k+1].tok == token.COLON:
+				// A label. A quoted one other than the two a reference has is
+				// as arbitrary as a value.
+				if name := labelName(t); t.tok == token.STRING && name != "env" && name != "file" {
+					replace(t)
+				}
+			case k >= 2 && tokens[k-1].tok == token.COLON && t.tok == token.STRING &&
+				config.IsSecretReference(labelName(tokens[k-2]), unquoted(t.lit)):
+			default:
+				replace(t)
+			}
+		}
+	}
+	out.WriteString(document[last:])
+	return out.String()
+}
+
+// cueToken is one token of an operator's document, with its byte span. An
+// interpolated string is one token, of kind STRING, spanning all of it.
+type cueToken struct {
+	tok        token.Token
+	lit        string
+	start, end int
+}
+
+// cueTokens tokenizes document the way the loader will, and tolerates what the
+// loader will refuse: the document being redacted is the one a refusal is about.
+func cueTokens(document string) []cueToken {
+	src := []byte(document)
+	var s scanner.Scanner
+	s.Init(token.NewFile("", 0, len(src)), src, nil, 0)
+	var tokens []cueToken
+	// open counts the parentheses open in each interpolation being read,
+	// innermost last, the \( that opened it included: the scanner returns that
+	// one as a token of its own, and the ) that closes it is where the string
+	// resumes. start is where the outermost one began.
+	var open []int
+	start := 0
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			if len(open) > 0 {
+				tokens = append(tokens, cueToken{token.STRING, document[start:], start, len(document)})
+			}
+			return tokens
+		}
+		offset := pos.Offset()
+		switch {
+		case tok == token.INTERPOLATION:
+			if len(open) == 0 {
+				start = offset
+			}
+			open = append(open, 0)
+			continue
+		case len(open) > 0 && tok == token.LPAREN:
+			open[len(open)-1]++
+			continue
+		case len(open) > 0 && tok == token.RPAREN && open[len(open)-1] > 1:
+			open[len(open)-1]--
+			continue
+		case len(open) > 0 && tok == token.RPAREN:
+			open[len(open)-1] = 0
+			segment := s.ResumeInterpolation()
+			if !strings.HasSuffix(segment, "(") {
+				open = open[:len(open)-1]
+			}
+			if len(open) == 0 {
+				end := min(offset+len(segment), len(document))
+				tokens = append(tokens, cueToken{token.STRING, document[start:end], start, end})
+			}
+			continue
+		case len(open) > 0:
+			continue
+		}
+		end := offset + len(lit)
+		if lit == "" {
+			end = offset + len(tok.String())
+		}
+		tokens = append(tokens, cueToken{tok, lit, offset, min(end, len(document))})
+	}
+}
+
+// fieldValue reports whether tokens[i] is a field's label, and where its value
+// begins: past the colon, and past a ? or ! marker before it.
+func fieldValue(tokens []cueToken, i int) (int, bool) {
+	if t := tokens[i].tok; t != token.IDENT && t != token.STRING {
+		return 0, false
+	}
+	j := i + 1
+	if j < len(tokens) && (tokens[j].tok == token.OPTION || tokens[j].tok == token.NOT) {
+		j++
+	}
+	if j >= len(tokens) || tokens[j].tok != token.COLON {
+		return 0, false
+	}
+	return j + 1, true
+}
+
+// valueEnd is the index one past a field value starting at tokens[value]: the
+// comma or closing bracket that ends it at its own depth.
+func valueEnd(tokens []cueToken, value int) int {
+	depth := 0
+	for k := value; k < len(tokens); k++ {
+		switch tokens[k].tok {
+		case token.LBRACE, token.LBRACK, token.LPAREN:
+			depth++
+		case token.RBRACE, token.RBRACK, token.RPAREN:
+			if depth == 0 {
+				return k
+			}
+			depth--
+		case token.COMMA:
+			if depth == 0 {
+				return k
+			}
+		}
+	}
+	return len(tokens)
+}
+
+// isReference reports whether the value at tokens[value] is written as a
+// #SecretRef reference: a struct, or env: or file: given directly.
+func isReference(tokens []cueToken, value int) bool {
+	if tokens[value].tok == token.LBRACE {
+		return true
+	}
+	_, ok := fieldValue(tokens, value)
+	name := labelName(tokens[value])
+	return ok && (name == "env" || name == "file")
+}
+
+// isLiteral reports whether a token can carry a value an operator typed: a
+// string, a number, or a bare identifier.
+func isLiteral(tok token.Token) bool {
+	return tok == token.STRING || tok == token.INT || tok == token.FLOAT || tok == token.IDENT
+}
+
+// labelName is a label's name, quoted or not.
+func labelName(t cueToken) string {
+	if t.tok == token.STRING {
+		return unquoted(t.lit)
+	}
+	return t.lit
+}
+
+// unquoted is a string token's value, or "" for one that does not unquote.
+func unquoted(lit string) string {
+	value, err := literal.Unquote(lit)
+	if err != nil {
+		return ""
+	}
+	return value
 }
 
 // crossSite is the second lock on this form, and it is deliberately the second

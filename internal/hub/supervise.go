@@ -112,9 +112,15 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 // runOnce builds the chain, runs it, and returns when it stops: the instant it
 // came up (zero if it never did) and the cause.
 func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.Time, err error) {
+	// The configuration is copied under the mutex, because Update may replace
+	// it while a rebuild is under way (#574).
+	c.mu.Lock()
+	cfg := c.cfg
+	c.mu.Unlock()
+
 	source, sink := c.stages(StageOptions{
 		ID:       c.id,
-		Config:   c.cfg,
+		Config:   cfg,
 		Clock:    c.clk,
 		Graceful: c.stopSignal(),
 	})

@@ -136,6 +136,24 @@ func TestAPeriodIsDroppedOnceItsPositionsLeaveTheWindow(t *testing.T) {
 // because a channel is what the two share.
 func reconfigure(t *testing.T, written writtenChannel, at time.Time, from, segments int64) {
 	t.Helper()
+	reconfigureOn(t, written, secondGrid(2*timing.VideoTimescale), at, from, segments)
+}
+
+// secondGrid is the fixture's grid with another segmentDuration, which is what a
+// segmentDuration change mints a Configuration on (#533).
+func secondGrid(d int64) api.GridConfig {
+	return api.GridConfig{
+		SegmentDuration:   d,
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}
+}
+
+// reconfigureOn is reconfigure on a grid of the caller's choosing; from is a
+// position on that grid.
+func reconfigureOn(t *testing.T, written writtenChannel, grid api.GridConfig, at time.Time, from, segments int64) {
+	t.Helper()
 
 	writer, err := NewWriter(t.Context(), WriterOptions{
 		Channel:     "ch-a",
@@ -144,13 +162,8 @@ func reconfigure(t *testing.T, written writtenChannel, at time.Time, from, segme
 		Timeline:    written.events,
 		Checkpoints: written.events,
 		Clock:       timing.NewScriptedClock(at),
-		Grid: api.GridConfig{
-			SegmentDuration:   2 * timing.VideoTimescale,
-			Timescale:         timing.VideoTimescale,
-			FrameRate:         api.Rational{Num: 25, Den: 1},
-			AvailabilityStart: timing.Epoch(),
-		},
-		Tracks: []api.TrackID{"a-main", "v720"},
+		Grid:        grid,
+		Tracks:      []api.TrackID{"a-main", "v720"},
 		Inits: []Init{
 			{
 				Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: videoParamSets},

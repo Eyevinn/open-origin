@@ -93,6 +93,24 @@ import (
 // captures the result has one IDR every fifty frames and a DTS step of exactly
 // one frame everywhere, seams included. The coded bytes are the capture's: -c
 // copy re-muxes and re-encodes nothing.
+//
+// # The switch (#557)
+//
+// An encoder that stops being HDR sends a new SPS and stops sending SEI 137 and
+// 144, and nothing else says the HDR records are withdrawn. So on the doors
+// that can carry it, the HDR channel is fed the HDR capture for
+// colourSwitchAfter seconds and the full-range one after it, joined by the same
+// concat demuxer (both are 25 fps HEVC, and the DTS steps one frame across the
+// join, measured with ffprobe). The SDR Configuration that opens at the join
+// must serve the full-range capture's colour and no mdcv or clli; before the
+// fix its init kept the HDR10 ones beside an SDR colr.
+//
+// Over UDP the new SPS arrives in band, and over eRTMP ffmpeg's FLV muxer
+// sends it in band too: it writes the sequence header at connect and never
+// again (developer-guide §6). CMAF-Ingest has no arm, because ffmpeg's dash
+// muxer posts one CMAF header for the life of the publish, so the door is never
+// told of the switch; internal/ingest's TestACMAFHeaderThatLeavesHDRWithdrawsTheHDRRecords
+// drives that door with the second header ffmpeg does not send.
 
 // colourReplaySeconds is how long each replayed file lasts. A cell is on air
 // for about fifteen seconds, and the margin is so that no feeder reaches the end
@@ -102,6 +120,14 @@ const colourReplaySeconds = 90
 // colourReplayMuxRate is hack/tsfeed/tsfeed.py's MUXRATE_BPS: tsfeed sends at
 // this rate whatever the file says, so the file is muxed at exactly it.
 const colourReplayMuxRate = 1_500_000
+
+// colourSwitchAfter is how many seconds of the HDR capture the switching
+// replay carries before the full-range one: past the time a cell takes to read
+// the HDR Configuration, so that read is of the epoch before the switch.
+const colourSwitchAfter = 36
+
+// colourSwitch is the files key of the switching replay.
+const colourSwitch = "hdr10-then-sdr"
 
 // colourChannel is one of hack/live/colour.cue.tmpl's channels: the capture it
 // is fed, and what the node must serve for it.
@@ -151,6 +177,10 @@ type colourDoor struct {
 	transport string
 	template  string
 	channels  []colourChannel
+
+	// switches is whether the HDR channel is fed the switching replay (the
+	// file comment's "The switch").
+	switches bool
 }
 
 // colourDoors is every arm. The two doors other than UDP carry the HDR capture
@@ -165,10 +195,20 @@ func colourDoors() []colourDoor {
 		return []colourChannel{channel}
 	}
 	return []colourDoor{
-		{transport: "udp", template: "colour", channels: colourChannels},
-		{transport: "ertmp", template: "rtmp-colour", channels: hdr10("v720")},
+		{transport: "udp", template: "colour", channels: colourChannels, switches: true},
+		{transport: "ertmp", template: "rtmp-colour", channels: hdr10("v720"), switches: true},
 		{transport: "cmaf-ingest", template: "cmaf-ingest-colour", channels: hdr10("stream0")},
 	}
+}
+
+// switchedColour is what the HDR channel must serve after the switch: the
+// full-range capture's colour, and no HDR records, on the HDR channel's name
+// and track.
+func switchedColour(hdr colourChannel) colourChannel {
+	sdr := colourChannels[1]
+	sdr.name, sdr.track, sdr.relay = hdr.name, hdr.track, hdr.relay
+	sdr.capture = sdr.capture + ", after " + hdr.capture
+	return sdr
 }
 
 // TestTheColourAnEncoderDescribedIsWhatTheNodeServes is #366's live half, and
@@ -184,6 +224,7 @@ func TestTheColourAnEncoderDescribedIsWhatTheNodeServes(t *testing.T) {
 	for _, channel := range colourChannels {
 		files[channel.name] = colourReplayFile(t, dir, channel)
 	}
+	files[colourSwitch] = colourSwitchFile(t, dir, colourChannels[0], colourChannels[1])
 
 	for _, door := range colourDoors() {
 		t.Run(door.transport, func(t *testing.T) {
@@ -224,7 +265,11 @@ func assertColourOverDoor(t *testing.T, door colourDoor, cell cellShape, sender 
 	}
 
 	for _, channel := range door.channels {
-		feed, marker := launchReplay(t, h, sender, door.transport, channel, files[channel.name])
+		file := files[channel.name]
+		if door.switches && channel.hdr {
+			file = files[colourSwitch]
+		}
+		feed, marker := launchReplay(t, h, sender, door.transport, channel, file)
 		// Owned before it is waited on, so a feeder that never says it is
 		// sending is still stopped with the harness.
 		if h.feed == nil {
@@ -247,10 +292,25 @@ func assertColourOverDoor(t *testing.T, door colourDoor, cell cellShape, sender 
 	for _, channel := range door.channels {
 		evidence[channel.name] = assertServedColour(t, h, channel)
 	}
+	// The switch, read the same way once the node serves it.
+	switched := 0
+	for _, channel := range door.channels {
+		if !door.switches || !channel.hdr {
+			continue
+		}
+		sdr := switchedColour(channel)
+		awaitTheSwitch(t, h, sdr)
+		evidence[channel.name+" after the switch"] = assertServedColour(t, h, sdr)
+		switched++
+	}
+	if door.switches && switched == 0 {
+		t.Fatalf("the %s arm switches and carries no HDR channel to switch", door.transport)
+	}
 	// One Configuration per channel, and it is the one served above: a door
 	// that opened a first epoch without the HDR records and a second with
 	// them would pass every check on the live edge's init and cost each
-	// player a discontinuity at the join.
+	// player a discontinuity at the join. A switched channel opens exactly one
+	// more, at the join.
 	opened := recordsOfType(timelineRecords(t, h), "configuration.opened")
 	for _, channel := range door.channels {
 		count := 0
@@ -259,8 +319,12 @@ func assertColourOverDoor(t *testing.T, door colourDoor, cell cellShape, sender 
 				count++
 			}
 		}
-		if count != 1 {
-			t.Errorf("%s over %s opened %d Configurations, want 1", channel.name, door.transport, count)
+		want := 1
+		if door.switches && channel.hdr {
+			want = 2
+		}
+		if count != want {
+			t.Errorf("%s over %s opened %d Configurations, want %d", channel.name, door.transport, count, want)
 		}
 	}
 	report := h.persistReport("colour-"+door.transport, evidence)
@@ -291,30 +355,112 @@ func (h *Harness) waitForDoor(transport string) {
 // comment for why it is not the capture looped.
 func colourReplayFile(t *testing.T, dir string, channel colourChannel) string {
 	t.Helper()
-	capture, err := filepath.Abs(filepath.Join("..", "demux", "testdata", channel.capture))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(capture); err != nil {
-		t.Fatalf("the capture is not where it should be: %v", err)
-	}
-	var list strings.Builder
+	var laps []string
 	for lap := 0; lap*channel.seconds < colourReplaySeconds; lap++ {
+		laps = append(laps, channel.capture)
+	}
+	return concatReplay(t, dir, channel.name, laps)
+}
+
+// colourSwitchFile is the switching replay: hdr's capture for
+// colourSwitchAfter seconds, then sdr's to colourReplaySeconds, one concat.
+func colourSwitchFile(t *testing.T, dir string, hdr, sdr colourChannel) string {
+	t.Helper()
+	var laps []string
+	for lap := 0; lap*hdr.seconds < colourSwitchAfter; lap++ {
+		laps = append(laps, hdr.capture)
+	}
+	for lap := 0; colourSwitchAfter+lap*sdr.seconds < colourReplaySeconds; lap++ {
+		laps = append(laps, sdr.capture)
+	}
+	return concatReplay(t, dir, colourSwitch, laps)
+}
+
+// concatReplay joins the committed captures laps names, in order, with the
+// concat demuxer and -c copy, at tsfeed's mux rate.
+func concatReplay(t *testing.T, dir, name string, laps []string) string {
+	t.Helper()
+	var list strings.Builder
+	for _, lap := range laps {
+		capture, err := filepath.Abs(filepath.Join("..", "demux", "testdata", lap))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(capture); err != nil {
+			t.Fatalf("the capture is not where it should be: %v", err)
+		}
 		fmt.Fprintf(&list, "file '%s'\n", capture)
 	}
-	listPath := filepath.Join(dir, channel.name+".concat")
+	listPath := filepath.Join(dir, name+".concat")
 	if err := os.WriteFile(listPath, []byte(list.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(dir, channel.name+".ts")
+	out := filepath.Join(dir, name+".ts")
 	command := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
 		"-f", "concat", "-safe", "0", "-i", listPath, "-map", "0", "-c", "copy",
 		"-f", "mpegts", "-muxrate", fmt.Sprint(colourReplayMuxRate), "-pcr_period", "20",
 		"-pat_period", "0.1", "-mpegts_flags", "+resend_headers", out)
 	if log, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("concatenating %s: %v\n%s", channel.capture, err, log)
+		t.Fatalf("concatenating %s: %v\n%s", name, err, log)
 	}
 	return out
+}
+
+// awaitTheSwitch waits for the node to serve the switched Configuration at
+// the live edge of both protocols: the MPD's last Period on the new codec
+// string, and the HLS media playlist's last EXT-X-MAP on that Period's init.
+// The full-range capture is Main and 360p where the HDR one is Main 10 and
+// 720p, so CODECS changes at the join; and the media playlist lists the new
+// init only with the new Configuration's first segment, which can trail the
+// MPD (measured: a read between the two fetched Configuration 1's init). The
+// wait is on the codec and the init's address, never on the colour, for
+// assertServedColour's reason: a wait on the colour would turn a kept mdcv into
+// a timeout.
+func awaitTheSwitch(t *testing.T, h *Harness, sdr colourChannel) {
+	t.Helper()
+	base := h.publicBase + "/channels/" + sdr.name
+	multivariantURI, mpdURI := base+"/hls/index.m3u8", base+"/dash/manifest.mpd"
+	h.WaitFor(time.Duration(colourSwitchAfter+30)*time.Second, sdr.name+": both live edges on the "+sdr.codecs+" init",
+		func() (bool, string, error) {
+			document, status, err := h.get(h.public, mpdURI)
+			if err != nil || status != 200 {
+				return false, fmt.Sprintf("mpd status=%d\n%s", status, document), err
+			}
+			var parsed servedMPD
+			if err := xml.Unmarshal(document, &parsed); err != nil || len(parsed.Periods) == 0 {
+				return false, "mpd not parsed yet\n" + string(document), nil
+			}
+			init := ""
+			for _, set := range parsed.Periods[len(parsed.Periods)-1].AdaptationSets {
+				for _, representation := range set.Representations {
+					if representation.Codecs == sdr.codecs {
+						init = mustURL(mpdURI).ResolveReference(mustURL(strings.ReplaceAll(
+							representation.Template.Initialization, "$RepresentationID$", representation.ID))).String()
+					}
+				}
+			}
+			if init == "" {
+				return false, "mpd not switched yet\n" + string(document), nil
+			}
+			multivariant, status, err := h.get(h.public, multivariantURI)
+			if err != nil || status != 200 {
+				return false, fmt.Sprintf("multivariant status=%d\n%s", status, multivariant), err
+			}
+			lines := strings.Split(string(multivariant), "\n")
+			variant := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "#EXT-X-STREAM-INF:") })
+			if variant < 0 || variant+1 >= len(lines) {
+				return false, "no variant yet\n" + string(multivariant), nil
+			}
+			mediaURI := mustURL(multivariantURI).ResolveReference(mustURL(strings.TrimSpace(lines[variant+1]))).String()
+			media, status, err := h.get(h.public, mediaURI)
+			if err != nil || status != 200 || !mapURI.Match(media) {
+				return false, fmt.Sprintf("media playlist status=%d\n%s", status, media), err
+			}
+			if edge := mustURL(mediaURI).ResolveReference(mustURL(lastMap(media))).String(); edge != init {
+				return false, fmt.Sprintf("the HLS live edge is on %s, the MPD's on %s\n%s", edge, init, media), nil
+			}
+			return true, "switched", nil
+		})
 }
 
 // replaySenderStatus is what a replay cell needs of a sender's tools, which is

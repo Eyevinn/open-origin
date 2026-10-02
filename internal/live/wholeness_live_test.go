@@ -228,7 +228,7 @@ func reanchorBoundaries(t *testing.T, records []timelineRecord) []reanchorBounda
 	t.Helper()
 	var boundaries []reanchorBoundary
 	var deadAir time.Time
-	for _, record := range records {
+	for _, record := range withoutFillerJoins(records) {
 		switch record.Type {
 		case "filler.opened":
 			deadAir = payloadInstant(t, record, "from")

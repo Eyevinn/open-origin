@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Eyevinn/hi264/pkg/decoder"
@@ -69,10 +70,13 @@ type Picture struct {
 //   - Skip-on-error with no retry: a failed decode marks *those bytes* tried and
 //     the same access unit is never decoded again.
 type Decoder struct {
-	cells   *Cells
-	budget  Budget
-	cadence time.Duration
-	clock   timing.Clock
+	cells *Cells
+	clock timing.Clock
+
+	// limits is the cadence and the budget, swapped whole by SetLimits when a
+	// reload changes the document's preview block (#534). JPEG loads it once, so
+	// a decode finishes on the budget it started with and never on half of each.
+	limits atomic.Pointer[limits]
 
 	// token is the single decode permit for the whole node. It is taken by the
 	// caller and released by the decoding goroutine, never the other way round:
@@ -101,6 +105,13 @@ type Decoder struct {
 	// poison IDR — is a property of the node rather than of a codec, and a seam
 	// per codec would be four places for one of them to be forgotten.
 	work func(*IDR, Budget) ([]byte, error)
+}
+
+// limits is what SetLimits swaps: the two knobs a document's preview block sets,
+// with the defaults already applied.
+type limits struct {
+	cadence time.Duration
+	budget  Budget
 }
 
 // attempt is one channel's cached answer and what it was decoded from.
@@ -174,17 +185,12 @@ func New(o Options) *Decoder {
 	if o.Clock == nil {
 		o.Clock = timing.SystemClock{}
 	}
-	if o.Cadence <= 0 {
-		o.Cadence = defaultCadence
-	}
-	return &Decoder{
-		cells:   o.Cells,
-		budget:  o.Budget.withDefaults(),
-		cadence: o.Cadence,
-		clock:   o.Clock,
-		token:   make(chan struct{}, 1),
-		state:   map[api.ChannelID]*attempt{},
-		work:    decodeByCodec,
+	d := &Decoder{
+		cells: o.Cells,
+		clock: o.Clock,
+		token: make(chan struct{}, 1),
+		state: map[api.ChannelID]*attempt{},
+		work:  decodeByCodec,
 		decodes: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: "fluxpackr",
 			Subsystem: "preview",
@@ -211,6 +217,30 @@ func New(o Options) *Decoder {
 			Buckets: []float64{10, 25, 50, 100, 250, 500, 1000, 2000},
 		}),
 	}
+	d.SetLimits(o.Cadence, o.Budget)
+	return d
+}
+
+// SetLimits replaces the cadence and the budget, with Options' defaults for zero
+// values, and is safe beside JPEG and Status. Every generation's install calls it
+// (#534), so a reload that changes the preview block applies it to the next
+// request. A decode already running finishes under the budget it started with,
+// and a picture already cached is judged against the new cadence from now on.
+func (d *Decoder) SetLimits(cadence time.Duration, budget Budget) {
+	if cadence <= 0 {
+		cadence = defaultCadence
+	}
+	d.limits.Store(&limits{cadence: cadence, budget: budget.withDefaults()})
+}
+
+// Forget drops a channel's cached answer, beside Cells.Forget for the same
+// channel (hub.Options.Forget, #572), so the table of answers is the size of the
+// channels the node runs rather than of every id it was ever asked for (#579). A
+// decode still running for it writes into an attempt nothing reads.
+func (d *Decoder) Forget(channel api.ChannelID) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.state, channel)
 }
 
 // Collectors are the series this decoder exports, for the registry
@@ -233,6 +263,7 @@ func (d *Decoder) Collectors() []prometheus.Collector {
 // with one exception: a cancellation belongs to the caller that cancelled and is
 // neither counted nor cached (errCancelled).
 func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, error) {
+	current := d.limits.Load()
 	d.mu.Lock()
 	state := d.state[channel]
 	if state == nil {
@@ -240,7 +271,7 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 		d.state[channel] = state
 	}
 
-	if state.have && d.clock.Since(state.answered) < d.cadence {
+	if state.have && d.clock.Since(state.answered) < current.cadence {
 		picture, err := state.picture, state.err
 		d.mu.Unlock()
 		return picture, err
@@ -271,7 +302,7 @@ func (d *Decoder) JPEG(ctx context.Context, channel api.ChannelID) (Picture, err
 	state.tried = latest.Seq
 	d.mu.Unlock()
 
-	image, err := d.decode(ctx, latest)
+	image, err := d.decode(ctx, latest, current.budget)
 	if errors.Is(err, errCancelled) {
 		// Neither cached nor counted, and the cadence window is not refreshed
 		// either: see errCancelled. The next caller asks the same question of
@@ -317,7 +348,7 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 
 	// The cached answer first, for the reason JPEG checks it first: inside the
 	// cadence window it *is* the answer, including when it is a failure.
-	if state := d.state[channel]; state != nil && state.have && d.clock.Since(state.answered) < d.cadence {
+	if state := d.state[channel]; state != nil && state.have && d.clock.Since(state.answered) < d.limits.Load().cadence {
 		return state.err
 	}
 	latest := d.cells.Latest(channel)
@@ -351,7 +382,7 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 // previews stop until the first finishes, with the budget counter saying so, and
 // never that a stuck decode is multiplied by every request behind it. Nothing in
 // the media path is touched either way.
-func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
+func (d *Decoder) decode(ctx context.Context, latest *IDR, budget Budget) ([]byte, error) {
 	// Before the permit, not behind it. A codec with no in-process decoder is a
 	// standing answer, and standing answers must not queue behind the node's one
 	// decode slot on every cadence tick of every AV1 channel.
@@ -359,7 +390,7 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
 		return nil, d.fail(err)
 	}
 
-	deadline := time.NewTimer(d.budget.Deadline)
+	deadline := time.NewTimer(budget.Deadline)
 	defer deadline.Stop()
 
 	select {
@@ -368,7 +399,7 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
 		return nil, cancelled("waiting for the node's decode permit")
 	case <-deadline.C:
 		return nil, d.fail(failed(ReasonBudget,
-			"another decode held the node's single decode permit for the whole %s budget", d.budget.Deadline))
+			"another decode held the node's single decode permit for the whole %s budget", budget.Deadline))
 	}
 
 	done := make(chan outcome, 1)
@@ -393,7 +424,7 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
 		}()
 
 		started := time.Now()
-		image, err := d.work(latest, d.budget)
+		image, err := d.work(latest, budget)
 		d.duration.Observe(float64(time.Since(started)) / float64(time.Millisecond))
 		// Buffered, so this send cannot block even when the caller gave up on
 		// the deadline and stopped listening. An unbuffered channel here would
@@ -411,7 +442,7 @@ func (d *Decoder) decode(ctx context.Context, latest *IDR) ([]byte, error) {
 		return nil, cancelled("while the decode ran")
 	case <-deadline.C:
 		return nil, d.fail(failed(ReasonBudget,
-			"the decode did not finish inside the %s budget", d.budget.Deadline))
+			"the decode did not finish inside the %s budget", budget.Deadline))
 	}
 }
 

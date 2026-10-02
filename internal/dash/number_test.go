@@ -284,6 +284,44 @@ func TestATrackWhoseCodecIsNotPackagedIsRefusedByName(t *testing.T) {
 	}
 }
 
+// TestTheSmallestAcceptedDStatesItsStartNumberToTheEndOfTheHorizon (#567): the
+// loader refuses a segmentDuration below 1 s because @startNumber is 32 bits,
+// and on a 1 s grid a second Configuration that takes over at the last
+// position 32 bits can state, 2106-02-07T06:28:15Z, still renders manifest.mpd.
+// One position later is past the horizon and refused by name, so the floor and
+// this guard meet exactly.
+func TestTheSmallestAcceptedDStatesItsStartNumberToTheEndOfTheHorizon(t *testing.T) {
+	const last = int64(1<<32 - 1)
+	for _, c := range []struct {
+		handover int64
+		renders  bool
+	}{{last, true}, {last + 1, false}} {
+		opened := time.Unix(c.handover, 0).UTC()
+		in := input(opened.Add(10 * time.Second))
+		in.Grid.SegmentDuration = in.Grid.Timescale
+		first := in.Events[0].(api.ConfigurationOpened)
+		first.Grid = in.Grid
+		second := first
+		second.ConfigID, second.Opened = 8, opened
+		in.Events = []api.TimelineEvent{first, in.Events[1], second,
+			api.IntervalOpened{ConfigID: 8, IntervalID: 1, Anchor: api.TimingAnchor{PTS: 0, At: opened}, Opened: opened}}
+
+		body, _, err := renderNumber(in)
+		if !c.renders {
+			if err == nil || !strings.Contains(err.Error(), "@startNumber cannot state in 32 bits") {
+				t.Errorf("a handover at position %d rendered, or was refused for another reason: %v", c.handover, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("a handover at %s on a 1 s grid did not render: %v", opened.Format(time.RFC3339), err)
+		}
+		if want := `startNumber="4294967295"`; !strings.Contains(string(body), want) {
+			t.Errorf("manifest.mpd does not state %s:\n%s", want, body)
+		}
+	}
+}
+
 // --- fixtures -------------------------------------------------------------
 
 // input is one Configuration's ManifestInput. The ConfigID is 7 rather than 1 so

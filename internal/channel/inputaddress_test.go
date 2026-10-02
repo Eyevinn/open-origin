@@ -216,7 +216,7 @@ channels: news: {
 	anchorSource: "cmaf-ingest-tfdt"
 	frameRate:    "25"
 	inputs: contribution: {
-		address: {transport: "srt", mode: "listener", streamid: "news/hi"}
+		address: {transport: "srt", mode: "listener", streamid: "news/contribution"}
 		tracks: [
 			{name: "v720", kind: "video", bandwidth: 3_000_000, resolution: "1280x720"},
 			{name: "a-main", kind: "audio", bandwidth: 128_000, channels: 2},

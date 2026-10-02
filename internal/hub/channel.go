@@ -140,9 +140,10 @@ type Channel struct {
 	inputs []InputDescription
 
 	mu sync.Mutex
-	// cfg is under the mutex because Update replaces it while State reads it.
-	// The pipeline does not read it: everything a running stage needed was
-	// resolved at construction, which is exactly why only the fields in
+	// cfg is under the mutex because Update replaces it while State reads it,
+	// and while runOnce reads it to build each chain, a supervised rebuild's
+	// included (#574). A running stage does not read it: everything it needed
+	// was resolved at construction, which is exactly why only the fields in
 	// config.LiveFields may arrive through Update.
 	cfg           config.ChannelConfig
 	lifecycle     Lifecycle
@@ -292,10 +293,10 @@ func (c *Channel) Stop(ctx context.Context) error { return c.stop(ctx, true) }
 // the position for: a removed channel has no successor, and a rebuild is a
 // reconfiguration one level up — the same argument Sink.closeForReconfigure
 // makes, where holding the old position open would delay the new Configuration
-// by up to a segment. The cost of getting this wrong is not one segment but N of
-// them: Reconcile stops channels one after another inside the single drain
-// budget the node has, so a SIGHUP editing many channels would spend a segment
-// duration on each and then fail the rest of them by deadline.
+// by up to a segment. Reconcile stops its channels in parallel inside the one
+// drain budget a reapply has, so a boundary wait here would hold every rebuilt
+// channel of a SIGHUP back by up to a segment duration, and fail by deadline any
+// channel whose segment is longer than that budget.
 func (c *Channel) StopAtOnce(ctx context.Context) error { return c.stop(ctx, false) }
 
 // stop is both, and the flag is which request it raises first. Either way the

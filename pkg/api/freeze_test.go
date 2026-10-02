@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -27,9 +28,10 @@ import (
 // checked.
 
 const (
-	stabilityMarker = "Stability:"
-	frozenValue     = "frozen"
-	tracedBy        = "Designed against:"
+	stabilityMarker  = "Stability:"
+	frozenValue      = "frozen"
+	provisionalValue = "provisional"
+	tracedBy         = "Designed against:"
 )
 
 // requirementID matches a corpus requirement ID — OUT-4, MEDIA-1, NFR-11 — and
@@ -66,11 +68,13 @@ func TestTheFreezeRuleRejectsEachWayOfBreakingIt(t *testing.T) {
 		want    string
 	}{
 		{"compliant", ""},
+		{"provisional", ""},
 		{"undocumented", `Undocumented has no doc comment`},
 		{"no-stability", `Unmarked does not declare "Stability:"`},
 		{"unknown-stability", `Experimental declares Stability: experimental`},
 		{"frozen-without-trace", `Frozen has no "Designed against:"`},
 		{"frozen-traced-only-by-adr", `Frozen names no requirement ID under "Designed against:"`},
+		{"provisional-without-trace", `Provisional has no "Designed against:"`},
 	}
 
 	for _, c := range cases {
@@ -116,6 +120,62 @@ func TestTheFrozenSignaturesArePinned(t *testing.T) {
 		t.Error("a frozen pkg/api signature changed, which is a breaking change to the contract set (NFR-11).\n" +
 			"If it is not deliberate, undo it. If it is, regenerate the pin and commit it with the change:\n" +
 			"  make golden PKG=./pkg/api RUN=TestTheFrozenSignaturesArePinned")
+	}
+}
+
+// TestAProvisionalTypeIsOutsideThePin holds the other half of the provisional
+// rule: a provisional type may change without regenerating the pin, so it must
+// not be in it. The fixture's frozen type is checked too, or an empty pin would
+// pass.
+func TestAProvisionalTypeIsOutsideThePin(t *testing.T) {
+	pin, err := frozenSignatures(filepath.Join("testdata", "provisional"))
+	if err != nil {
+		t.Fatalf("rendering the fixture's frozen signatures: %v", err)
+	}
+	if !strings.Contains(string(pin), "type Frozen struct") {
+		t.Errorf("the fixture's frozen type is not pinned:\n%s", pin)
+	}
+	if strings.Contains(string(pin), "Provisional") {
+		t.Errorf("a provisional type is pinned, so changing it would fail TestTheFrozenSignaturesArePinned:\n%s", pin)
+	}
+}
+
+// TestTheFreezePageCountsOnlyFrozenTypes runs gen.go over the same fixture: a
+// provisional type is listed in a section of its own, and neither the frozen
+// total, the frozen tables nor the load coverage names it.
+func TestTheFreezePageCountsOnlyFrozenTypes(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "interface-freeze.md")
+	cmd := exec.Command("go", "run", "gen.go", "-dir", filepath.Join("testdata", "provisional"), "-out", out)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go run gen.go: %v\n%s", err, output)
+	}
+	page, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("reading the generated page: %v", err)
+	}
+
+	if !strings.Contains(string(page), "**1 frozen · 1 provisional**") {
+		t.Errorf("the page does not count the fixture's frozen and provisional types apart:\n%s", page)
+	}
+	sections := map[string]string{}
+	for _, section := range strings.Split(string(page), "\n## ")[1:] {
+		heading, body, _ := strings.Cut(section, "\n")
+		sections[heading] = body
+	}
+	if !strings.Contains(sections["Provisional types"], "[`Provisional`]") {
+		t.Errorf("the provisional type is not listed under \"Provisional types\":\n%s", page)
+	}
+	if !strings.Contains(sections["Frozen values"], "[`Frozen`]") {
+		t.Errorf("the fixture's frozen type is not under \"Frozen values\", so the test proves nothing:\n%s", page)
+	}
+	for _, heading := range []string{"Frozen seams", "Frozen values", "Downstream load coverage"} {
+		body, ok := sections[heading]
+		if !ok {
+			t.Errorf("the page has no %q section", heading)
+		}
+		if strings.Contains(body, "`Provisional`") {
+			t.Errorf("%q lists the provisional type:\n%s", heading, body)
+		}
 	}
 }
 
@@ -250,7 +310,9 @@ func fieldTypes(list *ast.FieldList) string {
 	return strings.Join(parts, ", ")
 }
 
-// isFrozen reports whether a doc comment declares Stability: frozen.
+// isFrozen reports whether a doc comment declares Stability: frozen. A
+// provisional type is not, so it is outside the pin and may change without
+// regenerating it.
 func isFrozen(doc string) bool {
 	declared, ok := sectionAfter(doc, stabilityMarker)
 	return ok && strings.Fields(declared)[0] == frozenValue
@@ -332,7 +394,7 @@ func stabilityViolations(dir string) ([]string, error) {
 func checkStability(name, doc string) string {
 	if strings.TrimSpace(doc) == "" {
 		return fmt.Sprintf("exported type %s has no doc comment, so it declares no stability;\n"+
-			"  every type in pkg/api is frozen, with a %q trace", name, tracedBy)
+			"  every type in pkg/api is frozen or provisional, with a %q trace", name, tracedBy)
 	}
 
 	declared, ok := sectionAfter(doc, stabilityMarker)
@@ -341,24 +403,24 @@ func checkStability(name, doc string) string {
 			"  add \"Stability: frozen\" to its doc comment (NFR-11)", name, stabilityMarker)
 	}
 
-	switch strings.Fields(declared)[0] {
-	case frozenValue:
+	switch value := strings.Fields(declared)[0]; value {
+	case frozenValue, provisionalValue:
 		trace, ok := sectionAfter(doc, tracedBy)
 		if !ok {
-			return fmt.Sprintf("frozen type %s has no %q paragraph;\n"+
-				"  a frozen type records which downstream requirements its shape was tested against",
-				name, tracedBy)
+			return fmt.Sprintf("%s type %s has no %q paragraph;\n"+
+				"  a %s type records which downstream requirements its shape was tested against",
+				value, name, tracedBy, value)
 		}
 		if !namesRequirement(trace) {
-			return fmt.Sprintf("frozen type %s names no requirement ID under %q;\n"+
+			return fmt.Sprintf("%s type %s names no requirement ID under %q;\n"+
 				"  cite the loads it was designed against (OUT-4, MEDIA-1, ARC-1, ...); ADR references alone\n"+
 				"  say which decision produced it, not which load it survives",
-				name, tracedBy)
+				value, name, tracedBy)
 		}
 	default:
 		return fmt.Sprintf("exported type %s declares Stability: %s;\n"+
-			"  the only value is %q — a type whose shape is still moving does not belong in pkg/api",
-			name, strings.Fields(declared)[0], frozenValue)
+			"  the values are %q and %q, the second for a type a later milestone may still reshape (NFR-11)",
+			name, value, frozenValue, provisionalValue)
 	}
 	return ""
 }

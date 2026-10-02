@@ -381,3 +381,75 @@ func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
 		t.Errorf("fragment 1 was posted %v after its last sample ends", late)
 	}
 }
+
+// A retimed video track is the same stream counted in other ticks (#551's lane):
+// the header's mdhd, every tfdt and every duration scale exactly, and a track
+// whose values do not convert exactly is refused rather than rounded.
+func TestRetimingTheVideoTrackScalesEveryTimestampExactly(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	for _, track := range tracks {
+		retimed, err := retime(track, 12800)
+		if !isVideo(track.Init) {
+			// 1024-sample AAC frames at 48 kHz are 273.07 ticks of 12800.
+			if err == nil {
+				t.Errorf("track %s converted into 12800 without a residue", track.Name)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("retiming %s: %v", track.Name, err)
+		}
+		if got, _ := initTimescale(retimed.Init); got != 12800 || retimed.Timescale != 12800 {
+			t.Errorf("the retimed header declares %d (track says %d), want 12800", got, retimed.Timescale)
+		}
+		if want := track.Duration * 12800 / 90000; retimed.Duration != want {
+			t.Errorf("the retimed fixture spans %d ticks, want %d", retimed.Duration, want)
+		}
+		for i := range track.Fragments {
+			before, _ := decodeTime(track.Fragments[i])
+			after, _ := decodeTime(retimed.Fragments[i])
+			spanBefore, _ := fragmentDuration(track.Fragments[i])
+			spanAfter, _ := fragmentDuration(retimed.Fragments[i])
+			if after != before*12800/90000 || spanAfter != spanBefore*12800/90000 {
+				t.Errorf("fragment %d: tfdt %d->%d and span %d->%d, want both scaled by 12800/90000",
+					i, before, after, spanBefore, spanAfter)
+			}
+		}
+	}
+}
+
+// A padded fragment is larger by exactly the padding and still ends in its
+// mdat, whose declared size covers it.
+func TestPaddingAFragmentGrowsItsMdatAndNothingElse(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	body := tracks[0].Fragments[0]
+	padded, err := padMdat(body, 1<<20)
+	if err != nil {
+		t.Fatalf("padding a fixture fragment: %v", err)
+	}
+	if len(padded) != len(body)+1<<20 {
+		t.Errorf("the padded fragment is %d bytes, want %d", len(padded), len(body)+1<<20)
+	}
+	at := bytes.Index(body, []byte("mdat")) - 4
+	if got, want := binary.BigEndian.Uint32(padded[at:]), binary.BigEndian.Uint32(body[at:])+1<<20; got != want {
+		t.Errorf("the padded mdat declares %d bytes, want %d", got, want)
+	}
+	if before, after := mustDecodeTime(t, body), mustDecodeTime(t, padded); before != after {
+		t.Errorf("padding moved the tfdt from %d to %d", before, after)
+	}
+}
+
+func mustDecodeTime(t *testing.T, body []byte) uint64 {
+	t.Helper()
+	at, err := decodeTime(body)
+	if err != nil {
+		t.Fatalf("decoding a fragment: %v", err)
+	}
+	return at
+}
