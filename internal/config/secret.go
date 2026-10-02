@@ -27,9 +27,9 @@ import (
 // internal/ingest as a []byte with no idea where it came from, and a log line
 // there cannot name a reference it does not hold.
 //
-// Migrating the two existing callers is deliberately not part of this: they
-// work, their error wording is their own package's, and one of the two files is
-// shared with a task still in flight.
+// internal/output's copy has since been folded into this one (#458), so one
+// private copy remains: internal/monitor/auth.go's resolveSecret, which differs
+// from this by refusing an empty token.
 
 // ResolveSecret reads the value a reference points at, or reports why it could
 // not without quoting anything it read.

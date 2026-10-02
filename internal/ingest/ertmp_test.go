@@ -191,6 +191,10 @@ type ertmpRigOptions struct {
 	// wrap, if set, wraps the door's listener, so a test can see what the door
 	// does to the connections it accepts.
 	wrap func(net.Listener) net.Listener
+
+	// owner is the context the rig registers its route under, and the test's
+	// own when nil. A test about a restarted channel hands it one it can end.
+	owner context.Context
 }
 
 func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
@@ -278,7 +282,15 @@ func newERTMPRigWith(t *testing.T, o ertmpRigOptions) *ertmpRig {
 	if !o.packageRoutes {
 		// The route the branch would register on its first dial, registered
 		// here so a test can wait on it without starting the branch.
-		rig.route = router.await(t.Context(), b)
+		owner := o.owner
+		if owner == nil {
+			owner = t.Context()
+		}
+		route, err := router.await(owner, b)
+		if err != nil {
+			t.Fatalf("registering the rig's route: %v", err)
+		}
+		rig.route = route
 	}
 	return rig
 }
@@ -1590,33 +1602,7 @@ func TestAPublisherWhoseAudioConfigTheReaderRefusesIsCountedAndNeverRouted(t *te
 		{ID: audioTrack, Kind: demux.KindAudio},
 	})
 
-	go func() {
-		target, err := url.Parse("rtmp://" + rig.listener.Addr().String() + "/live#the-key")
-		if err != nil {
-			return
-		}
-		client := &gortmplib.Client{URL: target, Publish: true}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := client.Initialize(ctx); err != nil {
-			return
-		}
-		defer client.Close()
-
-		audio := &gortmplib.Track{Codec: &codecs.MPEG4Audio{Config: ertmpUncarriableASC()}}
-		writer := &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{audio}}
-		if err := writer.Initialize(); err != nil {
-			return
-		}
-		// Four seconds of frames, which is twice gortmplib's analyze period, so
-		// the reader reaches its tracks and the gate runs at all.
-		for frame := 0; frame < 200; frame++ {
-			at := time.Duration(frame) * 20 * time.Millisecond
-			if err := writer.WriteMPEG4Audio(audio, at, bytes.Repeat([]byte{0x21}, 16)); err != nil {
-				return
-			}
-		}
-	}()
+	go publishERTMPAudio(rig.listener.Addr(), ertmpUncarriableASC())
 
 	// The dial is what runs the gate, and it fails: no session, so no producer
 	// and no callback.
@@ -1630,6 +1616,40 @@ func TestAPublisherWhoseAudioConfigTheReaderRefusesIsCountedAndNeverRouted(t *te
 	}
 
 	waitForERTMPRefusal(t, rig, "ertmp/"+RefusedInitUnpackageable)
+}
+
+// publishERTMPAudio publishes one AAC track under config to the rig's routing
+// pair, for four seconds of frames: twice gortmplib's analyze period, so the
+// reader reaches its tracks and the gate runs at all. A nil config publishes no
+// track and leaves as soon as the publish is accepted. Every failure is the
+// ordinary end, since the door is expected to refuse what this sends.
+func publishERTMPAudio(addr net.Addr, config *mpeg4audio.AudioSpecificConfig) {
+	target, err := url.Parse("rtmp://" + addr.String() + "/live#the-key")
+	if err != nil {
+		return
+	}
+	client := &gortmplib.Client{URL: target, Publish: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := client.Initialize(ctx); err != nil {
+		return
+	}
+	defer client.Close()
+	if config == nil {
+		return
+	}
+
+	audio := &gortmplib.Track{Codec: &codecs.MPEG4Audio{Config: config}}
+	writer := &gortmplib.Writer{Conn: client, Tracks: []*gortmplib.Track{audio}}
+	if err := writer.Initialize(); err != nil {
+		return
+	}
+	for frame := 0; frame < 200; frame++ {
+		at := time.Duration(frame) * 20 * time.Millisecond
+		if err := writer.WriteMPEG4Audio(audio, at, bytes.Repeat([]byte{0x21}, 16)); err != nil {
+			return
+		}
+	}
 }
 
 // publishERTMPUntil publishes video frames to the door until done closes or a

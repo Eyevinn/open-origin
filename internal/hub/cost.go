@@ -2,6 +2,7 @@ package hub
 
 import (
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 )
 
 // The cost model (OPS-1). Admission used to count channels, and a count says
@@ -283,6 +284,25 @@ func weightForTrack(track config.Track) int {
 	}
 }
 
+// inputWeights is the per-input term by transport, keyed by the spelling
+// internal/ingest registers each reader under.
+//
+// The keys are ingest's constants and not literals because a literal was wrong
+// here once: this table said "rtmp" for a transport spelled "ertmp", so every
+// eRTMP input fell through to the UDP weight, and nothing noticed because the
+// two weights happen to be equal (#457). The import adds nothing to what this
+// package links — internal/config already imports internal/ingest for its
+// transport registry — and it is a spelling, not a stage: nothing here learns
+// what a reader does. TestEveryImplementedTransportHasItsOwnWeight holds the
+// keys to the registry in both directions.
+var inputWeights = map[string]int{
+	ingest.TransportUDP:        weightInputUDP,
+	ingest.TransportRTP:        weightInputRTP,
+	ingest.TransportSRT:        weightInputSRT,
+	ingest.TransportERTMP:      weightInputRTMP,
+	ingest.TransportCMAFIngest: weightInputCMAFIngest,
+}
+
 // weightForTransport prices one input's framing.
 //
 // The default is the UDP weight rather than zero, for the reason
@@ -290,18 +310,10 @@ func weightForTrack(track config.Track) int {
 // something, because the alternative is a node that admits an unbounded number
 // of them.
 func weightForTransport(transport string) int {
-	switch transport {
-	case "rtp":
-		return weightInputRTP
-	case "srt":
-		return weightInputSRT
-	case "rtmp":
-		return weightInputRTMP
-	case "cmaf-ingest":
-		return weightInputCMAFIngest
-	default:
-		return weightInputUDP
+	if weight, known := inputWeights[transport]; known {
+		return weight
 	}
+	return weightInputUDP
 }
 
 // Occupancy is how much of the node's two budgets a set of channel states is

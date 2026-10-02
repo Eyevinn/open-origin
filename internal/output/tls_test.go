@@ -239,6 +239,38 @@ func TestAStaticListenerTakesItsKeyFromEitherBranchOfASecretRef(t *testing.T) {
 	}
 }
 
+// TestAStaticListenerBindsAKeyFileThatEndsInBlankLines pins what the key read
+// does to a file's trailing whitespace. The key is read by config.ResolveSecret,
+// which trims it (#458); a PEM decode never needed it, and a secret mount that
+// appends newlines must still bind.
+func TestAStaticListenerBindsAKeyFileThatEndsInBlankLines(t *testing.T) {
+	termination, roots := staticTermination(t)
+
+	key, err := os.ReadFile(termination.KeyRef.File)
+	if err != nil {
+		t.Fatalf("reading the generated key back: %v", err)
+	}
+	if !strings.HasSuffix(string(key), "-----\n") {
+		t.Fatalf("the generated key does not end in a newline, so this test would not exercise the trim")
+	}
+	if err := os.WriteFile(termination.KeyRef.File, append(key, "\n\r\n \t\n"...), 0o600); err != nil {
+		t.Fatalf("rewriting the key: %v", err)
+	}
+
+	cfg := loopback(t)
+	cfg.Public.TLS = termination
+	listeners := startWith(t, cfg)
+
+	resp, err := httpsClient(roots).Get("https://" + listeners.PublicAddr() + "/readyz")
+	if err != nil {
+		t.Fatalf("GET over TLS with a key file ending in blank lines: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /readyz = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+}
+
 // TestAnUnreadableCertificateFailsTheBindAndHoldsNoPort is the failure the wrap
 // introduced. bind takes the port before it loads the certificate, so a
 // certificate this process cannot read has to release it again — a failed start

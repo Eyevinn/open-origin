@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -62,7 +63,7 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 		},
 		{
 			name: "eRTMP",
-			cfg:  channelOf(input("rtmp")),
+			cfg:  channelOf(input(ingest.TransportERTMP)),
 			want: weightChannelBase + weightInputRTMP,
 		},
 		{
@@ -144,6 +145,31 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 				t.Errorf("Weigh = %d, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+// TestEveryImplementedTransportHasItsOwnWeight holds inputWeights to the
+// transport registry in both directions, because the table above cannot: the
+// eRTMP and UDP weights are both 1, so an eRTMP input that fell through to the
+// default would be priced right by accident and every Weigh case would pass
+// (#457). The registry is what the loader admits a transport against, so it is
+// the set of transports a validated document can price.
+//
+// An implemented transport with no row is priced as UDP silently, which is the
+// defect; a row with no implemented transport is a key no document can reach,
+// which is how the defect looked from this side — a "rtmp" row beside an
+// "ertmp" reader.
+func TestEveryImplementedTransportHasItsOwnWeight(t *testing.T) {
+	implemented := ingest.ImplementedTransports()
+	for _, transport := range implemented {
+		if _, priced := inputWeights[transport]; !priced {
+			t.Errorf("transport %q is implemented and has no row in inputWeights, so it is priced as UDP", transport)
+		}
+	}
+	for transport := range inputWeights {
+		if !ingest.Implemented(transport) {
+			t.Errorf("inputWeights prices %q, which no reader registers (implemented: %v)", transport, implemented)
+		}
 	}
 }
 

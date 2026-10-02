@@ -806,17 +806,24 @@ func init() { register(TransportSRT, newSRTSource) }
 // A package-level handle, and it is the shape of the problem rather than a
 // convenience. Both things in it are **node-level**: the door is bound by the
 // composition root and outlives and predates every channel routed through it,
-// and a passphrase is a #SecretRef resolved once at bind by the one component
+// and each input's passphrase is a #SecretRef resolved by the one component
 // that may read the filesystem and the environment. CompositeOptions is per
 // channel and is built by internal/channel, which would have to grow two fields
 // and carry them for a transport it otherwise knows nothing about — so a branch
 // finds these the same way it finds its transport constructor: through a table
 // this package owns.
 //
+// The composition root installs it at bind, and around every generation it
+// applies: before that generation's reconcile with the running inputs' keys
+// and the next generation's together, and after it with the next's alone. The
+// door, and the door's own key, are fixed at bind; only each input's passphrase
+// is re-resolved.
+//
 // An atomic pointer rather than a variable with a mutex because it is written
-// once, at startup, before any channel is admitted, and read by every SRT branch
-// from its own goroutine. There is no operation that reads and writes it
-// together.
+// by the composition root and read by every SRT branch and by the door from
+// their own goroutines. Each write swaps in a whole new value, so a reader sees
+// one whole value or the next and never a mix. There is no operation that reads
+// and writes it together.
 var theSRT atomic.Pointer[SRTSettings]
 
 // SRTSettings is everything the composition root resolves for SRT.
@@ -842,8 +849,7 @@ type SRTSettings struct {
 // them, and returns what was installed before — so a caller can put it back,
 // which is what a test that installs one needs.
 //
-// Called once, by the composition root, after the door has bound and before any
-// channel is admitted.
+// Called by the composition root; theSRT says when.
 func InstallSRT(settings *SRTSettings) *SRTSettings { return theSRT.Swap(settings) }
 
 func srtDoor() *SRTDoor {
@@ -1194,14 +1200,46 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 		return
 	}
 
+	// The registration lookup returned may have been dropped since: the lock was
+	// released for Accept, and a channel stopping in between deletes its route
+	// and drains a slot that is still empty (register's AfterFunc). A send after
+	// that lands in a slot nobody will ever read, and leaks the connection and
+	// its hold for good (#454). So the "still current" check and the send are
+	// made under the lock that deregistration takes before it drains: either the
+	// send is first and the drain closes it, or the route is gone and this does.
+	// The send never blocks, so holding the lock across it costs nothing.
 	d.mu.Lock()
-	registration.live = held
+	current := d.routes[route] == registration
+	routed := false
+	var cause error
+	if current {
+		registration.live = held
+		select {
+		case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held,
+			header: d.options.ReadHeaderTimeout, read: d.options.ReadTimeout}:
+			routed = true
+		default:
+		}
+	} else {
+		// What lookup would have said a moment later, asked under the same
+		// lock lookup asks it under: a channel that stopped is `stopped`, and
+		// one a reload removed is `channel`, `input` or `transport`.
+		reason, cause = d.undeclared(route)
+	}
 	d.mu.Unlock()
-	select {
-	case registration.arriving <- srtConnection{conn: conn, peer: peer, held: held,
-		header: d.options.ReadHeaderTimeout, read: d.options.ReadTimeout}:
+
+	switch {
+	case routed:
 		d.log.Info("an srt connection was routed to an input",
 			"peer", peer, "route", route.String(), "encrypted", request.IsEncrypted())
+	case !current:
+		// Refused under lookup's own reason. It is closed rather than
+		// rejected, because the handshake was already answered.
+		_ = conn.Close()
+		held.Close()
+		d.count(reason)
+		d.once(reason, "an srt connection was refused: its route went away while it was being admitted",
+			"peer", peer, "route", route.String(), "reason", reason, "error", cause)
 	default:
 		// A connection already queued for this input. lookup refuses while
 		// the queued one holds the route, so this is the non-blocking send's

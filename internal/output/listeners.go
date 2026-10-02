@@ -428,7 +428,9 @@ func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
 	if err != nil {
 		return nil, nil, fmt.Errorf("output: reading the %s listener's certificate: %w", name, err)
 	}
-	keyPEM, err := readSecret(*cfg.KeyRef)
+	// Read once, here, at bind — never per connection. ResolveSecret trims a
+	// file's trailing whitespace, which a PEM decode ignores anyway.
+	keyPEM, err := config.ResolveSecret(*cfg.KeyRef)
 	if err != nil {
 		return nil, nil, fmt.Errorf("output: reading the %s listener's private key: %w", name, err)
 	}
@@ -448,29 +450,6 @@ func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
 		MinVersion:   tls.VersionTLS12,
 		NextProtos:   []string{"h2", "http/1.1"},
 	}, nil, nil
-}
-
-// readSecret resolves a config.SecretRef to the bytes it points at. A key is
-// read once, here, at bind — never per connection — and no error it returns
-// carries the value, only the reference.
-func readSecret(ref config.SecretRef) ([]byte, error) {
-	switch {
-	case ref.Env != "":
-		value, ok := os.LookupEnv(ref.Env)
-		if !ok {
-			return nil, fmt.Errorf("the reference %s names a variable this process's environment does not set", ref)
-		}
-		return []byte(value), nil
-	case ref.File != "":
-		raw, err := os.ReadFile(ref.File)
-		if err != nil {
-			// err carries the path, which is the reference; it cannot carry the
-			// contents, which is the secret.
-			return nil, fmt.Errorf("reading %s: %w", ref, err)
-		}
-		return raw, nil
-	}
-	return nil, fmt.Errorf("the reference is %s; config.Load should have refused this", ref)
 }
 
 // PublicAddr and ControlAddr report the addresses actually bound, which is not

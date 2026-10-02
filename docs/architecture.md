@@ -303,7 +303,7 @@ flowchart TB
   ingest --> demux & loss
   monitor --> hub & config & preview
   output --> monitor & packager & config
-  hub --> config
+  hub --> config & ingest
   dash & hls & config & monitor & output --> iframe
   channel & hub & ingest & dash & hls & packager & output & monitor & preview & slate & config --> timing
   dash & hls & packager & output & preview & slate & paramsets --> api
@@ -315,7 +315,7 @@ flowchart TB
 | `cmd/fluxpackr` | composition root: constructs the clock, stores, listeners, doors, hub; signal loop | channel, config, hub, ingest, monitor, output, preview, store, timeline, timing, api; dash and hls by blank import | `cmd/fluxpackr/main.go`, `serve.go` |
 | `pkg/api` | the contract set: 50 frozen types, the only surface an external adapter compiles against | none | `pkg/api/doc.go`, `pkg/api/freeze_test.go`, `docs/internal/interface-freeze.md` |
 | `internal/channel` | Generation | config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, slate, timing, api | `internal/channel/` |
-| `internal/hub` | Supervision | config, timing, api | `internal/hub/` |
+| `internal/hub` | Supervision | config, ingest, timing, api | `internal/hub/` |
 | `internal/ingest` | Ingest — four transports, the producer seam, the merge, redundancy, the door limiter | demux, loss, paramsets, timing, api | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `seam.go`, `composite.go`, `redundancy.go`, `limits.go`, `registry.go` |
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
 | `internal/demux` | Demux | api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |

@@ -884,6 +884,143 @@ func TestAChannelStoppingRemovesItsRouteAndLeavesEveryOtherChannelConnected(t *t
 	waitForRefusal(t, rig.report, RefusedRepublish)
 }
 
+// stoppingRequest is a real gosrt request whose Accept is followed, before admit
+// sees the connection, by the channel stopping: the window between lookup and
+// the send, which no dial can be timed to hit.
+type stoppingRequest struct {
+	srt.ConnRequest
+	stop func()
+}
+
+func (r stoppingRequest) Accept() (srt.Conn, error) {
+	conn, err := r.ConnRequest.Accept()
+	r.stop()
+	return conn, err
+}
+
+// TestAConnectionAdmittedWhileItsChannelStopsIsClosedAndReturnsItsSlot is #454:
+// admit found the route registered, released the lock to accept, and the channel
+// stopped in between — its deregistration deleted the route and drained a slot
+// that was still empty. The connection then went into that slot, nothing ever
+// read it, and it and its limiter hold were never released.
+//
+// A channel stops for two reasons, and the refusal is counted under the reason
+// lookup would have given a moment later: `stopped` for one the document still
+// declares, and `channel` for one a reload removed from it.
+//
+// The request and the connection are gosrt's own, and so is the peer: only the
+// moment the channel stops is placed, by driving the door's admission from this
+// test's accept loop instead of Serve's.
+func TestAConnectionAdmittedWhileItsChannelStopsIsClosedAndReturnsItsSlot(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		removed bool
+		want    string
+	}{
+		{name: "stopped", want: RefusedStopped},
+		{name: "removed-by-a-reload", removed: true, want: RefusedChannel},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// The document the door reads: the channel is declared until the
+			// stop, and on the removed row the stop is a reload that drops it.
+			var removed atomic.Bool
+			report := newRecordingDoor()
+			door, err := NewSRTDoor(SRTDoorOptions{
+				Host: "127.0.0.1", Clock: timing.NewScriptedClock(srtEpoch), Report: report,
+				Declares: func(channel, input string) RouteDeclaration {
+					if channel == "stopping" && input == "hi" && !removed.Load() {
+						return RouteDeclaredSRT
+					}
+					return RouteUnknownChannel
+				},
+			})
+			if err != nil {
+				t.Fatalf("binding the srt door: %v", err)
+			}
+			t.Cleanup(func() { _ = door.Close() })
+
+			route := SRTRoute{Channel: "stopping", Input: "hi"}
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			if _, err := door.register(ctx, route, nil, slog.New(slog.DiscardHandler)); err != nil {
+				t.Fatal(err)
+			}
+
+			stop := func() {
+				removed.Store(row.removed)
+				cancel()
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					door.mu.Lock()
+					_, still := door.routes[route]
+					door.mu.Unlock()
+					if !still {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Error("the stopped channel's route was never removed")
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+				// The deregistration drains the slot just after it deletes the
+				// route, outside the lock. Letting it finish first is the order
+				// the leak needs; the fix holds in either order.
+				time.Sleep(100 * time.Millisecond)
+			}
+			go func() {
+				for {
+					request, err := door.listener.Accept2()
+					if err != nil {
+						return
+					}
+					answered := false
+					door.admit(stoppingRequest{ConnRequest: request, stop: stop}, &answered)
+				}
+			}()
+
+			config := srt.DefaultConfig()
+			config.StreamId = "stopping/hi"
+			peer, err := srt.Dial("srt", door.Addr(), config)
+			if err != nil {
+				t.Fatalf("the handshake was refused, want it accepted and then closed: %v", err)
+			}
+			t.Cleanup(func() { _ = peer.Close() })
+
+			ended := make(chan error, 1)
+			go func() {
+				_, err := peer.Read(make([]byte, srt.MAX_PAYLOAD_SIZE))
+				ended <- err
+			}()
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Error("the connection admitted into a stopped channel was never closed")
+			}
+
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				door.limiter.mu.Lock()
+				held := door.limiter.held
+				door.limiter.mu.Unlock()
+				if held == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the door still holds %d connection(s); the stopped channel's slot was never returned", held)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			waitForRefusal(t, report, row.want)
+			for _, other := range []string{RefusedStopped, RefusedChannel} {
+				if got := report.count(TransportSRT, other); other != row.want && got != 0 {
+					t.Errorf("%d refusal(s) counted as %q, want every one as %q", got, other, row.want)
+				}
+			}
+		})
+	}
+}
+
 // TestASecondConnectionForOneRouteKeepsTheIncumbent: SRT declares no republish
 // policy of its own, so MEDIA-2's conservative default holds — a stolen streamid
 // must not be able to take a live channel off air.

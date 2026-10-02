@@ -222,7 +222,8 @@ func (id ertmpRouteID) String() string { return string(id.channel) + "/" + id.in
 var ertmpRoutes = newERTMPRouter()
 
 // ertmpRouter is the table. One entry per bound input, created by the branch's
-// first dial and removed when its context ends.
+// first dial and removed when its context ends, or taken over first by a
+// restarted branch's route (await).
 type ertmpRouter struct {
 	mu     sync.Mutex
 	routes map[ertmpRouteID]*ertmpRoute
@@ -240,6 +241,10 @@ type ertmpRoute struct {
 	// releases its hold without reaching for the package-level one — which is
 	// what lets a test drive both sides of its own router.
 	router *ertmpRouter
+
+	// owner is the branch context that registered this route. A redial on the
+	// same context reuses it; a restarted channel's branch has a new one (#452).
+	owner context.Context
 
 	// republish is this input's policy for a second publisher on its routing
 	// key: "refuse" keeps the incumbent, "replace" hands the channel over.
@@ -263,36 +268,58 @@ type ertmpRoute struct {
 // The route outlives one session deliberately: a branch redials after every
 // loss, and a table entry that came and went with each session would leave a
 // window in which a publisher's reconnect is refused as an unknown route. The
-// entry is removed when the branch's context ends, and only the call that
-// created it registers that — so a branch that redials a hundred times leaves
-// one registration on the pipeline context rather than a hundred.
-func (r *ertmpRouter) await(ctx context.Context, b *branch) *ertmpRoute {
+// entry is removed when the branch's context ends, or taken over first by a
+// restarted branch's route, and only the call that created it registers the
+// removal — so a branch that redials a hundred times leaves one registration on
+// the pipeline context rather than a hundred.
+//
+// The entry is reused only by the context that registered it, which is the SRT
+// door's rule (register in srt.go), plus one takeover SRT does not make. A
+// restarted channel's branch arrives with a new context, and it can arrive
+// before its predecessor's withdraw has run: the hub cancels the old run before
+// starting the next, but a context.AfterFunc runs on a goroutine of its own that
+// nothing waits for. SRT refuses every other owner, so a restart that wins that
+// race is refused, reports a loss and redials a second later. Here an entry
+// whose owner has ended is a predecessor on its way out that can never use it
+// again, so the new branch takes the table entry and is waiting at once; the
+// predecessor's withdraw then finds itself no longer current and hangs up only
+// its own publishers (#452). An entry whose owner is still live is two branches
+// on one routing pair, which no document produces, and it is refused as SRT
+// refuses it: taking it would starve the incumbent silently.
+func (r *ertmpRouter) await(ctx context.Context, b *branch) (*ertmpRoute, error) {
 	id := ertmpRouteID{channel: b.options.Channel, input: b.input.Name}
 
 	r.mu.Lock()
-	route, registered := r.routes[id]
-	if !registered {
-		route = &ertmpRoute{
-			id:        id,
-			router:    r,
-			republish: b.input.Address.Republish,
-			arrivals:  make(chan *ertmpPublisher, 1),
+	defer r.mu.Unlock()
+	if held, registered := r.routes[id]; registered {
+		if held.owner == ctx {
+			return held, nil
 		}
-		r.routes[id] = route
+		if held.owner.Err() == nil {
+			return nil, fmt.Errorf("ingest: the ertmp route %s is already registered", id)
+		}
 	}
-	r.mu.Unlock()
-
-	if !registered {
-		context.AfterFunc(ctx, func() { r.withdraw(route) })
+	route := &ertmpRoute{
+		id:        id,
+		owner:     ctx,
+		router:    r,
+		republish: b.input.Address.Republish,
+		arrivals:  make(chan *ertmpPublisher, 1),
 	}
-	return route
+	r.routes[id] = route
+	context.AfterFunc(ctx, func() { r.withdraw(route) })
+	return route, nil
 }
 
 // withdraw removes a route and hangs up on whatever was waiting on it. A
 // channel that has stopped must not leave a publisher connected to nothing.
+// The table entry goes only if it is still this route: a restarted channel's
+// branch may already have replaced it (await).
 func (r *ertmpRouter) withdraw(route *ertmpRoute) {
 	r.mu.Lock()
-	delete(r.routes, route.id)
+	if current, still := r.routes[route.id]; still && current == route {
+		delete(r.routes, route.id)
+	}
 	held := route.held
 	route.held = nil
 	r.mu.Unlock()
@@ -920,7 +947,10 @@ func peerName(conn net.Conn) string {
 // for the next one on the same key, and the branch reports SourceLost
 // immediately and SourceReconnected when it comes back.
 func dialERTMP(ctx context.Context, b *branch) (session, error) {
-	route := ertmpRoutes.await(ctx, b)
+	route, err := ertmpRoutes.await(ctx, b)
+	if err != nil {
+		return nil, err
+	}
 	return awaitERTMPPublisher(ctx, b, route)
 }
 
@@ -1032,6 +1062,15 @@ func newERTMPProducer(
 	// A read in flight cannot be cancelled, so the context closes the
 	// connection and the read fails — dialSocket's rule, one transport down.
 	stop := context.AfterFunc(ctx, func() { publisher.hangUp() })
+	// A publish that fails to start returns no producer for the caller to
+	// release, so the registration is released here on every way out but the
+	// one that hands it over — a panic in bind included (#453).
+	started := false
+	defer func() {
+		if !started {
+			stop()
+		}
+	}()
 
 	producer := &ertmpProducer{
 		branch:    b,
@@ -1056,6 +1095,7 @@ func newERTMPProducer(
 	// rewindable one, and after bind because the tap compares what it reads
 	// against the epoch bind has just minted.
 	producer.reader.Conn = &ertmpSequenceTap{Conn: producer.reader.Conn, on: producer.onSequenceStart}
+	started = true
 	return producer, nil
 }
 
