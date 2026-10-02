@@ -80,6 +80,26 @@ type Options struct {
 	// panics on a nil Auth.
 	Reconcile func(context.Context, *config.Config) []hub.ReconcileStep
 
+	// Resolve reads what a generation needs from outside the document, and
+	// what the composition root derives from it for the doors, before the
+	// transaction writes anything. What that is, is the composition root's and
+	// is stated beside each part in cmd/fluxpackr/serve.go; this package reads
+	// no #SecretRef itself. It is the function the SIGHUP path runs, for
+	// Reconcile's reason, and the dry run calls it too, so a document the
+	// transaction would refuse is not reported valid. An error refuses the
+	// transaction with 422 and touches neither the file nor the generation —
+	// the way it refuses a startup.
+	//
+	// It installs nothing itself. Its two installs bracket the reconcile:
+	// install runs after the swap and before the reconcile, so a channel the
+	// reconcile starts finds what it needs, and settle runs after it, when the
+	// channels the new generation removed have stopped. What each part does in
+	// each of the two is its own. A dry run, and a transaction refused before
+	// its swap, call neither, so nothing is installed.
+	//
+	// Nil is a node with nothing to resolve.
+	Resolve func(*config.Config) (install, settle func(), err error)
+
 	// Channels is the running channel set, read and never mutated.
 	Channels ChannelStates
 
@@ -120,7 +140,7 @@ type Options struct {
 // is the syntax tree parsed when it was opened, and the bytes it compares the
 // file against are that moment's bytes; an operator who edits the file behind
 // the node's back and reloads has to be adopted rather than refused for the life
-// of the process (#143, Transactions.Adopt).
+// of the process (#143, Transactions.Reload).
 //
 // It is still not a mux a caller can add to. The router is a named unexported
 // field rather than an embedded one, so Handle, Mount and Use — the half SEC-1
@@ -150,16 +170,14 @@ func (c *ControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (c *ControlPlane) Routes() []chi.Route          { return c.router.Routes() }
 func (c *ControlPlane) Middlewares() chi.Middlewares { return c.router.Middlewares() }
 
-// Adopt hands the control plane the writable document a reload has just opened,
-// or the reason there is no longer one. The two values are config.OpenDocument's
-// own, passed straight through: which source of the precedence chain is writable
-// is the composition root's knowledge and not this package's (ADR-0011).
-//
-// It is called after the reload's config.Load has been accepted and never
-// before — see Transactions.Adopt, which states the whole rule and holds the
-// lock that makes it safe beside a transaction in flight.
-func (c *ControlPlane) Adopt(document *config.Document, refusal error) {
-	c.transactions.Adopt(document, refusal)
+// Reload runs a reload under the lock a transaction holds (#451), and hands it
+// the adopt that replaces the writable document with the one the reload has just
+// opened (#143). The two values adopt takes are config.OpenDocument's own,
+// passed straight through: which source of the precedence chain is writable is
+// the composition root's knowledge and not this package's (ADR-0011). See
+// Transactions.Reload, which states the whole rule.
+func (c *ControlPlane) Reload(reload func(adopt func(*config.Document, error))) {
+	c.transactions.Reload(reload)
 }
 
 // NewControlHandler builds the control listener's router: liveness, readiness,
@@ -506,9 +524,22 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// The same Load the signal handler runs. One code path means one set of
-	// error messages, so what an operator sees here is what the log will say.
-	if _, err := config.Load(config.FromBytes("candidate.cue", document)); err != nil {
+	// The same Load the signal handler runs, and the same Resolve — resolved and
+	// never installed — so a document whose secret references a transaction
+	// would refuse is not reported valid here (#450). One code path means one
+	// set of error messages, so what an operator sees here is what the log will
+	// say.
+	candidate, err := config.Load(config.FromBytes("candidate.cue", document))
+	if err == nil && h.transactions.resolve != nil {
+		if _, _, err = h.transactions.resolve(candidate); err != nil {
+			h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{
+				Valid:  false,
+				Errors: []config.FieldError{{Msg: err.Error()}},
+			})
+			return
+		}
+	}
+	if err != nil {
 		var invalid *config.Error
 		if !errors.As(err, &invalid) {
 			h.writeJSON(w, http.StatusInternalServerError, validateResponse{

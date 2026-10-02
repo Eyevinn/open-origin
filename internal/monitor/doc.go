@@ -28,16 +28,18 @@
 // composition root wires to the signal path's own converge (transaction.go,
 // MON-9, OPS-5). A rejected document reaches neither disk nor memory, which is
 // an ordering property rather than rollback machinery. The dry run, POST
-// /api/config/validate, is that same config.Load with none of the rest, so an
-// operator's errors and the log's errors cannot disagree.
+// /api/config/validate, is that same config.Load and the same resolution of
+// what the document names outside itself (Options.Resolve), with none of the
+// rest, so an operator's errors and the log's errors cannot disagree.
 //
 // Which file that is, this package never decides. The composition root resolves
 // it at startup and re-opens it on every reload it accepts, handing back the
-// document and the bytes it was opened from (ControlPlane.Adopt) — so an
-// operator who edits the file behind the node's back and reloads is adopted
-// rather than refused for the life of the process, and a document that can no
-// longer be opened refuses mutations with config.OpenDocument's own sentence
-// (ADR-0011, #143).
+// document and the bytes it was opened from through the adopt ControlPlane.Reload
+// gives it. The whole reload runs under the transaction's own lock, so a reload
+// and a transaction never interleave (#451); an operator who edits the file
+// behind the node's back and reloads is adopted rather than refused for the life
+// of the process, and a document that can no longer be opened refuses mutations
+// with config.OpenDocument's own sentence (ADR-0011, #143).
 //
 // What it does decide about the state it reports is how old a reading may be
 // before the node stops vouching for it. A service name and a now/next readout

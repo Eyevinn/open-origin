@@ -322,10 +322,15 @@ package schema
 	// stays connected.
 	attemptsPerMinute: int & >=0 | *0
 
-	// bytesPerSecond is how fast one connection may deliver, measured before
-	// the demux. It is the bound that protects the parser: a source that sends
-	// faster than its declared bitrate is either misconfigured or hostile, and
-	// either way the cost lands on this node's CPU.
+	// bytesPerSecond is how fast one connection may deliver on average,
+	// measured before the demux. It is the bound that protects the parser: a
+	// source whose average exceeds it is either misconfigured or hostile, and
+	// either way the cost lands on this node's CPU. A connection may deliver as
+	// much at once as the rate earns in the longest segmentDuration any channel
+	// declares, and never less than one second's worth, so an encoder that
+	// sends a whole segment at line rate is not refused. The node sizes that
+	// from the document and re-sizes it on every reload; there is no field for
+	// it (#455).
 	bytesPerSecond: int & >=0 | *0
 }
 

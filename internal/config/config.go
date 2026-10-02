@@ -111,8 +111,10 @@ type DoorLimits struct {
 	// AttemptsPerMinute is how often one source may try to connect.
 	AttemptsPerMinute int `json:"attemptsPerMinute"`
 
-	// BytesPerSecond is how fast one connection may deliver, measured before
-	// the demux.
+	// BytesPerSecond is how fast one connection may deliver on average,
+	// measured before the demux. The burst it may deliver at once is not a
+	// field: the composition root sizes it from the channels' segmentDuration
+	// (#455, listeners.cue).
 	BytesPerSecond int `json:"bytesPerSecond"`
 }
 

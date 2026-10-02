@@ -27,23 +27,27 @@ func TestDoorLimitsCarriesEveryDeclaredBound(t *testing.T) {
 
 	// Every field distinct and non-zero, so a translation that crossed two of
 	// them over is a failure rather than a coincidence.
-	got := doorLimits(declared)
-	want := ingest.Limits{Connections: 8, AttemptsPerMinute: 30, BytesPerSecond: 7_500_000}
+	burst := ingest.NewBurst(0)
+	got := doorLimits(declared, burst)
+	want := ingest.Limits{Connections: 8, AttemptsPerMinute: 30, BytesPerSecond: 7_500_000, Burst: burst}
 	if got != want {
 		t.Errorf("doorLimits(%+v) = %+v, want %+v", declared, got, want)
 	}
 
-	if fields := reflect.TypeOf(declared).NumField(); fields != reflect.TypeOf(got).NumField() {
+	// ingest.Limits has one field that is not a declared bound: the burst,
+	// which the composition root sizes from the whole document (#455).
+	bounds := reflect.TypeOf(got).NumField() - 1
+	if fields := reflect.TypeOf(declared).NumField(); fields != bounds {
 		t.Errorf("config.DoorLimits has %d bounds and ingest.Limits has %d: a bound with no "+
 			"counterpart is one an operator sets and the node ignores",
-			fields, reflect.TypeOf(got).NumField())
+			fields, bounds)
 	}
 
 	// Zero is no limit and not "refuse everything", on every bound, which is
 	// the direction the schema chose (#DoorLimits). A translation that mapped
 	// an unset bound to anything else would make declaring a door a way to
 	// break it.
-	if empty := doorLimits(config.DoorLimits{}); empty != (ingest.Limits{}) {
+	if empty := doorLimits(config.DoorLimits{}, nil); empty != (ingest.Limits{}) {
 		t.Errorf("doorLimits(zero) = %+v, want every bound unset", empty)
 	}
 }

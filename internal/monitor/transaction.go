@@ -27,11 +27,12 @@ import (
 //
 // Apply is that transaction, in this order: check the precondition, re-read the
 // file, stage the operator's partial into the document they wrote, validate the
-// entire precedence chain the way SIGHUP would, write the file atomically, swap
-// the snapshot, converge the running channels, answer with the plan. The routes
-// in handler.go are body decoders in front of it, and MON-3's page forms (#144)
-// are a second set of decoders in front of the same function — one transaction
-// implementation, one audit line, one lock.
+// entire precedence chain the way SIGHUP would, resolve what it needs from
+// outside the document (Options.Resolve), write the file atomically, swap the
+// snapshot and install what was resolved, converge the running channels, settle
+// what was resolved, answer with the plan. The routes in handler.go are body decoders in front of it, and
+// MON-3's page forms (#144) are a second set of decoders in front of the same
+// function — one transaction implementation, one audit line, one lock.
 //
 // Two properties do not come for free from the machinery underneath, and both
 // are why this type holds a mutex of its own.
@@ -60,13 +61,15 @@ import (
 //
 // That refusal names a reload as the remedy, and it is one because a reload
 // re-opens the document: the composition root loads the sources, and hands the
-// freshly opened *config.Document back through Adopt, under this type's own
-// mutex. Nothing else moves it. Without that hand-back, one edit made behind
-// the node's back would leave every later transaction refused for the life of
-// the process — refused by the very sentence that told the operator to reload —
-// and a hand-back of the bytes alone would be worse still, because the syntax
-// tree a transaction stages into is the one parsed when the document was
-// opened: it would render that stale tree over the operator's edit (#143).
+// freshly opened *config.Document back through Reload, under this type's own
+// mutex — which the whole reload holds, from load to reconcile, for the reason a
+// transaction holds it (#451). Nothing else moves it. Without that hand-back,
+// one edit made behind the node's back would leave every later transaction
+// refused for the life of the process — refused by the very sentence that told
+// the operator to reload — and a hand-back of the bytes alone would be worse
+// still, because the syntax tree a transaction stages into is the one parsed
+// when the document was opened: it would render that stale tree over the
+// operator's edit (#143).
 
 // maxChannelDocument bounds the body of a per-channel or per-template PUT. It is
 // far below maxConfigDocument because a channel is not a document: the largest
@@ -212,16 +215,16 @@ type TransactionResult struct {
 // root, which is the only place that knows the precedence chain, and the reapply
 // hook is the same converge-and-log the signal path runs.
 type Transactions struct {
-	// mu spans the whole transaction — see the file comment. It is bounded
-	// because reconcile is: the hook the composition root wires in gives the
-	// converge the drain deadline, which is the same bound the signal path's
-	// reapply runs under.
+	// mu spans the whole transaction — see the file comment — and the whole
+	// reload too (Reload). It is bounded because reconcile is: the hook the
+	// composition root wires in gives the converge the drain deadline, which is
+	// the same bound the signal path's reapply runs under.
 	mu sync.Mutex
 
 	// writable is the one file this node may write, as one value (see
 	// writableDocument). It is replaced and never edited in place: by a commit,
 	// which moves the bytes, and by a reload, which replaces the document too
-	// (Adopt). Both replacements happen under mu, so a transaction in flight
+	// (Reload). Both replacements happen under mu, so a transaction in flight
 	// either finishes before one or begins after it, and never reads half of it.
 	//
 	// The pointer is atomic because the two methods that only *report* this —
@@ -234,6 +237,7 @@ type Transactions struct {
 
 	store     *config.Store
 	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
+	resolve   func(*config.Config) (install, settle func(), err error)
 	logger    *slog.Logger
 
 	// write is config.WriteDocument in a running node. It is a field because
@@ -282,6 +286,7 @@ func newTransactions(o Options) *Transactions {
 	t := &Transactions{
 		store:     o.Store,
 		reconcile: o.Reconcile,
+		resolve:   o.Resolve,
 		logger:    o.Logger,
 		write:     config.WriteDocument,
 	}
@@ -289,41 +294,43 @@ func newTransactions(o Options) *Transactions {
 	return t
 }
 
-// Adopt replaces the document this node edits with the one a reload has just
-// opened, or records why there is no longer one to edit.
+// Reload runs a reload — the signal path's load, swap, adopt and reconcile —
+// under the mutex a transaction holds, and hands it adopt: the one way the
+// document this node edits is replaced by the one the reload has just opened, or
+// by the reason there is no longer one to edit.
 //
-// It is this half of #143's fix; the other half is the call, in the reapply
-// that cmd/fluxpackr/serve.go's signal loop runs. A *config.Document is the syntax tree parsed
-// when it was opened and onDisk is the file as it was at that moment; neither
-// moves on its own, and before this existed the only thing that moved onDisk
-// was a commit. So one edit made behind the node's back put this node into 409
-// for the rest of the process — while the refusal told the operator to reload,
-// which did nothing — and adopting only the bytes would have left the next
-// transaction rendering the stale tree over the edit that was just adopted.
+// The mutex is #451. Without it a reload and a transaction interleaved: a SIGHUP
+// that swapped generation N+1 and was still converging on it let a PUT swap N+2
+// and converge on that, and then the signal path's reconcile carried out its own
+// plan for N+1 — /api/config reported N+2 while the hub ran N+1's channels, and
+// both reconciles stopped and installed the same channel at once. Holding it for
+// the whole reload also means there is no moment at which a transaction sees
+// this node's new document beside the old document's bytes.
 //
-// It takes the *composition root's* two values — config.OpenDocument's document
-// and its refusal, passed straight through — because resolving which source of
-// the precedence chain is writable is that root's knowledge and not this
-// package's (ADR-0011, cmd/fluxpackr/serve.go).
+// adopt is #143. A *config.Document is the syntax tree parsed when it was opened
+// and onDisk is the file as it was at that moment; neither moves on its own, and
+// before a reload handed them back the only thing that moved onDisk was a
+// commit. So one edit made behind the node's back put this node into 409 for the
+// rest of the process — while the refusal told the operator to reload, which did
+// nothing — and adopting only the bytes would have left the next transaction
+// rendering the stale tree over the edit that was just adopted.
 //
-// It is called only after config.Load has accepted the reload. A reload that
-// was refused changes nothing here either, which is the same validate-then-swap
-// discipline the generation itself follows: an invalid file leaves the node
-// running what it was running, document included.
-//
+// What reload does inside the lock is the composition root's, and adopt takes
+// that root's two values — config.OpenDocument's document and its refusal,
+// passed straight through — because which source of the precedence chain is
+// writable is its knowledge and not this package's (ADR-0011,
+// cmd/fluxpackr/serve.go). A reload that config.Load refused does not call
+// adopt, which is the validate-then-swap discipline the generation follows: an
+// invalid file leaves the node running what it was running, document included.
 // A document that can no longer be opened — the file replaced by a symlink, its
 // directory made read-only — is neither a reason to stop the node nor a reason
-// to keep the stale tree. The refusal takes over, and every mutation is refused
+// to keep the stale tree: the refusal takes over, and every mutation is refused
 // with config.OpenDocument's own sentence exactly as on a node that started
 // with no writable source.
-//
-// It takes mu, so a transaction in flight finishes before the swap and the next
-// one starts after it. There is no moment at which a transaction sees this
-// node's new document beside the old document's bytes.
-func (t *Transactions) Adopt(document *config.Document, refusal error) {
+func (t *Transactions) Reload(reload func(adopt func(*config.Document, error))) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.install(document, refusal)
+	reload(t.install)
 }
 
 // install is the one place the writable value is built, so that a node which has
@@ -350,14 +357,14 @@ func (t *Transactions) install(document *config.Document, refusal error) {
 //
 // One method rather than two, and one Load rather than two, because the pair is
 // the invariant: a node with a document has no refusal and a node with a refusal
-// has no document. Two accessors read two independent snapshots, and an Adopt
+// has no document. Two accessors read two independent snapshots, and a reload
 // landing between them would answer with a path and a refusal together, or with
 // neither — and neither is exactly the shape ("writable, with no path") that
 // install's default case exists to keep off the wire. Holding the invariant in
 // the type and then handing callers two ways to break it is not holding it.
 //
 // It takes no mutex. The pointer is swapped whole, so a reader sees the value
-// before an Adopt or the value after it, never a mix — and a report of the
+// before a reload or the value after it, never a mix — and a report of the
 // generation a transaction is about to replace is a report of a generation that
 // was true when it was read, which is all this endpoint promises.
 func (t *Transactions) Writable() (path, refusal string) {
@@ -454,7 +461,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 		return result
 	}
 	// One reading of the writable value for the whole transaction. It cannot
-	// move underneath this: a commit below and a reload's Adopt both replace it
+	// move underneath this: a commit below and a reload's adopt both replace it
 	// under the mutex this function holds.
 	writable := t.writable.Load()
 	if writable.document == nil {
@@ -534,6 +541,17 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 		result.Refusal = err.Error()
 		return result
 	}
+	// What the generation needs from outside the document, resolved while a
+	// refusal can still leave the node as it was (Options.Resolve, #450). The
+	// error names a reference and never its value (config.ResolveSecret).
+	install, settle := func() {}, func() {}
+	if t.resolve != nil {
+		if install, settle, err = t.resolve(next); err != nil {
+			result.Status = http.StatusUnprocessableEntity
+			result.Refusal = err.Error()
+			return result
+		}
+	}
 
 	// Nothing above this line has touched the disk or the running node, which is
 	// what makes the ordering the guarantee rather than rollback machinery
@@ -546,7 +564,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	}
 	// The same document, with the bytes this transaction just put on disk. A
 	// commit moves what this node believes the file holds and nothing else;
-	// replacing the document is a reload's job (Adopt).
+	// replacing the document is a reload's job (Reload).
 	t.writable.Store(&writableDocument{document: document, onDisk: rendered})
 	committed = true
 
@@ -559,9 +577,15 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// document is loaded exactly once per transaction and the plan in the
 	// response is the plan that ran. Calling the signal path's reapply instead
 	// would re-read the sources and load the file a second time.
+	//
+	// What Resolve returned brackets the reconcile: install before it, so a
+	// channel it starts finds what it needs, and settle after it, once the
+	// channels this generation removed have stopped (Options.Resolve).
 	result.Generation = t.store.Swap(next)
+	install()
 	result.ETag = next.ETag(result.Generation)
 	result.Plan = renderPlan(t.reconcile(ctx, next))
+	settle()
 	result.Status = http.StatusOK
 	return result
 }
@@ -595,7 +619,7 @@ func (t *Transactions) Refuse(ctx context.Context, req TransactionRequest, statu
 // The document is a parameter rather than read from the receiver: a transaction
 // reads the writable value once and every step of it — this one included — works
 // on that reading, so a reload landing between two steps cannot make one step
-// stage into a document another step is not writing (Adopt).
+// stage into a document another step is not writing (Reload).
 //
 // The two failure shapes are different answers and not one: a body that is not
 // CUE is the operator's text and comes back as field errors at 422, while a

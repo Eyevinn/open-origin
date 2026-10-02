@@ -184,6 +184,9 @@ func TestALiveFieldChangeIsAnUpdateAndNotARestart(t *testing.T) {
 	}
 }
 
+// testPassphraseEnv is the variable distinctInput's passphraseRef names.
+const testPassphraseEnv = "FLUXPACKR_TEST_HASH_PASSPHRASE"
+
 // distinctInput is a fully-populated input: every optional field set, so a leaf
 // the hash forgot is a leaf this test can see.
 func distinctInput() Input {
@@ -195,6 +198,17 @@ func distinctInput() Input {
 			Port:         5002,
 			Interface:    "en0",
 			AllowSources: []string{"10.0.0.1"},
+			// The M3 leaves (#449), each away from its default. The transport
+			// is still rtp, which no loader would accept beside them; the hash
+			// is not the loader, and every leaf has to be visible to it at once.
+			Mode:          "caller",
+			Latency:       Duration(250 * time.Millisecond),
+			StreamID:      "ladder/hi",
+			PassphraseRef: &SecretRef{Env: testPassphraseEnv},
+			App:           "ladder",
+			StreamKeyRef:  &SecretRef{File: "/run/secrets/ladder-key"},
+			Republish:     "replace",
+			Path:          "/ingest/ladder",
 		},
 		Tracks: []Track{{
 			Name:       "v1080",
@@ -278,6 +292,20 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"tracks[0].resolution": func(i *Input) { i.Tracks[0].Resolution = "1280x720" },
 		"tracks[0].channels":   func(i *Input) { i.Tracks[0].Channels = 2 },
 		"an added track":       func(i *Input) { i.Tracks = append(i.Tracks, Track{Name: "a", Kind: "audio", Bandwidth: 1}) },
+
+		// The M3 leaves (#449). A reference is varied as a reference: another
+		// name, the other kind under the same name, and none.
+		"address.mode":                  func(i *Input) { i.Address.Mode = "listener" },
+		"address.latency":               func(i *Input) { i.Address.Latency = Duration(400 * time.Millisecond) },
+		"address.streamid":              func(i *Input) { i.Address.StreamID = "ladder/lo" },
+		"address.passphraseRef":         func(i *Input) { i.Address.PassphraseRef = &SecretRef{Env: "OTHER"} },
+		"address.passphraseRef kind":    func(i *Input) { i.Address.PassphraseRef = &SecretRef{File: testPassphraseEnv} },
+		"address.passphraseRef removed": func(i *Input) { i.Address.PassphraseRef = nil },
+		"address.app":                   func(i *Input) { i.Address.App = "ladder2" },
+		"address.streamKeyRef":          func(i *Input) { i.Address.StreamKeyRef = &SecretRef{File: "/run/other"} },
+		"address.streamKeyRef removed":  func(i *Input) { i.Address.StreamKeyRef = nil },
+		"address.republish":             func(i *Input) { i.Address.Republish = "refuse" },
+		"address.path":                  func(i *Input) { i.Address.Path = "/ingest/other" },
 	}
 
 	for leaf, vary := range variations {
@@ -291,6 +319,14 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 				t.Errorf("changing %s did not change the hash;\n"+
 					"fold the leaf into Hash, or reconcile will treat an edit to it as no edit", leaf)
 			}
+			// And the restart half, which is the plan's other comparison: an
+			// input leaf is captured when the branch is built, so an edit that
+			// moved Hash and not RestartHash would be planned as an update and
+			// never reach the running input (#449).
+			if mutated.RestartHash() == baseline.RestartHash() {
+				t.Errorf("changing %s did not move RestartHash;\n"+
+					"reconcile would plan it as an update and the running input would keep the old value", leaf)
+			}
 		})
 	}
 
@@ -298,6 +334,23 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 	renamed := ChannelConfig{Inputs: map[string]Input{"lo": distinctInput()}}
 	if renamed.Hash() == reference {
 		t.Error("renaming an input did not change the hash")
+	}
+}
+
+// TestTheConfigHashFoldsASecretsReferenceAndNotItsValue is OPS-5's side of
+// #449. The hash is in /api/config and the ETag, so a hash over a resolved
+// secret would hand every reader of either a digest of the key. The reference
+// is what an operator edits; a value rotated behind it is picked up by the
+// per-generation resolve, not by a restart.
+func TestTheConfigHashFoldsASecretsReferenceAndNotItsValue(t *testing.T) {
+	channel := ChannelConfig{Inputs: map[string]Input{"hi": distinctInput()}}
+
+	t.Setenv(testPassphraseEnv, "the-first-secret")
+	first := channel.Hash()
+	t.Setenv(testPassphraseEnv, "a-rotated-secret")
+	if rotated := channel.Hash(); rotated != first {
+		t.Errorf("rotating the secret behind an unchanged reference moved the hash from %s to %s; "+
+			"the hash is folding in the value, which /api/config and the ETag would then carry", first, rotated)
 	}
 }
 

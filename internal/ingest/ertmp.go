@@ -584,11 +584,11 @@ type ERTMPKey struct {
 // ERTMPDoorOptions is what the node's RTMP door is built from.
 type ERTMPDoorOptions struct {
 	// Keys is every declared eRTMP input's routing pair, and it is a function
-	// rather than a slice for the reason #156's SRT door reads its route
-	// declarations live: a table built once at bind would leave a
-	// SIGHUP-added channel's encoder refused as an unknown key until the
-	// process restarted, and the operator's own fix — edit the document, send
-	// SIGHUP — would look like it had not worked.
+	// rather than a slice because the composition root swaps the table once per
+	// applied generation (#456): a slice handed over at bind would leave a
+	// channel added by SIGHUP or the control API refused as an unknown key
+	// until the process restarted. The function returns the last table
+	// installed and resolves nothing, so no publish reads a #SecretRef.
 	//
 	// It is consulted once per publish, after the handshake and before the
 	// action is accepted, which is the one moment the answer is needed. Nil,

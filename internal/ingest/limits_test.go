@@ -179,6 +179,136 @@ func TestAConnectionDeliversNoFasterThanItMay(t *testing.T) {
 	}
 }
 
+// deliverSegment hands a connection one segment's bytes at line rate: in reads of
+// chunk bytes with no time passing between them, which is how a door charges a
+// POST it reads box by box or a stream it reads buffer by buffer.
+func deliverSegment(c *Connection, bytes, chunk int) error {
+	for sent := 0; sent < bytes; sent += chunk {
+		if err := c.Deliver(min(chunk, bytes-sent)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestASegmentAtLineRateFitsABurstOfASegment is #455: an encoder that delivers
+// each whole segment at line rate, and whose average is exactly the bound, is
+// admitted when the burst is a segment long. A bucket of one second refused its
+// first 2 s segment halfway through, with the connection inside its average rate.
+//
+// The average is still the bound. Over the run the connection delivers what the
+// rate earned and not a byte more, and an idle hour buys one burst and not an
+// hour's worth.
+func TestASegmentAtLineRateFitsABurstOfASegment(t *testing.T) {
+	const (
+		rate    = 1000            // bytes per second
+		segment = 2 * time.Second // the channel's segmentDuration
+		bytes   = 2 * rate        // one segment at the average rate: the whole burst
+		chunk   = 100             // one box, or one read
+		run     = 10              // segments, a run five times the burst
+		idle    = time.Hour       // silence, which must not bank
+		refused = "a segment at line rate"
+	)
+
+	// The capacity before #455: one second, so the segment is refused halfway.
+	oneSecond := newRecordingDoor()
+	limiter, err := NewLimiter("cmaf-ingest", Limits{BytesPerSecond: rate}, timing.NewScriptedClock(epoch), oneSecond)
+	if err != nil {
+		t.Fatalf("NewLimiter: %v", err)
+	}
+	c, err := limiter.Admit("10.0.0.1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	if err := deliverSegment(c, bytes, chunk); err == nil {
+		t.Fatalf("a one-second bucket admitted %s of %d bytes; the defect this test is about is gone "+
+			"from the unsized budget, so the default capacity has moved", refused, bytes)
+	}
+	c.Close()
+
+	door := newRecordingDoor()
+	clock := timing.NewScriptedClock(epoch)
+	limiter, err = NewLimiter("cmaf-ingest", Limits{BytesPerSecond: rate, Burst: NewBurst(segment)}, clock, door)
+	if err != nil {
+		t.Fatalf("NewLimiter: %v", err)
+	}
+	c, err = limiter.Admit("10.0.0.1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer c.Close()
+
+	for i := range run {
+		if i > 0 {
+			clock.Advance(segment)
+		}
+		if err := deliverSegment(c, bytes, chunk); err != nil {
+			t.Fatalf("segment %d, %s inside the average rate, was refused by a %s burst: %v",
+				i+1, refused, segment, err)
+		}
+	}
+	// Every byte the rate earned is spent, so one more with no time passed is over.
+	if err := c.Deliver(1); err == nil {
+		t.Fatalf("the connection delivered past rate × (elapsed + burst) after %d segments", run)
+	}
+	if got := door.count("cmaf-ingest", RefusedBytes); got != 1 {
+		t.Errorf("the counter reads %d, want the one refusal above", got)
+	}
+
+	clock.Advance(idle)
+	if err := deliverSegment(c, bytes, chunk); err != nil {
+		t.Fatalf("one burst after an idle %s was refused: %v", idle, err)
+	}
+	if err := c.Deliver(1); err == nil {
+		t.Fatalf("an idle %s filled the bucket past one %s burst", idle, segment)
+	}
+}
+
+// TestAMovedBurstReSizesTheConnectionsAlreadyOpen: the composition root moves
+// one Burst per applied generation, and every connection's budget reads it on
+// its next delivery (#455). A reload that re-sized only the connections admitted
+// after it would leave every encoder already on air on the old capacity until it
+// reconnected. Zero, like nil, is one second.
+func TestAMovedBurstReSizesTheConnectionsAlreadyOpen(t *testing.T) {
+	const rate = 1000
+	burst := NewBurst(0)
+	clock := timing.NewScriptedClock(epoch)
+	limiter, err := NewLimiter("srt", Limits{BytesPerSecond: rate, Burst: burst}, clock, newRecordingDoor())
+	if err != nil {
+		t.Fatalf("NewLimiter: %v", err)
+	}
+	c, err := limiter.Admit("10.0.0.1")
+	if err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	defer c.Close()
+
+	if err := c.Deliver(rate); err != nil {
+		t.Fatalf("a zero burst's one second was refused: %v", err)
+	}
+	if err := c.Deliver(1); err == nil {
+		t.Fatal("a zero burst held more than one second")
+	}
+
+	// Grown while the connection is open, then earned.
+	burst.Set(4 * time.Second)
+	clock.Advance(time.Hour)
+	if err := c.Deliver(4 * rate); err != nil {
+		t.Fatalf("an open connection did not grow with its burst: %v", err)
+	}
+	if err := c.Deliver(1); err == nil {
+		t.Fatal("an open connection held more than its grown burst")
+	}
+
+	// Shrunk on a full bucket, which holds at once rather than after the
+	// connection's next idle moment.
+	clock.Advance(time.Hour)
+	burst.Set(time.Second)
+	if err := c.Deliver(rate + 1); err == nil {
+		t.Fatal("an open connection kept a burst it had been shrunk out of")
+	}
+}
+
 // Zero on every bound means **no limit** and not "refuse everything". That
 // direction is the whole reason declaring a door is safe: a bound whose unset
 // value refused every connection would make the feature its own outage. The

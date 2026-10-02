@@ -37,7 +37,7 @@ func cmafIngestListeners(auth config.IngestAuthConfig) config.ListenersConfig {
 // keeps every document written before this epic byte-identical in behaviour.
 func TestANodeThatDeclaresNoCMAFIngestDoorBuildsNoHandler(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Now())
-	door, err := cmafIngestHandler(config.ListenersConfig{}, clock,
+	door, err := cmafIngestHandler(config.ListenersConfig{}, nil, clock,
 		monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("a document with no door: %v", err)
@@ -53,7 +53,7 @@ func TestANodeThatDeclaresNoCMAFIngestDoorBuildsNoHandler(t *testing.T) {
 func TestADeclaredCMAFIngestDoorIsGivenAHandlerThatAnswers(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Now())
 	door, err := cmafIngestHandler(cmafIngestListeners(config.IngestAuthConfig{Mode: "none"}),
-		clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
+		nil, clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("building the door: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestACredentialThatCannotBeReadFailsTheStart(t *testing.T) {
 	missing := config.SecretRef{Env: "FLUXPACKR_TEST_NO_SUCH_VARIABLE"}
 	_, err := cmafIngestHandler(
 		cmafIngestListeners(config.IngestAuthConfig{Mode: "bearer", CredentialRef: &missing}),
-		clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
+		nil, clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler))
 	if err == nil {
 		t.Fatal("a door whose credential cannot be read was built")
 	}
@@ -108,7 +108,7 @@ func TestAResolvedCredentialIsWhatTheDoorCompares(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Now())
 	door, err := cmafIngestHandler(
 		cmafIngestListeners(config.IngestAuthConfig{Mode: "bearer", CredentialRef: &ref}),
-		clock, monitor.NewHealth(clock), slog.New(slog.NewTextHandler(&lines, nil)))
+		nil, clock, monitor.NewHealth(clock), slog.New(slog.NewTextHandler(&lines, nil)))
 	if err != nil {
 		t.Fatalf("building the door: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestAnAuthenticationModeTheSchemaCannotProduceFailsTheStart(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Now())
 	if _, err := cmafIngestHandler(
 		cmafIngestListeners(config.IngestAuthConfig{Mode: "digest"}),
-		clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler)); err == nil {
+		nil, clock, monitor.NewHealth(clock), slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("a door in an unknown authentication mode was built")
 	}
 }

@@ -196,22 +196,25 @@ func (n *mutableNode) handler(t *testing.T) http.Handler {
 //
 // There is no reloadRefused beside it. The rule that a reload adopts only on the
 // path config.Load accepted belongs to reapply, and a fixture here that simply
-// did not call Adopt would be asserting its own behaviour; that property is
+// did not call adopt would be asserting its own behaviour; that property is
 // tested where the behaviour is, in cmd/fluxpackr/reapply_test.go.
+//
+// It runs through ControlPlane.Reload, under the transaction's lock, as the
+// signal path does (#451).
 func (n *mutableNode) reload(t *testing.T) {
 	t.Helper()
-	plane := n.plane(t)
+	n.plane(t).Reload(func(adopt func(*config.Document, error)) {
+		next, err := config.Load(n.sources...)
+		if err != nil {
+			t.Fatalf("the reload did not load the document: %v\n%s", err, n.file(t))
+		}
+		n.store.Swap(next)
+		adopt(config.OpenDocument(n.sources...))
 
-	next, err := config.Load(n.sources...)
-	if err != nil {
-		t.Fatalf("the reload did not load the document: %v\n%s", err, n.file(t))
-	}
-	n.store.Swap(next)
-	plane.Adopt(config.OpenDocument(n.sources...))
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	n.channels.Reconcile(ctx, next)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		n.channels.Reconcile(ctx, next)
+	})
 }
 
 // direct builds the transaction on its own, for the properties that are about
@@ -1117,13 +1120,15 @@ func TestReloadsAndTransactionsDoNotRaceOverTheDocument(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			next, err := config.Load(node.sources...)
-			if err != nil {
-				t.Errorf("a concurrent reload did not load the document: %v", err)
-				return
-			}
-			node.store.Swap(next)
-			plane.Adopt(config.OpenDocument(node.sources...))
+			plane.Reload(func(adopt func(*config.Document, error)) {
+				next, err := config.Load(node.sources...)
+				if err != nil {
+					t.Errorf("a concurrent reload did not load the document: %v", err)
+					return
+				}
+				node.store.Swap(next)
+				adopt(config.OpenDocument(node.sources...))
+			})
 		}()
 	}
 	wg.Wait()

@@ -590,6 +590,16 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		_, _ = fmt.Fprintf(digest, "input=%s role=%s transport=%s host=%s port=%d interface=%s sources=%v\n",
 			name, input.Role, input.Address.Transport, input.Address.Host, input.Address.Port,
 			input.Address.Interface, input.Address.AllowSources)
+		// The M3 leaves (#449). A reference is folded as the reference and never
+		// as what it resolves to: this hash is in /api/config and the ETag, and a
+		// secret leaves the process in no form (OPS-5). A value rotated behind an
+		// unchanged reference is the per-generation resolve's to pick up (the
+		// keyrings in cmd/fluxpackr), not a restart's.
+		address := input.Address
+		_, _ = fmt.Fprintf(digest,
+			"  mode=%s latency=%s streamid=%q passphraseRef=%s app=%q streamKeyRef=%s republish=%s path=%q\n",
+			address.Mode, address.Latency, address.StreamID, secretRefLeaf(address.PassphraseRef),
+			address.App, secretRefLeaf(address.StreamKeyRef), address.Republish, address.Path)
 		for _, track := range input.Tracks {
 			pid := "any"
 			if track.PID != nil {
@@ -602,6 +612,15 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))[:configHashLength]
+}
+
+// secretRefLeaf is a #SecretRef as the config hash folds it: both of its fields,
+// by name, and nothing a resolution would read.
+func secretRefLeaf(ref *SecretRef) string {
+	if ref == nil {
+		return "none"
+	}
+	return fmt.Sprintf("{env=%q file=%q}", ref.Env, ref.File)
 }
 
 // ChannelIDs lists the configured channels in a stable order, so that a

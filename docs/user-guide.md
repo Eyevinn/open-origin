@@ -406,8 +406,12 @@ door takes one request per track and, on the normative shape, one per fragment; 
 needs the same peer address **and** the same publishing point **and** an accepted credential, so a
 second client behind the same NAT gets nothing from it, and tracks whose *first* requests arrive
 together are each charged — set `attemptsPerMinute` to at least 2 on that door (the default, 0, is
-unbounded). **An SRT input in `mode: "caller"` is outside the limiter**: the node dials that
-connection rather than admitting it at the door. **A UDP or RTP input has no door, so it has no
+unbounded). `bytesPerSecond` is an average: a connection may deliver as much at once as the rate
+earns in the longest `segmentDuration` any channel declares, and never less than one second's
+worth, so an encoder that sends a whole segment at line rate is not refused. The node sizes that
+from the document and re-sizes it on every reload; there is no field for it. **An SRT input in
+`mode: "caller"` is outside the limiter**: the node dials that connection rather than admitting it
+at the door. **A UDP or RTP input has no door, so it has no
 limiter either**, and on a unicast address it has no source filter: `allowSources` and `interface`
 are the two arguments of a multicast join, and the loader refuses both on a unicast `host`. Anyone
 who can reach a unicast port can feed it, so protect it with the network's ACL.

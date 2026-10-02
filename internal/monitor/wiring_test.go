@@ -91,7 +91,7 @@ var deliberatelyZero = map[string]string{
 	"writableDocument@install#3.onDisk": "the both-nil arm: no writable file, so no bytes.",
 	"writableDocument@Apply.refusal": "a commit: the same document with the bytes this transaction " +
 		"just renamed onto the file. A node that has just written its document has no refusal, " +
-		"and replacing the document is a reload's job (Adopt).",
+		"and replacing the document is a reload's job (Reload).",
 }
 
 // TestTheCollectorsWireEveryFieldOfEveryOptionStructTheyBuild is #212 over

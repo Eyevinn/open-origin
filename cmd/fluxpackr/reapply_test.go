@@ -5,20 +5,28 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/hub"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
 	"github.com/Eyevinn/fluxpackr/internal/monitor"
+	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
+	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
-// This file is about one line of supervision.reapply: the one that hands the
-// control plane the document a reload just re-opened (#143).
+// This file is about supervision.reapply's two debts to the control plane: the
+// line that hands it the document a reload just re-opened (#143), and the lock
+// that keeps a reload from running beside one of its transactions (#451).
 //
 // It is tested here, at the composition root, because that is where the wire
 // is. internal/monitor can prove that adopting a document works and that a
@@ -26,10 +34,11 @@ import (
 // actually adopts one, because config.OpenDocument is called here and the
 // precedence chain it is called over is this package's knowledge (ADR-0011).
 //
-// The node these tests build has no channels on purpose. What is under test is
-// the document, and a hub with nothing to converge is the smallest thing the
-// reapply will run against — the same reason drain_test.go's fixtures have
-// none.
+// The node these tests build starts with no channels on purpose. What the #143
+// tests are about is the document, and a hub with nothing to converge is the
+// smallest thing the reapply will run against — the same reason drain_test.go's
+// fixtures have none. The #451 test adds one, because what it is about is which
+// generation the hub converges on.
 const reapplyDocument = `// The operator's own document.
 templates: {
 	fast: heartbeatInterval: "1h"
@@ -53,7 +62,7 @@ listeners: {
 // so this node answered 409 to every transaction for the rest of its life — and
 // the refusal that said so named SIGHUP as the remedy.
 func TestAReloadAdoptsTheFileTheOperatorEdited(t *testing.T) {
-	node := newReapplyNode(t)
+	node := newReapplyNode(t, reapplyRig{})
 
 	handEdited := reapplyDocument + `
 templates: slow: heartbeatInterval: "6h"
@@ -96,7 +105,7 @@ templates: slow: heartbeatInterval: "6h"
 // the path config.Load accepted, so a file that does not load leaves the node
 // running what it was running, document included.
 func TestAReloadThatDoesNotLoadAdoptsNothing(t *testing.T) {
-	node := newReapplyNode(t)
+	node := newReapplyNode(t, reapplyRig{})
 
 	broken := reapplyDocument + "\ntemplates: fast: heartbeatInterval: \"every other tuesday\"\n"
 	if err := os.WriteFile(node.path, []byte(broken), 0o600); err != nil {
@@ -124,6 +133,123 @@ func TestAReloadThatDoesNotLoadAdoptsNothing(t *testing.T) {
 	}
 }
 
+// TestASIGHUPReloadIsSerialisedWithAControlTransaction is #451: a reload and a
+// transaction arriving together must leave the hub on the generation
+// /api/config reports.
+//
+// The interleaving is the one the review named, held open at a chosen moment.
+// An operator adds channel b by hand and sends SIGHUP; the reload swaps that
+// generation in, and its reconcile is paused on its first plan line — after it
+// has decided to start b and before it has. A second operator then edits b
+// through the control API, against the generation the reload has just swapped.
+// Before the fix the reload held nothing a transaction waits for, so that PUT
+// swapped and converged on its own b, and the paused reconcile then carried out
+// the plan it had already made: it stopped the transaction's b and started the
+// reload's. /api/config reported the PUT's generation and the hub ran the one
+// before it.
+//
+// The wait for the PUT is bounded rather than required, because the fixed node
+// is exactly the one where it cannot finish: it waits behind the reload. The
+// assertion does not depend on which of the two happened — a serialised node
+// ends on the PUT's b either way. The bound only decides whether an unserialised
+// node is caught, and a PUT that runs beside the reload finishes in tens of
+// milliseconds here (it starts one idle channel), so a quarter of a second is
+// several times what it needs.
+func TestASIGHUPReloadIsSerialisedWithAControlTransaction(t *testing.T) {
+	paused, release := make(chan struct{}), make(chan struct{})
+	// A flag rather than a sync.Once: a Once makes every other caller wait for
+	// the first to return, which would pause the transaction's reconcile too.
+	var held atomic.Bool
+	node := newReapplyNode(t, reapplyRig{
+		trace: func(event hub.TraceEvent) {
+			if event.Kind == "reconcile" && held.CompareAndSwap(false, true) {
+				close(paused)
+				<-release
+			}
+		},
+	})
+
+	handEdited := reapplyDocument + `
+channels: b: {heartbeatInterval: "1h", window: "60s"}
+`
+	if err := os.WriteFile(node.path, []byte(handEdited), 0o600); err != nil {
+		t.Fatalf("adding a channel by hand: %v", err)
+	}
+	reloaded := make(chan struct{})
+	go func() {
+		defer close(reloaded)
+		node.supervision.reapply()
+	}()
+	select {
+	case <-paused:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatalf("the reload never reached its reconcile:\n%s", node.log)
+	}
+
+	request := node.request(t, http.MethodPut, "/api/config/channels/b",
+		`{heartbeatInterval: "2h", window: "60s"}`)
+	response := httptest.NewRecorder()
+	committed := make(chan struct{})
+	go func() {
+		defer close(committed)
+		node.control.ServeHTTP(response, request)
+	}()
+	select {
+	case <-committed:
+	case <-time.After(250 * time.Millisecond):
+	}
+	close(release)
+	<-reloaded
+	<-committed
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("the transaction = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	cfg, generation := node.configs.Current()
+	want := cfg.Channels["b"].Hash()
+	var running []string
+	for _, state := range node.channels.Snapshot() {
+		running = append(running, string(state.ID))
+		if state.ID == "b" && state.ConfigHash != want {
+			t.Errorf("the hub runs channel b at %s while /api/config reports generation %d, whose b is %s: "+
+				"a reload's reconcile ran beside a transaction and finished last, on the generation before it",
+				state.ConfigHash, generation, want)
+		}
+	}
+	if len(running) != 1 {
+		t.Errorf("the hub runs %v, want exactly channel b", running)
+	}
+}
+
+// idleStages is a channel that produces nothing and consumes nothing, ending on
+// its own context: the smallest topology a reconcile can start and stop. It is
+// internal/monitor's fixture of the same name, which lives in a test file there
+// and so cannot be imported. It cannot move to internal/testsupport either:
+// that package imports nothing from this module (its doc.go), and internal/hub's
+// own in-package tests import it, so a testsupport that imported hub for
+// hub.StageOptions would be an import cycle in hub's test binary.
+func idleStages(o hub.StageOptions) (hub.Source, hub.Sink) {
+	source := func(ctx context.Context) (<-chan api.MediaUnit, <-chan api.SourceEvent, error) {
+		media := make(chan api.MediaUnit)
+		events := make(chan api.SourceEvent)
+		go func() {
+			<-ctx.Done()
+			close(media)
+			close(events)
+		}()
+		return media, events, nil
+	}
+	sink := func(ctx context.Context, _ <-chan api.MediaUnit, _ <-chan api.SourceEvent) error {
+		select {
+		case <-ctx.Done():
+		case <-o.Graceful:
+		}
+		return nil
+	}
+	return source, sink
+}
+
 // reapplyNode is a node's configuration halves — the store, the control plane
 // and the supervision loop's reapply — over a real file, with no listeners bound
 // and no channels running.
@@ -131,14 +257,67 @@ type reapplyNode struct {
 	supervision supervision
 	control     *monitor.ControlPlane
 	configs     *config.Store
+	channels    *hub.Hub
+	door        *ingest.SRTDoor
+	rtmp        string // the rtmp engine's loopback address, when the rig has one
+	burst       *ingest.Burst
 	path        string
-	log         *bytes.Buffer
+	log         *lockedLog
 }
 
-func newReapplyNode(t *testing.T) *reapplyNode {
+// lockedLog is the node's log, safe to read while the node writes it: an SRT
+// door logs from its own goroutines.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// reapplyRig is what a test may change about a reapplyNode. Its zero value is
+// the node the #143 tests were written against.
+type reapplyRig struct {
+	// document replaces reapplyDocument.
+	document string
+
+	// trace is the hub's trace. It is called on the reconcile's own goroutine,
+	// which is what lets a test hold a reconcile open.
+	trace func(hub.TraceEvent)
+
+	// srt binds the document's listeners.srt through srtDoor and serves it, as
+	// serve does, and wires the keyring srtDoor returns into both the reload and
+	// the control plane's Resolve (#450). The settings it installs are the
+	// package's, so they are put back when the test ends.
+	srt bool
+
+	// rtmp builds the document's listeners.rtmp engine through ertmpAccept and
+	// serves it on a loopback listener of the rig's own, and wires the keyring
+	// it returns into the same resolve (#456).
+	rtmp bool
+
+	// burst sizes the doors' byte-budget burst from the fixture document, as
+	// serve does, and wires it into the same resolve (#455). The node's burst
+	// is reapplyNode.burst.
+	burst bool
+}
+
+func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	t.Helper()
 
-	path := writeConfig(t, reapplyDocument)
+	if rig.document == "" {
+		rig.document = reapplyDocument
+	}
+	path := writeConfig(t, rig.document)
 	flags := &serveFlags{configPath: path}
 	sources, err := flags.sources()
 	if err != nil {
@@ -149,7 +328,7 @@ func newReapplyNode(t *testing.T) *reapplyNode {
 		t.Fatalf("loading the fixture document: %v", err)
 	}
 
-	logged := &bytes.Buffer{}
+	logged := &lockedLog{}
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 
 	// Loopback with no token: MON-10's unguarded case, so these requests carry
@@ -161,7 +340,54 @@ func newReapplyNode(t *testing.T) *reapplyNode {
 
 	clock := timing.SystemClock{}
 	configs := config.NewStore(cfg)
-	channels := hub.New(hub.Options{Config: cfg, Clock: clock, Logger: logger, Stages: noStages})
+	channels := hub.New(hub.Options{
+		Config: cfg, Clock: clock, Logger: logger, Stages: idleStages, Trace: rig.trace,
+	})
+	channels.Start(t.Context())
+
+	var burst *ingest.Burst
+	if rig.burst {
+		burst = ingest.NewBurst(ingestBurst(cfg))
+	}
+	var door *ingest.SRTDoor
+	var resolve func(*config.Config) (install, settle func(), err error)
+	var srtKeys *srtKeyring
+	if rig.srt {
+		previous := ingest.InstallSRT(nil)
+		t.Cleanup(func() { ingest.InstallSRT(previous) })
+		if door, srtKeys, err = srtDoor(configs, burst, clock, monitor.NewHealth(clock), logger); err != nil || door == nil {
+			t.Fatalf("binding the fixture's srt door: door %v, error %v", door, err)
+		}
+		served := make(chan error, 1)
+		go func() { served <- door.Serve() }()
+		t.Cleanup(func() {
+			_ = door.Close()
+			<-served
+		})
+	}
+	var rtmpAddr string
+	var rtmpKeys *ertmpKeyring
+	if rig.rtmp {
+		var accept output.AcceptLoop
+		if accept, rtmpKeys, err = ertmpAccept(configs, burst, clock, monitor.NewHealth(clock), logger); err != nil ||
+			accept == nil {
+			t.Fatalf("building the fixture's rtmp engine: engine %v, error %v", accept != nil, err)
+		}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("binding the fixture's rtmp listener: %v", err)
+		}
+		served := make(chan error, 1)
+		go func() { served <- accept(listener) }()
+		t.Cleanup(func() {
+			_ = listener.Close()
+			<-served
+		})
+		rtmpAddr = listener.Addr().String()
+	}
+	if rig.srt || rig.rtmp || rig.burst {
+		resolve = resolveGeneration(srtKeys, rtmpKeys, burst)
+	}
 
 	document, refusal := config.OpenDocument(sources...)
 	if refusal != nil {
@@ -181,6 +407,7 @@ func newReapplyNode(t *testing.T) *reapplyNode {
 		Reconcile: func(ctx context.Context, next *config.Config) []hub.ReconcileStep {
 			return reconcileGeneration(ctx, channels, logger, next)
 		},
+		Resolve: resolve,
 	})
 
 	return &reapplyNode{
@@ -191,17 +418,32 @@ func newReapplyNode(t *testing.T) *reapplyNode {
 			configs:  configs,
 			control:  control,
 			channels: channels,
+			resolve:  resolve,
 		},
-		control: control,
-		configs: configs,
-		path:    path,
-		log:     logged,
+		control:  control,
+		configs:  configs,
+		channels: channels,
+		door:     door,
+		rtmp:     rtmpAddr,
+		burst:    burst,
+		path:     path,
+		log:      logged,
 	}
 }
 
 // put is one transaction against the template this fixture edits, with the
 // If-Match an operator would have taken off GET /api/config.
 func (n *reapplyNode) put(t *testing.T, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	written := httptest.NewRecorder()
+	n.control.ServeHTTP(written, n.request(t, http.MethodPut, "/api/config/templates/fast", body))
+	return written
+}
+
+// request is a mutating request carrying the If-Match of the generation
+// GET /api/config reports now. It is built here and served by the caller, so a
+// test can serve it from a goroutine of its own.
+func (n *reapplyNode) request(t *testing.T, method, route, body string) *http.Request {
 	t.Helper()
 
 	read := httptest.NewRecorder()
@@ -222,11 +464,9 @@ func (n *reapplyNode) put(t *testing.T, body string) *httptest.ResponseRecorder 
 		t.Fatalf("this node reports it cannot be edited: %s", decoded.Writable.Refusal)
 	}
 
-	request := httptest.NewRequest(http.MethodPut, "/api/config/templates/fast", strings.NewReader(body))
+	request := httptest.NewRequest(method, route, strings.NewReader(body))
 	request.Header.Set("If-Match", read.Header().Get("ETag"))
-	written := httptest.NewRecorder()
-	n.control.ServeHTTP(written, request)
-	return written
+	return request
 }
 
 func (n *reapplyNode) file(t *testing.T) []byte {

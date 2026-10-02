@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -246,38 +248,19 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			"path", document.Path())
 	}
 
-	control := monitor.NewControlHandler(monitor.Options{
-		Store:           configs,
-		Document:        document,
-		DocumentRefusal: documentRefusal,
-		Channels:        channels,
-		Health:          health,
-		Preview:         previewer,
-		Events:          events,
-		Readiness:       readiness,
-		Metrics:         metrics,
-		Clock:           clock,
-		Logger:          logger,
-		Auth:            controlAuth,
-		// The converge the signal path runs, and literally the same function: a
-		// transaction that built its own would be a second place deciding what a
-		// reapply means, and the two would answer differently the first time
-		// either changed.
-		Reconcile: func(ctx context.Context, next *config.Config) []hub.ReconcileStep {
-			return reconcileGeneration(ctx, channels, logger, next)
-		},
-	})
-
-	origin, err := newOrigin(segments, events, clock, configs, slates, metrics, logger)
-	if err != nil {
-		return err
-	}
+	// The byte budget's burst capacity, which every contribution door's
+	// connections share: sized from the generation the node starts on, and moved
+	// by every later generation (#455, ingestBurst, resolveGeneration).
+	burst := ingest.NewBurst(ingestBurst(cfg))
 
 	// The SRT door binds before the pair, so a node that cannot take its
 	// contribution port fails the start before anything is serving on any other
 	// one — the rule output.Bind is on, applied to the door output.Bind cannot
-	// hold (see srtDoor).
-	srt, err := srtDoor(configs, clock, health, logger)
+	// hold (see srtDoor). It binds before the control plane is built, too,
+	// because the keyring the control plane's transactions reinstall the SRT
+	// keys through is the one srtDoor returns: the door it carries exists before
+	// anything can reinstall beside it (#450).
+	srt, keyring, err := srtDoor(configs, burst, clock, health, logger)
 	if err != nil {
 		return err
 	}
@@ -302,8 +285,40 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// The RTMP door's engine, built before the bind because internal/output
 	// binds the socket and this package supplies what answers on it: a
 	// document whose stream key cannot be read fails the start here rather
-	// than refusing every publish later (see ertmpAccept).
-	rtmp, err := ertmpAccept(configs, clock, health, logger)
+	// than refusing every publish later (see ertmpAccept). It is built before
+	// the control plane for srtDoor's reason: its keyring is half of what every
+	// later generation resolves (#456).
+	rtmp, rtmpKeys, err := ertmpAccept(configs, burst, clock, health, logger)
+	if err != nil {
+		return err
+	}
+	resolve := resolveGeneration(keyring, rtmpKeys, burst)
+
+	control := monitor.NewControlHandler(monitor.Options{
+		Store:           configs,
+		Document:        document,
+		DocumentRefusal: documentRefusal,
+		Channels:        channels,
+		Health:          health,
+		Preview:         previewer,
+		Events:          events,
+		Readiness:       readiness,
+		Metrics:         metrics,
+		Clock:           clock,
+		Logger:          logger,
+		Auth:            controlAuth,
+		// The converge the signal path runs, and literally the same function: a
+		// transaction that built its own would be a second place deciding what a
+		// reapply means, and the two would answer differently the first time
+		// either changed.
+		Reconcile: func(ctx context.Context, next *config.Config) []hub.ReconcileStep {
+			return reconcileGeneration(ctx, channels, logger, next)
+		},
+		// The same function the reload runs, for Reconcile's reason (#450).
+		Resolve: resolve,
+	})
+
+	origin, err := newOrigin(segments, events, clock, configs, slates, metrics, logger)
 	if err != nil {
 		return err
 	}
@@ -312,7 +327,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// the same failure: a document whose credential cannot be read fails the
 	// start rather than answering 401 to every POST for the life of the node
 	// (see cmafIngestHandler).
-	cmafIngest, err := cmafIngestHandler(cfg.Listeners, clock, health, logger)
+	cmafIngest, err := cmafIngestHandler(cfg.Listeners, burst, clock, health, logger)
 	if err != nil {
 		return err
 	}
@@ -382,6 +397,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		spill:      spill,
 		served:     served,
 		cmafIngest: cmafIngest,
+		resolve:    resolve,
 	})
 }
 
@@ -422,10 +438,12 @@ type supervision struct {
 	flags   *serveFlags
 	configs *config.Store
 
-	// control is the control listener's handler, held for the one thing the
-	// reapply has to tell it: the document a reload re-opened (reapply, #143).
-	// The drain needs nothing from it — it stops the listener, not the handler —
-	// which is why the shutdown fixtures in drain_test.go leave it out.
+	// control is the control listener's handler, held for the reapply: the
+	// reload runs under its transaction lock, so a reload and a control-API
+	// transaction never interleave (#451), and hands it the document the reload
+	// re-opened (#143). The drain needs nothing from it — it stops the listener,
+	// not the handler — which is why the shutdown fixtures in drain_test.go leave
+	// it out.
 	control   *monitor.ControlPlane
 	readiness *monitor.Readiness
 	channels  *hub.Hub
@@ -442,6 +460,13 @@ type supervision struct {
 	// out for the reason they leave control out: a nil door is a node without
 	// one, which is every node this repository had before this epic.
 	cmafIngest *ingest.CMAFIngestDoor
+
+	// resolve is resolveGeneration's: what a reload resolves before it swaps,
+	// with the two installs that bracket its reconcile (#450, #456). The
+	// control plane's transactions run the same function through
+	// monitor.Options.Resolve. Nil, as in the shutdown fixtures, is a node with
+	// nothing to resolve.
+	resolve func(*config.Config) (install, settle func(), err error)
 }
 
 // supervise is the signal loop: SIGHUP reapplies, SIGTERM and SIGINT drain.
@@ -479,21 +504,44 @@ func supervise(s supervision) error {
 // the running generation untouched — there is no half-applied state to roll
 // back, which is what makes ADR-0011's guarantee an ordering property rather
 // than machinery.
+//
+// All of it runs under the control plane's transaction lock (#451), because the
+// control API's mutating routes move the same generation and converge the same
+// hub. A reload that ran beside a transaction could swap one generation while
+// the transaction swapped another, and the reconcile that finished last would
+// leave the hub on a generation /api/config no longer reports.
 func (s supervision) reapply() {
+	s.control.Reload(s.reload)
+}
+
+// reload is reapply's body, run while the transaction lock is held. adopt is the
+// control plane's own install, handed in because Adopt takes that lock itself.
+func (s supervision) reload(adopt func(*config.Document, error)) {
 	sources, err := s.flags.sources()
+	var next *config.Config
 	if err == nil {
-		var next *config.Config
-		if next, err = config.Load(sources...); err == nil {
-			previous := s.configs.Generation()
-			s.logger.Info("configuration applied",
-				"generation", s.configs.Swap(next), "previous_generation", previous)
-			s.adoptDocument(sources)
-			// Background, because the signal loop has no request to inherit a
-			// deadline from; reconcileGeneration supplies the drain bound
-			// itself, so both callers get it.
-			reconcileGeneration(context.Background(), s.channels, s.logger, next)
-			return
-		}
+		next, err = config.Load(sources...)
+	}
+	// What the generation needs from outside the document, resolved before the
+	// swap so a reference that does not resolve is refused like a document that
+	// does not load (#450). Its two installs bracket the reconcile, as a
+	// transaction's do (monitor.Options.Resolve).
+	install, settle := func() {}, func() {}
+	if err == nil && s.resolve != nil {
+		install, settle, err = s.resolve(next)
+	}
+	if err == nil {
+		previous := s.configs.Generation()
+		s.logger.Info("configuration applied",
+			"generation", s.configs.Swap(next), "previous_generation", previous)
+		install()
+		s.adoptDocument(sources, adopt)
+		// Background, because the signal loop has no request to inherit a
+		// deadline from; reconcileGeneration supplies the drain bound
+		// itself, so both callers get it.
+		reconcileGeneration(context.Background(), s.channels, s.logger, next)
+		settle()
+		return
 	}
 
 	var invalid *config.Error
@@ -533,14 +581,14 @@ func (s supervision) reapply() {
 // become unwritable since startup leaves the node running and every mutation
 // refused with that sentence, exactly as on a node that started with no
 // writable source.
-func (s supervision) adoptDocument(sources []config.Source) {
+func (s supervision) adoptDocument(sources []config.Source, adopt func(*config.Document, error)) {
 	document, refusal := config.OpenDocument(sources...)
 	if refusal != nil {
 		s.logger.Warn("this node has no configuration document it may write, so the control API "+
 			"will refuse every mutation until a reload finds one again",
 			"reason", refusal.Error())
 	}
-	s.control.Adopt(document, refusal)
+	adopt(document, refusal)
 }
 
 // reconcileGeneration converges the running channel set on the generation that
@@ -1195,17 +1243,17 @@ func ingestDoors(
 // that binds and answers 401 to every POST for the life of the node, which looks
 // to an operator exactly like an encoder with the wrong key.
 //
-// The door's declared bounds go through doorLimits like the other two, and the
-// clock is the node's one clock: it stamps the instant a POST arrived, which
-// becomes api.MediaUnit.ArrivalTS and is what the timing stage snaps an anchor
-// from (NFR-5, TIME-8).
+// The door's declared bounds go through doorLimits like the other two, with the
+// burst the three share (#455), and the clock is the node's one clock: it
+// stamps the instant a POST arrived, which becomes api.MediaUnit.ArrivalTS and
+// is what the timing stage snaps an anchor from (NFR-5, TIME-8).
 //
 // sourceIdleTimeout is handed over here and *not* to internal/output, which is
 // the whole difference between it and readTimeout beside it: the four listener
 // timeouts are http.Server's and are set on the socket, and this one is the
 // door's own bound on how long an input may deliver nothing (#235, #237).
 func cmafIngestHandler(
-	listeners config.ListenersConfig, clock timing.Clock, health *monitor.Health,
+	listeners config.ListenersConfig, burst *ingest.Burst, clock timing.Clock, health *monitor.Health,
 	logger *slog.Logger,
 ) (*ingest.CMAFIngestDoor, error) {
 	door := listeners.CMAFIngest
@@ -1224,7 +1272,7 @@ func cmafIngestHandler(
 
 	return ingest.NewCMAFIngestDoor(ingest.CMAFIngestOptions{
 		Auth:              auth,
-		Limits:            doorLimits(door.Limits),
+		Limits:            doorLimits(door.Limits, burst),
 		Clock:             clock,
 		Report:            health,
 		Logger:            logger,
@@ -1233,7 +1281,10 @@ func cmafIngestHandler(
 }
 
 // srtDoor binds the node's SRT listener and makes it reachable by the inputs
-// routed through it, or returns nil on a document that declares none.
+// routed through it, or returns nil on a document that declares none. Either
+// way it installs the starting generation's per-input keys and returns the
+// keyring that installed them, which is how every later generation reinstalls
+// them beside this door (#450).
 //
 // It is here and not in internal/output because SRT terminates no TLS and binds
 // no net.Listener: its encryption is AES with a pre-shared key negotiated in a
@@ -1243,40 +1294,44 @@ func cmafIngestHandler(
 // declared bounds, and the view of the document a node-level listener needs to
 // tell four kinds of wrong streamid apart.
 //
-// Every #SecretRef is resolved **here**, once, at bind: the door's own and each
-// SRT input's. internal/ingest must not import internal/config (its limits.go
-// says why), and the direction is the right one anyway — the one component
-// allowed to read the environment and the filesystem resolves the reference and
-// hands the value down, so a passphrase exists inside internal/ingest as bytes
-// with no idea where it came from and no log line there can name a reference it
-// does not hold (OPS-5).
+// Every #SecretRef is resolved in this package: the door's own here, once, at
+// bind, and each SRT input's here for the generation the node starts on and in
+// srtKeyring.resolve for every generation applied after it (#450).
+// internal/ingest must not import internal/config (its limits.go says why), and
+// the direction is the right one anyway — the one component allowed to read the
+// environment and the filesystem resolves the reference and hands the value
+// down, so a passphrase exists inside internal/ingest as bytes with no idea
+// where it came from and no log line there can name a reference it does not
+// hold (OPS-5).
 func srtDoor(
-	configs *config.Store, clock timing.Clock, health *monitor.Health, logger *slog.Logger,
-) (*ingest.SRTDoor, error) {
+	configs *config.Store, burst *ingest.Burst, clock timing.Clock, health *monitor.Health,
+	logger *slog.Logger,
+) (*ingest.SRTDoor, *srtKeyring, error) {
 	cfg, _ := configs.Current()
 	passphrases, err := srtPassphrases(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if cfg.Listeners.SRT == nil {
 		// No door, and possibly still per-input keys: a caller-mode input
 		// dials out and needs its passphrase without any listener existing.
-		ingest.InstallSRT(&ingest.SRTSettings{Passphrases: passphrases})
-		return nil, nil
+		keyring := &srtKeyring{}
+		keyring.install(passphrases)
+		return nil, keyring, nil
 	}
 
 	declared := cfg.Listeners.SRT
 	var passphrase []byte
 	if declared.PassphraseRef != nil {
 		if passphrase, err = config.ResolveSecret(*declared.PassphraseRef); err != nil {
-			return nil, fmt.Errorf("reading the srt door's passphrase: %w", err)
+			return nil, nil, fmt.Errorf("reading the srt door's passphrase: %w", err)
 		}
 	}
 
 	door, err := ingest.NewSRTDoor(ingest.SRTDoorOptions{
 		Host:       declared.Host,
 		Port:       declared.Port,
-		Limits:     doorLimits(declared.Limits),
+		Limits:     doorLimits(declared.Limits, burst),
 		Passphrase: passphrase,
 		// The door's TSBPD delay (#201). Zero here would be gosrt's own
 		// default, which is the same 120 ms the schema defaults this field to —
@@ -1300,10 +1355,11 @@ func srtDoor(
 		Declares: srtRouteDeclaration(configs),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ingest.InstallSRT(&ingest.SRTSettings{Door: door, Passphrases: passphrases})
-	return door, nil
+	keyring := &srtKeyring{door: door}
+	keyring.install(passphrases)
+	return door, keyring, nil
 }
 
 // srtPassphrases resolves every SRT input's own pre-shared key, keyed by the
@@ -1328,6 +1384,65 @@ func srtPassphrases(cfg *config.Config) (map[ingest.SRTRoute][]byte, error) {
 		}
 	}
 	return resolved, nil
+}
+
+// srtKeyring is the SRT settings this node installed last: the door srtDoor
+// bound, or nil on a node without one, and the per-input keys beside it (#450).
+//
+// srtDoor resolves the keys for the generation the node starts on. Before this,
+// nothing refreshed them: an SRT input added by SIGHUP or by the control API was
+// served the door's key instead of its own, and on a door with no key an
+// unencrypted peer that knew the streamid was admitted to a channel whose
+// document required one. So both ways a generation arrives call resolve — the
+// reload directly, a transaction through monitor.Options.Resolve, and the dry
+// run to answer without applying — before they swap, and a reference that does
+// not resolve refuses the generation there, the way srtPassphrases' error
+// refuses a startup: the running generation, and the keys it was installed
+// with, stay.
+//
+// The door is set once, by srtDoor, and never again, so no generation can
+// install a nil door beside a bound one and switch the door's keys off. The keys
+// it remembers are written at startup and then only by resolve's two installs,
+// which both callers run under the control plane's transaction lock (#451); that
+// is what lets it remember the last map without a lock of its own.
+type srtKeyring struct {
+	door *ingest.SRTDoor
+	keys map[ingest.SRTRoute][]byte
+}
+
+// install makes keys the node's, beside the keyring's door.
+func (k *srtKeyring) install(keys map[ingest.SRTRoute][]byte) {
+	k.keys = keys
+	ingest.InstallSRT(&ingest.SRTSettings{Door: k.door, Passphrases: keys})
+}
+
+// resolve reads next's per-input keys and returns the two installs that bracket
+// its reconcile.
+//
+// install runs before the reconcile and installs the running keys and next's
+// together, next's winning on a route both declare. A channel the reconcile
+// starts finds its own key, and one it is about to stop keeps its key until it
+// has: a route whose key left the map while its branch was still registered
+// would fall back to the door's key, and on a door with none the door skips the
+// encryption check (ingest's SRTDoor.lookup) and admits an unencrypted peer to
+// a channel whose document required a key, for as long as the stop takes.
+// settle runs after the reconcile and installs next's keys alone.
+//
+// The error names the channel, the input and the reference, never the value
+// (config.ResolveSecret), so it is safe in the log line and the 422 it becomes
+// (OPS-5).
+func (k *srtKeyring) resolve(next *config.Config) (install, settle func(), err error) {
+	keys, err := srtPassphrases(next)
+	if err != nil {
+		return nil, nil, err
+	}
+	install = func() {
+		both := make(map[ingest.SRTRoute][]byte, len(k.keys)+len(keys))
+		maps.Copy(both, k.keys)
+		maps.Copy(both, keys)
+		k.install(both)
+	}
+	return install, func() { k.install(keys) }, nil
 }
 
 // srtRouteDeclaration is the door's view of the document: what the node
@@ -1381,12 +1496,40 @@ func srtRouteDeclaration(configs *config.Store) func(string, string) ingest.Rout
 // zero on every one of them, which is "no limit" and not "refuse everything" —
 // the direction the schema chose, because a bound whose unset value refused
 // every connection would make declaring a door a way to break it.
-func doorLimits(limits config.DoorLimits) ingest.Limits {
+//
+// burst is not one of them. It is the node's, sized from the whole document by
+// ingestBurst and shared by every door, so that each applied generation
+// re-sizes every connection on all three (#455, resolveGeneration). Nil is the
+// limiter's one second.
+func doorLimits(limits config.DoorLimits, burst *ingest.Burst) ingest.Limits {
 	return ingest.Limits{
 		Connections:       limits.Connections,
 		AttemptsPerMinute: limits.AttemptsPerMinute,
 		BytesPerSecond:    limits.BytesPerSecond,
+		Burst:             burst,
 	}
+}
+
+// ingestBurst is a connection's byte-budget burst for the generation cfg: the
+// longest segmentDuration any channel in it declares, and never less than one
+// second (#455, decided 2026-09-29). There is no field for it.
+//
+// A segment because a contribution feed is paced in segments: a CMAF-Ingest
+// encoder POSTs one whole, at line rate, and a bucket of one second refused a
+// 2 s segment that was well inside its average rate. The longest in the
+// document because the door admits before it routes, so it cannot know which
+// channel a connection is for, and the longest is the tightest bound that never
+// refuses a compliant encoder. The floor keeps the capacity every budget had
+// before this, for a document of sub-second grids or of none.
+func ingestBurst(cfg *config.Config) time.Duration {
+	longest := time.Second
+	if cfg == nil {
+		return longest
+	}
+	for _, channel := range cfg.Channels {
+		longest = max(longest, channel.SegmentDuration.Duration())
+	}
+	return longest
 }
 
 // ertmpAccept builds the accept loop that serves the node's RTMP door, or
@@ -1399,39 +1542,36 @@ func doorLimits(limits config.DoorLimits) ingest.Limits {
 // inside internal/ingest as bytes with no idea where it came from, and no log
 // line there can name a reference it does not hold (OPS-5).
 //
-// The keys are resolved **twice, deliberately**. Once here, at bind, so a
-// document naming a reference this node cannot read fails the start rather than
-// refusing every publish with an error nobody is watching for; and once per
-// publish through the closure below, so a channel added by SIGHUP is
-// publishable without a restart. Both calls go through the same function, so
-// the two answers cannot disagree about what a key is.
+// The keys are resolved once per applied generation (#456): here, at bind, for
+// the generation the node starts on, so a document naming a reference this node
+// cannot read fails the start rather than refusing every publish with an error
+// nobody is watching for; and by the keyring this returns, for every generation
+// applied after it, so a channel added by SIGHUP or the control API is
+// publishable without a restart. The door reads the keyring's last table on
+// every publish and reads no reference itself: before #456 every publish,
+// unauthenticated ones included, read every eRTMP input's #SecretRef, and a
+// broken one logged at Error once per connection. A key file rewritten behind
+// an unchanged document therefore takes effect at the next applied generation
+// and not at the next publish — "read once, at bind" for every generation, as
+// every other secret in this node is.
 func ertmpAccept(
-	configs *config.Store, clock timing.Clock, health *monitor.Health, logger *slog.Logger,
-) (output.AcceptLoop, error) {
+	configs *config.Store, burst *ingest.Burst, clock timing.Clock, health *monitor.Health,
+	logger *slog.Logger,
+) (output.AcceptLoop, *ertmpKeyring, error) {
 	cfg, _ := configs.Current()
 	if cfg == nil || cfg.Listeners.RTMP == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if _, err := ertmpKeys(cfg); err != nil {
-		return nil, err
+	keys, err := ertmpKeys(cfg)
+	if err != nil {
+		return nil, nil, err
 	}
+	keyring := &ertmpKeyring{logger: logger}
+	keyring.install(keys)
 
 	accept, err := ingest.NewERTMPDoor(ingest.ERTMPDoorOptions{
-		Keys: func() []ingest.ERTMPKey {
-			// From the *live* configuration, which is the whole reason this is
-			// a closure. A resolution that fails now is logged and costs only
-			// the input it belongs to: the keys that did resolve are still
-			// returned, because one tenant's broken reference must not take
-			// another tenant's encoder off air.
-			live, _ := configs.Current()
-			keys, err := ertmpKeys(live)
-			if err != nil {
-				logger.Error("an rtmp stream key could not be read; publishes routed by it are refused",
-					"error", err)
-			}
-			return keys
-		},
-		Limits: doorLimits(cfg.Listeners.RTMP.Limits),
+		Keys:   keyring.current,
+		Limits: doorLimits(cfg.Listeners.RTMP.Limits, burst),
 		// The door's patience with an admitted publisher that has stopped
 		// sending (#236). It is read at bind and not per publish, like the
 		// bounds beside it: a deadline already armed on a live connection is
@@ -1451,9 +1591,100 @@ func ertmpAccept(
 		Logger: logger,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return accept, nil
+	return accept, keyring, nil
+}
+
+// ertmpKeyring is the eRTMP door's routing pairs for the generation this node
+// applied last (#456).
+//
+// The table is swapped whole through an atomic pointer, because the door reads
+// it from its own connection goroutines while a generation installs the next one
+// under the control plane's transaction lock.
+//
+// It needs no union-then-settle bracket the way srtKeyring does. A route
+// missing from this table fails closed — the publish is refused as matching no
+// stream key — where an SRT route missing its key falls back to the door's and,
+// on a door with none, admits an unencrypted peer. And the table is consulted
+// only when a publish arrives, so a publisher already on air is not affected by
+// its key leaving. Keeping a removed or replaced key through the reconcile would
+// only let a rotated-out key publish for as long as the reconcile takes.
+type ertmpKeyring struct {
+	logger *slog.Logger
+	keys   atomic.Pointer[[]ingest.ERTMPKey]
+}
+
+// current is the door's Keys: the last table installed, with no reference read.
+func (k *ertmpKeyring) current() []ingest.ERTMPKey { return *k.keys.Load() }
+
+// install makes keys the door's table, in one swap.
+func (k *ertmpKeyring) install(keys []ingest.ERTMPKey) { k.keys.Store(&keys) }
+
+// resolve reads next's routing pairs and returns the install that makes them
+// the door's, which the generation runs after its swap.
+//
+// A reference that cannot be read costs only the input it belongs to, and
+// refuses nothing: one tenant's broken reference must not take another
+// tenant's encoder off air, so the keys that did resolve are installed. It is
+// logged by the install, so once per generation the node applies and never
+// for a dry run or a refused transaction, which resolve and install nothing.
+func (k *ertmpKeyring) resolve(next *config.Config) (install func()) {
+	keys, err := ertmpKeys(next)
+	return func() {
+		if err != nil {
+			k.logger.Error("an rtmp stream key could not be read; publishes routed by it are refused "+
+				"until a generation that can read it is applied", "error", err)
+		}
+		k.install(keys)
+	}
+}
+
+// resolveGeneration is what a generation needs from outside the document: the
+// SRT input keys, whose failure refuses the generation (#450), then the eRTMP
+// stream keys, whose failure does not (#456), then the doors' byte-budget burst,
+// which cannot fail (#455). The SIGHUP reload and the control plane's
+// transactions, and its dry run, all call it, so there is one answer to what a
+// generation resolves however it arrives. Either keyring may be nil, as it is
+// on a node without that door, and so may burst.
+//
+// The burst grows in install and shrinks in settle, srtKeyring's bracket. A
+// generation that shortens or removes the longest channel is installed while
+// that channel is still being stopped, and its encoder may be mid-POST: a
+// shrink at install would refuse a segment the running generation allowed.
+// Every open connection reads the burst at its next read, so the settle
+// re-sizes them all once the reconcile is done.
+func resolveGeneration(
+	srt *srtKeyring, rtmp *ertmpKeyring, burst *ingest.Burst,
+) func(*config.Config) (install, settle func(), err error) {
+	return func(next *config.Config) (install, settle func(), err error) {
+		install, settle = func() {}, func() {}
+		if srt != nil {
+			if install, settle, err = srt.resolve(next); err != nil {
+				return nil, nil, err
+			}
+		}
+		if rtmp != nil {
+			// before is the SRT install, or the no-op on a node without one.
+			before, installRTMP := install, rtmp.resolve(next)
+			install = func() {
+				before()
+				installRTMP()
+			}
+		}
+		if burst != nil {
+			installBefore, settleBefore, size := install, settle, ingestBurst(next)
+			install = func() {
+				installBefore()
+				burst.Grow(size)
+			}
+			settle = func() {
+				settleBefore()
+				burst.Set(size)
+			}
+		}
+		return install, settle, nil
+	}
 }
 
 // ertmpKeys resolves every Enhanced RTMP input's routing pair.
@@ -1466,7 +1697,7 @@ func ertmpAccept(
 //
 // It returns what it could resolve alongside the failures, rather than the
 // first failure and nothing: the caller at bind treats any error as fatal, and
-// the caller per publish keeps the keys that worked.
+// the keyring, for every generation after it, keeps the keys that worked.
 func ertmpKeys(cfg *config.Config) ([]ingest.ERTMPKey, error) {
 	if cfg == nil {
 		return nil, nil

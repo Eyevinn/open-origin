@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/timing"
@@ -28,9 +29,10 @@ import (
 //     source that reconnects in a loop costs far more CPU than one that stays
 //     connected — and it costs it whether or not it is ever admitted.
 //   - **Bytes per second per connection, before the demux.** The parser bound. A
-//     source sending faster than its declared bitrate is misconfigured or
+//     source whose average exceeds its declared bitrate is misconfigured or
 //     hostile, and either way the cost lands on this node's CPU rather than on
-//     the wire.
+//     the wire. It is an average with a burst of the longest segment (budget,
+//     #455), because a segment sent at line rate is not a source exceeding it.
 //
 // Every bound is zero by default and zero means **no limit**, not "refuse
 // everything". A bound whose unset value refused every connection would make
@@ -107,9 +109,64 @@ type Limits struct {
 	// AttemptsPerMinute is how often one source may try to connect.
 	AttemptsPerMinute int
 
-	// BytesPerSecond is how fast one connection may deliver, measured before
-	// the demux.
+	// BytesPerSecond is how fast one connection may deliver on average,
+	// measured before the demux. It may deliver Burst's worth of it at once.
 	BytesPerSecond int
+
+	// Burst is how much of BytesPerSecond one connection may deliver at once,
+	// as a duration at that rate (#455). It is not a declared bound: the
+	// composition root sizes it from the document and moves it once per
+	// applied generation, and every connection's budget reads it, so a reload
+	// re-sizes the connections already open as well as the next ones. Nil is
+	// one second.
+	Burst *Burst
+}
+
+// Burst is a byte budget's capacity, as the time its rate takes to fill it
+// (#455), shared by every connection a door's limiter admits.
+//
+// It is a duration and not a byte count because the unit a contribution feed
+// bursts in is a segment: an encoder that POSTs, or writes, a whole segment at
+// line rate delivers a segment's duration of its average rate at once, and a
+// bucket smaller than that refuses a source that never exceeded its rate. It is
+// an atomic because the budget reads it on every datagram or read, on the hot
+// path, while a reload moves it from another goroutine.
+//
+// Its zero value, and a nil *Burst, is one second: the capacity every budget had
+// before this existed.
+type Burst struct{ nanos atomic.Int64 }
+
+// NewBurst returns a Burst holding d.
+func NewBurst(d time.Duration) *Burst {
+	b := &Burst{}
+	b.Set(d)
+	return b
+}
+
+// Set moves the capacity to d, for every budget that reads this Burst. Zero or
+// less is one second.
+func (b *Burst) Set(d time.Duration) { b.nanos.Store(int64(d)) }
+
+// Grow is Set for a d longer than the capacity now, and nothing otherwise. It
+// is what a generation installs before its reconcile, when a channel it
+// shortens or removes may still be delivering on the old capacity; the Set
+// that shrinks it waits for that channel to stop. A caller serialises its own
+// Grow and Set, as the composition root's generations are.
+func (b *Burst) Grow(d time.Duration) {
+	if d.Seconds() > b.seconds() {
+		b.nanos.Store(int64(d))
+	}
+}
+
+// seconds is the capacity in seconds of rate: one atomic load, no lock.
+func (b *Burst) seconds() float64 {
+	if b == nil {
+		return 1
+	}
+	if d := b.nanos.Load(); d > 0 {
+		return time.Duration(d).Seconds()
+	}
+	return 1
 }
 
 // Limiter is one door's admission and pacing.
@@ -211,7 +268,7 @@ func (l *Limiter) admit(source string, attempt bool) (*Connection, error) {
 	}
 	return &Connection{
 		limiter: l,
-		budget:  budget{rate: l.limits.BytesPerSecond},
+		budget:  budget{rate: l.limits.BytesPerSecond, burst: l.limits.Burst},
 	}, nil
 }
 
@@ -324,16 +381,22 @@ func (c *Connection) open() bool {
 	return !c.closed
 }
 
-// budget is a token bucket whose capacity is one second's worth of its rate.
+// budget is a token bucket whose capacity is its Burst's worth of its rate: one
+// second unless the composition root has sized it, which it does to the longest
+// segment the document declares (#455).
 //
 // A bucket rather than a fixed window, because a fixed window admits twice the
 // bound across its boundary — a burst at the end of one second and another at
 // the start of the next — and the bound exists to protect a parser from exactly
-// that shape. The capacity is one second because a contribution feed is paced in
-// segments and a segment's worth of burst is what a well-behaved encoder
-// produces.
+// that shape. The capacity is a segment's worth because a contribution feed is
+// paced in segments, and a segment delivered at line rate is what a well-behaved
+// encoder produces: a CMAF-Ingest encoder POSTs one whole, and a bucket of one
+// second refused a 2 s segment that arrived well inside its average rate. The
+// average is still the rate: over any run longer than the burst, a connection
+// delivers no more than rate × (elapsed + burst).
 type budget struct {
 	rate   int
+	burst  *Burst
 	tokens float64
 	last   time.Time
 }
@@ -344,15 +407,21 @@ func (b *budget) take(n int, now time.Time) bool {
 		// nothing per datagram on a door nobody has bounded.
 		return true
 	}
+	// Read on every take, so a reload that moved the burst reaches this
+	// connection at its next read and not only the connections after it.
+	capacity := float64(b.rate) * b.burst.seconds()
 	if b.last.IsZero() {
 		// A connection starts with a full bucket, so its first datagram is
 		// never the one that is refused.
-		b.last, b.tokens = now, float64(b.rate)
+		b.last, b.tokens = now, capacity
 	}
 	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
-		b.tokens = min(b.tokens+elapsed*float64(b.rate), float64(b.rate))
+		b.tokens += elapsed * float64(b.rate)
 		b.last = now
 	}
+	// Clamped whether or not time passed, so a burst a reload shrank holds at
+	// once rather than after the connection's next idle moment.
+	b.tokens = min(b.tokens, capacity)
 	if b.tokens < float64(n) {
 		return false
 	}
