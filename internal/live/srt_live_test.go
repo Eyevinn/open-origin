@@ -560,26 +560,56 @@ func anchoredTogether(t *testing.T, channels, tracks []string) *Harness {
 // record (the interval.opened row) rather than inferred from what it publishes.
 func anchorOf(t *testing.T, h *Harness, channel string) api.TimingAnchor {
 	t.Helper()
-	var opened []timelineRecord
-	for _, record := range recordsOfType(timelineRecords(t, h), "interval.opened") {
-		if record.Channel == channel {
-			opened = append(opened, record)
-		}
-	}
+	opened := openedIntervals(t, h, channel)
 	if len(opened) == 0 {
 		t.Fatalf("%s: no interval.opened row on the timeline", channel)
 	}
-	anchor, ok := opened[len(opened)-1].Payload["anchor"].(map[string]any)
-	if !ok {
-		t.Fatalf("%s: interval.opened carries no anchor: %v", channel, opened[len(opened)-1].Payload)
+	return opened[len(opened)-1].Anchor
+}
+
+// openedInterval is one interval.opened row: when the node logged it, the
+// anchor it opened on, and that anchor's timescale — the Configuration's, which
+// is what api.TimingAnchor states its PTS in.
+type openedInterval struct {
+	Logged    time.Time
+	Anchor    api.TimingAnchor
+	Timescale int64
+}
+
+// openedIntervals is every Interval one channel opened, in log order.
+func openedIntervals(t *testing.T, h *Harness, channel string) []openedInterval {
+	t.Helper()
+	records := timelineRecords(t, h)
+	timescales := map[float64]int64{}
+	for _, record := range recordsOfType(records, "configuration.opened") {
+		if record.Channel != channel {
+			continue
+		}
+		grid, _ := record.Payload["grid"].(map[string]any)
+		timescale, _ := grid["timescale"].(float64)
+		id, _ := record.Payload["configID"].(float64)
+		timescales[id] = int64(timescale)
 	}
-	pts, _ := anchor["pts"].(float64)
-	rawAt, _ := anchor["at"].(string)
-	at, err := time.Parse(time.RFC3339, rawAt)
-	if err != nil {
-		t.Fatalf("%s: anchor at %q: %v", channel, rawAt, err)
+	var opened []openedInterval
+	for _, record := range recordsOfType(records, "interval.opened") {
+		if record.Channel != channel {
+			continue
+		}
+		anchor, ok := record.Payload["anchor"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: interval.opened carries no anchor: %v", channel, record.Payload)
+		}
+		pts, _ := anchor["pts"].(float64)
+		rawAt, _ := anchor["at"].(string)
+		at, err := time.Parse(time.RFC3339, rawAt)
+		if err != nil {
+			t.Fatalf("%s: anchor at %q: %v", channel, rawAt, err)
+		}
+		id, _ := record.Payload["configID"].(float64)
+		opened = append(opened, openedInterval{Logged: record.Logged,
+			Anchor: api.TimingAnchor{PTS: int64(pts), At: at}, Timescale: timescales[id]})
 	}
-	return api.TimingAnchor{PTS: int64(pts), At: at}
+	return opened
 }
 
 // channelPositions is mediaPositions for a named channel.

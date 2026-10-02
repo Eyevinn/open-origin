@@ -487,11 +487,18 @@ func TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk(t *testing.T) {
 	// bounded rather than exact, and the reason is the switch's own boundary:
 	// a send returns when the forwarder has *received* the unit, and the
 	// arbiter decides a moment later, so the one unit in flight on either leg
-	// when the socket closed may be decided either side of the switch. What
-	// matters for the zero below is that discarding happened at all — forty
-	// forwarded would mean the arbiter is discarding nothing and the zero
-	// would be about a path never taken.
-	if forwarded < 20 || forwarded > 22 {
+	// when the socket closed may be decided either side of the switch. It is
+	// at most one per leg: the legs are unbuffered and forwardLeg takes one
+	// unit at a time, so once the send of a leg's tenth returns, its ninth has
+	// been decided, and its eleventh is sent after the switch. The active's
+	// tenth decided after the switch is discarded (19), the standby's tenth
+	// decided after it is forwarded (21), and both at once is 20, so those are
+	// the only counts. PR #473 measured it: in 1,124 runs off twenty, the unit
+	// missing or added was always one of those two. What matters for the zero
+	// below is that discarding happened at all — forty forwarded would mean
+	// the arbiter is discarding nothing and the zero would be about a path
+	// never taken.
+	if forwarded < 19 || forwarded > 21 {
 		t.Fatalf("%d of 40 offered units reached the trunk, want about the 20 the channel claimed",
 			forwarded)
 	}

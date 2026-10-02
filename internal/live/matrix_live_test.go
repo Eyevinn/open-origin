@@ -1776,6 +1776,7 @@ func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 		// debounce in the other direction, and the channel reports DEGRADED
 		// and LIVE by turns until the window runs out (measured 2026-09-25).
 		waitForLive(t, r.Harness, r.tracks()...)
+		r.requireANewMap(t, stopped)
 		time.Sleep(flapWindow)
 
 		f.cycle = func() error {
@@ -1810,6 +1811,39 @@ func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 		}
 	}
 	return f
+}
+
+// requireANewMap fails the lane when the SRT relay's return kept the matrix
+// sender's map, which is the rig splicing two encoders into one timeline
+// rather than the flap this lane measures (#469): the latest Interval opened
+// after `stopped` must place timestamps other than the sender's last did.
+func (r *matrixRun) requireANewMap(t *testing.T, stopped time.Time) {
+	t.Helper()
+	var sender, relay *openedInterval
+	for _, opened := range openedIntervals(t, r.Harness, "ladder") {
+		if opened.Logged.Before(stopped) {
+			sender = &opened
+		}
+		relay = &opened
+	}
+	if sender == nil || sender.Timescale <= 0 || relay.Timescale <= 0 {
+		t.Fatalf("no Interval before the relay, or one with no Configuration timescale, to compare "+
+			"its map with: %+v and %+v", sender, relay)
+	}
+	if origin := anchorOrigin(*sender); origin.Equal(anchorOrigin(*relay)) {
+		t.Fatalf("the relay's return kept the matrix sender's map (timestamp zero at %s on both, "+
+			"anchors %+v and %+v): the node read the relay as the sender carrying on, so the lane "+
+			"is measuring a splice of two encoders and not a flap", origin, sender.Anchor, relay.Anchor)
+	}
+}
+
+// anchorOrigin is the instant an Interval's anchor puts timestamp zero at, each
+// in its own Configuration's timescale; two Intervals on one map agree on it.
+// Whole seconds and the remainder apart, so a 33-bit PTS cannot overflow.
+func anchorOrigin(opened openedInterval) time.Time {
+	pts, scale := opened.Anchor.PTS, opened.Timescale
+	offset := time.Duration(pts/scale)*time.Second + time.Duration(pts%scale*int64(time.Second)/scale)
+	return opened.Anchor.At.Add(-offset)
 }
 
 // flapDown, flapHeld and flapWindow are the door arms' cycle. flapHeld is two

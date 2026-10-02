@@ -324,6 +324,13 @@ type StageOptions struct {
 	// node has one logger and hands it down, which is internal/packager's rule
 	// here for the same reason.
 	Logger *slog.Logger
+
+	// Resumed reports whether a unit carrying Discontinuity is the first unit
+	// of its track from an ingest session that followed a lost one (#471):
+	// internal/ingest's Resumptions, asked once per flagged unit. Such a flag
+	// has the run it opens judged on the anchor to its end, where every other
+	// source of the flag is judged on its own unit. Nil answers no.
+	Resumed func(api.MediaUnit) bool
 }
 
 // driftTolerance is the evidence buffer's entry trigger: how far a unit's
@@ -527,6 +534,11 @@ type stage struct {
 	// track for cadences' reason: classify asks whether a run's steps corroborate
 	// each other, and only one stream's steps can.
 	suspect map[api.TrackID]*suspicion
+
+	// resumed is, per track, the decode timestamp and arrival of the last unit
+	// StageOptions.Resumed said began a session after a lost one (#471), so a
+	// run it opened is told from a run any other flag opened. See holdingTorn.
+	resumed map[api.TrackID]resumedUnit
 
 	// skews is the clock-skew slope, one per track: TIME-5's rate of change,
 	// which is a fact about one source clock and one elementary stream's
@@ -865,6 +877,12 @@ func (s *stage) forward(ctx context.Context, unit api.MediaUnit, out chan<- Grid
 		// An undeclared track is the demux's business to report, not this stage's
 		// to guess a grid position for.
 		return true
+	}
+	if unit.Discontinuity && s.options.Resumed != nil && s.options.Resumed(unit) {
+		if s.resumed == nil {
+			s.resumed = map[api.TrackID]resumedUnit{}
+		}
+		s.resumed[unit.TrackID] = resumedUnit{dts: unit.DTS, arrival: unit.ArrivalTS}
 	}
 
 	if s.placing() {
@@ -1525,7 +1543,19 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// not evidence of a small one (#184). Such a track is un-anchored rather than
 	// trivially-in-tolerance, so it skips this arm and is judged on the anchor
 	// alone below — which is the only evidence about it that exists.
-	if comparable && !unit.Discontinuity && !replayed && step <= TicksIn(tolerance, s.options.SourceTimescale) &&
+	//
+	// The demux's flag stands in for the step on the unit that carries it. On a
+	// run a session's first unit after a lost one opened, it stands in to the
+	// run's end (#471): a source that returned late with its timeline intact —
+	// its step in tolerance, its arrival seconds behind — would otherwise have
+	// its first unit held and the next one, stepping one frame from the last
+	// unit placed, read as a continuation that released the run on the anchor
+	// it had just failed. Only that flag: a continuity break on a burst-
+	// delivered feed or an arrival gap before a receiver's catch-up is judged
+	// on its own unit, since the units after it are as early or as late as the
+	// delivery and not as the timeline.
+	torn := unit.Discontinuity || s.holdingTorn(unit.TrackID)
+	if comparable && !torn && !replayed && step <= TicksIn(tolerance, s.options.SourceTimescale) &&
 		!s.clockPastCorrection() {
 		return false
 	}
@@ -1619,12 +1649,38 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // holdingReplay reports whether the run a track is holding began behind the
 // last unit that track placed — a timeline begun again (#269).
 func (s *stage) holdingReplay(track api.TrackID) bool {
-	run, holding := s.suspect[track]
-	if !holding || len(run.held) == 0 {
+	head, holding := s.heldHead(track)
+	if !holding {
 		return false
 	}
 	previous, placed := s.lastPlaced[track]
-	return placed && run.held[0].DTS < previous
+	return placed && head.DTS < previous
+}
+
+// resumedUnit is what identifies the unit StageOptions.Resumed named.
+type resumedUnit struct {
+	dts     int64
+	arrival time.Time
+}
+
+// holdingTorn reports whether the run a track is holding was opened by the
+// first unit of a session that followed a lost one — a unit the anchor in
+// force had already failed to place, since a flagged unit that agrees with it
+// is placed (#471).
+func (s *stage) holdingTorn(track api.TrackID) bool {
+	head, holding := s.heldHead(track)
+	resumed, known := s.resumed[track]
+	return holding && known && head.Discontinuity && head.DTS == resumed.dts &&
+		head.ArrivalTS.Equal(resumed.arrival)
+}
+
+// heldHead is the first unit of the run a track is holding.
+func (s *stage) heldHead(track api.TrackID) (api.MediaUnit, bool) {
+	run, holding := s.suspect[track]
+	if !holding || len(run.held) == 0 {
+		return api.MediaUnit{}, false
+	}
+	return run.held[0], true
 }
 
 // sourceStep is the step from a track's last *placed* unit to this one, on the

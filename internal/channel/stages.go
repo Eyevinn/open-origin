@@ -199,6 +199,9 @@ func Stages(o Options) hub.Stages {
 		inherited := inheritedTimeline(stage.Config)
 
 		specs := inputs(stage.Config)
+		// What the ingest stamped on a session's first unit after a lost one,
+		// carried beside the media to the stage that judges it (#471).
+		resumptions := &ingest.Resumptions{}
 		source := ingest.Composite(ingest.CompositeOptions{
 			Channel:   stage.ID,
 			Inputs:    specs,
@@ -218,6 +221,7 @@ func Stages(o Options) hub.Stages {
 			SegmentDuration: segmentDurationFor(inherited, stage.Config),
 			Timescale:       timing.VideoTimescale,
 			Redundancy:      redundancyFor(stage.Config, specs),
+			Resumptions:     resumptions,
 		})
 
 		// The anchor source the channel pins its grid with, as the document's own
@@ -255,6 +259,7 @@ func Stages(o Options) hub.Stages {
 			Preview:           o.Preview.For(stage.ID),
 			Report:            announceRefusals(report, o.Logger, stage.ID, stage.Clock),
 			Logger:            o.Logger,
+			Resumed:           resumptions.Resumed,
 		})
 		return source, sink.Drain
 	}

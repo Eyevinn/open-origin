@@ -257,6 +257,11 @@ type SinkOptions struct {
 	// discards, which is every box-level test.
 	Logger *slog.Logger
 
+	// Resumed is timing.StageOptions.Resumed, handed to the stage this sink
+	// runs: which discontinuities the ingest stamped on a session's first unit
+	// after a lost one (#471). Nil answers no.
+	Resumed func(api.MediaUnit) bool
+
 	// Preview is MON-4's IDR tap: the single-slot cell this channel's newest
 	// random-access video unit is copied into on its way to the packager. Nil
 	// taps nothing, which is every test that is not about the preview and every
@@ -477,6 +482,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		PaceToArrival: s.options.Live,
 		Report:        s.options.Report,
 		Logger:        s.channelLog(),
+		Resumed:       s.options.Resumed,
 		// ING-12 calls giving up "the supervisor's to report"; this is what the
 		// supervisor gets to report it with. Without it the closed output is
 		// indistinguishable from the source having ended, and consume returns

@@ -1001,3 +1001,61 @@ copies.
 
 The leads per transport, the run counts before and after, the player pass and the goldens that moved
 are in `docs/internal/archive/bframe-grid-2026-09-24.md`.
+
+### 8.14 A return after a lost session: which discontinuity is judged to the end of its run
+
+**The case.** On an arrival-anchored transport, a source that went away and came back with its old
+timeline is placed on the anchor in force, where its timestamps say. If it came back *late*, which
+is what a relay replaying from its buffer does, every unit is placed behind its own arrival by that
+lateness. The step from the last unit placed is one frame, well inside `DriftTolerance`, so
+`anomalous`'s step arm reads it as a continuation and never asks the anchor. Past the backstop's 2·d
+each position is completed short at its deadline, and the tail that arrives after it is refused by
+the store (#471, runbook A7).
+
+**The stamp.** A datagram branch (`tsSession`, `internal/ingest/seam.go`) builds its demux session
+fresh on every bind, and a session's first packet is never an arrival gap. So a session built on a
+branch that has bound before stamps `Discontinuity` on each declared track's first unit, and records
+that unit in the channel's `ingest.Resumptions`. `branch.run` reports `SourceLost` before every
+rebind, so "has bound before" is exactly "follows a lost session". A redundancy switch changes no
+session and carries no stamp. The record travels beside the media rather than in it because
+`api.MediaUnit` is frozen and its one flag has several sources. It keys each track's latest stamp
+by decode time and arrival, which nothing between the branch and the stage rewrites. A stamp the
+merge discards on an inactive standby is overwritten by that track's next one.
+
+**What one stamp per track costs.** Holding only the latest stamp per track bounds the record, and
+it has one cost. If an active and a standby leg rebind in the same instant, or the active leg
+rebinds twice before the stage reads the first stamp, the second stamp overwrites the first. The
+return that lost its stamp is then judged like any other flag, which is how it was judged before
+#471.
+
+**Why this is a second channel.** `pkg/api/media.go` says `api.MediaUnit` is self-describing, "with
+no second channel to correlate". `Resumptions` is exactly such a channel, and this is the one case
+that earns it. Parameter sets have to reach every consumer and are a fact about the bitstream, so
+they belong in the unit. The rebind stamp is a transport fact with one reader, the timing stage, in
+one channel whose wiring (`internal/channel/stages.go`) builds both ends. Carrying it in the unit
+would take a new field on a frozen type for a hint whose loss costs only the old behaviour. The
+flag itself does ride in the unit. Only the fact that tells this source of the flag from the others
+travels beside it, and a stage that never receives it judges the flag as it always did.
+
+**The judgement.** A flagged unit already skips the step arm and is judged on the anchor. A flagged
+unit that the anchor still places is placed, which is why a return whose timeline ran on through
+the outage costs nothing. A stamped unit that fails the anchor opens a run, and `holdingTorn`
+(`internal/timing/stage.go`) keeps the whole run off the step arm, so later units are judged the
+same way. Without that, the next unit, one frame from the last one placed, released the run on the
+anchor it had just failed. The run then goes wherever a corroborated run goes. On the channel's
+video it re-anchors and opens an Interval. On a ladder leg that another video leg still agrees with,
+it is refused and counted on `fluxpackr_units_unanchorable_total` until it re-anchors. On audio,
+the track is re-mapped alone (`reanchorTrack`) with no Interval. A return *ahead* of its arrival
+cannot reach this path: to get ahead by more than the tolerance its step would have to exceed the
+tolerance, and a step that large re-anchors on the step as it always did.
+
+**Why only this flag.** Every other source of `Discontinuity` is judged on its own unit, because
+the units after it arrive as early or as late as the delivery rather than as the timeline. A
+continuity break on a burst-delivered feed fails the anchor by the burst's lead, and so does every
+unit after it. Judged to the end of the run, that re-anchored a feed whose timeline never moved,
+and on audio it re-mapped the track seconds off its video. The arrival gap before a receiver's
+catch-up (#252) fails the anchor by the stall, and the first debounce of catch-up corroborates it.
+Judged to the end of the run, that re-anchored twice in an input that never reconnected
+(`internal/timing/rebind_test.go`). The cost is stated rather than hidden: a UDP or RTP sender that
+goes silent without its socket failing, and returns late on its old timeline, is still one session
+and is placed as it was before #471.

@@ -4,7 +4,9 @@ package live
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1877,17 +1879,53 @@ func (h *Harness) Close() {
 		if port == 0 || h.reservation.holdsUDP(port) {
 			continue
 		}
-		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
-		if err != nil {
+		if err := udpPortLetGo(port); err != nil {
 			h.t.Errorf("owned UDP port %d remains bound: %v", port, err)
-			continue
 		}
-		_ = socket.Close()
 	}
 	h.reservation.release()
 	if h.t.Failed() {
 		h.persistReport("failure", nil)
 	}
+}
+
+// udpPortLetGoWithin is how long Close waits for the kernel to free a UDP port
+// whose every socket has already been closed. Darwin keeps a closed loopback
+// UDP socket's port bound for a while after close(2) when another process fed
+// it, with no process owning it: up to 1.25 s under load, measured in #470. A
+// leaked socket is still bound at the deadline, and is reported with its holder.
+const udpPortLetGoWithin = 5 * time.Second
+
+// udpPortLetGo reports whether 127.0.0.1:port binds again within
+// udpPortLetGoWithin, and names the holders when it does not.
+func udpPortLetGo(port int) error {
+	address := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
+	deadline := time.Now().Add(udpPortLetGoWithin)
+	for {
+		socket, err := net.ListenUDP("udp4", address)
+		if err == nil {
+			return socket.Close()
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return fmt.Errorf("the probe bind failed other than on address-in-use, so it was not retried: %w", err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w, still after %s; held by:\n%s", err, udpPortLetGoWithin, udpPortHolders(port))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// udpPortHolders is lsof's list of the processes holding a UDP port, bounded so
+// that a hung lsof cannot hold up teardown.
+func udpPortHolders(port int) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	holders, err := exec.CommandContext(ctx, "lsof", "-nP", fmt.Sprintf("-iUDP:%d", port)).Output()
+	if len(holders) == 0 {
+		return fmt.Sprintf("lsof listed no holder (lsof: %v)", err)
+	}
+	return string(holders)
 }
 
 func (h *Harness) persistReport(kind string, evidence any) string {

@@ -220,6 +220,12 @@ type srtFlapper struct {
 	firstAdmitted time.Time
 }
 
+// srtRelayTimelineOffset is how far the relay's replay moves its timeline, and
+// what it has to clear is DriftTolerance plus a segment, so the relay's first
+// unit is a break the node re-anchors on. Ten seconds is the redundancy rig's
+// distance between two encoders (startRedundantFeeds).
+const srtRelayTimelineOffset = 10 * time.Second
+
 // newSRTFlapper takes the reserved input port for its own use, starts the
 // replay, and starts relaying. It does not connect: the first dial is the
 // lane's own, so that the initial connect is counted like every other.
@@ -252,10 +258,24 @@ func newSRTFlapper(t *testing.T, h *Harness) *srtFlapper {
 	// `-c copy` and not an encode, for startSRTIdentityFeed's reason turned to
 	// this lane's purpose: a re-encode would make every cycle's media different
 	// and would spend a core per flap on a box already running four harnesses.
+	//
+	// Offset by srtRelayTimelineOffset, because this replay is a second encoder
+	// and must not read as the first one continued (#469). Both begin where
+	// every ffmpeg does, 1.4 s, and a matrix sender stopped 1.6 s into its run
+	// leaves its timeline a fraction of a second behind where this replay's
+	// stands when it dials, so the node took the replay for the sender carrying
+	// on — a step inside DriftTolerance — on the sender's anchor, 1.6 s of
+	// outage later than its timestamps say. Audio then arrived 4.1 s behind its
+	// grid positions, past the backstop's 2·d, and the archive refused each tail
+	// the backstop had already completed short. That node behaviour — a source
+	// returning on a continuing timeline, late past 2·d — is #471's, and with
+	// the offset this lane no longer reaches it.
 	h.feed = startProcess(t, "ffmpeg udp replay", "ffmpeg",
 		"-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
 		"-i", filepath.Join("..", "channel", "testdata", "capture.ts"),
-		"-map", "0", "-c", "copy", "-f", "mpegts",
+		"-map", "0", "-c", "copy",
+		"-output_ts_offset", fmt.Sprintf("%.3f", srtRelayTimelineOffset.Seconds()),
+		"-f", "mpegts",
 		fmt.Sprintf("udp://127.0.0.1:%d?pkt_size=1316", h.ports.Hi),
 		"-progress", "pipe:1", "-nostats")
 	h.WaitFor(20*time.Second, "the replay feed's progress", func() (bool, string, error) {

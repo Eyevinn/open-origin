@@ -199,6 +199,11 @@ type CompositeOptions struct {
 	//
 	// Zero is the same "no grid stated" a zero SegmentDuration is.
 	Timescale int64
+
+	// Resumptions is told about every unit a datagram session stamped as the
+	// first of its track after a lost session (#471), so the timing stage can
+	// tell that stamp from every other discontinuity. Nil tells nothing.
+	Resumptions *Resumptions
 }
 
 // gridTicks is the channel's d in the timescale an input delivers in, or zero
@@ -789,6 +794,10 @@ func (b *branch) produce(ctx context.Context, open session) error {
 // tsSession wraps one datagram reader in the transport-stream half every
 // datagram transport shares: the demux session, built fresh per bind so the
 // state a poison datagram corrupted does not survive a redial.
+//
+// A branch that has bound before is dialling because that session was lost
+// (run emits SourceLost before every rebind), so this one owes each declared
+// track a discontinuity on its first unit (#471).
 func (b *branch) tsSession(reader datagramReader) (session, error) {
 	demuxer, err := demux.New(demux.Options{
 		Input:  b.input.Name,
@@ -800,7 +809,14 @@ func (b *branch) tsSession(reader datagramReader) (session, error) {
 		_ = reader.Close()
 		return nil, err
 	}
-	return &tsSession{branch: b, reader: reader, demux: demuxer}, nil
+	var torn map[api.TrackID]bool
+	if b.bound {
+		torn = make(map[api.TrackID]bool, len(b.input.Tracks))
+		for _, track := range b.input.Tracks {
+			torn[track.ID] = true
+		}
+	}
+	return &tsSession{branch: b, reader: reader, demux: demuxer, torn: torn}, nil
 }
 
 // demuxDatagram feeds one datagram's packets, counting what it could not use.

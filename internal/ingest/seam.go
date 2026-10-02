@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
@@ -129,6 +130,18 @@ type tsSession struct {
 	branch *branch
 	reader datagramReader
 	demux  *demux.Session
+
+	// torn is every declared track whose first unit in this session is still
+	// owed a discontinuity, because the session follows a lost one (#471). The
+	// demux session is built fresh per bind, so its first packet "is not a gap"
+	// and the silence between two connections reaches the timing stage as
+	// nothing at all: a source that came back late with its timeline intact
+	// stepped one frame, inside the tolerance, and was never judged on the
+	// anchor. The flag is the one the arrival-gap rule raises inside a session,
+	// and Resumptions is what tells the stage this one apart; it costs a
+	// continuing source nothing — a flagged unit the anchor still places is
+	// placed. Nil on a branch's first bind, which follows no loss.
+	torn map[api.TrackID]bool
 }
 
 func (s *tsSession) produce(ctx context.Context, units *[]api.MediaUnit) error {
@@ -142,8 +155,73 @@ func (s *tsSession) produce(ctx context.Context, units *[]api.MediaUnit) error {
 		// cancellation and returns without reporting a loss.
 		return nil
 	}
+	first := len(*units)
 	s.branch.demuxDatagram(s.demux, payload, arrival, units)
+	for i := first; i < len(*units) && len(s.torn) > 0; i++ {
+		if unit := &(*units)[i]; s.torn[unit.TrackID] {
+			unit.Discontinuity = true
+			delete(s.torn, unit.TrackID)
+			s.branch.options.Resumptions.mark(*unit)
+		}
+	}
 	return nil
+}
+
+// Resumptions carries, beside the media and not in it, which discontinuities
+// a datagram session stamped on its first unit after a lost one (#471).
+//
+// The flag on api.MediaUnit has several sources — a continuity-counter break,
+// a signalled PCR discontinuity, an arrival gap inside one session (#252) —
+// and only this one is the user's decision to judge on the anchor to the end
+// of the run it opens: a burst-delivered feed with a torn datagram, or a
+// receiver catching up after a stall, must not re-anchor for a flag. The type
+// that would carry the difference, api.MediaUnit, is frozen, so the fact
+// travels here, keyed by the three fields no stage between a branch and the
+// timing stage rewrites.
+//
+// It holds the latest stamp per track and nothing more. A standby leg's units
+// are discarded at the merge, so a stamp is not always taken, and keeping one
+// per track bounds what is left behind; the cost is that an active and a
+// standby rebinding in the same instant leave one of them judged as any other
+// flag.
+type Resumptions struct {
+	mu      sync.Mutex
+	stamped map[api.TrackID]resumption
+}
+
+type resumption struct {
+	dts     int64
+	arrival time.Time
+}
+
+// mark records unit as the first of its track in a session that followed a
+// lost one.
+func (r *Resumptions) mark(unit api.MediaUnit) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stamped == nil {
+		r.stamped = map[api.TrackID]resumption{}
+	}
+	r.stamped[unit.TrackID] = resumption{dts: unit.DTS, arrival: unit.ArrivalTS}
+}
+
+// Resumed reports whether unit is one mark recorded, and forgets it: it is
+// timing.StageOptions.Resumed's answer, asked once per flagged unit.
+func (r *Resumptions) Resumed(unit api.MediaUnit) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stamped, known := r.stamped[unit.TrackID]
+	if !known || stamped.dts != unit.DTS || !stamped.arrival.Equal(unit.ArrivalTS) {
+		return false
+	}
+	delete(r.stamped, unit.TrackID)
+	return true
 }
 
 // depth is fluxpackr_queue_depth's two terms on this edge: what the reader holds

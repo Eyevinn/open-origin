@@ -486,6 +486,18 @@ arrive and are refused here, for as long as the encoder runs, and every video po
 wall clock than this channel's anchor allows`, with `lagMs` and `boundMs`. The fix is on the
 encoder, either its clock or its lookahead; nothing on this node changes the bound.
 
+**The arrival-anchored transports reach it by lateness only without a reconnect.** A source on
+SRT, UDP or RTP whose session was lost and bound again, and which came back with its old timeline
+more than a segment plus the drift tolerance later than those timestamps say, is not placed at that
+lateness (#471). What the return costs instead depends on the track: on the channel's video, a new
+Interval ([A18](#a18-re-anchor-churn)); on one leg of a ladder whose other legs still agree, that
+leg's media dropped under [A26](#a26-media-this-node-could-not-anchor) until it re-anchors; on an
+audio track, a re-map of that track alone with no Interval. A return whose timestamps ran on through
+the outage keeps its anchor. What still reaches this alert is the same lateness **inside one
+session**: a UDP or RTP sender that went silent without its socket failing, or any input that
+stalled and resumed late, is placed as it was. The fix there is the sender's timeline.
+`docs/developer-guide.md` §8.14 has the mechanism.
+
 **Why 15 m.** Long enough that a single burst of corruption produces one alert rather than three.
 
 **What to do.** Look at the source. This and [A8](#a8-implausible-timestamps) are the same reading
@@ -854,15 +866,19 @@ is a path that is restarting, and the audience is paying for each one. "More tha
 `>= 7` for the reason [A8](#a8-implausible-timestamps) gives. The counter is exported from 0 for
 every channel, so it needs no first-increment arm.
 
-**The five things that are one.** `IntervalAnchorBroken` is the closing reason for all of them: an
+**The six things that are one.** `IntervalAnchorBroken` is the closing reason for all of them: an
 **encoder restart**, a **PTS wrap**, a **PCR break** absorbed as a re-anchor rather than as a
 reconfiguration, an **eRTMP republish** under `republish: "replace"` — the second publisher's
-timestamps start where they like while its arrival stamps carry on — and a **redundancy switch**
+timestamps start where they like while its arrival stamps carry on — a **redundancy switch**
 between two legs of a hot/standby pair fed by two encoders, since two encoders are two clocks
-(section 6.9 of `docs/user-guide.md`). They are one condition because from the grid's point of view
-they are one event: a new clock. Two of the five are ordinary operator actions rather than faults,
-which is what to hold in mind when this rule fires — a channel that failed over twice and had its
-encoder swapped once has spent three of its six, and none of them is a defect.
+(section 6.9 of `docs/user-guide.md`), and a **late return** on SRT, UDP or RTP: a source whose
+session was lost and bound again, back with the timeline it left off on but later than those
+timestamps say, typically a relay replaying from a buffer (#471). They are one condition because
+from the grid's point of view they are one event: a timeline the anchor in force no longer places.
+In five of them that is a new clock; in the late return it is the same clock, arriving late. Two of
+the six are ordinary operator actions rather than faults, which is what to hold in mind when this
+rule fires — a channel that failed over twice and had its encoder swapped once has spent three of
+its six an hour, and none of them is a defect.
 
 **What to do.** The encoder or the contribution link, unless the timeline says otherwise. Each
 re-anchor is logged with its interval ID, so the timeline says exactly when they happened, whether
