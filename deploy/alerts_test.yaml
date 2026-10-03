@@ -1695,15 +1695,25 @@ tests:
             exp_annotations:
               summary: "ch/v is halfway to having its units refused"
               description: >-
-                The plausibility clamp refuses a unit at 60 s. This is the last point
-                at which an operator can act before content starts being dropped.
+                A reading past 30 s either way: on a channel anchored on arrival the
+                pacer refuses a unit whose position leads the clock by more than 30 s,
+                so on the ahead side units may already be refused, and the plausibility
+                clamp refuses a unit 60 s off either way. Where the offset bound applies
+                (arrival anchoring with GOP-start IDRs) a drifting clock is re-anchored
+                long before this, so what gets here is an offset that is not drift; on a
+                cmaf-ingest-tfdt channel or a feed with no GOP-start IDR it may be drift.
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
           - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: a, severity: page}
             exp_annotations:
               summary: "ch/a is halfway to having its units refused"
               description: >-
-                The plausibility clamp refuses a unit at 60 s. This is the last point
-                at which an operator can act before content starts being dropped.
+                A reading past 30 s either way: on a channel anchored on arrival the
+                pacer refuses a unit whose position leads the clock by more than 30 s,
+                so on the ahead side units may already be refused, and the plausibility
+                clamp refuses a unit 60 s off either way. Where the offset bound applies
+                (arrival anchoring with GOP-start IDRs) a drifting clock is re-anchored
+                long before this, so what gets here is an offset that is not drift; on a
+                cmaf-ingest-tfdt channel or a feed with no GOP-start IDR it may be drift.
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
 
   # 3. Exactly 5 s either way holds the ticket off on ch, and exactly 30 s
@@ -1729,6 +1739,72 @@ tests:
       - eval_time: 29m
         expr: 'ALERTS{alertname="FluxpackrIngestClockSkew",channel="ch"}'
         exp_samples: []
+
+  # ----------------------------------------------------------------------- A27
+  # FluxpackrIngestClockDrift, abs(ppm) > 100 for: 1h, ticket (#620). The
+  # gauge holds the last window's slope between publications, so a reading is
+  # a level held for minutes, and an hour of it is a clock and not an episode.
+
+  # 1. v reads +101 ppm and a reads -101 ppm from the start: both ticket from
+  #    60m and not at 59m. Negative on purpose, because the rule is over abs().
+  - name: "A27 1 101 ppm either way for an hour tickets"
+    interval: 1m
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x90'
+      - series: 'fluxpackr_ingest_clock_skew_ppm{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '101x90'
+      - series: 'fluxpackr_ingest_clock_skew_ppm{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '-101x90'
+    alert_rule_test:
+      - {eval_time: 59m, alertname: FluxpackrIngestClockDrift, exp_alerts: []}
+      - eval_time: 60m
+        alertname: FluxpackrIngestClockDrift
+        exp_alerts:
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: v, severity: ticket}
+            exp_annotations:
+              summary: "ch/v's source clock is more than 100 ppm off this node's"
+              description: >-
+                The encoder's clock is drifting, measured as a slope. The channel
+                re-anchors each time the accumulated offset passes one segment, so
+                this costs a discontinuity about every d/ppm seconds (5.5 h at
+                100 ppm with d = 2 s) rather than a growing offset. Fix NTP on the
+                encoder.
+              runbook_url: "docs/runbook.md#a27-ingest-clock-drift"
+          - exp_labels: {instance: n1, job: fluxpackr, channel: ch, track: a, severity: ticket}
+            exp_annotations:
+              summary: "ch/a's source clock is more than 100 ppm off this node's"
+              description: >-
+                The encoder's clock is drifting, measured as a slope. The channel
+                re-anchors each time the accumulated offset passes one segment, so
+                this costs a discontinuity about every d/ppm seconds (5.5 h at
+                100 ppm with d = 2 s) rather than a growing offset. Fix NTP on the
+                encoder.
+              runbook_url: "docs/runbook.md#a27-ingest-clock-drift"
+
+  # 2. 99 ppm either way for ninety minutes stays quiet, and so does ch2,
+  #    whose reading spikes to 500 ppm for twenty minutes (a biased first
+  #    window, a post-stall catch-up) and falls back to 99.
+  - name: "A27 2 99 ppm, and a brief spike, stay quiet"
+    interval: 1m
+    input_series:
+      - series: 'up{instance="n1",job="fluxpackr"}'
+        values: '1x90'
+      - series: 'fluxpackr_ingest_clock_skew_ppm{instance="n1",job="fluxpackr",channel="ch",track="v"}'
+        values: '99x90'
+      - series: 'fluxpackr_ingest_clock_skew_ppm{instance="n1",job="fluxpackr",channel="ch",track="a"}'
+        values: '-99x90'
+      - series: 'fluxpackr_ingest_clock_skew_ppm{instance="n1",job="fluxpackr",channel="ch2",track="v"}'
+        values: '99x9 500x19 99x60'
+    alert_rule_test:
+      - {eval_time: 60m, alertname: FluxpackrIngestClockDrift, exp_alerts: []}
+      - {eval_time: 90m, alertname: FluxpackrIngestClockDrift, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 25m
+        expr: 'ALERTS{alertname="FluxpackrIngestClockDrift",channel="ch2"}'
+        exp_samples:
+          - labels: '{__name__="ALERTS",alertname="FluxpackrIngestClockDrift",alertstate="pending",channel="ch2",instance="n1",job="fluxpackr",severity="ticket",track="v"}'
+            value: 1
 
   # ----------------------------------------------------------------------- A17
   # FluxpackrAVDriftHigh, > 0.1 for: 10m, ticket.

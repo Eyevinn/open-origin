@@ -47,6 +47,10 @@ const (
 	driftMuxRateBps    = 1_500_000
 	driftDatagramBytes = 7 * 188
 	driftSettleSeconds = 20
+
+	// driftSegmentSeconds is hack/live/drift.cue.tmpl's segmentDuration: the
+	// accumulated offset at which the channel re-anchors (#609).
+	driftSegmentSeconds = 2
 )
 
 // TestAFastSourceClockMovesNeitherTheGridNorTheContent is the +ppm lane.
@@ -110,7 +114,9 @@ func driftLaneSeconds(t *testing.T) int {
 // a lane of three minutes, which is what this was while the lane asserted the
 // refutation, reaches no window at all and asserts only that nothing has
 // happened yet. Two windows is what distinguishes "it re-anchored once" from "it
-// re-anchors at the cadence the estimator sets".
+// re-anchors at the cadence the estimator sets". Since #609 the offset bound
+// re-anchors sooner, about seven times in the same twenty-five minutes, which
+// tells the two cadences apart as well.
 func driftPercentLaneSeconds(t *testing.T) int {
 	t.Helper()
 
@@ -516,7 +522,7 @@ func chosenDriftEncoder(t *testing.T) string {
 	return chosen
 }
 
-// TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow is the third lane,
+// TestAOnePercentSourceClockReanchorsOncePerSegmentOfOffset is the third lane,
 // and it has measured two different answers on two milestones.
 //
 // The first was a refutation. `anomalous` (internal/timing/stage.go) held a unit
@@ -543,7 +549,14 @@ func chosenDriftEncoder(t *testing.T) string {
 // `timing.SlopeWarmUp` units of placed media and no sooner: 696 s at
 // this feed's 25 fps, by which point the drift is ~6.9 s — an eighth of the
 // clamp the old behaviour walked into, and bounded instead of growing.
-func TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow(t *testing.T) {
+//
+// The cadence is now a third answer, and the lane is named for it (#609, #620).
+// Every clock, inside the band or past it, re-anchors once its accumulated
+// offset passes one segment, measured from the anchor, and that comes first:
+// at +1 % a 2 s segment of offset accumulates in 200 s — one re-anchor every
+// three and a half minutes, seven in this lane's default twenty-five, where the
+// estimator window allowed two.
+func TestAOnePercentSourceClockReanchorsOncePerSegmentOfOffset(t *testing.T) {
 	const ppm = 10000 // +1 %
 
 	// Its own span, not the ±ppm lanes' hour, and its own knob: what this lane
@@ -558,6 +571,11 @@ func TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow(t *testing.T) {
 	h := newHarnessWith(t, "drift", feedChoice{
 		driftPPM: ppm, driftSeconds: seconds, driftFeed: feed,
 	})
+	h.expectsReanchorDiscards("a fast clock's re-anchor discards what the pacer held ahead of the clock for the anchor " +
+		"it abandons, up to a segment of media each time: 409 units over 7 re-anchors at 4e7686a " +
+		"(#609, #645)")
+	h.expectsWarning("the source clock's accumulated offset passed one segment",
+		"a +1 % clock passes one segment of offset every 200 s, and each re-anchor says so once (#609)")
 	h.expectsWarning("input lost", "the lane ends by letting the feeder's plan elapse")
 	h.expectsWarning("channel has been on filler", "the lane ends by letting the feeder's plan elapse")
 
@@ -594,44 +612,40 @@ func TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow(t *testing.T) {
 	}
 	values := ParseMetrics(body)
 
-	// How many estimator windows this run held, which is how many re-anchors it
-	// can have taken: the first slope is published SlopeWarmUp units
-	// of *placed media* in, and a re-anchor drops the estimator with the anchor
-	// it was measured under, so every one after it costs another whole window.
-	window := float64(timing.SlopeWarmUp) / driftFrameRate
-	windows := int(media / window)
+	// How many bound cycles this run held, which is how many re-anchors it can
+	// have taken: a segment of offset accumulates in segment/rate after each
+	// anchor (#609).
+	cycle := driftSegmentSeconds / (ppm / 1e6)
+	cycles := int(media / cycle)
 	reanchors := int(values[`fluxpackr_reanchors_total{channel="drift"}`])
-	t.Logf("estimator windows in %.0fs of media: %d of %.0fs each; re-anchors: %d",
-		media, windows, window, reanchors)
+	t.Logf("offset-bound cycles in %.0fs of media: %d of %.0fs each; re-anchors: %d",
+		media, cycles, cycle, reanchors)
 
-	// Within one, and the slack is the hold rather than tolerance for a wrong
-	// answer: the run is held until Debounce units corroborate and the new
-	// anchor has to snap to a random-access point, so a window that closes near
-	// the end of the feed can have its re-anchor fall outside it.
-	if reanchors < windows-1 || reanchors > windows {
-		t.Errorf("a +1 %% clock opened %d Intervals over %d estimator windows, want %d or %d:"+
-			" past maxCorrectablePPM the slope stands in for the step and the drift half"+
-			" decides alone (#169)", reanchors, windows, windows-1, windows)
+	// Within one, and the slack is the wait rather than tolerance for a wrong
+	// answer: the bound fires on the next GOP-start IDR after the offset passes
+	// a segment, so a cycle that ends near the end of the feed can have its
+	// re-anchor fall outside it.
+	// Against it, the estimator-window cadence this lane asserted before #609
+	// is two re-anchors in the default twenty-five minutes, so this discriminates.
+	if reanchors < cycles-1 || reanchors > cycles {
+		t.Errorf("a +1 %% clock opened %d Intervals over %d offset-bound cycles, want %d or %d:"+
+			" a channel re-anchors once its accumulated offset passes one segment (#609)",
+			reanchors, cycles, cycles-1, cycles)
 	}
 
-	// The skew gauge, which is the point of the whole change: it is *bounded*
-	// now, and the bound is one window's worth of drift rather than the run's.
-	// A run too short for a window is the old measurement and still asserted as
-	// one — the media does run ahead, by seconds, and the gauge says so.
+	// The skew gauge, which is bounded: a segment of offset, plus the snap offset
+	// the new anchor carries against the opening one (under a segment), plus a
+	// second for the IDR wait and the gauge's own arrival jitter. Against it, the unbounded reading is the whole run —
+	// 15 s over a twenty-five-minute lane.
 	skew := values[`fluxpackr_ingest_clock_skew_seconds{channel="drift",track="v1080"}`]
 	grew, ahead := skew-opening, media-elapsed
 	t.Logf("clock skew: %.3f s, grew %.3f s from %.3f s, %v ppm (the feeder delivered %.3f s"+
 		" of media ahead of wall time)", skew, grew, opening,
 		values[`fluxpackr_ingest_clock_skew_ppm{channel="drift",track="v1080"}`], ahead)
-	// One window's drift plus a second: the gauge is read wherever the run
-	// happened to end inside the window after the last re-anchor, and the second
-	// covers the hold, the snap offset the new anchor carries and the gauge's
-	// own arrival jitter. Against it, the old behaviour's reading is the whole
-	// run — 15 s over a twenty-five-minute lane — so this discriminates.
-	switch bound := window*ppm/1e6 + 1; {
+	switch bound := float64(2*driftSegmentSeconds + 1); {
 	case reanchors > 0 && grew > bound:
 		t.Errorf("clock skew grew %.3fs after %d re-anchors, want no more than %.3fs:"+
-			" a re-anchor resets the drift, so at most one window of it can stand",
+			" a re-anchor resets the offset, so at most one segment of it can stand",
 			grew, reanchors, bound)
 	case reanchors == 0 && grew < ahead/2:
 		t.Errorf("clock skew grew by %.3fs (%.3f to %.3f) against %.3fs of media delivered"+

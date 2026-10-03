@@ -1041,35 +1041,49 @@ func forwardLeg(
 	ctx context.Context, l leg, out chan<- api.MediaUnit, to report, edge string, waiting *atomic.Int64,
 	decide *arbiter,
 ) {
-	// withheld is the parameter-set epoch each track last announced in a unit
-	// the arbiter discarded. A demuxer announces an epoch once, on the unit
-	// where it begins, so a standby's description of its own tracks is
-	// discarded with that unit, and the channel would never hear it: a channel
-	// that came up on its standby (#554's cold start) could not open a
-	// Configuration, and one that switched mid-stream would go on describing
-	// the standby's media with the active's sets. The first unit forwarded per
-	// track carries it instead, the way the timing stage carries the epoch of a
-	// unit it drops; a restated epoch the channel already holds is absorbed.
-	var withheld map[api.TrackID]*api.ParamSets
+	// announced is the parameter-set epoch each track of this leg last
+	// announced, forwarded or not, and owed is every track whose epoch the
+	// channel has to hear again because this leg has lost the channel since.
+	// A demuxer announces an epoch once, on the unit where it begins, so the
+	// channel would otherwise never hear it again: a standby's sets are
+	// discarded with the unit that carried them, and a channel that came up on
+	// its standby (#554's cold start) could not open a Configuration; a leg
+	// that stalled with its socket up resumes on the same session, so after a
+	// switch back its media would go on being described by the other leg's
+	// sets (#605). Every time the leg regains the channel, the first unit it
+	// forwards per track carries the track's epoch, the way the timing stage
+	// carries the epoch of a unit it drops; a restated epoch the channel
+	// already holds is absorbed.
+	var announced map[api.TrackID]*api.ParamSets
+	var owed map[api.TrackID]bool
 	for unit := range l.units {
-		// The one place a standby's units can be dropped, and the only thing
-		// its role changes: the branch above is bound, demuxed and metered
-		// exactly like the active's, so a switch is a decision and not a
-		// connection setup. Nothing is counted — see merge's doc comment.
-		if decide != nil && !decide.saw(l.name, unit.ArrivalTS) {
+		if decide != nil {
 			if unit.ParamSets != nil {
-				if withheld == nil {
-					withheld = map[api.TrackID]*api.ParamSets{}
+				if announced == nil {
+					announced = map[api.TrackID]*api.ParamSets{}
 				}
-				withheld[unit.TrackID] = unit.ParamSets
+				announced[unit.TrackID] = unit.ParamSets
 			}
-			continue
+			// The one place a standby's units can be dropped, and the only
+			// thing its role changes: the leg's branch is bound, demuxed and
+			// metered exactly like the active's, so a switch is a decision and
+			// not a connection setup. Nothing is counted — see merge's doc
+			// comment.
+			if !decide.saw(l.name, unit.ArrivalTS) {
+				if owed == nil {
+					owed = map[api.TrackID]bool{}
+				}
+				for track := range announced {
+					owed[track] = true
+				}
+				continue
+			}
 		}
-		if sets, held := withheld[unit.TrackID]; held {
+		if owed[unit.TrackID] {
 			if unit.ParamSets == nil {
-				unit.ParamSets = sets
+				unit.ParamSets = announced[unit.TrackID]
 			}
-			delete(withheld, unit.TrackID)
+			delete(owed, unit.TrackID)
 		}
 		if edge != "" {
 			to.QueueDepth(edge, int(waiting.Add(1)))

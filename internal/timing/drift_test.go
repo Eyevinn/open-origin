@@ -1,7 +1,9 @@
 package timing
 
 import (
+	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -134,7 +136,8 @@ func skewedVideoUnits(frames int, ppm float64) []api.MediaUnit {
 }
 
 // TestADriftingClockInsideTheBandCostsNoContent is TIME-5 as #560 decided it: a
-// source clock that is merely fast or slow is let lead or lag, and the stage
+// source clock that is merely fast or slow is let lead or lag, and until its
+// accumulated offset passes one segment (#609, see the tests below) the stage
 // removes and adds nothing for it. Every unit it was handed is emitted, as it
 // was handed, and no Interval opens.
 //
@@ -144,13 +147,15 @@ func skewedVideoUnits(frames int, ppm float64) []api.MediaUnit {
 // and truncates the rest of that position at — a SegmentConcealed row and a
 // visible jump every ~13 minutes at 50 ppm, bought for nothing, because a drop
 // moves no timestamp and so no reading either. So the fixture is long enough to
-// have owed that: 60 000 steps past the warm-up is three frames of drift at
-// 50 ppm and fifty-four at 900.
+// have owed that, and short enough to stay inside the bound: 60 000 steps past
+// the warm-up at 50 ppm, three frames of drift, and 30 000 at 900, twenty-seven
+// frames and 1.7 s in all against a 2 s segment.
 //
 // The slope is asserted too, because what the band keeps is the reading: A16
 // alarms on the gauges, and they must still say how fast the clock runs.
 func TestADriftingClockInsideTheBandCostsNoContent(t *testing.T) {
-	const steps = driftWarmUp + 60000
+	steps := map[float64]int{+50: driftWarmUp + 60000, -50: driftWarmUp + 60000,
+		+900: driftWarmUp + 30000, -900: driftWarmUp + 30000}
 
 	for _, ppm := range []float64{+50, -50, +900, -900} {
 		report := &recordingReporter{}
@@ -160,7 +165,7 @@ func TestADriftingClockInsideTheBandCostsNoContent(t *testing.T) {
 		options.PaceToArrival = true
 		options.Report = report
 
-		units := skewedVideoUnits(steps, ppm)
+		units := skewedVideoUnits(steps[ppm], ppm)
 		placed := runStage(t, units, options)
 
 		// Every unit up to the pacer's tail: a fast clock's last units lead the
@@ -344,8 +349,11 @@ func TestAStepPastTheDriftToleranceStillReanchors(t *testing.T) {
 // +1 % lane, that was 4.76 s of skew with nothing corrected, nothing held and
 // nothing refused, growing until place's 60 s clamp started refusing segments
 // roughly ninety minutes in. So past the band the *slope* stands in for the
-// step and the accumulated-drift half decides alone: one re-anchor, a
+// step and the accumulated-drift half decides alone: a re-anchor, a
 // discontinuity the runbook already describes (A16), and a channel still on air.
+// Since #609 the offset bound re-anchors a paced channel first, at every
+// segment of accumulated offset — every few minutes at +1 % — so a paced stage
+// opens at least one Interval here and an unpaced one still none.
 //
 // Two cases, and the second is the guard rather than an afterthought. A capture
 // replayed at socket speed runs ahead of its own arrival exactly as a fast clock
@@ -379,13 +387,15 @@ func TestAClockPastTheCorrectableBandReanchorsOnAccumulatedDriftAlone(t *testing
 
 		boundaries := boundaryUnits(runStage(t, units, options))
 
-		want := 0
+		// At most one per segment of offset: 200 s of media each at +1 %.
+		most := 0
 		if paced {
-			want = 1
+			most = int(float64(len(units)) * float64(videoStep) / float64(MPEG2TSTimescale) / 200)
 		}
-		if len(boundaries) != want {
-			t.Errorf("a +1 %% clock on a paced=%t stage opened %d Intervals, want %d: %v",
-				paced, len(boundaries), want, describe(boundaries))
+		if opened := len(boundaries) > 0; opened != paced || len(boundaries) > most {
+			t.Errorf("a +1 %% clock on a paced=%t stage opened %d Intervals, want %s: %v",
+				paced, len(boundaries), map[bool]string{true: fmt.Sprintf("1 to %d", most), false: "none"}[paced],
+				describe(boundaries))
 		}
 		if got := len(report.implausible); got != 0 {
 			t.Errorf("the stage refused %d units of a drifting feed; the re-anchor is what"+
@@ -394,26 +404,21 @@ func TestAClockPastTheCorrectableBandReanchorsOnAccumulatedDriftAlone(t *testing
 	}
 }
 
-// TestAClockJustPastTheBandReanchorsWhenItsDriftReachesTheMargin is #169's
-// escalation at the edge of the band rather than ten times past it, and it is
-// what #560 had to leave standing: with nothing done about drift inside the band,
-// the re-anchor past it is the only thing that bounds a clock that is too far
-// out.
-//
-// 1001 ppm is the slowest clock clockPastCorrection names, and at that rate the
-// re-anchor comes when the accumulated drift first crosses anomalous's margin of
-// a segment plus the drift tolerance — about fifty minutes in, which is the
-// cadence #169 chose and the forward-margin exception keeps. So the assertions
-// are where the re-anchor lands rather than only that it happens: no unit that
-// was placed before it sits further ahead of its arrival than the margin, and
-// the last one sits within a frame of drift of it.
-func TestAClockJustPastTheBandReanchorsWhenItsDriftReachesTheMargin(t *testing.T) {
+// TestAClockJustPastTheBandReanchorsWhenItsOffsetReachesOneSegment is the edge
+// of the band rather than ten times past it. #169 re-anchored such a clock when
+// its drift crossed anomalous's margin of a segment plus the drift tolerance,
+// about fifty minutes in at 1001 ppm; since #609 every clock, inside the band
+// or past it, is re-anchored once its accumulated offset passes one segment,
+// which comes first — about thirty-five minutes in. So the assertions are where
+// the re-anchor lands rather than only that it happens: the offset the last
+// unit before it had accumulated since the first is one segment, within the
+// smoothing lag and a GOP of drift.
+func TestAClockJustPastTheBandReanchorsWhenItsOffsetReachesOneSegment(t *testing.T) {
 	const (
 		ppm       = maxCorrectablePPM + 1
 		tolerance = time.Second
-		// An hour and two minutes of media: the drift starts up to a segment
-		// behind its arrival (ADR-0002's snap) and has to reach a segment plus
-		// the tolerance ahead of it.
+		// An hour and two minutes of media: one segment of offset accumulates
+		// in about 34 minutes at this rate, and a second one does not.
 		frames = 25 * 3720
 	)
 
@@ -430,28 +435,36 @@ func TestAClockJustPastTheBandReanchorsWhenItsDriftReachesTheMargin(t *testing.T
 		t.Fatalf("a %d ppm clock opened %d Intervals over %d frames, want exactly one: %v",
 			ppm, len(boundaries), frames, describe(boundaries))
 	}
-	if got, measured := report.skewPPM["v720"]; !measured || got <= maxCorrectablePPM {
-		t.Errorf("the slope read %+.2f ppm (measured=%t) for a %d ppm clock; the escalation needs"+
-			" it past maxCorrectablePPM", got, measured, ppm)
+	// The gauge still reads the clock, to the estimator's ±4 ppm floor
+	// (maxSkewSteps). Not strictly past maxCorrectablePPM any more: every
+	// re-anchor drops the estimator, and at 1001 ppm the bound re-anchors about
+	// every 2000 s, so a run never gets past the second window after an anchor —
+	// the first is biased (about −24 ppm here) and the second reads 999.99. The
+	// third, which read past 1000 before #609, is never reached.
+	best := math.Inf(-1)
+	for _, got := range report.skewPPMSeries {
+		best = math.Max(best, got)
 	}
-
-	margin := 2*time.Second + tolerance
-	var last time.Duration
-	for _, unit := range placed {
+	if math.Abs(best-ppm) > 4 {
+		t.Errorf("the slope's best window read %+.2f ppm for a %d ppm clock (series %v), want it within"+
+			" the estimator's 4 ppm floor", best, ppm, report.skewPPMSeries)
+	}
+	var first, last time.Duration
+	for i, unit := range placed {
 		if unit.Boundary {
 			break
 		}
 		gridTime := unit.Anchor.GridTime(unit.Grid, unit.Unit.PTS, VideoTimescale)
 		ahead := unit.Grid.InstantOf(gridTime, VideoTimescale).Sub(unit.Unit.ArrivalTS)
-		if ahead > margin {
-			t.Fatalf("a unit was placed %v ahead of its arrival before the re-anchor, past the %v margin",
-				ahead, margin)
+		if i == 0 {
+			first = ahead
 		}
 		last = ahead
 	}
-	if frame := 40 * time.Millisecond; last < margin-frame {
-		t.Errorf("the last unit before the re-anchor sat %v ahead of its arrival, want within a frame"+
-			" of the %v margin: the re-anchor came before the drift reached it", last, margin)
+	segment, frame := 2*time.Second, 40*time.Millisecond
+	if accumulated := last - first; accumulated < segment-2*frame || accumulated > segment+2*frame {
+		t.Errorf("the last unit before the re-anchor had accumulated %v of offset since the first,"+
+			" want one %v segment within two frames either way", accumulated, segment)
 	}
 	if len(report.implausible) != 0 {
 		t.Errorf("the stage refused %d units of a drifting feed", len(report.implausible))
@@ -802,5 +815,324 @@ func TestASkewWindowRestartThatWasNotAReanchorIsCounted(t *testing.T) {
 	if got := s.skews["v720"].filtered; got != 0 {
 		t.Errorf("the filter kept %d of its acquisition across a restart, so the count would be"+
 			" describing something that did not happen", got)
+	}
+}
+
+// offsetBoundFrames is long enough for a ±900 ppm clock to accumulate 5 s of
+// offset: past the packager's 2·d deadline grace (4 s at d = 2 s) on a slow
+// clock and past the 3 s MaxLead the fast test lowers to, whatever the snap
+// ADR-0002 hands the first anchor. Without the bound both cliffs are inside the
+// fixture; with it neither may be reached (#609).
+const offsetBoundFrames = 25 * 5600
+
+// TestASlowClockReanchorsBeforeAPositionMissesItsDeadline is #609's slow half.
+// A slow clock places its units further behind their arrival every hour, and
+// once the snap residual plus the accumulated lag passes the packager's 2·d
+// grace, positions are completed at their deadline and their late tails
+// refused — about 11 h at −50 ppm with d = 2 s. The bound re-anchors once the
+// accumulated offset passes one d, which leaves the snap the other half of the
+// grace, so no unit is placed past its position's deadline, before the
+// re-anchor or after it. Across a segment's worth of snaps (see snapOffsets),
+// and every re-anchor reaches the output as a boundary.
+//
+// And with every IDR's arrival stamped 30 ms late, the way an IDR's extra
+// datagrams stamp it on a real mux (driftSmoothing): the offset is seeded from
+// the anchoring IDR, so unless the bound keeps that lateness as margin (it is
+// part of the arrival jitter skew.margin measures), the slow clock re-anchors
+// 30 ms late, and at +1.355 s that is past a deadline.
+func TestASlowClockReanchorsBeforeAPositionMissesItsDeadline(t *testing.T) {
+	type arrivals struct {
+		shift, idrLate time.Duration
+	}
+	var cases []arrivals
+	for _, shift := range snapOffsets {
+		cases = append(cases, arrivals{shift: shift})
+	}
+	cases = append(cases, arrivals{shift: 1355 * time.Millisecond, idrLate: 30 * time.Millisecond})
+	for _, c := range cases {
+		shift := c.shift
+		report := &recordingReporter{}
+		options := videoOnly()
+		options.PaceToArrival = true
+		options.Report = report
+
+		units := arrivingLater(skewedVideoUnits(offsetBoundFrames, -900), shift)
+		for i := range units {
+			if units[i].RandomAccess {
+				units[i].ArrivalTS = units[i].ArrivalTS.Add(c.idrLate)
+			}
+		}
+		placed := runStage(t, units, options)
+
+		if boundaries := boundaryUnits(placed); len(boundaries) == 0 {
+			t.Errorf("arrivals +%v: a −900 ppm clock accumulated 5 s of lag and the channel never re-anchored",
+				shift)
+		}
+		if silent := unannouncedAnchors(placed); len(silent) != 0 {
+			t.Errorf("arrivals +%v: %d anchor changes reached the output with no boundary, the first %s",
+				shift, len(silent), silent[0])
+		}
+		if missed := missedDeadlines(t, placed); len(missed) != 0 {
+			t.Errorf("arrivals +%v: %d units arrived past their position's deadline, the first %s",
+				shift, len(missed), missed[0])
+		}
+		if len(report.implausible) != 0 || len(report.unanchorable) != 0 {
+			t.Errorf("arrivals +%v: a slow clock had %d units refused as implausible and %d as unanchorable",
+				shift, len(report.implausible), len(report.unanchorable))
+		}
+		if len(placed) != offsetBoundFrames {
+			t.Errorf("arrivals +%v: a slow clock emitted %d of %d units; nothing it sends leads the clock,"+
+				" so nothing is lost", shift, len(placed), offsetBoundFrames)
+		}
+	}
+}
+
+// TestAFastClockReanchorsBeforeItsLeadIsRefused is #609's fast half. A fast
+// clock's media waits longer in the pacer every hour, and once its lead passes
+// MaxLead every unit is refused as implausible and nothing re-anchors — about
+// 9 h at +900 ppm with the 30 s default, lowered here to 3 s so the cliff is
+// inside the fixture. The bound re-anchors at one d of accumulated offset, long
+// before the lead reaches it.
+//
+// Across a segment's worth of snaps, because one draw is the defect the first
+// live run of the +1 % lane found: where the old anchor's lead (d less its
+// snap) is smaller than the new anchor's snap, the abandoned anchor explains
+// the re-anchoring IDR better than the new one, and stranded dropped it — and
+// its boundary with it, so the channel moved its map with no Interval (the
+// stage logged five re-anchors and the sink opened four).
+func TestAFastClockReanchorsBeforeItsLeadIsRefused(t *testing.T) {
+	for _, shift := range snapOffsets {
+		report := &recordingReporter{}
+		options := videoOnly()
+		options.PaceToArrival = true
+		options.Report = report
+		options.MaxLead = 3 * time.Second
+
+		placed := runStage(t, arrivingLater(skewedVideoUnits(offsetBoundFrames, +900), shift), options)
+
+		if boundaries := boundaryUnits(placed); len(boundaries) == 0 {
+			t.Errorf("arrivals +%v: a +900 ppm clock accumulated 5 s of lead and the channel never re-anchored",
+				shift)
+		}
+		if silent := unannouncedAnchors(placed); len(silent) != 0 {
+			t.Errorf("arrivals +%v: %d anchor changes reached the output with no boundary, the first %s",
+				shift, len(silent), silent[0])
+		}
+		if len(report.implausible) != 0 || len(report.unanchorable) != 0 {
+			t.Errorf("arrivals +%v: a fast clock had %d units refused as implausible and %d as unanchorable",
+				shift, len(report.implausible), len(report.unanchorable))
+		}
+		if missed := missedDeadlines(t, placed); len(missed) != 0 {
+			t.Errorf("arrivals +%v: %d units arrived past their position's deadline, the first %s",
+				shift, len(missed), missed[0])
+		}
+	}
+}
+
+// snapOffsets shift a fixture's arrivals across one 2 s segment, so the snap
+// ADR-0002 hands the first anchor, and with it every later one, is drawn from
+// the whole of [0, d) rather than from wherever stageEpoch happens to fall.
+//
+// 1.37 s is in the window a 10 ms sweep found at −900 ppm when the offset was
+// read from the filter's first settle rather than from the anchor, without
+// its lag: there the re-anchor came about 75 ms of drift late, and a snap
+// within that of a whole segment put the slow clock's positions past their
+// 2·d deadline (#609's review).
+var snapOffsets = []time.Duration{0, 400 * time.Millisecond, 800 * time.Millisecond,
+	1200 * time.Millisecond, 1370 * time.Millisecond, 1600 * time.Millisecond, 1900 * time.Millisecond}
+
+// arrivingLater is units with every arrival stamp moved by shift.
+func arrivingLater(units []api.MediaUnit, shift time.Duration) []api.MediaUnit {
+	for i := range units {
+		units[i].ArrivalTS = units[i].ArrivalTS.Add(shift)
+	}
+	return units
+}
+
+// unannouncedAnchors lists every placed unit whose anchor differs from the one
+// before it with no boundary to say so: a map the sink was never told about,
+// so no Interval opened for it.
+func unannouncedAnchors(placed []GridUnit) []string {
+	var silent []string
+	for i := 1; i < len(placed); i++ {
+		was, is := placed[i-1].Anchor, placed[i].Anchor
+		if (was.PTS != is.PTS || !was.At.Equal(is.At)) && !placed[i].Boundary {
+			silent = append(silent, fmt.Sprintf("unit %d, PTS %d", i, placed[i].Unit.PTS))
+		}
+	}
+	return silent
+}
+
+// missedDeadlines lists every placed unit the packager would have found past a
+// deadline (internal/packager's checkDeadline): one arriving after its own
+// position's deadline, or one opening a later position after the deadline of
+// the position it closes. A boundary closes the position before it by itself,
+// so the unit carrying one is judged on its own position only.
+func missedDeadlines(t *testing.T, placed []GridUnit) []string {
+	t.Helper()
+	deadline := func(unit GridUnit, segment int64) time.Time {
+		trackGrid, err := unit.Grid.Track(VideoTimescale)
+		if err != nil {
+			t.Fatalf("the grid cannot express the video timescale: %v", err)
+		}
+		end := unit.Grid.InstantOf(trackGrid.PresentationStart(segment+1), VideoTimescale)
+		return end.Add(time.Duration(DeadlineGraceSegments) * time.Duration(trackGrid.SegmentDuration) *
+			time.Second / time.Duration(VideoTimescale))
+	}
+	var missed []string
+	open := int64(-1)
+	for i, unit := range placed {
+		arrival := unit.Unit.ArrivalTS
+		if late := arrival.Sub(deadline(unit, unit.Segment)); late > 0 {
+			missed = append(missed, fmt.Sprintf("unit %d, %v past position %d's deadline", i, late, unit.Segment))
+		} else if open >= 0 && unit.Segment != open && !unit.Boundary {
+			if late := arrival.Sub(deadline(unit, open)); late > 0 {
+				missed = append(missed, fmt.Sprintf("unit %d closed position %d %v past its deadline", i, open, late))
+			}
+		}
+		open = unit.Segment
+	}
+	return missed
+}
+
+// TestAStallDeliveredAsABurstIsNotAClock is #609's review: the offset bound
+// reads a smoothed drift, and a stall the receiver then catches up in a burst
+// moves that reading by seconds although no clock moved. Before the rejection
+// in observeSkew a 15 s stall re-anchored at 0 ppm, there and back, where main
+// re-anchors nothing. A stall of 10, 15 or 30 s, at 0 ppm and on a slow clock
+// that is nowhere near the bound, opens no Interval. The stall comes right
+// after the slope is first measured, where a transient used to be doubled into
+// the filter's lag, and again later.
+func TestAStallDeliveredAsABurstIsNotAClock(t *testing.T) {
+	const frames = 25 * 900
+	for _, ppm := range []float64{0, -900} {
+		for _, stall := range []time.Duration{10 * time.Second, 15 * time.Second, 30 * time.Second} {
+			for _, from := range []int{2100, 9000} {
+				units := skewedVideoUnits(frames, ppm)
+				stalled := int(stall / (40 * time.Millisecond))
+				caughtUp := units[from+stalled].ArrivalTS
+				for i := from; i < from+stalled; i++ {
+					// The whole stall arrives at once when it ends, in order.
+					units[i].ArrivalTS = caughtUp.Add(time.Duration(i-from) * time.Microsecond)
+				}
+
+				options := videoOnly()
+				options.PaceToArrival = true
+				placed := runStage(t, units, options)
+				if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+					t.Errorf("%+.0f ppm, a %v stall at frame %d delivered as a burst opened %d Intervals, want none",
+						ppm, stall, from, len(boundaries))
+				}
+			}
+		}
+	}
+}
+
+// TestArrivalJitterDoesNotCarryAUnitPastItsDeadline is #609's margin. A unit's
+// lateness is the snap residual plus the accumulated offset plus its own
+// arrival jitter, so a bound at exactly one segment let a feed whose arrivals
+// scatter by ±20 ms or ±70 ms finish a position past its 2·d deadline whenever
+// the new anchor's snap sat within that jitter of a whole segment. The bound
+// is one segment less the jitter the feed has shown (skew.margin). These are
+// the phases a 2 ms sweep at −900 ppm found missing a deadline with no margin:
+// 3 of 1000 at ±20 ms and 27 of 1000 at ±70 ms.
+func TestArrivalJitterDoesNotCarryAUnitPastItsDeadline(t *testing.T) {
+	cases := []struct {
+		jitter time.Duration
+		shifts []time.Duration
+	}{
+		{20 * time.Millisecond, []time.Duration{1386, 1402, 1414}},
+		{70 * time.Millisecond, []time.Duration{1286, 1304, 1312, 1326, 1330, 1338, 1340, 1346, 1348, 1350, 1364, 1368}},
+	}
+	const frames = 25 * 2675 // one re-anchor at −900 ppm and two minutes past it
+	for _, c := range cases {
+		for _, ms := range c.shifts {
+			shift := ms * time.Millisecond
+			// Seeded by the shift's 2 ms step, as the sweep was.
+			rng := rand.New(rand.NewPCG(uint64(ms/2), 7))
+			units := arrivingLater(skewedVideoUnits(frames, -900), shift)
+			for i := range units {
+				units[i].ArrivalTS = units[i].ArrivalTS.Add(time.Duration((rng.Float64()*2 - 1) * float64(c.jitter)))
+			}
+			options := videoOnly()
+			options.PaceToArrival = true
+			placed := runStage(t, units, options)
+			if len(boundaryUnits(placed)) == 0 {
+				t.Errorf("±%v, arrivals +%v: the fixture never re-anchored", c.jitter, shift)
+			}
+			if missed := missedDeadlines(t, placed); len(missed) != 0 {
+				t.Errorf("±%v, arrivals +%v: %d units arrived past their position's deadline, the first %s",
+					c.jitter, shift, len(missed), missed[0])
+			}
+		}
+	}
+}
+
+// TestTheFiltersLagIsReadNoFasterThanTheBand is the clamp on skew.perUnit
+// (#609's review). The lag the offset bound adds back is driftSmoothing times
+// the drift per unit, read across the open window; a transient just after the
+// window opens is a large share of a short window and read that way doubles
+// its effect on the offset. No clock inside the band moves the drift faster
+// than maxCorrectablePPM, so neither may the lag.
+func TestTheFiltersLagIsReadNoFasterThanTheBand(t *testing.T) {
+	s, err := newStage(videoOnly())
+	if err != nil {
+		t.Fatalf("newStage: %v", err)
+	}
+	grid, tracks, err := s.regrid(api.Rational{Num: 25, Den: 1})
+	if err != nil {
+		t.Fatalf("regrid: %v", err)
+	}
+	s.grid, s.tracks = grid, tracks
+	s.anchor = Anchor{PTS: 0, Timescale: MPEG2TSTimescale, At: stageEpoch}
+	trackGrid := tracks["v720"]
+
+	// A clock with no skew at all, and a hundred units 1.9 s late — under a
+	// segment, so accepted — just after the window opens, so it is most of what
+	// the window holds when the slope is first read.
+	units := skewedVideoUnits(2*driftSmoothing+200, 0)
+	opens := driftSmoothing + 50
+	for i := opens; i < opens+100; i++ {
+		units[i].ArrivalTS = units[i].ArrivalTS.Add(1900 * time.Millisecond)
+	}
+	limit := float64(videoStep) * maxCorrectablePPM / 1e6
+	s.lastPlaced = map[api.TrackID]int64{}
+	for _, unit := range units {
+		s.observeSkew(unit, trackGrid)
+		s.lastPlaced[unit.TrackID] = unit.DTS
+		if sk := s.skews["v720"]; sk.rated && math.Abs(sk.perUnit) > limit {
+			t.Fatalf("at DTS %d the lag read %.2f ticks a unit, past the band's %.2f",
+				unit.DTS, sk.perUnit, limit)
+		}
+	}
+	if !s.skews["v720"].rated {
+		t.Fatal("the slope was never read, so this test asserts nothing about its clamp")
+	}
+}
+
+// TestAFeedThisJitteryDoesNotReanchorAtZeroPPM is the cap on the margin (#609's
+// final review). The offset is measured from one reading, the anchoring IDR's,
+// whose own jitter can be as large as the margin; once the margin passed half a
+// segment, the bound (a segment less the margin) fell below that error and a
+// clock that never moved re-anchored on its jitter alone: ±0.9·d re-anchored 8
+// times in 30 minutes and ±0.7·d 4. The margin is capped at half the bound, so
+// the bound never drops below the largest error a seed can carry.
+func TestAFeedThisJitteryDoesNotReanchorAtZeroPPM(t *testing.T) {
+	const frames = 25 * 1800
+	segment := 2 * time.Second
+	for _, share := range []float64{0.9, 0.7} {
+		jitter := time.Duration(share * float64(segment))
+		rng := rand.New(rand.NewPCG(uint64(share*10), 7))
+		units := skewedVideoUnits(frames, 0)
+		for i := range units {
+			units[i].ArrivalTS = units[i].ArrivalTS.Add(time.Duration((rng.Float64()*2 - 1) * float64(jitter)))
+		}
+		options := videoOnly()
+		options.PaceToArrival = true
+		placed := runStage(t, units, options)
+		if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
+			t.Errorf("a clock at 0 ppm with arrivals scattered by ±%v opened %d Intervals in 30 minutes, want none",
+				jitter, len(boundaries))
+		}
 	}
 }

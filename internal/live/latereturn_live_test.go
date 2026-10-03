@@ -50,6 +50,9 @@ const lateReturnOutage = 3 * matrixSegment
 func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	t.Parallel()
 	r := startMatrix(t, scenarioSpec{Transport: "srt", LossTimeout: "10s"}, "ffmpeg")
+	r.expectsReanchorDiscards("the late return is re-anchored, which is the lane's subject, and the units no Interval " +
+		"can place, below the new boundary or the closed Interval's tail, are discarded: 9 units " +
+		"in the run that first counted it (#645)")
 	r.expectsCounterToMove("fluxpackr_dropped_units_total",
 		"the cut lands wherever the stream is, and the new session's demuxer starts inside a "+
 			"PES packet the old one had begun")

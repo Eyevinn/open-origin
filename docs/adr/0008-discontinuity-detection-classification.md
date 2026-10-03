@@ -84,3 +84,47 @@ position, and a padded frame ran a position past `d`. Keeping the correction was
 on a feed 50 ppm fast at 25 fps it cut a video and an audio position short about every 800 s, a jump
 a viewer sees and hears, and moved no position and no drift reading in return. TIME-5 in
 `REQUIREMENTS.md` states the current rule.
+
+## Addendum (2026-10-02): a clock's accumulated offset is bounded at one segment — #609
+
+**Status:** accepted. Implements issue #609 (decided 2026-10-02); amends the #560 addendum's "Inside
+±1000 ppm the encoder's clock is let lead or lag" and nothing else above.
+
+Letting a clock lead or lag left nothing to bound how far it got. A slow clock's positions completed
+later every hour until the snap residual plus the lag passed the packager's `2·d` deadline grace, and
+then positions were completed at their deadline and their late tails refused: at `d` = 2 s, 11 to
+22 h in at 50 ppm. A fast clock's lead walked to the pacer's 30 s `MaxLead`, past which every unit
+was refused, about 9 h in at 900 ppm. So the channel now re-anchors, in either direction, once the
+clock's accumulated offset since the anchor passes one segment duration `d`, on the anchoring
+track's next GOP-start IDR. One `d` is half the grace, and the snap residual, under one `d`, has the
+other half. Nothing is dropped or padded frame by frame, and the grid does not move; what it costs
+is a discontinuity per `d` of accumulated drift, about every 11 h at 50 ppm with `d` = 2 s.
+
+The alternative was to leave the behaviour and document where content loss starts, retuning A16 to
+fire before it. That keeps every boundary out of an in-band channel but loses content on every
+long-running one, and the user chose the boundary. The re-anchor is the response this ADR already
+gives a timeline the anchor in force no longer places. TIME-5 in `REQUIREMENTS.md` and the runbook's
+clock section state the current rule and its edges.
+
+### Amended (2026-10-02, on review of #609): the bound keeps the feed's jitter as margin, and a stall is not a clock
+
+**Decided (user, 2026-10-02).** The bound is one segment less the anchoring track's measured
+arrival jitter, not one segment exactly. A unit's lateness is the snap residual plus the
+accumulated offset plus its own jitter. At exactly `d`, a feed whose arrivals scatter by ±20 ms or
+±70 ms finished a position past its `2·d` deadline whenever the new anchor's snap sat within that
+jitter of a whole segment: 3 and 27 of 1000 phases in a 2 ms sweep at −900 ppm. The margin is what
+the feed has shown, the widest distance any reading has had from the estimator's own over the
+current and the last estimator window, and no constant: a fixed figure was considered and
+rejected. A clean feed still re-anchors at one segment.
+
+A stall delivered as a burst is not read as drift. Once the estimator has settled, a reading more
+than a segment off it, and every reading after it until one is back inside the measured jitter,
+feeds neither the estimator nor the margin. A run of them as long as the estimator's own time
+constant is read as a level that moved and stayed. Without this a 15 s stall at 0 ppm re-anchored
+twice, there and back, where the channel had re-anchored nothing before #609.
+
+The margin is capped at half a segment (final review of #609, 2026-10-03). The offset is measured
+from one reading, the anchoring IDR's, whose own jitter can be as large as the margin. So a bound
+below half a segment could be crossed by that error alone: a clock at 0 ppm with arrivals scattered
+by ±0.7·`d` re-anchored four times in 30 minutes. Half a segment is where the bound and that error
+meet, so the cap is derived from the grid and is not a chosen constant.

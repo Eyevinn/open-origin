@@ -255,6 +255,9 @@ func (m *hlsContinuityMonitor) snapshot() hlsContinuityEvidence {
 func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "reconfigure")
+	h.expectsReanchorDiscards("the resolution change opens a Configuration on a new anchor, and the retired encode's " +
+		"tail and what maps below the new IDR are discarded: 2 units in the run that first " +
+		"counted it (#645)")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	var initialMPD []byte
 	var initialPositions []Position

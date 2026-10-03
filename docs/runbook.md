@@ -564,7 +564,9 @@ No `for:`, **page**.
 is that dropping is forbidden: the demux-to-packager edge must block or switch to filler, never
 discard. The series exists to make that assertion checkable. **A non-zero reading is a defect in
 this node**, not a network fault and not an upstream problem, and the threshold is zero because the
-promise is absolute.
+promise is absolute. The same series' `ingest-demux` and `timing-reanchor` edges are not this
+rule's: the first is ingest loss ([A10](#a10-sustained-ingest-loss)) and the second is what a
+re-anchor discarded ([section 7](#7-watched-but-not-alarmed)).
 
 **What to do.** File it, with the channel and the window. Then look at whether the consumer below
 the merge is wedged — the drop is the symptom of something downstream not taking units.
@@ -792,14 +794,22 @@ seconds in practice, so 60 s is two orders of magnitude past ordinary jitter. Bo
 are derived from that one number rather than invented beside it.
 
 - **5 s** is the first reading that is not explainable as ordinary jitter. `for: 10m` because a
-  drifting clock drifts steadily and a momentary excursion is not drift: at the tens of ppm a real
-  encoder drifts by, a clock takes hours to walk the gauge to 5 s, while what can put it past 5 s
-  briefly is a delivery stall or a burst, and those are seconds. What ten minutes will **not** buy
-  you is corroboration from the ppm series beside it, which is absent for a track's first 696 s of
-  media and refreshes once per 655 s window after that (at 25 fps).
-- **30 s** is half the clamp: the last point at which an operator can act before units start being
-  refused outright and content starts being dropped. `for: 2m`, because at half the clamp the
-  remaining margin is measured in minutes.
+  drifting clock drifts steadily and a momentary excursion is not drift, while what can put the
+  gauge past 5 s briefly is a delivery stall or a burst, and those are seconds. A clock's drift
+  alone reaches it only where `d` is over 2.5 s: a channel re-anchors once its accumulated offset
+  passes one segment less its arrival jitter ([below](#reading-the-clock-series)), which holds this
+  gauge to about `2·d` (the snap residual plus one segment), so at `d` = 2 s a drifting clock does
+  not raise this ticket. Drift has a ticket of its own, [A27](#a27-ingest-clock-drift), which reads
+  the ppm series; this rule stays the warning for an offset that is not drift. What ten minutes
+  will **not** buy you is corroboration from the ppm series beside it, which is absent for
+  a track's first 696 s of media and refreshes once per 655 s window after that (at 25 fps).
+- **30 s** is half the clamp, and on a channel anchored on arrival it is not a point before
+  refusal: the pacer refuses a unit whose position leads the clock by more than 30 s
+  (`defaultMaxLead`, counted as [A8](#a8-implausible-timestamps)), so units are already being refused
+  when the gauge crosses 30 s, two minutes before this page fires. A clock's drift no longer gets
+  there, because of the re-anchor above; what does is an offset that is not drift — an encoder that
+  started its timeline in the wrong place, or a feed being replayed. `for: 2m`, because at half the
+  clamp the remaining margin is measured in minutes.
 
 **What to do.** Check NTP on this node and on the encoder — and read
 `fluxpackr_node_clock_slew_ppm` before you decide which, because it is the series that says which of
@@ -828,6 +838,36 @@ The shipped rule is deliberately left unscoped: a delivery latency of thirty sec
 its own, and a rule whose expression silently drops channels is worse than one whose page says what
 it means where. [A25](#a25-anchor-not-deterministic) is the rule that reads that series as a
 condition.
+
+### A27 ingest clock drift
+
+```promql
+abs(fluxpackr_ingest_clock_skew_ppm) > 100    # for: 1h, ticket
+```
+
+**What it means.** The encoder's clock runs more than 100 ppm fast or slow against this node's,
+measured as a slope rather than a distance. A channel anchored on arrival does not let that drift
+grow: it re-anchors each time the accumulated offset passes one segment duration less the feed's
+measured arrival jitter ([Reading the clock series](#reading-the-clock-series)). So the cost is a
+discontinuity, an `EXT-X-DISCONTINUITY` or a DASH Period, about every (`d` − jitter)/ppm seconds:
+on a clean feed with `d` = 2 s, every 5.5 h at 100 ppm and every 37 minutes at 900 ppm.
+`fluxpackr_reanchors_total` climbs at that cadence, and a fast clock's re-anchor also drops up to
+one segment of media the pacer held ahead of the clock. [A16](#a16-ingest-clock-skew) does not fire
+for drift alone: its gauge stays at about `2·d`. A16 stays the warning for an offset that is not
+drift. Where the bound does not apply, a `cmaf-ingest-tfdt` channel or a feed with no GOP-start IDR,
+this ticket still says the clock drifts, and nothing re-anchors for it.
+
+**Why 100 ppm for an hour.** The series is published once per estimator window (655 s at 25 fps)
+and holds that reading between windows, so an hour is five or six windows agreeing. The first
+window after a restart or a re-anchor is biased by about 20 ppm, and a post-stall catch-up can read
+far higher for one window; neither lasts an hour. A free-running encoder clock reads in the tens of
+ppm, and below 100 ppm its re-anchors come less often than every 5.5 h (every 11 h at 50 ppm),
+which is not worth a ticket.
+
+**What to do.** NTP on the encoder, which ends the boundaries. First read
+`fluxpackr_node_clock_slew_ppm`, which says whether it is this node's clock that is moving instead
+([Reading the clock series](#reading-the-clock-series) in section 7). If several channels from
+different encoders tick together, suspect this node.
 
 ### A17 audio video drift
 
@@ -866,17 +906,21 @@ is a path that is restarting, and the audience is paying for each one. "More tha
 `>= 7` for the reason [A8](#a8-implausible-timestamps) gives. The counter is exported from 0 for
 every channel, so it needs no first-increment arm.
 
-**The six things that are one.** `IntervalAnchorBroken` is the closing reason for all of them: an
+**The seven things that are one.** `IntervalAnchorBroken` is the closing reason for all of them: an
 **encoder restart**, a **PTS wrap**, a **PCR break** absorbed as a re-anchor rather than as a
 reconfiguration, an **eRTMP republish** under `republish: "replace"` — the second publisher's
 timestamps start where they like while its arrival stamps carry on — a **redundancy switch**
 between two legs of a hot/standby pair fed by two encoders, since two encoders are two clocks
 (section 6.9 of `docs/user-guide.md`), and a **late return** on SRT, UDP or RTP: a source whose
 session was lost and bound again, back with the timeline it left off on but later than those
-timestamps say, typically a relay replaying from a buffer (#471). They are one condition because
-from the grid's point of view they are one event: a timeline the anchor in force no longer places.
-In five of them that is a new clock; in the late return it is the same clock, arriving late. Two of
-the six are ordinary operator actions rather than faults, which is what to hold in mind when this
+timestamps say, typically a relay replaying from a buffer (#471), and a **drifting clock**, which the
+channel re-anchors each time its accumulated offset passes one segment (#609). The last reaches
+seven an hour on drift alone past about 3900 ppm at `d` = 2 s (one per `d`/ppm seconds; +1 % is
+about eighteen an hour), and [A27](#a27-ingest-clock-drift) will
+already have ticketed it. They are one condition because from the grid's point of view they are
+one event: a timeline the anchor in force no longer places. In five of them that is a new clock; in
+the late return it is the same clock, arriving late, and in the drift the same clock, running at
+the wrong rate. Two of the seven are ordinary operator actions rather than faults, which is what to hold in mind when this
 rule fires — a channel that failed over twice and had its encoder swapped once has spent three of
 its six an hour, and none of them is a defect.
 
@@ -1129,6 +1173,7 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_preview_decodes_total` | A cadence, not a condition: bounded above by one decode per channel per cadence period by construction, so its value says how many channels have a viewer. Its *absence* of growth is not a fault either. |
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — `reason="budget"` — not the distribution beneath it. Useful for choosing `preview.deadline`. |
 | `fluxpackr_tls_renewal_failures_total` | A diagnostic for [A24](#a24-certificate-close-to-expiry), not a condition. certmagic retries, so one failure is a CA that was busy; a sustained one arrives as a certificate nobody replaced, which A24 already pages on. |
+| `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor that already happened, not a condition of its own (#645): media the anchoring stage discarded because no Interval could place it — what the pacer held ahead of the clock for the anchor it abandoned, units of the anchoring run ahead of its IDR, a closed Interval's tail arriving late, and audio mapping below the new anchor. It moves with `fluxpackr_reanchors_total`, by up to about a segment of media each time (0.26 s to 1.19 s of audio at an encoder restart, measured under #176), or with an audio track's own re-map (#233), which that counter does not count. A re-anchor that discarded nothing is the ordinary case on a feed delivered at its own pace; a climb without re-anchors to explain it is worth a ticket. The rule for re-anchors is [A18](#a18-re-anchor-churn). |
 | `fluxpackr_node_clock_slew_ppm` | This host's own clock discipline, and a time daemon doing its job is not a fault: a healthy machine sits in the tens of ppm and steps when it is corrected. It earns its place beside `fluxpackr_ingest_clock_skew_ppm` — the sum of the two says whether an encoder is drifting or this node is ([Reading the clock series](#reading-the-clock-series)). |
 | `fluxpackr_ingest_clock_skew_restarts_total{channel,track}` | A qualifier on another series' reading rather than a condition: a restart makes the *next* `fluxpackr_ingest_clock_skew_ppm` window a **biased first window**, so an increment says treat the ppm published around it as provisional ([below](#reading-the-clock-series)). There is no threshold here and none is invented: the rate a real feed produces is unmeasured, and that is the number a threshold would have to be chosen against. |
 | `fluxpackr_delivery_manifest_holds_total{protocol,outcome}` | Manifest requests the origin held because the document had nothing to list yet — the first segment of a Configuration after a cold start or a restart without `segdir`. `listed` is the feature working; `expired` is a first segment later than the hold's bound, a stall that arrives as [A5](#a5-a-track-stopped-producing) anyway; `refused` means 1024 were already held. A hold's latency is in `fluxpackr_delivery_request_duration_milliseconds`. |
@@ -1293,7 +1338,8 @@ fluxpackr_ingest_clock_skew_ppm + on() group_left() fluxpackr_node_clock_slew_pp
   nothing.
 - The **sum stays at what `clock_skew_ppm` reads** while `fluxpackr_node_clock_slew_ppm` sits near
   zero → **the encoder's clock is drifting**. NTP at the encoder is the fix, and the channel lets
-  that clock lead or lag meanwhile, its grid and its content untouched (below).
+  that clock lead or lag meanwhile, with its grid untouched, re-anchoring once per segment of
+  accumulated offset (below).
 - **Both are large** → both clocks are moving. This node's is the one you can fix in a minute, and
   fixing it makes the other reading mean something.
 
@@ -1322,31 +1368,86 @@ something to report rather than as a threshold that was crossed.
 | large, flat | ~0 | a one-off offset, not drift: an encoder that started its timeline in the wrong place, or a feed being replayed |
 | moving | very large (10⁴ and up) | not a clock at all — a capture replayed faster than real time, or a post-stall catch-up. On a live channel, an encoder whose clock is broken, and the channel re-anchors periodically rather than drifting (below) |
 
-**A drifting clock costs neither content nor boundaries.** Within ±1000 ppm the channel lets the
-encoder's clock lead or lag and does nothing else about it (TIME-5, ADR-0008): no frame is dropped
-or padded for drift, the grid does not move, `fluxpackr_reanchors_total` stays flat, no
-`EXT-X-DISCONTINUITY` or DASH Period appears, no position is cut short or concealed, and
-`fluxpackr_segments_refused_total` and `fluxpackr_pts_implausible_total` stay at zero. Until #560
-the channel dropped a frame for each frame of drift on a fast clock and padded one on a slow one; a
-dropped frame cut its position short, a `segment.concealed` row and a visible jump every quarter
-of an hour at 50 ppm, and neither moved a position or a reading, so both were removed with their
-counter. What a drifting clock does move is the distance between its timestamps and this node's
-clock, at its own rate — 50 ppm is 0.18 s an hour — which is the seconds gauge walking away from
-zero: a fast clock's media waits that much longer in the pacer, a slow clock's positions complete
-that much later. Nothing pays that back, so what needs action is the seconds gauge reaching 5 s,
-which is this rule's ticket and the clock's own arithmetic: at 50 ppm a little over a day.
+**A drifting clock costs one boundary per segment of drift.** Within ±1000 ppm the channel lets the
+encoder's clock lead or lag frame by frame (TIME-5, ADR-0008): no frame is dropped or padded for
+drift and the grid does not move. Until #560 the channel dropped a frame for each frame of drift on
+a fast clock and padded one on a slow one; a dropped frame cut its position short, a
+`segment.concealed` row and a visible jump every quarter of an hour at 50 ppm, and neither moved a
+position or a reading, so both were removed with their counter. What a drifting clock does move is
+the distance between its timestamps and this node's clock, at its own rate — 50 ppm is 0.18 s an
+hour — which is the seconds gauge walking away from where the anchor put it, and left alone it ends
+in lost content either way. A slow clock's positions complete later every hour until the snap
+residual plus the lag passes the packager's deadline grace of `2·d`: positions are then completed
+at their deadline and their late tails refused, at `d` = 2 s after 11 to 22 h at 50 ppm. A fast
+clock's media waits longer in the pacer every hour until its lead passes 30 s, and from then on
+every unit is refused ([A8](#a8-implausible-timestamps)), after about 9 h at 900 ppm.
 
-**Past ±1000 ppm the channel re-anchors instead.** A clock that far out is not let walk to the 60 s
-clamp: a measured slope past the band is evidence in its own right, so such a channel opens an
-Interval each time the accumulated drift passes a segment plus the drift tolerance (#169). On a
-live channel whose clock is that far out, `fluxpackr_reanchors_total` climbs steadily, one per estimator window (about 700 s at 25 fps,
-290 s at 60); the seconds gauge **sawtooths** rather than climbing, resetting at each re-anchor and
-standing no higher than one window's worth of drift, about 7 s at +1 %; each re-anchor is an
-`EXT-X-DISCONTINUITY` or a DASH Period, so the channel stays on air at the cost of a visible
-boundary every few minutes; and `fluxpackr_pts_implausible_total` stays at zero. A reading that
-climbs past that window's worth and keeps going on a live channel is not this case, and is worth
-the ticket the 5 s rule raises. What to do is unchanged and more urgent than for an in-band clock:
-NTP on the encoder.
+So once a channel's accumulated clock offset passes one segment duration less the feed's measured
+arrival jitter, the channel re-anchors on its next GOP-start IDR, in either direction (#609). One
+segment is half the deadline grace, and the snap residual, always under one segment, has the other
+half. The jitter is taken off because a unit's lateness is the snap residual plus the accumulated
+offset plus its own jitter: it is the widest distance any reading of the anchoring track has shown
+from the estimator's own, over the current and the last estimator window under the anchor in force
+(about 11 minutes each at 25 fps), and nothing chosen, so one outlier stays in it for one to two
+windows and then ages out. It is capped at half a segment: the offset is measured from one reading,
+the anchoring IDR's, whose own jitter can be as large as the margin, and a bound below half a
+segment could be crossed by that error alone. Without the cap a clock at 0 ppm whose arrivals
+scattered by ±0.7·`d` re-anchored four times in 30 minutes on its jitter. A clean feed re-anchors
+at one segment; a feed whose arrivals scatter by ±70 ms re-anchors 70 ms early; no feed re-anchors
+before half a segment. The cadence is about
+(`d` − jitter) / ppm: at `d` = 2 s on a clean feed one re-anchor about every 11 h at 50 ppm and
+every 37 minutes at 900 ppm, each one `EXT-X-DISCONTINUITY` or DASH Period and one
+`fluxpackr_reanchors_total`. It costs what any re-anchor costs: audio the
+mux delivers after the IDR but timestamped before it maps below the new anchor and is dropped. On a
+fast clock the media the pacer was still holding ahead of the clock goes too, up to a segment of
+it, which is the drift the clock ran ahead by; on a slow clock the timeline steps forward over up to
+a segment instead. Both drops are counted on `fluxpackr_dropped_units_total{edge="timing-reanchor"}`
+(#645), as every re-anchor's are. The offset is measured from the
+anchor, so on a clean feed the re-anchor comes within one GOP of drift of the bound (1.6 ms at
+900 ppm, measured). Measured in the unit fixture: swept across every snap in 10 ms steps at −900,
+−500 and −50 ppm and at +900 ppm, and in 2 ms steps at −900 ppm with arrivals scattered uniformly
+by ±20 ms and by ±70 ms, no position missed its deadline and nothing was refused. Before the jitter
+was taken off, the same ±20 and ±70 ms sweeps missed in 3 and 27 of 1000 phases, the latter by up
+to about 12 ms. What is left is a unit later than any the feed has shown in the last two windows: it can
+still finish one position past its deadline, by however much it exceeds that. The seconds gauge
+**sawtooths** rather than climbing, at about `2·d` in magnitude at most, so at `d` = 2 s it does not
+reach A16's 5 s ticket on drift alone: a drifting clock shows as `fluxpackr_reanchors_total`
+climbing at a steady cadence with the ppm series steady beside it, and past 100 ppm for an hour as
+[A27](#a27-ingest-clock-drift)'s ticket. A16 stays the warning for an offset this does not explain.
+What to do is NTP on the encoder, which ends the boundaries.
+
+**Where the bound does not reach, and what else it reads.** Four edges are worth knowing before
+you rely on it:
+
+- A channel on `anchorSource: cmaf-ingest-tfdt` takes its positions from the encoder's own `tfdt`,
+  so drift is not judged and the bound does not apply. Such a channel is still paced, and keeps the
+  behaviour this section describes before the bound: a fast encoder's lead grows towards the pacer's
+  30 s, and a slow one's positions complete later every hour.
+- The bound fires only on a GOP-start IDR. A feed with none, such as an intra-refresh encode, is
+  never re-anchored by it and keeps the same failure modes.
+- The reading is arrival latency as well as clock. A lasting shift of half a segment or more in
+  when the anchoring track's media arrives also re-anchors, once, either way: a route change, an
+  SRT `latency` change, or a failover to an encoder further away. Measured at `d` = 2 s and 0 ppm:
+  shifts of 1.0 s and more re-anchored, 30 s to 2 minutes after the shift began, and 0.95 s and
+  less did not. The shift's own first readings widen the margin, which is why half a segment is
+  enough. That costs one boundary and leaves no drift behind, so a single re-anchor with the ppm
+  series flat is this, not a clock.
+- A stall is not a clock. A reading more than a segment off the estimator's, and every reading after
+  it until one is back inside the measured jitter, feeds nothing: a stall the receiver then catches up
+  in a burst moves neither the reading nor the margin, and a 10, 15 or 30 s stall re-anchors nothing.
+  A run of such readings as long as the estimator's own time constant (1024 units, about 41 s of
+  media at 25 fps) is read as a level that moved and stayed, the previous edge, so a stall whose
+  backlog is longer than that re-anchors once. A loss timeout usually ends such a stall first.
+
+**Past ±1000 ppm the same bound re-anchors, sooner.** At +1 % a segment of offset accumulates in
+200 s, so `fluxpackr_reanchors_total` climbs about once every three and a half minutes, and the
+seconds gauge sawtooths by about a segment from where each anchor put it. A measured slope past the band is evidence in its own right too, and
+the older rule still stands behind the bound: such a channel re-anchors when its drift passes a
+segment plus the drift tolerance (#169), but the bound gets there first. `fluxpackr_pts_implausible_total`
+stays at zero. [A27](#a27-ingest-clock-drift) tickets such a clock, and at eighteen re-anchors an hour so
+does [A18](#a18-re-anchor-churn). A reading that climbs past two segments and keeps going on a live channel is not
+this case, and is worth the ticket the 5 s rule raises. What to do is unchanged and more urgent than
+for an in-band clock: NTP on the encoder.
 
 ### Conditions the origin cannot observe
 

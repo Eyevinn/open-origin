@@ -33,6 +33,9 @@ const ladderSegmentDuration = 2 * time.Second
 func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")
+	h.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
+		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first " +
+		"counted it (#645)")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	key := `fluxpackr_reanchors_total{channel="ladder"}`
 	before, ok, raw, err := h.metric(key)

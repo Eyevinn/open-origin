@@ -77,10 +77,11 @@ LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
 
 # drift-soak's knobs: an hour each way at the criterion's 50 ppm, and no feed
 # unless one is named (each lane then generates its own). The +1 % lane runs its
-# own window rather than the hour, because what it measures is a cadence the
-# estimator sets — a re-anchor per SlopeWarmUp of placed media, 696 s
-# at 25 fps (#169) — and twenty-five minutes is the shortest run that holds two
-# of them. The lane's own default is the same number.
+# own window rather than the hour, because what it measures is a cadence: a
+# re-anchor each time the accumulated offset since the anchor passes one
+# segment (#609), one per 200 s of media at +1 % with d = 2 s. Twenty-five
+# minutes holds about seven, which tells that cadence apart from #169's one per
+# 696 s estimator window. The lane's own default is the same number.
 LIVE_DRIFT_SECONDS ?= 3600
 LIVE_DRIFT_PPM ?= 50
 LIVE_DRIFT_PERCENT_SECONDS ?= 1500
@@ -649,7 +650,9 @@ live-corruption-soak: build
 ## timing.SlopeWarmUp units to come in — 696 s at 25 fps — and at the tens of
 ## ppm a real clock drifts by, one frame of drift takes thirteen minutes to
 ## accumulate. A three-minute version of this asserts nothing about content,
-## because nothing could have cut a position in three minutes (#560).
+## because nothing could have cut a position in three minutes (#560). The +1 %
+## lane asserts one re-anchor per segment of accumulated offset, every 200 s of
+## media (#609).
 ##
 ## LIVE_DRIFT_FEED names a pre-generated transport stream muxed at tsfeed's own
 ## 1.5 Mbit/s; without it each lane generates its own, which is ~700 MB for an
@@ -659,7 +662,7 @@ drift-soak: build
 	@command -v python3 >/dev/null || { echo "make drift-soak needs python3"; exit 1; }
 	@case "$(LIVE_DRIFT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_DRIFT_SECONDS must be a positive integer"; exit 2;; esac
 	@case "$(LIVE_DRIFT_PERCENT_SECONDS)" in ''|*[!0-9]*|0) echo "LIVE_DRIFT_PERCENT_SECONDS must be a positive integer"; exit 2;; esac
-	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) 		LIVE_DRIFT_SECONDS=$(LIVE_DRIFT_SECONDS) LIVE_DRIFT_PPM=$(LIVE_DRIFT_PPM) 		LIVE_DRIFT_PERCENT_SECONDS=$(LIVE_DRIFT_PERCENT_SECONDS) LIVE_DRIFT_FEED=$(LIVE_DRIFT_FEED) 		go test -tags live -count=1 -v -parallel 1 		-timeout $$(( 2 * $(LIVE_DRIFT_SECONDS) + 2 * $(LIVE_DRIFT_PERCENT_SECONDS) + 600 ))s ./internal/live 		-run '^TestA(Fast|Slow)SourceClockMovesNeitherTheGridNorTheContent|TestAOnePercentSourceClockReanchorsOncePerEstimatorWindow$$'
+	FLUXPACKR_BIN=$(CURDIR)/fluxpackr LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) 		LIVE_DRIFT_SECONDS=$(LIVE_DRIFT_SECONDS) LIVE_DRIFT_PPM=$(LIVE_DRIFT_PPM) 		LIVE_DRIFT_PERCENT_SECONDS=$(LIVE_DRIFT_PERCENT_SECONDS) LIVE_DRIFT_FEED=$(LIVE_DRIFT_FEED) 		go test -tags live -count=1 -v -parallel 1 		-timeout $$(( 2 * $(LIVE_DRIFT_SECONDS) + 2 * $(LIVE_DRIFT_PERCENT_SECONDS) + 600 ))s ./internal/live 		-run '^TestA(Fast|Slow)SourceClockMovesNeitherTheGridNorTheContent|TestAOnePercentSourceClockReanchorsOncePerSegmentOfOffset$$'
 
 ## filler-soak: the always-on channel under periodic input loss for
 ## FILLER_SOAK_SECONDS (default 7200s, the milestone's own criterion), with RSS

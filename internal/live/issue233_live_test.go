@@ -36,6 +36,9 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 		t.Run(fmt.Sprintf("gap-%s", gap), func(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "ffmpeg")
 			r.declareOutageNoise()
+			r.expectsReanchorDiscards("the restart after the gap is re-anchored, and the units of the new session that no " +
+				"Interval can place, ahead of its first IDR or below its boundary, are discarded: 8 to 46 " +
+				"units a gap in the run that first counted it (#645)")
 			r.startFeed(feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			waitForPublishedHLSPlaylists(t, r.Harness)

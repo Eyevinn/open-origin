@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"time"
 
@@ -82,7 +83,26 @@ type Reporter interface {
 	// AVDrift reports the absolute distance between the latest audio and video
 	// presentation instants placed by this stage.
 	AVDrift(drift time.Duration)
+
+	// Dropped reports n units lost on an edge of the pipeline. This stage
+	// reports on one edge, ReanchorEdge: media a re-anchor left with no
+	// Interval to place it in (#645).
+	Dropped(edge string, n int)
 }
+
+// ReanchorEdge is the fluxpackr_dropped_units_total edge this stage counts a
+// re-anchor's discards on (#645): the media the pacer was still holding ahead
+// of the clock for the abandoned anchor, the units of the anchoring run ahead
+// of its IDR, a closed Interval's tail arriving after the new anchor, and
+// media mapping below the new anchor's boundary. Every kind of re-anchor
+// counts here — an encoder restart, a frame-rate change, #169's past-band
+// break, the offset bound (#609) and a track's own re-map (#233) — and
+// nothing else does: the units the very first anchor leaves behind are a
+// channel starting, not a re-anchor.
+//
+// internal/monitor names it in its edge vocabulary from here, so the string
+// is spelled once.
+const ReanchorEdge = "timing-reanchor"
 
 // GridUnit is the contract between anchoring and packaging. It is internal and
 // never crosses pkg/api: the frozen surface carries access units, and a grid
@@ -606,6 +626,12 @@ type stage struct {
 	// carried holds the parameter sets of units this stage decided not to emit,
 	// per track, until a unit of that track does go out. See drop.
 	carried map[api.TrackID]*api.ParamSets
+
+	// reanchored says an anchor this stage established has since been replaced
+	// or overridden, so a unit place drops below an anchor's boundary is a
+	// re-anchor's discard and counted on ReanchorEdge, rather than the leading
+	// edge of a channel's first anchor.
+	reanchored bool
 
 	grid  Grid
 	built bool
@@ -1455,6 +1481,99 @@ func (s *stage) send(ctx context.Context, unit api.MediaUnit, out chan<- GridUni
 	if run := s.take(unit.TrackID); len(run) > 0 && !s.release(ctx, run, noBoundary, out) {
 		return false
 	}
+	if offset, past := s.offsetPastBound(unit); past {
+		return s.rebound(ctx, unit, offset, out)
+	}
+	_, alive := s.place(ctx, unit, noBoundary, out)
+	return alive
+}
+
+// offsetPastBound reports whether this unit is a GOP-start IDR on the anchoring
+// track of a channel whose source clock has accumulated more than one segment
+// duration of offset, either way, since its anchor was established (#609), and
+// that offset in source ticks.
+//
+// Nothing else bounds it. A clock inside ±1000 ppm is let lead or lag (TIME-5,
+// #560) and an untorn one-frame step is not anomalous at any drift, so a slow
+// clock's units sit further behind their arrival every hour until the snap
+// residual plus the lag passes the packager's 2·d deadline grace and positions
+// are missed, and a fast clock's lead walks to MaxLead, where every unit is
+// refused. One d is half that grace: the snap ADR-0002 hands an anchor is
+// under one d, and it has the other half. A fast clock's lead is then under
+// one d, a fifteenth of MaxLead's default at d = 2 s.
+//
+// The offset is the smoothed drift observeSkew keeps, measured from the
+// anchoring IDR's own reading (skew.seed) and with the filter's lag added back
+// (skew.estimate), so it is the offset actually accumulated since the anchor.
+// Smoothed, so that one late unit is not a clock; and a stall with the burst
+// that catches it up feeds the filter nothing at all (observeSkew's
+// rejection), so it does not read as one either.
+//
+// The bound is one segment less the feed's measured arrival jitter
+// (skew.margin): a unit's lateness is the snap residual plus the accumulated
+// offset plus its own jitter, so on a feed whose arrivals scatter by J the
+// re-anchor comes J early and no unit's jitter carries it past the 2·d grace.
+// On a clean feed it is one segment. The margin is what the feed has shown
+// and nothing chosen, and it is capped at half the segment: the offset is
+// measured from one reading, the seed, whose own jitter can be as large as the
+// margin, so a bound below half a segment can be crossed by that error alone,
+// and a clock at 0 ppm on a feed scattered by ±0.7·d re-anchored on its jitter
+// (#609's final review). Half a segment is where the bound and the seed's error
+// meet, which makes it the grid's number and not a chosen one. The IDR stamping the seed carries
+// (an IDR's arrival is stamped later than an average frame's, driftSmoothing)
+// is part of what it measures.
+//
+// Paced stages only, for clockPastCorrection's reason: on an unpaced one the
+// drift is the delivery's speed. Never on an inherited timeline, where drift
+// declines to judge. And only on an IDR, because that is where an anchor can be
+// taken (ADR-0002): the bound fires on the anchoring track's first GOP start
+// past it, units before that are placed on the anchor in force as usual, and a
+// feed with no GOP-start IDR is never re-anchored by this bound.
+func (s *stage) offsetPastBound(unit api.MediaUnit) (int64, bool) {
+	if !s.options.PaceToArrival || s.options.InheritedTimeline || !unit.RandomAccess ||
+		unit.TrackID != s.anchorTrack || unit.ArrivalTS.IsZero() {
+		return 0, false
+	}
+	sk, measured := s.skews[unit.TrackID]
+	if !measured || !sk.seeded || !sk.rated {
+		return 0, false
+	}
+	bound, err := TrackSegmentDuration(s.grid.Config(), s.options.SourceTimescale)
+	if err != nil {
+		return 0, false
+	}
+	offset := int64(sk.estimate()) - sk.seed
+	return offset, magnitude(offset) > bound-min(bound/2, int64(sk.margin()))
+}
+
+// rebound re-anchors the channel on the IDR offsetPastBound found, or places
+// it on the anchor in force when the channel anchor is not this track's to move
+// (canBreakAnchor), in which case the next GOP start asks again.
+//
+// It is an ordinary re-anchor in every way that is visible: one Interval, one
+// fluxpackr_reanchors_total, and on a fast clock the media the pacer was still
+// holding ahead of the clock goes with the old anchor (discardPaced) — up to
+// one d of it, the drift the clock ran ahead by. What it does not leave is a
+// closed timeline's tail: the IDR continues the timeline in force, so nothing
+// after it is stranded (breakAnchor's tail).
+func (s *stage) rebound(ctx context.Context, unit api.MediaUnit, offset int64, out chan<- GridUnit) bool {
+	if s.suspect == nil {
+		s.suspect = map[api.TrackID]*suspicion{}
+	}
+	s.suspect[unit.TrackID] = &suspicion{held: []api.MediaUnit{unit}}
+	if s.canBreakAnchor(unit.TrackID) {
+		if s.breakAnchor(ctx, unit.TrackID, s.grid, s.tracks, reanchorBoundary, false, out) {
+			s.log("timing: the source clock's accumulated offset passed one segment; the channel re-anchored",
+				"track", unit.TrackID,
+				"offset", ticksDuration(offset, s.options.SourceTimescale),
+				"segment", ticksDuration(s.tracks[unit.TrackID].SegmentDuration, s.tracks[unit.TrackID].Timescale))
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+	}
+	s.take(unit.TrackID)
 	_, alive := s.place(ctx, unit, noBoundary, out)
 	return alive
 }
@@ -1606,12 +1725,10 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// a hole, it would shorten that cadence — at 1001 ppm from roughly fifty
 	// minutes to seventeen, for a feed doing nothing worse than what #169 measured
 	// it doing. So where the slope has named the reason the full margin stands, and
-	// where nothing has, it does not. Inside the band neither applies, and not
-	// because anything holds that drift down: nothing does, since no content is
-	// added or removed for it (#560), and a ±1000 ppm clock walks the reading
-	// away from zero at its own rate. It is that the step arm above returns
-	// before the margin is consulted at all, a steady skew's steps being exactly
-	// one frame duration.
+	// where nothing has, it does not. Inside the band neither applies: the step
+	// arm above returns before the margin is consulted at all, a steady skew's
+	// steps being exactly one frame duration, and what holds that drift down is
+	// not this function but the offset bound in send (offsetPastBound, #609).
 	drift, judgeable := s.drift(unit, trackGrid)
 	if !judgeable {
 		return false
@@ -1857,6 +1974,57 @@ type skew struct {
 	smoothed  float64
 	smoothing bool
 	filtered  int
+
+	// seed is the first drift reading under the anchor in force, in source
+	// ticks: the anchoring IDR's own, which is where the offset bound measures
+	// a clock's accumulated offset from (offsetPastBound, #609). A restarted
+	// filter keeps it, since the anchor has not moved; a re-anchor drops it
+	// with the rest of the estimator.
+	seed   int64
+	seeded bool
+
+	// perUnit is how far the smoothed drift moves per unit, measured across
+	// at least driftSmoothing steps of an open window, and rated says it has
+	// been. The filter trails a drifting clock by driftSmoothing of these, and
+	// the offset bound adds that lag back.
+	perUnit float64
+	rated   bool
+
+	// envelope is the widest distance between a reading and the estimate
+	// (estimate) that an accepted reading has shown in the open window, and
+	// lastEnvelope the closed window's: the feed's measured arrival jitter,
+	// which the offset bound keeps as its margin (margin). It includes how much
+	// later an IDR's arrival is stamped than an average frame's
+	// (driftSmoothing), which the anchoring IDR's seed carries.
+	envelope, lastEnvelope float64
+
+	// stalled says the last reading was rejected as no reading of a clock, and
+	// rejected counts how many in a row (see observeSkew).
+	stalled  bool
+	rejected int
+}
+
+// estimate is the drift the filter says the clock is at now: the smoothed
+// reading with the filter's lag on a drifting clock added back.
+func (sk *skew) estimate() float64 {
+	if !sk.rated {
+		return sk.smoothed
+	}
+	return sk.smoothed + driftSmoothing*sk.perUnit
+}
+
+// margin is the arrival jitter this feed has shown under the anchor in force,
+// over the open and the last closed window, so one outlier stays in it for one
+// to two windows (about 11 to 22 minutes at 25 fps) and then ages out.
+//
+// It reads 0 from the filter's acquisition until the slope is first read
+// (rated), so a reading rejected in that span (observeSkew) keeps every reading
+// after it rejected until it is back exactly on the estimate, which in practice
+// is until the run of rejections reaches driftSmoothing and the filter starts
+// again at the new level: a stall in that first minute after an anchor costs
+// the filter one restart, and nothing else.
+func (sk *skew) margin() float64 {
+	return math.Max(sk.envelope, sk.lastEnvelope)
 }
 
 // observeSkew updates one track's drift estimate and publishes its slope.
@@ -1938,11 +2106,49 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 		}
 		sk.smoothed, sk.smoothing, sk.filtered = float64(drift), true, 0
 		sk.windowed = false
+		if !sk.seeded {
+			sk.seed, sk.seeded = drift, true
+		}
 		return
 	}
 	if !sk.smoothing {
 		sk.smoothed, sk.smoothing, sk.filtered = float64(drift), true, 0
+		if !sk.seeded {
+			sk.seed, sk.seeded = drift, true
+		}
 		return
+	}
+
+	// A reading more than a segment off the estimate is not a clock: no clock
+	// inside the band moves the drift that far between two units, and the
+	// offset bound would already have fired at a segment. It is a stall and the
+	// burst that catches it up, or a hiccup, and it feeds nothing here — not
+	// the filter, the window, the slope or the envelope — and neither does any
+	// reading after it until one is back inside the envelope (#609's review: a
+	// stall delivered as a burst re-anchored twice, there and back). A run of
+	// rejections as long as the filter's own time constant is not a stall but
+	// a level that moved and stayed — a route change, a farther encoder — so
+	// the filter starts again at it, and the offset bound reads it.
+	if bound, err := TrackSegmentDuration(s.grid.Config(), s.options.SourceTimescale); err == nil &&
+		sk.filtered >= driftSmoothing {
+		deviation := math.Abs(float64(drift) - sk.estimate())
+		if deviation > float64(bound) || (sk.stalled && deviation > sk.margin()) {
+			sk.stalled = true
+			sk.rejected++
+			if sk.rejected < driftSmoothing {
+				return
+			}
+			if s.options.Report != nil {
+				s.options.Report.SkewWindowRestarted(unit.TrackID)
+			}
+			sk.smoothed, sk.filtered, sk.windowed = float64(drift), 0, false
+			sk.stalled, sk.rejected = false, 0
+			return
+		}
+		sk.stalled, sk.rejected = false, 0
+		if sk.rated {
+			sk.envelope = math.Max(sk.envelope, deviation)
+		}
 	}
 
 	sk.smoothed += (float64(drift) - sk.smoothed) / driftSmoothing
@@ -1964,6 +2170,15 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 	}
 
 	sk.steps++
+	if sk.steps >= driftSmoothing {
+		// Clamped to what a clock inside the band can do per step, so a
+		// transient the window opened across is not doubled into the lag
+		// (#609's review); past the band the lag is under-read and the bound
+		// comes that much later, which #169's rule still stands behind.
+		limit := float64(step) * maxCorrectablePPM / 1e6
+		sk.perUnit = math.Max(-limit, math.Min(limit, (sk.smoothed-float64(sk.fromSmoothed))/float64(sk.steps)))
+		sk.rated = true
+	}
 	if sk.steps < maxSkewSteps {
 		return
 	}
@@ -1985,6 +2200,7 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 		}
 	}
 	sk.fromDTS, sk.fromSmoothed, sk.steps = unit.DTS, int64(sk.smoothed), 0
+	sk.lastEnvelope, sk.envelope = sk.envelope, 0
 }
 
 // maxCorrectablePPM is how far out a source clock may be and still be a clock
@@ -1999,14 +2215,16 @@ func (s *stage) observeSkew(unit api.MediaUnit, trackGrid TrackGrid) {
 // time reads 99 000 000 ppm; a post-stall catch-up reads in the hundreds of
 // thousands; a free-running encoder clock reads in the tens.
 //
-// Inside the band nothing is done about the drift at all, and that is TIME-5's
-// rule rather than an omission (#560). A clock that is merely fast or slow must
-// never move the grid (TIME-1) and must never cost content either: positions
-// come from PTS through the anchor, so dropping or padding a frame moves no
-// position and no reading — it only cut a position short or ran one past d, a
-// SegmentConcealed row and a visible jump every quarter-hour at 50 ppm. So the
-// encoder's clock leads or lags at its own rate, and the seconds gauge walks
-// away from zero at that rate, which is what A16's 5 s rule reports.
+// Inside the band nothing is done about the drift frame by frame, and that is
+// TIME-5's rule rather than an omission (#560). A clock that is merely fast or
+// slow must never move the grid (TIME-1): positions come from PTS through the
+// anchor, so dropping or padding a frame moves no position and no reading — it
+// only cut a position short or ran one past d, a SegmentConcealed row and a
+// visible jump every quarter-hour at 50 ppm. So the encoder's clock leads or
+// lags at its own rate, and the seconds gauge walks away from zero at that
+// rate, until the accumulated offset passes one segment and the channel
+// re-anchors (offsetPastBound, #609): one discontinuity per d of drift, about
+// every 11 h at 50 ppm with d = 2 s.
 //
 // The name is the bound's history: a thousand is where the drop/pad correction
 // this stage once applied stopped being able to pay one frame per frame, and it
@@ -2127,11 +2345,24 @@ func (s *stage) drop(unit api.MediaUnit) {
 	s.carried[unit.TrackID] = unit.ParamSets
 }
 
+// discard drops units a re-anchor left with no Interval to place them in, and
+// counts them on ReanchorEdge (#645).
+func (s *stage) discard(units ...api.MediaUnit) {
+	for _, unit := range units {
+		s.drop(unit)
+	}
+	if s.options.Report != nil && len(units) > 0 {
+		s.options.Report.Dropped(ReanchorEdge, len(units))
+	}
+}
+
 // carry hands whatever drop is holding for this track to a unit that is about to
-// be emitted, and is a no-op for a unit that already states its own epoch — a
-// restated epoch is the encoder's own and the more recent of the two.
+// be emitted. A unit that already states its own epoch keeps it and retires the
+// held one — a restated epoch is the encoder's own and the more recent of the
+// two, so the older must not ride on the bare unit after it (#605).
 func (s *stage) carry(unit api.MediaUnit) api.MediaUnit {
 	if unit.ParamSets != nil {
+		delete(s.carried, unit.TrackID)
 		return unit
 	}
 	if sets, waiting := s.carried[unit.TrackID]; waiting {
@@ -2313,7 +2544,7 @@ func (s *stage) canBreakAnchor(track api.TrackID) bool {
 // It reports false when the run cannot be acted on yet, which is not a failure:
 // the caller keeps holding, bounded by maxSuspect.
 func (s *stage) reanchor(ctx context.Context, track api.TrackID, out chan<- GridUnit) bool {
-	return s.breakAnchor(ctx, track, s.grid, s.tracks, reanchorBoundary, out)
+	return s.breakAnchor(ctx, track, s.grid, s.tracks, reanchorBoundary, true, out)
 }
 
 // reanchorTrack gives one track a map of its own onto the grid, for a
@@ -2456,6 +2687,7 @@ func (s *stage) reanchorTrack(ctx context.Context, track api.TrackID, out chan<-
 	delete(s.lastPlaced, track)
 	delete(s.intervalDrift, track)
 	delete(s.skews, track)
+	s.reanchored = true
 
 	s.noteRemap(track, first.ArrivalTS, ticksDuration(shift, trackGrid.Timescale))
 
@@ -2591,7 +2823,7 @@ func (s *stage) rerate(ctx context.Context, track api.TrackID, out chan<- GridUn
 	}
 
 	was := s.grid.Config().FrameRate
-	if !s.breakAnchor(ctx, track, grid, tracks, reconfigureBoundary, out) {
+	if !s.breakAnchor(ctx, track, grid, tracks, reconfigureBoundary, true, out) {
 		return false
 	}
 	// Both rationals, exactly as the grid carries them: an operator reading
@@ -2614,9 +2846,13 @@ func (s *stage) rerate(ctx context.Context, track api.TrackID, out chan<- GridUn
 // availabilityStartTime do not move. rerate hands it a grid built at the
 // settled rate, which is a Configuration change and the only thing that may
 // move a grid at all.
+//
+// tail says whether the timeline the anchor is replaced under may still have
+// media arriving after the new anchor is in force (see stranded); it is false
+// only for the offset bound's re-anchor (rebound).
 func (s *stage) breakAnchor(
 	ctx context.Context, track api.TrackID, grid Grid, tracks map[api.TrackID]TrackGrid,
-	opens boundaryKind, out chan<- GridUnit,
+	opens boundaryKind, tail bool, out chan<- GridUnit,
 ) bool {
 	run := s.suspect[track].held
 
@@ -2653,7 +2889,17 @@ func (s *stage) breakAnchor(
 	// unit numbered on" is a different question from "what is this track's step",
 	// and the tail of the closed Interval is still on the wire when the new
 	// anchor is established — see stranded.
-	s.abandoned, s.abandonedAnchor = s.lastPlaced, replaced
+	//
+	// Unless the caller says there is no tail: the offset bound re-anchors on an
+	// IDR that continues the timeline in force (rebound), so every unit after it
+	// is that same timeline and none of it is a closed Interval's. Kept, the old
+	// anchor can explain the IDR better than the new one — a fast clock's lead
+	// under the old (d less its snap) against the new snap — and stranded drops
+	// the IDR and the boundary it carries, which moved the map with no Interval.
+	s.abandoned, s.abandonedAnchor = nil, Anchor{}
+	if tail {
+		s.abandoned, s.abandonedAnchor = s.lastPlaced, replaced
+	}
 	s.lastPlaced, s.lastAgreed = nil, nil
 
 	// Every per-track override goes too, and the Interval offsets with them.
@@ -2673,17 +2919,16 @@ func (s *stage) breakAnchor(
 	// And the media the pacer was still holding for the old anchor goes with it.
 	// It maps at or above the boundary the closed Interval ends at, and the clock
 	// never reached it, so it was never published and nothing can place it now —
-	// see discardPaced.
-	s.discardPaced()
+	// see discardPaced. Counted, because it is content (#645).
+	s.discard(s.discardPaced()...)
+	s.reanchored = true
 
 	// This run first, so the boundary lands on the unit that carries the anomaly.
 	// The units ahead of the IDR go through drop rather than simply off the end of
 	// a slice: a restart routinely restates its parameter sets, and on a mux that
 	// leads with audio the frame carrying them is one of these.
 	held := s.take(track)
-	for _, ahead := range held[:idr] {
-		s.drop(ahead)
-	}
+	s.discard(held[:idr]...)
 	if !s.release(ctx, held[idr:], opens, out) {
 		return false
 	}
@@ -2744,7 +2989,8 @@ func (s *stage) release(
 //
 // A unit mapping below the anchor's boundary belongs to the Interval that just
 // closed, whose anchor this stage abandoned — nothing can place it, so it is
-// dropped, silently, on whichever track it arrived (the general form of the rule
+// dropped on whichever track it arrived, and counted on ReanchorEdge once an
+// anchor has been replaced (#645) (the general form of the rule
 // reanchor applies to the anchoring run). Clamping it up would rewrite its PTS
 // (TIME-8 forbids it); left in, an audio frame leading video at a restart
 // becomes a one-sample runt segment advertised as a full #EXTINF on the wrong
@@ -2768,7 +3014,7 @@ func (s *stage) place(
 	}
 
 	if s.stranded(unit, trackGrid) {
-		s.drop(unit)
+		s.discard(unit)
 		return false, true
 	}
 
@@ -2777,7 +3023,11 @@ func (s *stage) place(
 	segment := trackGrid.Segment(anchor.GridTime(s.grid, s.placedBy(unit), trackGrid.Timescale))
 
 	if gridTime < s.grid.TicksSince(anchor.At, trackGrid.Timescale) {
-		s.drop(unit)
+		if s.reanchored {
+			s.discard(unit)
+		} else {
+			s.drop(unit)
+		}
 		return false, true
 	}
 
@@ -2915,8 +3165,13 @@ func (s *stage) placedBy(unit api.MediaUnit) int64 {
 //     drift alone (#169) replaces the anchor under a timeline that never
 //     stepped, so every unit after it continues the abandoned one — and the
 //     first half on its own would drop the whole feed forever, which is #176's
-//     stranded track by another route. The new anchor is what the re-anchor was
-//     for, so it explains those units and this answers false.
+//     stranded track by another route. #169's break comes when the drift has
+//     passed a segment plus the drift tolerance, so the new anchor explains
+//     those units better and this answers false. The offset bound's break
+//     (#609) carries no such guarantee — at one segment of offset the old
+//     anchor can still explain a fast clock's units better than the new one —
+//     so it leaves no abandoned timeline at all (breakAnchor's tail) and this
+//     is never asked.
 //   - And the window reaches forward only. A tail is media *after* where the
 //     closed Interval stopped; a timeline that resumed below it is reached by
 //     place's own drop below the anchor's boundary, which is the same rule from
@@ -3138,7 +3393,8 @@ func (s *stage) refusePaced(unit api.MediaUnit, segment int64) {
 	s.drop(unit)
 }
 
-// discardPaced drops the queue, keeping the parameter sets of every unit in it.
+// discardPaced empties the queue and returns what it held, for the caller to
+// drop: a re-anchor discards it and counts it (#645), and a stream's end drops it.
 //
 // It is the answer to a question with no other answer: the units are mapped by an
 // anchor this stage has just abandoned, onto positions at or above the boundary
@@ -3147,22 +3403,24 @@ func (s *stage) refusePaced(unit api.MediaUnit, segment int64) {
 // that boundary and the new one begins there — which is the same rule place
 // applies below an Interval's own start, from the other side.
 //
-// Silent, for the reason place's Interval drop is: media that no Interval was
-// open for was never that Interval's to produce, and the sets it carried are
-// what a Configuration is described from, so those go on to the next unit of the
-// track (see drop).
+// Counted at a re-anchor, on ReanchorEdge, because it is content a viewer
+// never sees (#645); and dropped through drop either way, because the sets it
+// carried are what a Configuration is described from, so those go on to the
+// next unit of the track.
 // Every track's queue, in pacedOrder for the same reason drainPaced uses it: the
 // sets handed on are per track, but which of two tracks' sets is recorded first
 // should not be a coin flip. pacedOrder itself is kept — it is the tracks this
 // stage paces, not the tracks it is pacing right now, and the queues it names
 // are all empty afterwards.
-func (s *stage) discardPaced() {
+func (s *stage) discardPaced() []api.MediaUnit {
+	var discarded []api.MediaUnit
 	for _, track := range s.pacedOrder {
 		for _, waiting := range s.paced[track] {
-			s.drop(waiting.unit.Unit)
+			discarded = append(discarded, waiting.unit.Unit)
 		}
 		delete(s.paced, track)
 	}
+	return discarded
 }
 
 // deliver is the send itself, and the one place this stage writes to its output.
@@ -3197,5 +3455,7 @@ func (s *stage) flush(ctx context.Context, out chan<- GridUnit) {
 			return
 		}
 	}
-	s.discardPaced()
+	for _, unit := range s.discardPaced() {
+		s.drop(unit)
+	}
 }

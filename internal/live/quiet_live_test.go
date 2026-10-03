@@ -43,6 +43,23 @@ var quietCounters = []string{
 	"fluxpackr_dropped_units_total",
 }
 
+// reanchorDiscards is fluxpackr_dropped_units_total's timing-reanchor edge
+// (#645): media a re-anchor discarded. It is swept on its own and declared on
+// its own, because a lane that drops units at the demux on purpose says
+// nothing about whether it re-anchors, and a family-wide declaration would
+// let one stand in for the other.
+const reanchorDiscards = `fluxpackr_dropped_units_total{edge="timing-reanchor"}`
+
+// expectsReanchorDiscards declares that this scenario re-anchors and that the
+// re-anchor may discard media (#645).
+func (h *Harness) expectsReanchorDiscards(reason string) {
+	h.t.Helper()
+	if reason == "" {
+		h.t.Fatalf("the expectation for %s carries no reason", reanchorDiscards)
+	}
+	h.movingCounters = append(h.movingCounters, quietDeclaration{match: reanchorDiscards, reason: reason})
+}
+
 // quietDeclaration is one scenario's expectation: what may move or be logged,
 // and why. The reason is not decoration — an allow-list entry whose reason
 // nobody can state is an entry nobody can retire.
@@ -119,6 +136,9 @@ func (h *Harness) unquietCounters() []string {
 		family, _, _ := strings.Cut(name, "{")
 		if !slices.Contains(quietCounters, family) || value == 0 {
 			continue
+		}
+		if strings.Contains(name, `edge="timing-reanchor"`) {
+			family = reanchorDiscards
 		}
 		if declaration, declared := declarationFor(h.movingCounters, family); declared {
 			h.t.Logf("teardown sweep: %s = %v, declared by this scenario: %s", name, value, declaration.reason)

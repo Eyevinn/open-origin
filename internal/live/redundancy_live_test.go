@@ -58,6 +58,9 @@ import (
 func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "redundancy")
+	h.expectsReanchorDiscards("every switch between the two live encoders is a re-anchor, and each can discard what the " +
+		"pacer held ahead of the clock for the old anchor as well as what maps below the new one: " +
+		"1700 units over the twenty cycles in the run that first counted it (#645)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 

@@ -104,12 +104,19 @@ const (
 	// EdgeDemuxTrunk is the merge point below it, where dropping is forbidden. A
 	// non-zero count here is a bug, which is the whole reason it has a series.
 	EdgeDemuxTrunk Edge = "demux-trunk"
+
+	// EdgeTimingReanchor is the media a re-anchor leaves with no Interval to
+	// place it in (#645): what the pacer held ahead of the clock for the
+	// abandoned anchor, and what maps below the new one. A count here is the
+	// cost of a re-anchor that happened, not a fault of its own. The string is
+	// the timing stage's, which reports it.
+	EdgeTimingReanchor Edge = timing.ReanchorEdge
 )
 
 // AllEdges lists the edges in a stable order, so every edge gets a series whether
 // or not anything has been reported on it — a missing series and a zero are very
 // different things to alert on.
-func AllEdges() []Edge { return []Edge{EdgeIngestDemux, EdgeDemuxTrunk} }
+func AllEdges() []Edge { return []Edge{EdgeIngestDemux, EdgeDemuxTrunk, EdgeTimingReanchor} }
 
 // Adoption is what a channel did about a format change, and it is the closed
 // label vocabulary of fluxpackr_format_adoptions_total (MON-12, ADR-0008's

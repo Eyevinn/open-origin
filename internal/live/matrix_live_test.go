@@ -463,6 +463,9 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 				SourceIdleTimeout: arm.idle, AttemptsPerMinute: arm.attempts,
 			}, sender)
 			r.declareOutageNoise()
+			r.expectsReanchorDiscards("the feed that returns after the outage is re-anchored, and the units of the new session " +
+				"that no Interval can place, ahead of its first IDR or below its boundary, are discarded: " +
+				"1 unit an arm, 17 on chunked CMAF-Ingest, in the run that first counted it (#645)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			// Settled before the cut: a cut that lands in the same instant the
@@ -947,6 +950,9 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				Passphrase: arm.transport == "srt"}, sender)
 			r.declareOutageNoise()
+			r.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
+				"ahead of its first IDR or below its boundary, are discarded: 1 to 5 units an arm, 18 on " +
+				"chunked CMAF-Ingest, in the run that first counted it (#645)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			live := time.Now()
@@ -1718,6 +1724,10 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 		r.expectsCounterToMove("fluxpackr_dropped_units_total",
 			"the encoder is taken away, by the flap or before it, and the session ends "+
 				"wherever the stream was")
+		r.expectsReanchorDiscards("each reconnect is a session the channel re-anchors on, and the units of the new session " +
+			"that no Interval can place, ahead of its first IDR or below its boundary, add up over the " +
+			"flap: 7 units on eRTMP, about 60 on SRT and 590 on CMAF-Ingest in the run that first " +
+			"counted it (#645)")
 	}
 }
 

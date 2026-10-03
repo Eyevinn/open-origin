@@ -674,9 +674,19 @@ type recordingReporter struct {
 	// it — see TestTwoSamplesOfTheSecondsGaugeAreNotASlope — so a test that
 	// reads only the last cannot say so.
 	skewPPMSeries []float64
+
+	// dropped is every count Dropped was handed, per edge (#645).
+	dropped map[string]int
 }
 
 var _ Reporter = (*recordingReporter)(nil)
+
+func (r *recordingReporter) Dropped(edge string, n int) {
+	if r.dropped == nil {
+		r.dropped = map[string]int{}
+	}
+	r.dropped[edge] += n
+}
 
 func (r *recordingReporter) PTSImplausible(track api.TrackID, seg int64) {
 	r.implausible = append(r.implausible, struct {
@@ -904,5 +914,25 @@ func TestTheStageSaysWhyItGaveUpOnItsBuffer(t *testing.T) {
 		if !strings.Contains(faults[0].Error(), want) {
 			t.Errorf("the reason %q does not mention %q, so it does not say what bound was reached", faults[0], want)
 		}
+	}
+}
+
+// TestAUnitStatingItsOwnEpochRetiresTheOneCarried is #605's second half. A
+// declined unit's epoch waits in carried for the next emitted unit of its
+// track; a unit that states its own epoch is the encoder's newer word, so the
+// older one must not ride on the bare unit after it. The shape is a refused
+// run carrying encoder B's sets, then a failover whose first forwarded unit
+// restates A's: the next P-frame would otherwise be described by B's.
+func TestAUnitStatingItsOwnEpochRetiresTheOneCarried(t *testing.T) {
+	older := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}}
+	newer := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}}
+	s := &stage{}
+
+	s.drop(api.MediaUnit{TrackID: "v720", ParamSets: older})
+	if got := s.carry(api.MediaUnit{TrackID: "v720", ParamSets: newer}); got.ParamSets != newer {
+		t.Fatal("a unit stating its own epoch was given the carried one")
+	}
+	if got := s.carry(api.MediaUnit{TrackID: "v720"}); got.ParamSets != nil {
+		t.Fatal("the bare unit after one stating its own epoch was given the older carried epoch")
 	}
 }

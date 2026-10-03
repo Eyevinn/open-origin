@@ -105,6 +105,9 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 	r := startMatrix(t, scenarioSpec{Transport: transport, Window: "1m"}, strings.Fields(sender)[0])
 	r.sender = sender
 	r.declareOutageNoise()
+	r.expectsReanchorDiscards("each restart is re-anchored, and the units of the new session that no Interval can " +
+		"place, ahead of its first IDR or below its boundary, are discarded: 2 units an arm in the " +
+		"run that first counted it (#645)")
 	tracks := r.tracks()
 
 	configurations := 0

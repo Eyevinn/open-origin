@@ -36,6 +36,8 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	for _, counter := range quietCounters {
 		h.expectsCounterToMove(counter, "the committed corruption plan replays a deliberately malformed stream, and this lane asserts the accounting moved")
 	}
+	h.expectsReanchorDiscards("a corrupted timestamp the plan corroborates is re-anchored on, and the units no Interval " +
+		"can place are discarded: 3 units in the run that first counted it (#645)")
 	h.expectsWarning("a datagram on this input is not a transport stream",
 		"the plan's sync-loss phases send bytes that are not transport packets")
 	h.expectsWarning("a transport packet on this input could not be demuxed",

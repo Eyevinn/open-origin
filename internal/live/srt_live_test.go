@@ -39,6 +39,9 @@ import (
 func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "srt")
+	h.expectsReanchorDiscards("the feed that reconnects after the disconnect is re-anchored, and the units of the new " +
+		"session that no Interval can place, ahead of its first IDR or below its boundary, are " +
+		"discarded: 1 unit in the run that first counted it (#645)")
 
 	// The node is the side that binds, so the harness started it with no feed
 	// at all and this is where the feeder joins. startSRTFeed waits for the

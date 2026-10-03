@@ -49,6 +49,9 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 	// libx264 by name: the scenario is the sets it writes at -preset ultrafast,
 	// and another encoder would be a different pair of SPSs.
 	h := newHarnessWith(t, "declared-restart", feedChoice{videoEncoder: encoderX264, coldStart: true})
+	h.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
+		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first " +
+		"counted it (#645)")
 	tracks := []string{"v720", "a-main"}
 
 	// On air on slate before the first packet, as #360's channel was.

@@ -318,6 +318,11 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, "filler")
+			if arm.wantNewInterval {
+				h.expectsReanchorDiscards("the encoder that returned is re-anchored on, and the units of the new session that no " +
+					"Interval can place, ahead of its first IDR or below its boundary, are discarded: 1 unit " +
+					"in the run that first counted it (#645)")
+			}
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
 			segment := 2 * time.Second

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1268,5 +1269,136 @@ func TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter(t *testing.T) {
 	}
 	if len(units) != 0 {
 		t.Errorf("an unpackaged codec produced %d access units, want none", len(units))
+	}
+}
+
+// TestALegRestatesItsParameterSetsEveryTimeItRegainsTheChannel is #605. A demuxer
+// announces a track's parameter sets once per session, so a leg that stalls with
+// its socket up and resumes on the same session never announces them again. The
+// channel heard the other leg's sets in between, and the returning leg's media
+// would go on being described by them. Each time a leg regains the channel, its
+// first forwarded unit per track restates the sets it last announced — the
+// active's on the second return exactly as on the first, and the standby's on
+// the second failover exactly as on the first.
+func TestALegRestatesItsParameterSetsEveryTimeItRegainsTheChannel(t *testing.T) {
+	g := newGroup(t, SwitchBackPreferred)
+
+	// Both halves of the merge, driven directly, each announcing its own sets
+	// once, on its first unit.
+	main := startForwarding(t, g, "main",
+		&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}})
+	backup := startForwarding(t, g, "backup",
+		&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}})
+
+	step := func(mainDelivers bool) {
+		g.clock.Advance(switchInterval)
+		backup.send()
+		g.arbiter.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: g.clock.Now()})
+		if mainDelivers {
+			main.send()
+		}
+	}
+	steps := func(d time.Duration, mainDelivers bool) {
+		for elapsed := time.Duration(0); elapsed < d; elapsed += switchInterval {
+			step(mainDelivers)
+		}
+	}
+
+	// The active carries the channel, then stalls with its socket up, resumes
+	// on the same session, and is returned to — twice. The standby announces
+	// its sets while discarded and takes the channel at each stall.
+	steps(2*time.Second, true)
+	var failovers, returns []int64
+	for range 2 {
+		failovers = append(failovers, backup.sent)
+		steps(switchTimeout+2*switchInterval, false)
+		if got := g.live(); got != "backup" {
+			t.Fatalf("live leg is %s after the active's stall, want backup", got)
+		}
+		returns = append(returns, main.sent)
+		steps(switchWindow+4*switchInterval, true)
+		if got := g.live(); got != "main" {
+			t.Fatalf("live leg is %s a window past the active's resumption, want main", got)
+		}
+	}
+	// One more unit each, whose send returning means the last has been decided.
+	steps(switchInterval, true)
+
+	main.assertRestated(t, "return", returns)
+	backup.assertRestated(t, "failover", failovers)
+}
+
+// forwarding is one leg's forwardLeg driven by hand: the units it is sent and
+// the ones it forwarded.
+type forwarding struct {
+	g     *group
+	units chan api.MediaUnit
+	out   chan api.MediaUnit
+	done  chan struct{}
+	sets  *api.ParamSets
+	sent  int64
+}
+
+func startForwarding(t *testing.T, g *group, name string, sets *api.ParamSets) *forwarding {
+	t.Helper()
+	f := &forwarding{
+		g: g, units: make(chan api.MediaUnit), out: make(chan api.MediaUnit, 256),
+		done: make(chan struct{}), sets: sets,
+	}
+	go func() {
+		defer close(f.done)
+		forwardLeg(t.Context(), leg{units: f.units, name: name, log: slog.New(slog.DiscardHandler)}, f.out,
+			report{to: g.reporter}, "", new(atomic.Int64), g.arbiter)
+	}()
+	return f
+}
+
+// send offers one video unit, carrying the leg's sets if it is the first.
+func (f *forwarding) send() {
+	unit := api.MediaUnit{TrackID: "v720", PTS: f.sent, ArrivalTS: f.g.clock.Now()}
+	if f.sent == 0 {
+		unit.ParamSets = f.sets
+	}
+	f.sent++
+	f.units <- unit
+	// A second track's unit at the same instant, whose send returning means
+	// the video unit has been decided before the clock moves again:
+	// forwardLeg takes one unit at a time.
+	f.units <- api.MediaUnit{TrackID: "a128", ArrivalTS: unit.ArrivalTS}
+}
+
+// assertRestated closes the leg and checks that its first video unit
+// forwarded from each of the given points carries its sets, and the one
+// after it does not.
+func (f *forwarding) assertRestated(t *testing.T, what string, from []int64) {
+	t.Helper()
+	close(f.units)
+	<-f.done
+	close(f.out)
+
+	var forwarded []api.MediaUnit
+	for unit := range f.out {
+		if unit.TrackID == "v720" {
+			forwarded = append(forwarded, unit)
+		}
+	}
+	for i, at := range from {
+		first := -1
+		for j, unit := range forwarded {
+			if unit.PTS >= at {
+				first = j
+				break
+			}
+		}
+		if first < 0 {
+			t.Fatalf("%s %d: nothing forwarded after it", what, i+1)
+		}
+		if forwarded[first].ParamSets != f.sets {
+			t.Errorf("%s %d: the leg's first forwarded unit (PTS %d) does not restate its parameter sets",
+				what, i+1, forwarded[first].PTS)
+		}
+		if next := first + 1; next < len(forwarded) && forwarded[next].ParamSets != nil {
+			t.Errorf("%s %d: the restated sets rode on more than one unit", what, i+1)
+		}
 	}
 }
