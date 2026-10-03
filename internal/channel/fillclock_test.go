@@ -1,18 +1,11 @@
 package channel
 
 import (
-	"bytes"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/fluxpackr/internal/output"
 	"github.com/Eyevinn/fluxpackr/internal/slate"
-	"github.com/Eyevinn/fluxpackr/internal/store"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -99,36 +92,5 @@ func TestEveryTrackCountsTheOverlayFromTheSpansStart(t *testing.T) {
 		t.Fatalf("no track started filling after the span opened at %d; the scenario cannot see #563", from)
 	}
 
-	view, err := output.NewOrigin(output.OriginOptions{
-		Store:    store.NewMemory(store.Options{}),
-		Timeline: run.events,
-		// A segment on, because the fill writes the position the clock is in and
-		// a read answers only up to the last complete one (#566).
-		Clock:  timing.NewScriptedClock(run.clock.Now().Add(sinkSegment)),
-		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
-		Slate: func(api.ChannelID) output.SlateSource {
-			return output.SlateSource{Generator: slate.New(slate.Options{}), Chunk: 500 * time.Millisecond}
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewOrigin: %v", err)
-	}
-	for _, track := range []api.TrackID{"v720", "a-main"} {
-		for _, seg := range run.states.filled[track] {
-			want := readSegment(t, run, track, seg)
-			request := httptest.NewRequest(http.MethodGet,
-				"/channels/ch-a/1/"+string(track)+"/"+strconv.FormatInt(seg, 10)+".m4s", nil)
-			response := httptest.NewRecorder()
-			view.ServeHTTP(response, request)
-			got, _ := io.ReadAll(response.Body)
-			if response.Code != http.StatusOK {
-				t.Errorf("a view node answered %s position %d with %d: %s", track, seg, response.Code, got)
-				continue
-			}
-			if !bytes.Equal(got, want) {
-				t.Errorf("%s position %d: the regenerated segment (%d bytes) is not the one served live (%d bytes)",
-					track, seg, len(got), len(want))
-			}
-		}
-	}
+	requireRegenerated(t, run, "v720", "a-main")
 }

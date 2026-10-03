@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,12 +246,32 @@ func TestLiveToFillerToLiveIsOneUnbrokenRun(t *testing.T) {
 // decided the switch would be a fraction of a segment away from any position a
 // catch-up view could regenerate the span over (ARC-3), and the two would
 // disagree by however long the poll interval happens to be.
+//
+// Every phase of a segment, by ending the feed that much earlier: which tick
+// first finds a track awaiting fill, and whether another track has a position
+// to deliver on it, moves with where the loss lands against the deadline poll,
+// and on one phase the joining track's row passed by luck (#603).
 func TestTheFillerSpanIsBracketedOnTheTimeline(t *testing.T) {
+	units := ladderFixture(readFixture(t))
+	last := units[len(units)-1].arrivalOffset
+	const phases = 8
+	for phase := range phases {
+		end := last - time.Duration(phase)*sinkSegment/phases
+		var fed []fixtureUnit
+		for _, unit := range units {
+			if unit.arrivalOffset <= end {
+				fed = append(fed, unit)
+			}
+		}
+		t.Run(fmt.Sprintf("end=%s", end), func(t *testing.T) { fillerSpanIsBracketed(t, fed, units) })
+	}
+}
+
+func fillerSpanIsBracketed(t *testing.T, fed, units []fixtureUnit) {
 	const outage = 20 * time.Second
 
-	units := ladderFixture(readFixture(t))
 	run := startFilledLadder(t)
-	run.feed(units)
+	run.feed(fed)
 	run.starve(outage)
 	run.feed(afterOutage(units, outage))
 	run.starve(fillHysteresis + 2*sinkSegment)
@@ -1127,6 +1151,49 @@ func originOver(t *testing.T, run *starvedRun) *output.Origin {
 		t.Fatalf("NewOrigin: %v", err)
 	}
 	return origin
+}
+
+// requireRegenerated asks a node that holds none of a run's media for every
+// position the run filled on each of tracks, and requires the segment served
+// live back byte for byte. That node answers from the log alone, which is what
+// every node does for a filled position once it has left the RAM tail: filler
+// is never written through to spill (AD-6, ARC-3).
+func requireRegenerated(t *testing.T, run *starvedRun, tracks ...api.TrackID) {
+	t.Helper()
+
+	view, err := output.NewOrigin(output.OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: run.events,
+		// A segment on, because the fill writes the position the clock is in and
+		// a read answers only up to the last complete one (#566).
+		Clock:  timing.NewScriptedClock(run.clock.Now().Add(sinkSegment)),
+		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
+		Slate: func(api.ChannelID) output.SlateSource {
+			return output.SlateSource{Generator: slate.New(slate.Options{}), Chunk: 500 * time.Millisecond}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	for _, track := range tracks {
+		for _, seg := range run.states.filled[track] {
+			want := readSegment(t, run, track, seg)
+			request := httptest.NewRequest(http.MethodGet,
+				"/channels/ch-a/1/"+string(track)+"/"+strconv.FormatInt(seg, 10)+".m4s", nil)
+			response := httptest.NewRecorder()
+			view.ServeHTTP(response, request)
+			got, _ := io.ReadAll(response.Body)
+			if response.Code != http.StatusOK {
+				t.Errorf("a node holding none of the span answered %s position %d with %d: %s",
+					track, seg, response.Code, got)
+				continue
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s position %d: the regenerated segment (%d bytes) is not the one served live (%d bytes)",
+					track, seg, len(got), len(want))
+			}
+		}
+	}
 }
 
 // ladderTrackIDs is ladderTracks' names.

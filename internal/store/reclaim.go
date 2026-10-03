@@ -359,6 +359,10 @@ type sweep struct {
 	// and the walk below is about shape.
 	channel       string
 	keepCommitted bool
+	// configID is the namespace directory the walk is inside, set as it
+	// descends into one: a kept pack's partition is a number on its own
+	// Configuration's grid and means nothing without it (#602).
+	configID api.ConfigID
 
 	kept     []keptPack
 	failures []error
@@ -374,6 +378,7 @@ type sweep struct {
 // mapping that pathComponent does not have.
 type keptPack struct {
 	channel   string
+	configID  api.ConfigID
 	path      string
 	partition int64
 	bytes     int64
@@ -421,7 +426,7 @@ func (w *sweep) directory(path string, level int) bool {
 		case !isLayoutDir(entry, level):
 			w.result.Foreign++
 			emptied = false
-		case !w.directory(child, level+1):
+		case !w.within(entry, level).directory(child, level+1):
 			emptied = false
 		default:
 			if !w.removeDir(child) {
@@ -430,6 +435,16 @@ func (w *sweep) directory(path string, level int) bool {
 		}
 	}
 	return emptied
+}
+
+// within notes the namespace a walk is entering. isLayoutDir has already
+// accepted a configLevel name as exactly what %d writes, so it parses.
+func (w *sweep) within(entry os.DirEntry, level int) *sweep {
+	if level == configLevel {
+		id, _ := strconv.ParseUint(entry.Name(), 10, 64)
+		w.configID = api.ConfigID(id)
+	}
+	return w
 }
 
 // pack decides one pack's fate and reports whether the file is gone.
@@ -491,7 +506,8 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) bool {
 // packPath put it and the one reading of the name this file has — because a
 // pack the tier could not place on the grid is one no cursor could ever evict.
 func (w *sweep) keep(path string, partition, size int64) {
-	w.kept = append(w.kept, keptPack{channel: w.channel, path: path, partition: partition, bytes: size})
+	w.kept = append(w.kept, keptPack{channel: w.channel, configID: w.configID, path: path, partition: partition,
+		bytes: size})
 	w.result.Kept++
 	w.result.KeptBytes += size
 }

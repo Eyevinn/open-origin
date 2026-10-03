@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -198,35 +199,66 @@ type Spill struct {
 	// shrinks afterwards.
 	//
 	// It is keyed by channel rather than by track because a partition is a
-	// channel-wide interval: gridFor derives K from a Configuration's d, so
-	// every track of it shares the same boundaries and partition p covers the
-	// same seconds on every one of them. (Across two Configurations whose d
-	// differs above 2 s it does not, and a kept pack of the older one leaves a
-	// little early or late by it — it was never advertised after the restart,
-	// so what moves is when its bytes leave the quota.) That is what lets a kept pack under
-	// a track this run never writes — a leg an operator dropped from the ladder
-	// — still leave on the first eviction any other leg of that channel takes,
-	// instead of pinning its bytes until the process dies.
+	// channel-wide interval *within one Configuration*: gridFor derives K from
+	// a Configuration's d, so every track of it shares the same boundaries and
+	// partition p covers the same seconds on every one of them. That is what
+	// lets a kept pack under a track this run never writes — a leg an operator
+	// dropped from the ladder — still leave on the first eviction any other leg
+	// of that Configuration takes, instead of pinning its bytes until the
+	// process dies.
+	//
+	// Across two Configurations it does not hold: partition numbers count from
+	// the grids' shared origin, so at one instant a 10 s partition's number is
+	// about twice a 20 s partition's. Each pack carries its ConfigID, and an
+	// eviction drops it on one of three rules (dropKeptLocked):
+	//
+	//   - a pack of the evicting Configuration, by partition number, at or
+	//     below the evicted partition;
+	//   - a pack of another Configuration this run recorded a grid for, by
+	//     instant, once the evicted partition ends at or after the end of the
+	//     pack's own partition on its own grid;
+	//   - a pack of a Configuration this run recorded no grid for, at the first
+	//     eviction of the channel. A grid is recorded when this run opens a
+	//     Configuration, and only the one the resumption record names can be
+	//     opened again, at the channel's start, before anything is written. By
+	//     the first eviction one of this run's own Configurations is in force,
+	//     so an unrecorded one cannot be resumed now and nothing lists it.
+	//
+	// Compared by number across Configurations, a live Configuration with the
+	// longer partition never reached the older one's packs. The third case was
+	// the leak: a restart that minted a new d never opened the older
+	// Configuration, nothing swept it, and its packs stayed counted against
+	// the quota for the life of the process (#618).
 	kept map[string][]keptPack
-	// keptGone is the channel-wide half of contiguous: the first partition at
-	// or above which a previous run's packs may still be on the volume, keyed
-	// the way kept is. dropKeptLocked raises it as it unlinks.
+	// keptGone is the Configuration-wide half of contiguous: the first
+	// partition at or above which a previous run's packs of one Configuration
+	// may still be on the volume. dropKeptLocked raises it as it unlinks.
 	//
 	// It exists because the two halves of an eviction have different scopes and
 	// always did. EvictPartition raises contiguous for the one track it was
 	// called for, while dropKeptLocked unlinks the kept packs of *every* track
-	// of the channel at or below that partition — so a second leg's floor went
-	// on reporting a depth reaching down into media that had just been removed,
-	// until that leg's own janitor happened to run. That was invisible while
-	// nothing advertised a resumed window and is a playlist listing bytes the
-	// volume no longer has now that something does (#119).
+	// of the Configuration at or below that partition — so a second leg's floor
+	// went on reporting a depth reaching down into media that had just been
+	// removed, until that leg's own janitor happened to run. That was invisible
+	// while nothing advertised a resumed window and is a playlist listing bytes
+	// the volume no longer has now that something does (#119).
 	//
-	// It is channel-wide for dropKeptLocked's own reason — a partition is the
-	// same interval of seconds on every track — and the cost of that scope is
-	// one partition of under-reported depth for a leg whose own pack for the
-	// partition is still there, which is the direction a floor is allowed to be
-	// wrong in and lasts until that leg's next roll.
-	keptGone map[string]int64
+	// It is keyed by Configuration, not by channel, because its value is a
+	// partition number and a number is only a position on its own grid: one
+	// Configuration's floor read as another's collapsed the next
+	// Configuration's window to the RAM tail after a segmentDuration change
+	// (#602). Within one, the cost of its scope is one partition of
+	// under-reported depth for a leg whose own pack for the partition is still
+	// there, which is the direction a floor is allowed to be wrong in and lasts
+	// until that leg's next roll.
+	keptGone map[keptKey]int64
+}
+
+// keptKey is one Configuration of one channel, the channel named the way kept
+// names it.
+type keptKey struct {
+	channel  string
+	configID api.ConfigID
 }
 
 // pack is one partition's file while it is being written.
@@ -280,7 +312,7 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 		resident:   make(map[trackKey]int64),
 		contiguous: make(map[trackKey]int64),
 		kept:       make(map[string][]keptPack),
-		keptGone:   make(map[string]int64),
+		keptGone:   make(map[keptKey]int64),
 	}, nil
 }
 
@@ -459,10 +491,13 @@ func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 	// pack would otherwise sit below every EvictPartition this tier is ever
 	// asked for and hold its bytes against the quota until the process died.
 	// The first ordinary eviction is the correct moment for them: it arrives
-	// when diskKeepFrom passes the partition this run opened at, and everything
-	// kept is at or below that, so a pack going here is a pack a whole window
-	// older than the oldest one the policy is still keeping.
-	s.dropKeptLocked(track.Channel, partition)
+	// when diskKeepFrom passes the partition this namespace opened at, and
+	// every kept pack of the same Configuration is at or below that, so a pack
+	// going here is a pack a whole window older than the oldest one the policy
+	// is still keeping. Across Configurations the partition numbers say nothing
+	// about each other, and dropKeptLocked places another Configuration's packs
+	// by instant instead.
+	s.dropKeptLocked(track, partition)
 
 	// The janitor never evicts the partition being written — it sweeps well
 	// below the current one — but if it ever did, closing the handle before
@@ -626,11 +661,12 @@ func (s *Spill) sealChannel(channel api.ChannelID) {
 func (s *Spill) ContiguousFrom(track api.TrackRef) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The higher of this track's own cursor and the channel's kept-pack floor:
-	// a previous run's packs leave for the whole channel at once (see keptGone),
-	// so a track whose own janitor has not run since is not holding what they
-	// held.
-	return max(s.contiguous[keyOf(track)], s.keptGone[pathComponent(string(track.Channel))])
+	// The higher of this track's own cursor and its Configuration's kept-pack
+	// floor: a previous run's packs leave for every track at once (see
+	// keptGone), so a track whose own janitor has not run since is not holding
+	// what they held.
+	return max(s.contiguous[keyOf(track)],
+		s.keptGone[keptKey{channel: pathComponent(string(track.Channel)), configID: track.ConfigID}])
 }
 
 // release forgets a namespace the ring has released, once its last partitions
@@ -656,22 +692,31 @@ func (s *Spill) raiseContiguousLocked(key trackKey, partition int64) {
 	}
 }
 
-// dropKeptLocked unlinks every pack this tier kept from a previous run for one
-// channel at or below a partition, and takes their bytes back out of the quota.
+// dropKeptLocked unlinks every pack this tier kept from a previous run that
+// one eviction has passed, and takes their bytes back out of the quota.
 //
-// At or below, rather than exactly at, and across every track of the channel
-// rather than the one being evicted: partition p is the same interval of
-// seconds on every track of a channel (see the kept field), so one leg's
-// eviction of p is the whole channel's statement that p has left the window. A
-// kept pack that only its own track's janitor could reach would be pinned
-// forever whenever the previous run wrote a leg this run does not.
+// Of the evicting Configuration, that is every kept pack at or below the
+// partition, across every track rather than the one being evicted: partition p
+// is the same interval of seconds on every track of a Configuration (see the
+// kept field), so one leg's eviction of p is the whole Configuration's
+// statement that p has left the window. A kept pack that only its own track's
+// janitor could reach would be pinned forever whenever the previous run wrote a
+// leg this run does not.
+//
+// Of another Configuration, a partition number says nothing, so the instants
+// are compared: its pack goes once the evicted partition ends at or after the
+// instant the pack's own partition does, on each one's own grid. A
+// Configuration this run recorded no grid for cannot be resumed now (see the
+// kept field), so nothing this run advertises lists it, and every pack of it
+// goes: it is older than this run, and no eviction arrives sooner than a whole
+// window after this run opened.
 //
 // Only s.total moves. These bytes were never in s.resident — reclaim.go's
 // adoptLocked says why the sweep has no trackKey to put them under — so
 // subtracting them from a namespace's gauge would drive an honest number
 // negative over bytes it never held.
-func (s *Spill) dropKeptLocked(channel api.ChannelID, through int64) {
-	name := pathComponent(string(channel))
+func (s *Spill) dropKeptLocked(track api.TrackRef, through int64) {
+	name := pathComponent(string(track.Channel))
 	packs := s.kept[name]
 	if len(packs) == 0 {
 		return
@@ -682,16 +727,23 @@ func (s *Spill) dropKeptLocked(channel api.ChannelID, through int64) {
 	// unlink failed is one whose bytes are leaving on the next sweep past this
 	// partition. A floor that waited for the filesystem would advertise media
 	// over a file the tier has already stopped standing behind.
-	if through+1 > s.keptGone[name] {
-		s.keptGone[name] = through + 1
-	}
+	own := keptKey{channel: name, configID: track.ConfigID}
+	s.keptGone[own] = max(s.keptGone[own], through+1)
+	evicted, timed := s.partitionEnd(track.Channel, track.ConfigID, through)
 
 	remaining := packs[:0]
 	for _, p := range packs {
-		if p.partition > through {
+		passed := p.partition <= through
+		if p.configID != track.ConfigID {
+			end, known := s.partitionEnd(track.Channel, p.configID, p.partition)
+			passed = !known || (timed && !end.After(evicted))
+		}
+		if !passed {
 			remaining = append(remaining, p)
 			continue
 		}
+		other := keptKey{channel: name, configID: p.configID}
+		s.keptGone[other] = max(s.keptGone[other], p.partition+1)
 		// A pack that is already gone is still credited back: the bytes left
 		// the volume either way, and an unlink this tier lost the race for is
 		// not a reason to keep counting them.
@@ -712,6 +764,17 @@ func (s *Spill) dropKeptLocked(channel api.ChannelID, through int64) {
 		return
 	}
 	s.kept[name] = remaining
+}
+
+// partitionEnd is the instant one partition of a Configuration ends at, on that
+// Configuration's own grid, and false when this run recorded no grid for it.
+func (s *Spill) partitionEnd(channel api.ChannelID, configID api.ConfigID, partition int64) (time.Time, bool) {
+	grid, known := s.grids.lookup(channel, configID)
+	if !known {
+		return time.Time{}, false
+	}
+	d := gridDuration(grid)
+	return grid.AvailabilityStart.Add(time.Duration((partition+1)*partitionSize(d)) * d), true
 }
 
 // occupiedLocked reports whether one pack path holds a file this run must step

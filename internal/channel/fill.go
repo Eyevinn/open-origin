@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"time"
@@ -323,7 +324,7 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 	grid := s.current.grid.Config()
 	edge := timing.SegmentAt(grid, now)
 
-	var failures []error
+	var due []trackSpec
 	for _, track := range s.presentTracks() {
 		if !verdict.Filled(track.id) || !s.slate.fillable[track.id] {
 			// Either the ingest has it back, or nothing here can stand in for
@@ -348,6 +349,22 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 			// handover position is on its way behind a sibling's (see joining).
 			continue
 		}
+		due = append(due, track)
+	}
+
+	// Lowest first position first, so the track whose fill starts earliest is
+	// the one that opens the span (#603). Every row names only the track it
+	// delivers, and a read dates a track's part of the span by its own row but
+	// never below the span's start: a track whose ingest stopped a position
+	// earlier than the declaration's first track, filled after it, would be
+	// filled below the start a read regenerates from. Stable, so tracks that
+	// start together keep the declaration's order and two nodes write the same
+	// rows (HA-4).
+	slices.SortStableFunc(due, func(a, b trackSpec) int {
+		return cmp.Compare(s.fillStart(a.id, edge), s.fillStart(b.id, edge))
+	})
+	var failures []error
+	for _, track := range due {
 		if err := s.fillTrack(track, edge); err != nil {
 			failures = append(failures, err)
 		}
@@ -379,6 +396,15 @@ func (s *Sink) fillTrack(track trackSpec, edge int64) error {
 		s.slate.fills[track.id] = open
 	}
 	return s.fillOpen(track, open, edge)
+}
+
+// fillStart is the position a track's fill delivers from on this pass: where
+// its open fill stands, or where fillFrom would start one.
+func (s *Sink) fillStart(track api.TrackID, edge int64) int64 {
+	if open, filling := s.slate.fills[track]; filling {
+		return open.next
+	}
+	return s.fillFrom(track, edge)
 }
 
 // fillToMeet runs an open fill up to the position before returning media.
@@ -476,7 +502,22 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 		return nil
 	}
 
-	if err := s.openFillerSpan(segment, s.awaitingTracks(units[0].TrackID)); err != nil {
+	// Joining an open span names only the track being delivered, never the
+	// others awaiting fill: a read dates a track's part of the span by the row
+	// that first names it, and another track's own fill can start below this
+	// position (fillFrom), where a row naming it here would leave its first
+	// filled positions outside its part for a read to regenerate (#603). Each is
+	// named by its own first delivery instead.
+	//
+	// The row opening the span still names every track awaiting fill, and that
+	// is safe: within this pass the lowest-starting track is filled first, so
+	// every other track starts at or above this position (fillTracks), and on a
+	// later pass none starts below the span's start (fillFrom).
+	tracks := []api.TrackID{units[0].TrackID}
+	if !s.slate.open {
+		tracks = s.awaitingTracks(units[0].TrackID)
+	}
+	if err := s.openFillerSpan(segment, tracks); err != nil {
 		return err
 	}
 	// Before the first byte reaches the store, because by the time the packager
@@ -561,6 +602,15 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 	if handover := s.current.handover; from > handover && (!produced || at < handover) {
 		from = handover
 	}
+	// And never below an open span's start (#603). A read counts every track's
+	// overlay clock from the first row the log holds, sorted by From, so a row
+	// dated below the start moves it for every track already filled, and a
+	// track found lost on a later pass than the one that opened the span can
+	// reach that far back. Those positions stay the backstop's, a gap; within one
+	// pass the track that starts lowest opens the span instead (fillTracks).
+	if s.slate.open && from < s.slate.from {
+		from = s.slate.from
+	}
 	return from
 }
 
@@ -617,8 +667,8 @@ func (s *Sink) fillBacklog() int64 {
 // position produce the same bytes (HA-4).
 //
 // A span not yet open is opened at this position by the delivery that follows,
-// so it reads zero; so does a position under the span's start, which a track
-// that was behind the others can fill and no read regenerates.
+// so it reads zero. No track is filled under the span's start (fillFrom,
+// fillTracks), because no read could regenerate it.
 func (s *Sink) elapsed(at int64) time.Duration {
 	if !s.slate.open || at <= s.slate.from {
 		return 0
@@ -627,7 +677,8 @@ func (s *Sink) elapsed(at int64) time.Duration {
 	return timing.InstantOfSegment(grid, at).Sub(timing.InstantOfSegment(grid, s.slate.from))
 }
 
-// awaitingTracks is the tracks a filler row names: track, the one about to be
+// awaitingTracks is the tracks the row opening a span names (a join row names
+// only the track it delivers, see deliverFilled): track, the one about to be
 // filled, and every other track the generator stands in for with nothing
 // arriving on it — awaitingFill's set. A track still flowing in its hysteresis
 // tail is not dead air and is left out, so a read does not regenerate its

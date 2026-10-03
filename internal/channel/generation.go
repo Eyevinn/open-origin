@@ -1155,12 +1155,66 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 // inverse of the BoundOn both renderers bound the predecessor with — before
 // timing.PushPast compares it with the successor's own. Unrestated, a 2 s
 // handover read as a 4 s position anchored the successor in 2083 (#559).
+//
+// # And, on a coarser grid, past its last complete position (#611)
+//
+// The first position is enough on the same grid or a finer one: a run that
+// starts after its predecessor stopped arrives in a cell that begins at or after
+// the end of every cell the predecessor completed. On a coarser grid it does
+// not. The predecessor completed 2 s position 11:00:04–06, a restart less than
+// 2 s later arrived at 11:00:07 in the 4 s cell 11:00:04–08, and the successor
+// took over there: BoundOn then bounded the old Period below a position its MPD
+// had listed, and the new Period began before the end of content a client may
+// already have played. A new Sink has nothing of its own to raise the floor
+// with, since its s.occupied starts unset, so the position comes off the log.
+//
+// It is the last cell that ended by the instant the predecessor's newest
+// Interval closed. A stop closes the Interval when it ends, after the drain
+// completed the cell it was writing; that cell is cut short, its nominal end is
+// after the stop, and so it is not complete and is not counted. The store's
+// watermark is not this: it names that drained partial cell too, and pushing
+// past it on a 2 s → 6 s restart dropped five seconds of the successor's own
+// media. A predecessor whose Interval never closed (a process that died) has no
+// such row and keeps the first-position floor.
+//
+// Only on a coarser grid, which is the case the user decided on 2026-10-02.
+// On a finer grid or the same one a quick restart loses only the old run's
+// partial last cell, whose nominal end the restart came before, so no position
+// the MPD listed leaves it; pushing past that cell would move the loss onto the
+// successor's own media instead.
 func priorHandover(events []api.TimelineEvent, prior api.TimingLock, grid api.GridConfig) int64 {
 	position, found := timing.AnchoredAt(events, prior.ConfigID, prior.Grid)
 	if !found {
 		return unoccupied
 	}
+	if gridDuration(grid) > gridDuration(prior.Grid) {
+		if closed, ended := lastClosed(events, prior.ConfigID); ended {
+			position = max(position, timing.SegmentAt(prior.Grid, closed)-1)
+		}
+	}
 	return timing.OccupiedOn(grid, prior.Grid, position)
+}
+
+// lastClosed is the newest instant an Interval of one Configuration closed at.
+func lastClosed(events []api.TimelineEvent, configID api.ConfigID) (time.Time, bool) {
+	var closed time.Time
+	found := false
+	for _, event := range events {
+		if row, ok := event.(api.IntervalClosed); ok && row.ConfigID == configID {
+			if !found || row.Closed.After(closed) {
+				closed, found = row.Closed, true
+			}
+		}
+	}
+	return closed, found
+}
+
+// gridDuration is a grid's d as a duration.
+func gridDuration(grid api.GridConfig) time.Duration {
+	if grid.Timescale <= 0 {
+		return 0
+	}
+	return time.Duration(grid.SegmentDuration) * time.Second / time.Duration(grid.Timescale)
 }
 
 // matches asks whether what the stream revealed is the Configuration the log
