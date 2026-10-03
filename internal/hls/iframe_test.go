@@ -23,6 +23,15 @@ func TestTheIFramePlaylistIsAGolden(t *testing.T) {
 		[]byte(mustRender(t, oneTrack(viewInstant6s, "v720-iframe"))))
 }
 
+// TestTheIFramePlaylistAtA2002msGridIsAGolden pins the cadence where the two
+// EXT-X-TARGETDURATION rules differ (#607): d = 2.002s, 60 frames at
+// 30000/1001, whose rounded target 2 is valid only under the version 6 the
+// playlist declares, every EXTINF being 2.002.
+func TestTheIFramePlaylistAtA2002msGridIsAGolden(t *testing.T) {
+	testgolden.Assert(t, "v720-iframe-2002ms.m3u8",
+		[]byte(mustRender(t, onGrid(oneTrack(viewInstant10s, "v720-iframe"), grid2002ms))))
+}
+
 // TestAnIFrameTrackIsNotARendition. renditions classifies by parameter sets and a
 // derived track carries its parent's, so without a third class it becomes a full
 // EXT-X-STREAM-INF at a fraction of its parent's bandwidth — the cheapest rung in
@@ -117,19 +126,21 @@ func TestTheCheapestPlayableRenditionIsStillListedFirst(t *testing.T) {
 	}
 }
 
-// TestAnIFramePlaylistDeclaresTheVersionItsTagsNeed. EXT-X-MAP in a playlist that
-// is not I-frames-only is version 6; in one that is, the pair is version 5. The
-// library is already right about the difference, so the only thing that can get it
-// wrong here is calling SetIframeOnly after the version has been computed — which
-// costs nothing a client can see except locking out every player that reads 5 and
-// not 6.
-func TestAnIFramePlaylistDeclaresTheVersionItsTagsNeed(t *testing.T) {
+// TestAnIFramePlaylistDeclaresTheVersionItsTargetDurationMeans. EXT-X-MAP in a
+// playlist that is not I-frames-only is version 6; in one that is, the pair is
+// version 5. But EXT-X-TARGETDURATION is the rounded longest segment only from
+// version 6 on, and below it the longest segment with no rounding, so an
+// I-frame playlist stating the rounded target declares 6 like its parent
+// (#607, decided 2026-10-02). TestTheIFramePlaylistAtA2002msGridIsAGolden shows
+// the case where the two rules differ.
+func TestAnIFramePlaylistDeclaresTheVersionItsTargetDurationMeans(t *testing.T) {
 	derived := mustRender(t, oneTrack(viewInstant6s, "v720-iframe"))
 	if !strings.Contains(derived, "#EXT-X-I-FRAMES-ONLY\n") {
 		t.Errorf("a derived track's playlist does not say it is I-frames-only:\n%s", derived)
 	}
-	if !strings.Contains(derived, "#EXT-X-VERSION:5\n") {
-		t.Errorf("the I-frame playlist does not declare version 5:\n%s", derived)
+	if !strings.Contains(derived, "#EXT-X-VERSION:6\n") {
+		t.Errorf("the I-frame playlist does not declare version 6, the one whose "+
+			"EXT-X-TARGETDURATION it states:\n%s", derived)
 	}
 
 	parent := mustRender(t, oneTrack(viewInstant6s, "v720"))

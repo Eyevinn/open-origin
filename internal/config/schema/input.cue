@@ -135,8 +135,10 @@ package schema
 	// or as the resource of SRT's access-control form ("#!::r=<channel>/<input>"),
 	// because the door routes a connection by the route its streamid parses to
 	// and the input registers its own. The loader refuses any other value and
-	// names the one expected (checkRouting, #505). A caller's streamid is what
-	// the peer it dials expects, so it stays free text.
+	// names the one expected (checkRouting, #505). The door splits the route at
+	// its one '/', so a listener input whose name, or whose channel's, holds a
+	// '/' is refused for the name: no streamid reaches it (#616). A caller's
+	// streamid is what the peer it dials expects, so it stays free text.
 	streamid?: string
 
 	// passphraseRef is this input's own pre-shared key, for a caller dialling a
@@ -184,7 +186,7 @@ package schema
 	// streamKeyRef is the second half, and it is a #SecretRef and not a string
 	// because a stream key is a bearer credential: whoever has it can publish
 	// to this channel. A literal here is a validation error whose message drops
-	// the value (OPS-5, and isSecretRef in load.go).
+	// the value (OPS-5, and redactSecretRef in load.go).
 	//
 	// Absent takes listeners.rtmp.streamKeyRef, the door-wide key, and the
 	// loader refuses an input with neither (checkChannels): a publish no key

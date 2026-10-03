@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cuelang.org/go/cue"
@@ -222,6 +223,19 @@ func Load(sources ...Source) (*Config, error) {
 // #Config. The files are a package, so cross-file references resolve natively
 // and a later milestone's file needs no registration here.
 func loadSchema(ctx *cue.Context) (cue.Value, error) {
+	pkg, err := schemaPackage(ctx)
+	if err != nil {
+		return cue.Value{}, err
+	}
+	root := pkg.LookupPath(cue.ParsePath(rootDefinition))
+	if err := root.Err(); err != nil {
+		return cue.Value{}, fmt.Errorf("config: the embedded schema has no %s: %w", rootDefinition, err)
+	}
+	return root, nil
+}
+
+// schemaPackage builds the embedded definition files into one CUE package.
+func schemaPackage(ctx *cue.Context) (cue.Value, error) {
 	instance := build.NewContext().NewInstance(schemaDir, nil)
 
 	names, err := definitionFiles()
@@ -249,11 +263,7 @@ func loadSchema(ctx *cue.Context) (cue.Value, error) {
 	if err := pkg.Err(); err != nil {
 		return cue.Value{}, fmt.Errorf("config: evaluating the embedded schema: %w", err)
 	}
-	root := pkg.LookupPath(cue.ParsePath(rootDefinition))
-	if err := root.Err(); err != nil {
-		return cue.Value{}, fmt.Errorf("config: the embedded schema has no %s: %w", rootDefinition, err)
-	}
-	return root, nil
+	return pkg, nil
 }
 
 // definitionFiles lists the schema package's files: everything under schema/
@@ -432,6 +442,7 @@ func validationError(err error) *Error {
 	paths := make([]string, 0, 4)
 	byPath := make(map[string][]string)
 	seen := make(map[FieldError]bool)
+	redactedAt := make(map[string]bool)
 
 	for _, ce := range cueerrors.Errors(err) {
 		msg := errorMessage(ce)
@@ -448,6 +459,10 @@ func validationError(err error) *Error {
 		}
 		elements := trimRoot(ce.Path())
 		path := strings.Join(elements, ".")
+		if redacted, ok := redactSecretRef(elements, msg); ok {
+			msg = redacted
+			redactedAt[path] = true
+		}
 		if path == "" {
 			// A syntax error has no configuration path, so it carries its
 			// position instead: an operator still needs somewhere to look.
@@ -471,8 +486,11 @@ func validationError(err error) *Error {
 		if collapsed, ok := collapseDisjunction(msgs); ok {
 			msgs = []string{collapsed}
 		}
-		if rule, ok := secretRefPatternFailure(path, msgs); ok {
-			msgs = []string{rule}
+		if redactedAt[path] {
+			// {env: …} failing env's pattern is also reported by the file
+			// branch as "env: field not allowed", which is false beside the
+			// rule: env is allowed, in the branch the operator chose.
+			msgs = slices.DeleteFunc(msgs, func(msg string) bool { return msg == "field not allowed" })
 		}
 		for _, msg := range msgs {
 			out.Fields = append(out.Fields, FieldError{Path: path, Msg: msg})
@@ -615,12 +633,10 @@ func collapseDisjunction(msgs []string) (string, bool) {
 		}
 		alternatives = slices.Compact(alternatives)
 		if isSecretRef(alternatives) {
-			// Never echo the offending value here. A literal in a #SecretRef
-			// position is, by construction, the operator having pasted a real
-			// credential — and this message is about to be logged and returned
-			// over HTTP (OPS-5, DRM-8).
-			return "a secret must be given by reference, not as a literal (OPS-5): " +
-				`use {env: "VARIABLE"} or {file: "/path/to/secret"}`, true
+			// The fallback beside redactSecretRef: a value that failed exactly
+			// #SecretRef's two branches is a literal where a reference goes,
+			// wherever the position walk did or did not find it (OPS-5, DRM-8).
+			return literalSecret, true
 		}
 		return fmt.Sprintf("invalid value %s (must be one of: %s)",
 			offending, strings.Join(alternatives, ", ")), true
@@ -629,9 +645,7 @@ func collapseDisjunction(msgs []string) (string, bool) {
 }
 
 // secretRefBranches is how CUE renders #SecretRef's two branches when it reports
-// a failed unification against them. Recognizing the shape is what lets the
-// message drop the offending value; if the definition changes, the message
-// degrades to the generic one rather than breaking.
+// a failed unification against them: collapseDisjunction's fallback.
 var secretRefBranches = []string{`{env:=~"^[A-Z_][A-Z0-9_]*$"}`, `{file:=~"^/"}`}
 
 func isSecretRef(alternatives []string) bool {
@@ -673,31 +687,107 @@ func IsSecretReference(branch, value string) bool {
 	return ok && pattern.MatchString(value)
 }
 
-var outOfBound = regexp.MustCompile(`(?s)^invalid value .* \(out of bound (=~".*")\)$`)
+// anyElement stands, in a secretRefPositions path, for a key the operator
+// names (a channel, a template, an input) or a list index.
+const anyElement = "*"
 
-// secretRefPatternFailure is the second half of collapseDisjunction's refusal to
-// echo a credential (#507). A value written as {env: …} or {file: …} selects a
-// #SecretRef branch and then fails its pattern, and CUE's report of that quotes
-// the value — which is as likely to be the pasted credential as a bare literal
-// is. The report is replaced by the rule the pattern states, and the other
-// branch's "field not allowed" beside it goes too: env is allowed, in the
-// branch the operator chose.
+// secretRefPositions is every path in #Config whose value is #SecretRef, found
+// by walking the compiled schema rather than by reading its text, so that a
+// field is found however it is written: optional or not, beside a default
+// (#SecretRef | *null), behind an alias, in a list or in a struct literal. A
+// map's keys and a list's indices are anyElement.
+var secretRefPositions = sync.OnceValue(func() [][]string {
+	pkg, err := schemaPackage(cuecontext.New())
+	if err != nil {
+		panic(err)
+	}
+	ref := pkg.LookupPath(cue.ParsePath("#SecretRef"))
+	var positions [][]string
+	walkSecretRefs(ref, pkg.LookupPath(cue.ParsePath(rootDefinition)), nil, &positions, 0)
+	// A field in more than one branch (keyRef in #TLS's static and acme) is
+	// found once per branch.
+	slices.SortFunc(positions, slices.Compare)
+	return slices.CompactFunc(positions, slices.Equal)
+})
+
+// maxSchemaDepth bounds walkSecretRefs, so that a recursive definition ends
+// the walk instead of the process. #Config is far shallower.
+const maxSchemaDepth = 24
+
+// walkSecretRefs appends to positions every path under at whose value is ref.
+func walkSecretRefs(ref, v cue.Value, at []string, positions *[][]string, depth int) {
+	if depth > maxSchemaDepth || !v.Exists() {
+		return
+	}
+	if ref.Subsume(v, cue.Schema()) == nil && v.Subsume(ref, cue.Schema()) == nil {
+		*positions = append(*positions, slices.Clone(at))
+		return
+	}
+	if op, branches := cue.Dereference(v).Expr(); op == cue.OrOp {
+		for _, branch := range branches {
+			walkSecretRefs(ref, branch, at, positions, depth+1)
+		}
+		return
+	}
+	if fields, err := v.Fields(cue.Optional(true)); err == nil {
+		for fields.Next() {
+			walkSecretRefs(ref, fields.Value(), append(at, fields.Selector().Unquoted()), positions, depth+1)
+		}
+	}
+	for _, any := range []cue.Selector{cue.AnyString, cue.AnyIndex} {
+		walkSecretRefs(ref, v.LookupPath(cue.MakePath(any)), append(at, anyElement), positions, depth+1)
+	}
+}
+
+// secretRefAt reports how deep into path the #SecretRef position it lies at or
+// under ends, or false when it lies under none.
+func secretRefAt(path []string) (int, bool) {
+	for _, position := range secretRefPositions() {
+		if len(path) < len(position) {
+			continue
+		}
+		matches := true
+		for i, element := range position {
+			if element != anyElement && element != path[i] {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return len(position), true
+		}
+	}
+	return 0, false
+}
+
+// literalSecret is the refusal of a value written where a #SecretRef goes.
+const literalSecret = "a secret must be given by reference, not as a literal (OPS-5): " +
+	`use {env: "VARIABLE"} or {file: "/path/to/secret"}`
+
+// redactSecretRef is the refusal to echo a credential (#507, #613), decided by
+// where an error is and never by what CUE says about it. A value at or under a
+// #SecretRef position is, as often as not, the credential the operator pasted,
+// and CUE's report quotes it in more forms than a pattern can follow: out of a
+// string's bound, in conflict with a number, a list or a struct, and split at an
+// " and " inside the value itself. This message is logged and returned over
+// HTTP, so every report there is replaced whole: by the rule the env or file
+// branch states when the value is under one, and by literalSecret otherwise.
 //
-// Only env and file are recognised, and only with their own branch's bound, so
-// no other field's pattern failure is rewritten; the schema has no other field
-// of either name.
-func secretRefPatternFailure(path string, msgs []string) (string, bool) {
-	rule, ok := secretRefRules[path[strings.LastIndexByte(path, '.')+1:]]
-	if !ok {
+// Two reports are let through, because they never quote a value and replacing
+// them would say something false: "field not allowed" ({evn: …}, or env beside
+// file) and "incomplete value" (a required reference left out, or {}).
+func redactSecretRef(path []string, msg string) (string, bool) {
+	at, ok := secretRefAt(path)
+	if !ok || msg == "field not allowed" || strings.HasPrefix(msg, "incomplete value") {
 		return "", false
 	}
-	for _, msg := range msgs {
-		if m := outOfBound.FindStringSubmatch(msg); m != nil && m[1] == rule[0] {
+	if at < len(path) {
+		if rule, ok := secretRefRules[path[at]]; ok {
 			return rule[1] + " (the value is not shown: a #SecretRef names where a secret is, " +
 				"and a value that fails this is often the secret itself, OPS-5)", true
 		}
 	}
-	return "", false
+	return literalSecret, true
 }
 
 // trimRoot drops the "#Config" element CUE prefixes every path with, since the
@@ -1450,17 +1540,18 @@ func checkChannels(cfg *Config) error {
 		// RFC 8216 §6.2.2: a server MUST NOT remove a segment from a live
 		// playlist if that leaves it shorter than three target durations, and
 		// the window is what the HLS sliding window drops segments at (#514).
-		// The target is EXT-X-TARGETDURATION as internal/hls renders it, d
-		// rounded to the nearest second, so a d of 1.6s needs 6s, not 4.8s (#523).
-		if d := time.Duration(channel.SegmentDuration); d > 0 {
-			if target := timing.TargetDuration(d); time.Duration(channel.Window) < 3*target {
+		// See timing.MinimumWindow for the bound (#523, #607). A d below the floor
+		// above is refused already, and one mistake earns one message.
+		if d := time.Duration(channel.SegmentDuration); d >= minSegmentDuration {
+			if least := timing.MinimumWindow(d); time.Duration(channel.Window) < least {
 				out.Fields = append(out.Fields, FieldError{
 					Path: prefix + "window",
-					Msg: fmt.Sprintf("must be at least three target durations (3 × %s = %s), got %s: "+
-						"a live HLS playlist must not be left shorter than three target durations "+
-						"(RFC 8216 §6.2.2), and the target duration is segmentDuration %s rounded "+
-						"to the nearest second, as EXT-X-TARGETDURATION states it",
-						target, 3*target, channel.Window, channel.SegmentDuration),
+					Msg: fmt.Sprintf("must be at least %s, got %s: a live HLS playlist must not be left "+
+						"shorter than three target durations (RFC 8216 §6.2.2), here 3 × %s, and it "+
+						"lists whole segments, so at every instant the window must hold the %d "+
+						"segments of %s that span them; the target duration is segmentDuration "+
+						"rounded to the nearest second, as EXT-X-TARGETDURATION states it",
+						least, channel.Window, timing.TargetDuration(d), least/d, channel.SegmentDuration),
 				})
 			}
 		}
@@ -2069,13 +2160,30 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 							"a port here would be carried and never used", SRTListener),
 					})
 				}
-				if address.StreamID == "" {
+				want := ingest.SRTRoute{Channel: id, Input: name}
+				if strings.Contains(name, "/") || strings.Contains(id, "/") {
+					// The door splits a streamid at its one '/', so an input
+					// or channel whose name holds one is a route no streamid
+					// reaches, the one the streamid rule below would ask for
+					// included: it would tell the operator to write what they
+					// wrote. The name is what is refused (#616).
+					slashedName, unreachable := "name", fmt.Sprintf("%q", name)
+					if !strings.Contains(name, "/") {
+						slashedName, unreachable = "channel's name", fmt.Sprintf("an input on channel %q", id)
+					}
+					out = append(out, FieldError{
+						Path: prefix + "inputs." + name,
+						Msg: fmt.Sprintf("an SRT %q input's %s cannot contain '/': it is reached by the "+
+							"streamid <channel>/<input>, which the srt listener splits at its one '/', "+
+							"so no streamid reaches %s", SRTListener, slashedName, unreachable),
+					})
+				} else if address.StreamID == "" {
 					out = append(out, FieldError{
 						Path: at + "streamid",
 						Msg: fmt.Sprintf("is required on a %q input: it is the whole of what routes "+
 							"a connection to this input", SRTListener),
 					})
-				} else if want := (ingest.SRTRoute{Channel: id, Input: name}); !routesTo(address.StreamID, want) {
+				} else if !routesTo(address.StreamID, want) {
 					// The door keys its route table by the parsed streamid, and
 					// the input registers its own <channel>/<input>, so one
 					// that parses to anything else is an input no connection

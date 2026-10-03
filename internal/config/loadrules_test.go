@@ -30,10 +30,12 @@ func fieldErrors(t *testing.T, document string) map[string]string {
 // §6.2.2 forbids the server to produce, so the loader refuses it per channel,
 // after the template layer (#514). The target is EXT-X-TARGETDURATION as
 // internal/hls renders it — d rounded to the nearest second, never below one —
-// so a fractional d is bounded by 3 × its rounded target, not by 3·d (#523).
-// SIGHUP and the control API's validate and PUT all load through Load, so each
-// refuses it the same way.
-func TestAWindowShorterThanThreeTargetDurationsIsRefused(t *testing.T) {
+// so a fractional d is bounded by its rounded target, not by 3·d (#523). And
+// the playlist lists whole segments, so the bound is ceil(3T/d)·d and not 3T
+// (#607): 3T itself is short wherever d does not divide it, 6s at d = 1.6s or
+// 2.002s. SIGHUP and the control API's validate and PUT all load through Load,
+// so each refuses it the same way.
+func TestAWindowThatCannotHoldThreeTargetDurationsOfWholeSegmentsIsRefused(t *testing.T) {
 	for _, each := range []struct {
 		name     string
 		document string
@@ -41,13 +43,18 @@ func TestAWindowShorterThanThreeTargetDurationsIsRefused(t *testing.T) {
 	}{
 		{"d 2s: three target durations exactly", `channels: c: {segmentDuration: "2s", window: "6s"}`, false},
 		{"d 2s: just below", `channels: c: {segmentDuration: "2s", window: "5.9s"}`, true},
-		{"d 1.6s: three target durations of 2s", `channels: c: {segmentDuration: "1.6s", window: "6s"}`, false},
+		{"d 1.6s: four segments, the first whole number spanning 3 × 2s", `channels: c: {segmentDuration: "1.6s", window: "6.4s"}`, false},
+		{"d 1.6s: three target durations of 2s, which lists 4.8s at times", `channels: c: {segmentDuration: "1.6s", window: "6s"}`, true},
 		{"d 1.6s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.6s", window: "5s"}`, true},
-		{"d 1.5s: three target durations of 2s", `channels: c: {segmentDuration: "1.5s", window: "6s"}`, false},
+		{"d 1.5s: three target durations of 2s, four whole segments", `channels: c: {segmentDuration: "1.5s", window: "6s"}`, false},
 		{"d 1.5s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.5s", window: "5s"}`, true},
-		{"d 1.4s: three target durations of 1s, below 3·d", `channels: c: {segmentDuration: "1.4s", window: "3s"}`, false},
-		{"d 1.4s: just below three target durations of 1s", `channels: c: {segmentDuration: "1.4s", window: "2.9s"}`, true},
-		{"d 2.002s: target 2s, below 3·d", `channels: c: {segmentDuration: "2.002s", window: "6s"}`, false},
+		{"d 1.4s: three segments, the first whole number spanning 3 × 1s", `channels: c: {segmentDuration: "1.4s", window: "4.2s"}`, false},
+		{"d 1.4s: three target durations of 1s, which lists 2.8s at times", `channels: c: {segmentDuration: "1.4s", window: "3s"}`, true},
+		{"d 2.002s: three segments, the first whole number spanning 3 × 2s", `channels: c: {segmentDuration: "2.002s", window: "6.006s"}`, false},
+		{"d 2.002s: three target durations of 2s, which lists 4.004s at times", `channels: c: {segmentDuration: "2.002s", window: "6s"}`, true},
+		{"d 2.002s: just below three segments", `channels: c: {segmentDuration: "2.002s", window: "6.005s"}`, true},
+		{"d 6.006s: three segments, the first whole number spanning 3 × 6s", `channels: c: {segmentDuration: "6.006s", window: "18.018s"}`, false},
+		{"d 6.006s: three target durations of 6s, which lists 12.012s at times", `channels: c: {segmentDuration: "6.006s", window: "18s"}`, true},
 		{"a window a template supplies", `templates: t: {segmentDuration: "4s", window: "10s"}
 channels: c: template: "t"`, true},
 		{"a channel that overrides its template's window", `templates: t: {segmentDuration: "4s", window: "10s"}

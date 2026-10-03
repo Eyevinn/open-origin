@@ -2,6 +2,9 @@ package hls
 
 import (
 	"errors"
+	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,66 @@ import (
 // enumerates. So these tests are about the set of numbers, and about the two
 // bounds that decide it: the live edge, and the instant the Configuration was
 // anchored.
+
+// TestAMediaPlaylistSpansThreeTargetDurationsAtEveryPhase is RFC 8216 §6.2.2
+// held end to end (#607): at the shortest window the loader accepts,
+// timing.MinimumWindow, a media playlist lists at least three target durations
+// at every instant across a segment, not only at a boundary. The playlist lists
+// whole segments, so at some phases a window of exactly three target durations
+// lists less: 4.8s of a 6s window at d = 1.6s, and 4.004s at d = 2.002s for 6ms
+// of every segment. The view instant is a millisecond count (NowMS), so every
+// millisecond of one segment is every phase there is. The I-frame playlist
+// lists its parent's positions, so it is swept too.
+func TestAMediaPlaylistSpansThreeTargetDurationsAtEveryPhase(t *testing.T) {
+	for _, each := range []struct {
+		name string
+		grid api.GridConfig
+	}{
+		{"d 2s", gridOf(480000, pal)},
+		{"d 1.6s", gridOf(384000, pal)},
+		{"d 1.5s", gridOf(360000, pal)},
+		{"d 1.4s", gridOf(336000, pal)},
+		{"d 2.002s", grid2002ms},
+		{"d 6.006s", gridOf(1441440, ntsc)},
+	} {
+		for _, track := range []api.TrackID{"v720", "v720-iframe"} {
+			t.Run(each.name+"/"+string(track), func(t *testing.T) {
+				spansThreeTargetDurations(t, each.grid, track)
+			})
+		}
+	}
+}
+
+// spansThreeTargetDurations is the sweep above for one grid and one track.
+func spansThreeTargetDurations(t *testing.T, grid api.GridConfig, track api.TrackID) {
+	t.Helper()
+	d := timing.SegmentDuration(grid)
+	window := timing.MinimumWindow(d)
+	for phase := time.Duration(0); phase < d; phase += time.Millisecond {
+		// Well past the Configuration's opening, so the window and not
+		// the handover is what bounds the list.
+		at := renderEpoch.Add(window + 2*d + phase)
+		in := onGrid(oneTrack(at, track), grid)
+		in.Window = api.Window{From: at.Add(-window)}
+		body := mustRender(t, in)
+
+		target := time.Duration(attribute(t, body, "#EXT-X-TARGETDURATION:")) * time.Second
+		var listed time.Duration
+		for _, line := range strings.Split(body, "\n") {
+			if value, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
+				seconds, err := strconv.ParseFloat(strings.TrimSuffix(value, ","), 64)
+				if err != nil {
+					t.Fatalf("EXTINF %q: %v", line, err)
+				}
+				listed += time.Duration(math.Round(seconds*1000)) * time.Millisecond
+			}
+		}
+		if listed < 3*target {
+			t.Fatalf("window %s, %s into a segment of d %s: the playlist lists %s, less than "+
+				"three target durations (3 × %s):\n%s", window, phase, d, listed, target, body)
+		}
+	}
+}
 
 // TestTheMediaPlaylistIsAGolden pins one rendition's whole window.
 func TestTheMediaPlaylistIsAGolden(t *testing.T) {
@@ -622,6 +685,41 @@ func extinfBefore(body, uri string) string {
 }
 
 // --- fixtures -------------------------------------------------------------
+
+// pal and ntsc are the two frame rates the grids below are whole frames of.
+var (
+	pal  = api.Rational{Num: 25, Den: 1}
+	ntsc = api.Rational{Num: 30000, Den: 1001}
+)
+
+// gridOf is the ladder's grid, timescale 240000 from the Unix epoch, with a
+// segment of ticks at rate.
+func gridOf(ticks int64, rate api.Rational) api.GridConfig {
+	return api.GridConfig{
+		SegmentDuration:   ticks,
+		Timescale:         240000,
+		FrameRate:         rate,
+		AvailabilityStart: time.Unix(0, 0).UTC(),
+	}
+}
+
+// grid2002ms is the 29.97 fps cadence: d = 2.002s, 60 frames at 30000/1001, a
+// d whose rounded target duration is not d.
+var grid2002ms = gridOf(480480, ntsc)
+
+// onGrid is in with its Configuration on grid instead, in the input and in the
+// event that opened it.
+func onGrid(in api.ManifestInput, grid api.GridConfig) api.ManifestInput {
+	in.Grid = grid
+	in.Events = slices.Clone(in.Events)
+	for i, event := range in.Events {
+		if opened, ok := event.(api.ConfigurationOpened); ok {
+			opened.Grid = grid
+			in.Events[i] = opened
+		}
+	}
+	return in
+}
 
 // oneTrack is the ladder with Inits narrowed to one rendition, which is exactly what
 // internal/output's bridge hands this renderer.

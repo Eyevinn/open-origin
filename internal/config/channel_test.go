@@ -184,6 +184,35 @@ func TestALiveFieldChangeIsAnUpdateAndNotARestart(t *testing.T) {
 	}
 }
 
+// inputLeaves is every leaf of an Input under the name the hash test varies it
+// by: its document name, under "address." for an Address field and under
+// "tracks[0]." for a Track field. It is read off the structs, so it cannot
+// fall behind them.
+func inputLeaves() []string {
+	jsonName := func(f reflect.StructField) string {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		return name
+	}
+	var leaves []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Input]()) {
+		var nested reflect.Type
+		prefix := jsonName(field) + "."
+		switch field.Type {
+		case reflect.TypeFor[Address]():
+			nested = field.Type
+		case reflect.TypeFor[[]Track]():
+			nested, prefix = field.Type.Elem(), jsonName(field)+"[0]."
+		default:
+			leaves = append(leaves, jsonName(field))
+			continue
+		}
+		for _, leaf := range reflect.VisibleFields(nested) {
+			leaves = append(leaves, prefix+jsonName(leaf))
+		}
+	}
+	return leaves
+}
+
 // testPassphraseEnv is the variable distinctInput's passphraseRef names.
 const testPassphraseEnv = "FLUXPACKR_TEST_HASH_PASSPHRASE"
 
@@ -192,6 +221,8 @@ const testPassphraseEnv = "FLUXPACKR_TEST_HASH_PASSPHRASE"
 func distinctInput() Input {
 	pid := 256
 	return Input{
+		// Away from the default, active, like every other leaf here.
+		Role: InputStandby,
 		Address: Address{
 			Transport:    "rtp",
 			Host:         "239.0.0.7",
@@ -306,6 +337,22 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"address.streamKeyRef removed":  func(i *Input) { i.Address.StreamKeyRef = nil },
 		"address.republish":             func(i *Input) { i.Address.Republish = "refuse" },
 		"address.path":                  func(i *Input) { i.Address.Path = "/ingest/other" },
+
+		// The input's own leaf beside its address and tracks (#617): an active
+		// turned standby is a different channel.
+		"role": func(i *Input) { i.Role = InputActive },
+	}
+
+	// The list above is written by hand, so it is held against the structs it
+	// lists (#617): every field of Input, of its Address and of its Track has a
+	// variation under its document name, or this fails naming the one without.
+	// A field added to any of them is a field this test has to be taught to
+	// vary, and then the loop below proves Hash folds it in.
+	for _, leaf := range inputLeaves() {
+		if _, ok := variations[leaf]; !ok {
+			t.Errorf("%s has no variation here, so nothing proves Hash folds it in;\n"+
+				"add one, and fold the leaf into Hash if it then fails", leaf)
+		}
 	}
 
 	for leaf, vary := range variations {

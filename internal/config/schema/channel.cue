@@ -104,13 +104,13 @@ import "time"
 	// spill retention are derivable, and three numbers to keep mutually consistent
 	// by hand is two too many.
 	//
-	// It is at least three target durations, and the loader refuses less
-	// (#514, #523): RFC 8216 §6.2.2 forbids removing a segment from a live
-	// playlist when that leaves it shorter than three target durations, and this
-	// window is where the HLS sliding window removes them. The target duration is
-	// EXT-X-TARGETDURATION as the playlist states it: segmentDuration rounded to
-	// the nearest second — so "1.6s" needs "6s", more than three
-	// segmentDurations.
+	// It spans three target durations in whole segments, and the loader refuses
+	// less (#514, #523, #607): RFC 8216 §6.2.2 forbids removing a segment from a
+	// live playlist when that leaves it shorter than three target durations, and
+	// this window is where the HLS sliding window removes them. The target is
+	// EXT-X-TARGETDURATION, segmentDuration rounded to the nearest second, and
+	// the playlist lists whole segments, so the bound is ceil(3T/d)·d: "1.6s"
+	// needs "6.4s" and "2.002s" needs "6.006s" (timing.MinimumWindow).
 	window: *"60s" | #Duration
 
 	// startPolicy is what to do when a declared track's input never arrives at

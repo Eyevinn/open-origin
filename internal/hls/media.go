@@ -45,25 +45,26 @@ import (
 // Configuration — see configuration.go for why, and for the rule it shares with
 // internal/dash's Periods.
 
-// mediaPlaylistVersion is the protocol version a rendition's media playlist
-// requires. EXT-X-MAP in a playlist that is not I-frames-only is version 6, and
+// mediaPlaylistVersion is the protocol version every media playlist declares at
+// least. EXT-X-MAP in a playlist that is not I-frames-only is version 6, and
 // every rendition here has a CMAF init.
 //
-// There is a lower case, and since PKG-12's I-frame track there is one in this
-// tree: EXT-X-MAP in a playlist that *is* I-frames-only is version 5, because the
-// two tags together say something a version-5 client already knows how to read.
-// This constant does not cover it and is not meant to — it is the floor the
-// multivariant playlist declares, and the multivariant playlist points at the
-// renditions rather than at their I-frame siblings. The media renderer derives
-// every document's own version from its contents, so an I-frame playlist declares
-// 5 and its parent declares 6 from one line of code.
+// The I-frame playlist (PKG-12) declares it too, though its tags alone need
+// only 5 — EXT-X-MAP in an I-frames-only playlist is a version-5 pair — because
+// EXT-X-TARGETDURATION means something different below 6 (#607). From version 6
+// on it is the longest segment rounded to the nearest second, which is what
+// targetDuration states; in version 5 and earlier it is the longest segment
+// with no rounding (draft-pantos-hls-rfc8216bis since -11), so at d = 2.002s an
+// I-frame playlist declaring 5 would state a target of 2 over EXTINFs of 2.002,
+// which is invalid there. One version, so one rounding rule, for every media
+// playlist.
 //
 // The multivariant playlist declares at least this much even though its own tags
 // need far less: a client that cannot parse a rendition cannot play the ladder that
 // points at it, so a ladder claiming a lower bar than the documents it names is a
 // claim no client can act on. The media renderer derives its own version from its
-// contents rather than from this constant, and a test holds the two equal — so the
-// constant cannot quietly fall behind the tags.
+// contents and floors it here, and a test holds the two equal — so the constant
+// cannot quietly fall behind the tags.
 const mediaPlaylistVersion uint8 = 6
 
 // renderMedia renders one track's sliding live window.
@@ -218,18 +219,13 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		// sample, and that sample is an IDR (PKG-6), so a client may fetch any
 		// one of them on its own and decode a picture — which is the whole of
 		// what scrubbing needs.
-		//
-		// Before the version is computed and after the segments are appended,
-		// because the version is computed from the contents: EXT-X-MAP in an
-		// I-frames-only playlist is 5 and in any other playlist is 6, and the
-		// library is already right about the difference. So the tag has to be on
-		// the playlist before minVersion reads it, or the document would declare
-		// a version higher than it needs and lock out a client that can read
-		// every tag in it.
 		playlist.SetIframeOnly()
 	}
 
-	playlist.SetVersion(minVersion(playlist))
+	// The version the tags need, floored at the one whose EXT-X-TARGETDURATION
+	// rounding targetDuration states: an I-frame playlist's tags alone need
+	// only 5 (mediaPlaylistVersion, #607).
+	playlist.SetVersion(max(minVersion(playlist), mediaPlaylistVersion))
 	return []byte(playlist.String()), contentType, nil
 }
 

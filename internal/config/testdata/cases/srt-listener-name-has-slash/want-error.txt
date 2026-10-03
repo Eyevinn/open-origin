@@ -1,0 +1,4 @@
+invalid configuration:
+  channels.#!::x.inputs.main.address.streamid: is "#!::x/main", which does not route to this input: a "listener" input is reached by the streamid <channel>/<input>, so this one must be "#!::x/main"
+  channels.a/b.inputs.main: an SRT "listener" input's channel's name cannot contain '/': it is reached by the streamid <channel>/<input>, which the srt listener splits at its one '/', so no streamid reaches an input on channel "a/b"
+  channels.news.inputs.a/b: an SRT "listener" input's name cannot contain '/': it is reached by the streamid <channel>/<input>, which the srt listener splits at its one '/', so no streamid reaches "a/b"

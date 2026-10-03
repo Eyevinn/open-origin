@@ -177,14 +177,12 @@ package schema
 	// keyRef points at the private key, and it is the whole #SecretRef rather
 	// than the {file: ...} branch alone even though a key on disk is what
 	// almost every deployment has. Narrowing it here would be the one change in
-	// this file that prints a private key: a pasted PEM fails a single-branch
-	// {file: =~"^/"} as an ordinary conflict, and the loader's generic
-	// "invalid value %s (must be one of: ...)" interpolates the value — which
+	// this file that prints a private key: the loader redacts every error at a
+	// field this schema types #SecretRef (redactSecretRef in load.go), so a
+	// field typed anything else reports a pasted PEM as CUE quotes it — which
 	// is, by construction, the key the operator has just pasted (OPS-5, DRM-8).
-	// Against both branches the failure is recognisable as a #SecretRef one and
-	// the message drops the value (see isSecretRef in load.go). A file-only
-	// restriction, if it is ever wanted, belongs in checkListeners where it can
-	// name the path and never the value.
+	// A file-only restriction, if it is ever wanted, belongs in checkListeners
+	// where it can name the path and never the value.
 	keyRef?: #SecretRef
 } | {
 	// mode is ACME: the node obtains and renews its own certificate for a
