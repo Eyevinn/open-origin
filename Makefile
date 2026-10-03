@@ -308,27 +308,33 @@ cover:
 ## bearer credential exactly as a control-plane token is — whoever has it can
 ## publish to the channel — and the door compares it once, in routeForKey, over
 ## every candidate on the app with no early exit on the match. A `==` or a
-## bytes.Equal there passes every test in this repository and leaks the key a
-## byte at a time to a peer on a low-latency path.
+## bytes.Equal there leaks the key a byte at a time to a peer on a low-latency
+## path, and no test can time it. It compares through credentialMatches, the
+## CMAF-Ingest door's SHA-256 digest comparison in internal/ingest/cmafingest.go,
+## so the rule requires that call in routeForKey and subtle.ConstantTimeCompare
+## inside credentialMatches (#612). Since #612 a test reads it too:
+## TestTheStreamKeyIsComparedOverItsDigest fails a routeForKey that does not call
+## credentialMatches, so a `==` or a bytes.Equal in its place is red in make test
+## as well as here.
 ##
-## All three checks read the comment-stripped text, and the third one has to:
+## Every check reads the comment-stripped text, and the fail-closed ones have to:
 ## reading the raw file let a comment naming subtle.ConstantTimeCompare satisfy
 ## the check while the code beside it compared two arrays with ==, which is the
 ## most likely artefact of exactly the refactor this rule exists to stop (found
 ## in review of PR #118, 2026-09-11, and the reason this line is here).
 ##
 ## Three residuals it does not close, stated rather than implied. A comparison
-## moved out of Verify (or out of routeForKey) into a helper this file does not
-## name is caught only by the per-file fail-closed check, so keep each call
-## inside the named function. A length test before the constant-time call —
-## `if len(presented) != n` — reintroduces a timing oracle that no grep here
-## refuses; the control plane's digests are fixed-length, so there is nothing
-## legitimate to length-test there, and a reviewer who sees one should refuse it.
-## And on the stream key that residual cannot be closed at all rather than
-## merely not being closed: a stream key is variable-length by nature, so
-## subtle.ConstantTimeCompare's own length check is itself a length oracle. The
-## answer is the one ertmp.go states — a key's length is not its value — and not
-## a grep.
+## moved out of Verify (or out of routeForKey and credentialMatches) into a
+## helper this file does not name is caught only by the per-function fail-closed
+## checks, so keep each call inside the named function. A length test before the
+## constant-time call — `if len(presented) != n` — reintroduces a timing oracle
+## that no grep here refuses; both comparisons are over fixed-length digests, so
+## there is nothing legitimate to length-test, and a reviewer who sees one should
+## refuse it. And the configured credential's length, to SHA-256 block
+## granularity: hashing takes time per 64-byte block, so a refusal's timing says
+## at most how many blocks long the configured key is. Before #612 routeForKey
+## compared the raw keys and subtle.ConstantTimeCompare's own length check told
+## a peer the key's length to the byte; comparing digests is what narrowed it.
 ##
 ## The requirement-ID rule is #260's, and it runs from the document outward
 ## rather than from the code back. 43 of the 171 IDs REQUIREMENTS.md declares
@@ -420,17 +426,21 @@ conventions:
 	keyguard=internal/ingest/ertmp.go; \
 	keycode=$$(sed 's|//.*||' $$keyguard); \
 	keyfn=$$(printf '%s\n' "$$keycode" | awk '/^func \(d \*ertmpDoor\) routeForKey\(/,/^}/'); \
-	printf '%s\n' "$$keyfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
-		echo "$$keyguard: ertmpDoor.routeForKey does not call subtle.ConstantTimeCompare (#65)"; fail=1; }; \
+	printf '%s\n' "$$keyfn" | grep -q 'credentialMatches(' || { \
+		echo "$$keyguard: ertmpDoor.routeForKey does not compare the key's digest through credentialMatches (#65, #612)"; fail=1; }; \
+	! printf '%s\n' "$$keyfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
+		echo "$$keyguard: ertmpDoor.routeForKey compares the raw key with subtle.ConstantTimeCompare, whose length check leaks the key's length; use credentialMatches (#612)"; fail=1; }; \
+	sed 's|//.*||' internal/ingest/cmafingest.go | awk '/^func credentialMatches\(/,/^}/' | grep -q 'subtle\.ConstantTimeCompare' || { \
+		echo "internal/ingest/cmafingest.go: credentialMatches does not call subtle.ConstantTimeCompare (#65, #612)"; fail=1; }; \
 	keyloose=$$(printf '%s\n' "$$keyfn" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
 	[ -z "$$keyloose" ] || { \
 		echo "$$keyguard: routeForKey compares with a variable-time helper; a stream key is a bearer credential (#65, OPS-5):"; \
 		echo "$$keyloose"; fail=1; }; \
 	keyeq=$$(printf '%s\n' "$$keycode" | grep -inE '(streamkey|presented|candidate\.key)' \
 		| grep -E '[!=]=|bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' \
-		| grep -v 'subtle\.ConstantTimeCompare' | grep -vE '[!=]=[[:space:]]*(""|nil|0|1)' || true); \
+		| grep -vE '[!=]=[[:space:]]*(""|nil|0|1)' || true); \
 	[ -z "$$keyeq" ] || { \
-		echo "$$keyguard compares a stream key with == or a variable-time helper; use subtle.ConstantTimeCompare (#65):"; \
+		echo "$$keyguard compares a stream key with == or a variable-time helper; use credentialMatches (#65, #612):"; \
 		echo "$$keyeq"; fail=1; }; \
 	authguard=internal/monitor/auth.go; \
 	authcode=$$(sed 's|//.*||' $$authguard); \

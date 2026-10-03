@@ -1528,7 +1528,7 @@ func ertmpUncarriableASC() *mpeg4audio.AudioSpecificConfig {
 // (#178).
 //
 // The connection was always closed correctly: the error travelled bind →
-// newERTMPProducer → awaitERTMPPublisher, which hangs up and releases the route.
+// newERTMPProducer, which hangs up and releases the route.
 // What was missing is the accounting — publisher.refuse is the only path that
 // moves fluxpackr_ingest_refusals_total, and none of these three returns called
 // it. An operator whose encoder sent HE-AAC saw the publish drop with no counter

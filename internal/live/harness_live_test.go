@@ -362,7 +362,7 @@ func reservePorts(t *testing.T) *portReservation {
 	t.Helper()
 	portHandover.Lock()
 	defer portHandover.Unlock()
-	r := &portReservation{tcp: make(map[int]net.Listener, 4), udp: make(map[int]*net.UDPConn, 9), sinks: map[int]chan struct{}{}}
+	r := &portReservation{tcp: make(map[int]net.Listener, 4), udp: make(map[int]*net.UDPConn, 10), sinks: map[int]chan struct{}{}}
 	// Four stream ports: control, public, and the two TCP contribution doors.
 	stream := make([]int, 0, 4)
 	for range 4 {
@@ -374,10 +374,23 @@ func reservePorts(t *testing.T) *portReservation {
 		r.tcp[port] = listener
 		stream = append(stream, port)
 	}
-	// Nine datagram ports: the three ladder inputs and their three relays, the
-	// standby input and its relay (ING-13), and the SRT door.
-	datagram := make([]int, 0, 9)
-	for range 9 {
+	// The hi relay first, with the port above it: it is the one port an RTCP
+	// sender is aimed at (the matrix's ffmpeg arm on the udp-rtp row), and its
+	// RTCP lands on the port above (rtcpport_test.go, #623). The neighbour is
+	// held for as long as the reservation lasts and is in no field of Ports, so
+	// it is handed to nobody — no node, here or in another harness, binds the
+	// number a sender report arrives on.
+	relayHi, rtcp, err := reserveRTPPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, socket := range []*net.UDPConn{relayHi, rtcp} {
+		r.udp[socket.LocalAddr().(*net.UDPAddr).Port] = socket
+	}
+	// Eight more datagram ports: the three ladder inputs, the other two relays,
+	// the standby input and its relay (ING-13), and the SRT door.
+	datagram := []int{relayHi.LocalAddr().(*net.UDPAddr).Port}
+	for range 8 {
 		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 		if err != nil {
 			t.Fatal(err)
@@ -388,8 +401,8 @@ func reservePorts(t *testing.T) *portReservation {
 	}
 	r.ports = Ports{
 		Control: stream[0], Public: stream[1],
-		Hi: datagram[0], Mid: datagram[1], Lo: datagram[2],
-		RelayHi: datagram[3], RelayMid: datagram[4], RelayLo: datagram[5],
+		RelayHi: datagram[0], Hi: datagram[1], Mid: datagram[2], Lo: datagram[3],
+		RelayMid: datagram[4], RelayLo: datagram[5],
 		Standby: datagram[6], RelayStandby: datagram[7],
 		SRT: datagram[8], RTMP: stream[2], CMAFIngest: stream[3],
 	}

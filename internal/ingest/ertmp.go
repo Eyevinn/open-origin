@@ -3,13 +3,13 @@ package ingest
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -787,7 +787,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 
 	server := &gortmplib.ServerConn{RW: publisher.budget()}
 	if err := server.Initialize(); err != nil {
-		d.log.Warn("an rtmp handshake did not complete", "peer", peer, "error", err)
+		d.log.Warn("an rtmp handshake did not complete", "peer", peer, "error", withoutDump(err))
 		return
 	}
 	publisher.server = server
@@ -804,6 +804,15 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	}
 
 	if err := server.AcceptConn(); err != nil {
+		// A URL that did not parse is logged without its text (OPS-5, #604):
+		// url.Parse quotes the tcUrl joined to the stream key, and a key with an
+		// invalid % escape is exactly what fails it.
+		var unparsed *url.Error
+		if errors.As(err, &unparsed) {
+			d.log.Warn("an rtmp connection was not accepted; its publish or play URL did not parse",
+				"peer", peer)
+			return
+		}
 		d.log.Warn("an rtmp connection was not accepted", "peer", peer, "error", err)
 		return
 	}
@@ -815,7 +824,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		// A path with no app half logs an empty app, not the path.
 		app, _, _ := splitPublishPath(server.URL.Path)
 		d.log.Warn("the rtmp door refused a play; this is a contribution door and it serves nothing",
-			"peer", peer, "app", app)
+			"peer", peer, "app", d.declaredApp(app))
 		_ = server.RejectAction()
 		return
 	}
@@ -823,8 +832,10 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	app, key, err := splitPublishPath(server.URL.Path)
 	if err != nil {
 		d.refuse(RefusedRoute)
+		// Without the error, which quotes the path (OPS-5, #604): an encoder with
+		// no app sends its key as the only path element.
 		d.log.Warn("the rtmp door refused a publish whose path is not an app and a stream key",
-			"peer", peer, "error", err)
+			"peer", peer)
 		_ = server.RejectAction()
 		return
 	}
@@ -836,7 +847,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		// knows which application was addressed and that the credential did
 		// not match; the credential itself is theirs to look up.
 		d.log.Warn("the rtmp door refused a publish whose stream key matches no input on this app",
-			"peer", peer, "app", app)
+			"peer", peer, "app", d.declaredApp(app))
 		_ = server.RejectAction()
 		return
 	}
@@ -871,6 +882,36 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		"peer", peer, "app", app, "input", id.String(), "republish", publisher.republished)
 }
 
+// undeclaredApp is what a log line says in place of an app no input declares.
+const undeclaredApp = "(not a declared app)"
+
+// declaredApp is the app as a log line may name it (OPS-5, #604): itself when
+// an input declares it, and undeclaredApp otherwise. The app is everything
+// before the path's last element, so an encoder with its key pasted into the
+// URL and a stream name in the key field presents "live/KEY" as its app, and
+// only a declared app is known not to hold a credential.
+func (d *ertmpDoor) declaredApp(app string) string {
+	for _, candidate := range d.keys() {
+		if candidate.App == app {
+			return app
+		}
+	}
+	return undeclaredApp
+}
+
+// withoutDump is a handshake error as a log line may carry it (OPS-5, #604).
+// gortmplib formats a connect it cannot use with %+v — "invalid connect
+// command: &{...}" — which dumps the whole command, the tcUrl and any key in
+// it included, so the text is cut at the first brace. Every other error it
+// returns there is fixed text or I/O, and is kept whole.
+func withoutDump(err error) string {
+	text := err.Error()
+	if i := strings.IndexByte(text, '{'); i >= 0 {
+		return strings.TrimRight(text[:i], " :&")
+	}
+	return text
+}
+
 func (d *ertmpDoor) refuse(reason string) {
 	if d.report != nil {
 		d.report.DoorRefused(TransportERTMP, reason)
@@ -879,21 +920,27 @@ func (d *ertmpDoor) refuse(reason string) {
 
 // routeForKey is the stream-key comparison, and it is constant-time on purpose.
 //
-// The comparison is subtle.ConstantTimeCompare and never == or bytes.Equal. A
-// stream key is a bearer credential: whoever has it can publish to this
-// channel, and a comparison that returned early on the first differing byte
-// would let a peer on a low-latency path recover the key one byte at a time.
-// Nothing in this repository's tests can observe that — constant time is a
-// timing property and Go's testing cannot see a nanosecond on a loaded machine
-// (#65) — which is why make conventions names this file as well as
-// internal/monitor/auth.go.
+// The comparison is credentialMatches, over the two keys' SHA-256 digests, and
+// never ==, bytes.Equal or a raw subtle.ConstantTimeCompare. A stream key is a
+// bearer credential: whoever has it can publish to this channel, and a
+// comparison that returned early on the first differing byte would let a peer
+// on a low-latency path recover the key one byte at a time. No test in this
+// repository can time that — constant time is a timing property and Go's
+// testing cannot see a nanosecond on a loaded machine (#65) — which is why make
+// conventions names this function as well as internal/monitor/auth.go, and why
+// TestTheStreamKeyIsComparedOverItsDigest reads the call rather than timing it.
+//
+// The digests reduce the length oracle to SHA-256 block granularity (#612).
+// ConstantTimeCompare returns at once on inputs of different lengths, so over
+// the raw keys the time a refusal took told a peer the configured key's length
+// to the byte. Two digests are always 32 bytes, as the CMAF-Ingest door's
+// credential and the control token are compared; what is left is the hashing,
+// which takes time per 64-byte block, so a refusal's timing says at most how
+// many blocks long the configured key is.
 //
 // Every candidate is compared even after one matches, for the same reason: a
 // loop that stopped at the first match would leak the position of the matching
-// input in the door's own list. The residual the Makefile's rule states applies
-// here too and cannot be closed: a stream key is variable-length by nature, so
-// ConstantTimeCompare's own length check is a length oracle, and the only
-// answer is that a key's length is not its value.
+// input in the door's own list.
 func (d *ertmpDoor) routeForKey(app string, presented []byte) (ertmpRouteID, bool) {
 	var found ertmpRouteID
 	matched := false
@@ -901,7 +948,7 @@ func (d *ertmpDoor) routeForKey(app string, presented []byte) (ertmpRouteID, boo
 		if candidate.App != app {
 			continue
 		}
-		if subtle.ConstantTimeCompare(candidate.Key, presented) == 1 && !matched {
+		if credentialMatches(presented, candidate.Key) && !matched {
 			found = ertmpRouteID{channel: candidate.Channel, input: candidate.Input}
 			matched = true
 		}
@@ -967,10 +1014,10 @@ func awaitERTMPPublisher(ctx context.Context, b *branch, route *ertmpRoute) (ses
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case publisher := <-route.arrivals:
+		// A start that fails or panics has already hung up and released the
+		// route (newERTMPProducer).
 		producer, err := newERTMPProducer(ctx, b, route, publisher)
 		if err != nil {
-			publisher.hangUp()
-			route.router.release(route, publisher)
 			return nil, err
 		}
 		if publisher.republished {
@@ -1069,12 +1116,18 @@ func newERTMPProducer(
 	// connection and the read fails — dialSocket's rule, one transport down.
 	stop := context.AfterFunc(ctx, func() { publisher.hangUp() })
 	// A publish that fails to start returns no producer for the caller to
-	// release, so the registration is released here on every way out but the
-	// one that hands it over — a panic in bind included (#453).
+	// release, so the registration, the connection and the route's hold are all
+	// released here on every way out but the one that hands them over — a panic
+	// included (#453, #610). The branch's guard recovers a panic further up, so
+	// nothing on the caller's error path would run for one: the connection and
+	// its door slot stayed open, and under republish: "refuse" the route refused
+	// every reconnect as a republish of the dead publisher.
 	started := false
 	defer func() {
 		if !started {
 			stop()
+			publisher.hangUp()
+			route.router.release(route, publisher)
 		}
 	}()
 
@@ -1325,7 +1378,7 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 //
 // Before this existed the three call sites below returned the error and nothing
 // else. The connection was dropped correctly — the error travels bind →
-// newERTMPProducer → awaitERTMPPublisher, which hangs up and releases the route
+// newERTMPProducer, which hangs up and releases the route
 // — but publisher.refuse is the only path that moves
 // fluxpackr_ingest_refusals_total, so an operator whose encoder sent an
 // AudioSpecificConfig with no channel configuration saw the publish drop with no

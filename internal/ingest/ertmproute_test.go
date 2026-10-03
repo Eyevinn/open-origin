@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux"
@@ -174,6 +175,62 @@ func TestAPublishThatFailsToStartLeavesNoHangUpRegistered(t *testing.T) {
 					"context, want 0", err, live)
 			}
 		})
+	}
+}
+
+// A publish whose start panics hangs up and releases its route, as one whose
+// start fails does (#610). The branch's guard recovers the panic further up, so
+// awaitERTMPPublisher's error path never runs: the connection and its door slot
+// stayed open, and route.held kept the dead publisher, so under republish:
+// "refuse" every reconnect was refused as a republish until the channel
+// restarted.
+//
+// The panic is AcceptAction's on a ServerConn that was never initialised, which
+// is the first of the three places #610 names (AcceptAction, the
+// reader's Initialize, bind) and the one a test can reach without a crafted
+// stream.
+func TestAPublishWhoseStartPanicsReleasesItsConnectionAndRoute(t *testing.T) {
+	rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
+		{ID: audioTrack, Kind: demux.KindAudio},
+	})
+	go publishERTMPAudio(rig.listener.Addr(), nil)
+
+	var publisher *ertmpPublisher
+	select {
+	case publisher = <-rig.route.arrivals:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the door never routed the publish")
+	}
+	socket := publisher.conn
+	t.Cleanup(func() { _ = socket.Close() })
+	conn := &closeSignalConn{Conn: socket, closed: make(chan struct{})}
+	publisher.conn = conn
+	publisher.server = &gortmplib.ServerConn{}
+	rig.route.arrivals <- publisher
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the start did not panic, so this test is not testing a panic")
+			}
+		}()
+		_, _ = awaitERTMPPublisher(t.Context(), rig.branch, rig.route)
+	}()
+
+	select {
+	case <-conn.closed:
+	default:
+		t.Error("the publish whose start panicked left its connection open")
+	}
+	rig.router.mu.Lock()
+	held := rig.route.held
+	rig.router.mu.Unlock()
+	if held != nil {
+		t.Error("the publish whose start panicked is still the route's publisher")
+	}
+	next := &ertmpPublisher{conn: &closeSignalConn{closed: make(chan struct{})}}
+	if err := rig.router.deliver(rig.route.id, next); err != nil {
+		t.Errorf("the next publish after a start that panicked was refused: %v", err)
 	}
 }
 
