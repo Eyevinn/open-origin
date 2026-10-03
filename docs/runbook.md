@@ -1636,6 +1636,37 @@ an open SRT door on `0.0.0.0` now fails at load**: give the door a key, give eac
 one, or bind the door on `127.0.0.1`. `allowSources` is not a way out: it narrows which addresses
 may connect, and it encrypts nothing.
 
+**An edit that adds or changes a credential the node cannot read is refused, live as at a start;
+one the edit leaves alone is a warning** (#608, #641, #648). Every reference a start reads stops it
+when it cannot be read: an eRTMP `streamKeyRef`, an SRT `passphraseRef` (an input's, or the door's
+`listeners.srt.passphraseRef`; either must also be 10 to 79 bytes), the CMAF-Ingest door's
+`listeners.cmafIngest.auth.credentialRef` (which must not be empty), the control token
+`listeners.control.auth.tokenRef`, and the static TLS pair of every listener that has one (its
+`tls.cert` must be readable, its `tls.keyRef` too, and the two must match).
+
+- **The edit adds or changes the reference** — a new input or listener carrying it, a different env
+  variable, file, certificate path or `keyRef`, or an eRTMP input moving between its own
+  `streamKeyRef` and the door's `listeners.rtmp.streamKeyRef`, in either direction — and it is
+  broken: a `SIGHUP`, a control-API transaction and `POST /api/config/validate` refuse it. The
+  transaction and the dry run answer 422, and the reload logs `configuration rejected` and `keeping
+  the current configuration`.
+- **The edit leaves the reference as the running generation declares it**, and it has gone bad on
+  disk since (a key file being replaced, a certificate rotated one file at a time): the edit is
+  applied. A transaction and a reload log `a secret reference the edit left unchanged cannot be read,
+  and the next start will refuse it` at WARN with the `path`; the dry run applies nothing and logs
+  nothing, and only answers. The transaction's and the dry run's answers carry the warning under
+  `warnings`. A broken door-wide `listeners.rtmp.streamKeyRef` is one warning at that path, naming
+  every input that falls back to it. An SRT input key and an eRTMP stream key keep the value the
+  node last read successfully, so those encoders stay admitted; nothing else live reads these
+  references. A generation that drops `listeners.rtmp` while the door bound at start still serves
+  keeps the last good stream keys the same way.
+
+Every refusal and warning names the field and the reference, never the value. **The warning is a
+deadline, not a pass**: the next start reads the reference again and refuses to start, every channel
+off air, until it is readable again or removed. Fix it before the next deploy, restart or reschedule.
+Refusing every unrelated edit until then fixes nothing (the file is already broken) and blocked a
+rotation done one file at a time, which is why #648 replaced #608's rule that refused them all.
+
 **It terminates TLS, and which of three ways is a per-listener choice** (MON-8). The public origin
 and the control listener each take a `tls` block of their own, and neither inherits the other's —
 an origin terminating at a CDN while the control listener terminates its own is a normal deployment.
@@ -1964,7 +1995,9 @@ forms, answers `503` with a refusal naming the drain, and the audit line records
 in flight when the signal landed finishes first: phase 2 stops the channels only once it has, so it
 stops what that edit installed rather than having the edit start them again behind it (#573). The
 wait comes out of the same deadline, and a wait that spends it is reported as `phase=channels`.
-Send the edit to the node that replaces this one.
+A SIGHUP is refused the same way, including one that was waiting behind that edit: the node logs
+`reload refused: this node is draining` and applies nothing (#606). Send the edit to the node that
+replaces this one.
 
 **When the deadline expires, read the phase.** The overrun is a `WARN`, not a failure — the process
 still exits zero, because a busy shutdown that exited non-zero would look like a crash to every

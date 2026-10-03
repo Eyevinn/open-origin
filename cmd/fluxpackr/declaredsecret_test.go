@@ -124,13 +124,15 @@ func TestAnSRTInputKeyThatResolvesToNoKeyRefusesTheGeneration(t *testing.T) {
 	}
 }
 
-// TestAnEmptyERTMPStreamKeyIsReportedAndCostsOnlyItsInput is the eRTMP half: an
-// empty stream key can never match — the door refuses an empty presented key —
-// so it used to be installed without a word, and every publish on its input was
-// then refused as matching no stream key with nothing naming the cause. It is
-// now reported as an unreadable key is (#456): it fails the start, and a later
-// generation logs it once and still installs every other tenant's key.
-func TestAnEmptyERTMPStreamKeyIsReportedAndCostsOnlyItsInput(t *testing.T) {
+// TestAnEmptyERTMPStreamKeyIsReportedAndRefused is the eRTMP half: an empty
+// stream key can never match — the door refuses an empty presented key — so it
+// used to be installed without a word, and every publish on its input was then
+// refused as matching no stream key with nothing naming the cause. It is now
+// reported as an unreadable key is (#456): it fails the start. A later
+// generation that leaves the reference as it was is applied with a warning
+// naming the field and the reference (#648), and every tenant keeps the table
+// the node runs, the emptied one with the key it last read.
+func TestAnEmptyERTMPStreamKeyIsReported(t *testing.T) {
 	const env = "FLUXPACKR_TEST_RTMP_KEY_THAT_EMPTIES"
 	t.Setenv("FLUXPACKR_TEST_RTMP_OTHER_TENANT_KEY", "the-other-tenants-key")
 
@@ -160,17 +162,17 @@ func TestAnEmptyERTMPStreamKeyIsReportedAndCostsOnlyItsInput(t *testing.T) {
 			if err := os.Setenv(env, ""); err != nil {
 				t.Fatal(err)
 			}
-			node.applyGeneration(t, arrival)
-			log := node.log.String()
-			if reads := strings.Count(log, ertmpUnreadable); reads != 1 {
-				t.Errorf("a generation whose stream key resolves empty logged %q %d times, want once:\n%s",
-					ertmpUnreadable, reads, log)
+			said := node.warnGeneration(t, arrival)
+			for _, named := range []string{env, "channels." + app + ".inputs.hi.address.streamKeyRef"} {
+				if !strings.Contains(said, named) {
+					t.Errorf("the warning does not name %s:\n%s", named, said)
+				}
 			}
-			if !strings.Contains(log, env) {
-				t.Errorf("the line does not name the reference:\n%s", log)
+			if answer := node.publishRTMP(t, app, "the-stream-key"); answer != ertmpRouted {
+				t.Errorf("a publish with the key the node last read was %s, want %s (#648)", answer, ertmpRouted)
 			}
 			if answer := node.publishRTMP(t, app+"other", "the-other-tenants-key"); answer != ertmpRouted {
-				t.Errorf("one tenant's empty key took another's off air: its publish was %s, want %s",
+				t.Errorf("another tenant's publish was %s after the generation, want %s",
 					answer, ertmpRouted)
 			}
 		})

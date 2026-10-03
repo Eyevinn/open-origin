@@ -229,8 +229,9 @@ func newChannel(o ChannelOptions) *Channel {
 	}
 }
 
-// Start starts the channel's supervisor and returns once the first pipeline is
-// wired.
+// Start starts the channel's supervisor, returns once the first pipeline is
+// wired, and reports true. It reports false and starts nothing for a rejected
+// channel, and for one whose Stop has already run (#619).
 //
 // It waits for the wiring rather than returning immediately, for two reasons: a
 // channel reported running before its stages exist is a lie /readyz would repeat
@@ -239,17 +240,25 @@ func newChannel(o ChannelOptions) *Channel {
 //
 // ctx is the channel's lifetime. Cancelling it stops the channel exactly as Stop
 // does, minus the wait.
-func (c *Channel) Start(ctx context.Context) {
+func (c *Channel) Start(ctx context.Context) bool {
 	if c.stages == nil {
 		// A rejected channel: nothing was admitted, so nothing starts.
-		return
+		return false
 	}
 
+	c.mu.Lock()
+	if c.stopping {
+		// Stopped before it started: a Stop that landed between the hub's put
+		// and this call found the channel admitted and never started, and marked
+		// it stopped with nothing to drain (#619). Checked under the lock stop
+		// reads cancel under, so either stop sees this channel started and
+		// drains it, or this sees the stop and starts nothing.
+		c.mu.Unlock()
+		return false
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	up := make(chan struct{})
-
-	c.mu.Lock()
 	c.cancel = cancel
 	c.done = done
 	// One graceful-stop channel for the channel's whole life, not one per
@@ -267,6 +276,7 @@ func (c *Channel) Start(ctx context.Context) {
 	case <-up:
 	case <-done:
 	}
+	return true
 }
 
 // Stop asks the channel to finish what it has in flight, waits for it, bounded
@@ -321,7 +331,8 @@ func (c *Channel) stop(ctx context.Context, atBoundary bool) error {
 		return nil
 	}
 	if cancel == nil {
-		// Admitted and never started, so nothing is draining.
+		// Admitted and never started, so there is nothing to drain. stopping is
+		// already set, so a Start that comes after this starts nothing (#619).
 		c.enter(LifecycleStopped, "")
 		return nil
 	}

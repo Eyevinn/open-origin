@@ -379,8 +379,12 @@ package schema
 	// (#509, MON-10). A closed contribution VLAN wants the second: a key per
 	// input, and none on the door.
 	//
-	// It is resolved once, at bind, so a changed reference takes effect on
-	// restart (#494). The per-input keys are resolved again for every applied
+	// The door applies it once, at bind, so a changed reference takes effect on
+	// restart (#494). It is also read for every generation a reload, a
+	// transaction or a dry run brings. One that cannot be read or is outside
+	// 10 to 79 bytes refuses a generation that adds or changes it, as it would
+	// refuse a start (#608), and is a warning on one that leaves it as it was
+	// (#648). The per-input keys are resolved again for every applied
 	// generation (#450).
 	passphraseRef?: #SecretRef
 

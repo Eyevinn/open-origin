@@ -400,7 +400,7 @@ func TestAChannelAddedAfterTheBindIsPublishable(t *testing.T) {
 			},
 		}
 	})
-	keyring.resolve(next)()
+	keyring.installer(ertmpKeys(next))()
 	keys := keyring.current()
 	if len(keys) != 2 {
 		t.Fatalf("the reloaded document has %d routes, want two", len(keys))

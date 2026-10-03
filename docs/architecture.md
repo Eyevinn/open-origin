@@ -157,17 +157,17 @@ and is logged as such (`internal/output/listeners.go:23`).
    once, before any channel is built, inside the one drain deadline
    (`internal/hub/reconcile.go:364-375` `stopChannels`; #493), and the reconcile does not inherit
    the request's cancellation, so a client that goes away does not cut the drains short
-   (`internal/monitor/transaction.go:652`; #491).
+   (`internal/monitor/transaction.go:726`; #491).
 5. The same converge runs when the operator edits the file and sends SIGHUP
    (`cmd/fluxpackr/serve.go:514` `reapply`). The reload runs under the control plane's transaction
    lock, so a reload and a transaction never swap generations beside each other
-   (`internal/monitor/transaction.go:351` `Reload`; #451).
+   (`internal/monitor/transaction.go:363` `Reload`; #451).
 6. A listener is configured when it binds, and the logger and the spill tier when the node starts,
    so an edit to a field read only then — most of `listeners`, `logging` and `node` — is not
    applied. The rest of the generation is; a transaction's answer names the skipped fields under
    `takes_effect_on_restart`, and a reload and a transaction alike log them in one WARN line
    (`internal/config/restart.go:27`, `:69` `RestartRequired`; `internal/monitor/transaction.go:206`,
-   `:365`; #494, #532). `logging.level` and the preview decoder's cadence and budget are re-read
+   `:428`; #494, #532). `logging.level` and the preview decoder's cadence and budget are re-read
    for every generation (`cmd/fluxpackr/serve.go:1714` `resolveGeneration`; #532, #534).
 7. A changed `segmentDuration` restarts the channel, and its new pipeline opens a new Configuration
    on a new grid. The retired Configuration is bounded and swept on its own grid
@@ -177,7 +177,7 @@ and is logged as such (`internal/output/listeners.go:23`).
    (`internal/hls/configuration.go:104` `listable`; `docs/user-guide.md` §5; #538).
 
 Failure branch: a missing `If-Match` is a 428 and a stale one a 412 carrying the current tag
-(`internal/monitor/transaction.go:755-777`); a channel that no longer fits admission is refused with
+(`internal/monitor/transaction.go:829-851`); a channel that no longer fits admission is refused with
 `at_capacity` or `over_budget` and the rest of the node is untouched
 (`internal/hub/admission.go:54`, `:62`). Those are reason strings on a `Rejection` matched with
 `errors.As`; the `errors.Is` sentinels the previous pass could have described were removed by #242.
@@ -413,7 +413,7 @@ One OS process. Every unit below is a goroutine or goroutine group inside it; ev
 
 | Runtime unit | Runs | Invoked by | Concurrency | Talks to | Sync/async | Timeout | On failure |
 |---|---|---|---|---|---|---|---|
-| signal loop | `supervise` in `cmd/fluxpackr/serve.go:482` | SIGHUP, SIGTERM, SIGINT | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:509-515`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:504`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:69`, `internal/monitor/transaction.go:366`, #494, #532) |
+| signal loop | `supervise` in `cmd/fluxpackr/serve.go:482` | SIGHUP, SIGTERM, SIGINT | main goroutine; a reload holds the control plane's transaction lock, so it never runs beside a control transaction (`serve.go:509-515`, #451) | config loader, hub reconcile, listeners drain | sync | drain 30s (`defaults.cue:54`) | SIGHUP with an invalid document leaves the running generation untouched (`serve.go:504`); a changed `listeners`, `logging` or `node` field that only a restart applies is left out, the rest is applied, and one WARN names it as taking effect on restart (`internal/config/restart.go:69`, `internal/monitor/transaction.go:428`, #494, #532) |
 | public delivery server | `internal/output/listeners.go`, routes in `origin.go:268` | HTTP from players and CDN on `:8081` (`defaults.cue:15-16`) | one goroutine per connection | store, timeline, renderers, slate regeneration | sync request/response, chunked body while a segment grows | readHeader 10s, read 30s, write 0s (unbounded, streaming), idle 120s (`defaults.cue:18-23`) | drained first on shutdown; 404 for unknown channel; 503 counted by A20 |
 | control server | `internal/output/listeners.go`, routes in `internal/monitor/handler.go:284-308` | HTTP from operators and Prometheus on `:8080` (`defaults.cue:44-45`) | one goroutine per connection | config store, hub, health, preview, timeline | sync | readHeader 10s, read 30s, write 30s, idle 120s (`defaults.cue:49-52`) | bearer required off loopback, else startup refusal (`internal/monitor/auth.go`); drained last, outliving delivery and the channels |
 | SRT contribution door | `internal/ingest/srt.go:1063`, bound before the pair (`cmd/fluxpackr/serve.go:257-264`) | an SRT caller connecting, routed by `streamid`, which on a listener input must be the input's own `<channel>/<input>` (`input.cue:130-140`, #505) | one goroutine per connection | the per-input demux session | async | peer-idle 5s (`listeners.cue:425`), 30s without a payload (`:416`), TSBPD latency 120ms (`:408`) | closed, never drained; a door that dies is logged and left dead, delivery is untouched (`cmd/fluxpackr/serve.go:277-281`); a second caller for a route already held is refused and the incumbent keeps it (`internal/ingest/srt.go:132-139`, #347) |

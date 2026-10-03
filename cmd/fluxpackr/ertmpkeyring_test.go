@@ -30,18 +30,22 @@ import (
 // read per generation.
 const ertmpPublishes = 5
 
-// ertmpUnreadable is the line a stream key that cannot be read logs, and it is
-// logged once per resolution that met it. A reference whose file has gone
-// therefore counts the node's reads of it.
+// ertmpUnreadable is the line the keyring logs when it installs a generation
+// with a stream key it could not read. Since #608 that happens only on a
+// generation without an RTMP door, while the door bound at start still runs:
+// one with a door is refused before anything is installed. Before #456 every
+// publish logged it, so a count of it here is a count of reads made outside a
+// generation, and it must stay zero.
 const ertmpUnreadable = "an rtmp stream key could not be read"
 
 // TestAnERTMPPublishReadsNoStreamKeyReference is the per-publish I/O and the
-// log flood. The key file is removed once the node has started, so every read
-// of it from then on fails and logs one line. Publishes read nothing: they are
-// routed by the table the starting generation resolved, and log no failure. A
-// generation applied by either path then reads it once, logs once, and costs
-// only its own input — another tenant's key, which resolves, still routes — and
-// the generation is applied rather than refused.
+// log flood. The key file is removed once the node has started. Publishes read
+// nothing: they are routed by the table the starting generation resolved, and
+// log no failure. A generation by either path then reads it and cannot. The
+// edit left the reference as it was, so the generation is applied with a
+// warning that the next start will refuse it (#648), and the node keeps the key
+// it last read: the table still routes both tenants, the first with the key the
+// start resolved.
 func TestAnERTMPPublishReadsNoStreamKeyReference(t *testing.T) {
 	t.Setenv("FLUXPACKR_TEST_RTMP_OTHER_TENANT_KEY", "the-other-tenants-key")
 	for _, arrival := range generationArrivals {
@@ -72,24 +76,28 @@ func TestAnERTMPPublishReadsNoStreamKeyReference(t *testing.T) {
 				}
 			}
 
-			node.applyGeneration(t, arrival)
+			said := node.warnGeneration(t, arrival)
+			if !strings.Contains(said, keyFile) {
+				t.Errorf("the warning does not name the reference that could not be read:\n%s", said)
+			}
 			for range ertmpPublishes {
-				if answer := node.publishRTMP(t, app, "the-stream-key"); answer != ertmpUnknownKey {
-					t.Errorf("a publish after a generation that could not read its key was %s, want %s",
-						answer, ertmpUnknownKey)
+				if answer := node.publishRTMP(t, app, "the-stream-key"); answer != ertmpRouted {
+					t.Errorf("a publish with the key the node last read was %s after a generation that could "+
+						"not read it, want %s: the node did not keep the last good key (#648)", answer, ertmpRouted)
 				}
 			}
-			if reads := strings.Count(node.log.String(), ertmpUnreadable); reads != 1 {
-				t.Errorf("one generation and %d publishes logged the unreadable key %d times, want once:\n%s",
-					ertmpPublishes, reads, node.log)
+			if reads := strings.Count(node.log.String(), ertmpUnreadable); reads != 0 {
+				t.Errorf("a generation and %d publishes logged the unreadable key %d times through the "+
+					"no-door path, want none:\n%s", ertmpPublishes, reads, node.log)
 			}
 			if answer := node.publishRTMP(t, app+"other", "the-other-tenants-key"); answer != ertmpRouted {
-				t.Errorf("one tenant's unreadable key took another's off air: its publish was %s, want %s",
+				t.Errorf("another tenant's publish was %s after the generation, want %s",
 					answer, ertmpRouted)
 			}
-			if strings.Contains(node.log.String(), "the-stream-key") ||
-				strings.Contains(node.log.String(), "the-other-tenants-key") {
-				t.Errorf("a stream key is in the node's log (OPS-5):\n%s", node.log)
+			for _, text := range []string{node.log.String(), said} {
+				if strings.Contains(text, "the-stream-key") || strings.Contains(text, "the-other-tenants-key") {
+					t.Errorf("a stream key is in the node's log or its answer (OPS-5):\n%s", text)
+				}
 			}
 		})
 	}

@@ -97,8 +97,14 @@ type Options struct {
 	// each of the two is its own. A dry run, and a transaction refused before
 	// its swap, call neither, so nothing is installed.
 	//
+	// warnings are what it accepted but has to say: a #SecretRef the edit left
+	// unchanged that cannot be read any more, which the next start will refuse
+	// (#648). They do not refuse anything. A transaction and the dry run answer
+	// them as warnings, in Errors' shape and never with a value, and a
+	// transaction logs them at WARN once it has committed.
+	//
 	// Nil is a node with nothing to resolve.
-	Resolve func(*config.Config) (install, settle func(), err error)
+	Resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, err error)
 
 	// Channels is the running channel set, read and never mutated.
 	Channels ChannelStates
@@ -519,6 +525,13 @@ type validateResponse struct {
 	GenerationWouldBe uint64 `json:"generation_would_be,omitempty"`
 
 	Errors []config.FieldError `json:"errors,omitempty"`
+
+	// Warnings are what a valid document would be applied with but has to
+	// say, in Errors' shape and never with a value: a #SecretRef the document
+	// leaves as the running generation declares it that cannot be read any
+	// more, which the next start will refuse (#648). They are TransactionResult's
+	// warnings, from the same resolve.
+	Warnings []config.FieldError `json:"warnings,omitempty"`
 }
 
 func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) {
@@ -538,12 +551,14 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 	// valid here (#450). One chain and one code path mean one set of error
 	// messages: what an operator sees here is what the PUT would answer.
 	candidate, err := config.Load(h.transactions.candidateSources(document)...)
+	var warnings []config.FieldError
 	if err == nil && h.transactions.resolve != nil {
-		if _, _, err = h.transactions.resolve(candidate); err != nil {
-			h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{
-				Valid:  false,
-				Errors: []config.FieldError{{Msg: err.Error()}},
-			})
+		if _, _, warnings, err = h.transactions.resolve(candidate); err != nil {
+			errs := []config.FieldError{{Msg: err.Error()}}
+			if invalid := (*config.Error)(nil); errors.As(err, &invalid) {
+				errs = invalid.Fields // fields, as a transaction answers them (#615)
+			}
+			h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{Valid: false, Errors: errs})
 			return
 		}
 	}
@@ -566,6 +581,7 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 	h.writeJSON(w, http.StatusOK, validateResponse{
 		Valid:             true,
 		GenerationWouldBe: h.store.Generation() + 1,
+		Warnings:          warnings,
 	})
 }
 

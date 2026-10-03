@@ -30,7 +30,10 @@
 // an ordering property rather than rollback machinery. The dry run, POST
 // /api/config/validate, is that same config.Load and the same resolution of
 // what the document names outside itself (Options.Resolve), with none of the
-// rest, so an operator's errors and the log's errors cannot disagree.
+// rest, so an operator's errors and the log's errors cannot disagree. Both
+// answers carry warnings beside errors, in the same shape, for what that
+// resolution accepted but has to say: a #SecretRef the document leaves as the
+// running generation declares it that cannot be read any more (#648).
 //
 // Which file that is, this package never decides. The composition root resolves
 // it at startup and re-opens it on every reload it accepts, handing back the

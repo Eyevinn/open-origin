@@ -326,8 +326,18 @@ edit applies. `drainTimeout` and `listeners.rtmp.streamKeyRef` are the two that 
 logger and the spill tier are built once, at start, so `logging.handler`, `logging.utc`,
 `node.segdir` and `node.segdirQuota` wait for a restart too. The node logs a WARN naming each such
 field as "takes effect on restart", and a transaction's answer lists them under
-`takes_effect_on_restart`. `logging.level` applies on reload, and so do `node.role`,
-`node.maxChannels` and `node.maxUnits`, against which every reload re-admits the channels.
+`takes_effect_on_restart`. Two things refuse the edit instead, so the node keeps what it runs.
+The first is a secret reference the edit adds or changes that a start would refuse: an SRT
+`passphraseRef`, the door's or an input's, that cannot be read or is outside 10 to 79 bytes; an
+eRTMP stream key, the control `tokenRef` or a CMAF-Ingest `credentialRef` that cannot be read or is
+empty; or a static TLS pair whose `tls.cert` or `tls.keyRef` cannot be read or that does not match
+(#608, #641). A reference the edit leaves as the running generation declares it does not refuse the
+edit even when it has gone bad on disk since: the edit is applied, and the node logs a WARN and
+answers with a warning that the next start will refuse it, keeping the SRT input or eRTMP key it
+last read (#648). The second is a udp or rtp input on the port the running SRT door is still bound
+to after an edit moved `listeners.srt.port` (#615). `logging.level` applies on reload, and so do
+`node.role`, `node.maxChannels` and `node.maxUnits`, against which every reload re-admits the
+channels.
 `preview.cadence`, `preview.deadline` and `preview.maxPixels` apply on reload too, from the next
 `/preview.jpg` decode; one already running finishes under the bounds it started with.
 `node.restart` reaches each channel a reload starts or restarts, and not one it leaves running
@@ -384,7 +394,7 @@ whose peer rejects it logs the reason by name and counts it; the runbook's § 7 
 |---|---|---|
 | `mode` on the input | — | `"listener"` binds `listeners.srt` and routes by `streamid`, matched exactly; `"caller"` dials a peer from this node |
 | `streamid` | — | on a listener input, the input's own `<channel>/<input>` (or the same route as the access-control resource, `#!::r=<channel>/<input>`), because that is what the door routes by: the loader refuses any other value and names the one expected. The door splits the route at its one `/`, so a listener input whose name, or whose channel's, contains a `/` is refused for its name. On a caller it is whatever the peer it dials expects, free text |
-| `passphraseRef` | none | the admission rule the protocol actually has — refusing a connection and encrypting it are the same act — so a door with none admits unencrypted connections. The loader accepts a door with none only where its `host` is a loopback address or `localhost`, or where every listener-mode input declares a `passphraseRef` of its own; any other door without one is refused at load, naming `listeners.srt.passphraseRef` — the CMAF-Ingest door's rule for `"none"`, on the same loopback test. A declared one must resolve to 10 to 79 bytes, the SRT spec's range: an empty or out-of-range value fails the start, and refuses a reload or transaction that adds it |
+| `passphraseRef` | none | the admission rule the protocol actually has — refusing a connection and encrypting it are the same act — so a door with none admits unencrypted connections. The loader accepts a door with none only where its `host` is a loopback address or `localhost`, or where every listener-mode input declares a `passphraseRef` of its own; any other door without one is refused at load, naming `listeners.srt.passphraseRef` — the CMAF-Ingest door's rule for `"none"`, on the same loopback test. A declared one must resolve to 10 to 79 bytes, the SRT spec's range: an empty or out-of-range value fails the start, and refuses a reload or transaction that adds or changes it; one an edit leaves as it was is a warning (#648) |
 | `listeners.srt.latency`, `address.latency` | `120ms` | the TSBPD delay, the one number an SRT deployment is actually tuned by: `listeners.srt.latency` for everything arriving at the door, the input's own `address.latency` for a caller dialling out. A listener-mode input has no latency of its own, so the loader refuses one written there. The default is about four times a typical contribution RTT; raise it for a long or lossy path and pay that much more latency to air. The handshake uses the larger of the two ends' values, so check the value it agreed on: it is logged once per connection, shown as `srt_latency_ms` on the input in `/api/streams`, and exported as `fluxpackr_ingest_srt_latency_seconds` |
 | `allowSources` on a listener input | none | exact addresses; no prefixes. Each entry is an IP address, with or without a port (IPv6 bracketed or not), and a CIDR prefix or a host name is refused at load, naming the entry. Compared as a parsed address against the peer's before the connection is admitted, so `2001:DB8::1` matches a peer at `[2001:db8::1]:5000` and `::ffff:10.0.0.1` one at `10.0.0.1`. A caller accepts nothing, so the loader refuses `allowSources` on one. On a multicast UDP or RTP group the same field is a source-specific join, and each entry there is an address with no port |
 | a second caller on a `streamid` | — | refused and counted under `reason="republish"`: SRT has no `republish` choice, so the incumbent keeps the input until its connection ends, and an encoder restarted without closing its old connection is refused until `idleTimeout` ends that one |
@@ -399,7 +409,7 @@ ms alternately, so the grid rate is fitted over a window rather than read off tw
 
 | Field | Default | What it decides |
 |---|---|---|
-| `streamKeyRef` | — | an input may leave out its own when `listeners.rtmp.streamKeyRef` sets one key for the whole door; an input with neither is refused at load. A key that resolves empty is reported as an unreadable one is: it fails the start, and a later generation logs it and installs the other inputs' keys |
+| `streamKeyRef` | — | an input may leave out its own when `listeners.rtmp.streamKeyRef` sets one key for the whole door; an input with neither is refused at load. A key that resolves empty is reported as an unreadable one is: it fails the start, and a reload, a transaction or a dry run that adds or changes it is refused with the field and the reference named (#608); one the edit leaves as it was is a warning, and the node keeps the key it last read (#648) |
 | `republish` on the input | `"refuse"` | a second publisher with the same key is refused, so a stolen key cannot take a live channel off air; `"replace"` hands the channel to the newcomer, for switching encoders by hand |
 | `listeners.rtmp.idleTimeout` | `5s` | a publisher that stops sending without disconnecting — an encoder wedged on a full disk, a stalled capture card — is let go after this, re-armed on every message the node reads; that is what turns a frozen encoder into a reported loss and gives the connection slot back. Set it to `0s` to switch the clock off, and raise it on an uplink that stalls for seconds at a time. It is this door's read deadline, so `readTimeout` must stay `"0s"` and any other value is refused |
 | `listeners.rtmp.readHeaderTimeout` | `10s` | bounds connect, publish and the routing decision together |
@@ -1018,7 +1028,10 @@ the `ETag` off `GET /api/config`, send it back, and the node either applies the 
 refuses it entirely: a document that does not validate reaches neither the file nor the running
 channels, and the response body is the per-channel plan — which channels restart, which update, and
 which were not touched. A stale `If-Match` is a 412 carrying the current tag, so an operator who
-lost a race retries rather than overwrites.
+lost a race retries rather than overwrites. An applied answer, and the dry run's, may also carry
+`warnings`, in the same shape as a refusal's `errors` — a field's path and a message, never a value.
+Today they name a secret reference the edit left unchanged that cannot be read any more, which the
+next start will refuse (#648).
 
 **Which file gets written.** A node's configuration is a precedence chain — built-in defaults, then
 whatever files and flags you gave it — and a transaction has to write exactly one of them. The rule

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"sync"
 
 	"github.com/Eyevinn/fluxpackr/internal/config"
@@ -420,26 +419,11 @@ func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
 		return nil, nil, fmt.Errorf("output: the %s listener asks for tls mode %q, which this build does not terminate",
 			name, cfg.Mode)
 	}
-	if cfg.KeyRef == nil {
-		return nil, nil, fmt.Errorf("output: the %s listener asks for static tls with no key reference", name)
-	}
-
-	certPEM, err := os.ReadFile(cfg.Cert)
+	// Read once, here, at bind — never per connection — by the function a
+	// running node checks every later generation's pair with (#641).
+	pair, err := StaticKeyPair("listeners."+name+".tls", cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("output: reading the %s listener's certificate: %w", name, err)
-	}
-	// Read once, here, at bind — never per connection. ResolveSecret trims a
-	// file's trailing whitespace, which a PEM decode ignores anyway.
-	keyPEM, err := config.ResolveSecret(*cfg.KeyRef)
-	if err != nil {
-		return nil, nil, fmt.Errorf("output: reading the %s listener's private key: %w", name, err)
-	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		// x509KeyPair's errors describe the shape of the input and never quote
-		// it, and the reference is named rather than the key (OPS-5, DRM-8).
-		return nil, nil, fmt.Errorf("output: the %s listener's certificate %s and key %s are not a pair: %w",
-			name, cfg.Cert, cfg.KeyRef, err)
+		return nil, nil, fmt.Errorf("output: the %s listener: %w", name, err)
 	}
 	// A static pair expires too, and the deployment that renews it is not this
 	// process — which is exactly why the gauge is worth exporting here: A24

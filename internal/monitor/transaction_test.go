@@ -1446,6 +1446,34 @@ func TestADrainingNodeRefusesEveryTransactionAndStillAnswersTheDryRun(t *testing
 	}
 }
 
+// TestADrainingNodeRefusesAReload is #606, the reload's half of the guard above.
+// A reload that takes the transaction lock once the drain has begun — one queued
+// behind a transaction when SIGTERM landed — is refused as a transaction is:
+// its body never runs, so nothing is loaded, swapped or reconciled, and the
+// refusal is a WARN, the signal path having no caller to answer.
+func TestADrainingNodeRefusesAReload(t *testing.T) {
+	node := newMutableNode(t, operatorDocument)
+	plane := node.plane(t)
+	var ran int
+	reload := func(func(*config.Document, error)) { ran++ }
+
+	plane.Reload(reload)
+	if ran != 1 {
+		t.Fatalf("a reload on a node that is not draining ran %d times, want once", ran)
+	}
+	node.options.Readiness.BeginDrain()
+	plane.Reload(reload)
+	if ran != 1 {
+		t.Errorf("a reload on a draining node ran: the drain stops the channels it would rebuild (#606)")
+	}
+	if !strings.Contains(node.log.String(), "reload refused: "+drainingRefusal) {
+		t.Errorf("the refused reload logged no refusal:\n%s", node.log)
+	}
+	if _, generation := node.store.Current(); generation != 1 {
+		t.Errorf("a refused reload moved the generation to %d", generation)
+	}
+}
+
 // TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline is the bound on #573's
 // second guard (#577). The drain stops the channels under the transaction lock,
 // and a holder can be stuck short of the reconcile the deadline cuts — a reload

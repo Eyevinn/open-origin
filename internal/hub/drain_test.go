@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -290,5 +292,51 @@ func TestAReconcileAfterStopStartsNothing(t *testing.T) {
 				t.Fatal("the reconcile emitted no plan line, so the hub was never stopped beside it")
 			}
 		})
+	}
+}
+
+// TestAStopBetweenInstallAndStartStartsNothing is #619. put and Channel.Start
+// are not under one lock, so a Stop can land between them — reachable when
+// Quiesce gave up waiting for the transaction lock and stop runs beside an
+// install. That Stop finds the channel never started and marks it stopped, and
+// Start used to run its supervisor anyway: the pipeline ran past the drain until
+// serve's deferred stop. A channel is either in the set Stop drains or never
+// started, so a Start after the channel's Stop starts nothing, and nothing logs
+// it as started.
+func TestAStopBetweenInstallAndStartStartsNothing(t *testing.T) {
+	var built atomic.Int32
+	var logged bytes.Buffer
+	channels := New(Options{
+		Stages: func(o StageOptions) (Source, Sink) {
+			built.Add(1)
+			return NullStages(o)
+		},
+		Config: mustLoad(t, `channels: "ch-a": heartbeatInterval: "1h"`),
+		Clock:  scriptedClock(),
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	stopped := false
+	channels.betweenPutAndStart = func() {
+		stopHub(t, channels)
+		stopped = true
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	channels.Start(ctx)
+
+	if !stopped {
+		t.Fatal("the hook between put and Start never ran, so nothing was stopped there")
+	}
+	if n := built.Load(); n != 0 {
+		t.Errorf("the channel built its pipeline %d time(s) after Stop had drained it (#619)", n)
+	}
+	for _, state := range channels.Snapshot() {
+		if state.Lifecycle != LifecycleStopped {
+			t.Errorf("after a Stop between install and Start, %s is %s; want stopped (#619)",
+				state.ID, state.Lifecycle)
+		}
+	}
+	if strings.Contains(logged.String(), "channel started") {
+		t.Errorf("a channel that never started was logged as started (#619):\n%s", logged.String())
 	}
 }

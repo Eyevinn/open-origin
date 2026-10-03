@@ -211,6 +211,13 @@ type TransactionResult struct {
 	// credential the operator has just pasted (OPS-5, internal/config/render.go).
 	Errors []config.FieldError `json:"errors,omitempty"`
 
+	// Warnings are what a committed transaction was applied with but has to
+	// say, in Errors' shape and never with a value: a #SecretRef the edit left
+	// as the running generation declared it that cannot be read any more, which
+	// the next start will refuse (#648, Options.Resolve). The node logs each at
+	// WARN too. A refused transaction has none.
+	Warnings []config.FieldError `json:"warnings,omitempty"`
+
 	// Refusal is the one-sentence reason for a refusal that has no field to
 	// point at: a missing precondition, a stale one, a file edited out of band,
 	// a node with nothing it may write.
@@ -246,11 +253,11 @@ type Transactions struct {
 
 	store     *config.Store
 	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
-	resolve   func(*config.Config) (install, settle func(), err error)
+	resolve   func(*config.Config) (install, settle func(), warnings []config.FieldError, err error)
 	logger    *slog.Logger
 
-	// readiness is the node's drain flag, read under mu by Apply (#573). Nil is
-	// a fixture with no drain.
+	// readiness is the node's drain flag, read under mu by Apply (#573) and by
+	// Reload (#606). Nil is a fixture with no drain.
 	readiness *Readiness
 
 	// bound is the generation this node's listeners were bound from: the one
@@ -353,14 +360,44 @@ func newTransactions(o Options) *Transactions {
 //
 // A reload that moved the generation ends with the restart warning a
 // transaction logs (#494), which is why the store is read on either side of it.
+//
+// A draining node runs no reload, for Apply's reason and checked the way Apply
+// checks it: first, and under the mutex (#606). A SIGHUP queued behind a
+// transaction when SIGTERM landed takes this mutex before the drain's Quiesce
+// does, and a reload that ran then rebuilt channels the drain was about to stop
+// and spent the drain's deadline converging on them. The signal path has no
+// caller to answer, so the refusal is a log line.
 func (t *Transactions) Reload(reload func(adopt func(*config.Document, error))) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	_, before := t.store.Current()
+	if t.draining() {
+		t.logger.Warn("reload refused: "+drainingRefusal, "generation", before)
+		return
+	}
 	reload(t.install)
 	if next, generation := t.store.Current(); generation != before {
 		t.restartRequired(context.Background(), next, generation)
 	}
+}
+
+// UnreadableUnchangedSecret is the WARN line a warning from Options.Resolve is
+// logged under, by a committed transaction here and by the composition root's
+// reload, so the two paths say it in one sentence (#648).
+const UnreadableUnchangedSecret = "a secret reference the edit left unchanged cannot be read, and the next " +
+	"start will refuse it"
+
+// drainingRefusal is what a draining node says to a configuration change: in a
+// transaction's 503 and in a refused reload's log line, one sentence so the two
+// cannot drift into two vocabularies (#573, #606).
+const drainingRefusal = "this node is draining and takes no configuration change on its way out"
+
+// draining is the check Apply and Reload begin with, one expression so the two
+// cannot disagree about what a drain is. The caller holds mu: read under it, the
+// flag and the drain's Quiesce leave no gap (#573). A nil readiness is a fixture
+// with no drain.
+func (t *Transactions) draining() bool {
+	return t.readiness != nil && !t.readiness.Ready()
 }
 
 // Quiesce runs stop under the mutex a transaction holds, so a transaction or a
@@ -374,9 +411,9 @@ func (t *Transactions) Reload(reload func(adopt func(*config.Document, error))) 
 // the mutex. That costs nothing #573 needs: Hub.Stop closes the hub, so what
 // such a holder reconciles afterwards installs nothing.
 //
-// It does not keep the mutex: a transaction that arrives after it is refused by
-// Apply's drain check, and one held waiting here would hold the control
-// listener's drain open with it.
+// It does not keep the mutex: a transaction or a reload that takes it after it
+// is refused by the drain check Apply and Reload begin with, and one held
+// waiting here would hold the control listener's drain open with it.
 func (t *Transactions) Quiesce(ctx context.Context, stop func()) {
 	locked := make(chan struct{})
 	go func() {
@@ -557,10 +594,9 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// (#573). Read under the mutex, the flag and the drain's Quiesce leave no
 	// gap: a transaction holding it when the drain begins finishes before the
 	// channels stop, and one that takes it after the drain began is refused here.
-	if t.readiness != nil && !t.readiness.Ready() {
+	if t.draining() {
 		result.Status = http.StatusServiceUnavailable
-		result.Refusal = "this node is draining and takes no configuration change on its way out; " +
-			"send the change to a node that is not shutting down"
+		result.Refusal = drainingRefusal + "; send the change to a node that is not shutting down"
 		return result
 	}
 	if status, refusal := checkIfMatch(req.IfMatch, result.ETag, generation); status != 0 {
@@ -652,10 +688,17 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// refusal can still leave the node as it was (Options.Resolve, #450). The
 	// error names a reference and never its value (config.ResolveSecret).
 	install, settle := func() {}, func() {}
+	var warnings []config.FieldError
 	if t.resolve != nil {
-		if install, settle, err = t.resolve(next); err != nil {
+		if install, settle, warnings, err = t.resolve(next); err != nil {
 			result.Status = http.StatusUnprocessableEntity
-			result.Refusal = err.Error()
+			// A refusal that points at fields says so in the fields, as Load's
+			// does (#615); any other is one sentence.
+			if invalid := (*config.Error)(nil); errors.As(err, &invalid) {
+				result.Errors = invalid.Fields
+			} else {
+				result.Refusal = err.Error()
+			}
 			return result
 		}
 	}
@@ -697,6 +740,11 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// itself (cmd/fluxpackr's reconcileGeneration), so the answer may outlive
 	// the client, which is harmless.
 	result.Generation = t.store.Swap(next)
+	result.Warnings = warnings
+	for _, warning := range warnings {
+		t.logger.WarnContext(ctx, UnreadableUnchangedSecret,
+			"path", warning.Path, "problem", warning.Msg, "generation", result.Generation)
+	}
 	result.TakesEffectOnRestart = t.restartRequired(ctx, next, result.Generation)
 	install()
 	result.ETag = next.ETag(result.Generation)

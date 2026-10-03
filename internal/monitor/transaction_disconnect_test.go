@@ -98,8 +98,8 @@ func TestAClientThatGoesAwayDoesNotCutTheDrainShort(t *testing.T) {
 			defer cancel()
 			return channels.Reconcile(ctx, next)
 		},
-		Resolve: func(*config.Config) (install, settle func(), err error) {
-			return func() {}, func() { settled <- drained.Load() }, nil
+		Resolve: func(*config.Config) (install, settle func(), warnings []config.FieldError, err error) {
+			return func() {}, func() { settled <- drained.Load() }, nil, nil
 		},
 	})
 

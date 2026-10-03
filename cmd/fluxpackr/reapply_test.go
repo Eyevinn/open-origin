@@ -377,7 +377,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		burst = ingest.NewBurst(ingestBurst(cfg))
 	}
 	var door *ingest.SRTDoor
-	var resolve func(*config.Config) (install, settle func(), err error)
+	var resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, err error)
 	var srtKeys *srtKeyring
 	if rig.srt {
 		previous := ingest.InstallSRT(nil)
@@ -421,7 +421,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		previewer = newPreviewer(previews, previewClock, cfg.Preview)
 	}
 	if rig.srt || rig.rtmp || rig.burst || rig.logger || rig.preview {
-		resolve = resolveGeneration(srtKeys, rtmpKeys, burst, level, previewer)
+		resolve = resolveGeneration(srtKeys, rtmpKeys, burst, level, previewer, configs)
 	}
 
 	document, refusal := config.OpenDocument(sources...)
@@ -443,10 +443,8 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		Clock:     clock,
 		Logger:    logger,
 		Auth:      auth,
-		Reconcile: func(ctx context.Context, next *config.Config) []hub.ReconcileStep {
-			return reconcileGeneration(ctx, shutdown, channels, logger, next, configs.Generation())
-		},
-		Resolve: resolve,
+		Reconcile: controlReconcile(shutdown, channels, logger, cfg.Node, configs),
+		Resolve:   resolve,
 	})
 
 	return &reapplyNode{
@@ -458,6 +456,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 			control:   control,
 			readiness: readiness,
 			channels:  channels,
+			node:      cfg.Node,
 			resolve:   resolve,
 			shutdown:  shutdown,
 		},

@@ -87,6 +87,10 @@ type Hub struct {
 	// started by a reapply has to outlive the reapply, and a caller holding two
 	// contexts to hand back would be able to get that wrong.
 	lifetime context.Context
+
+	// betweenPutAndStart runs between put and Channel.Start, and is nil outside
+	// the test that puts a Stop there (#619).
+	betweenPutAndStart func()
 }
 
 // New builds a hub over a configuration snapshot. No channel exists until Start:
@@ -202,7 +206,13 @@ func (h *Hub) installChannel(
 		h.logger.Warn("channel not started: the node has stopped its channels for the drain", "channel", id)
 		return
 	}
-	channel.Start(ctx)
+	if h.betweenPutAndStart != nil {
+		h.betweenPutAndStart()
+	}
+	if !channel.Start(ctx) {
+		h.logger.Warn("channel not started: it was stopped for the drain before it started", "channel", id)
+		return
+	}
 	h.logger.Info("channel started",
 		"channel", id, "config_hash", channel.State().ConfigHash)
 }
@@ -223,7 +233,10 @@ func (h *Hub) describeInputs(chCfg config.ChannelConfig) []InputDescription {
 //
 // It installs nothing on a hub Stop has closed, and says so by returning false,
 // under the same lock Stop closes it under: so a channel is either in the set
-// Stop drains or never started (#573).
+// Stop drains or never started (#573). A Stop that lands after put and before
+// installChannel's Start finds the channel admitted and never started, marks it
+// stopped with nothing to drain, and Start then starts nothing (Channel.Start,
+// #619).
 func (h *Hub) put(id api.ChannelID, channel *Channel) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

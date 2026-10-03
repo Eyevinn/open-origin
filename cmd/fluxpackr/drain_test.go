@@ -429,6 +429,120 @@ func TestADrainStopsTheChannelsAfterATransactionInFlight(t *testing.T) {
 	}
 }
 
+// TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins is #606. A
+// transaction is refused once readiness has failed (#573), but a reload was not:
+// a SIGHUP queued on the transaction lock behind a PUT's reconcile when SIGTERM
+// landed took the lock before the drain's Quiesce did, then loaded, swapped and
+// reconciled — a new generation and a new channel, mid-drain. It is refused the
+// way a transaction is, with a log line in place of the 503, and starts nothing.
+func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T) {
+	paused, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
+	var held atomic.Bool
+	// What the log said each time channel b stopped. The last is the drain's
+	// stop, and the reload's refusal is in the log by then only if the reload
+	// took the lock before the drain's Quiesce did: the order #606 is about.
+	var log atomic.Pointer[lockedLog]
+	var refusedBeforeTheStop atomic.Bool
+	node := newReapplyNode(t, reapplyRig{
+		document: reapplyDocument + fmt.Sprintf(drainChannel, "5s"),
+		trace: func(event hub.TraceEvent) {
+			if event.Kind == "reconcile" && held.CompareAndSwap(false, true) {
+				close(paused)
+				<-release
+			}
+			if logged := log.Load(); logged != nil && event.Kind == "lifecycle" && event.Channel == "b" &&
+				strings.HasPrefix(event.Detail, string(hub.LifecycleStopped)) {
+				refusedBeforeTheStop.Store(strings.Contains(logged.String(), "reload refused"))
+			}
+		},
+	})
+	log.Store(node.log)
+	bindForDrain(t, node)
+
+	request := node.request(t, http.MethodPut, "/api/config/channels/b",
+		`{heartbeatInterval: "1h", window: "60s", segmentDuration: "4s"}`)
+	response := httptest.NewRecorder()
+	committed := make(chan struct{})
+	go func() {
+		defer close(committed)
+		node.control.ServeHTTP(response, request)
+	}()
+	select {
+	case <-paused:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the transaction never reached its reconcile:\n%s", node.log)
+	}
+
+	// The PUT has written the file; the operator then adds a channel by hand
+	// and sends SIGHUP, which queues on the lock the PUT holds.
+	edited := string(node.file(t)) + "\nchannels: c: {heartbeatInterval: \"1h\", window: \"60s\"}\n"
+	if err := os.WriteFile(node.path, []byte(edited), 0o600); err != nil {
+		t.Fatalf("adding channel c by hand: %v", err)
+	}
+	reloaded := make(chan struct{})
+	go func() {
+		defer close(reloaded)
+		node.supervision.reapply()
+	}()
+	// Long enough for the reload to be waiting on the lock before the drain's
+	// Quiesce is, which is the order the defect needs. It is a sleep because the
+	// product has no observable for "a goroutine is blocked on this mutex", and
+	// adding one for a test would put a seam on the transaction lock. So the order
+	// is checked after the fact instead (refusedBeforeTheStop, below): a machine
+	// too loaded to queue the reload first fails this test as not having
+	// reproduced #606, rather than passing without it.
+	time.Sleep(250 * time.Millisecond)
+
+	drained := make(chan error, 1)
+	go func() { drained <- node.supervision.drain() }()
+	for deadline := time.Now().Add(10 * time.Second); node.supervision.readiness.Ready(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			finish()
+			t.Fatalf("readiness had not failed 10s after the drain began:\n%s", node.log)
+		}
+	}
+	finish()
+	<-committed
+	select {
+	case <-reloaded:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the reload never returned:\n%s", node.log)
+	}
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Errorf("drain: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the drain never finished:\n%s", node.log)
+	}
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("the transaction in flight when the drain began = %d, want %d: %s",
+			response.Code, http.StatusOK, response.Body)
+	}
+	logged := node.log.String()
+	if strings.Contains(logged, "configuration applied") {
+		t.Errorf("a reload applied a generation after the drain began (#606):\n%s", logged)
+	}
+	if !strings.Contains(logged, "reload refused: this node is draining") {
+		t.Errorf("the refused reload logged no refusal (#606):\n%s", logged)
+	} else if !refusedBeforeTheStop.Load() {
+		t.Errorf("the drain stopped channel b before the reload was refused: the reload was not queued on the "+
+			"lock ahead of the drain's Quiesce, so this run did not reproduce #606's order:\n%s", logged)
+	}
+	if _, generation := node.configs.Current(); generation != 2 {
+		t.Errorf("after the drain the node is at generation %d, want 2: the PUT's, and no reload's", generation)
+	}
+	for _, state := range node.channels.Snapshot() {
+		if state.ID == "c" {
+			t.Errorf("the hub has channel c (%s): a reload refused by the drain started it (#606)", state.Lifecycle)
+		}
+	}
+}
+
 // hangingStages is a channel whose stop hangs: its sink ends on hang and on
 // nothing else, so a stop waits for its whole deadline. It is the reapply #577 is
 // about, whose stop of the old pipeline does not end inside drainTimeout.

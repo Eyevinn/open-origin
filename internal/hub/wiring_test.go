@@ -55,6 +55,8 @@ var deliberatelyZero = map[string]string{
 		"channels the map beside it does not hold, which is what /api/streams iterates.",
 	"Hub.closed": "false is \"Stop has not run\", which a hub that has not started has not. Stop " +
 		"sets it, under mu, and nothing clears it (#573).",
+	"Hub.betweenPutAndStart": "nil is \"nothing runs between put and Channel.Start\", which is production; " +
+		"only the test that puts a Stop there sets it (#619).",
 
 	// --- Channel (channel.go) ------------------------------------------------
 

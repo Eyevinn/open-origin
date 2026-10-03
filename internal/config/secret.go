@@ -51,9 +51,9 @@ import (
 //
 // An empty result is returned rather than refused. What an empty credential
 // means is the caller's to decide: a TLS key that resolves empty fails as the
-// PEM it is not, and a CMAF-Ingest credential is refused by its door. A caller
-// for whom a declared credential can never be empty — the control token, an
-// SRT passphrase, an eRTMP stream key — resolves through ResolveNonEmptySecret.
+// PEM it is not. A caller for whom a declared credential can never be empty —
+// the control token, an SRT passphrase, an eRTMP stream key, the CMAF-Ingest
+// credential (#641) — resolves through ResolveNonEmptySecret.
 // A resolver that picked one answer for all of them would be making a policy
 // decision inside an I/O function.
 func ResolveSecret(ref SecretRef) ([]byte, error) {
@@ -95,7 +95,9 @@ func ResolveSecret(ref SecretRef) ([]byte, error) {
 // an unencrypted SRT door is asked for by declaring no reference, not by
 // declaring one that resolves to nothing. An empty eRTMP stream key can never
 // match a publish, so it is reported here rather than as every publish on that
-// input refused as matching no key.
+// input refused as matching no key. An empty CMAF-Ingest credential is refused
+// by its door at bind, and reading it through here means a running node refuses
+// it too, before a restart would (#641).
 func ResolveNonEmptySecret(ref SecretRef) ([]byte, error) {
 	value, err := ResolveSecret(ref)
 	if err != nil {
