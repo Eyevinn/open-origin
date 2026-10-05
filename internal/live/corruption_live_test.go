@@ -27,6 +27,9 @@ import (
 func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "spill")
+	h.expectsFillerReturnDiscards("the corruption plan takes the feed down long enough to fill, and its return lands in " +
+		"filled positions: 593 units in the run that first counted it")
+	h.expectsTruncationDiscards("a corrupted packet is a hole inside a position: 43 units in the run that first counted it")
 	// This lane is the one place the zero-tolerance counters are meant to move:
 	// the assertion below is that they *did*, because a plan that corrupted
 	// nothing and passed would prove nothing. Declaring all three rather than the

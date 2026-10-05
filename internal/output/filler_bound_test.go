@@ -142,3 +142,68 @@ func TestUnderPartialLossOnlyTheFilledTrackIsRegenerated(t *testing.T) {
 		}
 	}
 }
+
+// TestATrackThatLeavesAnOpenSpanIsNotRegeneratedFromThere is #664: a span open
+// on two tracks, and video's ingest returns while audio's is still lost, so the
+// span stays open. Video's positions from its return are real media; a read of
+// one that misses the store (a refused or corrupt pack, a RAM-only node past
+// its ring) is a 404, not slate cached for an hour over live picture. Its
+// filled positions before the return still regenerate, and a second loss
+// rejoins the span from where it rejoined.
+func TestATrackThatLeavesAnOpenSpanIsNotRegeneratedFromThere(t *testing.T) {
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+	appender, err := events.OpenAppend(t.Context(), api.WriteScope{Channel: "ch-a", ConfigID: 1})
+	if err != nil {
+		t.Fatalf("OpenAppend: %v", err)
+	}
+	t.Cleanup(func() { _ = appender.Close() })
+
+	grid := api.GridConfig{
+		SegmentDuration:   2 * timing.VideoTimescale,
+		Timescale:         timing.VideoTimescale,
+		FrameRate:         api.Rational{Num: 25, Den: 1},
+		AvailabilityStart: timing.Epoch(),
+	}
+	left, rejoined := spanFrom+3, spanFrom+8
+	for _, event := range []api.TimelineEvent{
+		api.ConfigurationOpened{
+			ConfigID: 1, Grid: grid, Tracks: []api.TrackID{"a-main", "v720"},
+			Inits: []api.InitRef{
+				{Track: "v720", Version: 1, ParamSets: slateParamSets},
+				{Track: "a-main", Version: 1, ParamSets: audioParamSets},
+			},
+			Opened: originEpoch,
+		},
+		api.FillerOpened{ConfigID: 1, From: timing.InstantOfSegment(grid, spanFrom),
+			Tracks: []api.TrackID{"a-main", "v720"}},
+		api.FillerClosed{ConfigID: 1, To: timing.InstantOfSegment(grid, left), Tracks: []api.TrackID{"v720"}},
+		api.FillerOpened{ConfigID: 1, From: timing.InstantOfSegment(grid, rejoined), Tracks: []api.TrackID{"v720"}},
+	} {
+		if err := appender.Append(event); err != nil {
+			t.Fatalf("Append(%T): %v", event, err)
+		}
+	}
+
+	origin := boundView(t, events, slate.New(slate.Options{}), timing.InstantOfSegment(grid, rejoined+3))
+	for _, check := range []struct {
+		track string
+		seg   int64
+		want  int
+	}{
+		{"v720", left - 1, http.StatusOK},
+		{"v720", left, http.StatusNotFound},
+		{"v720-iframe", left, http.StatusNotFound},
+		{"v720", rejoined - 1, http.StatusNotFound},
+		{"v720", rejoined, http.StatusOK},
+		{"a-main", left, http.StatusOK},
+		{"a-main", rejoined - 1, http.StatusOK},
+	} {
+		body, response := get(t, origin, "/channels/ch-a/1/"+check.track+"/"+decimal(check.seg)+".m4s")
+		if response.Code != check.want {
+			t.Errorf("GET %s position %d (video left the span at %d and rejoined at %d) = %d (%d bytes, %q), want %d",
+				check.track, check.seg, left, rejoined, response.Code, len(body),
+				response.Header().Get("Cache-Control"), check.want)
+		}
+	}
+}

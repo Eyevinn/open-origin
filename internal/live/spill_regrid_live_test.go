@@ -42,6 +42,9 @@ func TestASpilledWindowKeepsItsDepthAfterARestartAndASegmentDurationReload(t *te
 		partition = 10 * time.Second
 	)
 	h := newHarness(t, "spill")
+	h.expectsDiscards("sink", "the reload restarts the channel on a new segment duration: units past the old "+
+		"generation's stop boundary and below the new one's handover are dropped: 287 units in one full run "+
+		"and 0 in the two before it")
 	waitForLive(t, h, "v1080", "a-main")
 
 	// Committed packs for the restart to keep: two whole partitions, so at

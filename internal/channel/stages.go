@@ -131,11 +131,12 @@ type Slates struct {
 	built map[api.ChannelID]slateEntry
 }
 
-// slateEntry is one channel's generator and the appearance it renders, kept
-// beside it because the appearance is what says whether the entry is still the
-// one the operator asked for.
+// slateEntry is one channel's generator, the appearance it renders and the fill
+// targets its cache is sized for, kept beside it because those are what say
+// whether the entry is still the one the configuration asks for.
 type slateEntry struct {
 	appearance config.FillerAppearance
+	targets    int
 	generator  api.SlateGenerator
 }
 
@@ -156,12 +157,27 @@ func (s *Slates) For(id api.ChannelID, cfg config.ChannelConfig) api.SlateGenera
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if entry, built := s.built[id]; built && entry.appearance == appearance {
+	options := slateAppearance(appearance, s.log)
+	options.Targets = fillTargets(cfg)
+	if entry, built := s.built[id]; built && entry.appearance == appearance && entry.targets == options.Targets {
 		return entry.generator
 	}
-	generator := slate.New(slateAppearance(appearance, s.log))
-	s.built[id] = slateEntry{appearance: appearance, generator: generator}
+	generator := slate.New(options)
+	s.built[id] = slateEntry{appearance: appearance, targets: options.Targets, generator: generator}
 	return generator
+}
+
+// fillTargets is how many tracks one Configuration of a channel fills: each
+// declared track, and the I-frame track derived from each video one (#667).
+func fillTargets(cfg config.ChannelConfig) int {
+	targets := 0
+	for _, track := range declaredTracks(cfg) {
+		targets++
+		if track.kind == paramsets.KindVideo {
+			targets++
+		}
+	}
+	return targets
 }
 
 // Stages returns the hub.Stages a node builds its channels with.

@@ -201,8 +201,10 @@ type TransactionResult struct {
 	// document path ("listeners.srt.passphraseRef"). A listener is configured
 	// when it binds, so the plan above ran without them and only a restart
 	// applies them (#494, config.RestartRequired). The logging.* and node.*
-	// fields the node reads only at startup are named the same way (#532). The
-	// node's WARN line names the same list.
+	// fields the node reads only at startup are named the same way (#532), and
+	// so is a restart-only #SecretRef left as the node started with it whose
+	// value was rotated behind it (#669, Options.Resolve). The node's WARN line
+	// names the same list.
 	TakesEffectOnRestart []string `json:"takes_effect_on_restart,omitempty"`
 
 	// Errors is what config.Load said, in the shape validateResponse already
@@ -251,9 +253,17 @@ type Transactions struct {
 	// nothing to do with.
 	writable atomic.Pointer[writableDocument]
 
+	// warnings are the running generation's: what the transaction or the
+	// reload that applied it was applied with but had to say (#648), replaced
+	// by every generation applied after, and so cleared by one applied without
+	// any (#671). GET /api/config and the operator page read them, without mu
+	// for writable's reason. Nil is a node still on the generation it started
+	// on, which a start applies with none: it refuses what would be one.
+	warnings atomic.Pointer[[]config.FieldError]
+
 	store     *config.Store
 	reconcile func(context.Context, *config.Config) []hub.ReconcileStep
-	resolve   func(*config.Config) (install, settle func(), warnings []config.FieldError, err error)
+	resolve   func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
 	logger    *slog.Logger
 
 	// readiness is the node's drain flag, read under mu by Apply (#573) and by
@@ -367,7 +377,9 @@ func newTransactions(o Options) *Transactions {
 // does, and a reload that ran then rebuilt channels the drain was about to stop
 // and spent the drain's deadline converging on them. The signal path has no
 // caller to answer, so the refusal is a log line.
-func (t *Transactions) Reload(reload func(adopt func(*config.Document, error))) {
+func (t *Transactions) Reload(
+	reload func(adopt func(*config.Document, error)) (warnings []config.FieldError, restart []string),
+) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	_, before := t.store.Current()
@@ -375,10 +387,20 @@ func (t *Transactions) Reload(reload func(adopt func(*config.Document, error))) 
 		t.logger.Warn("reload refused: "+drainingRefusal, "generation", before)
 		return
 	}
-	reload(t.install)
+	warnings, rotated := reload(t.install)
 	if next, generation := t.store.Current(); generation != before {
-		t.restartRequired(context.Background(), next, generation)
+		t.warnings.Store(&warnings)
+		t.restartRequired(context.Background(), next, generation, rotated)
 	}
+}
+
+// Warnings are the warnings the running generation was applied with, which
+// stay until a generation applied without any replaces them (#671).
+func (t *Transactions) Warnings() []config.FieldError {
+	if warnings := t.warnings.Load(); warnings != nil {
+		return *warnings
+	}
+	return nil
 }
 
 // UnreadableUnchangedSecret is the WARN line a warning from Options.Resolve is
@@ -436,13 +458,16 @@ func (t *Transactions) Quiesce(ctx context.Context, stop func()) {
 
 // restartRequired names the startup-only settings next holds — the listener,
 // logging and node fields only a restart applies — and says so in one WARN
-// line, for a reload and a transaction alike (#494, #532). The rest of the
-// generation is applied; these are not.
-func (t *Transactions) restartRequired(ctx context.Context, next *config.Config, generation uint64) []string {
-	fields := config.RestartRequired(t.bound, next)
+// line, for a reload and a transaction alike (#494, #532). rotated are the
+// restart-only secret references next declares as the node started with them,
+// whose values Resolve read differently (#669); they are named the same way.
+// The rest of the generation is applied; these are not.
+func (t *Transactions) restartRequired(ctx context.Context, next *config.Config, generation uint64,
+	rotated []string) []string {
+	fields := append(config.RestartRequired(t.bound, next), rotated...)
 	if len(fields) > 0 {
-		t.logger.WarnContext(ctx, "takes effect on restart: these settings differ from the ones this node "+
-			"started with, and the rest of the generation is applied without them",
+		t.logger.WarnContext(ctx, "takes effect on restart: these settings, or the secrets they reference, "+
+			"differ from the ones this node started with, and the rest of the generation is applied without them",
 			"fields", strings.Join(fields, ", "), "generation", generation)
 	}
 	return fields
@@ -689,8 +714,9 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// error names a reference and never its value (config.ResolveSecret).
 	install, settle := func() {}, func() {}
 	var warnings []config.FieldError
+	var rotated []string
 	if t.resolve != nil {
-		if install, settle, warnings, err = t.resolve(next); err != nil {
+		if install, settle, warnings, rotated, err = t.resolve(next); err != nil {
 			result.Status = http.StatusUnprocessableEntity
 			// A refusal that points at fields says so in the fields, as Load's
 			// does (#615); any other is one sentence.
@@ -741,11 +767,12 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// the client, which is harmless.
 	result.Generation = t.store.Swap(next)
 	result.Warnings = warnings
+	t.warnings.Store(&warnings)
 	for _, warning := range warnings {
 		t.logger.WarnContext(ctx, UnreadableUnchangedSecret,
 			"path", warning.Path, "problem", warning.Msg, "generation", result.Generation)
 	}
-	result.TakesEffectOnRestart = t.restartRequired(ctx, next, result.Generation)
+	result.TakesEffectOnRestart = t.restartRequired(ctx, next, result.Generation, rotated)
 	install()
 	result.ETag = next.ETag(result.Generation)
 	result.Plan = renderPlan(t.reconcile(context.WithoutCancel(ctx), next))

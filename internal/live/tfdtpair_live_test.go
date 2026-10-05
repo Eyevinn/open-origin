@@ -134,6 +134,8 @@ func tfdtPairPoster(h *Harness, binary, name, path string) (*Process, string) {
 func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "cmaf-ingest-pair")
+	h.expectsFillerReturnDiscards("the active publisher is killed and the channel fills until the pair switches, and the " +
+		"media that arrives for the filled positions is dropped: 143 units in the run that first counted it")
 
 	// The arbiter announces the switch, and the announcement is this lane's
 	// subject rather than a surprise — declared here so the teardown sweep does

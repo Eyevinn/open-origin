@@ -203,7 +203,7 @@ func (n *mutableNode) handler(t *testing.T) http.Handler {
 // signal path does (#451).
 func (n *mutableNode) reload(t *testing.T) {
 	t.Helper()
-	n.plane(t).Reload(func(adopt func(*config.Document, error)) {
+	n.plane(t).Reload(func(adopt func(*config.Document, error)) ([]config.FieldError, []string) {
 		next, err := config.Load(n.sources...)
 		if err != nil {
 			t.Fatalf("the reload did not load the document: %v\n%s", err, n.file(t))
@@ -214,6 +214,7 @@ func (n *mutableNode) reload(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		n.channels.Reconcile(ctx, next)
+		return nil, nil
 	})
 }
 
@@ -1120,14 +1121,15 @@ func TestReloadsAndTransactionsDoNotRaceOverTheDocument(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			plane.Reload(func(adopt func(*config.Document, error)) {
+			plane.Reload(func(adopt func(*config.Document, error)) ([]config.FieldError, []string) {
 				next, err := config.Load(node.sources...)
 				if err != nil {
 					t.Errorf("a concurrent reload did not load the document: %v", err)
-					return
+					return nil, nil
 				}
 				node.store.Swap(next)
 				adopt(config.OpenDocument(node.sources...))
+				return nil, nil
 			})
 		}()
 	}
@@ -1455,7 +1457,7 @@ func TestADrainingNodeRefusesAReload(t *testing.T) {
 	node := newMutableNode(t, operatorDocument)
 	plane := node.plane(t)
 	var ran int
-	reload := func(func(*config.Document, error)) { ran++ }
+	reload := func(func(*config.Document, error)) ([]config.FieldError, []string) { ran++; return nil, nil }
 
 	plane.Reload(reload)
 	if ran != 1 {

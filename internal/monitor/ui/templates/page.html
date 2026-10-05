@@ -43,6 +43,27 @@ reading views must keep the line they have always had.
   </dl>
 </header>
 
+{{- if .Warnings}}
+{{- /*
+The running generation's warnings (#671): a form save answers 303, and without
+this the only record that the next start will refuse a reference is a log line.
+It is on every view, edit included, and stays until a generation applied
+without warnings replaces them.
+*/}}
+<section class="warnings">
+  <p class="explain"><b>The running generation was applied with warnings.</b> They stay here until a
+  generation without any is applied.</p>
+  <table class="errors">
+    <thead><tr><th>field</th><th>warning</th></tr></thead>
+    <tbody>
+    {{- range .Warnings}}
+      <tr><td><code>{{.Path}}</code></td><td>{{.Msg}}</td></tr>
+    {{- end}}
+    </tbody>
+  </table>
+</section>
+{{- end}}
+
 <main>
 {{if .Edit}}{{template "edit" .}}{{else if .Channel}}{{template "detail" .}}{{else}}{{template "list" .}}{{end}}
 </main>

@@ -1136,3 +1136,43 @@ func TestAFeedThisJitteryDoesNotReanchorAtZeroPPM(t *testing.T) {
 		}
 	}
 }
+
+// TestAStallWhileTheFilterIsAcquiringIsNotAClock is #707. The stall rejection
+// in observeSkew applied only once the filter held a mean, so a stall in the
+// first driftSmoothing units after an anchor was folded in, and the slope and
+// the level read off it carried it: a 10 s stall moved the first re-anchor of
+// a +900 ppm clock 0.3 s of offset earlier. Wherever in that first window the
+// stall lands, the first re-anchor comes where it comes without one, within
+// the feed's own jitter and a GOP of drift (the bound fires on the first GOP
+// start past it).
+func TestAStallWhileTheFilterIsAcquiringIsNotAClock(t *testing.T) {
+	const ppm, jitter = 900.0, 20 * time.Millisecond
+	gop := time.Duration(float64(50*40*time.Millisecond) * ppm / 1e6)
+	firstOffset := func(stallAt int) time.Duration {
+		units := skewedVideoUnits(offsetBoundFrames, ppm)
+		if stallAt >= 0 {
+			n := int(10 * time.Second / (40 * time.Millisecond))
+			caught := units[stallAt+n].ArrivalTS
+			for i := stallAt; i < stallAt+n; i++ {
+				units[i].ArrivalTS = caught.Add(time.Duration(i-stallAt) * time.Microsecond)
+			}
+		}
+		rng := rand.New(rand.NewPCG(3, 7))
+		for i := range units {
+			units[i].ArrivalTS = units[i].ArrivalTS.Add(time.Duration(rng.Float64() * float64(jitter)))
+		}
+		options := videoOnly()
+		options.PaceToArrival = true
+		boundaries := boundaryUnits(runStage(t, units, options))
+		if len(boundaries) == 0 {
+			t.Fatalf("stall at %d: the fixture never re-anchored", stallAt)
+		}
+		return time.Duration(float64(ticksDuration(boundaries[0].Unit.DTS, MPEG2TSTimescale)) * ppm / 1e6)
+	}
+	clean := firstOffset(-1)
+	for _, at := range []int{100, 500, 1000} {
+		if got := firstOffset(at); (got - clean).Abs() > jitter+gop {
+			t.Errorf("a 10 s stall at unit %d moved the first re-anchor from %v of offset to %v", at, clean, got)
+		}
+	}
+}

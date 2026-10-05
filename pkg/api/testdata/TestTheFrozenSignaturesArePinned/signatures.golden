@@ -207,6 +207,7 @@ type FillerOpened struct
 type FillerClosed struct
 	ConfigID ConfigID `json:"configID"`
 	To time.Time `json:"to"`
+	Tracks []TrackID `json:"tracks,omitempty"`
 	func (FillerClosed) At() time.Time
 	func (FillerClosed) Type() EventType
 	func (FillerClosed) isTimelineEvent()

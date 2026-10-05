@@ -27,6 +27,8 @@ func TestAReturnShorterThanTheWindowDoesNotEndTheFill(t *testing.T) {
 		hysteresis = 5 * time.Second
 	)
 	h := newHarness(t, "filler")
+	h.expectsFillerReturnDiscards("the feed returns inside the hysteresis window into positions the fill wrote: 93 to 247 " +
+		"units in the run that first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 
@@ -48,7 +50,7 @@ func TestAReturnShorterThanTheWindowDoesNotEndTheFill(t *testing.T) {
 
 	records := timelineRecords(t, h)
 	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
-	closed := recordsOfType(records, "filler.closed")
+	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	into, outOf, states := fillerTransitions(records)
 	if len(opened) != 1 || len(closed) != 1 || into != 1 || outOf != 1 {
 		t.Fatalf("three 6 s cuts with 2 s returns produced %d filler.opened, %d filler.closed, %d transitions into FILLER and %d out of it, want one of each; the state sequence was %v",

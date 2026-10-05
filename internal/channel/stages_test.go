@@ -85,6 +85,39 @@ func TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges(t *testing.T) {
 	}
 }
 
+// TestAChannelsGeneratorIsSizedFromItsDeclaredTracks (#667): the frame cache
+// holds twice a channel's fill targets, and Slates.For is where the targets are
+// counted: each declared track, and the I-frame track derived from each video
+// one, 2V+A. A ladder that grows or shrinks gets a generator sized for it.
+func TestAChannelsGeneratorIsSizedFromItsDeclaredTracks(t *testing.T) {
+	ladder := func(videos, audios int) config.ChannelConfig {
+		var tracks []config.Track
+		for i := range videos {
+			tracks = append(tracks, config.Track{Name: fmt.Sprintf("v%d", i), Kind: "video"})
+		}
+		for i := range audios {
+			tracks = append(tracks, config.Track{Name: fmt.Sprintf("a%d", i), Kind: "audio"})
+		}
+		return config.ChannelConfig{Inputs: map[string]config.Input{"main": {Tracks: tracks}}}
+	}
+
+	slates := NewSlates(nil)
+	first := slates.For("c1", ladder(12, 8))
+	if got, want := slates.built["c1"].targets, 2*12+8; got != want {
+		t.Fatalf("a 12-rung ladder with 8 audio tracks sized its generator for %d targets, want %d", got, want)
+	}
+	if again := slates.For("c1", ladder(12, 8)); again != first {
+		t.Error("an unchanged ladder built a second generator")
+	}
+	grown := slates.For("c1", ladder(40, 8))
+	if grown == first {
+		t.Error("a ladder that grew kept the generator sized for the old one")
+	}
+	if got, want := slates.built["c1"].targets, 2*40+8; got != want {
+		t.Errorf("a 40-rung ladder sized its generator for %d targets, want %d", got, want)
+	}
+}
+
 // TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink is the one hand-off in GEN-8's
 // path that nothing else can see.
 //

@@ -33,3 +33,29 @@ func TestATrackJoiningAFillerSpanReadsAsAJoin(t *testing.T) {
 		}
 	}
 }
+
+// TestATrackLeavingAnOpenFillerSpanReadsAsLeaving: a FillerClosed naming tracks
+// is them coming back while the span stays open for the others (#664). The
+// history says so rather than showing the span closing, and the same track lost
+// again inside that span reads as a join.
+func TestATrackLeavingAnOpenFillerSpanReadsAsLeaving(t *testing.T) {
+	at := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	events := []api.TimelineEvent{
+		api.FillerOpened{ConfigID: 1, From: at, Tracks: []api.TrackID{"a-en", "v1080"}},
+		api.FillerClosed{ConfigID: 1, To: at.Add(4 * time.Second), Tracks: []api.TrackID{"v1080"}},
+		api.FillerOpened{ConfigID: 1, From: at.Add(8 * time.Second), Tracks: []api.TrackID{"v1080"}},
+		api.FillerClosed{ConfigID: 1, To: at.Add(10 * time.Second)},
+	}
+	joins := fillerJoins(events)
+
+	for i, want := range []string{
+		"filler opened on configuration 1: the generator took over from the ingest",
+		"v1080 left the filler span on configuration 1",
+		"v1080 joined the filler span on configuration 1",
+		"filler closed on configuration 1",
+	} {
+		if got := describe(events[i], joins[i]).Detail; !strings.HasPrefix(got, want) {
+			t.Errorf("row %d reads %q, want it to begin %q", i, got, want)
+		}
+	}
+}

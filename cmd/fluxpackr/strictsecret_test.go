@@ -383,12 +383,12 @@ channels: c: inputs: main: {
 `, brokenEnv))
 	route := ingest.SRTRoute{Channel: "c", Input: "main"}
 
-	if _, _, err := startupSecrets(document, document, nil, nil); err == nil {
+	if _, _, err := startupSecrets(document, document, nil, nil, nil); err == nil {
 		t.Error("an unchanged SRT input key the node holds no value for was accepted: the route would be " +
 			"installed without its own key and fall back to the door's, or to none")
 	}
 	held := map[ingest.SRTRoute][]byte{route: []byte("the-key-the-node-holds")}
-	secrets, warnings, err := startupSecrets(document, document, held, nil)
+	secrets, warnings, err := startupSecrets(document, document, nil, held, nil)
 	if err != nil {
 		t.Fatalf("the same generation with the key held was refused: %v", err)
 	}
@@ -428,12 +428,12 @@ channels: c: inputs: main: {
 		{"the door's key to its own", fallback, own},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if _, _, err := startupSecrets(c.next, c.applied, nil, held); err == nil {
+			if _, _, err := startupSecrets(c.next, c.applied, nil, nil, held); err == nil {
 				t.Error("an input that moved between its own stream key and the door's, to one that cannot be " +
 					"read, was accepted as unchanged")
 			}
 			// The same document as applied is unchanged, and keeps the held key.
-			secrets, warnings, err := startupSecrets(c.next, c.next, nil, held)
+			secrets, warnings, err := startupSecrets(c.next, c.next, nil, nil, held)
 			if err != nil || len(warnings) != 1 || len(secrets.rtmp) != 1 ||
 				string(secrets.rtmp[0].Key) != "the-key-the-node-holds" {
 				t.Errorf("the unchanged document: err %v, warnings %+v, keys %+v", err, warnings, secrets.rtmp)
@@ -505,7 +505,7 @@ channels: b: inputs: hi: {
 		{Channel: "a", Input: "hi", App: "a", Key: []byte("the-door-key-held")},
 		{Channel: "b", Input: "hi", App: "b", Key: []byte("the-door-key-held")},
 	}
-	secrets, warnings, err := startupSecrets(document, document, nil, held)
+	secrets, warnings, err := startupSecrets(document, document, nil, nil, held)
 	if err != nil {
 		t.Fatalf("an unchanged broken door key refused the generation: %v", err)
 	}
@@ -624,5 +624,24 @@ func requireNamesNotValue(t *testing.T, said, field, ref string, values ...strin
 		if strings.Contains(said, value) {
 			t.Errorf("the refusal quotes a secret value (OPS-5):\n%s", said)
 		}
+	}
+}
+
+// TestARejectedReloadLogsNoPartOfAnUnquotedSecret is #670 in the reload's log:
+// a passphrase pasted into the file without quotes, whose own punctuation
+// breaks CUE's syntax, is refused with a `configuration rejected` line that
+// quotes no piece of it.
+func TestARejectedReloadLogsNoPartOfAnUnquotedSecret(t *testing.T) {
+	node := newReapplyNode(t, reapplyRig{})
+	before := len(node.log.String())
+	writeFile(t, node.path, reapplyDocument+
+		"\nlisteners: srt: {host: \"127.0.0.1\", port: 6000, passphraseRef: tr0ub4dor!Horse9battery}\n")
+	node.supervision.reapply()
+	logged := node.log.String()[before:]
+	if !strings.Contains(logged, "configuration rejected") {
+		t.Fatalf("the reload was not rejected:\n%s", logged)
+	}
+	if strings.Contains(logged, "Horse9battery") {
+		t.Errorf("the rejected reload's log quotes part of the pasted passphrase:\n%s", logged)
 	}
 }

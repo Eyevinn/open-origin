@@ -26,6 +26,12 @@ but cannot carry a tag its sender was never able to read.
   {{- if ne .Status 200}}
   <p class="explain"><b>Not saved: {{.Status}}.</b> {{.Refusal}}</p>
   {{- end}}
+  {{- if .Cut}}
+  <p class="explain"><b>Part of what you submitted is not shown.</b> A secret field's value was written
+  without quotes, so it and everything after it on its line were removed: that text may hold the
+  secret. The form below marks the line. Re-enter what else it held, and give the secret by
+  reference, before saving.</p>
+  {{- end}}
   {{- if .Errors}}
   <table class="errors">
     <thead><tr><th>field</th><th>what the loader said</th></tr></thead>

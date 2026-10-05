@@ -3,6 +3,7 @@ package channel
 import (
 	"cmp"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -145,7 +146,9 @@ type slateState struct {
 
 	// open is whether a filler span is recorded open on the timeline, and
 	// through is the position after the last one any track filled — the
-	// instant FillerClosed names.
+	// instant the FillerClosed that closes the span names. A FillerClosed
+	// naming tracks, one leaving a span that stays open, names its own
+	// (leaveFillerSpan).
 	open    bool
 	through int64
 
@@ -233,11 +236,30 @@ func (s *Sink) holdFillerSpan(now time.Time) error {
 	if s.slate.open || !s.awaitingFill(edge) {
 		return nil
 	}
+	// The media can be ahead of the clock: a track whose ingest already wrote
+	// the boundary after the clock's position has its first fill above it
+	// (fillFrom). The span is held at the lowest position any awaiting track's
+	// fill can start at, naming the tracks that start there, so no row names a
+	// track from a position holding its real media (#692). A row naming no
+	// track is read as naming every track, so none is written: nothing awaiting
+	// means nothing to hold.
 	at := max(edge+1, s.current.handover)
-	if err := s.openFillerSpan(at, s.awaitingTracks("")); err != nil {
+	start := int64(math.MaxInt64)
+	for _, track := range s.awaitingTracks("", math.MaxInt64) {
+		first := at
+		if produced, written := s.slate.produced[track]; written && produced >= first {
+			first = produced + 1
+		}
+		start = min(start, first)
+	}
+	tracks := s.awaitingTracks("", start)
+	if len(tracks) == 0 {
+		return nil
+	}
+	if err := s.openFillerSpan(start, tracks); err != nil {
 		return err
 	}
-	s.slate.through = at
+	s.slate.through = start
 	return nil
 }
 
@@ -325,12 +347,16 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 	edge := timing.SegmentAt(grid, now)
 
 	var due []trackSpec
+	var back []api.TrackID
 	for _, track := range s.presentTracks() {
 		if !verdict.Filled(track.id) || !s.slate.fillable[track.id] {
 			// Either the ingest has it back, or nothing here can stand in for
 			// it. A track whose codec has no backend stays starved and stays
 			// flagged missing, which is the honest picture and the one TRANS-2
 			// answers with a subprocess later.
+			if _, filling := s.slate.fills[track.id]; filling && !verdict.Filled(track.id) {
+				back = append(back, track.id)
+			}
 			delete(s.slate.fills, track.id)
 			continue
 		}
@@ -376,7 +402,7 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 	if s.slate.open && len(s.slate.fills) == 0 {
 		return s.closeFillerSpan()
 	}
-	return nil
+	return s.leaveFillerSpan(back)
 }
 
 // fillTrack generates and delivers one track's missing positions, one at a time.
@@ -509,13 +535,15 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	// filled positions outside its part for a read to regenerate (#603). Each is
 	// named by its own first delivery instead.
 	//
-	// The row opening the span still names every track awaiting fill, and that
-	// is safe: within this pass the lowest-starting track is filled first, so
-	// every other track starts at or above this position (fillTracks), and on a
-	// later pass none starts below the span's start (fillFrom).
+	// The row opening the span names, beside the track being delivered, the
+	// other tracks awaiting fill whose fill starts here too. Within this pass
+	// the lowest-starting track is filled first, so every other track starts at
+	// or above this position (fillTracks), and on a later pass none starts
+	// below the span's start (fillFrom). One whose ingest already wrote this
+	// position starts above it, and is named by its own first delivery (#692).
 	tracks := []api.TrackID{units[0].TrackID}
 	if !s.slate.open {
-		tracks = s.awaitingTracks(units[0].TrackID)
+		tracks = s.awaitingTracks(units[0].TrackID, segment)
 	}
 	if err := s.openFillerSpan(segment, tracks); err != nil {
 		return err
@@ -526,6 +554,9 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	// the archive holds real content only and a read regenerates this position
 	// from the Configuration (ARC-2, ARC-3).
 	s.current.writer.MarkFiller(units[0].TrackID, segment)
+	// And the packager, so this position's last sample ends on the slate's
+	// cadence rather than on the step to whatever follows it (#693).
+	s.current.packager.MarkFilled(units[0].TrackID, segment)
 	// And the I-frame sibling, where the filled track has one: the packager
 	// writes it from these same units (AD-3), so its position is filled for
 	// exactly the same reason, and marking only the parent would leave a
@@ -677,21 +708,31 @@ func (s *Sink) elapsed(at int64) time.Duration {
 	return timing.InstantOfSegment(grid, at).Sub(timing.InstantOfSegment(grid, s.slate.from))
 }
 
-// awaitingTracks is the tracks the row opening a span names (a join row names
-// only the track it delivers, see deliverFilled): track, the one about to be
-// filled, and every other track the generator stands in for with nothing
-// arriving on it — awaitingFill's set. A track still flowing in its hysteresis
-// tail is not dead air and is left out, so a read does not regenerate its
-// positions as slate. Sorted, so two nodes write the same row (HA-4).
-func (s *Sink) awaitingTracks(track api.TrackID) []api.TrackID {
+// awaitingTracks is the tracks the row opening a span at position at names (a
+// join row names only the track it delivers, see deliverFilled): track, the one
+// about to be filled, and every other track the generator stands in for with
+// nothing arriving on it — awaitingFill's set. A track still flowing in its
+// hysteresis tail is not dead air and is left out, so a read does not
+// regenerate its positions as slate. So is a track whose ingest already wrote
+// at: its fill starts above it (fillFrom), and naming it here would put a
+// position holding its real media inside its part of the span, for a read that
+// misses the store to regenerate as slate (#692). It joins by its own row at
+// its first filled position instead. Sorted, so two nodes write the same row
+// (HA-4). With at = math.MaxInt64 it is every track awaiting fill, wherever its
+// ingest stands.
+func (s *Sink) awaitingTracks(track api.TrackID, at int64) []api.TrackID {
 	var tracks []api.TrackID
 	if track != "" {
 		tracks = append(tracks, track)
 	}
 	for id, covered := range s.slate.covered {
-		if covered && id != track && s.slate.fillable[id] && !s.detector.flowing(id) {
-			tracks = append(tracks, id)
+		if !covered || id == track || !s.slate.fillable[id] || s.detector.flowing(id) {
+			continue
 		}
+		if produced, written := s.slate.produced[id]; written && produced >= at {
+			continue
+		}
+		tracks = append(tracks, id)
 	}
 	slices.Sort(tracks)
 	return tracks
@@ -780,6 +821,49 @@ func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
 	}
 	for _, track := range joined {
 		s.slate.named[track] = true
+	}
+	return nil
+}
+
+// leaveFillerSpan records tracks whose ingest came back while the span stays
+// open for the others (#664): one FillerClosed per track, naming it, at the
+// boundary after the last position the generator wrote for it in this span, or
+// at the span's start when it wrote none there (#692).
+//
+// Without it a read took the track as filled from its row to the span's end,
+// and every store miss on its real positions in between (a refused or corrupt
+// pack, a RAM-only node past its ring) was regenerated as slate, cacheable for
+// an hour, over live picture. A track no row of this span named has no part to
+// end. One the opening row named may never have delivered (its ingest returned
+// first, or the span was held open before any fill, holdFillerSpan), and its
+// part then ends where it began, at the span's start: none of its positions
+// was the generator's (#692). The track is taken off named, so a second loss
+// inside the same span rejoins it by a row of its own (openFillerSpan), and a
+// read starts its part again there.
+//
+// Only while the span stays open: a track whose return empties the fill is the
+// span closing, which closeFillerSpan records for every track at once.
+func (s *Sink) leaveFillerSpan(tracks []api.TrackID) error {
+	if !s.slate.open || s.current == nil {
+		return nil
+	}
+	for _, track := range tracks {
+		if !s.slate.named[track] {
+			continue
+		}
+		// The position after the last the generator wrote for it in this
+		// span, or the span's start when it wrote none: generated outlives the
+		// fill, so a position below the start is another span's.
+		to := s.slate.from
+		if at, generated := s.slate.generated[track]; generated && at+1 > to {
+			to = at + 1
+		}
+		delete(s.slate.named, track)
+		err := s.current.writer.PublishFiller(false,
+			timing.InstantOfSegment(s.current.grid.Config(), to), track)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

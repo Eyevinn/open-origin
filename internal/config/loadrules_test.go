@@ -30,41 +30,48 @@ func fieldErrors(t *testing.T, document string) map[string]string {
 // §6.2.2 forbids the server to produce, so the loader refuses it per channel,
 // after the template layer (#514). The target is EXT-X-TARGETDURATION as
 // internal/hls renders it — d rounded to the nearest second, never below one —
-// so a fractional d is bounded by its rounded target, not by 3·d (#523). And
-// the playlist lists whole segments, so the bound is ceil(3T/d)·d and not 3T
-// (#607): 3T itself is short wherever d does not divide it, 6s at d = 1.6s or
-// 2.002s. SIGHUP and the control API's validate and PUT all load through Load,
-// so each refuses it the same way.
+// so a fractional d is bounded by its rounded target, not by 3·d (#523). The
+// playlist lists whole segments, so the bound is not 3T but ceil(3T/d)·d
+// (#607), and its newest segment is the packaged-through watermark, which can
+// trail the clock by timing.DeadlineGraceSegments, so the window carries those
+// two on top (#662): (ceil(3T/d) + 2)·d. A window between the #607 bound and
+// this one loaded before #662 and is refused now, and the refusal names the
+// figure it wants. SIGHUP and the control API's validate and PUT all load
+// through Load, so each refuses it the same way.
 func TestAWindowThatCannotHoldThreeTargetDurationsOfWholeSegmentsIsRefused(t *testing.T) {
 	for _, each := range []struct {
 		name     string
 		document string
-		refused  bool
+		least    string // the bound the refusal names, or empty when the window loads
 	}{
-		{"d 2s: three target durations exactly", `channels: c: {segmentDuration: "2s", window: "6s"}`, false},
-		{"d 2s: just below", `channels: c: {segmentDuration: "2s", window: "5.9s"}`, true},
-		{"d 1.6s: four segments, the first whole number spanning 3 × 2s", `channels: c: {segmentDuration: "1.6s", window: "6.4s"}`, false},
-		{"d 1.6s: three target durations of 2s, which lists 4.8s at times", `channels: c: {segmentDuration: "1.6s", window: "6s"}`, true},
-		{"d 1.6s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.6s", window: "5s"}`, true},
-		{"d 1.5s: three target durations of 2s, four whole segments", `channels: c: {segmentDuration: "1.5s", window: "6s"}`, false},
-		{"d 1.5s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.5s", window: "5s"}`, true},
-		{"d 1.4s: three segments, the first whole number spanning 3 × 1s", `channels: c: {segmentDuration: "1.4s", window: "4.2s"}`, false},
-		{"d 1.4s: three target durations of 1s, which lists 2.8s at times", `channels: c: {segmentDuration: "1.4s", window: "3s"}`, true},
-		{"d 2.002s: three segments, the first whole number spanning 3 × 2s", `channels: c: {segmentDuration: "2.002s", window: "6.006s"}`, false},
-		{"d 2.002s: three target durations of 2s, which lists 4.004s at times", `channels: c: {segmentDuration: "2.002s", window: "6s"}`, true},
-		{"d 2.002s: just below three segments", `channels: c: {segmentDuration: "2.002s", window: "6.005s"}`, true},
-		{"d 6.006s: three segments, the first whole number spanning 3 × 6s", `channels: c: {segmentDuration: "6.006s", window: "18.018s"}`, false},
-		{"d 6.006s: three target durations of 6s, which lists 12.012s at times", `channels: c: {segmentDuration: "6.006s", window: "18s"}`, true},
-		{"a window a template supplies", `templates: t: {segmentDuration: "4s", window: "10s"}
-channels: c: template: "t"`, true},
-		{"a channel that overrides its template's window", `templates: t: {segmentDuration: "4s", window: "10s"}
-channels: c: {template: "t", window: "12s"}`, false},
+		{"d 2s: three segments and the grace exactly", `channels: c: {segmentDuration: "2s", window: "10s"}`, ""},
+		{"d 2s: just below", `channels: c: {segmentDuration: "2s", window: "9.9s"}`, "10s"},
+		{"d 2s: three target durations, the #607 bound", `channels: c: {segmentDuration: "2s", window: "6s"}`, "10s"},
+		{"d 1.6s: four segments and the grace", `channels: c: {segmentDuration: "1.6s", window: "9.6s"}`, ""},
+		{"d 1.6s: four segments, the #607 bound", `channels: c: {segmentDuration: "1.6s", window: "6.4s"}`, "9.6s"},
+		{"d 1.6s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.6s", window: "5s"}`, "9.6s"},
+		{"d 1.5s: four segments and the grace", `channels: c: {segmentDuration: "1.5s", window: "9s"}`, ""},
+		{"d 1.5s: four whole segments, the #607 bound", `channels: c: {segmentDuration: "1.5s", window: "6s"}`, "9s"},
+		{"d 1.4s: three segments and the grace", `channels: c: {segmentDuration: "1.4s", window: "7s"}`, ""},
+		{"d 1.4s: three segments, the #607 bound", `channels: c: {segmentDuration: "1.4s", window: "4.2s"}`, "7s"},
+		{"d 2.002s: three segments and the grace", `channels: c: {segmentDuration: "2.002s", window: "10.01s"}`, ""},
+		{"d 2.002s: just below", `channels: c: {segmentDuration: "2.002s", window: "10.009s"}`, "10.01s"},
+		{"d 2.002s: three segments, the #607 bound", `channels: c: {segmentDuration: "2.002s", window: "6.006s"}`, "10.01s"},
+		{"d 6.006s: three segments and the grace", `channels: c: {segmentDuration: "6.006s", window: "30.03s"}`, ""},
+		{"d 6.006s: three segments, the #607 bound", `channels: c: {segmentDuration: "6.006s", window: "18.018s"}`, "30.03s"},
+		{"a window a template supplies", `templates: t: {segmentDuration: "4s", window: "12s"}
+channels: c: template: "t"`, "20s"},
+		{"a channel that overrides its template's window", `templates: t: {segmentDuration: "4s", window: "12s"}
+channels: c: {template: "t", window: "20s"}`, ""},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			errs := fieldErrors(t, each.document)
 			msg, refused := errs["channels.c.window"]
-			if refused != each.refused {
-				t.Fatalf("refused = %v, want %v: %v", refused, each.refused, errs)
+			if want := each.least != ""; refused != want {
+				t.Fatalf("refused = %v, want %v: %v", refused, want, errs)
+			}
+			if refused && !strings.Contains(msg, "must be at least "+each.least+",") {
+				t.Errorf("the refusal does not name the bound %s: %q", each.least, msg)
 			}
 			if refused && !strings.Contains(msg, "RFC 8216 §6.2.2") {
 				t.Errorf("the refusal does not cite the rule: %q", msg)
@@ -93,7 +100,7 @@ func TestASegmentDurationBelowOneSecondIsRefused(t *testing.T) {
 			[]string{"channels.c.segmentDuration"}},
 		{"d 999ms", `channels: c: {segmentDuration: "999ms", window: "3s"}`,
 			[]string{"channels.c.segmentDuration"}},
-		{"d 1s, the floor", `channels: c: {segmentDuration: "1s", window: "3s"}`, nil},
+		{"d 1s, the floor", `channels: c: {segmentDuration: "1s", window: "5s"}`, nil},
 		{"d 0.4s on a template, refused on every channel that uses it",
 			`templates: t: {segmentDuration: "0.4s", chunkDuration: "200ms", window: "3s"}
 channels: {a: template: "t", b: template: "t", c: {}}`,

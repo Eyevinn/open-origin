@@ -163,6 +163,13 @@ type arbiter struct {
 	firstUnit map[string]time.Time
 	opened    time.Time
 
+	// lost is every leg a switch took the channel away from that has not yet
+	// been told it has it back, which saw reports on the leg's first claimed
+	// unit. It is the switch and not a discarded unit that owes a leg its
+	// parameter sets (#651): an active that stalled carried no unit to discard,
+	// and under a zero hysteresis it is believed back on its very first one.
+	lost map[string]bool
+
 	thresholds loss.Policy
 	switchBack string
 	clock      timing.Scheduler
@@ -201,6 +208,7 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 		legs:       legs,
 		delivered:  make(map[string]bool, len(order)),
 		firstUnit:  make(map[string]time.Time, len(order)),
+		lost:       make(map[string]bool, len(order)),
 		opened:     opened,
 		thresholds: o.Redundancy.Loss,
 		order:      order,
@@ -233,13 +241,14 @@ func (a *arbiter) claims(name string) bool {
 	return false
 }
 
-// saw folds one unit in and reports whether it may be forwarded.
+// saw folds one unit in and reports whether it may be forwarded, and whether it
+// is the leg's first claimed unit since a switch took the channel away from it.
 //
 // The claim is read *after* the verdict, which is the one ordering that makes a
 // switch lossless: the unit that arrives on the standby at the instant the
 // arbiter moves is forwarded rather than discarded, so the trunk sees the two
 // legs' media meet with nothing in between.
-func (a *arbiter) saw(name string, at time.Time) bool {
+func (a *arbiter) saw(name string, at time.Time) (claimed, regained bool) {
 	a.mu.Lock()
 	if d := a.legs[name]; d != nil {
 		if !a.delivered[name] {
@@ -253,11 +262,15 @@ func (a *arbiter) saw(name string, at time.Time) bool {
 		d.Saw(name, at)
 	}
 	moved := a.reassess()
-	claimed := a.claims(name)
+	claimed = a.claims(name)
+	regained = claimed && a.lost[name]
+	if regained {
+		delete(a.lost, name)
+	}
 	a.mu.Unlock()
 
 	a.announce(moved)
-	return claimed
+	return claimed, regained
 }
 
 // observed folds one leg's transport event in.
@@ -379,6 +392,12 @@ func (a *arbiter) firstHealthy(names []string) string {
 
 // moveTo records the switch and snapshots what every leg's gauge now reads.
 func (a *arbiter) moveTo(from, to string, at time.Time) *switchover {
+	var claimed []string
+	for _, name := range a.order {
+		if a.claims(name) {
+			claimed = append(claimed, name)
+		}
+	}
 	a.onStandby = ""
 	for _, standby := range a.standbys {
 		if standby == to {
@@ -388,6 +407,11 @@ func (a *arbiter) moveTo(from, to string, at time.Time) *switchover {
 	active := make(map[string]bool, len(a.order))
 	for _, name := range a.order {
 		active[name] = a.claims(name)
+	}
+	for _, name := range claimed {
+		if !active[name] {
+			a.lost[name] = true
+		}
 	}
 	return &switchover{from: from, to: to, at: at, active: active}
 }

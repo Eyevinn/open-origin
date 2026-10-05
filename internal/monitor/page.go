@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/config"
 	"github.com/Eyevinn/fluxpackr/internal/monitor/ui"
 	"github.com/Eyevinn/fluxpackr/internal/preview"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
@@ -102,6 +103,12 @@ type pageData struct {
 	// it is what the detail view needs to offer the second edit link, and only
 	// when there is a second document to edit.
 	Template string
+
+	// Warnings are the running generation's (Transactions.Warnings), which
+	// every view shows as a banner until a generation without any is applied:
+	// a form save answers 303 to a page that would otherwise never show them
+	// (#671). render sets it, so no view can leave it out.
+	Warnings []config.FieldError
 }
 
 // previewState is what the page says where the picture goes.
@@ -204,6 +211,7 @@ func (h *controlHandler) render(w http.ResponseWriter, _ *http.Request, data pag
 	// Rendered into a buffer before anything is written, so a template failure
 	// is a 500 with a log line rather than a half-drawn page under a 200. The
 	// same reason writeJSON encodes before it sets a header.
+	data.Warnings = h.transactions.Warnings()
 	var body bytes.Buffer
 	if err := ui.Render(&body, data); err != nil {
 		h.logger.Error("rendering the operator page", "error", err)
@@ -307,7 +315,10 @@ func fillerJoins(events []api.TimelineEvent) map[int]bool {
 			joins[i] = open[e.ConfigID]
 			open[e.ConfigID] = true
 		case api.FillerClosed:
-			open[e.ConfigID] = false
+			// A row naming tracks is them leaving a span that stays open (#664).
+			if len(e.Tracks) == 0 {
+				open[e.ConfigID] = false
+			}
 		}
 	}
 	return joins
@@ -349,6 +360,10 @@ func describe(event api.TimelineEvent, join bool) eventEntry {
 	case api.FillerClosed:
 		entry.Detail = fmt.Sprintf("filler closed on configuration %d: the ingest took the last filled track back",
 			e.ConfigID)
+		if len(e.Tracks) > 0 {
+			entry.Detail = fmt.Sprintf("%s left the filler span on configuration %d: the ingest took them back "+
+				"while the span stays open for the others", joinTracks(e.Tracks), e.ConfigID)
+		}
 	case api.StateChange:
 		entry.Detail = "state " + string(e.State)
 		if e.Reason != "" {

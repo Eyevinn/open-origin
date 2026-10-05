@@ -1672,7 +1672,10 @@ tests:
               description: >-
                 PTS-derived grid time against arrival time. Ordinary encoder
                 buffering, mux jitter and NTP-class skew stay under a couple of
-                seconds; this is past that and heading for the clamp.
+                seconds, and a drifting clock re-anchors at about two segments
+                of offset, so drift alone passes 5 s only where the segment
+                duration is over 2.5 s: this is the warning for an offset that
+                is not drift.
               runbook_url: "docs/runbook.md#a16-ingest-clock-skew"
       - {eval_time: 10m, alertname: FluxpackrIngestClockSkewNearClamp, exp_alerts: []}
 

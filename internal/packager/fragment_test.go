@@ -1009,6 +1009,14 @@ type recordingReporter struct {
 	instants []time.Time
 	refused  []string
 	missed   []string
+	dropped  map[string]int
+}
+
+func (r *recordingReporter) Dropped(edge string, n int) {
+	if r.dropped == nil {
+		r.dropped = map[string]int{}
+	}
+	r.dropped[edge] += n
 }
 
 func (r *recordingReporter) SegmentRefused(track api.TrackID, seg int64, _ error) {

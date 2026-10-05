@@ -231,3 +231,47 @@ func TestAFailedSecretRefIsRedactedByItsShapeWhereverItIs(t *testing.T) {
 		t.Errorf("collapseDisjunction = %q, %v; want the literal-secret refusal", got, ok)
 	}
 }
+
+// TestAnUnquotedSecretBrokenAcrossTokensIsNeverEchoed is #670. A paste written
+// without quotes, whose own punctuation ends a CUE value, is not a value at a
+// #SecretRef position any more: it breaks the document's syntax, and the
+// parser quoted the token after the break, or it leaves its tail beside the
+// field as an identifier the compiler quoted as not found. Neither error is at
+// the position, so the position rule never saw them. No piece of the paste is
+// in the error, and each keeps the position or path an operator looks at.
+func TestAnUnquotedSecretBrokenAcrossTokensIsNeverEchoed(t *testing.T) {
+	for _, secret := range []string{
+		"tr0ub4dor!Horse9battery", "pa$$w0rd@Example", "k3y#Fragment2", "aB3+dE/fGh==", "x?Secretpart",
+		"Pass.word.Two", "Sup3rS3cret horse", "Sup3rS3cret!xyzw", "ab,Sup3rS3cret", "ab}Sup3rS3cret",
+		"ab)Sup3rS3cret", "ab]Sup3rS3cret", "ab//Sup3rS3cret", "1234 Sup3rS3cret",
+	} {
+		t.Run(secret, func(t *testing.T) {
+			document := `listeners: srt: {host: "127.0.0.1", port: 6000}
+channels: news: inputs: keyed: {
+	address: {transport: "srt", mode: "listener", streamid: "news/keyed"
+		passphraseRef: ` + secret + `
+	}
+	tracks: [{name: "v1", kind: "video", bandwidth: 5_000_000}]
+}
+`
+			_, err := Load(FromBytes("candidate.cue", []byte(document)))
+			if err == nil {
+				t.Fatal("the document was accepted")
+			}
+			for _, piece := range strings.FieldsFunc(secret, func(r rune) bool {
+				return strings.ContainsRune("!$@#+/=?.,})] ", r)
+			}) {
+				if len(piece) >= 4 && strings.Contains(err.Error(), piece) {
+					t.Errorf("the error quotes %q, a piece of the pasted secret:\n%v", piece, err)
+				}
+			}
+			if !strings.Contains(err.Error(), "candidate.cue:") && !strings.Contains(err.Error(), "channels.news") {
+				t.Errorf("the error lost the position and the path an operator looks at:\n%v", err)
+			}
+			// A reference whose name is not shown is found by its line instead.
+			if strings.Contains(err.Error(), "reference not found") && !strings.Contains(err.Error(), "candidate.cue:4:") {
+				t.Errorf("a reference not found whose name is not shown carries no line and column:\n%v", err)
+			}
+		})
+	}
+}

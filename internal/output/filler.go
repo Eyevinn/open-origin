@@ -218,17 +218,19 @@ func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now
 		return api.SlateTarget{}, api.SlateSpan{}, false
 	}
 
-	marked := timing.MissingSegments(api.ManifestInput{
-		Grid: grid, Events: events, NowMS: now.UnixMilli(),
-	}, ref.ConfigID, grid, ref.Track, last)
-	if marked[seg] {
-		return api.SlateTarget{}, api.SlateSpan{}, false
-	}
-
+	// A derived track records no rows of its own and its playlist reads its
+	// parent's, so the parent is what both questions are asked of (#663).
 	filled := ref.Track
 	if parent, derived := iframe.ParentOf(ref.Track); derived {
 		filled = parent
 	}
+	marked := timing.MissingSegments(api.ManifestInput{
+		Grid: grid, Events: events, NowMS: now.UnixMilli(),
+	}, ref.ConfigID, grid, filled, last)
+	if marked[seg] {
+		return api.SlateTarget{}, api.SlateSpan{}, false
+	}
+
 	at := timing.InstantOfSegment(grid, seg)
 	from, inSpan := fillerSpanAt(events, ref.ConfigID, filled, at)
 	if !inSpan {
@@ -291,6 +293,11 @@ func configurationOf(events []api.TimelineEvent, ref api.TrackRef) (api.GridConf
 // (writer.go's PublishFiller): before that its positions were the ingest's. A
 // row naming no track predates the field and names every track.
 //
+// A FillerClosed naming the track ends its part there while the span stays open
+// for the others (#664): from its To the track's positions are the ingest's
+// again, so a store miss on one of them is a 404 and not slate. A track lost
+// again later rejoins by a further FillerOpened, and its part starts over.
+//
 // A span with no closing row is still running as far as the log knows. It is
 // treated as extending forward, up to the bound filledPosition puts on it.
 func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, track api.TrackID, at time.Time,
@@ -317,10 +324,17 @@ func fillerSpanAt(events []api.TimelineEvent, configID api.ConfigID, track api.T
 			if row.ConfigID != configID || !open {
 				continue
 			}
+			left := len(row.Tracks) > 0
+			if left && !slices.Contains(row.Tracks, track) {
+				continue
+			}
 			if named && !at.Before(joined) && at.Before(row.To) {
 				return from, true
 			}
-			open = false
+			named = false
+			if !left {
+				open = false
+			}
 		}
 	}
 	if open && named && !at.Before(joined) {

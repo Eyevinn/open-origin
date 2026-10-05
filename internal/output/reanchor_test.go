@@ -231,3 +231,77 @@ func TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel(t *testing.T
 			"in every shift's log\n%s", lines, logged.String())
 	}
 }
+
+// TestAManifestThatCannotBeRenderedIsNamedOnceAMinutePerChannel is #660's
+// second half: a document the renderer refuses answers 500, and that 500 was
+// once written with no line naming the channel or the cause. An AAC track with
+// no AudioSpecificConfig is a refusal the DASH renderer still has.
+func TestAManifestThatCannotBeRenderedIsNamedOnceAMinutePerChannel(t *testing.T) {
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+	writer, err := NewWriter(t.Context(), WriterOptions{
+		Channel: "ch-a", ConfigID: 1, Store: segments, Timeline: events, Checkpoints: events,
+		Clock: timing.NewScriptedClock(originEpoch),
+		Grid: api.GridConfig{
+			SegmentDuration: 2 * timing.VideoTimescale, Timescale: timing.VideoTimescale,
+			FrameRate: api.Rational{Num: 25, Den: 1}, AvailabilityStart: timing.Epoch(),
+		},
+		Tracks: []api.TrackID{"a-main"},
+		Inits: []Init{{
+			Ref:  api.InitRef{Track: "a-main", Version: 1, ParamSets: api.ParamSets{Codec: api.CodecAAC}},
+			Data: []byte("audio-init-bytes"),
+		}},
+		Classification: api.ClassificationPolicy{DriftTolerance: time.Second, Debounce: 8},
+		Anchor:         api.TimingAnchor{PTS: 0, At: originEpoch},
+		Window:         60 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	segment, err := writer.BeginSegment("a-main", firstSegment)
+	if err != nil {
+		t.Fatalf("BeginSegment: %v", err)
+	}
+	if err := segment.Append([]byte("bytes")); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := segment.Complete(); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	var logged bytes.Buffer
+	clock := timing.NewScriptedClock(originEpoch.Add(6 * time.Second))
+	origin, err := NewOrigin(OriginOptions{
+		Store: segments, Timeline: events, Clock: clock,
+		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+
+	const said = "a manifest could not be rendered"
+	path := "/channels/ch-a/dash/manifest.mpd?nowMS=" + millis(originEpoch.Add(6*time.Second))
+	for i := range 3 {
+		if body, response := get(t, origin, path); response.Code != http.StatusInternalServerError {
+			t.Fatalf("request %d: GET %s = %d, want 500:\n%s", i, path, response.Code, body)
+		}
+	}
+	if lines := strings.Count(logged.String(), said); lines != 1 {
+		t.Fatalf("three requests for an unrenderable manifest inside one minute produced %d log lines, want 1:\n%s",
+			lines, logged.String())
+	}
+	for _, want := range []string{`channel=ch-a`, `protocol=dash`, `AudioSpecificConfig`} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("the line names no %s:\n%s", want, logged.String())
+		}
+	}
+
+	clock.Advance(time.Minute)
+	get(t, origin, path)
+	if lines := strings.Count(logged.String(), said); lines != 2 {
+		t.Fatalf("a minute later the failure was named %d times in all, want 2\n%s", lines, logged.String())
+	}
+}

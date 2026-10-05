@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -401,6 +402,43 @@ func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
 	for seg := testPartition; seg < 2*testPartition; seg++ {
 		if _, _, err := memStore.Read(refFor(trackV0, 1), int64(seg)); err != nil {
 			t.Errorf("segment %d = %v, want the ring still serving its hot tail", seg, err)
+		}
+	}
+}
+
+// TestARollNeverCommitsPastTheQuota (#666): a pack's commit writes an index
+// entry per segment and a footer, and the quota was once asked only about the
+// segment bytes, so a pack filled to exactly the quota committed past it by
+// its index and footer. Put now charges each segment with the tail it adds:
+// a quota that holds the whole committed pack takes every segment, and one
+// byte less refuses the Put that would have pushed the commit over.
+func TestARollNeverCommitsPastTheQuota(t *testing.T) {
+	const segment = 1000
+	data := make([]byte, segment)
+	ref := api.TrackRef{Channel: channelA, ConfigID: 1, Track: trackV0}
+	whole := int64(testPartition*segment) + packTail(testPartition)
+	for _, quota := range []int64{whole, whole - 1} {
+		reporter := newRecordingReporter()
+		spill := newSpillWith(t, t.TempDir(), time.Minute, quota, reporter)
+		for seg := range int64(testPartition) {
+			if err := spill.Put(ref, seg, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The next partition's first segment rolls the first pack.
+		if err := spill.Put(ref, testPartition, nil); err != nil {
+			t.Fatal(err)
+		}
+		if total := spill.quotaTotal(); total > quota {
+			t.Errorf("quota %d: the roll committed %d bytes, past the quota", quota, total)
+		}
+		// Partition 1 is refused either way: the quota is full by then.
+		refused := slices.Contains(reporter.packsRefused(), 0)
+		if quota == whole && refused {
+			t.Errorf("quota %d holds the committed pack, and partition 0 was refused", quota)
+		}
+		if quota < whole && !refused {
+			t.Errorf("quota %d is one byte short of the committed pack, and partition 0 was not refused", quota)
 		}
 	}
 }

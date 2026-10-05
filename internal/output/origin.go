@@ -86,9 +86,20 @@ const protocolDASHTimeline api.Protocol = "dash-timeline"
 // declared and a channel that does not exist are the same fact.
 var errNoSuchTrack = errors.New("output: no such track in the configuration in force")
 
-// defaultWindow is the live window a channel advertises when none is configured.
-// It is the schema's default restated, because the origin has to answer a request
-// for a channel whose ChannelConfig it was not handed.
+// errNotDeclared reports a channel the node's configuration no longer declares
+// (#665). Its log rows outlive it, and its last Configuration still projects,
+// but the store ages its namespaces on the window it ran with while the origin
+// would list back by defaultWindow, so its manifests answered segments and
+// inits the store had already released. It is the same 404 as a channel with
+// no Configuration in force.
+var errNotDeclared = errors.New("output: the configuration does not declare this channel")
+
+// defaultWindow is the live window every channel advertises when the origin was
+// given no window lookup at all (OriginOptions.Window nil): the schema's default
+// restated. Production always passes a lookup, so it is the window of tests and
+// of an origin built without a configuration; a lookup that answers zero is a
+// channel the configuration does not declare, and gets a 404 rather than this
+// (#665).
 const defaultWindow = 60 * time.Second
 
 // ChannelTimeline is the read side the origin projects: one channel's events over
@@ -159,9 +170,11 @@ type OriginOptions struct {
 	// its cadence, which a test drives by advancing the same clock.
 	Clock timing.Scheduler
 
-	// Window resolves a channel's advertised live window. Nil, or a nil answer,
-	// means defaultWindow — the origin answers for channels it holds no
-	// ChannelConfig for, which is the whole point of being a projection.
+	// Window resolves a channel's advertised live window. Nil means
+	// defaultWindow for every channel — the origin answers for channels it holds
+	// no ChannelConfig for, which is the whole point of being a projection. A
+	// lookup that answers zero names a channel the configuration does not
+	// declare, and its manifests answer 404 (#665).
 	Window func(api.ChannelID) time.Duration
 
 	// Slate resolves a channel's filler source: the generator a past filler
@@ -206,9 +219,9 @@ type Origin struct {
 	// held is how many manifest requests are being held right now (#338).
 	held atomic.Int64
 
-	// complained is when each channel's projection failure was last named, so
+	// complained is when each channel's manifest failure was last named, so
 	// a dead channel a player polls every target duration is one line a minute
-	// in the log rather than thirty (see projectionFailed).
+	// in the log rather than thirty (see manifestFailed).
 	mu         sync.Mutex
 	complained map[api.ChannelID]time.Time
 
@@ -364,7 +377,7 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 			// manifest, and that is a 404 rather than a 500: it is the same answer
 			// as a channel that does not exist, because from the read side it is
 			// the same fact.
-			if errors.Is(err, api.ErrNoTimingLock) {
+			if errors.Is(err, api.ErrNoTimingLock) || errors.Is(err, errNotDeclared) {
 				writeText(w, http.StatusNotFound, "no configuration is open for this channel at that instant\n")
 				return
 			}
@@ -372,7 +385,8 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 				writeText(w, http.StatusNotFound, "no such track in this channel's configuration\n")
 				return
 			}
-			o.projectionFailed(channel, protocol, track, err)
+			o.manifestFailed(channel, protocol, track, err, "a manifest could not be projected; every request for it "+
+				"answers 500 until the timeline it is projected from changes")
 			writeText(w, http.StatusInternalServerError, "the manifest could not be projected\n")
 			return
 		}
@@ -400,6 +414,8 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 				writeText(w, http.StatusNotFound, "nothing is complete yet that this manifest could list\n")
 				return
 			}
+			o.manifestFailed(channel, protocol, track, err, "a manifest could not be rendered; every request for it "+
+				"answers 500 until the Configuration it describes changes")
 			writeText(w, http.StatusInternalServerError, "the manifest could not be rendered\n")
 			return
 		}
@@ -618,8 +634,11 @@ func gzipped(body []byte) ([]byte, error) {
 // The projection is api.TimingLockAt over the channel's events, which is the same
 // projection a follower runs to adopt a leader's grid. Same events plus same
 // instant give the same lock, so a manifest is reproducible from the log alone.
-// projectionFailed names a manifest this origin could not project: the channel,
-// the document asked for, and the projection's own error.
+// manifestFailed names a manifest this origin answered 500 for: the channel,
+// the document asked for, and the projection's or the renderer's own error.
+// The renderer's half is #660's: a document that could not be rendered was
+// once a 500 counted on fluxpackr_delivery_requests_total with no channel and
+// no cause anywhere.
 //
 // Once a minute per channel, and a minute rather than once: a player polls a
 // dead channel every target duration, so every request is a WARN nobody can
@@ -630,7 +649,9 @@ func gzipped(body []byte) ([]byte, error) {
 // named only the first would have been silent about the second.
 //
 // The clock is the origin's, so a test pins it the way it pins view time.
-func (o *Origin) projectionFailed(channel api.ChannelID, protocol api.Protocol, track api.TrackID, err error) {
+func (o *Origin) manifestFailed(
+	channel api.ChannelID, protocol api.Protocol, track api.TrackID, err error, message string,
+) {
 	now := o.clk.Now()
 	o.mu.Lock()
 	last, said := o.complained[channel]
@@ -640,9 +661,7 @@ func (o *Origin) projectionFailed(channel api.ChannelID, protocol api.Protocol, 
 	}
 	o.complained[channel] = now
 	o.mu.Unlock()
-	o.logger.Warn("a manifest could not be projected; every request for it answers 500 until the "+
-		"timeline it is projected from changes",
-		"channel", channel, "protocol", protocol, "track", track, "error", err)
+	o.logger.Warn(message, "channel", channel, "protocol", protocol, "track", track, "error", err)
 }
 
 func (o *Origin) manifestInput(
@@ -650,6 +669,9 @@ func (o *Origin) manifestInput(
 ) (api.ManifestInput, error) {
 	now := time.UnixMilli(nowMS).UTC()
 	window := o.windowFor(channel)
+	if window <= 0 {
+		return api.ManifestInput{}, fmt.Errorf("output: %s: %w", channel, errNotDeclared)
+	}
 	from := now.Add(-window)
 
 	// The query runs from the window's start rather than from the epoch, but with
@@ -723,15 +745,13 @@ func (o *Origin) manifestInput(
 	}, nil
 }
 
-// windowFor resolves the channel's advertised live window.
+// windowFor resolves the channel's advertised live window, or zero for a
+// channel the configuration does not declare.
 func (o *Origin) windowFor(channel api.ChannelID) time.Duration {
 	if o.window == nil {
 		return defaultWindow
 	}
-	if window := o.window(channel); window > 0 {
-		return window
-	}
-	return defaultWindow
+	return o.window(channel)
 }
 
 // serveInit serves a track's init segment.

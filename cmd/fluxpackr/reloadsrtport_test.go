@@ -108,11 +108,11 @@ channels: c: inputs: hi: {
 }
 `, port))
 
-	if _, _, _, err := resolveGeneration(&srtKeyring{}, nil, nil, nil, nil, nil)(next); err != nil {
+	if _, _, _, _, err := resolveGeneration(&srtKeyring{}, nil, nil, nil, nil, nil, nil)(next); err != nil {
 		t.Errorf("a node that bound no SRT door refused an input on port %d: %v", port, err)
 	}
 	bound := &srtKeyring{bound: &config.ListenerConfig{Host: "127.0.0.1", Port: port}}
-	if _, _, _, err := resolveGeneration(bound, nil, nil, nil, nil, nil)(next); err == nil {
+	if _, _, _, _, err := resolveGeneration(bound, nil, nil, nil, nil, nil, nil)(next); err == nil {
 		t.Errorf("a node whose door is bound on port %d accepted an input on it", port)
 	}
 }

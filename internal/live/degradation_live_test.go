@@ -27,6 +27,8 @@ import (
 func TestKillingOneRenditionDegradesAndRecoversWithoutRestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")
+	h.expectsTruncationDiscards("the killed rendition's last frames can leave a hole inside its open position: 2 units in " +
+		"the run that first counted it")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	restartKey := `fluxpackr_channel_restarts_total{channel="ladder"}`
 	producedKey := `fluxpackr_segments_produced_total{channel="ladder",track="v1080"}`

@@ -307,6 +307,8 @@ func judgeGapsAcrossSpans(t *testing.T, h *Harness, observation spanObservation,
 func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
+	h.expectsFillerReturnDiscards("each of the twenty outages ends in a return into filled positions: 2227 to 3560 units in " +
+		"the run that first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
@@ -378,8 +380,8 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	}
 
 	records := timelineRecords(t, h)
-	opened := recordsOfType(records, "filler.opened")
-	closed := recordsOfType(records, "filler.closed")
+	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
+	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	evidence := map[string]any{
 		"cycles": hevcCycles, "fillerOpened": len(opened), "fillerClosed": len(closed),
 		"refusalSamples": refusals, "gapPolls": gapPolls, "polls": polls,
@@ -395,6 +397,10 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	// Exactly, in both directions. Fewer means a cycle did not reach slate and
 	// the lane measured a healthy channel through part of its run; more means
 	// the channel flapped, which is a different defect and not a better one.
+	// Spans, not rows: a track joining an open span writes a filler.opened of
+	// its own (#566), and since #692 one does whenever its ingest wrote the
+	// position the span opens at, a quarter or so of these cycles (#703).
+	// withoutFillerJoins drops those and keeps a span that closes and reopens.
 	if len(opened) != hevcCycles || len(closed) != hevcCycles {
 		t.Fatalf("%d cycles produced %d filler.opened and %d filler.closed, want exactly %d of each; evidence in %s",
 			hevcCycles, len(opened), len(closed), hevcCycles, dir)
@@ -468,8 +474,8 @@ func TestPlayersStayContinuousAcrossAnHEVCFillerSpan(t *testing.T) {
 
 	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "encoder-restart", "--control", pc.base))
 	records := timelineRecords(t, h)
-	opened := recordsOfType(records, "filler.opened")
-	closed := recordsOfType(records, "filler.closed")
+	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
+	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	into, outOf, states := fillerTransitions(records)
 	dir := h.persistReport("player-hevc-filler-span", map[string]any{
 		"driver": run, "proxyLog": processText(proxy),

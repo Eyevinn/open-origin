@@ -206,8 +206,11 @@ fault.
 
 **How much of the night was slate.** Every switchover writes `filler.opened` and `filler.closed`
 rows carrying the `configID` and a grid-boundary instant, so that question is answerable from the
-timeline rather than from this gauge's history; with no timeline adapter attached the node's log is
-that record:
+timeline rather than from this gauge's history. Inside a span, a further `filler.opened` naming
+`tracks` is those tracks joining it (#566), and a `filler.closed` naming `tracks` is those tracks
+coming back while the span stays open for the others (#664); the span itself runs from its first
+`filler.opened` to the `filler.closed` that names no track. With no timeline adapter attached the
+node's log is that record:
 
 ```sh
 grep 'msg="timeline event"' node.log | grep -E 'type=(filler\.|segment\.concealed)'
@@ -564,9 +567,9 @@ No `for:`, **page**.
 is that dropping is forbidden: the demux-to-packager edge must block or switch to filler, never
 discard. The series exists to make that assertion checkable. **A non-zero reading is a defect in
 this node**, not a network fault and not an upstream problem, and the threshold is zero because the
-promise is absolute. The same series' `ingest-demux` and `timing-reanchor` edges are not this
-rule's: the first is ingest loss ([A10](#a10-sustained-ingest-loss)) and the second is what a
-re-anchor discarded ([section 7](#7-watched-but-not-alarmed)).
+promise is absolute. The same series' other edges are not this rule's: `ingest-demux` is ingest
+loss ([A10](#a10-sustained-ingest-loss)), and `timing-reanchor`, `timing`, `sink`, `packager` and
+`cmaf-ingest` are each one stage's deliberate discard ([section 7](#7-watched-but-not-alarmed)).
 
 **What to do.** File it, with the channel and the window. Then look at whether the consumer below
 the merge is wedged — the drop is the symptom of something downstream not taking units.
@@ -1174,6 +1177,10 @@ Series that belong on a dashboard and not in a rule, with the reason.
 | `fluxpackr_preview_decode_duration_milliseconds` | A capacity graph for the decode budget. The condition worth alarming on is the refusal — `reason="budget"` — not the distribution beneath it. Useful for choosing `preview.deadline`. |
 | `fluxpackr_tls_renewal_failures_total` | A diagnostic for [A24](#a24-certificate-close-to-expiry), not a condition. certmagic retries, so one failure is a CA that was busy; a sustained one arrives as a certificate nobody replaced, which A24 already pages on. |
 | `fluxpackr_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor that already happened, not a condition of its own (#645): media the anchoring stage discarded because no Interval could place it — what the pacer held ahead of the clock for the anchor it abandoned, units of the anchoring run ahead of its IDR, a closed Interval's tail arriving late, and audio mapping below the new anchor. It moves with `fluxpackr_reanchors_total`, by up to about a segment of media each time (0.26 s to 1.19 s of audio at an encoder restart, measured under #176), or with an audio track's own re-map (#233), which that counter does not count. A re-anchor that discarded nothing is the ordinary case on a feed delivered at its own pace; a climb without re-anchors to explain it is worth a ticket. The rule for re-anchors is [A18](#a18-re-anchor-churn). |
+| `fluxpackr_dropped_units_total{edge="timing"}` | What the anchoring stage discarded outside a re-anchor (#658). Three things move it. When a channel's pipeline ends, whether its input closed or a stop, a reload that rebuilds the channel, or the node's shutdown cancelled it, it counts what the stage still held and could not emit: the pacer's media ahead of the clock, any held evidence run, and units waiting for a first anchor that never came. At the first anchor it counts the partial GOP ahead of that IDR. And until the channel's first re-anchor it counts any unit that maps below the first anchor, which is mostly audio the mux delivered ahead of the first IDR at a channel's start, but can be a late unit at any time before that re-anchor. After a re-anchor that last case counts on `timing-reanchor` instead. So it moves at a channel's start, at a stop or reload, and rarely in between; a climb while the channel runs with none of these is worth a ticket. |
+| `fluxpackr_dropped_units_total{edge="sink"}` | What the channel's sink discarded (#658): a returning feed's media for a position the fill already wrote — the live-wins rule, at most two positions of media per return from filler — media below a Configuration's handover, at a boundary whose handover was pushed, units that arrived past a graceful stop's boundary, and a track's units from a format epoch no init can state until one that can arrives. Each moves with the event that explains it: a filler span closing, a `ConfigurationOpened` row, a stop, a corrupt parameter set on the input. A climb with none of them is worth a ticket. |
+| `fluxpackr_dropped_units_total{edge="packager"}` | What the packager discarded (#658): the rest of a position cut short at a hole in the input or at a re-anchored IDR (GEN-8), and a position whose head was lost. Each is beside a `segment.concealed` row or a missing span on the timeline, and the count is the media that decision cost. A re-anchor the offset bound takes on a fast clock can cut up to one segment of media this way (#654). It moves with input loss and with re-anchors, so read it beside [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn). |
+| `fluxpackr_dropped_units_total{edge="cmaf-ingest"}` | What a CMAF-Ingest session still held when it closed (#658): the units it had buffered, at most 1024, and the rest of any fragment a POST was delivering into it. A session closes when its channel stops or restarts, when a restarted channel takes its route over (#556), or when its input is reported lost; the encoder's next POST reaches the successor, which asks for the header (412). It moves with one of those and never on its own. |
 | `fluxpackr_node_clock_slew_ppm` | This host's own clock discipline, and a time daemon doing its job is not a fault: a healthy machine sits in the tens of ppm and steps when it is corrected. It earns its place beside `fluxpackr_ingest_clock_skew_ppm` — the sum of the two says whether an encoder is drifting or this node is ([Reading the clock series](#reading-the-clock-series)). |
 | `fluxpackr_ingest_clock_skew_restarts_total{channel,track}` | A qualifier on another series' reading rather than a condition: a restart makes the *next* `fluxpackr_ingest_clock_skew_ppm` window a **biased first window**, so an increment says treat the ppm published around it as provisional ([below](#reading-the-clock-series)). There is no threshold here and none is invented: the rate a real feed produces is unmeasured, and that is the number a threshold would have to be chosen against. |
 | `fluxpackr_delivery_manifest_holds_total{protocol,outcome}` | Manifest requests the origin held because the document had nothing to list yet — the first segment of a Configuration after a cold start or a restart without `segdir`. `listed` is the feature working; `expired` is a first segment later than the hold's bound, a stall that arrives as [A5](#a5-a-track-stopped-producing) anyway; `refused` means 1024 were already held. A hold's latency is in `fluxpackr_delivery_request_duration_milliseconds`. |
@@ -1383,7 +1390,12 @@ clock's media waits longer in the pacer every hour until its lead passes 30 s, a
 every unit is refused ([A8](#a8-implausible-timestamps)), after about 9 h at 900 ppm.
 
 So once a channel's accumulated clock offset passes one segment duration less the feed's measured
-arrival jitter, the channel re-anchors on its next GOP-start IDR, in either direction (#609). One
+arrival jitter, the channel re-anchors on its next GOP-start IDR, in either direction (#609). The
+offset is read off the video track placing the channel's clock: the one the anchor was last taken
+from. When that track delivers nothing for the deadline grace (`2·d`), as when a ladder loses the
+input that anchored it, the first other video track by name whose rate has been read takes over
+(#655); before that, the remaining legs of such a ladder
+were never re-anchored and drifted past the deadline grace. One
 segment is half the deadline grace, and the snap residual, always under one segment, has the other
 half. The jitter is taken off because a unit's lateness is the snap residual plus the accumulated
 offset plus its own jitter: it is the widest distance any reading of the anchoring track has shown
@@ -1394,15 +1406,27 @@ the anchoring IDR's, whose own jitter can be as large as the margin, and a bound
 segment could be crossed by that error alone. Without the cap a clock at 0 ppm whose arrivals
 scattered by ±0.7·`d` re-anchored four times in 30 minutes on its jitter. A clean feed re-anchors
 at one segment; a feed whose arrivals scatter by ±70 ms re-anchors 70 ms early; no feed re-anchors
-before half a segment. The cadence is about
+before half a segment. A clock running ahead is measured from the estimator's own level at the
+anchor rather than from the IDR's reading (#700): a receiver that stamps a whole fragment with one
+arrival, as the CMAF-Ingest door does, puts the IDR at the bottom of a sawtooth a fragment deep, and
+read from there a clock at 0 ppm with 2 s fragments on a 2 s grid was half a segment ahead and
+re-anchored about 24 times an hour. The cadence is about
 (`d` − jitter) / ppm: at `d` = 2 s on a clean feed one re-anchor about every 11 h at 50 ppm and
 every 37 minutes at 900 ppm, each one `EXT-X-DISCONTINUITY` or DASH Period and one
 `fluxpackr_reanchors_total`. It costs what any re-anchor costs: audio the
 mux delivers after the IDR but timestamped before it maps below the new anchor and is dropped. On a
-fast clock the media the pacer was still holding ahead of the clock goes too, up to a segment of
-it, which is the drift the clock ran ahead by; on a slow clock the timeline steps forward over up to
-a segment instead. Both drops are counted on `fluxpackr_dropped_units_total{edge="timing-reanchor"}`
-(#645), as every re-anchor's are. The offset is measured from the
+fast clock it costs **up to two segments** in all (#654). Up to one is the media the pacer was still
+holding ahead of the clock, the drift the clock ran ahead by, counted on
+`fluxpackr_dropped_units_total{edge="timing-reanchor"}` (#645). Up to one more is the new
+Interval's first GOP: by the IDR's arrival the closed Interval has already published into the
+position that arrival falls in, the new anchor is snapped down into that same position, and the
+packager cuts the position short there and drops the new Interval's media for it, with a
+`segment.concealed` row, counted on `fluxpackr_dropped_units_total{edge="packager"}` (#658).
+Measured at +900 ppm across six snap phases, that was 50 units of a 25 fps feed, a whole segment,
+every time. Snapping the new anchor up instead would keep that segment and raise the channel's
+latency by up to one segment for its life; by decision it is counted rather than avoided (user,
+2026-10-04). On a slow clock the timeline steps forward over up to a segment instead, which costs
+no media. The offset is measured from the
 anchor, so on a clean feed the re-anchor comes within one GOP of drift of the bound (1.6 ms at
 900 ppm, measured). Measured in the unit fixture: swept across every snap in 10 ms steps at −900,
 −500 and −50 ppm and at +900 ppm, and in 2 ms steps at −900 ppm with arrivals scattered uniformly
@@ -1416,7 +1440,7 @@ climbing at a steady cadence with the ppm series steady beside it, and past 100 
 [A27](#a27-ingest-clock-drift)'s ticket. A16 stays the warning for an offset this does not explain.
 What to do is NTP on the encoder, which ends the boundaries.
 
-**Where the bound does not reach, and what else it reads.** Four edges are worth knowing before
+**Where the bound does not reach, and what else it reads.** Seven edges are worth knowing before
 you rely on it:
 
 - A channel on `anchorSource: cmaf-ingest-tfdt` takes its positions from the encoder's own `tfdt`,
@@ -1438,6 +1462,37 @@ you rely on it:
   A run of such readings as long as the estimator's own time constant (1024 units, about 41 s of
   media at 25 fps) is read as a level that moved and stayed, the previous edge, so a stall whose
   backlog is longer than that re-anchors once. A loss timeout usually ends such a stall first.
+  The rule holds from the first reading after an anchor (#707), so a lasting shift in the first
+  minute after one, such as a 3 s step in arrival latency at a channel's start, re-anchors about two
+  minutes in, once the estimator has started again at the new level and read its slope, rather
+  than at the first slope read, about 82 s in.
+- One clock per channel (#656). The bound reads the clock of the video track placing the channel's
+  clock, and every track is placed on that one map. A track from another encoder, such as audio on a
+  second input or a ladder leg encoded separately, is never re-mapped on its own when its clock
+  drifts against the video's: keeping it on the channel's map keeps it in lip-sync with the
+  pictures at the anchor, and ADR-0012 keeps every rendition of a channel on one map. Such a track
+  drifts against its own arrival at the difference between the two clocks, unbounded. Measured with
+  the video exact for 93 minutes: audio at −900 ppm ended 5.6 s behind its arrival, past the `2·d`
+  deadline grace, and at +900 ppm 4.4 s ahead. Late positions are completed at their deadline and
+  counted on `fluxpackr_segments_missed_deadline_total`; media ahead of the clock past 30 s is refused
+  and counted on `fluxpackr_pts_implausible_total`. A channel re-anchor does not reset it, because the
+  re-anchor is taken from the video's clock. What to do is one encoder, or one reference clock, for
+  every input of a channel.
+- Arrival jitter wider than the margin's cap (#704). The margin is capped at half a segment, and the
+  snap is taken from one IDR's arrival (ADR-0002). On a feed whose arrivals scatter by more than half
+  a segment, an IDR that arrives early puts its whole Interval later than the snap residual says,
+  and each unit's own jitter adds to that. Positions around such an anchor can miss their deadline
+  before any bound can act; no bound prevents it. Measured with arrivals scattered by ±0.7·`d` at
+  ±900 ppm over 84 draws per sign: misses in 15 and 34 of them, and fewer than before #702 (18 and
+  50). Such a feed's misses are counted on `fluxpackr_segments_missed_deadline_total`; what to do is
+  the network or the receiver's buffer, not this node.
+- An IDR that closes a delivery batch (#705). When a receiver stamps a whole batch of units with one
+  arrival and the IDR is the batch's *last* unit, the IDR's reading sits at the top of the ramp that
+  stamping makes. The slow side measures from it, so on a 2 s grid with 2 s batches a clock at 0 ppm
+  reads half a segment behind and re-anchors about every three minutes. No door in this build
+  produces that shape: the CMAF-Ingest door's batches open on their IDR, which #702 handles. A unit
+  test pins the edge (`TestAnIDRClosingADeliveryBatchIsAKnownEdgeOfTheBound`), so a change that
+  removes it, or a door that starts producing it, says so.
 
 **Past ±1000 ppm the same bound re-anchors, sooner.** At +1 % a segment of offset accumulates in
 200 s, so `fluxpackr_reanchors_total` climbs about once every three and a half minutes, and the
@@ -1756,11 +1811,23 @@ when it cannot be read: an eRTMP `streamKeyRef`, an SRT `passphraseRef` (an inpu
   applied. A transaction and a reload log `a secret reference the edit left unchanged cannot be read,
   and the next start will refuse it` at WARN with the `path`; the dry run applies nothing and logs
   nothing, and only answers. The transaction's and the dry run's answers carry the warning under
-  `warnings`. A broken door-wide `listeners.rtmp.streamKeyRef` is one warning at that path, naming
-  every input that falls back to it. An SRT input key and an eRTMP stream key keep the value the
+  `warnings`. The node holds the warnings of the generation it runs, however it arrived (a form
+  save, a transaction, a reload): `GET /api/config` returns them under `warnings` and the operator
+  page shows them in a banner, until a generation applied without any replaces them (#671). A
+  broken door-wide `listeners.rtmp.streamKeyRef` is one warning at that path, naming every input
+  that falls back to it. An SRT input key and an eRTMP stream key keep the value the
   node last read successfully, so those encoders stay admitted; nothing else live reads these
   references. A generation that drops `listeners.rtmp` while the door bound at start still serves
   keeps the last good stream keys the same way.
+- **The reference is as the node started with it, and the value behind it was rotated**
+  (the file rewritten, the variable changed): a reload installs the new SRT input keys and eRTMP
+  stream keys. The SRT door's `listeners.srt.passphraseRef`, the CMAF-Ingest
+  `listeners.cmafIngest.auth.credentialRef`, the control `listeners.control.auth.tokenRef` and a
+  static TLS pair keep the value they were bound with until a restart (#669). The node names each
+  such reference (a TLS pair by its `listeners.<name>.tls` block) under `takes_effect_on_restart`
+  and in the `takes effect on restart` WARN line, as it names a changed listener field. To rotate one
+  of these, a leaked credential included, rewrite it and restart the node: a `SIGHUP` alone leaves
+  the old value admitted.
 
 Every refusal and warning names the field and the reference, never the value. **The warning is a
 deadline, not a pass**: the next start reads the reference again and refuses to start, every channel
@@ -2120,7 +2187,7 @@ level=WARN msg="drain deadline expired" phase=control error="…" deadline=6s el
   rows than tracks and no `interval.closed` line for that channel is what a too-short deadline looks
   like, not a second fault.
 - `phase=control` — an operator's own client is mid-request against the control listener, most
-  often a stalled `POST /api/config`. Harmless, and the shortest thing to fix.
+  often a stalled `PUT /api/config`. Harmless, and the shortest thing to fix.
 
 Without the phase the only available reading is "raise `drainTimeout`", and in two of the three
 cases that is the wrong move.

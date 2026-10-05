@@ -657,8 +657,10 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 			if s.beyondBoundary(placed) {
 				// Dropped, but not unseen: the track is still producing, and
 				// the thresholds the tick arm evaluates are measured from when
-				// it was last seen.
+				// it was last seen. Counted, because it is media the stop
+				// cost (#658).
 				s.stillArriving(placed)
+				s.discarded()
 				if s.boundaryReached() {
 					return nil
 				}
@@ -1238,17 +1240,23 @@ func (s *Sink) presentTracks() []trackSpec {
 // belongs to, is held rather than pushed: see reconfigureIfChanged and
 // commitReconfigure for why, and holdPending for where they land.
 //
-// A unit below the open Configuration's handover is dropped, which is the one
-// unit this function refuses. It is the write side of the rule open states: a
+// A unit below the open Configuration's handover is dropped, and so is a
+// quarantined track's; every unit this function drops is counted on the sink
+// edge (#658). The handover drop is the write side of the rule open states: a
 // Configuration whose handover had to be pushed past its predecessor's does not
 // own the positions it was pushed over, so it must not write into them either.
 func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	track := placed.Unit.TrackID
+	// A track whose epoch cannot be packaged is quarantined until one that can
+	// arrives: the epoch's own unit and every one after it are dropped, and
+	// counted (#658).
 	if s.unpackageable[track] && placed.Unit.ParamSets == nil {
+		s.discarded()
 		return nil
 	}
 	if placed.Unit.ParamSets != nil {
 		if !s.reconfigureIfChanged(placed) {
+			s.discarded()
 			return nil
 		}
 	}
@@ -1310,9 +1318,11 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		//
 		// After the facts above and not before them: the detector has seen
 		// real media, which is what ends the fill, and produced records that
-		// the ingest reached the position, which is true. Silent, like the
-		// handover drop below: the returning feed's first frames are not an
-		// SLI, and what an operator sees is the filler span closing.
+		// the ingest reached the position, which is true. Not an SLI, like
+		// the handover drop below — what an operator sees is the filler span
+		// closing — but counted, because it is real media that never reaches
+		// a viewer (#658).
+		s.discarded()
 		return nil
 	}
 
@@ -1338,12 +1348,21 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// holding, measured as a permanent dash.js freeze (internal/dash/period.go's
 		// header), which is not a trade between equals.
 		//
-		// Silent, like place's own drop and for the same reading: a frame of
-		// media from before a boundary is not an SLI. What is visible is the
-		// boundary itself, which is a ConfigurationOpened row.
+		// Not an SLI, like place's own drop and for the same reading: a frame
+		// of media from before a boundary is not one. What is visible is the
+		// boundary itself, which is a ConfigurationOpened row, and the units
+		// are counted (#658).
+		s.discarded()
 		return nil
 	}
 	return s.deliver(placed, seenAt)
+}
+
+// discarded counts one unit the sink dropped, on monitor.EdgeSink (#658).
+func (s *Sink) discarded() {
+	if s.options.Report != nil {
+		s.options.Report.Dropped(monitor.EdgeSink, 1)
+	}
 }
 
 // deliver stamps the generation's identity onto a placed unit and hands it to the

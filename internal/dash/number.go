@@ -354,12 +354,15 @@ func worstRetainedFrom(in api.ManifestInput) (int64, bool) {
 // comes next. SegmentTimeline's S@t is a presentation time in @timescale units, and
 // the value that lands there is a tfdt, which is counted in the track's media
 // timescale — so a declared timescale that is not the media one makes every S@t a
-// conversion, exact only when the two happen to divide. 48000 into 240000 is x5 and
-// would survive; 44100 does not, and the grid already admits a 44.1 kHz track
-// (a 2 s segment is a whole 88200 ticks, and the track's timescale comes from the
-// discovered parameter sets rather than being forced to 48000). Declaring the media
+// conversion, exact only when the two happen to divide. Declaring the media
 // timescale now means the manifest and the boxes cannot disagree later, in the one
 // mode where the disagreement would be silent.
+//
+// For audio the media timescale is timing.AudioTimescale whatever the sample rate:
+// the packager writes every audio track's mdhd in 48000, a 44.1 kHz track included.
+// Declaring the sample rate here instead once made both documents answer 500 at
+// d = 2.002 s, where a segment is 88288.2 ticks of 44100 and a whole 96096 of
+// 48000 (#660).
 func segmentTemplate(
 	span periodSpan, trackTimescale int64, ref api.InitRef,
 ) (*mpd.SegmentTemplateType, error) {

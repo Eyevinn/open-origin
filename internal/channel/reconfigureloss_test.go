@@ -426,6 +426,13 @@ func TestAPushedHandoverIsDegradedForAPollAndNoLonger(t *testing.T) {
 			"than %s of media; states: %v at %v", monitor.ChannelDegraded, span, sinkSegment,
 			run.states.states, run.states.stamps)
 	}
+
+	// What the push dropped below the handover is counted rather than silent
+	// (#658).
+	if got := run.states.droppedOn(monitor.EdgeSink); got == 0 {
+		t.Errorf("a pushed handover dropped the media below it and nothing was counted on %q",
+			monitor.EdgeSink)
+	}
 }
 
 // degradedSpan is when the channel first entered DEGRADED and when it next left

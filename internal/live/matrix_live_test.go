@@ -288,6 +288,8 @@ func (r *matrixRun) reported() bool { return r.transport != "udp" }
 func (r *matrixRun) declareOutageNoise() {
 	r.expectsCounterToMove("fluxpackr_dropped_units_total",
 		"a cut lands wherever the stream is, and a message boundary is not a PES one")
+	r.expectsTruncationDiscards("the encoder is taken away wherever the stream is, and the one that returns can " +
+		"open on an IDR inside the position the old one left open")
 	r.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")
 	if r.reported() {
@@ -463,6 +465,10 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 				SourceIdleTimeout: arm.idle, AttemptsPerMinute: arm.attempts,
 			}, sender)
 			r.declareOutageNoise()
+			r.expectsFillerReturnDiscards("the encoder that went away comes back into positions the fill wrote over the outage: " +
+				"94 to 278 units in the run that first counted it")
+			r.expectsTruncationDiscards("the returning encoder's first IDR can land inside the position its predecessor left open: " +
+				"50 units on SRT in the run that first counted it")
 			r.expectsReanchorDiscards("the feed that returns after the outage is re-anchored, and the units of the new session " +
 				"that no Interval can place, ahead of its first IDR or below its boundary, are discarded: " +
 				"1 unit an arm, 17 on chunked CMAF-Ingest, in the run that first counted it (#645)")
@@ -577,7 +583,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 
 			records := timelineRecords(t, r.Harness)
 			opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
-			closed := recordsOfType(records, "filler.closed")
+			closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 			if len(opened) != 1 || len(closed) != 1 {
 				t.Errorf("%s: the outage produced %d filler.opened and %d filler.closed records, "+
 					"want one of each: one source went away once and came back once",
@@ -727,6 +733,10 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				ReadTimeout: arm.readTimeout, SourceIdleTimeout: arm.idle,
 				Passphrase: arm.transport == "srt"}, sender)
+			if !r.reported() {
+				r.expectsFillerReturnDiscards("on UDP the wedge is ended by the silence clause after the fill has begun, and the " +
+					"source's last media lands in a filled position: 2 to 3 units in the run that first counted it")
+			}
 			// Permissions rather than predictions: the freeze stops the source
 			// mid-stream and the session ends with whatever the demuxer had of
 			// the last PES packet.
@@ -950,6 +960,12 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				Passphrase: arm.transport == "srt"}, sender)
 			r.declareOutageNoise()
+			if r.reported() {
+				r.expectsFillerReturnDiscards("a restart the transport reports goes to filler, and the restarted encoder's media for " +
+					"the filled positions is dropped: 144 to 278 units in the run that first counted it")
+			}
+			r.expectsTruncationDiscards("the restarted encoder's first IDR can land inside the position its predecessor left open: " +
+				"50 to 148 units in the run that first counted it")
 			r.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
 				"ahead of its first IDR or below its boundary, are discarded: 1 to 5 units an arm, 18 on " +
 				"chunked CMAF-Ingest, in the run that first counted it (#645)")
@@ -1533,6 +1549,12 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				AttemptsPerMinute: attempts}, sender)
 			r.declareFlapNoise(arm.survives)
+			if r.reported() {
+				r.expectsFillerReturnDiscards("each reported loss in the flap fills, and the next reconnect returns into the filled " +
+					"positions: 821 to 1903 units in the run that first counted it")
+			}
+			r.expectsTruncationDiscards("each reconnect's IDR can land inside a position the last session left open: 14 to 358 " +
+				"units in the run that first counted it")
 
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -1600,7 +1622,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			// one span to five read as a pass.
 			records := timelineRecords(t, r.Harness)
 			spans := recordsOfType(withoutFillerJoins(records), "filler.opened")
-			closed := recordsOfType(records, "filler.closed")
+			closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 			into, outOf, states := fillerTransitions(records)
 			t.Logf("%s: %d filler.opened, %d filler.closed, %d transitions into FILLER and %d out "+
 				"of it over %s of flapping; the state sequence was %v",
@@ -1696,6 +1718,8 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 
 // declareFlapNoise is what a flapping arm owes the teardown sweep.
 func (r *matrixRun) declareFlapNoise(survives bool) {
+	r.expectsTruncationDiscards("each flap takes the encoder away wherever the stream is, and each reconnect can " +
+		"open on an IDR inside a position the last session left open")
 	if survives {
 		r.expectsCounterToMove("fluxpackr_dropped_units_total",
 			"a cut lands wherever the stream is, and a message boundary is not a PES one")
@@ -1918,6 +1942,8 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: transport, Framing: framing, Declared: true,
 				Window: "1m", Passphrase: transport == "srt"}, sender)
 			started := firstNodeLogInstant(t, r.Harness)
+			r.expectsFillerReturnDiscards("the channel starts on slate, and the encoder that joins it arrives into positions the " +
+				"fill already wrote: 144 units in the run that first counted it")
 
 			// --- slate before the first packet -----------------------------
 			waitForFillerState(t, r.Harness)
@@ -2067,7 +2093,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 					"reconfiguration and not a restart", transport, restarts)
 			}
 			after := timelineRecords(t, r.Harness)
-			if reopened, closed := recordsOfType(withoutFillerJoins(after), "filler.opened"), recordsOfType(after, "filler.closed"); len(reopened) != 1 || len(closed) != 1 {
+			if reopened, closed := recordsOfType(withoutFillerJoins(after), "filler.opened"), recordsOfType(withoutFillerJoins(after), "filler.closed"); len(reopened) != 1 || len(closed) != 1 {
 				t.Errorf("%s: %d filler.opened and %d filler.closed records, want exactly one of "+
 					"each — a cold start is one span, ended once", transport, len(reopened), len(closed))
 			}

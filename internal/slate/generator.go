@@ -77,6 +77,11 @@ type Options struct {
 	// Nil and not slog.Default(): nothing under internal/ calls slog.Default —
 	// the node has one logger and hands it down (internal/hub's Logger).
 	Logger *slog.Logger
+
+	// Targets is how many tracks one Configuration of the channel fills: its
+	// declared tracks plus one derived I-frame track per video rendition, 2V+A.
+	// It sizes the frame cache (see backends). Zero is read as one.
+	Targets int
 }
 
 // log is the logger, defaulted to one that discards. A backend calls this rather
@@ -88,25 +93,6 @@ func (o Options) log() *slog.Logger {
 	}
 	return o.Logger
 }
-
-// maxBackends bounds the frame cache, and an overflow evicts the entry used
-// least recently rather than the whole map (#569).
-//
-// The working set is a channel's fill targets, not one entry: one generator
-// serves the whole channel (internal/channel's Slates), a whole-input outage
-// fills every rendition at once, and the origin regenerates past filler —
-// I-frame tracks included — through the same instance. That is the declared
-// tracks plus one derived I-frame track per video rendition, 2V+A, and twice
-// that while a reconfiguration's retired Configuration is still regenerated
-// beside the live one. 64 holds 4V+2A for a 12-rung ladder with 8 audio tracks.
-// Eight held a 4-rung ladder with one audio track and nothing more, and the
-// whole-map clear made every call of a cycling working set larger than the
-// bound a miss: a re-parse and a re-encoded P-skip run per track per segment.
-//
-// The cache is a convenience and never a correctness requirement — a miss
-// costs one prepare — so the eviction scan is linear over at most 64 entries,
-// paid only on a miss, which already costs a prepare.
-const maxBackends = 64
 
 // backend is one prepared codec's answer for one Configuration. It is an
 // interface with a single unexported method because the dispatch below is the
@@ -133,8 +119,26 @@ type backend interface {
 type Generator struct {
 	opts Options
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// backends is the frame cache, bounded at limit, and an overflow evicts
+	// the entry used least recently rather than the whole map (#569).
+	//
+	// The working set is a channel's fill targets, not one entry: one generator
+	// serves the whole channel (internal/channel's Slates), a whole-input
+	// outage fills every rendition at once, and the origin regenerates past
+	// filler — I-frame tracks included — through the same instance. That is
+	// Options.Targets, 2V+A, and twice that while a reconfiguration's retired
+	// Configuration is still regenerated beside the live one, so limit is
+	// 2·Targets. It was a fixed 64 (#667), and nothing caps a ladder at the
+	// size 64 was chosen for: a working set that cycles through more entries
+	// than an LRU holds misses on every call, a re-parse and a re-encoded
+	// P-skip run per track per segment under mu.
+	//
+	// The cache is a convenience and never a correctness requirement — a miss
+	// costs one prepare — so the eviction scan is linear over at most limit
+	// entries, paid only on a miss, which already costs a prepare.
 	backends map[string]*cached
+	limit    int
 	// uses is the cache's clock: it advances on every lookup, and an entry's
 	// used is the reading at its last one.
 	uses uint64
@@ -151,7 +155,7 @@ type cached struct {
 
 // New returns a generator that renders o's appearance.
 func New(o Options) *Generator {
-	return &Generator{opts: o, backends: map[string]*cached{}}
+	return &Generator{opts: o, backends: map[string]*cached{}, limit: 2 * max(o.Targets, 1)}
 }
 
 // Supports implements api.SlateGenerator.
@@ -217,7 +221,7 @@ func (g *Generator) backendFor(target api.SlateTarget) (backend, error) {
 		return nil, err
 	}
 
-	if len(g.backends) >= maxBackends {
+	if len(g.backends) >= g.limit {
 		oldest := ""
 		for candidate, entry := range g.backends {
 			if oldest == "" || entry.used < g.backends[oldest].used {

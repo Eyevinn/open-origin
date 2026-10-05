@@ -186,6 +186,11 @@ type Spill struct {
 	// quota is about the volume, and an open pack and a pack this process
 	// inherited occupy it exactly as much as one it committed itself does.
 	total int64
+	// tails is the index and footer every open pack will write when it
+	// commits, which is on no volume yet and so not in total. Put asks the
+	// quota about total and tails together, so a roll lands inside the quota
+	// rather than past it by every open pack's index and footer (#666).
+	tails int64
 	// contiguous is ContiguousFrom's cursor per namespace: the lowest partition
 	// from which this tier holds every partition it was handed. It is raised by
 	// the two things that punch a hole in that run — an unlink, and a pack that
@@ -228,7 +233,10 @@ type Spill struct {
 	// longer partition never reached the older one's packs. The third case was
 	// the leak: a restart that minted a new d never opened the older
 	// Configuration, nothing swept it, and its packs stayed counted against
-	// the quota for the life of the process (#618).
+	// the quota for the life of the process (#618). A channel that holds no
+	// namespace in this run evicts nothing at all, so its packs leave on the
+	// node clock instead, one window after it was first seen idle (dropIdleKept,
+	// #661).
 	kept map[string][]keptPack
 	// keptGone is the Configuration-wide half of contiguous: the first
 	// partition at or above which a previous run's packs of one Configuration
@@ -252,6 +260,13 @@ type Spill struct {
 	// there, which is the direction a floor is allowed to be wrong in and lasts
 	// until that leg's next roll.
 	keptGone map[keptKey]int64
+	// keptOwner is the configured channel each kept name was kept for, and
+	// keptIdle is when the node clock first saw that channel holding kept packs
+	// and no namespace of this run. Both serve dropIdleKept: a channel that
+	// never opens a namespace never evicts, so nothing above reaches its kept
+	// packs (#661).
+	keptOwner map[string]api.ChannelID
+	keptIdle  map[string]time.Time
 }
 
 // keptKey is one Configuration of one channel, the channel named the way kept
@@ -313,6 +328,8 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 		contiguous: make(map[trackKey]int64),
 		kept:       make(map[string][]keptPack),
 		keptGone:   make(map[keptKey]int64),
+		keptOwner:  make(map[string]api.ChannelID),
+		keptIdle:   make(map[string]time.Time),
 	}, nil
 }
 
@@ -371,7 +388,8 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 		s.open[key] = created
 	}
 
-	if s.quota > 0 && s.total+int64(len(data)) > s.quota {
+	tail := packTail(len(current.index)+1) - packTail(len(current.index))
+	if s.quota > 0 && s.total+s.tails+int64(len(data))+tail > s.quota {
 		s.refuseLocked(track, key, current, fmt.Errorf("the %d-byte quota is full", s.quota))
 		return nil
 	}
@@ -382,7 +400,16 @@ func (s *Spill) Put(track api.TrackRef, seg int64, data []byte) error {
 	current.index = append(current.index, packEntry{seg: seg, offset: current.written, length: int64(len(data))})
 	current.written += int64(len(data))
 	s.total += int64(len(data))
+	s.tails += tail
 	return nil
+}
+
+// packTail is the index and footer a pack of entries segments commits with.
+func packTail(entries int) int64 {
+	if entries == 0 {
+		return 0
+	}
+	return int64(entries*packEntrySize + packFooterSize)
 }
 
 // Get reads one segment back out of its pack. A pack that is absent, or present
@@ -717,8 +744,7 @@ func (s *Spill) raiseContiguousLocked(key trackKey, partition int64) {
 // negative over bytes it never held.
 func (s *Spill) dropKeptLocked(track api.TrackRef, through int64) {
 	name := pathComponent(string(track.Channel))
-	packs := s.kept[name]
-	if len(packs) == 0 {
+	if len(s.kept[name]) == 0 {
 		return
 	}
 
@@ -730,15 +756,59 @@ func (s *Spill) dropKeptLocked(track api.TrackRef, through int64) {
 	own := keptKey{channel: name, configID: track.ConfigID}
 	s.keptGone[own] = max(s.keptGone[own], through+1)
 	evicted, timed := s.partitionEnd(track.Channel, track.ConfigID, through)
-
-	remaining := packs[:0]
-	for _, p := range packs {
-		passed := p.partition <= through
+	s.unlinkKeptLocked(name, func(p keptPack) bool {
 		if p.configID != track.ConfigID {
 			end, known := s.partitionEnd(track.Channel, p.configID, p.partition)
-			passed = !known || (timed && !end.After(evicted))
+			return !known || (timed && !end.After(evicted))
 		}
-		if !passed {
+		return p.partition <= through
+	})
+}
+
+// dropIdleKept unlinks the kept packs of every channel that holds no namespace
+// in this run once one of its windows has passed on the node clock, counted
+// from the first call that found it idle (#661).
+//
+// EvictPartition is the only other way out of the kept books, and only a
+// namespace this run opened ever evicts. A configured channel whose encoder
+// never came back, that the hub refused, or that a reapply removed before its
+// input arrived never opens one, so its previous run's packs stayed against
+// the quota until the next restart, refusing other channels' packs meanwhile.
+// One window is enough: every kept pack is older than this process, so once a
+// window has passed since a moment after it started, no window this run can
+// advertise reaches one, a resumed Configuration's included. The window is the
+// live snapshot's, which answers zero for a channel it no longer declares, and
+// such a channel's packs go at once: nothing this run lists them.
+//
+// holds says whether a channel has a namespace in this run. A channel that has
+// one is left to its own evictions, which dropKeptLocked already rides on.
+func (s *Spill) dropIdleKept(now time.Time, holds func(api.ChannelID) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name := range s.kept {
+		channel := s.keptOwner[name]
+		if holds(channel) {
+			delete(s.keptIdle, name)
+			continue
+		}
+		since, seen := s.keptIdle[name]
+		if !seen {
+			since = now
+			s.keptIdle[name] = now
+		}
+		if now.Sub(since) >= s.retention(channel).Window {
+			s.unlinkKeptLocked(name, func(keptPack) bool { return true })
+		}
+	}
+}
+
+// unlinkKeptLocked unlinks the kept packs of one channel that passed says have
+// left every window, and takes their bytes back out of the quota.
+func (s *Spill) unlinkKeptLocked(name string, passed func(keptPack) bool) {
+	packs := s.kept[name]
+	remaining := packs[:0]
+	for _, p := range packs {
+		if !passed(p) {
 			remaining = append(remaining, p)
 			continue
 		}
@@ -761,6 +831,7 @@ func (s *Spill) dropKeptLocked(track api.TrackRef, through int64) {
 	}
 	if len(remaining) == 0 {
 		delete(s.kept, name)
+		delete(s.keptIdle, name)
 		return
 	}
 	s.kept[name] = remaining
@@ -928,6 +999,7 @@ func (s *Spill) commitLocked(track api.TrackRef, key trackKey, p *pack) {
 		return
 	}
 
+	s.tails -= packTail(len(p.index))
 	size := p.written + int64(len(index)+len(footer))
 	// The segment bytes were already counted as they were written; only the
 	// index and the footer are new to the total here.
@@ -971,6 +1043,7 @@ func (s *Spill) discardFileLocked(p *pack) {
 		return
 	}
 	s.total -= p.written
+	s.tails -= packTail(len(p.index))
 	_ = p.file.Close()
 	_ = os.Remove(p.path)
 	p.file = nil

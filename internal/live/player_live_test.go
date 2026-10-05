@@ -638,8 +638,8 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 
 	run := runDriver(t, 8*time.Minute, driveArgs(proxyBase, "encoder-restart", "--control", pc.base))
 	records := timelineRecords(t, h)
-	opened := recordsOfType(records, "filler.opened")
-	closed := recordsOfType(records, "filler.closed")
+	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
+	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	into, outOf, states := fillerTransitions(records)
 	dir := h.persistReport("player-filler-span", map[string]any{
 		"driver": run, "proxyLog": processText(proxy),

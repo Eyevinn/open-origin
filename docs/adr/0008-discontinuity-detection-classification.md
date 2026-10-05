@@ -128,3 +128,13 @@ from one reading, the anchoring IDR's, whose own jitter can be as large as the m
 below half a segment could be crossed by that error alone: a clock at 0 ppm with arrivals scattered
 by ±0.7·`d` re-anchored four times in 30 minutes. Half a segment is where the bound and that error
 meet, so the cap is derived from the grid and is not a chosen constant.
+
+## Addendum (2026-10-04): one clock per channel — #656
+
+**Decided (user, 2026-10-04).** The offset bound reads one clock, the anchoring video track's, and a
+track on another encoder's clock is not re-mapped on its own when that clock drifts. The user chose
+lip-sync over keeping such a track inside its deadline, and keeps ADR-0012's one map per channel for
+audio as well as video. A per-track bound was built and measured (PR #698, closed unmerged). It
+kept the audio inside the `2·d` grace, but it moved the audio up to a segment from its pictures at
+every re-map. A track on a second clock is therefore an edge of the bound, and the runbook's clock
+section lists it.

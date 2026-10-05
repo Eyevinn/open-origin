@@ -463,7 +463,27 @@ func validationError(err error) *Error {
 			msg = redacted
 			redactedAt[path] = true
 		}
+		// An unquoted secret cut by a comma leaves the rest of it beside the
+		// field, as an identifier CUE cannot resolve and quotes (#670). The
+		// error is at the struct the field is in, which is where it stays, and
+		// it carries its line and column, since the name it no longer shows was
+		// how an operator would have found it.
+		if format, _ := ce.Msg(); format == referenceNotFound && holdsSecretRef(elements) {
+			msg = "reference not found (its name is not shown: it is written beside a secret field such " +
+				"as passphraseRef, and may be part of the secret, OPS-5)"
+			if pos := ce.Position(); pos.IsValid() {
+				msg = pos.String() + ": " + msg
+			}
+		}
 		if path == "" {
+			// The parser names the token it did not expect and, for a literal,
+			// quotes it: the operator's own text, which for an unquoted secret
+			// broken by a character CUE ends a value at is the secret's next
+			// piece, and no path to redact it by (#670). The token's kind and
+			// the position stay.
+			if format, args := ce.Msg(); format == unexpectedLiteral && len(args) == 3 {
+				msg = fmt.Sprintf(strings.TrimSuffix(unexpectedLiteral, " %s"), args[0], args[1])
+			}
 			// A syntax error has no configuration path, so it carries its
 			// position instead: an operator still needs somewhere to look.
 			if pos := ce.Position(); pos.IsValid() {
@@ -579,6 +599,15 @@ func errorMessage(err cueerrors.Error) string {
 }
 
 const emptyList = "incompatible list lengths (0 and 1)"
+
+// unexpectedLiteral is the CUE parser's report of a literal it did not expect,
+// the literal's text last (cue/parser's errorExpected), and referenceNotFound
+// its compiler's report of an identifier that resolves to nothing, the
+// identifier quoted (internal/core/compile).
+const (
+	unexpectedLiteral = "expected %s, found '%s' %s"
+	referenceNotFound = "reference %q not found"
+)
 
 func isDisjunctionHeader(msg string) bool {
 	return strings.HasSuffix(msg, "in empty disjunction:")
@@ -758,6 +787,18 @@ func secretRefAt(path []string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// holdsSecretRef reports whether path is a struct with a #SecretRef position
+// as one of its fields.
+func holdsSecretRef(path []string) bool {
+	for _, position := range secretRefPositions() {
+		if len(position) == len(path)+1 && slices.EqualFunc(position[:len(path)], path,
+			func(element, at string) bool { return element == anyElement || element == at }) {
+			return true
+		}
+	}
+	return false
 }
 
 // literalSecret is the refusal of a value written where a #SecretRef goes.
@@ -1540,7 +1581,7 @@ func checkChannels(cfg *Config) error {
 		// RFC 8216 §6.2.2: a server MUST NOT remove a segment from a live
 		// playlist if that leaves it shorter than three target durations, and
 		// the window is what the HLS sliding window drops segments at (#514).
-		// See timing.MinimumWindow for the bound (#523, #607). A d below the floor
+		// See timing.MinimumWindow for the bound (#523, #607, #662). A d below the floor
 		// above is refused already, and one mistake earns one message.
 		if d := time.Duration(channel.SegmentDuration); d >= minSegmentDuration {
 			if least := timing.MinimumWindow(d); time.Duration(channel.Window) < least {
@@ -1549,9 +1590,11 @@ func checkChannels(cfg *Config) error {
 					Msg: fmt.Sprintf("must be at least %s, got %s: a live HLS playlist must not be left "+
 						"shorter than three target durations (RFC 8216 §6.2.2), here 3 × %s, and it "+
 						"lists whole segments, so at every instant the window must hold the %d "+
-						"segments of %s that span them; the target duration is segmentDuration "+
-						"rounded to the nearest second, as EXT-X-TARGETDURATION states it",
-						least, channel.Window, timing.TargetDuration(d), least/d, channel.SegmentDuration),
+						"segments of %s that span them, plus the %d the newest listed segment may "+
+						"trail the clock by while the packager waits for it; the target duration is "+
+						"segmentDuration rounded to the nearest second, as EXT-X-TARGETDURATION states it",
+						least, channel.Window, timing.TargetDuration(d), int64(least/d)-timing.DeadlineGraceSegments,
+						channel.SegmentDuration, timing.DeadlineGraceSegments),
 				})
 			}
 		}

@@ -182,6 +182,18 @@ func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets,
 	if len(next.sps) == 0 || len(next.pps) == 0 {
 		return nil, nil
 	}
+	// The bound comes first, and at the v0.55.0 floor it was the only thing
+	// standing between a crafted 30-byte set and an out-of-memory kill. v0.56.0
+	// bounds the same field upstream, so it is now this package's own refusal
+	// rather than the only one; sps.go says why that is worth keeping. Ahead of
+	// withdrawnHDR and not only of the parse below, because that reads a changed
+	// SPS through mp4ff too (#652). The access unit's own sets are the ones to
+	// bound: a carried-forward one was bounded when it arrived.
+	for _, record := range sps {
+		if err := checkSPSBounds(record); err != nil {
+			return nil, err
+		}
+	}
 	if withdrawnHDR(sps, p.sps, api.ParamSets{Codec: api.CodecAVC, Records: slices.Concat(next.sps, next.pps)}) {
 		next.mastering, next.light = mastering, light
 	}
@@ -198,13 +210,6 @@ func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets,
 	}
 
 	for _, record := range next.sps {
-		// The bound comes first, and at the v0.55.0 floor it was the only thing
-		// standing between a crafted 30-byte set and an out-of-memory kill.
-		// v0.56.0 bounds the same field upstream, so it is now this package's own
-		// refusal rather than the only one; sps.go says why that is worth keeping.
-		if err := checkSPSBounds(record); err != nil {
-			return nil, err
-		}
 		if _, err := avc.ParseSPSNALUnit(record, false); err != nil {
 			return nil, fmt.Errorf("es: the AVC sequence parameter set does not parse: %w", err)
 		}
@@ -257,8 +262,13 @@ func hdrSEI(codec api.CodecID, nalu, mastering, light []byte) ([]byte, []byte) {
 // anyway. A record the same access unit carries is the encoder's word and is
 // kept: the caller restores what the unit itself carried.
 func withdrawnHDR(sps, inForce [][]byte, next api.ParamSets) bool {
-	return len(sps) > 0 && !slices.EqualFunc(sps, inForce, bytes.Equal) && !paramsets.HDRTransfer(next)
+	return len(sps) > 0 && !slices.EqualFunc(sps, inForce, bytes.Equal) && !hdrTransfer(next)
 }
+
+// hdrTransfer is paramsets.HDRTransfer, held in a variable so a test can see
+// what reaches it: an SPS mp4ff parses there must already be inside this
+// package's own bound (#652).
+var hdrTransfer = paramsets.HDRTransfer
 
 // hdrRecords appends whichever of the two HDR records an epoch has, in the one
 // order both parsers use: 137 and then 144, after every parameter set.

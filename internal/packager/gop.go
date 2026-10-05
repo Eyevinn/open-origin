@@ -192,7 +192,11 @@ func (f *fragmenter) lostFrames(step int64) bool {
 // tail ADR-0008 forbids and which no policy asked for. A tail cut mid-reorder
 // adds the decode time its own pictures already present over (#327, emitHeld),
 // which puts nothing new on screen.
+//
+// The unit that showed the hole is the first of the dropped ones, and it is
+// counted here; push counts the rest as they arrive.
 func (f *fragmenter) truncate(seg int64) error {
+	f.discarded()
 	f.damagedSeg = seg
 	open := f.openSeg
 	if err := f.emitHeld(0, noNextUnit); err != nil {
@@ -240,6 +244,7 @@ func (f *fragmenter) truncate(seg int64) error {
 //     rather than a corrupt segment: GEN-8's own rule for a position with nothing
 //     decodable.
 func (f *fragmenter) loseHead(gu timing.GridUnit) error {
+	f.discarded()
 	f.damagedSeg = gu.Segment
 	if f.packager.policy != PolicySplice || f.packager.conceal == nil {
 		return nil

@@ -69,7 +69,20 @@ type Reporter interface {
 	// SegmentMissed reports that the deadline backstop completed a segment
 	// short because nothing closed it the ordinary way.
 	SegmentMissed(track api.TrackID, seg int64)
+
+	// Dropped reports n units this stage discarded, always on StageEdge.
+	Dropped(edge string, n int)
 }
+
+// StageEdge is the fluxpackr_dropped_units_total edge the packager counts the
+// units it discards on (#658): the rest of a position GEN-8 cut short at a hole
+// or at a re-anchored IDR, and the units of a position whose head was lost.
+// Each is a decision taken with a timeline row or a policy beside it, and the
+// counter is what says how much media the decision cost. Audio overlapping a
+// sample already held (#264) is not counted: that span was presented once
+// already, so nothing a viewer would have seen is lost. internal/monitor names
+// it in its edge vocabulary from here, so the string is spelled once.
+const StageEdge = "packager"
 
 // MissingRecorder is where a span the deadline backstop caught lands on the
 // timeline.
@@ -109,9 +122,10 @@ type Options struct {
 	Missing MissingRecorder
 
 	// Concealed records a position completed short of its boundary (GEN-8).
-	// Nil means the concealment still happens and is still counted; only the
-	// timeline row is left unwritten, which is what a box-level test with no
-	// writer in the loop wants.
+	// Nil means the concealment still happens, and the units it discarded are
+	// still counted through Report on StageEdge; only the timeline row is left
+	// unwritten, which is what a box-level test with no writer in the loop
+	// wants.
 	Concealed ConcealRecorder
 
 	// GOPPolicy is what a segment whose media stopped short of its boundary is
@@ -218,7 +232,7 @@ func New(o Options) (*Packager, error) {
 		p.tracks[spec.ID] = &fragmenter{
 			spec: spec, packager: p, openSeg: noSegment, refusedSeg: noSegment,
 			expected: noSegment, missingFrom: noSegment, damagedSeg: noSegment,
-			reorderedSeg: noSegment, inbandSets: inband,
+			reorderedSeg: noSegment, inbandSets: inband, filledSeg: noSegment,
 		}
 		p.order = append(p.order, spec.ID)
 	}
@@ -298,6 +312,15 @@ func (p *Packager) Push(gu timing.GridUnit) error {
 	return sibling.push(gu)
 }
 
+// MarkFilled says that the units about to be pushed for one track's position
+// are the slate generator's (internal/channel's fill). Its only use is the
+// duration of that position's last sample: see filledSeg.
+func (p *Packager) MarkFilled(track api.TrackID, seg int64) {
+	if fragmenter, declared := p.tracks[track]; declared {
+		fragmenter.filledSeg = seg
+	}
+}
+
 // OpenPosition reports the grid position this track is writing a segment for,
 // and whether it is writing one at all.
 //
@@ -371,6 +394,13 @@ func (f *fragmenter) reporter() Reporter {
 		return nil
 	}
 	return f.packager.report
+}
+
+// discarded counts one unit this track dropped on StageEdge (#658).
+func (f *fragmenter) discarded() {
+	if report := f.reporter(); report != nil {
+		report.Dropped(StageEdge, 1)
+	}
 }
 
 func (f *fragmenter) recorder() MissingRecorder {
@@ -450,6 +480,17 @@ type fragmenter struct {
 	heldSeg int64
 	heldDTS int64
 	holding bool
+
+	// filledSeg is the position MarkFilled last named, and heldFilled is
+	// whether the held sample was pushed into it: a slate frame. A filled
+	// position's last sample ends on the slate's own cadence, never on the step
+	// to real media that follows it (#693). The step depends on the returning
+	// feed's phase — a 2 s position holds 93.75 AAC frames — while a node that
+	// regenerates the position packages it alone and can only end it on the
+	// nominal frame, so a measured step made one URL two byte sequences. A real
+	// sample's duration is measured as it always was.
+	filledSeg  int64
+	heldFilled bool
 
 	// chunkTicks is the CMAF chunk target restated in this track's timescale, and
 	// framesPer is that target as a sample count.
@@ -603,6 +644,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// the hole was seen, and every unit after it references a picture that is
 		// not in the segment. A sync sample arriving later in a lost-head position
 		// is dropped with the rest; loseHead says why.
+		f.discarded()
 		return nil
 	}
 
@@ -726,7 +768,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	if f.holding {
 		open := f.openSeg
 		step, next := dts-f.heldDTS, f.gridPresentationTime(gu)-norm
-		if lostHead || f.lostFrames(step) {
+		if lostHead || f.lostFrames(step) || f.heldFilled && gu.Segment != f.filledSeg {
 			step, next = 0, noNextUnit
 		}
 		if err := f.emitHeld(step, next); err != nil {
@@ -824,6 +866,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		Data: slices.Clone(data),
 	}
 	f.held, f.heldSeg, f.heldDTS, f.holding = &sample, gu.Segment, dts, true
+	f.heldFilled = gu.Segment == f.filledSeg
 	return nil
 }
 

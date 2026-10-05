@@ -2,10 +2,12 @@ package dash
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
 
@@ -91,29 +93,46 @@ func TestEachRepresentationDeclaresItsOwnMediaTimescale(t *testing.T) {
 	}
 }
 
-// TestATrackWhoseTimescaleCannotStateTheSegmentIsRefused: the exactness error in the
-// shared arithmetic has to reach the caller. Swallowing it would give a player a
-// segment duration the media does not have — the one failure mode that is invisible
-// until conformance.
-func TestATrackWhoseTimescaleCannotStateTheSegmentIsRefused(t *testing.T) {
-	in := input(renderEpoch.Add(6 * time.Second))
+// TestA441kHzTrackIsDeclaredInThePackagersTimescale (#660): the packager writes
+// every audio track's mdhd in timing.AudioTimescale, a 44.1 kHz one included, so
+// that is the audio @timescale the $Number$ document states, and both documents
+// render wherever the packager can segment. Declaring the sample rate instead
+// made both answer 500 at d = 2.002 s and 6.006 s, where a segment is not a whole
+// number of 44100 ticks.
+func TestA441kHzTrackIsDeclaredInThePackagersTimescale(t *testing.T) {
+	for _, each := range []struct {
+		name string
+		d    int64
+		rate api.Rational
+	}{
+		{"d=2s", 2 * timing.VideoTimescale, api.Rational{Num: 25, Den: 1}},
+		{"d=2.002s", 480480, api.Rational{Num: 30000, Den: 1001}},
+		{"d=6.006s", 1441440, api.Rational{Num: 30000, Den: 1001}},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			in := input(renderEpoch.Add(20 * time.Second))
+			in.Grid.SegmentDuration, in.Grid.FrameRate = each.d, each.rate
+			in.Events = []api.TimelineEvent{
+				api.ConfigurationOpened{ConfigID: 7, Grid: in.Grid, Opened: renderEpoch},
+			}
+			in.Inits = map[api.TrackID]api.InitRef{
+				"a-main": {Track: "a-main", Version: 1, ParamSets: fortyFourOneParamSets},
+			}
 
-	// A 29.97 fps grid: d is 480480 ticks, and 44.1 kHz audio under it is 88288.2.
-	in.Grid.SegmentDuration = 480480
-	in.Grid.FrameRate = api.Rational{Num: 30000, Den: 1001}
-	in.Events = []api.TimelineEvent{
-		api.ConfigurationOpened{ConfigID: 7, Grid: in.Grid, Opened: renderEpoch},
-	}
-	in.Inits = map[api.TrackID]api.InitRef{
-		"a-main": {Track: "a-main", Version: 1, ParamSets: fortyFourOneParamSets},
-	}
-
-	_, _, err := renderNumber(in)
-	if err == nil {
-		t.Fatal("a 44.1 kHz track under a 2.002 s grid was given a rounded @duration")
-	}
-	if !strings.Contains(err.Error(), "a-main") {
-		t.Errorf("the error does not name the track it could not address: %v", err)
+			audio := representationBlock(t, mustRender(t, in), "a-main")
+			for _, attribute := range []string{
+				fmt.Sprintf(`timescale="%d"`, timing.AudioTimescale),
+				fmt.Sprintf(`duration="%d"`, each.d*timing.AudioTimescale/in.Grid.Timescale),
+			} {
+				if !strings.Contains(audio, attribute) {
+					t.Errorf("the audio template does not state %s, the packager's own mdhd timescale:\n%s", attribute, audio)
+				}
+			}
+			if !strings.Contains(audio, `audioSamplingRate="44100"`) {
+				t.Errorf("the sample rate left @audioSamplingRate:\n%s", audio)
+			}
+			mustRenderTimeline(t, in)
+		})
 	}
 }
 

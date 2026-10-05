@@ -559,8 +559,10 @@ func (w *Writer) PublishState(state api.ChannelState) error {
 // bounds a read's regeneration to them (#566). A call made while the span is
 // already open is a track joining it, and is recorded the same way: a further
 // FillerOpened naming the joining tracks, which a reader adds to the open span
-// without moving its start (api.FillerOpened's Tracks says so). Closing names
-// none, because the span closes for every track at once.
+// without moving its start (api.FillerOpened's Tracks says so). Closing with
+// no tracks closes the span for every track at once; closing with tracks is
+// those tracks leaving a span that stays open for the others, which ends their
+// part of it for a read (api.FillerClosed's Tracks, #664).
 //
 // It is not part of api.OutputWriter, for the reason PublishState is not: which
 // producer is on air is a channel-level fact rather than a protocol-shape
@@ -575,7 +577,7 @@ func (w *Writer) PublishFiller(filling bool, at time.Time, tracks ...api.TrackID
 	if filling {
 		return w.record(api.FillerOpened{ConfigID: w.configID, From: at, Tracks: tracks})
 	}
-	return w.record(api.FillerClosed{ConfigID: w.configID, To: at})
+	return w.record(api.FillerClosed{ConfigID: w.configID, To: at, Tracks: tracks})
 }
 
 // fillerMarker is the store's half of AD-6, declared here rather than imported:

@@ -36,6 +36,8 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 		t.Run(fmt.Sprintf("gap-%s", gap), func(t *testing.T) {
 			r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "ffmpeg")
 			r.declareOutageNoise()
+			r.expectsFillerReturnDiscards("the encoder restarts after the gap into positions the fill wrote over it: 153 to 194 " +
+				"units in the run that first counted it")
 			r.expectsReanchorDiscards("the restart after the gap is re-anchored, and the units of the new session that no " +
 				"Interval can place, ahead of its first IDR or below its boundary, are discarded: 8 to 46 " +
 				"units a gap in the run that first counted it (#645)")
@@ -146,6 +148,8 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s",
 		AttemptsPerMinute: 8}, "ffmpeg")
 	r.declareFlapNoise(false)
+	r.expectsFillerReturnDiscards("the audio track returns alone into positions the fill wrote: 143 to 171 units in the run " +
+		"that first counted it")
 	r.startFeed(feed)
 	waitForLive(t, r.Harness, r.tracks()...)
 	waitForPublishedHLSPlaylists(t, r.Harness)
@@ -261,6 +265,8 @@ func channelStates(body string) string {
 func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 	t.Parallel()
 	r := startMatrix(t, scenarioSpec{Transport: "cmaf-ingest", LossTimeout: "10s"}, "ffmpeg")
+	r.expectsTruncationDiscards("the track that reconnects alone opens a new run whose first sample can land inside the " +
+		"position its last session left open: 89 units in the run that first counted it")
 	// The reconnect is one closed POST on one track: the branch reports the
 	// track it lost and refuses the request that arrives while it rebinds
 	// (#232), and neither is this lane's subject.

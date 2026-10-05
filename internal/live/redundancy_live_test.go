@@ -58,6 +58,10 @@ import (
 func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "redundancy")
+	h.expectsFillerReturnDiscards("each outage fills before the switch, and the leg that takes over arrives into filled " +
+		"positions: 2821 to 3538 units in the run that first counted it")
+	h.expectsTruncationDiscards("each switch is a re-anchor whose IDR can land inside the position the other leg left " +
+		"open: 634 to 653 units in the run that first counted it")
 	h.expectsReanchorDiscards("every switch between the two live encoders is a re-anchor, and each can discard what the " +
 		"pacer held ahead of the clock for the old anchor as well as what maps below the new one: " +
 		"1700 units over the twenty cycles in the run that first counted it (#645)")

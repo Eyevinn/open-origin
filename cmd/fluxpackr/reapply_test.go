@@ -377,7 +377,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		burst = ingest.NewBurst(ingestBurst(cfg))
 	}
 	var door *ingest.SRTDoor
-	var resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, err error)
+	var resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
 	var srtKeys *srtKeyring
 	if rig.srt {
 		previous := ingest.InstallSRT(nil)
@@ -421,7 +421,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 		previewer = newPreviewer(previews, previewClock, cfg.Preview)
 	}
 	if rig.srt || rig.rtmp || rig.burst || rig.logger || rig.preview {
-		resolve = resolveGeneration(srtKeys, rtmpKeys, burst, level, previewer, configs)
+		resolve = resolveGeneration(srtKeys, rtmpKeys, burst, level, previewer, configs, startedSecrets(cfg))
 	}
 
 	document, refusal := config.OpenDocument(sources...)

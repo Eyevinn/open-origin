@@ -19,7 +19,9 @@ import (
 // the control listener can still read the most sensitive document the node
 // holds. Auth is what turns "a different port" into "a different audience".
 //
-// It holds a digest, not the token. The token is read once — see NewAuth — and
+// It holds a digest, not the token. The token is bound once — see NewAuth; the
+// composition root reads its reference again for every generation, only to
+// judge it and to name a rotation that waits for a restart (#669) — and
 // what survives into the running process is a SHA-256 of it, because the
 // comparison a request performs is a digest comparison anyway (see Verify) and
 // a process that never keeps the plaintext cannot leak it through a core dump,
@@ -228,8 +230,8 @@ const unauthorized = "401 Unauthorized\n" +
 	"machine credential: no browser prompts for one and this node has no login page.\n" +
 	"\n" +
 	"To open the operator UI in a browser, either put a proxy in front that authenticates you\n" +
-	"and sets the Authorization header, or reach a node whose control listener is bound to a\n" +
-	"management interface with no token configured. See docs/runbook.md section 10.\n"
+	"and sets the Authorization header, or bind the control listener to loopback with no token\n" +
+	"and reach it directly or over a port-forward. See docs/runbook.md section 10.\n"
 
 // maxLoggedRoute bounds what a rejected request can write to the log. The path
 // is whatever the caller sent, and an unauthenticated stranger does not get to

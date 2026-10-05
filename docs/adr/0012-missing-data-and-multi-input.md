@@ -49,3 +49,13 @@ resampled.
 - OPS-1 admission/startup rejects a channel with a completely-absent configured track.
 - Two distinct mechanisms, not to be conflated: **structural** rendition slot-filling (ADR-0006) vs
   **transient** missing-segment GAP + client fallback (this ADR).
+
+## Amendment (2026-10-04, #656): one clock per channel
+
+**Decided (user, 2026-10-04).** Every track of a channel stays on the channel's one map onto the
+grid, audio as well as video. A track whose input comes from another encoder, and whose clock
+drifts against the anchoring video's, is not given a map of its own: the inputs of a channel must
+share a clock, as they must share GOP and timestamp alignment. Such a track drifts against its own
+arrival: its late media is completed at the deadline, its media past MaxLead is refused, and both are counted
+(`docs/runbook.md`, the clock section's edges). The per-track anchor (#233) stays what it is: the
+repair for a track whose *timeline* restarted, not for a clock.

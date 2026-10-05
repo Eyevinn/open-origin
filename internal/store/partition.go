@@ -533,14 +533,25 @@ func (m *Memory) Forget(channel api.ChannelID) {
 // go, as every sweep's does (finishSweeps), and the channel's open packs are
 // sealed before the ring is swept, so a position leaves the ring only once its
 // pack can answer for it (Spill.sealChannel).
+//
+// The same tick ages the previous run's kept packs of every channel that holds
+// no namespace here, removed or never started (Spill.dropIdleKept, #661).
 func (m *Memory) SweepRemoved(now time.Time) {
 	if m.durable != nil {
 		m.mu.Lock()
 		removed := slices.Collect(maps.Keys(m.removed))
+		holding := make(map[api.ChannelID]struct{})
+		for key := range m.tracks {
+			holding[key.channel] = struct{}{}
+		}
 		m.mu.Unlock()
 		for _, channel := range removed {
 			m.durable.sealChannel(channel)
 		}
+		m.durable.dropIdleKept(now, func(channel api.ChannelID) bool {
+			_, holds := holding[channel]
+			return holds
+		})
 	}
 
 	m.mu.Lock()

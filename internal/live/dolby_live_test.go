@@ -91,7 +91,7 @@ func waitForAudioOnlyFill(t *testing.T, h *Harness, before map[string]float64, s
 			values := ParseMetrics(body)
 			degraded := values[`fluxpackr_channel_state{channel="ladder",state="DEGRADED"}`] == 1
 			filled := values[`fluxpackr_segments_filled_total{channel="ladder",track="a-main"}`]
-			records := recordsOfType(timelineRecords(t, h), "filler.opened")
+			records := recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened")
 			state := fmt.Sprintf("degraded=%t a-main filled=%.0f (was %.0f) spans=%d (was %d)",
 				degraded, filled, before["a-main"], len(records), spansBefore)
 			if !degraded || filled <= before["a-main"] || len(records) <= spansBefore {
@@ -108,6 +108,8 @@ func waitForAudioOnlyFill(t *testing.T, h *Harness, before map[string]float64, s
 func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWith(t, "filler", feedChoice{audio: eac3FeedArgs})
+	h.expectsFillerReturnDiscards("the E-AC-3 audio returns into positions the fill wrote: 162 to 257 units in the run that " +
+		"first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
@@ -119,7 +121,7 @@ func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 
 	for cycle := 1; cycle <= dolbyCycles; cycle++ {
 		filledBefore := filledCounts(t, h, "a-main", "v720")
-		spansBefore := len(recordsOfType(timelineRecords(t, h), "filler.opened"))
+		spansBefore := len(recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened"))
 		videoBefore, _, _, err := h.metric(videoProducedKey)
 		if err != nil {
 			t.Fatalf("cycle %d: reading the video production baseline: %v", cycle, err)
@@ -171,8 +173,8 @@ func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 	}
 
 	records := timelineRecords(t, h)
-	opened := recordsOfType(records, "filler.opened")
-	closed := recordsOfType(records, "filler.closed")
+	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
+	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	filled := filledCounts(t, h, "a-main", "v720")
 	dir := h.persistReport("dolby-filler", map[string]any{
 		"cycles": dolbyCycles, "fillerOpened": len(opened), "fillerClosed": len(closed),

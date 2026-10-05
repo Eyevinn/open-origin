@@ -269,12 +269,12 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 	// and that no janitor sweep will ever name. Deleting them is the same
 	// answer an operator who removed the channel outright gets, for the same
 	// reason — nothing will run to claim them.
-	live := make(map[string]struct{}, len(configured))
+	live := make(map[string]api.ChannelID, len(configured))
 	for _, id := range configured {
 		if !s.retention(id).evictable() {
 			continue
 		}
-		live[pathComponent(string(id))] = struct{}{}
+		live[pathComponent(string(id))] = id
 	}
 
 	run := &sweep{}
@@ -294,6 +294,9 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 		}
 	}
 	s.adoptLocked(run.kept)
+	for name := range s.kept {
+		s.keptOwner[name] = live[name]
+	}
 	return run.result, errors.Join(run.failures...)
 }
 

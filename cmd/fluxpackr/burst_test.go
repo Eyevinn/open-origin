@@ -129,9 +129,9 @@ b: {heartbeatInterval: "1h", window: "60s", segmentDuration: "3s"}`))
 // after the reconcile, sets the generation's own size.
 func TestTheIngestBurstGrowsBeforeTheReconcileAndShrinksAfterIt(t *testing.T) {
 	burst := ingest.NewBurst(2 * time.Second)
-	resolve := resolveGeneration(nil, nil, burst, nil, nil, nil)
+	resolve := resolveGeneration(nil, nil, burst, nil, nil, nil, nil)
 
-	install, settle, _, err := resolve(grids(6 * time.Second))
+	install, settle, _, _, err := resolve(grids(6 * time.Second))
 	if err != nil {
 		t.Fatalf("resolving a longer grid: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestTheIngestBurstGrowsBeforeTheReconcileAndShrinksAfterIt(t *testing.T) {
 	settle()
 	requireBurst(t, burst, 6*time.Second, "a generation that grows the burst, at settle")
 
-	install, settle, _, err = resolve(grids(3 * time.Second))
+	install, settle, _, _, err = resolve(grids(3 * time.Second))
 	if err != nil {
 		t.Fatalf("resolving a shorter grid: %v", err)
 	}

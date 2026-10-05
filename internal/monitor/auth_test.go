@@ -156,6 +156,14 @@ func TestEvery401IsTheSameBytes(t *testing.T) {
 	if !strings.Contains(first, "bearer token") || !strings.Contains(first, "docs/runbook.md") {
 		t.Errorf("the 401 body names neither the credential nor where the access model is written:\n%s", first)
 	}
+	// The way in without a token is a node bound to loopback with none, as the
+	// user guide says: NewAuth refuses any other bind with none, so a node
+	// "bound to a management interface with no token" cannot exist, and this
+	// node, which has a token, answers 401 on loopback too (#673).
+	if !strings.Contains(first, "bind the control listener to loopback with no token\n"+
+		"and reach it directly or over a port-forward") {
+		t.Errorf("the 401 body does not name loopback as the way in without a token:\n%s", first)
+	}
 }
 
 // TestOnlyTheExactTokenIsAccepted covers the near-misses a comparison bug lets

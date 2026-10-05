@@ -15,13 +15,14 @@ import (
 // reconfiguration is a new fingerprint, so unbounded is a slow leak over a
 // channel that reconfigures for weeks.
 //
-// The bound is written as a literal rather than read off maxBackends, so the
-// number the comment on maxBackends derives is the number asserted. It was
-// eight until #569.
+// The bound is twice the channel's fill targets (#667), written out here
+// rather than read off the generator, so the number its comment derives is the
+// number asserted. It was eight until #569 and a fixed 64 until #667.
 func TestTheFrameCacheIsBounded(t *testing.T) {
-	const bound = 64
+	const targets = 12
+	const bound = 2 * targets
 
-	generator := New(Options{})
+	generator := New(Options{Targets: targets})
 	for i := range 3 * bound {
 		// A track name is part of the fingerprint, so each of these is a
 		// Configuration the cache has not seen. AAC is the cheapest backend to
@@ -48,15 +49,16 @@ func TestTheFrameCacheIsBounded(t *testing.T) {
 	}
 }
 
-// TestAChannelWithMoreThanEightFillTargetsPreparesEachOnce is #569: a channel
-// that fills more targets than the old bound of eight — a 4-rung ladder, its
-// audio and its four I-frame tracks is nine — asked for them in turn, the way an
-// outage's fill does every segment. The old cache cleared itself whole on
-// overflow, so every call of a cycling nine missed and re-prepared.
+// TestAChannelPreparesEachOfItsFillTargetsOnce is #569 and #667: a channel's
+// fill targets asked for in turn, the way an outage's fill does every segment.
+// The cache once cleared itself whole on overflow, so every call of a cycling
+// nine missed and re-prepared; then it held a fixed 64, so a ladder with more
+// targets than that missed on every call the same way. Sized from the
+// channel's targets, a second pass prepares nothing whatever the ladder.
 //
 // And a target set that changes, a reconfiguration, leaves the cache bounded
 // with the new set still cached once the old one has aged out.
-func TestAChannelWithMoreThanEightFillTargetsPreparesEachOnce(t *testing.T) {
+func TestAChannelPreparesEachOfItsFillTargetsOnce(t *testing.T) {
 	targets := func(prefix string, n int) []api.SlateTarget {
 		out := make([]api.SlateTarget, n)
 		for i := range out {
@@ -67,10 +69,10 @@ func TestAChannelWithMoreThanEightFillTargetsPreparesEachOnce(t *testing.T) {
 	}
 	span := api.SlateSpan{Segments: 1}
 
-	for _, n := range []int{9, 12} {
-		generator := New(Options{})
+	for _, n := range []int{9, 12, 65, 130} {
+		generator := New(Options{Targets: n})
 		set := targets("t", n)
-		for round := range 20 {
+		for round := range 3 {
 			for _, target := range set {
 				if _, err := generator.Generate(target, span); err != nil {
 					t.Fatalf("%d targets, round %d, %s: %v", n, round, target.Track, err)
@@ -78,12 +80,12 @@ func TestAChannelWithMoreThanEightFillTargetsPreparesEachOnce(t *testing.T) {
 			}
 		}
 		if generator.prepares != n {
-			t.Errorf("%d targets asked for in turn 20 times prepared %d backends, want %d: the cache "+
+			t.Errorf("%d targets asked for in turn 3 times prepared %d backends, want %d: the cache "+
 				"thrashes on a working set of %d", n, generator.prepares, n, n)
 		}
 	}
 
-	generator := New(Options{})
+	generator := New(Options{Targets: 12})
 	for config := range 10 {
 		for _, target := range targets(fmt.Sprintf("c%d", config), 12) {
 			if _, err := generator.Generate(target, span); err != nil {
@@ -91,8 +93,8 @@ func TestAChannelWithMoreThanEightFillTargetsPreparesEachOnce(t *testing.T) {
 			}
 		}
 	}
-	if held := len(generator.backends); held > maxBackends {
-		t.Errorf("after ten reconfigurations of twelve targets the cache holds %d, want at most %d", held, maxBackends)
+	if held := len(generator.backends); held > 2*12 {
+		t.Errorf("after ten reconfigurations of twelve targets the cache holds %d, want at most %d", held, 2*12)
 	}
 	before := generator.prepares
 	for _, target := range targets("c9", 12) {

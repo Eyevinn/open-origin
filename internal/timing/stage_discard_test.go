@@ -29,7 +29,7 @@ func TestAFastClocksReanchorCountsTheMediaThePacerHeld(t *testing.T) {
 	}
 
 	// Every unit sent and not emitted, less the tail the pacer still held when
-	// the stream ended, which a stream's end drops and does not count.
+	// the stream ended, which a stream's end drops and counts on StageEdge (#658).
 	emitted := map[int64]bool{}
 	var last int64
 	for _, unit := range placed {
@@ -78,9 +78,10 @@ func TestAudioBelowARestartsNewAnchorIsCounted(t *testing.T) {
 		t.Errorf("%d units went missing at the restart and %q counted %d", missing, ReanchorEdge, got)
 	}
 
-	// And a channel that only starts counts nothing, though its first anchor
-	// drops the same second of audio: the fixture from the restart on, which is
-	// a channel whose very first IDR has that audio ahead of it.
+	// And a channel that only starts counts nothing on ReanchorEdge, though its
+	// first anchor drops the same second of audio: the fixture from the restart
+	// on, which is a channel whose very first IDR has that audio ahead of it.
+	// That audio is a channel starting, counted on StageEdge (#658).
 	_, restarted := splitUnitsAtRestart(units, restartAt)
 	quiet := &recordingReporter{}
 	options = ladderTracks()

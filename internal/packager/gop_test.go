@@ -199,6 +199,66 @@ func TestNoPolicyPublishesAFrameFromAfterAHole(t *testing.T) {
 	}
 }
 
+// TestEveryUnitADamagedPositionDropsIsCounted is #658's (e2): GEN-8 ends a
+// damaged position's media at the hole and drops the rest of it, and a position
+// whose head was lost is dropped whole (#70). The units dropped are counted on
+// StageEdge rather than silent.
+//
+// The count is checked against what the archive holds, not against the fixture's
+// description of itself: under short nothing synthetic is published, so every
+// unit pushed and not published is one the packager dropped, and the counter
+// must say exactly that many — the frame that showed the damage and every one
+// after it in its position.
+func TestEveryUnitADamagedPositionDropsIsCounted(t *testing.T) {
+	for _, arm := range []struct {
+		name  string
+		units func(t *testing.T) []api.MediaUnit
+	}{
+		{"holes", func(t *testing.T) []api.MediaUnit { return readUnitFixture(t, damagedFixture) }},
+		{"lost_head", func(t *testing.T) []api.MediaUnit { units, _ := loseTheHead(t); return units }},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			written, report := newRecordingWriter(), &recordingReporter{}
+			media, err := New(Options{
+				Writer:    written,
+				Tracks:    []TrackSpec{videoSpec(), audioSpec()},
+				Clock:     frozenClock{at: packagerEpoch},
+				Report:    report,
+				GOPPolicy: PolicyShort,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			pushed := 0
+			for _, unit := range placeOnTheGrid(t, arm.units(t)) {
+				if err := media.Push(unit); err != nil {
+					t.Fatalf("Push: %v", err)
+				}
+				pushed++
+			}
+			if err := media.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			published := 0
+			for _, track := range []api.TrackID{"v720", "a-main"} {
+				for _, seg := range written.completed(track) {
+					body, _ := written.segment(track, seg)
+					published += len(allSamples(t, body))
+				}
+			}
+			lost := pushed - published
+			if lost == 0 {
+				t.Fatal("the capture lost no unit to its damage, so this asserts nothing")
+			}
+			if got := report.dropped[StageEdge]; got != lost {
+				t.Errorf("the packager published %d of %d units and counted %d dropped on %q, want %d",
+					published, pushed, got, StageEdge, lost)
+			}
+		})
+	}
+}
+
 // TestShortLeavesTheDamagedPositionUnderItsNominalDuration is `short` stated as
 // the arithmetic the schema promises: "publishes what actually decodes and lets
 // the segment be under its nominal duration".
@@ -1746,6 +1806,63 @@ func TestAnAudioSeamThatStepsBackIsNotPresentedTwice(t *testing.T) {
 	}
 }
 
+// TestAFilledPositionEndsOnTheSlatesCadence is #693: the audio that opens the
+// next position decodes a quarter of a frame later than the cadence would
+// put it, as a feed returning after slate does, so the step from the position's
+// last sample to it is 1280 ticks, not 1024. A position of real media keeps the
+// measured 1280: its duration is exact, as it always was. A position the slate
+// generator filled (MarkFilled) ends on the nominal 1024 instead, the duration
+// a node regenerating that position alone gives it, so live and regenerated
+// bytes agree.
+func TestAFilledPositionEndsOnTheSlatesCadence(t *testing.T) {
+	const ahead = audioStep / 4 // 256 ticks at 48 kHz
+	grid := fixtureGrid(t)
+	audio, err := grid.Track(timing.AudioTimescale)
+	if err != nil {
+		t.Fatalf("the audio track's grid: %v", err)
+	}
+	var nominal []int64
+	for frame := range fixtureAudioFrames {
+		nominal = append(nominal, int64(frame)*audioStep)
+	}
+	units := audioAnomalyUnits(grid, nominal)
+	for i := range units {
+		if units[i].Unit.TrackID != "a-main" || units[i].Segment <= firstSegment {
+			continue
+		}
+		units[i].Unit.PTS += ahead
+		units[i].Unit.DTS += ahead
+		units[i].Segment = audio.Segment(units[i].Anchor.GridTime(grid, units[i].Unit.PTS, timing.AudioTimescale))
+	}
+
+	for _, filled := range []bool{false, true} {
+		written := newRecordingWriter()
+		media := mustPackager(t, written, nil)
+		if filled {
+			media.MarkFilled("a-main", firstSegment)
+		}
+		for _, unit := range units {
+			if err := media.Push(unit); err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+		}
+		body, complete := written.segment("a-main", firstSegment)
+		if !complete {
+			t.Fatalf("audio segment %d was never completed", firstSegment)
+		}
+		fragments := mustParseSegment(t, body).Segments[0].Fragments
+		samples := fragments[len(fragments)-1].Moof.Traf.Trun.Samples
+		got := samples[len(samples)-1].Dur
+		want := uint32(aacFrameTicks + aacFrameTicks/4)
+		if filled {
+			want = aacFrameTicks
+		}
+		if got != want {
+			t.Errorf("filled=%v: position %d's last sample lasts %d ticks, want %d", filled, firstSegment, got, want)
+		}
+	}
+}
+
 // TestAVideoIDRBehindTheHeldSampleEndsThePosition is #271, the video half of
 // #264's seam: an encoder that restarts inside the position its predecessor's
 // tail is still open in re-anchors into that position, so the new GOP's IDR
@@ -1805,14 +1922,35 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 		frame++
 	}
 
-	written := newRecordingWriter()
-	media := mustPackager(t, written, nil)
+	written, report := newRecordingWriter(), &recordingReporter{}
+	media := mustPackager(t, written, report)
 	for _, unit := range units {
 		if err := media.Push(unit); err != nil {
 			t.Fatalf("Push: %v", err)
 		}
 	}
 	seamSeg, nextSeg := firstSegment+1, firstSegment+2
+
+	// The new run's media for the seam position is what goes, and it is counted
+	// on StageEdge (#658's e1): every unit of the new run the grid places in the
+	// seam position, the IDR that showed the seam included.
+	newRun, frame := 0, 0
+	for _, unit := range units {
+		if unit.Unit.TrackID != "v720" {
+			continue
+		}
+		if frame > seam && unit.Segment == seamSeg {
+			newRun++
+		}
+		frame++
+	}
+	if newRun == 0 {
+		t.Fatal("no unit of the new run lands in the seam position, so the truncation is untested")
+	}
+	if got := report.dropped[StageEdge]; got != newRun {
+		t.Errorf("the re-anchored run put %d units in the closed run's position and %d were counted "+
+			"dropped on %q, want all of them", newRun, got, StageEdge)
+	}
 	body, complete := written.segment("v720", seamSeg)
 	if !complete {
 		t.Fatalf("video segment %d was never completed", seamSeg)

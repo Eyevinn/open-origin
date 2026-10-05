@@ -217,10 +217,11 @@ func resolveFamily(name string, exported map[string]bool) string {
 // The surface is driven by reflection over the method sets, not from a list
 // written out here. The list was the bug (#255). The hand-kept one this replaces
 // named nineteen of the Reporter's methods and was missing FormatAdopted,
-// IngestRate, IngestClockSkewPPM, SkewWindowRestarted, DriftCorrected and
-// Health.DoorRefused — so their families never reached the registry below, and
-// the reverse check at the end of this file was structurally blind to four of
-// them: it named no rule, no runbook row and no fault, with make check green.
+// IngestRate, IngestClockSkewPPM, SkewWindowRestarted, Health.DoorRefused and
+// DriftCorrected (which #560 has since removed) — so their families never
+// reached the registry below, and the reverse check at the end of this file
+// was structurally blind to four of them: it named no rule, no runbook row
+// and no fault, with make check green.
 // internal/testroutes/doc.go states the principle for routes; this is the same
 // failure one surface over. A method added next month is driven by the same loop
 // as the ones already here, and one whose argument this helper cannot make is a

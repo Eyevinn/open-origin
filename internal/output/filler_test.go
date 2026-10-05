@@ -443,20 +443,24 @@ func TestAPositionRecordedMissingIsNotRegenerated(t *testing.T) {
 		}
 	}
 
+	// The I-frame track records no rows of its own: its playlist reads its
+	// parent's, so the parent's gap is its gap too (#663).
 	origin := live.viewNode(t)
-	body, response := get(t, origin, "/channels/ch-a/1/v720/"+decimal(marked)+".m4s")
-	if response.Code != http.StatusNotFound {
-		t.Errorf("GET position %d = %d (%d bytes), want 404: it is recorded missing, so both documents "+
-			"advertise it as a gap and a client is told not to load it",
-			marked, response.Code, len(body))
-	}
+	for _, track := range []api.TrackID{"v720", iframeTrack} {
+		body, response := get(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(marked)+".m4s")
+		if response.Code != http.StatusNotFound || response.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("GET %s position %d = %d %q (%d bytes), want 404 no-store: it is recorded missing, so "+
+				"both documents advertise it as a gap and a client is told not to load it",
+				track, marked, response.Code, response.Header().Get("Cache-Control"), len(body))
+		}
 
-	// And its neighbours inside the same span still are, so this refuses a
-	// position rather than the span it sits in.
-	for _, seg := range []int64{spanFrom, marked + 1} {
-		if _, ok := get(t, origin, "/channels/ch-a/1/v720/"+decimal(seg)+".m4s"); ok.Code != http.StatusOK {
-			t.Errorf("GET filled position %d = %d, want 200 — only the recorded position is refused",
-				seg, ok.Code)
+		// And its neighbours inside the same span still are, so this refuses a
+		// position rather than the span it sits in.
+		for _, seg := range []int64{spanFrom, marked + 1} {
+			if _, ok := get(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(seg)+".m4s"); ok.Code != http.StatusOK {
+				t.Errorf("GET %s filled position %d = %d, want 200 — only the recorded position is refused",
+					track, seg, ok.Code)
+			}
 		}
 	}
 }

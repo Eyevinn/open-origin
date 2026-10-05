@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -733,6 +734,28 @@ type recordingStates struct {
 	// order. Per track and not a count, because "which rendition was on slate,
 	// and over which positions" is what a partial loss looks like.
 	filled map[api.TrackID][]int64
+
+	// dropped is fluxpackr_dropped_units_total per edge. Under its own lock,
+	// because the stages report drops from their own goroutines and not only
+	// from the sink's.
+	droppedMu sync.Mutex
+	dropped   map[monitor.Edge]int
+}
+
+func (r *recordingStates) Dropped(edge monitor.Edge, n int) {
+	r.droppedMu.Lock()
+	defer r.droppedMu.Unlock()
+	if r.dropped == nil {
+		r.dropped = map[monitor.Edge]int{}
+	}
+	r.dropped[edge] += n
+}
+
+// droppedOn is what was reported on one edge.
+func (r *recordingStates) droppedOn(edge monitor.Edge) int {
+	r.droppedMu.Lock()
+	defer r.droppedMu.Unlock()
+	return r.dropped[edge]
 }
 
 type trackFlag struct {
@@ -743,7 +766,6 @@ type trackFlag struct {
 var _ monitor.Reporter = (*recordingStates)(nil)
 
 func (r *recordingStates) SegmentProduced(api.TrackID, int64, time.Time)  {}
-func (r *recordingStates) Dropped(monitor.Edge, int)                      {}
 func (r *recordingStates) QueueDepth(monitor.Edge, int)                   {}
 func (r *recordingStates) Anchored(string, bool)                          {}
 func (r *recordingStates) PTSImplausible(api.TrackID, int64)              {}

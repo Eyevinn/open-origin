@@ -103,8 +103,15 @@ type Options struct {
 	// them as warnings, in Errors' shape and never with a value, and a
 	// transaction logs them at WARN once it has committed.
 	//
+	// restart names each restart-only #SecretRef the generation declares as
+	// the node started with it, whose value it reads differently now: rotated
+	// behind an unchanged reference, which only a restart applies (#669). A
+	// transaction and a reload name them with config.RestartRequired's fields,
+	// under takes_effect_on_restart and in the restart WARN line. It names the
+	// reference's path, never a value or a digest.
+	//
 	// Nil is a node with nothing to resolve.
-	Resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, err error)
+	Resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
 
 	// Channels is the running channel set, read and never mutated.
 	Channels ChannelStates
@@ -182,7 +189,9 @@ func (c *ControlPlane) Middlewares() chi.Middlewares { return c.router.Middlewar
 // passed straight through: which source of the precedence chain is writable is
 // the composition root's knowledge and not this package's (ADR-0011). See
 // Transactions.Reload, which states the whole rule.
-func (c *ControlPlane) Reload(reload func(adopt func(*config.Document, error))) {
+func (c *ControlPlane) Reload(
+	reload func(adopt func(*config.Document, error)) (warnings []config.FieldError, restart []string),
+) {
 	c.transactions.Reload(reload)
 }
 
@@ -397,6 +406,13 @@ type configResponse struct {
 	// in a read-only ConfigMap, or in flags, or in two files neither of which is
 	// marked (ADR-0011).
 	Writable writableSource `json:"writable"`
+
+	// Warnings are what the running generation was applied with but had to
+	// say, in the shape a transaction and the dry run answer them: a #SecretRef
+	// the edit left unchanged that cannot be read any more, which the next
+	// start will refuse (#648). They stay until a generation applied without
+	// any replaces them, however it arrives (#671, Transactions.Warnings).
+	Warnings []config.FieldError `json:"warnings,omitempty"`
 }
 
 // writableSource is configResponse's answer to "may this node write its own
@@ -436,6 +452,7 @@ func (h *controlHandler) getConfig(w http.ResponseWriter, _ *http.Request) {
 		Generation: generation,
 		Effective:  cfg.EffectiveJSON(),
 		Writable:   writableSource{Path: writablePath, Refusal: writableRefusal},
+		Warnings:   h.transactions.Warnings(),
 	})
 }
 
@@ -553,7 +570,7 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 	candidate, err := config.Load(h.transactions.candidateSources(document)...)
 	var warnings []config.FieldError
 	if err == nil && h.transactions.resolve != nil {
-		if _, _, warnings, err = h.transactions.resolve(candidate); err != nil {
+		if _, _, warnings, _, err = h.transactions.resolve(candidate); err != nil {
 			errs := []config.FieldError{{Msg: err.Error()}}
 			if invalid := (*config.Error)(nil); errors.As(err, &invalid) {
 				errs = invalid.Fields // fields, as a transaction answers them (#615)

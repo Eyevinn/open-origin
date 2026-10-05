@@ -604,6 +604,75 @@ func TestTheEditViewDoesNotRefreshItselfAndTheReadingViewsStillDo(t *testing.T) 
 	}
 }
 
+// TestTheRunningGenerationsWarningsStayOnThePageAndInTheConfig is #671. A form
+// save that commits answers 303, so the warning it was applied with (#648) was
+// only a log line. The node holds the running generation's warnings: the page
+// shows them in a banner and GET /api/config returns them, until a generation
+// applied without any — by a save or by a reload — clears both, and a reload
+// applied with one sets them too.
+func TestTheRunningGenerationsWarningsStayOnThePageAndInTheConfig(t *testing.T) {
+	const message = "the reference file:/run/keys/door cannot be read; the next start will refuse it"
+	warning := []config.FieldError{{Path: "listeners.srt.passphraseRef", Msg: message}}
+	var warn []config.FieldError
+	node := newMutableNode(t, operatorDocument)
+	node.options.Resolve = func(*config.Config) (install, settle func(), warnings []config.FieldError,
+		restart []string, err error) {
+		return func() {}, func() {}, warn, nil, nil
+	}
+	held := func(when string, want bool) {
+		t.Helper()
+		page := node.send(t, http.MethodGet, "/", nil).Body.String()
+		if got := strings.Contains(page, "listeners.srt.passphraseRef") && strings.Contains(page, message); got != want {
+			t.Errorf("%s: the page shows the warning = %t, want %t:\n%s", when, got, want, page)
+		}
+		read := node.send(t, http.MethodGet, "/api/config", nil).Body.String()
+		if got := strings.Contains(read, `"warnings"`) && strings.Contains(read, message); got != want {
+			t.Errorf("%s: GET /api/config returns the warning = %t, want %t:\n%s", when, got, want, read)
+		}
+	}
+	save := func(window string) {
+		t.Helper()
+		_, form := formOf(t, node, "/?channel=sports&edit=channel")
+		form.Set("document", `{heartbeatInterval: "1h", window: "`+window+`"}`)
+		if response := node.post(t, "/config/channels/sports", form); response.Code != http.StatusSeeOther {
+			t.Fatalf("the form save = %d, want %d: %s", response.Code, http.StatusSeeOther, response.Body)
+		}
+	}
+
+	held("at start", false)
+	warn = warning
+	save("120s")
+	held("after a save applied with a warning", true)
+	// Neither a refused transaction nor a dry run applies a generation, so
+	// neither moves what the running one was applied with, even when the
+	// resolve they ran has no warning to give.
+	warn = nil
+	if refused := node.send(t, http.MethodPut, "/api/config/channels/sports",
+		[]byte(`{heartbeatInterval: "0s"}`), "If-Match", node.etag(t)); refused.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("the refused PUT = %d, want %d: %s", refused.Code, http.StatusUnprocessableEntity, refused.Body)
+	}
+	held("after a refused PUT", true)
+	if dry := node.send(t, http.MethodPost, "/api/config/validate", node.file(t)); dry.Code != http.StatusOK {
+		t.Fatalf("the dry run = %d, want %d: %s", dry.Code, http.StatusOK, dry.Body)
+	}
+	held("after a dry run with no warning", true)
+	save("90s")
+	held("after a save applied without any", false)
+
+	node.plane(t).Reload(func(adopt func(*config.Document, error)) ([]config.FieldError, []string) {
+		next, err := config.Load(node.sources...)
+		if err != nil {
+			t.Fatalf("the reload did not load the document: %v", err)
+		}
+		node.store.Swap(next)
+		adopt(config.OpenDocument(node.sources...))
+		return warning, nil
+	})
+	held("after a reload applied with a warning", true)
+	node.reload(t)
+	held("after a reload applied without any", false)
+}
+
 // --- secrets ---------------------------------------------------------------
 
 // TestARefusedSaveNeverEchoesALiteralSecret is what #144's acceptance criterion
@@ -671,6 +740,78 @@ func TestARefusedSaveNeverEchoesALiteralSecret(t *testing.T) {
 	}
 	if after := node.file(t); !bytes.Equal(before, after) {
 		t.Error("a refused save wrote to the document")
+	}
+}
+
+// TestARefusedSaveEchoesNoPartOfAnUnquotedSecret is #670: an unquoted paste
+// whose own punctuation ends a CUE value early — , } ) ] or // — was redacted
+// up to that character and the rest of it re-rendered, and the loader's
+// syntax error quoted the next piece. Neither the re-rendered form nor its
+// error list carries any part of it, and the lines around it survive.
+func TestARefusedSaveEchoesNoPartOfAnUnquotedSecret(t *testing.T) {
+	const tail = "Sup3rS3cretTail"
+	for _, cut := range []string{",", "}", ")", "]", "//", "!"} {
+		t.Run(cut, func(t *testing.T) {
+			node := newMutableNode(t, operatorDocument)
+			_, form := formOf(t, node, "/?channel=sports&edit=channel")
+			form.Set("document", "{inputs: main: {\n"+
+				"\taddress: {transport: \"srt\", mode: \"listener\", streamid: \"keep-this-streamid\"\n"+
+				"\t\tpassphraseRef: ab"+cut+tail+"\n"+
+				"\t}\n"+
+				"\ttracks: [{name: \"keep-this-track\", kind: \"video\", bandwidth: 6000000}]\n"+
+				"}}")
+
+			response := node.post(t, "/config/channels/sports", form)
+			if response.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("an unquoted paste = %d, want %d: %s",
+					response.Code, http.StatusUnprocessableEntity, response.Body)
+			}
+			body := response.Body.String()
+			if strings.Contains(body, tail) {
+				t.Errorf("the refusal echoes part of the pasted credential:\n%s", body)
+			}
+			for _, want := range []string{"redacted", "keep-this-streamid", "keep-this-track"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("the refusal lost %q:\n%s", want, body)
+				}
+			}
+			// "!" does not end a CUE value, so nothing past the value was
+			// removed and nothing has to be said about it.
+			lineCut := cut != "!"
+			if got := strings.Contains(body, "redacted to the end of the line"); got != lineCut {
+				t.Errorf("the placeholder says the rest of the line was removed = %t, want %t:\n%s", got, lineCut, body)
+			}
+			if got := strings.Contains(body, "Part of what you submitted is not shown"); got != lineCut {
+				t.Errorf("the page tells the operator the line was cut = %t, want %t:\n%s", got, lineCut, body)
+			}
+		})
+	}
+}
+
+// TestALineCutWithASecretIsSaidToBeCut is #670's cost stated: a value cut to
+// the end of its line takes the fields after it on that line with it. The
+// page says so, and the placeholder that stands for the line says so too.
+func TestALineCutWithASecretIsSaidToBeCut(t *testing.T) {
+	node := newMutableNode(t, operatorDocument)
+	_, form := formOf(t, node, "/?channel=sports&edit=channel")
+	form.Set("document", "{inputs: main: {\n"+
+		"\taddress: {transport: \"srt\", mode: \"listener\", streamid: \"sports\", passphraseRef: abc, latency: \"200ms\"}\n"+
+		"\ttracks: [{name: \"v1080\", kind: \"video\", bandwidth: 6000000}]\n"+
+		"}}")
+	refused := node.post(t, "/config/channels/sports", form)
+	if refused.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a pasted secret = %d, want %d: %s", refused.Code, http.StatusUnprocessableEntity, refused.Body)
+	}
+	body := refused.Body.String()
+	if !strings.Contains(body, "Part of what you submitted is not shown") ||
+		!strings.Contains(body, "redacted to the end of the line") {
+		t.Fatalf("the page does not say the line holding latency was cut:\n%s", body)
+	}
+	shown := unescape(between(t, body,
+		`<textarea name="document" rows="20" spellcheck="false" autocomplete="off">`, `</textarea>`))
+	if !strings.Contains(shown, `streamid: "sports", passphraseRef: ‹redacted to the end of the line`) ||
+		!strings.Contains(shown, "v1080") {
+		t.Errorf("the form does not mark the cut line in place, or lost the line after it:\n%s", shown)
 	}
 }
 
@@ -776,7 +917,7 @@ func TestRedactSecretsReplacesOnlyALiteralInASecretPosition(t *testing.T) {
 		"beside a valid env":      `{env: "SRT_KEY", other: "` + secret + `"}`,
 	}
 	references := []string{`{env: "SRT_PASSPHRASE"}`, `{file: "/run/secrets/srt"}`, `env: "SRT_PASSPHRASE"`}
-	for field := range secretFields {
+	for field := range secretFields() {
 		for shape, value := range shapes {
 			document := "{\n\t" + field + ": " + value + "\n\tafter: \"kept\"\n}"
 			got := redactSecrets(document)
@@ -792,6 +933,24 @@ func TestRedactSecretsReplacesOnlyALiteralInASecretPosition(t *testing.T) {
 			if got := redactSecrets(document); got != document {
 				t.Errorf("%s: a valid reference was changed: %s -> %s", field, document, got)
 			}
+		}
+	}
+}
+
+// TestEverySecretRefPositionIsRedactedByTheForm is #672: the form's redaction
+// is held to the compiled schema's own #SecretRef positions, the walk the
+// loader's redaction and the composition root's live rule are held to, so a
+// #SecretRef added under a new field name is redacted by a refused form too.
+func TestEverySecretRefPositionIsRedactedByTheForm(t *testing.T) {
+	const secret = "Sup3rS3cretValue"
+	positions := config.SecretRefPositions()
+	if len(positions) == 0 {
+		t.Fatal("the schema walk found no #SecretRef position, so this guard is guarding nothing")
+	}
+	for _, position := range positions {
+		field := position[strings.LastIndex(position, ".")+1:]
+		if got := redactSecrets("{" + field + `: "` + secret + `"}`); strings.Contains(got, secret) {
+			t.Errorf("#SecretRef position %s: a refused form echoes a literal %s: %s", position, field, got)
 		}
 	}
 }

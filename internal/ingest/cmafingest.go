@@ -253,6 +253,12 @@ import (
 // (input.cue's #Address disjunction).
 const TransportCMAFIngest = "cmaf-ingest"
 
+// CMAFIngestEdge is the fluxpackr_dropped_units_total edge this door counts on
+// (#658): the units a session still held when it closed, and the rest of any
+// fragment a POST was delivering into it. internal/monitor names it in its edge
+// vocabulary from here, so the string is spelled once.
+const CMAFIngestEdge = TransportCMAFIngest
+
 // The reasons this door refuses, which are the reason label values of
 // fluxpackr_ingest_refusals_total{transport="cmaf-ingest"} (#156's series).
 //
@@ -2757,10 +2763,27 @@ func (s *cmafSession) Produce(ctx context.Context, units *[]api.MediaUnit) error
 
 // Close releases the session and takes its route out of the door, idempotently
 // (api.IngestSource.Close's rule, by way of unitProducer.Close).
+//
+// What the buffer still holds is counted on CMAFIngestEdge (#658), after any
+// deliver in flight has returned: closed is what unblocks one, and the writing
+// lock is what waits for it, so a unit it put in the buffer on its way out is
+// counted here and the rest of its fragment by deliver.
 func (s *cmafSession) Close() error {
 	s.closing.Do(func() {
 		close(s.closed)
 		s.door.detach(s)
+		s.writing.Lock()
+		defer s.writing.Unlock()
+		held := 0
+		for drained := false; !drained; {
+			select {
+			case <-s.units:
+				held++
+			default:
+				drained = true
+			}
+		}
+		s.branch.report.Dropped(CMAFIngestEdge, held)
 	})
 	return nil
 }
@@ -2988,14 +3011,34 @@ func (s *cmafSession) deliver(track api.TrackID, item ingestItem, arrival time.T
 			"lagMs", lag.Milliseconds(),
 			"boundMs", bound.Milliseconds())
 	}
-	for _, unit := range units {
-		select {
-		case <-s.closed:
+	for i, unit := range units {
+		if !s.offer(unit) {
+			s.branch.report.Dropped(CMAFIngestEdge, len(units)-i)
 			return errIngestSessionClosed
-		case s.units <- unit:
 		}
 	}
 	return nil
+}
+
+// offer puts one unit in the session's buffer, and is false once the session
+// has closed.
+//
+// The closed check comes first and alone, so that a deliver taking the writing
+// lock after Close has emptied the buffer never puts a unit back in it: a
+// select with both arms ready picks either, and a unit sent there would be one
+// nobody reads and nobody counts (#658).
+func (s *cmafSession) offer(unit api.MediaUnit) bool {
+	select {
+	case <-s.closed:
+		return false
+	default:
+	}
+	select {
+	case <-s.closed:
+		return false
+	case s.units <- unit:
+		return true
+	}
 }
 
 // labelled says once what a track's labl called it, and says once when that
@@ -3024,8 +3067,8 @@ func (s *cmafSession) labelled(track api.TrackID, label string) {
 }
 
 // errIngestSessionClosed is the session going away under a POST still being
-// read: the channel stopped, or the node is shutting down. It is not a refusal
-// and not a loss — nobody is left to report it to.
+// read: the channel stopped, or the node is shutting down. It is not a refusal.
+// The units it cost are counted on CMAFIngestEdge, by deliver and Close.
 var errIngestSessionClosed = errors.New("ingest: the cmaf-ingest session is closed")
 
 // ServeHTTP is Interface 1.
@@ -3260,8 +3303,8 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.log.Info("a cmaf-ingest POST was ended at a fragment boundary because the node is draining",
 			"channel", string(route.Channel), "input", route.Input, "track", string(track))
 	case errors.Is(err, errIngestSessionClosed):
-		// The channel stopped under this POST. Nothing is left to report it to
-		// and the encoder's retry will find the door or not.
+		// The channel stopped under this POST. The units it cost are counted
+		// (deliver, Close), and the encoder's retry will find the door or not.
 		w.Header().Set("Connection", "close")
 		w.WriteHeader(http.StatusOK)
 	case errors.Is(err, ErrSourcePanic):

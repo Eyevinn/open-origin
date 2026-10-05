@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"cuelang.org/go/cue/literal"
 	"cuelang.org/go/cue/scanner"
@@ -108,6 +109,12 @@ type editForm struct {
 	// whose precondition is absent or stale. Sec-Fetch-Site is checked too, in
 	// submit, as the second lock rather than the first.
 	IfMatch string
+
+	// Cut is whether Document lost more than a value to redaction: an unquoted
+	// secret's line, removed to its end with it (redactedLine, #670). The form
+	// says so above the textarea, so the operator re-enters the line rather
+	// than saving a document shorter than the one they wrote.
+	Cut bool
 
 	// Current is the declaration as the node holds it now, rendered only when a
 	// transaction lost a race — so an operator who was refused on the
@@ -280,6 +287,7 @@ func (h *controlHandler) refused(
 		Editable: true,
 		Status:   result.Status,
 	}
+	edit.Cut = strings.Contains(edit.Document, redactedLine)
 	// What the node holds now, for a refusal the operator has to reconcile
 	// against rather than merely correct. Declared is the read direction of the
 	// same document the transaction just refused to write.
@@ -295,26 +303,40 @@ func (h *controlHandler) refused(
 	h.render(w, r, pageData{Snapshot: h.snapshot(), Edit: edit}, result.Status)
 }
 
-// secretFields are the schema's #SecretRef positions, by field name.
+// secretFields are the schema's #SecretRef positions, by field name: the last
+// element of each config.SecretRefPositions, the walk of the compiled schema the
+// loader's own redaction is held to, so a #SecretRef added under a new name is
+// redacted here without this list being told (#672).
 //
 // It is a match on the *field name* and not on the value, because the value is
 // by construction unrecognisable: a pasted credential is an arbitrary string. The
 // two that these forms can actually reach are passphraseRef and streamKeyRef — an
 // SRT input's pre-shared key and an eRTMP input's stream key, which
 // m3-contribution put inside #Input and so inside the two documents this form
-// edits. The other four are listener- and node-scoped and unreachable from here;
+// edits. The others are listener- and node-scoped and unreachable from here;
 // they are matched anyway, because a redaction rule that only covered today's
 // reachable set would be a rule that silently stopped covering when a schema
 // moved.
-var secretFields = map[string]bool{
-	"passphraseRef": true, "streamKeyRef": true, "tokenRef": true,
-	"keyRef": true, "credentialRef": true, "dsn": true,
-}
+var secretFields = sync.OnceValue(func() map[string]bool {
+	fields := map[string]bool{}
+	for _, position := range config.SecretRefPositions() {
+		fields[position[strings.LastIndex(position, ".")+1:]] = true
+	}
+	return fields
+})
 
 // redactedSecret is what a value is replaced by. It is deliberately not
 // valid-looking: an operator who sees it has to retype the field as a reference,
 // which is the correction the refusal is asking for.
 const redactedSecret = `"«redacted: give a secret by reference, not as a literal»"`
+
+// redactedLine is what an unquoted value is replaced by when the rest of its
+// line went with it (#670): whatever followed it there may be the secret's
+// tail. It is unquoted and not CUE, so a document still holding it is refused
+// rather than saved without the fields the line held, and refused tells the
+// operator beside the form (editForm.Cut).
+const redactedLine = "‹redacted to the end of the line: it may hold the secret. Re-enter this line's " +
+	"other fields, and the secret by reference›"
 
 // redactSecrets replaces the value of every #SecretRef field that is not a
 // reference with a placeholder.
@@ -350,7 +372,7 @@ func redactSecrets(document string) string {
 	}
 	for i := 0; i < len(tokens); i++ {
 		value, ok := fieldValue(tokens, i)
-		if !ok || !secretFields[labelName(tokens[i])] {
+		if !ok || tokens[i].start < last || !secretFields()[labelName(tokens[i])] {
 			continue
 		}
 		end := valueEnd(tokens, value)
@@ -359,7 +381,23 @@ func redactSecrets(document string) string {
 			continue
 		}
 		if !isReference(tokens, value) {
-			replace(cueToken{start: tokens[value].start, end: tokens[end-1].end})
+			// A value written without a quote or a bracket is ended by
+			// whatever CUE ends one with, and a pasted credential's own , } )
+			// ] or // ends it partway: the rest of its line is the rest of the
+			// paste (#670).
+			// When that removes more than the value, the placeholder says so
+			// and is not CUE, so the shortened line cannot be saved as it is.
+			stop := tokens[end-1].end
+			if first := tokens[value].tok; first != token.STRING && first != token.LBRACK && first != token.LPAREN {
+				line := tokens[value].start + strings.IndexByte(document[tokens[value].start:]+"\n", '\n')
+				if line > stop && strings.TrimSpace(document[stop:line]) != "" {
+					out.WriteString(document[last:tokens[value].start])
+					out.WriteString(redactedLine)
+					last = line
+					continue
+				}
+			}
+			replace(cueToken{start: tokens[value].start, end: stop})
 			continue
 		}
 		for k := value; k < end; k++ {

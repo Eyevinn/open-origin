@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -1280,52 +1281,63 @@ func TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter(t *testing.T) {
 // first forwarded unit per track restates the sets it last announced — the
 // active's on the second return exactly as on the first, and the standby's on
 // the second failover exactly as on the first.
+//
+// At a zero hysteresis too (#651), which checkFiller admits: the active is then
+// believed back on its first unit after the stall, so none of its units is ever
+// discarded, and it is the switch away from it that owes its sets.
 func TestALegRestatesItsParameterSetsEveryTimeItRegainsTheChannel(t *testing.T) {
-	g := newGroup(t, SwitchBackPreferred)
+	for _, hysteresis := range []time.Duration{switchWindow, 0} {
+		t.Run(fmt.Sprint("hysteresis=", hysteresis), func(t *testing.T) {
+			g := newColdGroup(t, SwitchBackPreferred)
+			g.arbiter.thresholds.Hysteresis = hysteresis
+			g.deliver("main")
+			g.deliver("backup")
 
-	// Both halves of the merge, driven directly, each announcing its own sets
-	// once, on its first unit.
-	main := startForwarding(t, g, "main",
-		&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}})
-	backup := startForwarding(t, g, "backup",
-		&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}})
+			// Both halves of the merge, driven directly, each announcing its own sets
+			// once, on its first unit.
+			main := startForwarding(t, g, "main",
+				&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x64}, {0x68, 0xeb}}})
+			backup := startForwarding(t, g, "backup",
+				&api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67, 0x4d}, {0x68, 0xee}}})
 
-	step := func(mainDelivers bool) {
-		g.clock.Advance(switchInterval)
-		backup.send()
-		g.arbiter.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: g.clock.Now()})
-		if mainDelivers {
-			main.send()
-		}
+			step := func(mainDelivers bool) {
+				g.clock.Advance(switchInterval)
+				backup.send()
+				g.arbiter.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: g.clock.Now()})
+				if mainDelivers {
+					main.send()
+				}
+			}
+			steps := func(d time.Duration, mainDelivers bool) {
+				for elapsed := time.Duration(0); elapsed < d; elapsed += switchInterval {
+					step(mainDelivers)
+				}
+			}
+
+			// The active carries the channel, then stalls with its socket up, resumes
+			// on the same session, and is returned to — twice. The standby announces
+			// its sets while discarded and takes the channel at each stall.
+			steps(2*time.Second, true)
+			var failovers, returns []int64
+			for range 2 {
+				failovers = append(failovers, backup.sent)
+				steps(switchTimeout+2*switchInterval, false)
+				if got := g.live(); got != "backup" {
+					t.Fatalf("live leg is %s after the active's stall, want backup", got)
+				}
+				returns = append(returns, main.sent)
+				steps(switchWindow+4*switchInterval, true)
+				if got := g.live(); got != "main" {
+					t.Fatalf("live leg is %s a window past the active's resumption, want main", got)
+				}
+			}
+			// One more unit each, whose send returning means the last has been decided.
+			steps(switchInterval, true)
+
+			main.assertRestated(t, "return", returns)
+			backup.assertRestated(t, "failover", failovers)
+		})
 	}
-	steps := func(d time.Duration, mainDelivers bool) {
-		for elapsed := time.Duration(0); elapsed < d; elapsed += switchInterval {
-			step(mainDelivers)
-		}
-	}
-
-	// The active carries the channel, then stalls with its socket up, resumes
-	// on the same session, and is returned to — twice. The standby announces
-	// its sets while discarded and takes the channel at each stall.
-	steps(2*time.Second, true)
-	var failovers, returns []int64
-	for range 2 {
-		failovers = append(failovers, backup.sent)
-		steps(switchTimeout+2*switchInterval, false)
-		if got := g.live(); got != "backup" {
-			t.Fatalf("live leg is %s after the active's stall, want backup", got)
-		}
-		returns = append(returns, main.sent)
-		steps(switchWindow+4*switchInterval, true)
-		if got := g.live(); got != "main" {
-			t.Fatalf("live leg is %s a window past the active's resumption, want main", got)
-		}
-	}
-	// One more unit each, whose send returning means the last has been decided.
-	steps(switchInterval, true)
-
-	main.assertRestated(t, "return", returns)
-	backup.assertRestated(t, "failover", failovers)
 }
 
 // forwarding is one leg's forwardLeg driven by hand: the units it is sent and

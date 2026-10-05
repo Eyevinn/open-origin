@@ -40,6 +40,8 @@ func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 		t.Run(door.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarnessWith(t, door.template, feedChoice{videoEncoder: encoderX264, coldStart: true})
+			h.expectsFillerReturnDiscards("the channel starts on slate, and the encoder that joins it arrives into positions the " +
+				"fill already wrote: 144 units in the run that first counted it")
 			tracks := []string{door.video, door.audio}
 			// The lane ends by closing the harness under a publishing encoder.
 			h.expectsWarning("the input went away", "the lane ends with the encoder still publishing")

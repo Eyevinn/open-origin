@@ -334,8 +334,11 @@ empty; or a static TLS pair whose `tls.cert` or `tls.keyRef` cannot be read or t
 (#608, #641). A reference the edit leaves as the running generation declares it does not refuse the
 edit even when it has gone bad on disk since: the edit is applied, and the node logs a WARN and
 answers with a warning that the next start will refuse it, keeping the SRT input or eRTMP key it
-last read (#648). The second is a udp or rtp input on the port the running SRT door is still bound
-to after an edit moved `listeners.srt.port` (#615). `logging.level` applies on reload, and so do
+last read (#648). A restart-only secret rotated behind an unchanged reference (the SRT door's
+`passphraseRef`, the CMAF-Ingest `credentialRef`, the control `tokenRef`, a static TLS pair) keeps
+the value it was bound with until a restart; the node names that reference under
+`takes_effect_on_restart` and in the WARN line (#669). The second refusal is a udp or rtp input on
+the port the running SRT door is still bound to after an edit moved `listeners.srt.port` (#615). `logging.level` applies on reload, and so do
 `node.role`, `node.maxChannels` and `node.maxUnits`, against which every reload re-admits the
 channels.
 `preview.cadence`, `preview.deadline` and `preview.maxPixels` apply on reload too, from the next
@@ -363,7 +366,7 @@ argument for each default.
 | Field | Default | What it decides |
 |---|---|---|
 | `chunkDuration` | `"500ms"` | the CMAF chunk target; each chunk is readable at the live edge as soon as it is appended. It may not exceed `segmentDuration` |
-| `window` | `"60s"` | how far back a player can seek — DASH's `timeShiftBufferDepth` and the HLS sliding window — and the size of the RAM ring. It must be at least three target durations: RFC 8216 §6.2.2 forbids a live playlist shorter than that, and the loader refuses a shorter window. The target duration is `EXT-X-TARGETDURATION`, `segmentDuration` rounded to the nearest second, and the playlist lists whole segments, so the window must hold ⌈3 × target ÷ `segmentDuration`⌉ whole segments: `"2s"` needs `"6s"`, `"1.6s"` needs `"6.4s"`, `"2.002s"` needs `"6.006s"` and `"6.006s"` needs `"18.018s"` |
+| `window` | `"60s"` | how far back a player can seek — DASH's `timeShiftBufferDepth` and the HLS sliding window — and the size of the RAM ring. It must be at least three target durations plus two segments: RFC 8216 §6.2.2 forbids a live playlist shorter than three target durations, and the loader refuses a shorter window. The target duration is `EXT-X-TARGETDURATION`, `segmentDuration` rounded to the nearest second. The playlist lists whole segments, and its newest is the last one packaged, which trails the clock by up to two segments while the packager waits for it, so the window must hold ⌈3 × target ÷ `segmentDuration`⌉ + 2 whole segments: `"2s"` needs `"10s"`, `"1.6s"` needs `"9.6s"`, `"2.002s"` needs `"10.01s"` and `"6.006s"` needs `"30.03s"`. **A window below that loaded before #662 and is refused now**, `"6s"` at `"2s"` for one; the refusal names the figure |
 | `heartbeatInterval` | `"5s"` | how often each input reports it is alive, which is the cadence of `heartbeat_age_ms` in `/api/streams` and of `fluxpackr_channel_heartbeat_age_seconds` |
 | `anchorSource` | `"arrival-time"` | how the grid is anchored. `"cmaf-ingest-tfdt"` is the other value this build implements, and its encoder must deliver within about 2·`d` of each fragment's `tfdt` (the CMAF-Ingest door, below); `"temi"`, `"smpte-timecode"` and `"coordinated-external"` pass the schema and are refused at load as not implemented |
 | `carriage` | see `internal/config/schema/` | what the init *says* about the parameter sets. `"out-of-band"` writes `avc1` and keeps the records in the sample entry's `avcC`; `"inband"` writes `avc3` with the sets riding in every sync sample instead, so a decoder is never handed a stale pair. `inband` is the resilient-contribution path; `out-of-band` is the encrypted/FairPlay/Safari one |
@@ -811,13 +814,16 @@ something the origin can recompute. Filled positions are readable at the live ed
 the RAM ring like any other, and they are **never offered to a durable tier** — the `node.segdir`
 spill holds real content only. A catch-up or `?nowMS=` read of a past filler span is answered by
 regenerating it from the timeline and the Configuration, which is why two reads are byte-identical
-and why a view-role node could answer the same request for a channel it never packaged.
+and why a future view-role node could answer the same request for a channel it never packaged. In
+this build a `view` node runs no channels and holds no timeline rows, so it answers 404 for every
+channel (section 5's `node.role`).
 
 Byte-identical holds **while the channel's `filler.appearance` is unchanged**. The appearance is not
 part of a Configuration, and regeneration renders the one the channel has now. So after you change
 `pattern`, `color` or `overlay`, every past filler position the origin regenerates comes back in the
-new appearance: a position that has left the RAM ring, any read on a view-role node, and, after a
-node restart, every past filler position the durable timeline still lists. A viewer seeking into an
+new appearance: any position that has left the RAM ring. The timeline is in-process in this build,
+so a node restart keeps no filler row: the resumed window lists a past filler position as a gap
+(`EXT-X-GAP` in HLS), and it is never regenerated. A viewer seeking into an
 outage that went out as bars with a clock may get a flat colour with no clock. Copies cached before
 the change — by a CDN or a player, for up to the hour that `Cache-Control: public, max-age=3600`
 allows — keep the old bytes, so for that hour two caches can serve different segments under one URL.
@@ -1031,7 +1037,9 @@ which were not touched. A stale `If-Match` is a 412 carrying the current tag, so
 lost a race retries rather than overwrites. An applied answer, and the dry run's, may also carry
 `warnings`, in the same shape as a refusal's `errors` — a field's path and a message, never a value.
 Today they name a secret reference the edit left unchanged that cannot be read any more, which the
-next start will refuse (#648).
+next start will refuse (#648). `GET /api/config` returns the running generation's warnings under
+`warnings`, and the operator page shows them in a banner, until a generation applied without any
+replaces them (#671).
 
 **Which file gets written.** A node's configuration is a precedence chain — built-in defaults, then
 whatever files and flags you gave it — and a transaction has to write exactly one of them. The rule

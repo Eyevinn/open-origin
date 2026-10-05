@@ -578,6 +578,12 @@ func (w stallWatch) SegmentRefused(track api.TrackID, seg int64, cause error) {
 	}
 }
 
+func (w stallWatch) Dropped(edge monitor.Edge, n int) {
+	if w.report != nil {
+		w.report.Dropped(edge, n)
+	}
+}
+
 func (w stallWatch) SegmentMissed(track api.TrackID, seg int64) {
 	if w.report != nil {
 		w.report.SegmentMissed(track, seg)

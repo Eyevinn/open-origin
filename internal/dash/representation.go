@@ -254,7 +254,9 @@ func renderRepresentation(
 		representation *mpd.RepresentationType
 		// The template's timescale is the track's own media timescale — the one its
 		// mdhd declares and its tfdt counts in. Video counts in the Configuration's
-		// timescale by definition (TIME-2); audio keeps its sample rate.
+		// timescale by definition (TIME-2); audio counts in timing.AudioTimescale,
+		// which is what the packager writes for every audio track whatever its
+		// sample rate (#660). The sample rate is @audioSamplingRate, not this.
 		trackTimescale = span.Grid.Timescale
 	)
 
@@ -280,7 +282,7 @@ func renderRepresentation(
 		representation = mpd.NewAudioRepresentation(
 			string(ref.Track), codec, "audio/mp4",
 			bandwidthOf(in, span, ref, timing.NominalAudioBandwidth(channels)), rate)
-		trackTimescale = int64(rate)
+		trackTimescale = timing.AudioTimescale
 
 	default:
 		return nil, fmt.Errorf("dash: track %s has kind %q, which has no representation", ref.Track, kind)

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -103,9 +105,17 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		"role", cfg.Node.Role, "started_at", started.UTC().Format(time.RFC3339))
 	warnIfHAConfigured(logger, cfg)
 
+	// The restart-only secrets as this start reads them, before the control
+	// token below is the first of them bound: a later generation that reads one
+	// of their references to a different value names it as taking effect on
+	// restart (#669, startedSecrets).
+	restartOnly := startedSecrets(cfg)
+
 	// MON-10, resolved before anything else is constructed. Two things happen
-	// here and both belong this early: the control token is read from its
-	// env-or-file reference once, so no request ever reads one; and a control
+	// here and both belong this early: the control token is bound from its
+	// env-or-file reference once, so no request ever reads one (startedSecrets
+	// above, and every later generation's startupSecrets, read the reference
+	// again only to judge it and to name a rotation, #669); and a control
 	// listener that would open on a non-loopback address with no credential
 	// ends the run rather than opening. A refusal is only useful before there
 	// is a pipeline to unwind.
@@ -320,7 +330,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	if err != nil {
 		return err
 	}
-	resolve := resolveGeneration(keyring, rtmpKeys, burst, level, previewer, configs)
+	resolve := resolveGeneration(keyring, rtmpKeys, burst, level, previewer, configs, restartOnly)
 
 	control := monitor.NewControlHandler(monitor.Options{
 		Store:           configs,
@@ -499,7 +509,7 @@ type supervision struct {
 	// control plane's transactions run the same function through
 	// monitor.Options.Resolve. Nil, as in the shutdown fixtures, is a node with
 	// nothing to resolve.
-	resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, err error)
+	resolve func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
 
 	// shutdown is the node's one shutdown deadline: the drain sets it at the
 	// signal, and every reconcile is cut at it (#577). Nil, as in the shutdown
@@ -591,8 +601,12 @@ func (s supervision) reapply() {
 
 // reload is reapply's body, run while the transaction lock is held. adopt is the
 // control plane's own install, handed in by ControlPlane.Reload because it is
-// only called with that lock held.
-func (s supervision) reload(adopt func(*config.Document, error)) {
+// only called with that lock held. It returns what an applied generation was
+// applied with but has to say, which the control plane holds until a generation
+// without any replaces them (#671), and the restart-only references whose value
+// was rotated behind them since the start (#669), which it names with the fields
+// only a restart applies.
+func (s supervision) reload(adopt func(*config.Document, error)) (warnings []config.FieldError, restart []string) {
 	sources, err := s.flags.sources()
 	var next *config.Config
 	if err == nil {
@@ -603,9 +617,8 @@ func (s supervision) reload(adopt func(*config.Document, error)) {
 	// does not load (#450). Its two installs bracket the reconcile, as a
 	// transaction's do (monitor.Options.Resolve).
 	install, settle := func() {}, func() {}
-	var warnings []config.FieldError
 	if err == nil && s.resolve != nil {
-		install, settle, warnings, err = s.resolve(next)
+		install, settle, warnings, restart, err = s.resolve(next)
 	}
 	if err == nil {
 		previous := s.configs.Generation()
@@ -620,7 +633,7 @@ func (s supervision) reload(adopt func(*config.Document, error)) {
 		// itself, so both callers get it.
 		reconcileGeneration(context.Background(), s.shutdown, s.channels, s.logger, s.node, next, generation)
 		settle()
-		return
+		return warnings, restart
 	}
 
 	var invalid *config.Error
@@ -635,6 +648,7 @@ func (s supervision) reload(adopt func(*config.Document, error)) {
 			"error", err, "generation", s.configs.Generation())
 	}
 	s.logger.Warn("keeping the current configuration", "generation", s.configs.Generation())
+	return nil, nil
 }
 
 // logUnchangedButBroken logs, once each, the references a generation applied
@@ -1675,6 +1689,12 @@ type secretUse struct {
 	rtmp *ingest.ERTMPKey // an eRTMP route; Key is filled from resolve
 }
 
+// restartOnly is whether the value is read once, at start, and held until a
+// restart: the SRT door's passphrase, the CMAF-Ingest credential, the control
+// token and each static TLS pair. Only the SRT input keys and the eRTMP stream
+// keys are installed by every generation (#669).
+func (u secretUse) restartOnly() bool { return u.srt == nil && u.rtmp == nil }
+
 // refusal is err as a refusal of this use: naming the field, never the value.
 func (u secretUse) refusal(err error) error {
 	if u.named {
@@ -1753,7 +1773,9 @@ func secretUses(cfg *config.Config) []secretUse {
 	}
 	// Every static TLS pair, loaded by the function terminationConfig binds
 	// with (output.StaticKeyPair): the certificate read, the key resolved, the
-	// two matched. Load refuses a tls block on the SRT door, and an acme keyRef.
+	// two matched. Its value is the certificate chain, which the key must match,
+	// so a rotated pair reads as a different value (#669). Load refuses a tls
+	// block on the SRT door, and an acme keyRef.
 	type terminating struct {
 		name string
 		tls  *config.TLSConfig
@@ -1776,8 +1798,8 @@ func secretUses(cfg *config.Config) []secretUse {
 		}
 		uses = append(uses, secretUse{field: at, identity: identity, atStart: true, named: true,
 			resolve: func() ([]byte, error) {
-				_, err := output.StaticKeyPair(at, block)
-				return nil, err
+				pair, err := output.StaticKeyPair(at, block)
+				return bytes.Join(pair.Certificate, nil), err
 			}})
 	}
 	return uses
@@ -1791,6 +1813,36 @@ type generationSecrets struct {
 	srt     map[ingest.SRTRoute][]byte
 	rtmp    []ingest.ERTMPKey
 	rtmpErr error
+
+	// restart is each restart-only reference the generation declares as the
+	// node started with it, whose value it now reads differently: rotated
+	// behind it, which only a restart applies (#669).
+	restart []string
+}
+
+// startedSecret is a restart-only secret as a start read it: its reference,
+// and a digest of its value, which never leaves the process (#669).
+type startedSecret struct {
+	identity string
+	digest   [sha256.Size]byte
+}
+
+// startedSecrets reads every restart-only secret cfg declares, as the start
+// about to bind them on cfg will. serve calls it before the first of them is
+// bound, so a value rotated between this read and a bind can only be named as
+// waiting for a restart when it does not, never the other way. A reference it
+// cannot read is left out: the bind refuses it and the start ends.
+func startedSecrets(cfg *config.Config) map[string]startedSecret {
+	started := map[string]startedSecret{}
+	for _, use := range secretUses(cfg) {
+		if !use.restartOnly() {
+			continue
+		}
+		if value, err := use.resolve(); err == nil {
+			started[use.field] = startedSecret{identity: use.identity, digest: sha256.Sum256(value)}
+		}
+	}
+	return started
 }
 
 // startupSecrets reads every reference next declares once, and judges each one
@@ -1817,8 +1869,13 @@ type generationSecrets struct {
 // What it read is what the keyrings install. A second read would leave a gap
 // between the check and the install: a key file deleted in it would pass the
 // check and then be skipped as unreadable.
-func startupSecrets(next, applied *config.Config, srtHeld map[ingest.SRTRoute][]byte,
-	rtmpHeld []ingest.ERTMPKey) (generationSecrets, []config.FieldError, error) {
+//
+// The same read names, in restart, each restart-only reference next declares
+// as started (startedSecrets) did, whose value no longer digests the same: a
+// key or certificate rotated behind an unchanged reference, which the door, the
+// control plane or the listener holding it applies only on restart (#669).
+func startupSecrets(next, applied *config.Config, started map[string]startedSecret,
+	srtHeld map[ingest.SRTRoute][]byte, rtmpHeld []ingest.ERTMPKey) (generationSecrets, []config.FieldError, error) {
 	was := map[string]string{}
 	if applied != nil {
 		for _, use := range secretUses(applied) {
@@ -1872,6 +1929,9 @@ func startupSecrets(next, applied *config.Config, srtHeld map[ingest.SRTRoute][]
 				continue
 			}
 			value = held
+		}
+		if at, ok := started[use.field]; ok && at.identity == use.identity && at.digest != sha256.Sum256(value) {
+			secrets.restart = append(secrets.restart, use.field)
 		}
 		switch {
 		case use.srt != nil:
@@ -2229,9 +2289,10 @@ func (k *ertmpKeyring) installer(keys []ingest.ERTMPKey, err error) (install fun
 // own.
 func resolveGeneration(
 	srt *srtKeyring, rtmp *ertmpKeyring, burst *ingest.Burst, level *slog.LevelVar, previewer *preview.Decoder,
-	configs *config.Store,
-) func(*config.Config) (install, settle func(), warnings []config.FieldError, err error) {
-	return func(next *config.Config) (install, settle func(), warnings []config.FieldError, err error) {
+	configs *config.Store, started map[string]startedSecret,
+) func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error) {
+	return func(next *config.Config) (install, settle func(), warnings []config.FieldError, restart []string,
+		err error) {
 		// The generation the node runs: resolve runs before the swap, so the
 		// store still holds it (#648).
 		var applied *config.Config
@@ -2246,14 +2307,14 @@ func resolveGeneration(
 		if rtmp != nil {
 			rtmpHeld = rtmp.current()
 		}
-		secrets, warnings, err := startupSecrets(next, applied, srtHeld, rtmpHeld)
+		secrets, warnings, err := startupSecrets(next, applied, started, srtHeld, rtmpHeld)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		// The door this node bound, which a reload does not move (#615).
 		if srt != nil && srt.bound != nil {
 			if fields := config.InputsOnTheBoundSRTPort(*srt.bound, next); len(fields) > 0 {
-				return nil, nil, nil, &config.Error{Fields: fields}
+				return nil, nil, nil, nil, &config.Error{Fields: fields}
 			}
 		}
 		install, settle = func() {}, func() {}
@@ -2294,7 +2355,7 @@ func resolveGeneration(
 				previewer.SetLimits(cadence, budget)
 			}
 		}
-		return install, settle, warnings, nil
+		return install, settle, warnings, secrets.restart, nil
 	}
 }
 

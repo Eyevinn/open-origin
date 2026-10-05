@@ -33,6 +33,8 @@ const ladderSegmentDuration = 2 * time.Second
 func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")
+	h.expectsFillerReturnDiscards("the restart goes to filler, and the restarted encoder's media for the filled positions is " +
+		"dropped: 256 to 269 units in the run that first counted it")
 	h.expectsReanchorDiscards("the restart is re-anchored, and the units of the new session that no Interval can place, " +
 		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first " +
 		"counted it (#645)")

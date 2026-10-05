@@ -3,6 +3,7 @@ package es
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/Eyevinn/fluxpackr/internal/demux/pes"
@@ -434,6 +435,9 @@ func FuzzAVCAccessUnit(f *testing.F) {
 	// malformed record would be held without being ruled on and prove nothing.
 	f.Add(annexB(aud, sps, sliceGroupsPPS, idr))
 	f.Add(annexB(aud, refFrameCycleSPS, pps, idr))
+	// The same set leading a valid SDR one, so it is the one the HDR
+	// withdrawal check reads first (#652).
+	f.Add(annexB(aud, refFrameCycleSPS, sps, pps, idr))
 	// The SEI extraction, which is the other allocation-shaped read on this
 	// path: a well-formed HDR pair, a message declaring far more payload than
 	// the NAL unit holds — 64 bytes of 0xFF is 16320 bytes of declared payload
@@ -539,6 +543,41 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 	}
 	if len(units) != 0 {
 		t.Errorf("a refused parameter set produced %d access units", len(units))
+	}
+}
+
+// TestAChangedSPSIsBoundedBeforeTheHDRCheckReadsIt is #652. A changed SPS is
+// read through mp4ff by the HDR withdrawal check (withdrawnHDR, #557) as well as
+// by the parse that opens the epoch, and sps.go's bound exists so that no SPS
+// reaches mp4ff unbounded whichever mp4ff go.mod names. So the access unit that
+// changes the SDR epoch to an SPS whose poc-cycle count is out of range is
+// refused by this package's own bound, by name, and the HDR check never sees it.
+func TestAChangedSPSIsBoundedBeforeTheHDRCheckReadsIt(t *testing.T) {
+	bound := checkSPSBounds(refFrameCycleSPS)
+	if bound == nil {
+		t.Fatal("the crafted SPS passes the bound, so this asserts nothing")
+	}
+	var reached [][]byte
+	hdrTransfer = func(sets api.ParamSets) bool {
+		reached = append(reached, sets.Records[0])
+		return paramsets.HDRTransfer(sets)
+	}
+	t.Cleanup(func() { hdrTransfer = paramsets.HDRTransfer })
+
+	parser := NewAVC(1 << 20)
+	var units []api.MediaUnit
+	if first, err := parser.Parse(videoFrame(annexB(aud, sps, pps, idr)), &units); err != nil || first == nil {
+		t.Fatalf("the SDR access unit opened %+v (%v), want an epoch", first, err)
+	}
+	reached = nil
+	_, err := parser.Parse(videoFrame(annexB(aud, refFrameCycleSPS, pps, idr)), &units)
+	if err == nil || !strings.Contains(err.Error(), bound.Error()) {
+		t.Errorf("the changed SPS was refused with %v, want this package's own %q", err, bound)
+	}
+	for _, record := range reached {
+		if bytes.Equal(record, refFrameCycleSPS) {
+			t.Error("the HDR check read the changed SPS before the bound refused it")
+		}
 	}
 }
 

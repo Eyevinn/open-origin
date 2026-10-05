@@ -574,6 +574,9 @@ func TestAOnePercentSourceClockReanchorsOncePerSegmentOfOffset(t *testing.T) {
 	h.expectsReanchorDiscards("a fast clock's re-anchor discards what the pacer held ahead of the clock for the anchor " +
 		"it abandons, up to a segment of media each time: 409 units over 7 re-anchors at 4e7686a " +
 		"(#609, #645)")
+	h.expectsTruncationDiscards("a fast clock's bound re-anchor snaps the new anchor down into the position the " +
+		"closed Interval was still publishing into, and the packager drops the new Interval's first GOP for it, " +
+		"up to a segment each time (#654)")
 	h.expectsWarning("the source clock's accumulated offset passed one segment",
 		"a +1 % clock passes one segment of offset every 200 s, and each re-anchor says so once (#609)")
 	h.expectsWarning("input lost", "the lane ends by letting the feeder's plan elapse")
@@ -658,5 +661,13 @@ func TestAOnePercentSourceClockReanchorsOncePerSegmentOfOffset(t *testing.T) {
 	if got := values[`fluxpackr_pts_implausible_total{channel="drift",track="v1080"}`]; got != 0 {
 		t.Errorf("the 60 s clamp refused %v units at %+.0f ppm; the re-anchor is what keeps"+
 			" the drift away from it", got, realised)
+	}
+
+	// And the segment each re-anchor cuts in the packager is counted (#654):
+	// the snap lands the new Interval's IDR inside the position the closed one
+	// was still publishing into, so with re-anchors there is a cut to count.
+	if packaged := values[`fluxpackr_dropped_units_total{channel="drift",edge="packager"}`]; reanchors > 0 && packaged == 0 {
+		t.Errorf("%d re-anchors on a +1 %% clock and nothing counted on the packager's edge; each one cuts "+
+			"the position it lands in short (#654)", reanchors)
 	}
 }

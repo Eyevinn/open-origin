@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -520,6 +521,372 @@ func TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid(t *testing.T) {
 	for _, refusal := range run.states.refused {
 		t.Errorf("the archive refused %s position %d across live→filler→live: %v",
 			refusal.track, refusal.seg, refusal.cause)
+	}
+}
+
+// TestATrackIsNamedInASpanFromItsOwnFirstFilledPosition is #692: the transport
+// says the input is gone (every track lost on one tick), and the audio had
+// reached one position further than the video. The span opens at video's first
+// filled position, and audio's fill starts one later, because its ingest
+// already wrote the position the span opens at. The opening row named every
+// track waiting to be filled, audio included, from the span's start, so a node
+// whose store misses audio's real media there regenerated it as slate. Each
+// track is now named from its own first filled position: that real position is
+// a 404, and every filled position still regenerates byte for byte.
+func TestATrackIsNamedInASpanFromItsOwnFirstFilledPosition(t *testing.T) {
+	units := ladderFixture(readFixture(t))
+	span := fixtureSpan(units)
+	for _, video := range []api.TrackID{"v1080", "v720", "v540"} {
+		units = silenceBetween(units, video, span-sinkSegment-sinkSegment/2, span+time.Hour)
+	}
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(span)
+	run.say(api.SourceLost)
+	run.starve(3 * sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	grid := ladderGrid()
+	video, audio := run.states.filled["v720"], run.states.filled["a-main"]
+	if len(video) == 0 || len(audio) == 0 || audio[0] <= video[0] {
+		t.Fatalf("the fixture is about audio's fill starting after the span opens; video filled %v, audio %v",
+			video, audio)
+	}
+	named := map[api.TrackID]int64{}
+	for _, row := range append(fillerSpansOpened(t, run), fillerJoins(t, run)...) {
+		for _, track := range row.Tracks {
+			named[track] = timing.SegmentAt(grid, row.From)
+		}
+	}
+	for _, track := range ladderTrackIDs() {
+		if filled := run.states.filled[track]; len(filled) > 0 && named[track] != filled[0] {
+			t.Errorf("%s is named in the span from position %d and was first filled at %d", track,
+				named[track], filled[0])
+		}
+	}
+
+	view := originWithNothingStored(t, run)
+	real := audio[0] - 1
+	if code := getFrom(t, view, "a-main", real); code != http.StatusNotFound {
+		t.Errorf("a-main position %d is real media, below its own first filled position %d, missed by this "+
+			"node's store, and answered %d; want 404, not slate", real, audio[0], code)
+	}
+	requireRegenerated(t, run, ladderTrackIDs()...)
+}
+
+// TestATrackNamedButNeverFilledLeavesTheSpanWhereItBegan is #692's other half,
+// on #279's shape: the transport reports the loss inside a position the old run
+// is still writing, so the span is held open naming every track before the
+// generator writes anything. The video comes back inside that position and
+// audio does not. Video was named and never filled, so its leaving has nothing
+// the generator wrote to date it by; it was once not written at all, and a read
+// took video as filled from the span's start to its end. It now leaves where
+// its part began, and its real positions are a 404 on a store miss.
+func TestATrackNamedButNeverFilledLeavesTheSpanWhereItBegan(t *testing.T) {
+	const (
+		cut  = 4130 * time.Millisecond
+		back = 5540 * time.Millisecond
+	)
+
+	units := ladderFixture(readFixture(t))
+	var before, video []fixtureUnit
+	for _, unit := range units {
+		if unit.arrivalOffset < cut {
+			before = append(before, unit)
+		}
+	}
+	for _, unit := range restartedAfter(units, back) {
+		if unit.track != "a-main" {
+			video = append(video, unit)
+		}
+	}
+
+	run := startFilledLadder(t)
+	run.feed(before)
+	run.starve(cut - cut%pollStep)
+	run.say(api.SourceLost)
+	run.feed(video)
+	run.starve(fillHysteresis + 2*sinkSegment)
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	if filled := run.states.filled["v720"]; len(filled) != 0 {
+		t.Fatalf("v720 was filled at %v, so this measures a track that delivered", filled)
+	}
+	if len(run.states.filled["a-main"]) == 0 {
+		t.Fatal("audio stayed lost and was never filled, so the span did not stay open")
+	}
+	view := originWithNothingStored(t, run)
+	grid := ladderGrid()
+	for _, seg := range run.segments.SegmentNumbers(ladderRef("v720")) {
+		if seg <= timing.SegmentAt(grid, sinkEpoch.Add(cut)) {
+			continue
+		}
+		if code := getFrom(t, view, "v720", seg); code != http.StatusNotFound {
+			t.Errorf("v720 position %d is real media the generator never wrote, missed by this node's "+
+				"store, and answered %d; want 404, not slate", seg, code)
+		}
+	}
+	requireRegenerated(t, run, ladderTrackIDs()...)
+}
+
+// TestASpanHeldWhileTheMediaIsAheadOfTheClockNamesOnlyWhatItFills is the #696
+// review's case: the whole fixture arrives, its stamps run seconds ahead of
+// the channel's clock, and the transport reports the loss. holdFillerSpan holds
+// the span on the boundary after the clock's position, where every track's
+// ingest has already written, so no track is left to name there. A row naming
+// no track is read as naming every track, so a read then regenerated real media
+// on every track as slate. The span is now held where the first fill can
+// start, naming the tracks that start there. Every position no track was
+// filled at is a 404 on a node holding nothing, and every filled one
+// regenerates byte for byte.
+func TestASpanHeldWhileTheMediaIsAheadOfTheClockNamesOnlyWhatItFills(t *testing.T) {
+	for _, early := range []time.Duration{0, time.Second, 2 * time.Second, 3 * time.Second} {
+		t.Run(early.String(), func(t *testing.T) {
+			run := startFilledLadder(t)
+			run.feed(ladderFixture(readFixture(t)))
+			run.starve(early)
+			run.say(api.SourceLost)
+			run.starve(12 * time.Second)
+			if err := run.stop(); err != nil {
+				t.Fatalf("Drain: %v", err)
+			}
+
+			for _, event := range channelEvents(t, run.events) {
+				if row, opened := event.(api.FillerOpened); opened && len(row.Tracks) == 0 {
+					t.Errorf("a filler.opened row at %s names no track, which every reader takes as every track",
+						row.From.Sub(sinkEpoch))
+				}
+			}
+			view := originWithNothingStored(t, run)
+			for _, track := range ladderTrackIDs() {
+				filled := run.states.filled[track]
+				for _, seg := range run.segments.SegmentNumbers(ladderRef(track)) {
+					if slices.Contains(filled, seg) {
+						continue
+					}
+					if code := getFrom(t, view, track, seg); code != http.StatusNotFound {
+						t.Errorf("%s position %d holds real media, missed by this node's store, and answered %d; "+
+							"want 404, not slate", track, seg, code)
+					}
+				}
+			}
+			requireRegenerated(t, run, ladderTrackIDs()...)
+		})
+	}
+}
+
+// fillerSpansOpened is the run's span-opening rows.
+func fillerSpansOpened(t *testing.T, run *starvedRun) []api.FillerOpened {
+	t.Helper()
+	opened, _ := fillerSpans(t, run)
+	return opened
+}
+
+// originWithNothingStored is a node reading the run's log over an empty store,
+// at a view instant a segment past the run's clock.
+func originWithNothingStored(t *testing.T, run *starvedRun) *output.Origin {
+	t.Helper()
+	view, err := output.NewOrigin(output.OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: run.events,
+		Clock:    timing.NewScriptedClock(run.clock.Now().Add(sinkSegment)),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+		Slate: func(api.ChannelID) output.SlateSource {
+			return output.SlateSource{Generator: slate.New(slate.Options{}), Chunk: 500 * time.Millisecond}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	return view
+}
+
+// getFrom is one segment request's status.
+func getFrom(t *testing.T, view *output.Origin, track api.TrackID, seg int64) int {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet,
+		"/channels/ch-a/1/"+string(track)+"/"+strconv.FormatInt(seg, 10)+".m4s", nil)
+	response := httptest.NewRecorder()
+	view.ServeHTTP(response, request)
+	return response.Code
+}
+
+// TestATrackThatRecoversInsideAnOpenSpanIsNotSlateOnAStoreMiss is #664: the
+// whole ladder is lost, the video legs come back while audio stays lost, so the
+// span stays open. Each video leg's leaving is a row (a FillerClosed naming it,
+// at the position after the last one the generator wrote for it), and a node
+// whose store misses that leg's real positions (a refused or corrupt pack, a
+// RAM-only node past its ring; here a node holding nothing) answers 404 for
+// them rather than slate cached for an hour over live picture. Its filled
+// positions before the return still regenerate, and audio's still do.
+func TestATrackThatRecoversInsideAnOpenSpanIsNotSlateOnAStoreMiss(t *testing.T) {
+	const outage = 20 * time.Second
+
+	units := ladderFixture(readFixture(t))
+	var video []fixtureUnit
+	for _, unit := range restartedAfter(units, outage) {
+		if unit.track != "a-main" {
+			video = append(video, unit)
+		}
+	}
+	run := startFilledLadder(t)
+	run.feed(units)
+	run.starve(outage)
+	run.feed(video)
+	run.starve(fillHysteresis + 2*sinkSegment)
+
+	grid := ladderGrid()
+	left := map[api.TrackID]int64{}
+	open := false
+	for _, event := range channelEvents(t, run.events) {
+		switch e := event.(type) {
+		case api.FillerOpened:
+			open = true
+		case api.FillerClosed:
+			if len(e.Tracks) == 0 {
+				open = false
+			}
+			for _, track := range e.Tracks {
+				left[track] = timing.SegmentAt(grid, e.To)
+			}
+		}
+	}
+	if !open {
+		t.Fatal("the span closed with audio still lost; this fixture is about a span that stays open")
+	}
+	// Everything below reads what the sink recorded (states.filled, the store),
+	// so the run stops first: reading it while Drain still writes is the race the
+	// -race build is right to fail (the recordingStates comment says the same).
+	if err := run.stop(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	view, err := output.NewOrigin(output.OriginOptions{
+		Store:    store.NewMemory(store.Options{}),
+		Timeline: run.events,
+		Clock:    timing.NewScriptedClock(run.clock.Now().Add(sinkSegment)),
+		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+		Slate: func(api.ChannelID) output.SlateSource {
+			return output.SlateSource{Generator: slate.New(slate.Options{}), Chunk: 500 * time.Millisecond}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+	get := func(track api.TrackID, seg int64) int {
+		request := httptest.NewRequest(http.MethodGet,
+			"/channels/ch-a/1/"+string(track)+"/"+strconv.FormatInt(seg, 10)+".m4s", nil)
+		response := httptest.NewRecorder()
+		view.ServeHTTP(response, request)
+		return response.Code
+	}
+
+	for _, track := range []api.TrackID{"v1080", "v720", "v540"} {
+		filled := run.states.filled[track]
+		if len(filled) == 0 {
+			t.Fatalf("%s was never filled across a %s outage", track, outage)
+		}
+		at := filled[len(filled)-1] + 1
+		switch recorded, named := left[track]; {
+		case !named:
+			t.Errorf("%s came back inside the open span and no filler.closed row names it", track)
+		case recorded != at:
+			t.Errorf("%s left the span at position %d, want the one after the last it was filled, %d",
+				track, recorded, at)
+		}
+		stored := run.segments.SegmentNumbers(ladderRef(track))
+		var real []int64
+		for _, seg := range stored {
+			if seg >= at {
+				real = append(real, seg)
+			}
+		}
+		if len(real) == 0 {
+			t.Fatalf("%s stored nothing after it came back", track)
+		}
+		for _, seg := range real {
+			if code := get(track, seg); code != http.StatusNotFound {
+				t.Errorf("%s position %d is real media, missed by this node's store, and answered %d; want 404, "+
+					"not slate over live picture", track, seg, code)
+			}
+		}
+		if code := get(track, filled[len(filled)-1]); code != http.StatusOK {
+			t.Errorf("%s position %d was filled and answered %d; want it regenerated", track, filled[len(filled)-1], code)
+		}
+	}
+	if audio := run.states.filled["a-main"]; len(audio) == 0 || get("a-main", audio[len(audio)-1]) != http.StatusOK {
+		t.Errorf("audio is still filled and its last filled position is not regenerated: %v", audio)
+	}
+}
+
+// TestTheLastFilledPositionBeforeRealMediaRegeneratesByteForByte is #693: the
+// last filled position of a track ends on the slate's own cadence, so the bytes
+// that went out live are the bytes a node holding none of the span regenerates.
+// Audio is the case that differed: a 2 s position holds 93.75 AAC frames, so the
+// step from the slate's last frame to the returning feed's first depends on the
+// feed's phase, and the packager measured the held sample to it (1280 ticks
+// live, 1024 regenerated). Video, a whole 50 frames a position, never differed.
+// Two shapes: the whole ladder returning, and video returning first and then
+// audio while the span stays open for it.
+func TestTheLastFilledPositionBeforeRealMediaRegeneratesByteForByte(t *testing.T) {
+	const outage = 20 * time.Second
+	units := ladderFixture(readFixture(t))
+	span := fixtureSpan(units)
+	videoAfter := func(by time.Duration) []fixtureUnit {
+		var video []fixtureUnit
+		for _, unit := range restartedAfter(units, by) {
+			if unit.track != "a-main" {
+				video = append(video, unit)
+			}
+		}
+		return video
+	}
+
+	t.Run("whole ladder returns", func(t *testing.T) {
+		run := startFilledLadder(t)
+		run.feed(units)
+		run.starve(outage)
+		run.feed(restartedAfter(units, outage))
+		run.starve(fillHysteresis + 2*sinkSegment)
+		if err := run.stop(); err != nil {
+			t.Fatalf("Drain: %v", err)
+		}
+		requireRealMediaAfterTheFill(t, run, "a-main")
+		requireRegenerated(t, run, ladderTrackIDs()...)
+	})
+	t.Run("audio returns after video", func(t *testing.T) {
+		run := startFilledLadder(t)
+		run.feed(units)
+		run.starve(outage)
+		run.feed(videoAfter(outage))
+		run.starve(fillHysteresis + 2*sinkSegment)
+		run.starve(span + outage - fillHysteresis - 2*sinkSegment)
+		run.feed(restartedAfter(units, 2*outage+span))
+		run.starve(fillHysteresis + 2*sinkSegment)
+		if err := run.stop(); err != nil {
+			t.Fatalf("Drain: %v", err)
+		}
+		requireRealMediaAfterTheFill(t, run, "a-main")
+		requireRegenerated(t, run, ladderTrackIDs()...)
+	})
+}
+
+// requireRealMediaAfterTheFill fails a run whose track was not filled or whose
+// real media did not resume right after its last filled position: the boundary
+// #693 is about.
+func requireRealMediaAfterTheFill(t *testing.T, run *starvedRun, track api.TrackID) {
+	t.Helper()
+	filled := run.states.filled[track]
+	if len(filled) == 0 {
+		t.Fatalf("%s was never filled", track)
+	}
+	last := filled[len(filled)-1]
+	if !slices.Contains(run.segments.SegmentNumbers(ladderRef(track)), last+1) {
+		t.Fatalf("%s's real media did not resume at %d, after its last filled position", track, last+1)
 	}
 }
 
@@ -1284,6 +1651,10 @@ func fillerRows(t *testing.T, run *starvedRun) (opened, joins []api.FillerOpened
 			open[e.ConfigID] = true
 			opened = append(opened, e)
 		case api.FillerClosed:
+			if len(e.Tracks) > 0 {
+				// Tracks leaving a span that stays open (#664), not its close.
+				continue
+			}
 			open[e.ConfigID] = false
 			closed = append(closed, e)
 		}
@@ -1699,6 +2070,13 @@ func TestMediaReturningIntoAFilledPositionIsTheFillersToKeep(t *testing.T) {
 					t.Errorf("track %s never produced a live position above its last filled one (%d); "+
 						"stored: %v", track, last, stored)
 				}
+			}
+
+			// The returning media the fill's positions kept out is real media
+			// no viewer sees, so it is counted rather than silent (#658).
+			if got := run.states.droppedOn(monitor.EdgeSink); got == 0 {
+				t.Errorf("the feed returned into a filled position and nothing was counted on %q; "+
+					"the media live-wins dropped is silent", monitor.EdgeSink)
 			}
 		})
 	}

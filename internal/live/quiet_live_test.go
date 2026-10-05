@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // This file is the teardown sweep every `//go:build live` scenario reaches, and
@@ -43,21 +44,147 @@ var quietCounters = []string{
 	"fluxpackr_dropped_units_total",
 }
 
-// reanchorDiscards is fluxpackr_dropped_units_total's timing-reanchor edge
-// (#645): media a re-anchor discarded. It is swept on its own and declared on
-// its own, because a lane that drops units at the demux on purpose says
-// nothing about whether it re-anchors, and a family-wide declaration would
-// let one stand in for the other.
-const reanchorDiscards = `fluxpackr_dropped_units_total{edge="timing-reanchor"}`
+// discardEdges are fluxpackr_dropped_units_total's edges that count one stage's
+// deliberate discard: a re-anchor's (#645), and the anchoring stage's own, the
+// sink's, the packager's and the CMAF-Ingest door's (#658). Each is held at
+// zero, swept on its own and declared on its own, because a lane that drops
+// units at the demux on purpose says nothing about whether it re-anchors,
+// returns from filler or stops, and a family-wide declaration would let one
+// stand in for another. A declaration permits the edge to move and never
+// requires it, which is how a lane states an edge that may move: the
+// packager's depends on where a restart lands against the grid.
+var discardEdges = []string{"timing-reanchor", "timing", "sink", "packager", "cmaf-ingest"}
+
+// discards is the sweep's name for one of discardEdges.
+func discards(edge string) string {
+	return `fluxpackr_dropped_units_total{edge="` + edge + `"}`
+}
+
+// expectsDiscards declares that this scenario makes the event an edge's
+// discards are the cost of, and that it may discard media there.
+func (h *Harness) expectsDiscards(edge, reason string) {
+	h.t.Helper()
+	if !slices.Contains(discardEdges, edge) {
+		h.t.Fatalf("%s is not one of the discard edges %v", edge, discardEdges)
+	}
+	if reason == "" {
+		h.t.Fatalf("the expectation for %s carries no reason", discards(edge))
+	}
+	h.movingCounters = append(h.movingCounters, quietDeclaration{match: discards(edge), reason: reason})
+}
 
 // expectsReanchorDiscards declares that this scenario re-anchors and that the
 // re-anchor may discard media (#645).
 func (h *Harness) expectsReanchorDiscards(reason string) {
 	h.t.Helper()
-	if reason == "" {
-		h.t.Fatalf("the expectation for %s carries no reason", reanchorDiscards)
+	h.expectsDiscards("timing-reanchor", reason)
+}
+
+// The anchoring stage's own discards (#658) are swept against where each
+// channel stood when it first published a segment of its own media. Every
+// channel a harness starts joins a live feed wherever it is, so its first
+// anchor drops the partial GOP ahead of the first IDR and the audio before it,
+// and that is a channel starting, allowed without a declaration. Its own
+// media and not its first segment, because a cold-started channel publishes
+// slate first and anchors only when its encoder joins. What the edge counts
+// after that is held at zero like any other: a stop, a reload or a restart,
+// which ends a pipeline with media still in it, is declared by the call that
+// makes it or by the scenario.
+//
+// Two holes, stated rather than closed: a channel that never publishes a
+// segment of its own media is let through whatever it counts (all of it is
+// read as a channel starting), and so is a discard in the span between its
+// first anchor and its first such segment, about one segment long.
+
+// watchChannelStarts records, per channel, the timing edge's value the first
+// time one of the channel's tracks has produced a segment that was not filler
+// (segments_produced_total above segments_filled_total), polling /metrics
+// while the node runs. One watcher per harness; a restarted node is watched
+// by the same one.
+func (h *Harness) watchChannelStarts() {
+	if h.watching != nil {
+		return
 	}
-	h.movingCounters = append(h.movingCounters, quietDeclaration{match: reanchorDiscards, reason: reason})
+	h.watching = make(chan struct{})
+	done := h.watching
+	channel := regexp.MustCompile(`channel="([^"]+)"`)
+	go func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+			// Only /metrics, never h.node: startNode replaces the node while
+			// this runs, and a scrape that finds no node simply fails.
+			body, err := h.metrics()
+			if err != nil {
+				continue
+			}
+			values := ParseMetrics(body)
+			h.timingStartMu.Lock()
+			for name, value := range values {
+				filled := "fluxpackr_segments_filled_total" + strings.TrimPrefix(name, "fluxpackr_segments_produced_total")
+				if !strings.HasPrefix(name, "fluxpackr_segments_produced_total{") || value <= values[filled] {
+					continue
+				}
+				m := channel.FindStringSubmatch(name)
+				if m == nil {
+					continue
+				}
+				if h.timingStart == nil {
+					h.timingStart = map[string]float64{}
+				}
+				if _, seen := h.timingStart[m[1]]; !seen {
+					h.timingStart[m[1]] = values[`fluxpackr_dropped_units_total{channel="`+m[1]+`",edge="timing"}`]
+				}
+			}
+			h.timingStartMu.Unlock()
+		}
+	}()
+}
+
+// stopWatchingChannelStarts ends the watcher, before the sweep reads what it
+// recorded.
+func (h *Harness) stopWatchingChannelStarts() {
+	if h.watching != nil {
+		close(h.watching)
+		h.watching = nil
+	}
+}
+
+// timingAtStart is the timing edge's value when a channel first published a
+// segment of its own media, and whether it ever did.
+func (h *Harness) timingAtStart(series string) (float64, bool) {
+	m := regexp.MustCompile(`channel="([^"]+)"`).FindStringSubmatch(series)
+	if m == nil {
+		return 0, false
+	}
+	h.timingStartMu.Lock()
+	defer h.timingStartMu.Unlock()
+	start, seen := h.timingStart[m[1]]
+	return start, seen
+}
+
+// expectsFillerReturnDiscards declares that this scenario's feed returns into
+// positions the fill already wrote, whose media for them is dropped on the sink
+// edge (live-wins, #79, #658). reason says what returns.
+func (h *Harness) expectsFillerReturnDiscards(reason string) {
+	h.t.Helper()
+	h.expectsDiscards("sink", "the fill's positions are the fill's, so the returning feed's media for "+
+		"them is dropped (live-wins): "+reason)
+}
+
+// expectsTruncationDiscards declares that this scenario may cut a position short
+// and that the packager drops the rest of it (GEN-8, #271, #658). It may move
+// and need not: whether an event lands inside a position still open depends on
+// its phase against the grid. reason says what cuts the position.
+func (h *Harness) expectsTruncationDiscards(reason string) {
+	h.t.Helper()
+	h.expectsDiscards("packager", "a position cut short drops the rest of its media, and whether one is "+
+		"depends on where the cut lands against the grid: "+reason)
 }
 
 // quietDeclaration is one scenario's expectation: what may move or be logged,
@@ -137,11 +264,31 @@ func (h *Harness) unquietCounters() []string {
 		if !slices.Contains(quietCounters, family) || value == 0 {
 			continue
 		}
-		if strings.Contains(name, `edge="timing-reanchor"`) {
-			family = reanchorDiscards
+		for _, edge := range discardEdges {
+			if strings.Contains(name, `edge="`+edge+`"`) {
+				family = discards(edge)
+			}
 		}
 		if declaration, declared := declarationFor(h.movingCounters, family); declared {
 			h.t.Logf("teardown sweep: %s = %v, declared by this scenario: %s", name, value, declaration.reason)
+			continue
+		}
+		if family == discards("timing") {
+			// A channel starting is allowed; what came after its first segment
+			// of its own media is not, unless declared (#658).
+			start, published := h.timingAtStart(name)
+			if !published {
+				h.t.Logf("teardown sweep: %s = %v, from a channel that never published its own media: "+
+					"all of it is the channel starting", name, value)
+				continue
+			}
+			if value <= start {
+				h.t.Logf("teardown sweep: %s = %v, all of it before the channel's first segment of its own "+
+					"media: the channel starting", name, value)
+				continue
+			}
+			findings = append(findings, fmt.Sprintf("%s = %v, %v of it after the channel's first segment of "+
+				"its own media, and nothing declared it (runbook A7)", name, value, value-start))
 			continue
 		}
 		findings = append(findings, fmt.Sprintf("%s = %v, and nothing declared it (runbook A7)", name, value))

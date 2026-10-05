@@ -368,7 +368,8 @@ const (
 	EventFillerOpened EventType = "filler.opened"
 
 	// EventFillerClosed is the last filled track coming back, or the span's
-	// Configuration ending under it.
+	// Configuration ending under it; or, naming tracks, those tracks coming
+	// back while the span stays open for the others.
 	EventFillerClosed EventType = "filler.closed"
 
 	// EventProgrammeEntry is an EPG entry: a titled span on the channel wall
@@ -618,19 +619,33 @@ func (e FillerOpened) isTimelineEvent() {}
 // FillerClosed is the fill ending: the last filled track taken back by an
 // ingest, or the Configuration the span belongs to ending under it — a
 // reconfiguration mid-outage closes the span here and the next Configuration
-// opens its own, so no span ever crosses a grid.
+// opens its own, so no span ever crosses a grid. A row naming tracks is those
+// tracks leaving a span that stays open for the others.
 //
 // Stability: frozen
 //
 // Designed against: GEN-7 (switchover back to live, from partial loss as well as
 // whole), MEDIA-4 (a span belongs to one Configuration and closes with it),
-// ARC-3 (a catch-up view elides what a live view materialised).
+// ARC-3 (a catch-up view elides what a live view materialised, for the
+// positions each track was filled).
 type FillerClosed struct {
 	// ConfigID is the Configuration the filler ran under.
 	ConfigID ConfigID `json:"configID"`
 
 	// To is when the dead air ended.
 	To time.Time `json:"to"`
+
+	// Tracks is the tracks this row takes back off the generator while the
+	// span stays open for the others: a track whose ingest returned while
+	// another is still lost (#664). To is the position after the last one the
+	// generator wrote for them in this span, or the span's start for a track a
+	// row named that the generator never wrote for (#692). A view regenerates
+	// none of their positions from it, so a read of their real media that
+	// misses the store is a 404 rather than slate. A track that is lost again joins the open span by a
+	// further FillerOpened, as any joining track does. Empty is the span
+	// closing for every track, which is also every row written before the
+	// field existed.
+	Tracks []TrackID `json:"tracks,omitempty"`
 }
 
 // Type implements TimelineEvent.

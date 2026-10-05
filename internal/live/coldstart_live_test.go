@@ -107,6 +107,8 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 		videoEncoder: encoderX265,
 		coldStart:    true,
 	})
+	h.expectsFillerReturnDiscards("the channel starts on slate, and the encoder that joins it arrives into positions the fill " +
+		"already wrote: 144 units in the run that first counted it")
 	tracks := []string{"v720", "a-main"}
 	started := firstNodeLogInstant(t, h)
 
@@ -525,7 +527,7 @@ func aColdStartedAVCChannelAdoptsALateEncoder(t *testing.T, h *Harness, arm stri
 	// is closed by the media that arrived, rather than left open beside a live
 	// channel.
 	after := timelineRecords(t, h)
-	closed := recordsOfType(after, "filler.closed")
+	closed := recordsOfType(withoutFillerJoins(after), "filler.closed")
 	if len(closed) == 0 {
 		t.Fatalf("%s: the channel is LIVE and no filler.closed record was written; the cold start's span is still "+
 			"open on the timeline:\n%s", arm, processText(h.node))

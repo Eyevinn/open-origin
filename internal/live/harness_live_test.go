@@ -189,6 +189,15 @@ type Harness struct {
 	// per-scenario rather than global.
 	movingCounters, allowedWarnings []quietDeclaration
 
+	// timingStart is, per channel, its anchoring stage's own discards as they
+	// stood when it first published a segment: what a channel starting costs,
+	// which the sweep allows, where what came after is held at zero unless the
+	// scenario declares it (quiet_live_test.go, #658). Filled by
+	// watchChannelStarts while the node runs.
+	timingStart   map[string]float64
+	timingStartMu sync.Mutex
+	watching      chan struct{}
+
 	// encoder is the feed's -c:v flag set, resolved once per harness by
 	// videoEncoder (encoder_test.go holds the choice and its unit tests). It is
 	// per-harness rather than per-process so the chosen encoder is named in the
@@ -793,10 +802,13 @@ func (h *Harness) startNode(timeout time.Duration) bool {
 		h.reservation.yield(h.nodePorts...)
 		h.node = startProcess(h.t, "fluxpackr", os.Getenv("FLUXPACKR_BIN"), "serve", "-config", h.configPath)
 	}()
+	h.watchChannelStarts()
 	return h.waitForNodeStartup(timeout)
 }
 
 func (h *Harness) restartNode() {
+	h.expectsDiscards("timing", "a restart ends every channel's pipeline, so what each still held goes, and "+
+		"every channel starts again, dropping what its first anchor leaves behind")
 	if !h.startNode(10 * time.Second) {
 		h.t.Fatalf("restarted fluxpackr did not become ready\n%s", h.diagnostics("restart", nil))
 	}
@@ -1165,6 +1177,7 @@ func (h *Harness) stopFeed() {
 }
 
 func (h *Harness) restartFeed() {
+	h.expectsTruncationDiscards("the restarted feed's first IDR can land inside the position the old run left open")
 	h.startFeed()
 	h.WaitFor(15*time.Second, "restarted ffmpeg frame progress", func() (bool, string, error) {
 		log := processText(h.feed)
@@ -1483,6 +1496,7 @@ func (h *Harness) cutSRTFeed() time.Time {
 
 	h.expectsCounterToMove("fluxpackr_dropped_units_total",
 		"killing the SRT feeder can leave the demux half a PES packet: an SRT message boundary is not a PES one")
+	h.expectsTruncationDiscards("the feeder is killed wherever the stream is, so a position can be left with a hole")
 	h.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")
 	// The third declaration is the one cutLeg does **not** make, and it is the
@@ -1709,6 +1723,10 @@ func (h *Harness) cutLeg(leg string) {
 	// stay at zero here.
 	h.expectsCounterToMove("fluxpackr_dropped_units_total",
 		"cutting a leg can leave the demux half a PES packet, which it drops")
+	// The packager edge on the same reasoning: whether the cut leaves a hole
+	// inside an open position, which GEN-8 cuts short there, depends on where it
+	// lands, so it is declared by the call that makes it possible (#658).
+	h.expectsTruncationDiscards("a cut leg can leave a hole inside an open position")
 	h.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")
 	// The close and the reclaim run under one hand-over read lock, so the relay
@@ -1863,6 +1881,7 @@ func (h *Harness) Close() {
 		return
 	}
 	h.closed = true
+	h.stopWatchingChannelStarts()
 	// Before the node is stopped, because the sweep scrapes /metrics.
 	h.assertQuiet()
 	stopProcess(h.node)

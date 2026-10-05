@@ -65,6 +65,7 @@ var sampleEvents = map[string]TimelineEvent{
 	},
 	"FillerClosed": FillerClosed{
 		ConfigID: 7,
+		Tracks:   []TrackID{"a0"},
 		To:       codecEpoch.Add(9 * time.Second),
 	},
 	"ProgrammeEntry": ProgrammeEntry{
@@ -278,6 +279,22 @@ func TestAFillerRowWrittenBeforeItNamedTracksStillDecodes(t *testing.T) {
 		t.Fatalf("UnmarshalEvent: %v", err)
 	}
 	want := FillerOpened{ConfigID: 7, From: codecEpoch.Add(2 * time.Second)}
+	if !reflect.DeepEqual(decoded, want) {
+		t.Errorf("a pre-Tracks row decoded as %#v, want %#v", decoded, want)
+	}
+}
+
+// TestAFillerCloseWrittenBeforeItNamedTracksStillDecodes is the other half of
+// FillerClosed's Tracks being an additive field (#664): a filler.closed row an
+// earlier build wrote, byte for byte as TestTheWireFormatIsStable pinned it
+// then, decodes with no tracks, which a reader takes as the whole span closing.
+func TestAFillerCloseWrittenBeforeItNamedTracksStillDecodes(t *testing.T) {
+	decoded, err := UnmarshalEvent(EventFillerClosed,
+		[]byte(`{"configID":7,"to":"2026-08-14T11:22:42.456789Z"}`))
+	if err != nil {
+		t.Fatalf("UnmarshalEvent: %v", err)
+	}
+	want := FillerClosed{ConfigID: 7, To: codecEpoch.Add(9 * time.Second)}
 	if !reflect.DeepEqual(decoded, want) {
 		t.Errorf("a pre-Tracks row decoded as %#v, want %#v", decoded, want)
 	}

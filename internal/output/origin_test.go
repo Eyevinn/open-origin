@@ -897,6 +897,40 @@ func (w writtenChannel) session(t *testing.T) api.SegmentWriteSession {
 	return session
 }
 
+// TestAChannelTheConfigurationNoLongerDeclaresHasNoManifests (#665): after a
+// reapply removes a channel its log rows remain and its last Configuration still
+// projects, but the store ages its namespaces on the window it ran with. The
+// origin once listed it back by defaultWindow, offering segments and inits the
+// store had released. A channel the window lookup does not declare now has no
+// manifest, the same 404 as a channel with no Configuration in force.
+func TestAChannelTheConfigurationNoLongerDeclaresHasNoManifests(t *testing.T) {
+	declared, written := fixture(t)
+	removed, err := NewOrigin(OriginOptions{
+		Store:    written.segments,
+		Timeline: written.events,
+		Clock:    timing.NewScriptedClock(originEpoch),
+		Window:   func(api.ChannelID) time.Duration { return 0 },
+	})
+	if err != nil {
+		t.Fatalf("NewOrigin: %v", err)
+	}
+
+	at := "?nowMS=" + millis(originEpoch.Add(6*time.Second))
+	for _, document := range []string{"dash/manifest.mpd", "dash/timeline.mpd", "hls/index.m3u8", "hls/v720.m3u8"} {
+		path := "/channels/ch-a/" + document + at
+		if body, response := get(t, declared, path); response.Code != http.StatusOK {
+			t.Fatalf("declared: GET %s = %d, want 200 — the fixture lists this document:\n%s", path, response.Code, body)
+		}
+		body, response := get(t, removed, path)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("undeclared: GET %s = %d, want 404:\n%s", path, response.Code, body)
+		}
+		if got := response.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("undeclared: GET %s Cache-Control = %q, want no-store", path, got)
+		}
+	}
+}
+
 // fixture writes one Configuration's worth of a channel and returns an origin over
 // it. No channel runs: the origin depends on the store and the timeline and never on
 // a live writer (ARC-3).

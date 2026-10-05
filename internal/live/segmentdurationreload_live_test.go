@@ -38,6 +38,9 @@ var configuredTrackSegment = regexp.MustCompile(`/([0-9]+)/v720/([0-9]+)\.m4s$`)
 func TestASegmentDurationReloadKeepsWritingNearTheWallClock(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")
+	h.expectsDiscards("sink", "the reload restarts the channel on a new segment duration: units past "+
+		"the old generation's stop boundary and below the new one's handover are dropped: 488 units in "+
+		"the run that first counted it")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	// A running channel, not one that has only just opened: the first
 	// Configuration has published segments before the reload, so the handover
@@ -60,6 +63,8 @@ func TestASegmentDurationReloadKeepsWritingNearTheWallClock(t *testing.T) {
 	if err := os.WriteFile(h.configPath, reloaded, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	h.expectsDiscards("timing", "the reload rebuilds the ladder, so the old pipeline's stage is cancelled with "+
+		"media still held ahead of the clock, and the rebuilt one starts again on the live feed (#658)")
 	if err := h.node.cmd.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatalf("signalling the node: %v", err)
 	}

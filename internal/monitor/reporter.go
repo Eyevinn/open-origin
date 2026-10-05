@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Eyevinn/fluxpackr/internal/iframe"
+	"github.com/Eyevinn/fluxpackr/internal/ingest"
+	"github.com/Eyevinn/fluxpackr/internal/packager"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -111,12 +113,43 @@ const (
 	// cost of a re-anchor that happened, not a fault of its own. The string is
 	// the timing stage's, which reports it.
 	EdgeTimingReanchor Edge = timing.ReanchorEdge
+
+	// The four below are the stages' own deliberate discards (#658), one edge
+	// per stage, each the cost of an event that has a signal of its own. None
+	// is a fault by itself; a climb with no such event beside it is.
+
+	// EdgeTiming is what the anchoring stage discards outside a re-anchor: the
+	// pacer's tail a stream's end flushes, and what the first anchor leaves
+	// behind at a channel's start. The string is the timing stage's.
+	EdgeTiming Edge = timing.StageEdge
+
+	// EdgeSink is what the channel's sink discards: a returning feed's media
+	// for a position the fill already wrote (live-wins), media below a
+	// Configuration's handover, units past a graceful stop's boundary, and a
+	// track's units from a format epoch that cannot be packaged.
+	EdgeSink Edge = "sink"
+
+	// EdgePackager is what the packager discards: the rest of a position GEN-8
+	// cut short, and a position whose head was lost. The string is the
+	// packager's.
+	EdgePackager Edge = packager.StageEdge
+
+	// EdgeCMAFIngest is what a CMAF-Ingest session still held when it closed —
+	// a stopping or restarting channel, a route taken over (#556), or an input
+	// reported lost: its buffered units and the rest of any fragment a POST was
+	// delivering into it. The string is the door's.
+	EdgeCMAFIngest Edge = ingest.CMAFIngestEdge
 )
 
 // AllEdges lists the edges in a stable order, so every edge gets a series whether
 // or not anything has been reported on it — a missing series and a zero are very
 // different things to alert on.
-func AllEdges() []Edge { return []Edge{EdgeIngestDemux, EdgeDemuxTrunk, EdgeTimingReanchor} }
+func AllEdges() []Edge {
+	return []Edge{
+		EdgeIngestDemux, EdgeDemuxTrunk, EdgeTimingReanchor,
+		EdgeTiming, EdgeSink, EdgePackager, EdgeCMAFIngest,
+	}
+}
 
 // Adoption is what a channel did about a format change, and it is the closed
 // label vocabulary of fluxpackr_format_adoptions_total (MON-12, ADR-0008's

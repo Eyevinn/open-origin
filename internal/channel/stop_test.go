@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eyevinn/fluxpackr/internal/monitor"
 	"github.com/Eyevinn/fluxpackr/internal/timing"
 	"github.com/Eyevinn/fluxpackr/pkg/api"
 )
@@ -321,6 +322,12 @@ func TestAGracefulStopKeepsSeeingTheTracksItHasFinishedWith(t *testing.T) {
 					track.id, position, boundary)
 			}
 		}
+	}
+	// The units past the boundary are media the stop cost, so they are counted
+	// rather than silent (#658).
+	if got := run.states.droppedOn(monitor.EdgeSink); got == 0 {
+		t.Errorf("units arrived past the stop's boundary %d and nothing was counted on %q",
+			boundary, monitor.EdgeSink)
 	}
 }
 

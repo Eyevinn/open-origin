@@ -1068,14 +1068,19 @@ func forwardLeg(
 			// thing its role changes: the leg's branch is bound, demuxed and
 			// metered exactly like the active's, so a switch is a decision and
 			// not a connection setup. Nothing is counted — see merge's doc
-			// comment.
-			if !decide.saw(l.name, unit.ArrivalTS) {
+			// comment. The sets are owed both ways the channel can have stopped
+			// hearing this leg: a discarded unit, and a switch away from it
+			// with no unit in between (#651).
+			claimed, regained := decide.saw(l.name, unit.ArrivalTS)
+			if !claimed || regained {
 				if owed == nil {
 					owed = map[api.TrackID]bool{}
 				}
 				for track := range announced {
 					owed[track] = true
 				}
+			}
+			if !claimed {
 				continue
 			}
 		}

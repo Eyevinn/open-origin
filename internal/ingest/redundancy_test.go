@@ -78,7 +78,8 @@ func newColdGroup(t *testing.T, switchBack string, inputs ...InputSpec) *group {
 
 // deliver offers one unit from a leg and reports whether it was forwarded.
 func (g *group) deliver(name string) bool {
-	return g.arbiter.saw(name, g.clock.Now())
+	claimed, _ := g.arbiter.saw(name, g.clock.Now())
+	return claimed
 }
 
 // run advances the clock in silence-sized steps for d, delivering on every

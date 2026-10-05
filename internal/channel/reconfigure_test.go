@@ -326,6 +326,65 @@ func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *te
 	}
 }
 
+// TestEveryUnitAnUnpackageableEpochDropsIsCounted is #658 for the sink's two
+// quarantine drops: the unit whose epoch cannot be packaged, and every unit of
+// that track after it until an epoch that can. Each is real media no viewer
+// sees, so each is counted on the sink edge — exactly that many, because the
+// fixture knows how many units of the track fall inside the quarantine.
+func TestEveryUnitAnUnpackageableEpochDropsIsCounted(t *testing.T) {
+	segments := store.NewMemory(store.Options{})
+	events := timeline.New()
+	t.Cleanup(func() { _ = events.Close() })
+
+	options := sinkOptions(segments, events, sinkEpoch)
+	states := &recordingStates{}
+	options.Report = states
+	sink := NewSink(options)
+
+	const quarantined = 5 // a-main units between the bad epoch and the clean one
+	units := reconfigureUnits(sinkEpoch)
+	badASC := []byte{0x10, 0x90} // AAC-LC, 88.2 kHz, stereo: no mp4a entry can state it
+	seen := -1
+	for i := range units {
+		unit := &units[i]
+		if unit.TrackID == "v720" && unit.PTS > 0 {
+			unit.ParamSets = nil
+		}
+		if unit.TrackID != "a-main" || unit.PTS < 4*90000 {
+			continue
+		}
+		seen++
+		switch seen {
+		case 0:
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{badASC}}
+		case quarantined + 1:
+			unit.ParamSets = &api.ParamSets{Codec: api.CodecAAC, Records: [][]byte{reconfASC}}
+		default:
+			if seen <= quarantined {
+				unit.ParamSets = nil
+			}
+		}
+	}
+	if seen <= quarantined {
+		t.Fatalf("the fixture has %d audio units past 4 s, too few to quarantine %d", seen, quarantined)
+	}
+
+	in := make(chan api.MediaUnit)
+	go func() {
+		defer close(in)
+		for _, unit := range units {
+			in <- unit
+		}
+	}()
+	if err := sink.Drain(t.Context(), in, nil); err != nil {
+		t.Fatalf("an unpackageable format epoch failed the channel: %v", err)
+	}
+	if got, want := states.droppedOn(monitor.EdgeSink), 1+quarantined; got != want {
+		t.Errorf("an unpackageable epoch and the %d units of its track after it were dropped, and %d "+
+			"were counted on %q, want %d", quarantined, got, monitor.EdgeSink, want)
+	}
+}
+
 // TestTheOldConfigurationClosesAsAReconfigurationNotAStop: ADR-0004's
 // reconfiguration is not the channel stopping, so the row that ends the old
 // Configuration's Interval has to say so, and nothing on this boundary may

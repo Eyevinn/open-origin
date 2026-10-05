@@ -90,7 +90,10 @@ func timelineRecords(t *testing.T, h *Harness) []timelineRecord {
 // Configuration was already open. Such a row is a track joining that span
 // (#566) — partial loss becoming whole loss, or one leg of a whole loss declared
 // a tick after another — and not a span of its own, so a lane that counts
-// filler.opened rows as spans counts them through this.
+// filler.opened rows as spans counts them through this. It drops each
+// filler.closed naming tracks too: those tracks leaving a span that stays open
+// (#664), one leg of a whole loss coming back a tick before another, and not
+// the span's close, so a lane counts filler.closed rows through it as well.
 func withoutFillerJoins(records []timelineRecord) []timelineRecord {
 	var spans []timelineRecord
 	open := map[any]bool{}
@@ -102,6 +105,9 @@ func withoutFillerJoins(records []timelineRecord) []timelineRecord {
 			}
 			open[record.Payload["configID"]] = true
 		case "filler.closed":
+			if tracks, _ := record.Payload["tracks"].([]any); len(tracks) > 0 {
+				continue
+			}
 			open[record.Payload["configID"]] = false
 		}
 		spans = append(spans, record)
@@ -318,6 +324,8 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, "filler")
+			h.expectsFillerReturnDiscards("the input comes back into positions the fill wrote over its loss: 144 to 181 units in the " +
+				"run that first counted it")
 			if arm.wantNewInterval {
 				h.expectsReanchorDiscards("the encoder that returned is re-anchored on, and the units of the new session that no " +
 					"Interval can place, ahead of its first IDR or below its boundary, are discarded: 1 unit " +
@@ -413,7 +421,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			waitForLive(t, h, "v720", "a-main")
 			var closed []timelineRecord
 			h.WaitFor(30*time.Second, "a filler.closed record", func() (bool, string, error) {
-				closed = recordsOfType(timelineRecords(t, h), "filler.closed")
+				closed = recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.closed")
 				return len(closed) == 1, fmt.Sprintf("filler.closed records=%d", len(closed)), nil
 			})
 			closedTo := payloadInstant(t, closed[0], "to")
@@ -885,6 +893,12 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, "filler")
+			h.expectsTruncationDiscards("each flap is a hole inside a position, which is cut short there: 675 to 701 units in the " +
+				"run that first counted it")
+			if arm.fillFirst {
+				h.expectsFillerReturnDiscards("the input flaps back onto a channel already filling: 34 to 66 units in the run that " +
+					"first counted it")
+			}
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
 			if arm.fillFirst {
@@ -909,7 +923,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 			}
 			records := timelineRecords(t, h)
 			opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
-			closed := recordsOfType(records, "filler.closed")
+			closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 			into, outOf, states := fillerTransitions(records)
 			// The milestone's allowance, asserted as the loose bound it is,
 			// then the exact counts this arm produces. Reporting only the
@@ -1096,6 +1110,8 @@ func probeSegment(t *testing.T, h *Harness, ffprobe string, position Position) s
 func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "filler")
+	h.expectsFillerReturnDiscards("the audio stream comes back into positions the fill wrote: 60 to 71 units in the run that " +
+		"first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
@@ -1248,6 +1264,8 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 	t.Run("a whole-channel outage alarms at maxDuration", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "filler-deadline")
+		h.expectsFillerReturnDiscards("the whole channel returns from its outage into filled positions: 102 to 117 units in the " +
+			"run that first counted it")
 		// The alarm's own lines. This lane exists to make the channel exceed its
 		// maximum filler duration and come back, and readFillerAlarm parses both
 		// lines as the evidence it asserts on.
@@ -1347,6 +1365,8 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 	t.Run("an audio-only outage never reaches the deadline", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "filler-deadline")
+		h.expectsFillerReturnDiscards("the audio rendition returns from its outage into filled positions: 102 to 117 units in the " +
+			"run that first counted it")
 		waitForLive(t, h, "v720", "a-main")
 		waitForPublishedHLSPlaylists(t, h)
 		waitForCompletedSegments(t, h, "v720", "a-main")
@@ -1427,6 +1447,8 @@ func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 	cycle := outage + healthy
 
 	h := newHarness(t, "filler")
+	h.expectsFillerReturnDiscards("every periodic loss fills and every return lands in filled positions: 1093 units over the " +
+		"1200 s soak that first counted it")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	sampler := startSamplerFor(t, h, int(window.Seconds())+120, "v720", "a-main")
@@ -1463,7 +1485,7 @@ func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 
 	records := timelineRecords(t, h)
 	opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
-	closed := recordsOfType(records, "filler.closed")
+	closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 	evidence := map[string]any{
 		"window": window.String(), "cycles": cycles, "growth": growth,
 		"fillerOpened": len(opened), "fillerClosed": len(closed),
@@ -1615,6 +1637,8 @@ func TestAGapIsNeverTakenBackAtAnyLossTimeout(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, arm.template)
+			h.expectsFillerReturnDiscards("the cut leg returns into positions the fill wrote: 9 to 213 units in the run that first " +
+				"counted it")
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
 			h.cutLeg("hi")

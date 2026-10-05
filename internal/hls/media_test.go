@@ -29,6 +29,12 @@ import (
 // of every segment. The view instant is a millisecond count (NowMS), so every
 // millisecond of one segment is every phase there is. The I-frame playlist
 // lists its parent's positions, so it is swept too.
+//
+// The playlist's top is the packaged-through watermark, not the clock (#662):
+// the segment that just ended is listed once its completion is published, and
+// in an outage the watermark waits up to timing.DeadlineGraceSegments for the
+// backstop. So every phase is swept with the watermark at the segment that just
+// ended and up to that many behind it.
 func TestAMediaPlaylistSpansThreeTargetDurationsAtEveryPhase(t *testing.T) {
 	for _, each := range []struct {
 		name string
@@ -54,29 +60,37 @@ func spansThreeTargetDurations(t *testing.T, grid api.GridConfig, track api.Trac
 	t.Helper()
 	d := timing.SegmentDuration(grid)
 	window := timing.MinimumWindow(d)
-	for phase := time.Duration(0); phase < d; phase += time.Millisecond {
-		// Well past the Configuration's opening, so the window and not
-		// the handover is what bounds the list.
-		at := renderEpoch.Add(window + 2*d + phase)
-		in := onGrid(oneTrack(at, track), grid)
-		in.Window = api.Window{From: at.Add(-window)}
-		body := mustRender(t, in)
+	for lag := range timing.DeadlineGraceSegments + 1 {
+		for phase := time.Duration(0); phase < d; phase += time.Millisecond {
+			// Well past the Configuration's opening, so the window and not
+			// the handover is what bounds the list.
+			at := renderEpoch.Add(window + 2*d + phase)
+			in := onGrid(oneTrack(at, track), grid)
+			in.Window = api.Window{From: at.Add(-window)}
+			through := timing.SegmentAt(grid, at) - 1 - lag
+			in.PackagedThrough = map[api.TrackID]int64{"v720": through, track: through}
+			spansThree(t, mustRender(t, in), window, phase, d, lag)
+		}
+	}
+}
 
-		target := time.Duration(attribute(t, body, "#EXT-X-TARGETDURATION:")) * time.Second
-		var listed time.Duration
-		for _, line := range strings.Split(body, "\n") {
-			if value, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
-				seconds, err := strconv.ParseFloat(strings.TrimSuffix(value, ","), 64)
-				if err != nil {
-					t.Fatalf("EXTINF %q: %v", line, err)
-				}
-				listed += time.Duration(math.Round(seconds*1000)) * time.Millisecond
+// spansThree checks one rendered playlist of the sweep above.
+func spansThree(t *testing.T, body string, window, phase, d time.Duration, lag int64) {
+	t.Helper()
+	target := time.Duration(attribute(t, body, "#EXT-X-TARGETDURATION:")) * time.Second
+	var listed time.Duration
+	for _, line := range strings.Split(body, "\n") {
+		if value, ok := strings.CutPrefix(line, "#EXTINF:"); ok {
+			seconds, err := strconv.ParseFloat(strings.TrimSuffix(value, ","), 64)
+			if err != nil {
+				t.Fatalf("EXTINF %q: %v", line, err)
 			}
+			listed += time.Duration(math.Round(seconds*1000)) * time.Millisecond
 		}
-		if listed < 3*target {
-			t.Fatalf("window %s, %s into a segment of d %s: the playlist lists %s, less than "+
-				"three target durations (3 × %s):\n%s", window, phase, d, listed, target, body)
-		}
+	}
+	if listed < 3*target {
+		t.Fatalf("window %s, %s into a segment of d %s, watermark %d behind: the playlist lists %s, "+
+			"less than three target durations (3 × %s):\n%s", window, phase, d, lag, listed, target, body)
 	}
 }
 

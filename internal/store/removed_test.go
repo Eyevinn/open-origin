@@ -274,3 +274,78 @@ func TestACorruptSpillPackIsCountedAndNamedOnce(t *testing.T) {
 		t.Errorf("want one WARN naming %s, got:\n%s", path, log.String())
 	}
 }
+
+// TestKeptPacksOfAChannelThatNeverWritesLeaveOneWindowAfterStartup (#661): a
+// configured channel's previous run's packs are kept and counted at startup, and
+// only an eviction of one of this run's namespaces took them off the books. A
+// channel that opens no namespace in this run (its encoder never came back, the
+// hub refused it, a reapply removed it first) held them against the quota until
+// the next restart. The node clock now ages them: one window after the first
+// sweep that found the channel idle, they leave the volume and the quota.
+func TestKeptPacksOfAChannelThatNeverWritesLeaveOneWindowAfterStartup(t *testing.T) {
+	for _, forgotten := range []bool{true, false} {
+		name := "never started"
+		if forgotten {
+			name = "forgotten"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for p := int64(0); p < 3; p++ {
+				seedCommittedPack(t, dir, string(channelA), "1", "v0", p, testPartition)
+			}
+			spill := newSpillWith(t, dir, removedWindow, 1<<20, nil)
+			if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+				t.Fatal(err)
+			}
+			kept := spill.quotaTotal()
+			if kept == 0 || onTheVolume(t, dir) != kept {
+				t.Fatalf("the fixture kept %d bytes against %d on the volume", kept, onTheVolume(t, dir))
+			}
+			memory := memoryOver(spill, removedWindow)
+			if forgotten {
+				memory.Forget(channelA)
+			}
+
+			start := time.Date(2026, time.October, 3, 12, 0, 0, 0, time.UTC)
+			memory.SweepRemoved(start)
+			memory.SweepRemoved(start.Add(removedWindow - time.Nanosecond))
+			if total := spill.quotaTotal(); total != kept {
+				t.Fatalf("inside the first window the quota counts %d, want the kept %d still there", total, kept)
+			}
+			memory.SweepRemoved(start.Add(removedWindow))
+			if total, volume := spill.quotaTotal(), onTheVolume(t, dir); total != 0 || volume != 0 {
+				t.Errorf("one window after startup the quota counts %d and the volume holds %d, want 0 and 0",
+					total, volume)
+			}
+		})
+	}
+}
+
+// TestKeptPacksOfAChannelThatWritesAreLeftToItsEvictions: a channel holding a
+// namespace in this run is not idle, so the node clock leaves its kept packs to
+// the evictions its own writes drive (#661).
+func TestKeptPacksOfAChannelThatWritesAreLeftToItsEvictions(t *testing.T) {
+	dir := t.TempDir()
+	seedCommittedPack(t, dir, string(channelA), "1", "v0", 0, testPartition)
+	spill := newSpillWith(t, dir, removedWindow, 1<<20, nil)
+	if _, err := spill.ReclaimPreviousRuns([]api.ChannelID{channelA}); err != nil {
+		t.Fatal(err)
+	}
+	kept := spill.quotaTotal()
+	memory := memoryOver(spill, removedWindow)
+	session, err := memory.OpenWrite(t.Context(), api.WriteScope{Channel: channelA, ConfigID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.AppendChunk(trackV0, 3*testPartition, []byte("live")); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Date(2026, time.October, 3, 12, 0, 0, 0, time.UTC)
+	memory.SweepRemoved(start)
+	memory.SweepRemoved(start.Add(time.Hour))
+	if total := spill.quotaTotal(); total != kept {
+		t.Errorf("a channel holding a namespace had its kept packs aged on the clock: the quota counts %d, want %d",
+			total, kept)
+	}
+}

@@ -420,25 +420,6 @@ func TestTheTimelineAndNumberDocumentsAgreeAboutEveryOtherAttribute(t *testing.T
 	}
 }
 
-// TestASegmentTimelineRefusesAnUnaddressableTrack: the same refusal
-// renderNumber has, since the two share the same per-track derivation.
-func TestASegmentTimelineRefusesAnUnaddressableTrack(t *testing.T) {
-	in := input(renderEpoch.Add(6 * time.Second))
-	in.Grid.SegmentDuration = 480480
-	in.Grid.FrameRate = api.Rational{Num: 30000, Den: 1001}
-	in.Events = []api.TimelineEvent{
-		api.ConfigurationOpened{ConfigID: 7, Grid: in.Grid, Opened: renderEpoch},
-	}
-	in.Inits = map[api.TrackID]api.InitRef{
-		"a-main": {Track: "a-main", Version: 1, ParamSets: fortyFourOneParamSets},
-	}
-
-	_, _, err := renderTimeline(in)
-	if err == nil {
-		t.Fatal("a 44.1 kHz track under a 2.002 s grid was addressed without error")
-	}
-}
-
 // --- fixtures -------------------------------------------------------------
 
 // firstDashSegment is the grid position renderEpoch names, exactly as

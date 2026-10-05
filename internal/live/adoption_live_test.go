@@ -269,6 +269,13 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	// way down every other paced lane takes.
 	h.expectsWarning("input lost", "the lane ends by letting the feeder's plan elapse")
 	h.expectsWarning("channel has been on filler", "the lane ends by letting the feeder's plan elapse")
+	h.expectsTruncationDiscards("the encoder restarts at the splice, and its new run's IDR can land inside the position the " +
+		"old run left open: 48 units in the run that first counted it")
+	if want.newConfigurations > 0 {
+		h.expectsDiscards("sink", "the init-defining change opens a Configuration whose handover can be "+
+			"pushed past its predecessor's, and the media below it is dropped: 21 units in the run that "+
+			"first counted it")
+	}
 
 	waitForAdoptionLive(t, h)
 
