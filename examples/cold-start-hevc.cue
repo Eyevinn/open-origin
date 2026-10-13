@@ -15,7 +15,7 @@
 //	ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
 //	  -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
 //	  -c:v libx265 -preset medium -pix_fmt yuv420p \
-//	  -x265-params "keyint=50:min-keyint=50:scenecut=0:open-gop=0:weightp=0:log-level=none" \
+//	  -x265-params "keyint=50:min-keyint=50:scenecut=0:open-gop=0:log-level=none" \
 //	  -c:a aac -b:a 128k \
 //	  -f mpegts "udp://127.0.0.1:5000?pkt_size=1316"
 //
@@ -33,17 +33,14 @@
 // right: the feed above is a mono sine, so this file declares one channel and
 // the records come out identical.
 //
-// # weightp=0, and why it is not optional here
+// # Weighted prediction
 //
-// x265 enables weighted prediction from the `medium` preset upward, which is
-// ffmpeg's default. hi265 v0.5.0 cannot write the `pred_weight_table` a P slice
-// then owes (ISO/IEC 23008-2 7.3.6.1), so it refuses to code a P-skip at all —
-// and with no P-skip there is no filler run. Leave `weightp=0` out of the
-// command above and this channel goes on air fillable, adopts the encoder's
-// Configuration at the join, and is **unfillable from that moment on**: the next
-// input loss is `DEGRADED` with no slate rather than `FILLER` (#24, #111). The
-// flag costs a little compression efficiency and buys the channel its filler
-// back.
+// x265 enables weighted prediction from the `veryfast` preset upward, so the
+// `medium` above has it, and a P slice then owes a `pred_weight_table`
+// (ISO/IEC 23008-2 7.3.6.1). hi265 writes it since v0.6.0, so the channel stays
+// fillable after the join. Before that the command needed `weightp=0`, and
+// without it the channel was **unfillable from the join on**: the next input
+// loss was `DEGRADED` with no slate rather than `FILLER` (#24, #111).
 //
 // # What the slate looks like, before and after
 //

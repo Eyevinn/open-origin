@@ -180,7 +180,10 @@ func prepareHEVC(o Options, target api.SlateTarget) (*hevcBackend, error) {
 // delegating to them, because those are reached only by encoding a frame and
 // this decision has to be taken before one is encoded. The mirror is held to its
 // original by TestTheHEVCRefusalsAreTheOnesHi265Makes, which puts the
-// same parameter sets through both and fails if they ever disagree.
+// same parameter sets through both and fails if they ever disagree. That is how
+// weighted prediction left the list: hi265 v0.6.0 writes the pred_weight_table a
+// P slice owes when weighted_pred_flag is set (#111), so x265's default sets,
+// which have it from the veryfast preset upward, are filled.
 func supportedHEVC(sps *hevc.SPS, pps *hevc.PPS) error {
 	ptl := sps.ProfileTierLevel
 	switch {
@@ -195,20 +198,6 @@ func supportedHEVC(sps *hevc.SPS, pps *hevc.PPS) error {
 		return fmt.Errorf("slate: general_interlaced_source_flag is set and the source is not progressive: %w",
 			api.ErrUnsupportedCodec)
 
-	case pps.WeightedPredFlag:
-		// A P slice in a stream with weighted_pred_flag set carries a
-		// pred_weight_table in its slice header (ISO 23008-2 7.3.6.1), and
-		// hi265 v0.5.0 writes no such table — it refuses the slice rather than
-		// desynchronise the decoder at the first coding unit. There is no
-		// picture without the P-skip run, so this is the capability and not the
-		// appearance. It matters more than its one line suggests: x265 enables
-		// weighted prediction from the veryfast preset upward -- only ultrafast
-		// escapes it, and ffmpeg's own default medium has it set -- so a feed
-		// encoded without thinking about it lands here. hi264
-		// writes the equivalent AVC table, so this is a gap between the two
-		// sister libraries rather than something HEVC makes hard.
-		return fmt.Errorf("slate: weighted_pred_flag is set, and a P-skip run cannot carry a pred_weight_table: %w",
-			api.ErrUnsupportedCodec)
 	case pps.EntropyCodingSyncEnabledFlag && pps.TilesEnabledFlag:
 		// No HEVC profile permits both, so a set that claims both describes a
 		// stream that does not exist.

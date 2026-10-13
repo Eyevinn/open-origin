@@ -29,8 +29,8 @@ require (
 	cuelang.org/go v0.17.1
 	github.com/Comcast/gots/v3 v3.0.1
 	github.com/Eyevinn/dash-mpd v0.17.0
-	github.com/Eyevinn/hi264 v0.10.0
-	github.com/Eyevinn/hi265 v0.5.0
+	github.com/Eyevinn/hi264 v0.11.0
+	github.com/Eyevinn/hi265 v0.6.0
 	github.com/Eyevinn/hls-m3u8 v0.6.5
 	github.com/Eyevinn/mp4ff v0.59.0
 	github.com/bluenviron/gortmplib v1.0.2

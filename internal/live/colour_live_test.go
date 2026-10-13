@@ -256,9 +256,6 @@ func assertColourOverDoor(t *testing.T, door colourDoor, cell cellShape, sender 
 	// same reason. The other two doors bind, so their feeder is second anyway.
 	h := newHarnessWith(t, door.template, feedChoice{coldStart: true})
 	h.sender = sender + " " + version
-	h.expectsWarning("slate: no filler for this track",
-		"capture-hevc-hdr10.ts is Main 10 behind x265's weighted-prediction PPS, which hi265 "+
-			"cannot code a P-skip against (#111); nothing in this lane is about filler")
 	if door.transport != "udp" {
 		h.expectsWarning("the input went away", "the cell ends with the encoder still publishing")
 		h.waitForDoor(door.transport)

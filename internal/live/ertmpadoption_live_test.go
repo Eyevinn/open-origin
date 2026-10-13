@@ -146,17 +146,6 @@ func TestAnOutOfBandAnnouncementOverERTMPOpensExactlyOneBoundaryAndRetiresOneWin
 	// down the spliced lanes take when their feeder's plan does.
 	h.expectsWarning("input lost", "the lane ends by letting the publisher's run elapse")
 	h.expectsWarning("channel has been on filler", "the lane ends by letting the publisher's run elapse")
-	// Once per Configuration this lane opens, and it is a property of the
-	// fixture rather than of the lane: both triples carry the PPS
-	// 4401c172b46240, which is x265's at defaults, and it sets
-	// weighted_pred_flag — so hi265 v0.5.0 can code no P-skip against it and
-	// this channel is DEGRADED on input loss rather than filled
-	// (docs/internal/archive/m3-codecs-hdr-verification.md, hevc_live_test.go's
-	// assertTheFeedIsFillable). Nothing this lane measures is about filler, and
-	// swapping the captures for a doctored PPS would trade a real capture for a
-	// property the lane does not read.
-	h.expectsWarning("slate: no filler for this track",
-		"both captures' PPS sets weighted_pred_flag, which hi265 cannot code a P-skip against")
 
 	publisher := startERTMPAdoptionPublish(t, h)
 	waitForAdoptionLiveOn(t, h, "v1080")

@@ -131,10 +131,11 @@ type slateState struct {
 	// AV1 ladder is then refused once instead of on every tick of the outage.
 	//
 	// "From the parameter sets alone" is load-bearing and not only an
-	// optimisation: since M3 the answer for HEVC depends on a bit *inside* the
-	// picture parameter set rather than on the codec — hi265 codes no P-skip
-	// against a weighted-prediction PPS (#111) — so two HEVC ladders from two
-	// encoders get different answers, and each of them gets it once.
+	// optimisation: since M3 the answer for HEVC depends on bits *inside* the
+	// parameter sets rather than on the codec — hi265 codes no P-skip against
+	// an interlaced or transquant-bypass stream, and until v0.6.0 against a
+	// weighted-prediction PPS (#111) — so two HEVC ladders from two encoders
+	// get different answers, and each of them gets it once.
 	fillable map[api.TrackID]bool
 
 	// covered is the tracks the generator is standing in for, which is the

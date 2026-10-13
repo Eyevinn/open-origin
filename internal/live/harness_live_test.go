@@ -1563,8 +1563,9 @@ func (h *Harness) restoreSRTFeed() time.Time {
 // person at a terminal watching one node; this runs beside three other harnesses
 // under -parallel, where a medium-preset 720p HEVC encode does not keep up with
 // `-re` and the feed becomes the subject. What matters is preserved and is
-// asserted rather than assumed: `weightp=0`, so the channel that adopts these
-// parameter sets is still fillable (#111).
+// asserted rather than assumed: `weightp=1`, so the channel that adopts these
+// parameter sets is filled against weighted prediction, as a default x265
+// encode's would be (#111).
 func (h *Harness) startColdStartFeed(size string, rate int) time.Time {
 	h.t.Helper()
 	h.feed = startProcess(h.t, "ffmpeg cold-start", "ffmpeg",

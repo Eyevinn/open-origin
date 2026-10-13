@@ -187,8 +187,7 @@ func TestTheSynthesisedHEVCSetsAreTheOnesTheGuideDescribes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parsing the synthesised SPS: %v", err)
 	}
-	pps, err := hevc.ParsePPSNALUnit(ppsRecords[0], map[uint32]*hevc.SPS{uint32(sps.SpsID): sps})
-	if err != nil {
+	if _, err := hevc.ParsePPSNALUnit(ppsRecords[0], map[uint32]*hevc.SPS{uint32(sps.SpsID): sps}); err != nil {
 		t.Fatalf("parsing the synthesised PPS: %v", err)
 	}
 
@@ -212,14 +211,10 @@ func TestTheSynthesisedHEVCSetsAreTheOnesTheGuideDescribes(t *testing.T) {
 		t.Error("the synthesised SPS states full-range video, want limited")
 	}
 
-	// The two flags a filler run depends on, asserted here as well as through
-	// Supports above, because these are the exact two a real x265 stream trips
-	// (#101): weighted prediction makes a P-skip uncodable and costs the
-	// capability, and a 64-sample coding tree block costs the picture.
-	if pps.WeightedPredFlag {
-		t.Error("the synthesised PPS sets weighted_pred_flag, so the Configuration this " +
-			"channel opens on could not be filled at all (#111)")
-	}
+	// The flag a filler's picture depends on, asserted here as well as through
+	// Supports above, because a real x265 stream trips it (#101): a 64-sample
+	// coding tree block costs the picture. Weighted prediction, the other one,
+	// no longer costs anything since hi265 v0.6.0 (#111).
 	if got := 1 << (sps.Log2MinLumaCodingBlockSizeMinus3 + 3 + sps.Log2DiffMaxMinLumaCodingBlockSize); got != ctu {
 		t.Errorf("the synthesised SPS states a %d-sample coding tree block, want %d — the "+
 			"pattern encoder draws bars at %d and nothing else", got, ctu, ctu)

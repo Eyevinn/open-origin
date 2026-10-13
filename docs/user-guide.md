@@ -69,10 +69,9 @@ the repository root. You do not need it for the quickstart; you will want it bef
 - **Slate/filler.** An input that stops is stood in for by generated slate on the same grid, under
   the same init segment, so the channel keeps publishing and the player does not re-initialise.
   **AVC or HEVC video, and AAC or Dolby audio.** AV1 is not filled at all. Dolby is filled only at
-  the two shapes a silence frame is committed for; section 6.8 has the matrix. HEVC carries a
-  condition AVC does not: the encoder must have weighted prediction off (`weightp=0` on x265, which
-  is **not** ffmpeg's default), or the video track is unfillable — section 6.5. Section 6 is the
-  long form.
+  the two shapes a silence frame is committed for; section 6.8 has the matrix. HEVC is filled with
+  weighted prediction on or off, so x265 at ffmpeg's defaults fills (#111). Section 6 is the long
+  form.
 - **Cold start on slate.** A channel that declares `frameRate`, each video track's `resolution` and
   each audio track's `channels` opens a Configuration from the declaration and serves slate before
   any media arrives; media whose init-defining fields match the synthesised ones is then adopted
@@ -894,16 +893,11 @@ boundary under either `carriage`. Audio can match at the join outright: declare 
 against a mono feed and the AAC records are identical, so a two-track feed typically opens one
 boundary for the video half alone.
 
-**An HEVC cold start carries one more condition, and it costs something after the join.**
+**An HEVC cold start costs something after the join.**
 `examples/cold-start-hevc.cue` is the same channel with `codec: "hevc"` on the video track.
-Everything above holds, and three things differ:
+Everything above holds, an encoder at ffmpeg's defaults included (until hi265 v0.6.0 it needed
+`weightp=0`, #111), and two things differ:
 
-- **The feed command needs `weightp=0`.** x265 enables weighted prediction from the `veryfast` preset
-  upward, so ffmpeg's own default has it set, and a P slice in such a stream owes a
-  `pred_weight_table` the slate encoder does not write. Join an HEVC channel with an encoder at
-  ffmpeg's defaults and the video track is **unfillable from that moment on**: the channel reports
-  `DEGRADED` through any later outage and every video position is marked `EXT-X-GAP`. Audio fills
-  either way.
 - **The bars survive only until the first encoder joins.** After the join the slate is flat mid-grey
   with no overlay at all, because the pattern is drawn per coding tree block and a real encoder's
   blocks are four times the size. The position is still filled, the grid is still whole and the init
@@ -966,9 +960,8 @@ segment start on a non-sync frame. A contribution path known to flap should ther
 head a decodable one, at the price of slate over the lost fraction.
 
 `pad` covers AVC, HEVC and AAC, and `splice` covers every track the slate generator fills — those
-three and the Dolby shapes section 6.8 lists. HEVC needs an encoder that left weighted prediction off
-under either one, for section 6.5's reason. Any position neither can cover gets `short`, Dolby under
-`pad` included.
+three and the Dolby shapes section 6.8 lists. Any position neither can cover gets `short`, Dolby
+under `pad` included.
 
 **What the timeline says.** Every position that falls short of its boundary is appended as a
 `segment.concealed` row carrying `{configID, track, position, policy, shortfall}` — its own event
@@ -984,7 +977,7 @@ shortfall, and what each policy actually codes.
 
 ### 6.8 Scope: what is filled and what is not
 
-- **Filled:** AVC video; HEVC video from an encoder that left weighted prediction off (section 6.5);
+- **Filled:** AVC video; HEVC video, with weighted prediction on or off;
   AAC audio at mono or stereo; and AC-3 / E-AC-3 audio — the Dolby pair only at the exact shapes a
   silence frame is committed for:
 

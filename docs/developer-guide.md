@@ -231,10 +231,11 @@ Four things the HEVC backend hit, worth knowing before the next one is written:
   `supportedHEVC` and `patternRefusal` restate hi265's own validators rather than calling them, and
   `TestTheHEVCRefusalsAreTheOnesHi265Makes` fails when the two disagree in either direction. Copy
   that shape; a restatement without one drifts at the next bump.
-- **Check what the encoder refuses against a real stream, early.** hi265 writes no P slice for a
-  stream with `weighted_pred_flag` set, and x265 sets it from the `veryfast` preset upward, so an
-  HEVC channel fills only where the encoder was configured with `weightp=0`. Put a real encoder's
-  parameter sets through the library before planning against a feature list.
+- **Check what the encoder refuses against a real stream, early.** hi265 v0.5.0 wrote no P slice
+  for a stream with `weighted_pred_flag` set, and x265 sets it from the `veryfast` preset upward, so
+  until v0.6.0 wrote the `pred_weight_table` an HEVC channel filled only where the encoder was
+  configured with `weightp=0` (#111). Put a real encoder's parameter sets through the library before
+  planning against a feature list.
 
 ## 4. The gates, and what to run when
 
@@ -307,8 +308,8 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | hls.js | 1.5.20 | pinned in `hack/player/index.html` |
 | dash.js | 4.7.4 | pinned in `hack/player/index.html` |
 | `mp4ff` | v0.59.0 | writes the boxes **and** reads them back in the manual probes, and derives the `ftyp`/`styp` brands; NFR-10's floor |
-| `hi264` | v0.10.0 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
-| `hi265` | v0.5.0 | the HEVC slate. Pinned before a backend imports it, so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it is what raises the `mp4ff` floor to v0.56.0, and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |
+| `hi264` | v0.11.0 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
+| `hi265` | v0.6.0 | the HEVC slate. Pinned before a backend imports it, so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it codes a P-skip against a weighted-prediction PPS (#111), and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |
 | `dash-mpd` | v0.17.0 | MPD rendering |
 | `hls-m3u8` | v0.6.5 | playlist rendering |
 | `gots` | v3.0.1 | TS demux |
@@ -656,11 +657,12 @@ The frame rate is compared too, and from the **grid** rather than from the recor
 rate is optional, often absent, and behind a VUI flag nothing here reads. A contradiction is logged
 once with both rates written as exact ratios, and the declaration is kept.
 
-**The `weightp=0` condition.** x265 enables weighted prediction from the `veryfast` preset upward,
-so ffmpeg's own default `medium` has it set and only `ultrafast` escapes; a P slice in such a stream
-owes a `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1) that hi265 does not write, so it can code no
-P-skip and there is no filler run: `DEGRADED` and every video position `EXT-X-GAP` after the feed
-stops, where `weightp=0` gives `FILLER` and no gap.
+**Weighted prediction, which was a condition until hi265 v0.6.0.** x265 enables weighted prediction
+from the `veryfast` preset upward, so ffmpeg's own default `medium` has it set and only `ultrafast`
+escapes; a P slice in such a stream owes a `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1). hi265
+v0.5.0 wrote none, so it coded no P-skip and there was no filler run without `weightp=0`; v0.6.0
+writes it, and such a feed fills like any other (#111). The live harness now pins `weightp=1` on
+libx265, so the HEVC lanes exercise exactly that P-skip.
 
 **The picture after the join.** hi265's pattern encoder draws one flat colour per 16-sample coding
 tree block, and x265 writes 64-sample blocks at every preset, so the bars and the overlay are
@@ -730,8 +732,9 @@ the local ffmpeg's `ac3` / `eac3` encoders), and no change to the matching.
 
 **Why AVC slate carries no picture-timing SEI.** H.264 puts the clock in `pic_timing`, which a decoder
 may only read when the sequence parameter set's VUI promised it — and the live encoder's sets are the
-ones a filled segment shares (GEN-4), so this packager cannot add the promise. No tagged hi264 release
-builds the message either; `GeneratePicTimingSEI` is on untagged `main` only. HEVC has no such
+ones a filled segment shares (GEN-4), so this packager cannot add the promise. hi264 v0.11.0 (tagged
+2026-10-09) now builds the message, `encode.GeneratePicTimingSEI`, but the promise is still the
+encoder's to make. HEVC has no such
 prerequisite: every generated picture carries a Time Code SEI (payload type 136, ISO/IEC 23008-2
 D.2.27), the segment's IDR and each of the skipped frames behind it.
 

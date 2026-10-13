@@ -316,7 +316,7 @@ func (g *Generator) prepare(target api.SlateTarget) (backend, error) {
 		// What does *not* reach here is a stream one of the arms above knows the
 		// codec of and cannot fill: an interlaced ladder, a picture whose
 		// segment holds a fractional number of frames, an HEVC stream with
-		// weighted prediction on, a Dolby record no committed frame matches.
+		// transquant bypass on, a Dolby record no committed frame matches.
 		// Each of those is refused inside its own backend, by a sentence naming
 		// the field rather than the codec, and every one of them wraps the same
 		// sentinel — so a caller has one categorical test for "nothing here can

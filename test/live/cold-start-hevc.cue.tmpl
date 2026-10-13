@@ -15,15 +15,14 @@
 // two files must agree about the declaration, because the example is what an
 // operator copies and this is what re-runs.
 //
-// **The feed's `weightp=0` is load-bearing and is not in this file.** It is in
-// the harness's own encoder flag set (internal/live/encoder_test.go), where the
-// lane can assert it. x265 sets weighted prediction from the `medium` preset
-// upward and hi265 v0.5.0 codes no P-skip against such a picture parameter set
-// (#111), so a feed without it takes this channel's video filler away
-// permanently at the join — the channel goes DEGRADED with every video position
-// marked EXT-X-GAP at the next input loss, rather than FILLER. The lane asserts
-// the filler on both sides of the join precisely because that is the failure an
-// operator meets months later and cannot explain.
+// **The feed's `weightp=1` is not in this file.** It is in the harness's own
+// encoder flag set (internal/live/encoder_test.go), where the lane can assert
+// it: the encoder's parameter sets carry weighted prediction, as x265's do from
+// the `veryfast` preset upward. hi265 v0.5.0 coded no P-skip against such a
+// picture parameter set (#111), so the join took this channel's video filler
+// away permanently; v0.6.0 does. The lane asserts the filler on both sides of
+// the join precisely because that is the failure an operator would meet months
+// later and could not explain.
 //
 // One input, not three. A cold start is about a channel whose tracks are
 // declared rather than discovered, and a ladder would say the same thing three

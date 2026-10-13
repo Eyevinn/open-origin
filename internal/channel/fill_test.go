@@ -1110,18 +1110,19 @@ func TestAnUnfillableLadderStillReachesTheDeadlineBackstop(t *testing.T) {
 // fixture bytes, and the recipe that produced these is in the comment above
 // internal/slate/hevc_test.go's copies.
 //
-// The two picture parameter sets differ in one bit. weighted_pred_flag clear is
-// the shape a slate can be coded against; set is what x265 writes from the
-// veryfast preset upward — only ultrafast escapes it, and ffmpeg's own default
-// medium has it set — and a P-skip run cannot carry
-// the pred_weight_table it then owes (ISO 23008-2 7.3.6.1). One bit is the whole
-// distance between a track that fills and a track that is DEGRADED, which is why
-// the pair is here rather than one of them.
+// The two picture parameter sets differ in one bit, weighted_pred_flag, which
+// x265 sets from the veryfast preset upward — only ultrafast escapes it, and
+// ffmpeg's own default medium has it set. Until hi265 v0.6.0 a P-skip run could
+// not carry the pred_weight_table it then owes (ISO 23008-2 7.3.6.1), and that
+// bit was the whole distance between a track that fills and one that is
+// DEGRADED (#111). The interlaced pair is x265's interlace=tff, which still is.
 const (
-	hevcFixtureVPS  = "40010c01ffff01600000030090000003000003005d959809"
-	hevcFixtureSPS  = "42010101600000030090000003000003005da00280802d165959a4932bc05a020000030002000003003210"
-	hevcFixturePPS  = "4401c172b06240"
-	hevcWeightedPPS = "4401c172b46240"
+	hevcFixtureVPS    = "40010c01ffff01600000030090000003000003005d959809"
+	hevcFixtureSPS    = "42010101600000030090000003000003005da00280802d165959a4932bc05a020000030002000003003210"
+	hevcFixturePPS    = "4401c172b06240"
+	hevcWeightedPPS   = "4401c172b46240"
+	hevcInterlacedVPS = "40010c01ffff01600000030040000003000003005d959809"
+	hevcInterlacedSPS = "42010101600000030040000003000003005da00280802d165959a4932bc05a1a0000030002000003003210"
 )
 
 // TestAnHEVCConfigurationIsFillable is the sibling of the unfillable ladder
@@ -1130,13 +1131,10 @@ const (
 // the map fill.go consults says so and an outage on it produces slate rather
 // than a missed deadline.
 //
-// It is asserted at adoptFills rather than through a starved run because the
-// only HEVC captures this repository holds are x265 at its defaults, and those
-// carry weighted prediction — so a capture-driven version of this test would
-// assert the refusal and call it the feature. The pair below states both
-// outcomes on one stream, which is the honest shape of what M3 delivers: HEVC
-// channels fill, and an encoder that leaves weighted prediction on is a channel
-// that will not.
+// It is asserted at adoptFills rather than through a starved run, so that the
+// answer is seen to come from the parameter sets: x265's sets with weighted
+// prediction off and on both fill since hi265 v0.6.0 (#111), and the same
+// stream coded interlaced is a channel that will not.
 func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 	grid, err := timing.NewGrid(ladderGrid(), 500*time.Millisecond)
 	if err != nil {
@@ -1145,11 +1143,12 @@ func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 	const track api.TrackID = "v-main"
 
 	for name, expected := range map[string]struct {
-		pps      string
-		fillable bool
+		vps, sps, pps string
+		fillable      bool
 	}{
-		"weighted prediction off": {pps: hevcFixturePPS, fillable: true},
-		"weighted prediction on":  {pps: hevcWeightedPPS, fillable: false},
+		"weighted prediction off": {hevcFixtureVPS, hevcFixtureSPS, hevcFixturePPS, true},
+		"weighted prediction on":  {hevcFixtureVPS, hevcFixtureSPS, hevcWeightedPPS, true},
+		"interlaced":              {hevcInterlacedVPS, hevcInterlacedSPS, hevcFixturePPS, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sink := NewSink(SinkOptions{
@@ -1159,7 +1158,7 @@ func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 			sink.current = &generation{grid: grid}
 			sink.observed.sets[track] = api.ParamSets{
 				Codec:   api.CodecHEVC,
-				Records: hevcFixtureRecords(t, hevcFixtureVPS, hevcFixtureSPS, expected.pps),
+				Records: hevcFixtureRecords(t, expected.vps, expected.sps, expected.pps),
 			}
 
 			sink.adoptFills()

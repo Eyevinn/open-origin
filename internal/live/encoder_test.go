@@ -52,19 +52,16 @@ import (
 //   - real-time pacing — libx264 and libx265 by `-preset ultrafast`,
 //     VideoToolbox by `-realtime 1`.
 //
-// The libx265 set carries a fourth flag the other two have no equivalent of, and
-// it is the reason an HEVC filler lane is worth running at all: `weightp=0`.
-// x265 enables weighted prediction from the `veryfast` preset upward, so
-// ffmpeg's own default `medium` has it set and only `ultrafast` escapes; hi265
-// v0.5.0 writes no `pred_weight_table` and so refuses to
-// code a P slice against such a picture parameter set at all (ISO/IEC 23008-2
-// 7.3.6.1, issue #111). No P-skip is no filler run, so the track goes DEGRADED
-// rather than FILLER (#24) — and a lane fed with ffmpeg's defaults would
-// exercise the *refusal* path while its name, its log and its green result all
-// said it had exercised filler. That is M1's verification method 2, a vacuous
-// gate, with the worst possible outcome. The flag costs a little compression
-// efficiency and buys the lane its subject back. It is not a tidy-up candidate:
-// TestTheHEVCChoiceTurnsWeightedPredictionOff exists so that removing it is red
+// The libx265 set carries a fourth flag the other two have no equivalent of:
+// `weightp=1`. x265 enables weighted prediction from the `veryfast` preset
+// upward, so ffmpeg's own default `medium` has it set and only `ultrafast`
+// escapes, and a P slice against such a picture parameter set owes a
+// `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1). hi265 v0.5.0 wrote none, so
+// this set pinned `weightp=0` to keep the HEVC lanes fillable at all (#111).
+// v0.6.0 writes the table, and the flag now turns weighted prediction on at
+// `ultrafast` so that every HEVC filler lane codes its P-skips against the PPS
+// a real encoder writes rather than the one only `ultrafast` writes.
+// TestTheHEVCChoiceTurnsWeightedPredictionOn exists so that losing it is red
 // rather than quiet.
 //
 // libx265 is last in the auto order and is meant to be pinned rather than
@@ -122,7 +119,7 @@ func videoEncoderArgs(encoder string) []string {
 			"-g", "50", "-keyint_min", "50", "-sc_threshold", "0"}
 	case encoderX265:
 		return []string{"-c:v", encoderX265, "-preset", "ultrafast", "-tune", "zerolatency",
-			"-g", "50", "-x265-params", "min-keyint=50:scenecut=0:open-gop=0:repeat-headers=1:weightp=0"}
+			"-g", "50", "-x265-params", "min-keyint=50:scenecut=0:open-gop=0:repeat-headers=1:weightp=1"}
 	default:
 		return nil
 	}
@@ -307,35 +304,32 @@ func TestTheHEVCChoiceClosesItsGOPWhereMinusGCannotSayIt(t *testing.T) {
 	}
 }
 
-func TestTheHEVCChoiceTurnsWeightedPredictionOff(t *testing.T) {
+func TestTheHEVCChoiceTurnsWeightedPredictionOn(t *testing.T) {
 	t.Parallel()
 
 	// This is the flag whose absence produces a green lane that measured the
-	// wrong thing, so it is asserted on its own rather than folded into the
+	// easy case, so it is asserted on its own rather than folded into the
 	// cadence checks above — those are about where an IDR lands, and this is
-	// about whether the channel under test can fill at all.
+	// about which picture parameter set the filler is coded against.
 	//
-	// x265 sets weighted prediction from `veryfast` upward and hi265 v0.5.0
-	// refuses to code a P-skip against a weighted-pred PPS (#111). An HEVC
-	// filler lane on such a feed watches the channel go DEGRADED with every
-	// video position marked EXT-X-GAP, and every assertion that only counts
-	// filler spans passes with zero of them expected and zero found. The check
-	// is written against the value and not merely the key, because
-	// `weightp=1` would satisfy a substring search for "weightp".
+	// x265 sets weighted prediction from `veryfast` upward and hi265 codes a
+	// P-skip against a weighted-pred PPS only since v0.6.0 (#111). An HEVC
+	// filler lane at `ultrafast` without the flag would fill against a PPS no
+	// default encode carries and stay green if that support regressed. The
+	// check is written against the value and not merely the key, because
+	// `weightp=0` would satisfy a substring search for "weightp".
 	args := videoEncoderArgs(encoderX265)
 	i := slices.Index(args, "-x265-params")
 	if i < 0 || i+1 >= len(args) {
 		t.Fatalf("the libx265 set passes no -x265-params: %v", args)
 	}
 	params := args[i+1]
-	if !strings.Contains(params, "weightp=0") {
-		t.Fatalf("the libx265 set does not pin weightp=0, so an HEVC channel fed by this lane cannot be filled "+
-			"and every filler assertion over it is vacuous (#111): %q", params)
+	if !strings.Contains(params, "weightp=1") {
+		t.Fatalf("the libx265 set does not pin weightp=1, so an HEVC channel fed by this lane is filled "+
+			"against a PPS without weighted prediction and #111 goes unexercised: %q", params)
 	}
-	for _, forbidden := range []string{"weightp=1", "weightp=2"} {
-		if strings.Contains(params, forbidden) {
-			t.Errorf("the libx265 set pins %s: %q", forbidden, params)
-		}
+	if strings.Contains(params, "weightp=0") {
+		t.Errorf("the libx265 set pins weightp=0: %q", params)
 	}
 }
 

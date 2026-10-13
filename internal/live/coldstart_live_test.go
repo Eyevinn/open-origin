@@ -28,13 +28,14 @@ import (
 // happens when the real encoder finally arrives, and it is invisible at the join
 // itself — the playlist shows an ordinary discontinuity and a new EXT-X-MAP,
 // which is expected and correct. It becomes visible at the *next input loss*,
-// which may be months later: the synthesised parameter sets are fillable and
-// x265's are not unless the encoder was configured `weightp=0` (#111), so a
-// channel that went on air showing slate can be permanently unable to show it
-// again. An operator will not think to test that transition. This lane does, and
-// it does it in the direction that must hold — the feed carries `weightp=0`, so
-// the channel is still fillable after the join, and a regression that broke that
-// is a red lane rather than a support case.
+// which may be months later: the synthesised parameter sets are fillable, and
+// until hi265 v0.6.0 x265's were not unless the encoder was configured
+// `weightp=0` (#111), so a channel that went on air showing slate could be
+// permanently unable to show it again. An operator will not think to test that
+// transition. This lane does, and it does it in the direction that must hold —
+// the feed carries weighted prediction (`weightp=1`, encoder_test.go), so the
+// channel is still fillable after the join, and a regression that broke that is
+// a red lane rather than a support case.
 
 // coldStartBound is GEN-5's: a declared channel publishes slate within ten
 // seconds of the node starting.
@@ -178,9 +179,10 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 	// --- and the finding -----------------------------------------------------
 	//
 	// The channel loses its input again, now under the encoder's own parameter
-	// sets. With weightp=0 it fills exactly as it did before the join; without it
-	// this is where a cold-started HEVC channel goes DEGRADED with every video
-	// position marked EXT-X-GAP and never shows slate again (#111, #107).
+	// sets, weighted prediction on. It fills exactly as it did before the join;
+	// before hi265 v0.6.0 this is where a cold-started HEVC channel went DEGRADED
+	// with every video position marked EXT-X-GAP and never showed slate again
+	// (#111, #107).
 	//
 	// The assertion is deliberately the *positive* one. A lane that asserted the
 	// broken behaviour would pin a defect; this pins the property an operator
@@ -198,8 +200,8 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 	observation := observeAcrossSpan(t, h, 3*hevcSegment, tracks...)
 	if observation.gaps != 0 {
 		t.Fatalf("after adopting the encoder's Configuration, %d of %d polls read an EXT-X-GAP on a filled track: %s. "+
-			"That is the shape a channel takes when its parameter sets carry weighted prediction and hi265 can code no "+
-			"P-skip against them (#111) — check the feed's -x265-params",
+			"That is the shape a channel takes when hi265 can code no P-skip against its parameter sets — "+
+			"weighted prediction until hi265 v0.6.0 (#111)",
 			observation.gaps, observation.polls, observation.gappedTracks())
 	}
 	spansAfter := len(recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened"))

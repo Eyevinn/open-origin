@@ -914,19 +914,20 @@ func (c captureClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
 // Fixture claim: hevc-fillable-video.
 //
 // TestTheFillableHEVCCaptureCanActuallyBeFilled is the capture whose subject is
-// one bit, and the bit is the difference between an HEVC channel that shows
-// slate during an outage and one that shows nothing.
+// one bit, and until hi265 v0.6.0 the bit was the difference between an HEVC
+// channel that shows slate during an outage and one that shows nothing.
 //
 // Both other HEVC captures in this directory are x265 at defaults, and x265
 // enables weighted prediction from the `veryfast` preset upward, so its own
 // default `medium` has it set and only `ultrafast` escapes. A P slice in such
 // a stream owes a `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1); hi265 v0.5.0
-// writes none and refuses to code the slice rather than desynchronise a decoder,
-// so `internal/slate` cannot produce a P-skip and there is no filler run at all
-// — the track is DEGRADED rather than FILLER (#24, #111). Until this capture
+// wrote none and refused to code the slice rather than desynchronise a decoder,
+// so `internal/slate` could produce no P-skip and there was no filler run at all
+// — the track was DEGRADED rather than FILLER (#24, #111). Until this capture
 // existed the hermetic tier therefore had **no HEVC stream an outage could be
 // filled over**, and every claim in this epic about a filled HEVC position was
-// made against parameter sets a test had written down.
+// made against parameter sets a test had written down. hi265 v0.6.0 writes the
+// table, so both captures now fill.
 //
 // The proving test is deliberately end to end rather than a read of the PPS bit.
 // Reading the bit would pass on a capture nothing could fill, because the bit is
@@ -936,11 +937,9 @@ func (c captureClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
 // the PPS reading sits beside it as the *explanation* of that result rather than
 // as a substitute for it.
 //
-// The negative half is asserted in the same test, against `capture-hevc.ts`.
-// Without it this would be a fixture whose distinguishing property nothing
-// distinguishes: a change that made every HEVC stream fillable, or that made the
-// fill stop consulting the picture parameter set at all, would leave this test
-// green and this capture pointless.
+// The weighted-prediction half is asserted in the same test, against
+// `capture-hevc.ts`: it was the refusal until hi265 v0.6.0 and is now the fill
+// #111 asked for, on an encoder's own bytes rather than on sets a test wrote.
 func TestTheFillableHEVCCaptureCanActuallyBeFilled(t *testing.T) {
 	fillable := demuxVideoOnly(t, hevcFillableCapturePath)
 
@@ -986,25 +985,26 @@ func TestTheFillableHEVCCaptureCanActuallyBeFilled(t *testing.T) {
 		t.Fatalf("a 2 s segment at 25 fps filled to %d units, want 50", len(units))
 	}
 
-	// And the negative half, which is what makes the positive half mean
-	// something. capture-hevc.ts differs from this capture in weighted
-	// prediction and in nothing else that matters here.
-	unfillable := demuxVideoOnly(t, hevcCapturePath)
-	stock := unfillable[0].ParamSets
+	// And the weighted-prediction half. capture-hevc.ts differs from this
+	// capture in weighted prediction and in nothing else that matters here.
+	weighted := demuxVideoOnly(t, hevcCapturePath)
+	stock := weighted[0].ParamSets
 	if stock == nil {
 		t.Fatal("capture-hevc.ts opened no parameter-set epoch")
 	}
 	target.ParamSets = *stock
-	if generator.Supports(target) {
-		t.Error("the slate generator accepted capture-hevc.ts's weighted-prediction parameter sets. " +
-			"Either hi265 has gained the pred_weight_table it lacked (#111) — in which case this capture's " +
-			"whole reason for existing is gone and the matrix row should say so — or the fill has stopped " +
-			"consulting the picture parameter set, which is worse")
+	units, err = generator.Generate(target, api.SlateSpan{FirstSegment: 1000, Segments: 1, Elapsed: 30 * time.Second})
+	if err != nil {
+		t.Fatalf("filling one segment against capture-hevc.ts's weighted-prediction parameter sets, "+
+			"which hi265 v0.6.0 codes a P-skip against (#111): %v", err)
+	}
+	if len(units) != 50 {
+		t.Fatalf("a 2 s segment at 25 fps filled to %d units against capture-hevc.ts, want 50", len(units))
 	}
 
-	// The bit itself, as the explanation of the two results above. The two PPS
-	// differ in weighted_pred_flag and the test says which byte it is in, so a
-	// future reader diagnosing a refusal has the datum rather than a story.
+	// The bit itself, as what tells the two captures apart. The two PPS differ
+	// in weighted_pred_flag and the test says which byte it is in, so a future
+	// reader diagnosing a refusal has the datum rather than a story.
 	_, _, fillablePPS, err := paramsets.SplitHEVC(sets.Records)
 	if err != nil {
 		t.Fatalf("sorting the fillable capture's records: %v", err)

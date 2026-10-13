@@ -29,15 +29,16 @@ import (
 //
 // # The trap this lane exists to avoid falling into
 //
-// hi265 v0.5.0 cannot code a P-skip against a picture parameter set with
+// hi265 v0.5.0 could not code a P-skip against a picture parameter set with
 // weighted prediction set, and x265 sets it from the `veryfast` preset upward,
-// so ffmpeg's own default `medium` has it and only `ultrafast` escapes (#111). A channel fed by such an encoder is not fillable at all: the
-// track is DEGRADED rather than FILLER (#24), every video position carries
-// EXT-X-GAP for as long as the input is away, and — this is the part that makes
-// it a trap and not a bug report — a lane that only counted filler spans would
-// find zero and expect zero, and pass. M1's verification method 2 calls that a
-// vacuous gate, and it is the reason `weightp=0` is pinned in the harness's own
-// encoder flag set and asserted there by a test of its own.
+// so ffmpeg's own default `medium` has it and only `ultrafast` escapes (#111). A
+// channel fed by such an encoder was not fillable at all: the track was DEGRADED
+// rather than FILLER (#24), and a lane that only counted filler spans would find
+// zero and expect zero, and pass — M1's verification method 2 calls that a
+// vacuous gate. hi265 v0.6.0 codes the P-skip, so the trap is now the opposite
+// one: a lane fed at `ultrafast` fills against a PPS no default encode carries
+// and stays green if that support regresses. That is why `weightp=1` is pinned
+// in the harness's own encoder flag set and asserted there by a test of its own.
 //
 // Two more guards sit here, in this file, because a flag can be right while the
 // run is still about the wrong thing:
@@ -47,11 +48,11 @@ import (
 //     encoder to VideoToolbox — because LIVE_VIDEO_ENCODER said so, or because a
 //     fallback was reintroduced — would run this whole lane on AVC and pass
 //     every assertion in it.
-//   - assertTheFeedIsFillable reads weighted_pred_flag out of the init segment
-//     the channel is publishing. A mutation probe proved this one necessary: the
-//     lane passed with `weightp=0` removed, because the flag was never what made
-//     the feed fillable at this preset. Read its comment before changing the
-//     harness's encoder flags.
+//   - assertTheFeedUsesWeightedPrediction reads weighted_pred_flag out of the
+//     init segment the channel is publishing. A mutation probe proved a guard
+//     here necessary when it read the flag the other way: the lane passed with
+//     `weightp=0` removed, because the preset rather than the flag decided the
+//     PPS. Read its comment before changing the harness's encoder flags.
 //   - waitForFillToAdvance per cycle. It requires segments_filled_total to have
 //     moved past the value it had *before this cycle's cut*, on both tracks, so
 //     a cycle in which the generator refused the Configuration fails inside that
@@ -106,37 +107,31 @@ func assertVideoIsHEVCOnTheWire(t *testing.T, h *Harness) {
 	t.Logf("codec on the wire: %s", found[0][1])
 }
 
-// assertTheFeedIsFillable is the second non-vacuity guard, and it exists because
-// the first attempt at guarding this was measured and did not work.
+// assertTheFeedUsesWeightedPrediction is the second non-vacuity guard, and it
+// exists because the first attempt at guarding this lane's PPS was measured and
+// did not work.
 //
-// The claim the lane rests on is that this channel's parameter sets admit a
-// P-skip, because hi265 refuses to code one against a picture parameter set with
-// weighted prediction set (#111) and a channel that cannot be filled makes every
-// filler assertion below vacuous. The guard for that was `weightp=0` in the
-// harness's flag set plus a unit test pinning the flag. **A mutation probe found
-// that insufficient.** Removing the flag and running this lane produced a green
-// run: two cycles, two spans, no gaps, zero refusals — because the flag was never
-// what made the feed fillable. `-preset ultrafast` was.
+// Until hi265 v0.6.0 the claim the lane rested on was that this channel's
+// parameter sets admit a P-skip, which a weighted-prediction PPS did not (#111),
+// and the guard was `weightp=0` in the harness's flag set plus a unit test
+// pinning the flag. **A mutation probe found that insufficient.** Removing the
+// flag and running this lane produced a green run — because the flag was never
+// what decided the PPS. `-preset ultrafast` was.
 //
 // Measured on ffmpeg 9.0.1 with x265 4.3, same command at four presets:
 //
-//	ultrafast              PPS 4401c07183120000   fillable
+//	ultrafast              PPS 4401c07183120000   weighted_pred_flag clear
 //	veryfast/medium/slow   PPS 4401c172b4624000   weighted_pred_flag set
-//	medium + weightp=0     PPS 4401c172b0624000   fillable
+//	medium + weightp=0     PPS 4401c172b0624000   weighted_pred_flag clear
 //
-// So the flag is redundant at the preset this lane uses and load-bearing at every
-// preset above it, and a future change from `ultrafast` to `veryfast` — an
-// ordinary thing to do for encode quality — would have made this whole lane
-// vacuous while the unit test guarding the flag stayed green. The flag stays,
-// because it makes fillability independent of the preset; what changes is that
-// the lane no longer takes anyone's word for the result.
-//
-// This reads the property rather than any of its causes: the picture parameter
-// set out of the init segment the channel is actually publishing, parsed with
-// mp4ff. A preset change, a flag removal, a different ffmpeg, a hi265 that starts
-// or stops writing pred_weight_table — all of them show up here, and none of them
-// shows up in a flag string.
-func assertTheFeedIsFillable(t *testing.T, h *Harness, configID, track string) {
+// The claim is now the reverse: this channel is filled against the PPS x265
+// writes by default, weighted prediction on, which is the P-skip #111 asked for.
+// The harness pins `weightp=1` to get it at `ultrafast`, and this reads the
+// property rather than the flag: the picture parameter set out of the init
+// segment the channel is actually publishing, parsed with mp4ff. A preset
+// change, a flag removal or a different ffmpeg all show up here, and none of
+// them shows up in a flag string.
+func assertTheFeedUsesWeightedPrediction(t *testing.T, h *Harness, configID, track string) {
 	t.Helper()
 	body, status, err := h.get(h.public, fmt.Sprintf("%s/channels/ladder/%s/%s/init-1.mp4",
 		h.publicBase, configID, track))
@@ -164,14 +159,12 @@ func assertTheFeedIsFillable(t *testing.T, h *Harness, configID, track string) {
 	if err != nil {
 		t.Fatalf("parsing the %s PPS: %v", track, err)
 	}
-	if pps.WeightedPredFlag {
-		t.Fatalf("the %s feed's PPS sets weighted_pred_flag (%x), so hi265 can code no P-skip against it "+
-			"(#111) and this channel cannot be filled at all. Every filler assertion in this lane would "+
-			"then be vacuous — it would find zero spans and expect zero. Check the harness's -x265-params "+
-			"and its -preset: x265 sets weighted prediction from `veryfast` upward, and `weightp=0` is what "+
-			"makes the lane independent of that", track, ppsNALUs[0])
+	if !pps.WeightedPredFlag {
+		t.Fatalf("the %s feed's PPS clears weighted_pred_flag (%x), so this lane would fill against a PPS no "+
+			"default x265 encode carries and #111's P-skip would go unexercised. Check the harness's "+
+			"-x265-params: `weightp=1` is what makes the lane independent of the preset", track, ppsNALUs[0])
 	}
-	t.Logf("the feed's PPS is %x — weighted_pred_flag clear, so this channel is fillable", ppsNALUs[0])
+	t.Logf("the feed's PPS is %x — weighted_pred_flag set, so the filler codes #111's P-skip", ppsNALUs[0])
 }
 
 // refusalCount reads fluxpackr_segments_refused_total for the whole channel.
@@ -316,7 +309,7 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 
 	tracks := []string{"v720", "a-main"}
 	configID := configIDInForce(t, h, "v720")
-	assertTheFeedIsFillable(t, h, configID, "v720")
+	assertTheFeedUsesWeightedPrediction(t, h, configID, "v720")
 	initBefore := map[string][32]byte{}
 	for _, track := range tracks {
 		initBefore[track] = fetchInitDigest(t, h, configID, track)

@@ -38,11 +38,11 @@ import (
 // sets no broadcast encoder does: 16-sample coding tree units, where x265 writes
 // 64 at every preset.
 //
-// weightp=0 is in the recipe for two of them and it is not cosmetic. x265
-// enables weighted prediction from the veryfast preset upward — only ultrafast
-// escapes it, and ffmpeg's own default medium has it set — and a stream that has
-// it cannot be filled at all (see the refusal test below),
-// so a fixture with it on would test only the refusal.
+// weightp=0 is in the recipe for two of them. x265 enables weighted prediction
+// from the veryfast preset upward — only ultrafast escapes it, and ffmpeg's own
+// default medium has it set — and hi265 v0.5.0 could code no P-skip against it
+// (#111). v0.6.0 can, and TestAWeightedPredictionStreamIsFilled holds that over
+// the third fixture, x265 at its defaults.
 const (
 	// 8-bit 4:2:0, weightp=0. Fillable, and grey, because the coding tree unit
 	// is 64 samples and hi265's pattern encoder codes 16.
@@ -57,7 +57,7 @@ const (
 	x265PPS10 = "4401c172b06240"
 
 	// x265 at its own defaults, which is what internal/demux/testdata's HEVC
-	// capture carries: weighted prediction on, and therefore unfillable.
+	// capture carries: weighted prediction on.
 	x265DefaultVPS = "40010c01ffff01600000030090000003000003005d959409"
 	x265DefaultSPS = "42010101600000030090000003000003005da00280802d16595964932bc05a020000030002000003003210"
 	x265DefaultPPS = "4401c172b46240"
@@ -431,6 +431,32 @@ func TestTheDegradedHEVCPictureIsFlatMidGrey(t *testing.T) {
 	}
 }
 
+// TestAWeightedPredictionStreamIsFilled is #111 closed: x265 at its defaults
+// sets weighted_pred_flag, a P slice against it owes a pred_weight_table
+// (ISO/IEC 23008-2 7.3.6.1), and hi265 v0.6.0 writes one. The decode is the
+// proof, since a P-skip that omitted the table would desynchronise the decoder
+// at the first coding unit rather than look slightly wrong.
+func TestAWeightedPredictionStreamIsFilled(t *testing.T) {
+	target := hevcTarget(hevcRecords(t, x265DefaultVPS, x265DefaultSPS, x265DefaultPPS))
+	units, err := New(Options{}).Generate(target, api.SlateSpan{
+		FirstSegment: 3, Segments: 1, Elapsed: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("filling against x265's default parameter sets: %v", err)
+	}
+
+	frames := decodeSpan(t, target.ParamSets, units)
+	if len(frames) != 50 {
+		t.Fatalf("decoded %d frames, want 50", len(frames))
+	}
+	for i, frame := range frames {
+		if histogram := lumaHistogram(frame); len(histogram) != 1 || histogram[128] == 0 {
+			t.Fatalf("frame %d decoded to luma %v; the 64-sample coding tree makes this slate flat mid-grey",
+				i, histogram)
+		}
+	}
+}
+
 // TestAnHEVCStreamSlateCannotMatchIsRefusedByName covers the refusals the codec
 // name does not reach. Each of these is a real stream somewhere, and each of
 // them would otherwise become a wrong picture or a failed fill several stages
@@ -441,15 +467,6 @@ func TestAnHEVCStreamSlateCannotMatchIsRefusedByName(t *testing.T) {
 		target api.SlateTarget
 		names  string
 	}{
-		"weighted prediction": {
-			// The one a real feed is most likely to hit: x265 enables weighted
-			// prediction from the veryfast preset upward — only ultrafast escapes
-			// it, and ffmpeg's own default medium has it set — and this is the
-			// parameter-set shape internal/demux's own
-			// HEVC capture carries.
-			target: hevcTarget(hevcRecords(t, x265DefaultVPS, x265DefaultSPS, x265DefaultPPS)),
-			names:  "weighted_pred_flag",
-		},
 		"interlaced field coding": {
 			target: hevcTarget(hevcRecords(t, x265InterlacedVPS, x265InterlacedSPS, x265InterlacedPPS)),
 			names:  "interlaced",
@@ -743,30 +760,26 @@ func TestRepeatHEVCContinuesTheLastPicturesOrderCount(t *testing.T) {
 	}
 }
 
-// TestARefusedTrackSaysWhyOnce covers the half of #111 this repository can fix.
+// TestARefusedTrackSaysWhyOnce covers the half of #111 this repository could
+// fix while hi265 v0.5.0 coded no P-skip against a weighted-pred PPS.
 //
 // api.SlateGenerator answers Supports with a bool, so the refusal sentence
-// backendFor composes — which names weighted_pred_flag, or the interlaced flag,
-// or the missing parameter set — died at the interface boundary. What reached
-// the operator was a DEGRADED track and a run of EXT-X-GAP with nothing anywhere
-// saying that one bit in one picture parameter set is the cause, or that it is
-// fixable at the encoder with weightp=0.
-//
-// The upstream half stays open: hi265 v0.5.0 still codes no P-skip against a
-// weighted-pred PPS, so this makes an unfillable channel explicable rather than
-// fillable.
+// backendFor composes — which names the interlaced flag, or the missing
+// parameter set — died at the interface boundary. What reached the operator was
+// a DEGRADED track and a run of EXT-X-GAP with nothing anywhere saying that one
+// bit in one parameter set is the cause, or that it is fixable at the encoder.
+// hi265 v0.6.0 closed the upstream half, so the refusal here is interlacing.
 func TestARefusedTrackSaysWhyOnce(t *testing.T) {
 	var lines strings.Builder
 	generator := New(Options{Logger: slog.New(slog.NewTextHandler(&lines, nil))})
-	target := hevcTarget(hevcRecords(t, x265DefaultVPS, x265DefaultSPS, x265DefaultPPS))
+	target := hevcTarget(hevcRecords(t, x265InterlacedVPS, x265InterlacedSPS, x265InterlacedPPS))
 
 	if generator.Supports(target) {
-		t.Fatal("x265's default parameter sets carry weighted_pred_flag, which hi265 v0.5.0 " +
-			"cannot code a P-skip against: this target is the refusal, not a fill")
+		t.Fatal("x265's interlaced parameter sets have no progressive slate: this target is the refusal, not a fill")
 	}
 
 	logged := lines.String()
-	for _, want := range []string{"no filler", string(target.Track), "weighted_pred_flag"} {
+	for _, want := range []string{"no filler", string(target.Track), "interlaced"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the refusal logged %q, which does not name %q. An operator reading the log "+
 				"during an outage has only this line to tell a configuration they can fix from a "+

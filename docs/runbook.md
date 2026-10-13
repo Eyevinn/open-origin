@@ -363,7 +363,7 @@ is broken**, and it is the only one that does.
 **What to do.** This is a node fault, not an upstream one. Check `/api/streams` for the channel's
 lifecycle, check for a restart storm ([A13](#a13-restart-storm)), and check whether the channel's
 codec is fillable at all. AVC, HEVC, AAC, AC-3 and E-AC-3 all have an in-process generator; **AV1
-does not**, and neither does an HEVC channel whose encoder left weighted prediction on — on those
+does not**, and neither does an interlaced HEVC channel — on those
 this rule and [A6](#a6-unfillable-deadline-misses) fire together on an ordinary outage and mean
 exactly what A1 means on an AVC channel.
 
@@ -462,9 +462,9 @@ arrives together with A5 on a channel whose codec has no generator.
    the rate, naming the duration to type instead, so a channel that stops without ever reaching LIVE
    is worth checking against its `segmentDuration` first (`docs/user-guide.md` section 5, rule 1);
    **AV1**, which has no generator — nothing to do at the node (`docs/user-guide.md` section 2,
-   `docs/internal/reuse-risks.md` R-2); and **an HEVC channel whose encoder left weighted prediction
-   on**, fixable at the encoder with `weightp=0` — an HEVC channel that has never been filled is far
-   more likely to be this than a fault (`docs/user-guide.md` section 6.5).
+   `docs/internal/reuse-risks.md` R-2); and **an HEVC channel the slate encoder refuses by name** —
+   interlaced, or with transquant bypass, PCM, or tiles and wavefront together — fixable at the
+   encoder. Weighted prediction is no longer one of them since hi265 v0.6.0 (#111).
 2. **`filler.lossTimeout` was written down above 2·`d`.** The deadline backstop rules a position
    missing once the clock is two positions past it, and the fill will not write below what the
    backstop has already judged. A longer timeout hands the positions in between to the backstop

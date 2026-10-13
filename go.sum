@@ -44,10 +44,10 @@ github.com/Djarvur/go-err113 v0.1.1 h1:eHfopDqXRwAi+YmCUas75ZE0+hoBHJ2GQNLYRSxao
 github.com/Djarvur/go-err113 v0.1.1/go.mod h1:IaWJdYFLg76t2ihfflPZnM1LIQszWOsFDh2hhhAVF6k=
 github.com/Eyevinn/dash-mpd v0.17.0 h1:Q6BDcaxJOBaW3F81xR2jZsKWlR+1bDgoHB0q8O5jkr4=
 github.com/Eyevinn/dash-mpd v0.17.0/go.mod h1:JcVboFRgbxl5gK/ppYzS5z35VsRi8wbwiZIOpDy6zmA=
-github.com/Eyevinn/hi264 v0.10.0 h1:4CgeRcBT8Y03BuHHr9u7ErMN5Iiw1mGbvKNU9s4QFPg=
-github.com/Eyevinn/hi264 v0.10.0/go.mod h1:ag1j/wxUs7EvZu6qEZBRyLJ0bJW4OUjO8ip8c2TfLTQ=
-github.com/Eyevinn/hi265 v0.5.0 h1:csVlOzbCRFykWn8R2pw4xNkmm+HswqTgHPDL9+A1Hx0=
-github.com/Eyevinn/hi265 v0.5.0/go.mod h1:/8R22PFnzngXfnn8/vrnB1q9nfyrvj+uYyNh/8UIavA=
+github.com/Eyevinn/hi264 v0.11.0 h1:7vHVmIuszJp8JmCjGvKh2BfLVXg+aAYVJeplwDPO5bA=
+github.com/Eyevinn/hi264 v0.11.0/go.mod h1:EwgRlamW3Q/CO5421WXOllbEM8cGkzarfQK+gRWcsSY=
+github.com/Eyevinn/hi265 v0.6.0 h1:EQEK/ubpNMMyaBER2RYet7/I8bYw7+zP8s05VXtWW94=
+github.com/Eyevinn/hi265 v0.6.0/go.mod h1:TLP+hxn3u/3gjFuaF0ZcURkWRwhzkU+sZEywehDCY14=
 github.com/Eyevinn/hls-m3u8 v0.6.5 h1:qcX5h+kh3RDUQsvWzS0G8NdLquHi6eY3Ap67ywzIjgY=
 github.com/Eyevinn/hls-m3u8 v0.6.5/go.mod h1:9jzVfwCo1+TC6yz+TKDBt9gIshzI9fhVE7M5AhcOSnQ=
 github.com/Eyevinn/mp4ff v0.59.0 h1:FkuG2kEuLCdWw561mRRuIic7ehTH24Oy1OJ1t6AFyAs=
