@@ -347,6 +347,7 @@ run it, the [developer guide](docs/developer-guide.md) to change it, and the
 [runbook](docs/runbook.md) to alarm on it — then [`REQUIREMENTS.md`](REQUIREMENTS.md) for the
 specification, and [ADR-0001](docs/adr/0001-architecture-b-target.md) and
 [ADR-0004](docs/adr/0004-channel-intervals.md) for the two decisions everything else hangs off.
+What changed, release by release, is in [`CHANGELOG.md`](CHANGELOG.md).
 
 **The index is [`docs/README.md`](docs/README.md)**: every document the repository owns, with the
 question it answers, the question it **refuses**, and its audience — and the rule for placing a new

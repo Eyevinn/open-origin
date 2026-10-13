@@ -20,6 +20,7 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 | [`REQUIREMENTS.md`](../REQUIREMENTS.md) | What is in scope, at what priority, under what ID, built on which reused library? |
 | [`CLAUDE.md`](../CLAUDE.md) | What must an agent know before its first edit in this repository? |
 | [`AGENTS.md`](../AGENTS.md) | Which operating rules, learned by losing work, does no gate or other document state? |
+| [`CHANGELOG.md`](../CHANGELOG.md) | What changed for a user of the binary or `pkg/`, release by release? It refuses the why: that is the commit message's and the PR's. |
 
 ### The guides
 
@@ -248,7 +249,9 @@ definition. `REQUIREMENTS.md` only when it changes what is in scope or at what p
 a requirement ID in a new `.go` or `.cue` file is a documentation change too, since `make
 conventions` gates its `UNBUILT` block. `CLAUDE.md` takes nothing. `AGENTS.md` takes a paragraph
 only when it is an operating rule an agent has tripped and no other document states: one sentence
-and the harvest row that argues for it. The seven READMEs outside `docs/` follow § 2.4.
+and the harvest row that argues for it. `CHANGELOG.md` takes one or two lines under `[Unreleased]`
+per change a user would notice, naming the affected command, flag, config key or API. The seven
+READMEs outside `docs/` follow § 2.4.
 
 **Adding a document** is a new row in § 1, in the same commit, and the row is not finished until it
 can state what the document **refuses**. If the honest refusal is "anything the others don't take",
