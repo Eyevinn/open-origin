@@ -611,21 +611,16 @@ func craftAVCSPS(cropBottom uint) []byte {
 // A slate target's parameter sets are the live records themselves — internal/channel's
 // slateTarget hands over what the demux captured, because sharing the live init
 // is the whole of GEN-4 — so these bytes are as attacker-influenced as any other
-// part of the transport stream. mp4ff subtracts the frame crop from an unsigned
-// width without checking that it fits, so a crop larger than the picture arrives
-// here as a negative int, and a negative macroblock count reaches yuv's grid as a
-// negative slice length: a panic on the fill path rather than a wrong number in a
-// playlist.
+// part of the transport stream. mp4ff v0.56.0 subtracted the frame crop from an
+// unsigned width without checking that it fits, so a crop larger than the
+// picture arrived here as a negative int, and a negative macroblock count
+// reached yuv's grid as a negative slice length: a panic on the fill path rather
+// than a wrong number in a playlist. Since v0.58.0 mp4ff refuses the set, and
+// the refusal has to reach the channel as one.
 func TestASPSCroppedPastItsOwnSizeIsRefusedRatherThanAllocatedFrom(t *testing.T) {
 	crafted := craftAVCSPS(1000)
-
-	// Proven hostile before it is used.
-	parsed, err := avc.ParseSPSNALUnit(crafted, false)
-	if err != nil {
-		t.Fatalf("mp4ff refused the crafted SPS, so the fixture proves nothing: %v", err)
-	}
-	if int(parsed.Height) >= 0 {
-		t.Fatalf("the crafted SPS reports a height of %d, which has not underflowed", int(parsed.Height))
+	if _, err := avc.ParseSPSNALUnit(crafted, false); err == nil {
+		t.Fatal("mp4ff parsed an SPS cropped past its own size")
 	}
 
 	target := liveTarget()

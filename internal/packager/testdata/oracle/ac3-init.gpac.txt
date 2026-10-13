@@ -3,7 +3,7 @@ Duration 00:00:00.000
 Fragmented: yes - duration 00:00:00.000
 0 fragments - 0 SegmentIndexes
 Progressive (moov before mdat)
-Major Brand cmfc - version 0 - compatible brands: dash iso6
+Major Brand cmfc - version 0 - compatible brands: cmfc iso6
 # Track 1 Info - ID 1 - TimeScale 48000
 Media Duration 00:00:00.000
 Track flags: Enabled In Movie In Preview

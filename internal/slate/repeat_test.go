@@ -1,6 +1,7 @@
 package slate
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 
@@ -50,11 +51,10 @@ func TestAPadNamesThePictureShownLastAndNothingElse(t *testing.T) {
 				if err != nil {
 					t.Fatalf("coding a tail picture: %v", err)
 				}
-				sample := avc.ConvertByteStreamToNaluSample(slice)
 				if !reference {
-					sample[lengthPrefix] &^= 0x60 // nal_ref_idc 0
+					slice = nonReference(t, sps, pps, slice, frameNum, pocLsb)
 				}
-				return sample
+				return avc.ConvertByteStreamToNaluSample(slice)
 			}
 			read := func(sample []byte) *avc.SliceHeader {
 				nalus := splitSample(t, sample)
@@ -99,4 +99,72 @@ func TestAPadNamesThePictureShownLastAndNothingElse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// nonReference codes hi264's P_Skip as a non-reference picture. Clearing
+// nal_ref_idc does not make one: a non-reference header has no
+// dec_ref_pic_marking() (7.3.3), so the adaptive_ref_pic_marking_mode_flag
+// hi264 writes would be read as the field after it. The header is written
+// field for field as pSkipReferencing writes its own, and the slice data are
+// hi264's.
+func nonReference(t *testing.T, sps *avc.SPS, pps *avc.PPS, plain []byte, frameNum, pocLsb uint32) []byte {
+	t.Helper()
+	const startCodeAndHeader = 5
+	rbsp := unescape(plain[startCodeAndHeader:])
+
+	slice := func(reference bool) []byte {
+		w := encode.NewBitWriter()
+		w.WriteUE(0) // first_mb_in_slice
+		w.WriteUE(0) // slice_type: P
+		w.WriteUE(pps.PicParameterSetID)
+		w.WriteBits(frameNum, int(sps.Log2MaxFrameNumMinus4+4))
+		if sps.PicOrderCntType == 0 {
+			w.WriteBits(pocLsb, int(sps.Log2MaxPicOrderCntLsbMinus4+4))
+		}
+		w.WriteBit(bit(pps.WeightedPredFlag)) // num_ref_idx_active_override_flag
+		if pps.WeightedPredFlag {
+			w.WriteUE(0)
+		}
+		w.WriteBit(0) // ref_pic_list_modification_flag_l0
+		if pps.WeightedPredFlag {
+			w.WriteUE(0)
+			w.WriteUE(0)
+			w.WriteBit(0)
+			w.WriteBit(0)
+		}
+		if reference {
+			w.WriteBit(0) // adaptive_ref_pic_marking_mode_flag
+		}
+		if pps.EntropyCodingModeFlag {
+			w.WriteUE(0) // cabac_init_idc
+		}
+		w.WriteSE(0) // slice_qp_delta
+		if pps.DeblockingFilterControlPresentFlag {
+			w.WriteUE(deblockOn)
+			w.WriteSE(0)
+			w.WriteSE(0)
+		}
+		hi264Header := w.BitsWritten() // hi264's data follow a header with the flag
+		if !reference {
+			hi264Header++
+		}
+		if !pps.EntropyCodingModeFlag {
+			w.WriteUE(uint32(((int(sps.Width) + 15) / 16) * ((int(sps.Height) + 15) / 16))) // mb_skip_run
+			w.WriteBit(1)                                                                   // rbsp_stop_one_bit
+			w.AlignToByte()
+			return w.Bytes()
+		}
+		for w.BitsWritten()%8 != 0 {
+			w.WriteBit(1) // cabac_alignment_one_bit
+		}
+		return append(w.Bytes(), rbsp[min((hi264Header+7)/8, len(rbsp)):]...)
+	}
+	if !bytes.Equal(slice(true), rbsp) {
+		t.Fatal("the reference slice written here is not hi264's, so its non-reference twin is not either")
+	}
+	var out bytes.Buffer
+	if err := encode.WriteNALU(&out, byte(avc.NALU_NON_IDR), 0, slice(false)); err != nil {
+		t.Fatalf("framing a non-reference P_Skip: %v", err)
+	}
+	return out.Bytes()
 }

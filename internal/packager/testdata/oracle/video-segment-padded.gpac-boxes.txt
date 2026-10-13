@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--MP4Box dump trace-->
 <IsoMediaFile xmlns="urn:mpeg:isobmff:schema:file:2016" Name="video-segment-padded.golden">
-<SegmentTypeBox Size="24" Type="styp" Specification="p12" Container="file" MajorBrand="cmfs" MinorVersion="0">
-<BrandEntry AlternateBrand="dash"/>
+<SegmentTypeBox Size="36" Type="styp" Specification="p12" Container="file" MajorBrand="cmfs" MinorVersion="0">
+<BrandEntry AlternateBrand="cmfs"/>
+<BrandEntry AlternateBrand="cmff"/>
+<BrandEntry AlternateBrand="cmfl"/>
+<BrandEntry AlternateBrand="cmfr"/>
 <BrandEntry AlternateBrand="msdh"/>
 </SegmentTypeBox>
 <MovieFragmentBox Size="280" Type="moof" Specification="p12" Container="file" TrackFragments="1">

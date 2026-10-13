@@ -2,7 +2,7 @@
 <!--MP4Box dump trace-->
 <IsoMediaFile xmlns="urn:mpeg:isobmff:schema:file:2016" Name="avc1-init.golden">
 <FileTypeBox Size="24" Type="ftyp" Specification="p12" Container="file otyp" MajorBrand="cmfc" MinorVersion="0">
-<BrandEntry AlternateBrand="dash"/>
+<BrandEntry AlternateBrand="cmfc"/>
 <BrandEntry AlternateBrand="iso6"/>
 </FileTypeBox>
 <MovieBox Size="664" Type="moov" Specification="p12" Container="file" >

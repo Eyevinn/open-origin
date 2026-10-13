@@ -1799,7 +1799,16 @@ func (f *fragmenter) flushChunk() error {
 	if !f.wroteStyp {
 		// styp opens the segment, once. A styp per chunk would make every chunk
 		// look like a segment to a parser that resynchronizes on one.
-		if err := mp4.CreateStyp().Encode(&out); err != nil {
+		//
+		// It is written before the rest of the segment exists, so its brands are
+		// derived from the first fragment. That is the whole segment's answer:
+		// every fragment is built the same way, so the DASH Simple format (msdh)
+		// holds for all of them or none, and cmfr depends only on the first
+		// sample. A position always opens on a sync sample (loseHead), which is
+		// what makes it a CMAF segment starting with a CMAF fragment and chunk.
+		// lmsg is never set, since a live track has no last segment.
+		first := mp4.MediaSegment{Fragments: []*mp4.Fragment{fragment}}
+		if err := first.GenerateStyp(mp4.StypOptions{CMAF: true}).Encode(&out); err != nil {
 			return fmt.Errorf("packager: encoding styp for %s: %w", f.spec.ID, err)
 		}
 		f.wroteStyp = true

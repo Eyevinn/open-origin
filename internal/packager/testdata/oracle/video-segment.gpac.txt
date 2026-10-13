@@ -1,6 +1,6 @@
 [iso file] Movie fragment but no moov (yet) - possibly broken parsing!
 File is a segment - 5 movie fragments - Brand cmfs (version 0):
-	Fragment #1 size 1146 (moof 280) {TKID 1 TFDT 428809248000000}
+	Fragment #1 size 1158 (moof 280) {TKID 1 TFDT 428809248000000}
 	Fragment #2 size 1266 (moof 280) {TKID 1 TFDT 428809248115200}
 	Fragment #3 size 1410 (moof 280) {TKID 1 TFDT 428809248230400}
 	Fragment #4 size 1554 (moof 280) {TKID 1 TFDT 428809248345600}

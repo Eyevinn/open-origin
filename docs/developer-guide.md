@@ -306,7 +306,7 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | Playwright | 1.61.0 (node) | player automation |
 | hls.js | 1.5.20 | pinned in `hack/player/index.html` |
 | dash.js | 4.7.4 | pinned in `hack/player/index.html` |
-| `mp4ff` | v0.56.0 | writes the boxes **and** reads them back in the manual probes; NFR-10's floor, raised from v0.55.0 for hi265 |
+| `mp4ff` | v0.59.0 | writes the boxes **and** reads them back in the manual probes, and derives the `ftyp`/`styp` brands; NFR-10's floor |
 | `hi264` | v0.10.0 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
 | `hi265` | v0.5.0 | the HEVC slate. Pinned before a backend imports it, so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it is what raises the `mp4ff` floor to v0.56.0, and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |
 | `dash-mpd` | v0.17.0 | MPD rendering |

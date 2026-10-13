@@ -351,11 +351,11 @@ func decodedSegment(kind hevc.NaluType) bool {
 // HEVC parser has no field of that shape: every count it allocates from is either
 // narrowed to a byte on the way in (num_short_term_ref_pic_sets,
 // num_long_term_ref_pics, cpb_cnt_minus1), bounded explicitly against a constant
-// (num_negative_pics and num_positive_pics, hevc/sps.go:722-725), or read three
+// (num_negative_pics and num_positive_pics, hevc/sps.go:825-826 at v0.59.0), or read three
 // bits wide (sps_max_sub_layers_minus1) — and the palette-predictor loops in the
 // screen-content extension append one element per read and stop on the reader's
 // own error, so they are bounded by the length of the NAL unit. All of that was
-// read at the v0.56.0 floor; a bump is checked the same way.
+// read at the v0.56.0 floor and re-read at v0.59.0; a bump is checked the same way.
 //
 // The two numbers below are pic_width_in_luma_samples and
 // pic_height_in_luma_samples rather than SPS.ImageSize, which is the conformance

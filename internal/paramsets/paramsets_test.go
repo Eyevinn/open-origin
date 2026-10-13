@@ -354,44 +354,27 @@ func TestAConformingCropIsStillReadExactly(t *testing.T) {
 }
 
 // TestACropLargerThanThePictureIsRefusedByName is the defect itself. mp4ff
-// subtracts the crop from the coded size on an unsigned type and returns no
-// error, so the reader has to be the one that notices — before the number
-// reaches an MPD's @width, an HLS RESOLUTION, or the @bandwidth that
-// timing.NominalVideoBandwidth derives from it.
+// v0.56.0 subtracted the crop from the coded size on an unsigned type and
+// returned no error; since v0.58.0 it refuses the set by naming the crop, so
+// the number never reaches an MPD's @width, an HLS RESOLUTION, or the
+// @bandwidth that timing.NominalVideoBandwidth derives from it. HEVC still
+// needs this package's bound (TestTheHEVCReaderIsBoundedInBothOfItsDirections).
 func TestACropLargerThanThePictureIsRefusedByName(t *testing.T) {
-	// Proven hostile before it is used: mp4ff accepts this set and reports a
-	// height that has wrapped past the largest picture there is. If mp4ff ever
-	// starts refusing it, this fails here rather than passing on downstream.
 	crafted := craftAVCSPS(120, 68, true, 0, 0, 0, 1000)
-	parsed, err := avc.ParseSPSNALUnit(crafted, false)
-	if err != nil {
-		t.Fatalf("mp4ff refused the crafted AVC SPS, so the fixture proves nothing: %v", err)
-	}
-	if parsed.Height <= maxCodedDimension {
-		t.Fatalf("the crafted AVC SPS reports a %d-sample height, which has not underflowed",
-			parsed.Height)
-	}
-	if int(parsed.Height) >= 0 {
-		t.Errorf("mp4ff's underflowed height converts to %d, expected a negative int",
-			int(parsed.Height))
+	if _, err := avc.ParseSPSNALUnit(crafted, false); err == nil || !strings.Contains(err.Error(), "cropping") {
+		t.Fatalf("mp4ff parsed the crafted AVC SPS with %s, want its crop refused by name", errString(err))
 	}
 
 	if _, _, err := VideoDimensions(craftedAVCSets(crafted)); err == nil {
 		t.Error("an AVC picture cropped past its own size was described anyway")
-	} else if !strings.Contains(err.Error(), "avc") {
-		t.Errorf("the refusal does not name the codec: %v", err)
+	} else if !strings.Contains(err.Error(), "cropping") {
+		t.Errorf("the refusal does not name the crop: %v", err)
 	}
 
-	// The codec string reads the profile, constraint and level bytes and never
-	// touches a dimension, so the same hostile set still describes its own codec.
-	// That is asserted rather than assumed: it is the reason VideoCodecString
-	// needs no bound of its own.
-	codec, err := VideoCodecString(craftedAVCSets(crafted))
-	if err != nil {
-		t.Fatalf("the AVC codec string: %v", err)
-	}
-	if codec != "avc1.42001F" {
-		t.Errorf("the AVC codec string is %q, want avc1.42001F", codec)
+	// The codec string reads only the profile, constraint and level bytes, but
+	// of a parsed SPS, so a set mp4ff refuses has no codec string either.
+	if codec, err := VideoCodecString(craftedAVCSets(crafted)); err == nil {
+		t.Errorf("the AVC codec string of a set mp4ff refuses is %q", codec)
 	}
 }
 
@@ -430,19 +413,27 @@ func TestTheHEVCReaderIsBoundedInBothOfItsDirections(t *testing.T) {
 
 // TestADegenerateSPSIsRefusedRatherThanRendered. Zero is the other end of the
 // same bound: a 0x0 picture is not a resolution, and it reaches
-// timing.NominalVideoBandwidth as a zero-pixel rendition.
+// timing.NominalVideoBandwidth as a zero-pixel rendition. mp4ff refuses an AVC
+// crop that leaves nothing since v0.58.0, so the bound's own zero check is
+// HEVC's, whose conformance window mp4ff still subtracts unchecked.
 func TestADegenerateSPSIsRefusedRatherThanRendered(t *testing.T) {
 	// 120 macroblocks wide cropped by exactly 120*16/2 units is nothing left.
-	crafted := craftAVCSPS(120, 68, true, 0, 960, 0, 0)
-	parsed, err := avc.ParseSPSNALUnit(crafted, false)
+	avcCrafted := craftAVCSPS(120, 68, true, 0, 960, 0, 0)
+	if _, _, err := VideoDimensions(craftedAVCSets(avcCrafted)); err == nil {
+		t.Error("a 0-sample-wide AVC picture was described anyway")
+	}
+
+	// The same through HEVC's conformance window, in 4:2:0 chroma units.
+	crafted := craftHEVCSPS(1920, 1088, true, 0, 960, 0, 0)
+	parsed, err := hevc.ParseSPSNALUnit(crafted)
 	if err != nil {
-		t.Fatalf("mp4ff refused the crafted AVC SPS, so the fixture proves nothing: %v", err)
+		t.Fatalf("mp4ff refused the crafted HEVC SPS, so the fixture proves nothing: %v", err)
 	}
-	if parsed.Width != 0 {
-		t.Fatalf("the crafted AVC SPS reports a %d-sample width, want 0", parsed.Width)
+	if width, _ := parsed.ImageSize(); width != 0 {
+		t.Fatalf("the crafted HEVC SPS reports a %d-sample width, want 0", width)
 	}
-	if _, _, err := VideoDimensions(craftedAVCSets(crafted)); err == nil {
-		t.Error("a 0-sample-wide picture was described anyway")
+	if _, _, err := VideoDimensions(craftedHEVCSets(crafted)); err == nil {
+		t.Error("a 0-sample-wide HEVC picture was described anyway")
 	}
 }
 
@@ -1109,23 +1100,26 @@ func TestTheHRDBoundRefusesNothingAValidStreamCarries(t *testing.T) {
 // guard returned nil, and mp4ff then looped over the VCL count — 2^28 of which
 // is #171's 274 GB.
 //
-// The second row is the same walk's other way of losing its place: mp4ff keeps
-// chroma_format_idc as a byte, so 259 is 3 to it, and the guard compared the
-// uint. The separate_colour_plane_flag between them leaves the guard a bit
-// behind mp4ff for the rest of the record.
+// The second row is the same walk's other way of losing its place: mp4ff
+// v0.56.0 kept chroma_format_idc as a byte, so 259 was 3 to it, and the guard
+// compared the uint. The separate_colour_plane_flag between them leaves the
+// guard a bit behind mp4ff for the rest of the record.
+//
+// Since v0.58.0 mp4ff refuses both records itself, the count above 31 and the
+// chroma_format_idc above 3, so the fixture guard holds it to that.
 func TestAnOutOfSpecHRDCountIsRefusedWhereverTheWalkMeetsIt(t *testing.T) {
 	nal := &avcHRD{bitRateValueMinus1: 62499, cpbSizeValueMinus1: 249999}
 	hostile := &avcHRD{cpbCntMinus1: 1000, bitRateValueMinus1: 1, cpbSizeValueMinus1: 1}
-	for name, sps := range map[string][]byte{
-		"a VCL cpb_cnt_minus1 of 1000 behind a NAL HRD":        craftHRDSPS(1, nal, hostile),
-		"the same behind a chroma_format_idc mp4ff reads as 3": craftHRDSPS(259, nal, hostile),
+	for name, row := range map[string]struct {
+		sps   []byte
+		mp4ff string
+	}{
+		"a VCL cpb_cnt_minus1 of 1000 behind a NAL HRD": {craftHRDSPS(1, nal, hostile), "cpb_cnt_minus1 1000"},
+		"the same behind a chroma_format_idc of 259":    {craftHRDSPS(259, nal, hostile), "chroma_format_idc 259"},
 	} {
-		// The fixture guard, on the bounded cost this row allows: mp4ff does
-		// reach a count above the bound in this record.
-		parsed, _ := avc.ParseSPSNALUnit(sps, true)
-		if parsed == nil || parsed.VUI == nil || parsed.VUI.VclHrdParameters == nil ||
-			parsed.VUI.VclHrdParameters.CpbCountMinus1 != 1000 {
-			t.Fatalf("%s is not the record this row is about: mp4ff reads no VCL count of 1000 in it", name)
+		sps := row.sps
+		if _, err := avc.ParseSPSNALUnit(sps, true); err == nil || !strings.Contains(err.Error(), row.mp4ff) {
+			t.Fatalf("%s: mp4ff returned %s, want %q refused", name, errString(err), row.mp4ff)
 		}
 		err := refuseUnboundedHRD(sps)
 		if err == nil || !strings.Contains(err.Error(), "cpb_cnt_minus1 = 1000") {

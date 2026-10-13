@@ -14,7 +14,7 @@ import (
 )
 
 // This is where mp4ff's mux half lives, and the wrapping is deliberate: an mp4ff
-// type never leaves this package (NFR-10). The floor is v0.56.0. What crosses in
+// type never leaves this package (NFR-10). The floor is v0.59.0. What crosses in
 // is api.ParamSets — raw records plus a CodecID — and what crosses out is bytes,
 // which is why the v0.52 to v0.55 rename of sei.CEA608 to sei.CTA608 could not
 // have broken anything outside this file.
@@ -135,6 +135,18 @@ func InitSegment(spec TrackSpec) ([]byte, error) {
 		return nil, fmt.Errorf("packager: track %s has kind %q, which has no init descriptor",
 			spec.ID, spec.Kind)
 	}
+
+	// The brands are derived from the boxes rather than stated: the lowest
+	// ISO/IEC 14496-12 Annex E brand that the moov and the fragments this
+	// package writes need, and cmfc, whose CMAF header rules (one track,
+	// default-base-is-moof, tfdt) GenerateFtyp checks rather than takes on trust.
+	// The fragment features are mp4ff's defaults because the fragments are
+	// mp4ff's CreateFragment: styp, tfdt, trun version 1, default-base-is-moof.
+	ftyp, err := init.GenerateFtyp(mp4.FtypOptions{CMAF: mp4.BrandCmfc})
+	if err != nil {
+		return nil, fmt.Errorf("packager: the init segment for %s is not a CMAF header: %w", spec.ID, err)
+	}
+	init.SetFtyp(ftyp)
 
 	var out bytes.Buffer
 	if err := init.Encode(&out); err != nil {
