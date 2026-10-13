@@ -240,16 +240,18 @@ func filledPosition(events []api.TimelineEvent, ref api.TrackRef, seg int64, now
 	if paramsets.KindOf(init.ParamSets) == paramsets.KindAudio {
 		timescale = timing.AudioTimescale
 	}
-	return api.SlateTarget{
-			Track:     ref.Track,
-			Timescale: timescale,
-			Grid:      grid,
-			ParamSets: init.ParamSets,
-		}, api.SlateSpan{
-			FirstSegment: seg,
-			Segments:     1,
-			Elapsed:      at.Sub(from),
-		}, true
+	target := api.SlateTarget{
+		Track:     ref.Track,
+		Timescale: timescale,
+		Grid:      grid,
+		ParamSets: init.ParamSets,
+	}
+	span := api.SlateSpan{
+		FirstSegment: seg,
+		Segments:     1,
+		Elapsed:      at.Sub(from),
+	}
+	return target, span, true
 }
 
 // configurationOf finds the grid and the track's opening init for one
